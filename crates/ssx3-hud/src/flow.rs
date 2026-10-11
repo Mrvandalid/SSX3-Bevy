@@ -121,6 +121,9 @@ pub enum Event {
     /// Its tick's phase 0 for event 14: `music_start_side` (`0x28CA70`:
     /// `pktrans`) then `music_pause`.
     MusicStartSide,
+    /// `music_session_start` (`0x286FD0`): the challenge's screen before
+    /// the run chosen (overlay 0x14's events, `0x1FDBD0`).
+    MusicSessionStart,
 }
 
 /// What the flow reads of the race each tick.
@@ -561,6 +564,7 @@ impl Flow {
                 // (`0x233978`): the state's next with its parameter, unless
                 // the next is 0.
                 Request::StateDone => self.done = true,
+                Request::MusicSession => self.events.push(Event::MusicSessionStart),
                 Request::GoNext => {
                     if self.next != 0 {
                         self.request = Some((self.next, self.next_param));
@@ -746,7 +750,10 @@ impl Flow {
                     // transport's spot (the Mission interface's `+0x10` = 1).
                     self.overlays.mission_start = 1;
                     15
-                } else if self.overlays.info.kind == 4 && !back_country {
+                } else if matches!(self.overlays.info.kind, 4..=6) && !back_country {
+                    // Free ride, and a challenge run streaming on into a
+                    // station or a course (kinds 5 and 6: its handler kept,
+                    // its clock running), rides on.
                     4
                 } else if self.overlays.info.kind == 4 {
                     // World Circuit's back country: state 1 with parameter
@@ -1317,6 +1324,20 @@ impl Flow {
                 _ => self.after_top_times(),
             },
             0xF => self.after_top_times(),
+            // A peak challenge's results: Go To Map (the replay ended,
+            // gp−0x9F4 = 4), Restart (the dialog, not from the pause menu)
+            // or Quit (its dialog, whether online or not); nothing else.
+            0x16 => match self.overlays.choice {
+                2 => self.overlays.after = 4,
+                5 => {
+                    self.overlays.from_pause = false;
+                    self.overlays.open(0x17);
+                }
+                8 => {
+                    self.overlays.open(0x18);
+                }
+                _ => {}
+            },
             // The rewards' list: the results.
             0x10 => {
                 let info = &self.overlays.info;
@@ -1556,6 +1577,33 @@ mod tests {
             f.load_start(&Status::default(), &mut nis);
             f.step(&Status::default(), &mut nis);
             assert_eq!(nis.0, ["stop 0", "prepare 0"]);
+        }
+    }
+
+    /// A peak challenge streaming on into a station rides on (state 10's
+    /// next is 4, not the set-up); its results' choices: Go To Map on to
+    /// the transport map, Restart and Quit their dialogs.
+    #[test]
+    fn a_peak_challenge_rides_on_and_its_results_choose() {
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, kind: 5, event_type: 6, event_id: 14, ..info() };
+        let mut nis = Log::default();
+        f.state = 4;
+        f.event_ready(18, &Status::default(), &mut nis);
+        assert_eq!(f.state, 11);
+        f.enter(10, 0, &mut nis);
+        assert_eq!((f.next, f.next_param), (4, 0));
+        f.overlays.info.event_id = 14;
+        f.enter(10, 0, &mut nis);
+        assert_eq!((f.next, f.next_param), (1, 1));
+        for (choice, after, dialog) in [(2, 4, None), (5, 0, Some(0x17)), (8, 0, Some(0x18)), (7, 0, None)] {
+            let mut f = Flow::new(Overlays::default());
+            f.overlays.info = RaceInfo { mode: 0, kind: 5, event_type: 6, event_id: 0, ..info() };
+            f.overlays.open(0x16);
+            f.overlays.choice = choice;
+            f.after_close(&mut nis);
+            assert_eq!(f.overlays.after, after, "choice {choice}");
+            assert_eq!((f.overlays.showing(0x17), f.overlays.showing(0x18)), (dialog == Some(0x17), dialog == Some(0x18)), "choice {choice}");
         }
     }
 

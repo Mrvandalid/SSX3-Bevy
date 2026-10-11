@@ -368,6 +368,9 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     // World Circuit's race: handler 1, its riders seated from the race's
     // generator (`crate::ride::race_event`).
     let heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(args, setup, &you, race_rng));
+    // A challenge's handler (`crate::challenge`): the peak challenges, the
+    // player alone; the rival points challenge, the rival beside.
+    let challenge = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::challenge::challenge_event(args, setup, &you, career));
     // Free ride (handler 2, `0x23B048`): the player alone (`+0x10` 0).
     let free_ride = setup.event(args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
     let names: Vec<String> = match &trace {
@@ -375,11 +378,12 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
         // Multiplayer's race (handler 8): the two players, then the four AI
         // riders `gmhandler_mp_seat` seats (`crate::views::mp_riders`).
         None if trick.is_none() && heats.is_none() && !free_ride && crate::views::players(args, setup) == 2 => crate::views::mp_riders(&you, &setup.rider2(args), race_rng),
+        None if challenge.is_some() => challenge.as_ref().map(|c| c.riders(&you)).unwrap_or_default(),
         None => crate::ride::event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
     s.trace = trace.is_some();
-    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(args), trick, heats, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take()) {
+    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(args), trick, heats, challenge, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take()) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

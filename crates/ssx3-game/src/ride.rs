@@ -138,6 +138,11 @@ impl Ride {
         if let Some(t) = &self.trick {
             (s.game_mode, s.event_kind, s.event_type) = (t.event.kind, t.event.event as u32, t.event.event_type);
         }
+        // A challenge's: World Circuit, its kind (5 time, 6 points), the
+        // event it started at and its type.
+        if let Some(c) = &self.challenge {
+            (s.setup_mode, s.game_mode, s.event_kind, s.event_type) = (0, c.kind(), u32::from(c.start), c.event.event_type);
+        }
         s
     }
 
@@ -323,13 +328,32 @@ pub(crate) struct Seated<'a> {
     /// The riders (file-name prefixes, you first).
     pub(crate) riders: &'a [&'a str],
     pub(crate) trick: Option<&'a Trick>,
-    /// World Circuit's race in heats (handler 1).
+    /// World Circuit's race in heats (handler 1), or a challenge.
     pub(crate) world_circuit: bool,
-    pub(crate) free_ride: bool,
+    /// A challenge's handler, for its time limit.
+    pub(crate) challenge: Option<&'a crate::challenge::Challenge>,
+    /// A countdown before the race (state 3): none in free ride and the
+    /// challenges (kinds 4–6, `gamestate_countdown_enter` `0x2349A8`).
+    pub(crate) countdown: bool,
     /// The location raced.
     pub(crate) location: u8,
     /// The human players, in the first slots (Multiplayer's two).
     pub(crate) players: usize,
+}
+
+/// Whether the race counts down before it starts (state 3,
+/// `gamestate_countdown_enter` `0x2349A8`): not in free ride nor the
+/// challenges (kinds 4–6: the rival time challenge's heat, the rival
+/// points and peak challenges), which go straight on to racing.
+pub(crate) fn has_countdown(free_ride: bool, challenge: Option<&crate::challenge::Challenge>, heats: Option<&Heats>) -> bool {
+    !(free_ride || challenge.is_some() || heats.is_some_and(|h| h.event_type == 4))
+}
+
+impl Ride {
+    /// The countdown a race set up again takes ([`has_countdown`]).
+    fn countdown(&self) -> f32 {
+        if has_countdown(self.free_ride, self.challenge.as_ref(), self.heats.as_ref()) { COUNTDOWN } else { 0.0 }
+    }
 }
 
 /// The race's riders made and set up as state 1 leaves them: you and the
@@ -356,9 +380,9 @@ pub(crate) fn make_race(
     // The board's constants: the game's, unless a gameplay mod changes
     // them (`crate::mods`). Free ride has no countdown (state 3 goes on at
     // once).
-    let mut race = Race::new_players(world, course, args.mods.tuning(), players + ai, players, if seated.free_ride { 0.0 } else { COUNTDOWN });
-    // A trick event's time limit (`+0x78` while `+0x88`).
-    race.time_limit = seated.trick.and_then(|t| t.event.timed.then_some(t.event.limit));
+    let mut race = Race::new_players(world, course, args.mods.tuning(), players + ai, players, if seated.countdown { COUNTDOWN } else { 0.0 });
+    // A trick event's or a challenge's time limit (`+0x78` while `+0x88`).
+    race.time_limit = seated.trick.and_then(|t| t.event.timed.then_some(t.event.limit)).or_else(|| seated.challenge.and_then(|c| c.event.timed.then_some(c.event.limit as u32)));
     // The race's rules (`ssx3_ride::rules`), which the riders' set-up
     // reads.
     race.set_rules(rules);
@@ -527,6 +551,9 @@ pub struct Ride {
     pub(crate) trick: Option<Trick>,
     /// World Circuit's race in heats.
     pub(crate) heats: Option<Heats>,
+    /// A World Circuit challenge's handler (`crate::challenge`): the peak
+    /// challenges, the rival points challenge.
+    pub(crate) challenge: Option<crate::challenge::Challenge>,
     /// The racers whose character a heat's seating changed, to be drawn
     /// anew ([`reseat`]).
     pub(crate) reseat: Vec<usize>,
@@ -637,6 +664,7 @@ pub fn setup(
     rules: ssx3_ride::rules::Rules,
     trick: Option<Trick>,
     heats: Option<Heats>,
+    challenge: Option<crate::challenge::Challenge>,
     game_rand: ssx3_ride::rand::Rand,
     career: &crate::save::Career,
     free_ride: bool,
@@ -655,7 +683,7 @@ pub fn setup(
     let location_names = names.locations.clone();
     // Multiplayer's race (`crate::views`): two human players, in the first
     // two slots.
-    let players = if players == 2 && trace.is_none() && trick.is_none() && heats.is_none() && !free_ride && riders.len() >= 2 { 2 } else { 1 };
+    let players = if players == 2 && trace.is_none() && trick.is_none() && heats.is_none() && challenge.is_none() && !free_ride && riders.len() >= 2 { 2 } else { 1 };
     let started = std::time::Instant::now();
     let pilot = None;
     // A trace's replay makes the race and its world itself (`crate::trace_view`).
@@ -667,7 +695,8 @@ pub fn setup(
             let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
             info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
             let anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
-            let seated = Seated { riders, trick: trick.as_ref(), world_circuit: heats.is_some(), free_ride, location, players };
+            let countdown = has_countdown(free_ride, challenge.as_ref(), heats.as_ref());
+            let seated = Seated { riders, trick: trick.as_ref(), world_circuit: heats.is_some() || challenge.is_some(), challenge: challenge.as_ref(), countdown, location, players };
             let mut race = make_race(&world, course, args, &seated, rules, anims, career, None);
             // The game's `rand` as the load left it (one draw seeded the
             // race's generator, `race_rng_seed`).
@@ -748,6 +777,7 @@ pub fn setup(
         names: riders.iter().map(|s| s.to_string()).collect(),
         trick,
         heats,
+        challenge,
         reseat: Vec::new(),
         free_ride,
         events: std::sync::Arc::new(EventWorld::new(w, location_names)),
@@ -805,8 +835,14 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> 
     ride.triggers_start.clone_from(&ride.triggers);
     let rand = ride.race.rand;
     ride.race.course = course;
-    let mut race = ride.race.restarted(&ride.world, if ride.free_ride { 0.0 } else { COUNTDOWN });
+    let mut race = ride.race.restarted(&ride.world, ride.countdown());
     race.rand = rand;
+    // A challenge's run streaming on keeps its clock (the riders' manager's
+    // ticks, which its time limit and splits read): state 10 goes straight
+    // back to racing (4) and nothing sets them up again.
+    if ride.challenge.is_some() && spot.is_none() {
+        (race.clock, race.counting, race.tick) = (ride.race.clock, ride.race.counting, ride.race.tick);
+    }
     let old = std::mem::replace(&mut ride.race, race);
     match spot {
         Some(spot) => {
@@ -850,9 +886,10 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> 
 /// the AI riders' models taken down by `commands` (every entity of a
 /// racer past the first). Whether there was anything to put away.
 pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
-    if ride.race.racers.len() <= 1 && ride.heats.is_none() && ride.trick.is_none() {
+    if ride.race.racers.len() <= 1 && ride.heats.is_none() && ride.trick.is_none() && ride.challenge.is_none() {
         return false;
     }
+    ride.challenge = None;
     ride.race.racers.truncate(1);
     ride.names.truncate(1);
     // The race's generator is one: what the event drew stays drawn.
@@ -908,7 +945,8 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     let free_ride = setup.event(args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
     let names = event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride);
     let riders: Vec<&str> = names.iter().map(String::as_str).collect();
-    let seated = Seated { riders: &riders, trick: trick.as_ref(), world_circuit: heats.is_some(), free_ride, location: ride.location, players: 1 };
+    let countdown = has_countdown(free_ride, None, heats.as_ref());
+    let seated = Seated { riders: &riders, trick: trick.as_ref(), world_circuit: heats.is_some(), challenge: None, countdown, location: ride.location, players: 1 };
     let mut race = make_race(&ride.world, ride.race.course.clone(), args, &seated, ride.race.rules, ride.race.anims.clone(), career, Some(ride.race.relations.clone()));
     race.rand = ride.race.rand;
     race.painter = ride.race.painter;
@@ -920,6 +958,7 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     ride.names = names;
     ride.trick = trick;
     ride.heats = heats;
+    ride.challenge = None;
     ride.free_ride = free_ride;
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
@@ -1381,11 +1420,15 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
     if let Some(s) = scripts {
         s.scripts.restart(&mut rand, &mut ride.world);
     }
-    // Free ride has no countdown (state 3 goes on at once).
-    let mut race = ride.race.restarted(&ride.world, if ride.free_ride { 0.0 } else { COUNTDOWN });
+    // Free ride and the challenges have no countdown (state 3 goes on at
+    // once).
+    let mut race = ride.race.restarted(&ride.world, ride.countdown());
     race.rand = rand;
     if let Some(t) = &mut ride.trick {
         t.setup_again(&mut race);
+    }
+    if let Some(c) = &mut ride.challenge {
+        c.setup_again(&mut race);
     }
     // World Circuit's heats: the handler set up again (the next heat, or
     // this one again), and each AI slot's character written (state 1's

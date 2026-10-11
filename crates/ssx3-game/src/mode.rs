@@ -111,7 +111,12 @@ impl RaceSetup {
             None => {
                 let event = args.event?;
                 let ty = args.event_type.unwrap_or_else(|| ssx3_hud::overlay::event_type_of_event(u32::from(event)));
-                Some((event, ssx3_hud::overlay::kind_of_event_type(u32::from(ty)), ty))
+                // The transport map's entry for the event and type gives
+                // its kind (the peak challenges' 5 and 6, which `0x1458C8`
+                // leaves 0); else `0x1458C8`'s.
+                let entry = ssx3_hud::eventselect::RACE.iter().flatten().chain(ssx3_hud::eventselect::FREESTYLE.iter().flatten()).find(|e| e.event == event && e.event_type == ty);
+                let kind = entry.map_or_else(|| ssx3_hud::overlay::kind_of_event_type(u32::from(ty)), |e| e.kind);
+                Some((event, kind, ty))
             }
         }
     }

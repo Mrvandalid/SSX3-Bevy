@@ -552,6 +552,24 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                 rs.heard.clear();
             }
         }
+        // `music_session_start`'s DJ part (`0x286FD0`, after its music):
+        // with nothing in the speech's category 0 (the deck idle), in the
+        // rival challenges (types 4, 5) the welcome said at once in split
+        // screen (`dj_line_20e5(0, 0)`, `speech_resolve_now`), else the
+        // rival's line flagged (`+0x5788`: `0x20D3`, `0x2A0E60`, not
+        // ported); the song's announcement flagged with its SEDVALUE
+        // (`+0x5774`, `+0x5778`).
+        if std::mem::take(&mut m.session_dj) && !deck.state().queued {
+            if (4..=5).contains(&setup.event_type) && setup.setup_mode == 2 {
+                sp.dj_welcome_line(false, false, now);
+                sp.resolve_now(now);
+                if std::mem::take(&mut sp.stop_stream) {
+                    deck.stop();
+                    rs.heard.clear();
+                }
+            }
+            sp.dj.song = Some(m.sed_value());
+        }
         let sed = m.sed_value();
         for (kind, value) in m.take_dj_timers() {
             sp.dj_timer(kind, value, sed, now);

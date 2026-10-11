@@ -55,6 +55,12 @@ pub mod id {
     pub const COMBO_END: u8 = 0x26;
     pub const BANKED_COMBO: u8 = 0x27;
     pub const BANKED_BONUS: u8 = 0x28;
+    /// A checkpoint passed (`trick_checkpoint`, slope style), a time
+    /// challenge's split at a station (seconds over it) and a points
+    /// challenge's (points over it).
+    pub const CHECKPOINT: u8 = 0x29;
+    pub const SPLIT_TIME: u8 = 0x2A;
+    pub const SPLIT_POINTS: u8 = 0x2B;
     /// Another rider punched down (`knkd`), a named combination (`monster
     /// trick`), a reset off the course (`Off Limits`).
     pub const KNOCKDOWN: u8 = 0x2C;

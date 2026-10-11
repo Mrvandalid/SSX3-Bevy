@@ -634,6 +634,25 @@ impl Music {
         self.zone_cue = -1;
     }
 
+    /// `music_session_start` (`0x286FD0`, the challenge's screen before the
+    /// run chosen)'s music: in the challenge kinds (`[0x535610]` 5 and 6)
+    /// with no song taking cues (`+0x530`, the player's `+0x418`) a race
+    /// song picked and started (`music_start_race(0, 0, −1, 0)`), else cue
+    /// 0 to the one playing (the listener's `+0x24`, `music_cue`). Whether
+    /// it acted (the kinds), which the DJ's part after it reads.
+    pub fn session_start(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) -> bool {
+        if !(5..=6).contains(&self.setup.game_mode) {
+            return false;
+        }
+        if self.cues_on {
+            self.cue(0);
+        } else {
+            self.pick_race_song(draw);
+            self.start_race(0, false, false, out);
+        }
+        true
+    }
+
     /// `sound_countdown` (`0x29C148`)'s music: at count 3 a hub or the
     /// finish camera's song fades out over 2 s; at count 1, with no song
     /// taking cues or one of those, a race song starts paused. Only when

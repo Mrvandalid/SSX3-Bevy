@@ -699,6 +699,10 @@ pub struct RaceEvent {
 /// `memset(…, 9, …)` on a word: 0x09090909.
 const NINES: i32 = 0x0909_0909;
 
+/// A tick in seconds, as the time challenge's split takes the race's
+/// ticks (gp−0x5154).
+const SECONDS_PER_TICK: f32 = 0.016666668;
+
 impl RaceEvent {
     /// The handler chosen (`gamemode_select` → handler 1; `gmhandler_reset`
     /// `0x238B58`: the heat and `+0x70` 0, `+0x84` 1).
@@ -1065,12 +1069,24 @@ pub fn event_medal(place: usize, event_type: u8, result: i32, platinum: Option<i
 /// (`0x145668`), `+0x12` the prize ÷ 100 (`0x145630`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChallengeRecord {
-    pub tier: u16,
     pub event_type: u16,
+    pub tier: u16,
     pub target: u16,
     pub limit: u16,
-    pub splits: [u16; 4],
+    /// `+0x08`…`+0x10`: the splits, a halfword each (seconds for the time
+    /// challenges, points ÷ 100 for the points challenges; 0 none), as
+    /// `newrace_challenge_split` (`0x145668`) reads them by the handler's
+    /// count of stations passed.
+    pub splits: [u16; 5],
     pub prize: u16,
+}
+
+impl ChallengeRecord {
+    /// The record's halfwords in order, as the table lays them out.
+    fn halfwords(&self) -> [u16; 10] {
+        let s = self.splits;
+        [self.event_type, self.tier, self.target, self.limit, s[0], s[1], s[2], s[3], s[4], self.prize]
+    }
 }
 
 pub const CHALLENGE_TABLE: u32 = 0x440918;
@@ -1081,8 +1097,31 @@ pub fn challenge_records(exe: &ssx3_formats::elf::Image) -> Option<Vec<Challenge
     let h = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
     Some((0..18).map(|k| {
         let o = 20 * k;
-        ChallengeRecord { tier: h(o), event_type: h(o + 2), target: h(o + 4), limit: h(o + 6), splits: std::array::from_fn(|i| h(o + 8 + 2 * i)), prize: h(o + 0x12) }
+        ChallengeRecord { event_type: h(o), tier: h(o + 2), target: h(o + 4), limit: h(o + 6), splits: std::array::from_fn(|i| h(o + 8 + 2 * i)), prize: h(o + 0x12) }
     }).collect())
+}
+
+/// `newrace_challenge_split` (`0x145668`): the halfword (`lhu`) at
+/// `+0x08` + 2 × `n` of the record for the type and tier, with nothing
+/// holding `n` to the record (a sixth split reads its prize, a seventh the
+/// next record); 0 past the table.
+pub fn challenge_split(table: &[ChallengeRecord], event_type: u8, tier: usize, n: u16) -> u16 {
+    let Some(record) = (i32::from(event_type) - 6).checked_mul(3).and_then(|r| usize::try_from(r).ok()).map(|r| r + tier) else { return 0 };
+    let at = record * 10 + 4 + usize::from(n);
+    table.get(at / 10).map_or(0, |r| r.halfwords()[at % 10])
+}
+
+/// What a peak challenge's handler shows as the run passes a station
+/// (`gamemode_checkpoint`, the handler's `+0x34`): the time against the
+/// split (message 0x2A, `trick_split_time` `0x1195A8`), or the score
+/// against it (0x2B, `trick_split_points` `0x1195D8`), each for 5 s on
+/// the first rider's trick object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    /// Whole seconds over the split (negative: under it).
+    Time(i32),
+    /// Points over the split (negative: short of it).
+    Points(i32),
 }
 
 /// The record of a peak challenge (types 6–11) at a tier index (0 bronze,
@@ -1107,6 +1146,9 @@ pub struct ChallengeEvent {
     /// The handler's `+0x0A`: the tier ridden for (0 bronze, 1 silver,
     /// 2 gold), the one above the best medal held.
     pub tier: usize,
+    /// The handler's `+0x08` (a halfword): the stations passed, which
+    /// split comes next.
+    pub split: u16,
     /// The handler's `+0x04`: a time challenge's limit (ticks), a points
     /// challenge's target (points).
     pub goal: i32,
@@ -1153,6 +1195,7 @@ impl ChallengeEvent {
             handler,
             event_type,
             tier: 0,
+            split: 0,
             goal: 0,
             locations: (-1, -1),
             limit: 0,
@@ -1197,7 +1240,8 @@ impl ChallengeEvent {
         self.characters = [-1; 10];
         self.characters[0] = character;
         self.next = 1;
-        let rec = |t: usize| challenge_record(table, self.event_type, t).unwrap_or(ChallengeRecord { tier: 0, event_type: 0, target: 0, limit: 0, splits: [0; 4], prize: 0 });
+        self.split = 0;
+        let rec = |t: usize| challenge_record(table, self.event_type, t).unwrap_or(ChallengeRecord { event_type: 0, tier: 0, target: 0, limit: 0, splits: [0; 5], prize: 0 });
         match self.handler {
             4 => {
                 self.locations = match self.event_type {
@@ -1301,6 +1345,33 @@ impl ChallengeEvent {
         }
     }
 
+    /// The handler's `+0x34` (`gamemode_checkpoint` `0x2383E8`, which
+    /// state 10's leave calls for the challenge kinds 5 and 6 as each event
+    /// the run streams into starts): for the peak challenges
+    /// (`gmhandler_time_split` `0x23B4D0`, `gmhandler_points_split`
+    /// `0x23C438`), only when the event loaded (NewRace's, `event`) is a
+    /// station (17–21): the split of the tier for the stations passed
+    /// (`challenge_split`), the count moved on; a time challenge's message
+    /// the race's ticks (`elapsed`, the riders' manager's `+0x0C`) × 1/60
+    /// truncated to whole seconds, less the split, a points challenge's
+    /// the first rider's score (`score`, `trick+0x198`) less the split ×
+    /// 100; none for a split of 0. The rival challenges' `+0x34` is the
+    /// base's, which does nothing.
+    pub fn checkpoint(&mut self, table: &[ChallengeRecord], event: i32, elapsed: i32, score: i32) -> Option<Split> {
+        if !matches!(self.handler, 4 | 7) || !(17..=21).contains(&event) {
+            return None;
+        }
+        let split = challenge_split(table, self.event_type, self.tier, self.split);
+        self.split = self.split.wrapping_add(1);
+        if self.handler == 4 {
+            let seconds = (elapsed as f32 * SECONDS_PER_TICK) as i32;
+            (split != 0).then_some(Split::Time(seconds - i32::from(split)))
+        } else {
+            let points = i32::from(split) * 100;
+            (points != 0).then_some(Split::Points(score - points))
+        }
+    }
+
     /// The rival points challenge's results once the race is over
     /// (`race_result_score`): each slot's score (out of time 0 with its
     /// mark; a rider still riding its projected score), ranked highest first
@@ -1346,7 +1417,7 @@ mod tests {
     }
 
     fn challenges() -> Vec<ChallengeRecord> {
-        let r = |tier: u16, ty: u16, target: u16, limit: u16| ChallengeRecord { tier, event_type: ty, target, limit, splits: [0; 4], prize: 50 };
+        let r = |tier: u16, ty: u16, target: u16, limit: u16| ChallengeRecord { event_type: ty, tier, target, limit, splits: [220, 508, 0, 0, 0], prize: 50 };
         let mut v = Vec::new();
         for ty in 6..12 {
             let (t, l) = if ty < 9 { ([800, 760, 670], 0) } else { ([1300, 3500, 7000], 720) };
@@ -1382,6 +1453,32 @@ mod tests {
         assert_eq!(e.places[0], 0);
         e.result(&t, 1, true);
         assert_eq!((e.results[0], e.dnf[0], e.through), (DNF_TICKS, true, Some(false)));
+    }
+
+    /// The splits: only at a station, the next split each time, the time
+    /// in whole seconds against it; a split of 0 shows nothing but still
+    /// counts; past the fifth the record's prize is read as one.
+    #[test]
+    fn a_time_challenge_splits_at_the_stations() {
+        let t = challenges();
+        let mut e = ChallengeEvent::new(6).unwrap();
+        e.setup(&t, 4, 3, 0xFF, 0);
+        assert_eq!(e.checkpoint(&t, 14, 9_000, 0), None);
+        assert_eq!(e.split, 0);
+        assert_eq!(e.checkpoint(&t, 18, 13_259, 0), Some(Split::Time(0)));
+        assert_eq!(e.checkpoint(&t, 17, 30_000, 0), Some(Split::Time(-8)));
+        assert_eq!((e.checkpoint(&t, 17, 30_000, 0), e.split), (None, 3));
+        e.split = 5;
+        assert_eq!(e.checkpoint(&t, 17, 6_000, 0), Some(Split::Time(50)));
+        // The points challenge: the score against the split × 100; the
+        // rival challenges none.
+        let mut p = ChallengeEvent::new(9).unwrap();
+        p.setup(&t, 4, 3, 0xFF, 0);
+        assert_eq!(p.checkpoint(&t, 20, 0, 30_000), Some(Split::Points(8_000)));
+        let mut r = ChallengeEvent::new(5).unwrap();
+        r.setup(&t, 4, 3, 0xFF, 300);
+        assert_eq!(r.checkpoint(&t, 20, 0, 30_000), None);
+        assert_eq!(challenge_split(&t, 6, 2, 6), 7);
     }
 
     /// The Points Challenge: the target × 100 in its limit × 60 ticks.

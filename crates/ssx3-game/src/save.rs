@@ -576,6 +576,32 @@ impl Career {
         Some(done)
     }
 
+    /// `score_best_medal` (`0x155968`) for rider 0 in World Circuit:
+    /// `character`'s best medal (its result record's `+1`, 0 platinum to 3
+    /// bronze) for the event and type (`result_slot`; the peak challenges'
+    /// six slots whatever the event); 0xFF none, as for a new career.
+    pub fn best_medal(&self, character: usize, event: i32, event_type: u8) -> u8 {
+        match (self.card.profile.as_ref(), self.slots.as_ref()) {
+            (Some(p), Some(slots)) => p.medal_at(character.min(9), slots.slot(event, event_type)),
+            _ => 0xFF,
+        }
+    }
+
+    /// `career_challenge_intro_set_shown` (`0x146320`, after the finish
+    /// queues the rival challenge's intro): the character's flags' bit
+    /// (`+0x278`) for the peak, 3 + the peak after a race, the peak after a
+    /// trick event; nothing past peak 2. The flags after it; none without
+    /// a profile to change.
+    pub fn set_challenge_intro_shown(&mut self, name: &str, character: usize, peak: i32, race: bool) -> Option<u64> {
+        let bit = u32::try_from(peak).ok().filter(|&p| p <= 2)? + if race { 3 } else { 0 };
+        let c = character.min(9);
+        let p = self.profile(name)?;
+        p.set_flag(c, bit, true);
+        let flags = p.flags(c);
+        self.dirty = true;
+        Some(flags)
+    }
+
     /// The events `character` has started (`+0xACC`, a bit each; what
     /// `player_event_new`, `0x145D38`, reads): none without a profile (a new
     /// career's).

@@ -113,6 +113,9 @@ pub struct Race {
     pub limit: Option<u32>,
     /// Each rider racing (the riders' manager's `+0x28`), the view's first.
     pub racers: Vec<progress::Racer>,
+    /// The `GameModeMan`'s `+0x7C` when its `+0x8C` is set (a points
+    /// challenge's target, "GOAL: %d").
+    pub goal: Option<i32>,
 }
 
 /// What the HUD reads of the view's rider.
@@ -132,6 +135,8 @@ pub struct Player {
     /// In a points event (kinds other than 0 and 5: the trick events),
     /// what the finish display and the records board read.
     pub points: Option<Points>,
+    /// Its banked score (`trick+0x198`), which the goal's check reads.
+    pub score: i32,
 }
 
 /// A points event's numbers as the HUD reads them (`hud_update`,
@@ -239,6 +244,8 @@ const LEVEL_PULSE: [f32; 3] = [0.02997256, 0.9104144, 0.033333335];
 /// Message 10's pulse a tick (`0x49D360`) and message 1's (`0x49D364`).
 const LETTERS_PULSE: f32 = 0.087916344;
 const STARS_PULSE: f32 = 0.020833334;
+/// The goal's pop a tick (gp−0x5708).
+const GOAL_STEP: f32 = 0.016666668;
 /// The trick level's colours (`0x4C7E28`, `0x4C7E48`, `0x4C7E68`,
 /// `0x4C7E88`, set by the module's static constructor `0x212830`), ARGB:
 /// below level 5, below 10, 10, above.
@@ -269,11 +276,16 @@ pub struct View {
     /// pulse when they change (0 to 1; −1 none).
     pub stars: i32,
     pub stars_pulse: f32,
+    /// `+0x74`: the goal reached ("GOAL: %d" then green); `+0x78` its pop
+    /// as it is reached (0 to 1 over a second; −1 none). `hud_setup` starts
+    /// them at 0 and −1.
+    pub goal_met: bool,
+    pub goal_pop: f32,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { last_place: -1, flash: -1.0, pulse: -1.0, level_colour: [0.0; 4], level_pulse: -1.0, clear: 0, set: 0, finish: 0, letters_pulse: -1.0, stars: -1, stars_pulse: -1.0 }
+        View { last_place: -1, flash: -1.0, pulse: -1.0, level_colour: [0.0; 4], level_pulse: -1.0, clear: 0, set: 0, finish: 0, letters_pulse: -1.0, stars: -1, stars_pulse: -1.0, goal_met: false, goal_pop: -1.0 }
     }
 }
 
@@ -336,6 +348,8 @@ pub struct Hud {
     /// with two players (`docs/code/multiplayer.md`).
     pub views: usize,
     pub second: Option<SecondView>,
+    /// The race's goal as the last update read it ([`Race::goal`]).
+    pub goal: Option<i32>,
 }
 
 /// The second player's view in split screen: its view state (the HUD's
@@ -377,6 +391,7 @@ impl Default for Hud {
             option: 0,
             views: 1,
             second: None,
+            goal: None,
         }
     }
 }
@@ -418,6 +433,12 @@ impl Hud {
     pub fn update(&mut self, race: &Race, you: &Player) {
         use flags::*;
         self.flags = BY_EVENT_TYPE.get(usize::from(race.event_type)).copied().unwrap_or(RACE_EVENT) | (self.flags & CARRIED);
+        // The mode object's goal (`+0x8C`, `0x1EAA38`): the score and
+        // "GOAL: %d", and not free ride's 0x100.
+        self.goal = race.goal;
+        if race.goal.is_some() {
+            self.flags = (self.flags | SCORE | GOAL) & !0x100;
+        }
         // More than one rider: the position, no records board or goal.
         if race.riders > 1 {
             self.flags = (self.flags & !(RECORDS | GOAL)) | POSITION;
@@ -571,13 +592,16 @@ impl Hud {
             v.clear = !flags::FINISH;
             return;
         }
-        // The trick messages' icons, one at a time: off the course, a named
-        // combination (while names show), another rider punched down. (The
-        // checkpoint and results messages, 0x29–0x2B, which a race's clock
-        // would hide them for, aren't posted in a race.)
+        // The trick messages' icons, one at a time: with the clock, a
+        // checkpoint's or a challenge's split (0x29–0x2B) hides them all
+        // for the view (`+0x80` gets 0x100000, `0x1EBAA8`); else off the
+        // course, a named combination (while names show), another rider
+        // punched down.
         let msgs = &self.feed;
         if self.flags & flags::FINISH != 0 {
-            if msgs.active(feed::id::WRONG_WAY) {
+            if self.flags & flags::CLOCK != 0 && [feed::id::CHECKPOINT, feed::id::SPLIT_TIME, feed::id::SPLIT_POINTS].iter().any(|&m| msgs.active(m)) {
+                v.clear |= flags::FINISH;
+            } else if msgs.active(feed::id::WRONG_WAY) {
                 v.finish = 4;
             } else if self.flags & flags::NAMES != 0 && msgs.active(feed::id::NAMED_COMBO) {
                 v.finish = 5;
@@ -689,6 +713,26 @@ impl Hud {
                 }
             }
         }
+        // The goal (`0x1EC014`): with "GOAL: %d" shown, its pop runs a
+        // second (1/60 a tick, gp−0x5708) from the tick the rider's score
+        // first reaches the target (signed), which marks it met; a met
+        // goal the score has fallen below again is cleared. Without the
+        // flag, a met goal is cleared once the mode object has no goal
+        // (`+0x8C`).
+        if self.flags & flags::GOAL != 0 {
+            let target = self.goal.unwrap_or(0);
+            if v.goal_pop >= 0.0 {
+                v.goal_pop = if 1.0 <= v.goal_pop { -1.0 } else { (v.goal_pop + GOAL_STEP).min(1.0) };
+            } else if !v.goal_met {
+                if you.score >= target {
+                    (v.goal_pop, v.goal_met) = (0.0, true);
+                }
+            } else if you.score < target {
+                (v.goal_pop, v.goal_met) = (-1.0, false);
+            }
+        } else if v.goal_met && self.goal.is_none() {
+            (v.goal_pop, v.goal_met) = (-1.0, false);
+        }
         // The HUD option at minimal: the view's flags masked as the HUD's
         // (`0x1EC178`; not for a finished rider, which skips here).
         if self.option == 1 {
@@ -708,7 +752,7 @@ mod tests {
     use super::*;
 
     fn race(phase: Phase, elapsed: i32) -> Race {
-        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new() }
+        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None }
     }
 
     #[test]
@@ -735,6 +779,33 @@ mod tests {
         // Equal to a record, the player goes above it.
         let rows = records_board(&Points { score: 9000, ..p.clone() });
         assert!(rows[0].player && rows[1].text == "9000");
+    }
+
+    /// A points challenge's goal: the score and "GOAL" shown (not 0x100);
+    /// the pop runs a second from the tick the score reaches the target,
+    /// then the goal stays met.
+    #[test]
+    fn a_points_challenges_goal_pops_once_met() {
+        let mut h = Hud::default();
+        let jam = Race { riders: 1, event_type: 9, limit: Some(43_200), goal: Some(130_000), ..race(Phase::Race, 60) };
+        let you = |score| Player { score, ..Default::default() };
+        h.update(&jam, &you(1_000));
+        assert_eq!(h.flags & !flags::CARRIED, 0x1530C026);
+        assert_eq!((h.view.goal_met, h.view.goal_pop), (false, -1.0));
+        h.update(&jam, &you(130_000));
+        assert_eq!((h.view.goal_met, h.view.goal_pop), (true, 0.0));
+        let mut ticks = 0;
+        while h.view.goal_pop < 1.0 {
+            h.update(&jam, &you(130_000));
+            ticks += 1;
+        }
+        assert!((59..=61).contains(&ticks), "{ticks}");
+        h.update(&jam, &you(130_000));
+        assert_eq!((h.view.goal_met, h.view.goal_pop), (true, -1.0));
+        // A time challenge: no goal, the clock and the score's word alone.
+        let mut h = Hud::default();
+        h.update(&Race { riders: 1, event_type: 6, limit: Some(48_000), ..race(Phase::Race, 60) }, &you(0));
+        assert_eq!(h.flags & !flags::CARRIED, 0x1530C006);
     }
 
     #[test]

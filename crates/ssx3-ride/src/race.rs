@@ -1195,6 +1195,15 @@ impl Race {
                     take_at = Some(k);
                 }
             }
+            // Its other end: a human player marked out (`Rider+0x480`, the
+            // Give Up dialog's `rider_mark_dnf`) is finished while the game
+            // races (the GameModule's state 4: past the countdown).
+            if r.finished.is_none() && matches!(r.control, Control::Player) && r.dnf && !self.counting {
+                r.finished = Some(self.clock);
+                r.board.finished = true;
+                ev.finished.push(k);
+                take_at = Some(k);
+            }
             let b = &r.board;
             // A reset hull (without the scripts, whose planes do it), or
             // ground whose patch flags have bit 1 (kind 1).

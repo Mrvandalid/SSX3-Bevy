@@ -37,6 +37,11 @@ const STANDINGS_OPTIONS: [u32; 5] = [2, 5, 6, 7, 8];
 /// The freestyle standings' options (`0x46E0C8`): Next Heat, Restart,
 /// Replay, Records, Quit.
 const FS_STANDINGS_OPTIONS: [u32; 5] = [1, 5, 6, 7, 8];
+/// A peak challenge's results' options (`0x46E5F0`): Go To Map,
+/// Restart, Quit.
+const PEAK_RESULTS_OPTIONS: [u32; 3] = [2, 5, 8];
+/// The peak challenges' names by type 6–11 (`peak_challenge_name`).
+const PEAK_CHALLENGE_NAMES: [&str; 6] = ["kT_EventPk1Race", "kT_EventPk2Race", "kT_EventAllPeakRace", "kT_EventPk1Jam", "kT_EventPk2Jam", "kT_EventAllPeakJam"];
 /// A one-option screen's option (gpâˆ’0x890, never written): Continue.
 const ONE_OPTION: u32 = 0;
 /// The anim the player's lines pulse with (`0x46E128`, played back and
@@ -108,12 +113,15 @@ pub struct RaceInfo {
     /// (ticks) and target.
     pub limit: i32,
     pub target: i32,
+    /// The player's slot's given-up flag (`0x5360D0`: `rider_mark_dnf`,
+    /// the Give Up dialog's; cleared by `gamemode_init_handler`).
+    pub given_up: bool,
 }
 
 impl Default for RaceInfo {
     /// A Quick Play race.
     fn default() -> Self {
-        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, runs: [[0; 10]; 3], next_heat: 3, medal: None, nickname: None, rival: String::new(), limit: 0, target: 0 }
+        RaceInfo { mode: 1, kind: 0, event_type: 0, heat: 3, event_id: -1, event: String::new(), names: Vec::new(), characters: Vec::new(), player: 0, times: Vec::new(), places: Vec::new(), dnf: Vec::new(), order: Vec::new(), player_out: false, runs: [[0; 10]; 3], next_heat: 3, medal: None, nickname: None, rival: String::new(), limit: 0, target: 0, given_up: false }
     }
 }
 
@@ -228,6 +236,9 @@ pub enum Request {
     /// The current game state's flag (its `+0x08`) set: the challenge's
     /// screen before the run chosen (`0x1FDBD0`).
     StateDone,
+    /// `music_session_start` (`0x286FD0`): the challenge's screen before
+    /// the run chosen.
+    MusicSession,
     /// The map (mode 1, the standings' Next Event) chose an event: the
     /// back end's mode 0, the event written into NewRace (`0x535608`, its
     /// kind and type; the rules' 32 bytes at `0x5302B8` cleared when the
@@ -347,6 +358,10 @@ enum Kind {
     Standings(Standings),
     /// The top times (15, `61toptimes`, vtable `0x473110`).
     TopTimes(TopTimes),
+    /// A peak challenge's results (0x16, `70peakchal_results`, vtable
+    /// `0x473B18`: `ov_peakchal_results_setup` `0x1E8968`, its start
+    /// `0x1E8F18`, events `0x1E8EF0`, answers `0x1E8EE0`).
+    PeakResults,
     /// The map (0x21, `Map`, vtable `0x473038`, 0x390 bytes): the map
     /// object at `+0x9C` (`0x200700`), made by its setup.
     Map(Option<Box<Map>>),
@@ -632,6 +647,7 @@ impl Overlays {
             // `+0xA0` = 1; its id the hash of `finishov`.
             0xC | 0xD => Kind::Finish(Finish { timer: 0.0, ready: true }),
             0xF => Kind::TopTimes(TopTimes { chosen: false }),
+            0x16 => Kind::PeakResults,
             // The dialogs 23â€“28 are kinds 0â€“5, 38 kind 6 (`ov_open`).
             0x17..=0x1C => Kind::YesNo(YesNo { kind: id - 0x17 }),
             0x26 => Kind::YesNo(YesNo { kind: 6 }),
@@ -1029,6 +1045,7 @@ impl Overlays {
                 }
             }
             Kind::TopTimes(_) => self.top_times_setup(ctx, s),
+            Kind::PeakResults => self.peak_results_setup(ctx, s),
             Kind::Map(_) => self.map_setup(ctx, s),
             Kind::Options(_) => self.options_setup(ctx, s),
             Kind::FsStandings => self.fs_standings_setup(ctx, s),
@@ -1416,6 +1433,79 @@ impl Overlays {
                 let key = if i == 0 && o == 1 && info.next_heat == 3 { "kT_OVRCMNFinalRound" } else { RESULT_LABELS[o as usize] };
                 screen.set_text_key(k, name_hash(key));
                 screen.elements[k].value = o;
+            }
+        }
+    }
+
+    /// `ov_peakchal_results_setup` (`0x1E8968`): `70peakchal_results` and
+    /// the dark blue panel, each from its thread 0; the HUD hidden;
+    /// `title1` `kT_TITLERivalChallenge`, `title2` the challenge's name
+    /// (`peak_challenge_name`, types 6–11). A time challenge (6–8):
+    /// `label_target_timescore` `kT_OVRCMNTimeToBeatColon`,
+    /// `label_timescore` `kT_OVRCMNYourTimeColon`, `target_timescore` the
+    /// limit (`+0x78` × 1/60 to whole seconds, unsigned, `ov_time_text`),
+    /// `timescore` the player's time (`0x536040` × 1/60) or "DNF" with the
+    /// DNF mark (`0x5360A8`); a points challenge `kT_OVRCMNScoreToBeatColon`,
+    /// `kT_CMNYourScore`, the target (`+0x7C`) and the score as "%d", or
+    /// "DNF". `helptext` by the player's place (`0x536130` of its slot): 0–3
+    /// `kT_HELPCongratWonChal`, else `kT_HELPSorryBeatTime` (time) or
+    /// `kT_HELPSorryBeatScore`, not drawn when the player gave up
+    /// (`0x5360D0`). The options (`0x46E5F0`: Go To Map, Restart, Quit) on
+    /// `overlayOpt0`–`2`, the label table's (`0x441910`) by id, each its id
+    /// as its value; `overlayOpt3` and `4` not drawn and passed over.
+    fn peak_results_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "70peakchal_results", true) {
+            return;
+        }
+        load(ctx, s, "OV_darkblue", false);
+        self.hide += 1;
+        let info = self.info.clone();
+        let ty = info.event_type;
+        set_key(s, "title1", "kT_TITLERivalChallenge");
+        if (6..12).contains(&ty) {
+            set_key(s, "title2", PEAK_CHALLENGE_NAMES[usize::from(ty - 6)]);
+        }
+        let slot = info.player;
+        let dnf = info.dnf.first().copied().unwrap_or(false);
+        let result = info.times.first().copied().unwrap_or(0);
+        let time = (6..9).contains(&ty);
+        if time {
+            set_key(s, "label_target_timescore", "kT_OVRCMNTimeToBeatColon");
+            set_key(s, "label_timescore", "kT_OVRCMNYourTimeColon");
+            set_raw(s, "target_timescore", &time_text((info.limit as u32 as f32 * TICK_SECONDS) as u32 as i32));
+            let mine = if dnf { "DNF".to_string() } else { time_text((result as f32 * TICK_SECONDS) as u32 as i32) };
+            set_raw(s, "timescore", &mine);
+        } else {
+            set_key(s, "label_target_timescore", "kT_OVRCMNScoreToBeatColon");
+            set_key(s, "label_timescore", "kT_CMNYourScore");
+            set_raw(s, "target_timescore", &info.target.to_string());
+            let mine = if dnf { "DNF".to_string() } else { result.to_string() };
+            set_raw(s, "timescore", &mine);
+        }
+        let place = info.places.get(slot).copied().unwrap_or(9);
+        let help = if place <= 3 {
+            "kT_HELPCongratWonChal"
+        } else if time {
+            "kT_HELPSorryBeatTime"
+        } else {
+            "kT_HELPSorryBeatScore"
+        };
+        set_key(s, "helptext", help);
+        if info.given_up {
+            set_drawn(s, "helptext", false);
+        }
+        let screen = &mut s.screens[s.main];
+        for i in 0..5 {
+            let Some(k) = screen.find_name(&format!("overlayOpt{i}")) else { continue };
+            match PEAK_RESULTS_OPTIONS.get(i) {
+                Some(&o) => {
+                    screen.set_text_key(k, name_hash(RESULT_LABELS[o as usize]));
+                    screen.elements[k].value = o;
+                }
+                None => {
+                    screen.elements[k].set(flag::VISIBLE, false);
+                    screen.elements[k].set(flag::SKIP, true);
+                }
             }
         }
     }
@@ -1942,8 +2032,7 @@ impl Overlays {
             4 => set_raw(s, "title2", &format!("{} - {}", info.event, get("kT_cmnRaceCaps"))),
             5 => set_raw(s, "title2", &format!("{} - Jam", info.event)),
             6..=11 => {
-                let k = ["kT_EventPk1Race", "kT_EventPk2Race", "kT_EventAllPeakRace", "kT_EventPk1Jam", "kT_EventPk2Jam", "kT_EventAllPeakJam"][usize::from(ty - 6)];
-                set_key(s, "title2", k);
+                set_key(s, "title2", PEAK_CHALLENGE_NAMES[usize::from(ty - 6)]);
             }
             _ => {}
         }
@@ -2693,11 +2782,12 @@ impl Owner for StateOwner<'_> {
             }
             // `0x1FDBD0`: chosen, every overlay closed (gp−0x9F4 = 3), the
             // game state's flag set (its `+0x08`), `music_session_start`
-            // (not ported) and the top closed.
+            // and the top closed.
             Kind::RivalPre => {
                 if event == 5 {
                     self.o.after = 3;
                     self.o.requests.push(Request::StateDone);
+                    self.o.requests.push(Request::MusicSession);
                     self.o.ops.push(Op::CloseTop);
                 }
             }
@@ -2711,7 +2801,8 @@ impl Owner for StateOwner<'_> {
             }
             // `0x1E7BD0` (the freestyle standings' `0x1E6688` the same):
             // chosen, the flow's next step after it, with the option.
-            Kind::Standings(_) | Kind::FsStandings => {
+            // A peak challenge's results (`0x1E8EF0`) the same.
+            Kind::Standings(_) | Kind::FsStandings | Kind::PeakResults => {
                 if event == 5 {
                     self.o.after = 1;
                     self.o.choice = screen.elements[element].value;
@@ -2793,7 +2884,8 @@ impl Owner for StateOwner<'_> {
             // `0x20D350`, `0x1E7BC0`, `0x1F8110`: chosen, the item's thread
             // and sound.
             // (The freestyle standings' `0x1E6678` the same.)
-            Kind::PreRace | Kind::PreTrick | Kind::RivalPre | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) => {
+            // (A peak challenge's results', `0x1E8EE0`, the same.)
+            Kind::PreRace | Kind::PreTrick | Kind::RivalPre | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) | Kind::PeakResults => {
                 if n == 6 {
                     0x101
                 } else {

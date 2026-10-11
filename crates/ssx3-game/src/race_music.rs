@@ -213,6 +213,9 @@ pub struct RaceMusic {
     /// What the game's flow asked of the music since its last tick (the
     /// transport's calls), in order.
     pub calls: Vec<MusicCall>,
+    /// `music_session_start`'s music done in a challenge: its DJ part
+    /// waits for the speech's next tick (`crate::speech`).
+    pub session_dj: bool,
 }
 
 /// A call of the game's flow on the music, made in the music's next tick.
@@ -227,6 +230,9 @@ pub enum MusicCall {
     /// The race setup's event changed in place (`section_event_ready`): the
     /// event, its kind and type, as the music reads them (World Circuit).
     Event { event: u8, kind: u8, event_type: u8 },
+    /// `music_session_start` (`0x286FD0`, the challenge's screen before
+    /// the run chosen).
+    SessionStart,
 }
 
 /// The music's view of a World Circuit event (`newrace_event_record`'s id,
@@ -492,6 +498,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         wind: None,
         song_starts: Vec::new(),
         calls: Vec::new(),
+        session_dj: false,
     });
 }
 
@@ -588,6 +595,11 @@ pub(crate) fn tick(
             MusicCall::NextEvent { event, current } => music.set_next_event(i32::from(event), i32::from(current), &mut timers.table, &mut draw),
             MusicCall::ToMountain { riders } => music.to_mountain(riders, &mut timers.table, &mut draw, &mut io),
             MusicCall::Event { event, kind, event_type } => circuit_setup(&mut music.setup, event, kind, event_type),
+            MusicCall::SessionStart => {
+                if music.session_start(&mut draw, &mut io) {
+                    rm.session_dj = true;
+                }
+            }
         }
     }
     // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.

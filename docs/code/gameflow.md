@@ -559,7 +559,7 @@ What the luno area holds besides the VM:
 | `0x2381B0` | gamemode_init_handler | read | The handler's `+0x14` (its set-up), then six words at `0x5360D0` cleared. |
 | `0x238220` | — | skim | From the yes/no dialogs (a restart). |
 | `0x238230` | `rider_result_submit` | read | A rider's finish (`rider_finish`): the handler's `+0x44` fills its result; unless the event's id is above 0x10 or a replay plays back, `score_submit` with it, then for rider 0 the mountain-mastered milestone, and after the final heat `score_event_finished` ([backend.md](backend.md), *Results and medals*). Ported for the records: `crate::hud` (ssx3-game). |
-| `0x2383E8`–`0x238468` (3) | — | skim | Forward to the current handler: `0x2383E8` (from the riders, `0x1194C0`), `0x238428` (a native), `0x238468` its `+0x4C` (14 callers). |
+| `0x2383E8`–`0x238468` (3) | `gamemode_checkpoint`, —, — | read, skim | Forward to the current handler: `gamemode_checkpoint` (`0x2383E8`, its `+0x34`: from `trick_checkpoint` `0x1194C0` and state 10's leave for the challenge kinds, [challenges.md](challenges.md)), `0x238428` (a native), `0x238468` its `+0x4C` (14 callers). |
 | `0x2384A8`–`0x238778` (2) | — | skim | Save and load the game-mode manager's fields to a stream; no callers found. |
 | `0x238B58` | gmhandler_reset | read | The handlers' common `+0x1C`: the manager's fields cleared (type and handler −1, the heat 0, the characters and times), then the handler's `+0x2C`. |
 | `0x238C08`–`0x238C80` (2) | — | read | The handlers' `+0x24` and `+0x2C`: the places (`0x536130`, to 9), `0x536108`, the times (`0x536040`: 0, or 9 for `+0x2C`), the DNF flags (`0x5360A8`) and `0x5360D0` cleared. |
@@ -580,12 +580,12 @@ What the luno area holds besides the VM:
 | `0x23AF10`–`0x23AF48` (2) | — | skim | Handler 8's `+0x54`, `+0x5C`. |
 | `0x23AF80` | — | skim | Shuffles characters for handler 8 (`0x23C648`). |
 | `0x23B048` | — | skim | Handler 2's set-up (free ride). |
-| `0x23B140`–`0x23B4D0` (3) | `gmhandler_time_setup`, `gmhandler_time_results` | read, skim | Handler 4 (time challenges): set-up, results (`+0x44`), `+0x34` ([challenges.md](challenges.md)). |
+| `0x23B140`–`0x23B4D0` (3) | `gmhandler_time_setup`, `gmhandler_time_results`, `gmhandler_time_split` | read, ported | Handler 4 (time challenges): set-up, results (`+0x44`), `+0x34` the station's split ([challenges.md](challenges.md)). |
 | `0x23B598` | `gmhandler_rival_time_setup` | read, ported | Handler 5's set-up (the rival time challenge; its results `race_results_win`; [challenges.md](challenges.md)). |
 | `0x23BA70` | `gmhandler_rival_points_setup` | read | Handler 6's set-up (the rival points challenge; results `race_result_score` `0x23BC90`; [challenges.md](challenges.md)). |
 | `0x23BFA8` | gmhandler_points_init | read | Handler 7's set-up (points challenges): the challenge's location by type (9: 14 and 5, 10: 15 and 6, 11: 16 and 4 at `+0x68`, `+0x6C`), the tier above the best medal held, its target × 100 (`+0x7C`) and time limit × 60 ticks (`+0x78`), the player's character seated. |
 | `0x23C1B0` | — | skim | Handler 7's results (`+0x44`). |
-| `0x23C438` | — | skim | Handler 7's `+0x34`. |
+| `0x23C438` | `gmhandler_points_split` | read, ported | Handler 7's `+0x34`: the station's split ([challenges.md](challenges.md)). |
 | `0x23C4F0` | gmhandler_pick_characters | read | The handlers' default set-up (`+0x14`): heat 1, the rider count from the setup, the player's character in its slot and the other nine characters, shuffled (`0x23C648`), in the rest; then `+0x24` and the manager's flags. |
 | `0x23C648` | — | skim | Shuffles an array of n ints (4 callers). |
 | `0x23C6E0` | mcman_get | read | The memory card manager, made on first use (tag `MCManager`, 0x74C bytes, `mcman_new`; gp−0x49C). |

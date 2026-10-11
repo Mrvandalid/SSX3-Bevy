@@ -59,6 +59,7 @@
 mod anger;
 mod anim_viewer;
 mod canvas;
+mod challenge;
 mod audio;
 mod flycam;
 mod fog;

@@ -277,6 +277,9 @@ pub struct Calls<'a> {
     pub finish: Option<ssx3_ride::nis::FinishCast>,
     /// The players' count (`+0x7C`).
     pub players: usize,
+    /// The finish queued the rival challenge's intro (which the caller
+    /// marks shown, `0x146320`).
+    pub intro_queued: bool,
 }
 
 impl ssx3_hud::flow::Cinematics for Calls<'_> {
@@ -288,10 +291,11 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
     fn queue_finish(&mut self) {
         let Some(f) = self.finish.as_ref() else { return };
         let c = &mut *self.cine;
-        // The Big Challenge's intro, once queued, is marked shown
-        // (`0x146320`) in the character's flags, which the port doesn't
-        // write back (`docs/deviations.md`).
-        c.nis.queue_finish(f, &c.lib, &c.roles, self.clock);
+        // The rival challenge's intro, once queued, is marked shown
+        // (`career_challenge_intro_set_shown` `0x146320`) by the caller.
+        if c.nis.queue_finish(f, &c.lib, &c.roles, self.clock) {
+            self.intro_queued = true;
+        }
     }
 
     fn queue_transport(&mut self, gondola: bool, departure: bool) {

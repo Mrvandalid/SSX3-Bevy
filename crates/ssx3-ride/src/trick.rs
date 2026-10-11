@@ -2584,6 +2584,17 @@ impl Tricks {
         }
     }
 
+    /// A peak challenge's split as the run passes a station: message 0x2A
+    /// (`trick_split_time` `0x1195A8`: the seconds over the split) or 0x2B
+    /// (`trick_split_points` `0x1195D8`: the points over it), 5 s, as its
+    /// points (`crate::event::Split`).
+    pub fn split(&mut self, split: crate::event::Split) {
+        match split {
+            crate::event::Split::Time(s) => self.show(0x2A, 5.0, s, 0),
+            crate::event::Split::Points(p) => self.show(0x2B, 5.0, p, 0),
+        }
+    }
+
     /// The points scale (`trick+0x1C4`, set by `rider_apply_cheats`
     /// `0x12B498`): 0.5 with the player's half points handicap (the
     /// bragging rights' bit 2), else 1. Read only by the points so far

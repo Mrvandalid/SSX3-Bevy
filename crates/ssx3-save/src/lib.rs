@@ -507,6 +507,15 @@ impl Profile {
         self.bank[RECORD * c + 0xBE6..RECORD * c + 0xBE6 + 0x5A].copy_from_slice(records);
     }
 
+    /// One of the 64 flag bits at `+0x278` set or cleared (as
+    /// `career_challenge_intro_set_shown`, `0x146320`, writes bits 0–5).
+    pub fn set_flag(&mut self, c: usize, bit: u32, on: bool) {
+        let mask = 1u64 << (bit & 63);
+        let f = if on { self.flags(c) | mask } else { self.flags(c) & !mask };
+        put(&mut self.bank[RECORD * c..], 0x278, f as u32);
+        put(&mut self.bank[RECORD * c..], 0x27C, (f >> 32) as u32);
+    }
+
     /// `charsave_set_event_done` (`0x1524A0`): an event's bit of `+0xACC`
     /// set or cleared.
     pub fn set_event_done(&mut self, c: usize, event: u32, done: bool) {
