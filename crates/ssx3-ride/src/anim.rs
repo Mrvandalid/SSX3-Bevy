@@ -1263,8 +1263,10 @@ impl Library {
             lean: p.lean,
             stand: p.stand,
             scale: b.size(),
-            // The board aligns to the board's normal (`+0x390`) on the snow.
-            normal: if b.grounded && b.rail.is_none() && b.crash.is_none() { b.board_normal } else { b.normal },
+            // The board aligns to the board's normal (`+0x390`) in every
+            // state (`rider_pose`, `0x11EE08`): off the snow it keeps the
+            // last ground's, which only the ground step and post-step write.
+            normal: b.board_normal,
             align: b.align.value,
             ik: b.ik_weight,
             root_turn: p.root_turn,
