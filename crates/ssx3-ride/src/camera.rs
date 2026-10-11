@@ -1198,6 +1198,64 @@ impl Default for Choices {
     }
 }
 
+/// The Bounded camera (id 0x5B, `0x174200`): a replay trigger's bound
+/// action (`docs/code/camera.md`, *The Bounded camera*). Each tick
+/// (`cam_bounded_update`, `0x174270`) the look-at is the action's fixed
+/// point (its flag) or the hips + the forward × the look ahead + Z × the
+/// height, and the bound places the camera: a point bound on the point
+/// (`0x176878`), a line bound projected onto the line through its two
+/// placed points (`0x16FC28`, unclamped); the field of view the action's.
+/// No pitch lag; the yaw and pitch only turn it toward the look-at.
+#[derive(Debug, Clone, PartialEq)]
+struct Bounded {
+    bound: Box<camtrig::Bound>,
+    eye: Vec3,
+    look: Vec3,
+}
+
+impl Bounded {
+    /// Made and reset on the target (`cam_bounded_reset`, `0x174520`): the
+    /// base's reset (`0x173358`) first stands the camera the action's
+    /// distance (`+0x10`) back from the look-at along the forward's
+    /// heading, which a line bound projects from. (`0x173358` also pitches
+    /// it by the forward's pitch, not read: level here.)
+    fn new(bound: camtrig::Bound, t: &Target) -> Self {
+        let look = Self::look_at(&bound, t);
+        let heading = Vec3::new(t.forward.x, t.forward.y, 0.0).normalize_or(Vec3::X);
+        let mut b = Bounded { eye: look - heading * bound.distance, look, bound: Box::new(bound) };
+        b.place();
+        b
+    }
+
+    fn look_at(b: &camtrig::Bound, t: &Target) -> Vec3 {
+        if b.fixed_look { Vec3::from(b.look) } else { t.hips + t.forward * b.ahead + Vec3::Z * b.height }
+    }
+
+    /// The bound object's `+0x34`.
+    fn place(&mut self) {
+        match &self.bound.shape {
+            camtrig::BoundShape::Point(p) => self.eye = Vec3::from(*p),
+            camtrig::BoundShape::Line { at, a, b } => {
+                // Translated, turned about X by the second rotation, Y by
+                // the third, Z by the first, scaled.
+                let [rz, rx, ry] = at.rot;
+                let m = glam::Mat4::from_translation(Vec3::from(at.pos)) * glam::Mat4::from_rotation_x(rx) * glam::Mat4::from_rotation_y(ry) * glam::Mat4::from_rotation_z(rz) * glam::Mat4::from_scale(Vec3::from(at.scale));
+                let (a, b) = (m.transform_point3(Vec3::from(*a)), m.transform_point3(Vec3::from(*b)));
+                let d = b - a;
+                self.eye = a + d * ((self.eye - a).dot(d) / d.dot(d));
+            }
+            // The ellipse and box bounds aren't read; no trigger uses them
+            // (`docs/code/camera.md`).
+            _ => {}
+        }
+    }
+
+    fn step(&mut self, t: &Target) {
+        self.look = Self::look_at(&self.bound, t);
+        self.place();
+    }
+}
+
 /// An algorithm on the controller's stack, by the factory's id
 /// (`cam_algo_create`, `0x15D0E8`).
 #[derive(Debug, Clone, PartialEq)]
@@ -1205,6 +1263,7 @@ enum Algo {
     Chase(Box<Chase>),
     Spoke(Spoke),
     PostRace(PostRace),
+    Bounded(Bounded),
 }
 
 impl Algo {
@@ -1224,6 +1283,7 @@ impl Algo {
             Algo::Chase(c) => c.step(t),
             Algo::Spoke(s) => s.step(t),
             Algo::PostRace(p) => p.step(t),
+            Algo::Bounded(b) => b.step(t),
         }
     }
 
@@ -1236,6 +1296,7 @@ impl Algo {
             // `cam_postrace_reset` (`0x178F00`): made again on the rider's
             // way, one compute.
             Algo::PostRace(p) => Algo::PostRace(PostRace::new(t, p.wide)),
+            Algo::Bounded(b) => Algo::Bounded(Bounded::new((*b.bound).clone(), t)),
         };
     }
 
@@ -1251,6 +1312,7 @@ impl Algo {
             Algo::Chase(c) => (c.eye, c.look, c.fov),
             Algo::Spoke(s) => (s.eye, s.look, s.fov),
             Algo::PostRace(p) => (p.eye, p.look, p.fov),
+            Algo::Bounded(b) => (b.eye, b.look, b.bound.fov),
         }
     }
 }
@@ -1297,6 +1359,16 @@ pub struct Camera {
     painted: FarQuery,
     /// The script controller selected (`cam_object_select` 3).
     script: bool,
+    /// `+0x28`: the camera a trigger last asked for, and its action
+    /// (`+0x34`: a bound's), which the debug selector's 0x5D brings back.
+    held: (u32, Option<camtrig::Bound>),
+    /// `+0x2C`: the camera the debug selector last forced (the replay
+    /// cameras, `cam_ctrl_debug_force`; 0x3D from `cam_ctrl_init`), in
+    /// force while flag bit 1 is set.
+    forced: u32,
+    /// `+0x38`: how long a replay has shown another camera than the chosen
+    /// under 0x5D (s).
+    replay_time: f32,
 }
 
 /// A script camera's view as its algorithm computes it (`docs/code/nis.md`):
@@ -1331,6 +1403,9 @@ impl Camera {
             planes: ONE_PLAYER,
             painted: FarQuery::default(),
             script: false,
+            held: (0x3D, None),
+            forced: 0x3D,
+            replay_time: 0.0,
         };
         c.create(chosen.id, 1.0, t);
         c.blend();
@@ -1454,24 +1529,120 @@ impl Camera {
         }
     }
 
-    /// A camera asked for (`0x1620D0`), blending in at `rate` a tick (1: at
-    /// once). 0x4C is the chosen camera, ending a trigger's hold.
-    pub fn request(&mut self, id: u32, rate: f32, t: &Target) {
-        let id = if id == 0x4C {
+    /// A camera asked for (`cam_ctrl_request`, `0x1620D0`), blending in at
+    /// `rate` a tick (1: at once). 0x4C is the chosen camera, ending a
+    /// trigger's hold; any other is held (`+0x28`, its action `+0x34`).
+    /// Made unless the debug selector forced a camera other than 0x5D.
+    pub fn request(&mut self, r: &Request, t: &Target) {
+        let id = if r.id == 0x4C {
             self.flags &= !1;
             self.chosen.id
         } else {
+            self.held = (r.id, r.bound.clone());
             self.flags |= 1;
-            id
+            r.id
         };
-        self.create(id, rate, t);
+        if self.flags & 2 == 0 || self.forced == 0x5D {
+            let bound = if r.id == 0x4C { None } else { r.bound.clone() };
+            self.create_with(id, bound, r.rate, t);
+        }
+    }
+
+    /// `cam_ctrl_debug_force` (`0x162010`; the replay cameras,
+    /// `game_start_replay` and `ReplayCycleCamera`): flag bit 1 and the id
+    /// forced, made at once: 0x4C the chosen camera; 0x5D the game's own
+    /// (the held trigger's camera, else SPOKE in a stall, else the chosen);
+    /// else the id.
+    pub fn debug_force(&mut self, id: u32, t: &Target) {
+        let flags = self.flags;
+        self.flags |= 2;
+        match id {
+            0x4C => {
+                let chosen = self.chosen.id;
+                self.create(chosen, 1.0, t);
+                self.forced = chosen;
+            }
+            0x5D => {
+                if flags & 1 == 0 {
+                    let id = if flags & 4 == 0 { self.chosen.id } else { 0x42 };
+                    self.create(id, 1.0, t);
+                } else {
+                    let (id, bound) = self.held.clone();
+                    self.create_with(id, bound, 1.0, t);
+                }
+                self.forced = 0x5D;
+            }
+            _ => {
+                self.create(id, 1.0, t);
+                self.forced = id;
+            }
+        }
+    }
+
+    /// `cam_ctrl_debug_release` (`0x161FC0`; a play-back's end,
+    /// `0x26EBC8`): flag bits 0 and 1 cleared, SPOKE (in a stall) or the
+    /// chosen camera made at once.
+    pub fn debug_release(&mut self, t: &Target) {
+        let stalled = self.flags & 4 != 0;
+        self.flags &= !3;
+        let id = if stalled { 0x42 } else { self.chosen.id };
+        self.create(id, 1.0, t);
+    }
+
+    /// `cam_ctrl_replay_restore` (`0x162140`, after a replay's seek): flag
+    /// bit 0 cleared, the forced camera (the chosen for 0x5D) made at once;
+    /// the caller resets it on the target (the controller's `+0x24`).
+    pub fn replay_restore(&mut self, t: &Target) {
+        self.flags &= !1;
+        let id = if self.forced == 0x5D { self.chosen.id } else { self.forced };
+        self.create(id, 1.0, t);
+        self.blend();
+        self.view = self.eye;
+    }
+
+    /// `cam_ctrl_update`'s end (`0x161C28`), with the replay's state:
+    /// while one plays (`playing`) under 0x5D with another camera than the
+    /// chosen on top, after 10 s the chosen comes back at once (asked as a
+    /// trigger asks); the count is cleared at the play-back's first tick
+    /// (`at_start`), on the chosen, and outside a play-back.
+    pub fn replay_time(&mut self, playing: bool, at_start: bool, t: &Target) {
+        if !playing || at_start || self.forced != 0x5D {
+            self.replay_time = 0.0;
+            return;
+        }
+        if self.entries.first().is_some_and(|e| e.id == self.chosen.id) {
+            self.replay_time = 0.0;
+            return;
+        }
+        self.replay_time += 0.016_666_668;
+        if self.replay_time > 10.0 {
+            self.replay_time = 0.0;
+            let chosen = self.chosen.id;
+            self.request(&Request { id: chosen, rate: 1.0, bound: None }, t);
+        }
+    }
+
+    /// The camera the debug selector forced, if in force.
+    pub fn forced(&self) -> Option<u32> {
+        (self.flags & 2 != 0).then_some(self.forced)
     }
 
     /// `cam_algo_create` and `0x161EC8`: a new algorithm on top, reset on
     /// the target; at once (rate 1) it replaces the stack, else it starts
     /// at weight 0.
     fn create(&mut self, id: u32, rate: f32, t: &Target) {
-        self.push(id, Algo::new(id, t), rate);
+        self.create_with(id, None, rate, t);
+    }
+
+    /// [`Self::create`] with a trigger's action: the Bounded camera (0x5B)
+    /// takes its bound (without one it falls to DEFAULT_3, as the factory's
+    /// other ids the port hasn't).
+    fn create_with(&mut self, id: u32, bound: Option<camtrig::Bound>, rate: f32, t: &Target) {
+        let algo = match (id, bound) {
+            (0x5B, Some(b)) => Algo::Bounded(Bounded::new(b, t)),
+            _ => Algo::new(id, t),
+        };
+        self.push(id, algo, rate);
     }
 
     fn push(&mut self, id: u32, algo: Algo, rate: f32) {
@@ -1762,17 +1933,25 @@ impl Clearance {
     }
 }
 
-/// A trigger's request: the camera's id (the controller's) and the rate it
-/// blends in at.
-pub type Request = (u32, f32);
+/// A trigger's request: the camera's id (the controller's), the rate it
+/// blends in at, and a bound action's numbers (the Bounded camera's).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub id: u32,
+    pub rate: f32,
+    pub bound: Option<camtrig::Bound>,
+}
 
-/// A live trigger: its ellipsoid (the point taken into the unit sphere by
-/// `to_unit` about `pos`) and its actions.
+/// A trigger: its volume (the point taken into the volume's frame by
+/// `to_unit` about `pos`: an ellipsoid's unit sphere, or a box's turn with
+/// its half sizes `half`), the modes it's live in and its actions.
 #[derive(Debug, Clone, PartialEq)]
 struct Trigger {
     id: u32,
+    modes: u32,
     pos: Vec3,
     to_unit: Mat3,
+    half: Option<Vec3>,
     enter: Option<Request>,
     exit: Option<Request>,
 }
@@ -1782,6 +1961,9 @@ struct Trigger {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Triggers {
     triggers: Vec<Trigger>,
+    /// The modes live (`cam_triggers_set_modes`, `0x16CFB8`: the octree
+    /// holds the triggers sharing a bit with it): 2 in play, 1 in replays.
+    mask: u32,
     /// The triggers the rider is inside (indices), the ids entered in order
     /// (the stack) and the last pushed (`+0x1C`: count, last, ids).
     inside: Vec<usize>,
@@ -1814,39 +1996,60 @@ fn switch_id(raw: u32) -> u32 {
 fn request(a: &camtrig::Action) -> Option<Request> {
     let rate = |time: f32| if time == 0.0 { 1.0 } else { 1.0 / time / 60.0 };
     match a {
-        camtrig::Action::Switch { time, id } => Some((switch_id(*id), rate(*time))),
-        camtrig::Action::Bound(b) => Some((0x5B, rate(b.time))),
-        camtrig::Action::Spline { values, .. } => Some((0x5C, rate(values[0]))),
+        camtrig::Action::Switch { time, id } => Some(Request { id: switch_id(*id), rate: rate(*time), bound: None }),
+        camtrig::Action::Bound(b) => Some(Request { id: 0x5B, rate: rate(b.time), bound: Some(b.clone()) }),
+        camtrig::Action::Spline { values, .. } => Some(Request { id: 0x5C, rate: rate(values[0]), bound: None }),
         camtrig::Action::None => None,
     }
 }
 
 impl Triggers {
     /// The triggers live in `modes` (`0x16CFB8`: bit 0 replays, bit 1
-    /// play, the mask the camera's set-up `0x15DBC8` passes). Only spheres:
-    /// the box test (`0x172968`) isn't read, and no trigger live in play is
-    /// a box.
+    /// play, the mask the camera's set-up `0x15DBC8` passes; the others
+    /// kept for [`Self::set_modes`]).
     pub fn new(block: &camtrig::Triggers, modes: u32) -> Self {
         let triggers = block
             .triggers
             .iter()
-            .filter(|t| t.modes & modes != 0 && t.volume.shape == camtrig::Shape::Sphere)
+            .filter(|t| t.modes & 3 != 0)
             .map(|t| {
                 let at = &t.volume.at;
-                // `0x1722E8`: (p − pos) turned by the rotations, Z by the
-                // first, Y by the third, X by the second, and divided by
-                // the scale; inside within the unit sphere.
                 let [rz, rx, ry] = at.rot;
-                let turn = Mat3::from_rotation_z(rz) * Mat3::from_rotation_y(ry) * Mat3::from_rotation_x(rx);
-                let to_unit = Mat3::from_diagonal(Vec3::ONE / Vec3::from(at.scale)) * turn;
-                Trigger { id: t.id, pos: Vec3::from(at.pos), to_unit, enter: request(&t.enter), exit: request(&t.exit) }
+                let (to_unit, half) = match t.volume.shape {
+                    // `0x1722E8`: (p − pos) turned by the rotations, Z by
+                    // the first, Y by the third, X by the second, and
+                    // divided by the scale; inside within the unit sphere.
+                    camtrig::Shape::Sphere => {
+                        let turn = Mat3::from_rotation_z(rz) * Mat3::from_rotation_y(ry) * Mat3::from_rotation_x(rx);
+                        (Mat3::from_diagonal(Vec3::ONE / Vec3::from(at.scale)) * turn, None)
+                    }
+                    // `cam_volume_box_contains` (`0x172968`): (p − pos)
+                    // turned by the second rotation about X, then the
+                    // first about Z (the third unused); inside within the
+                    // scale on every axis, either side, edges included.
+                    camtrig::Shape::Box => (Mat3::from_rotation_x(rx) * Mat3::from_rotation_z(rz), Some(Vec3::from(at.scale))),
+                };
+                Trigger { id: t.id, modes: t.modes, pos: Vec3::from(at.pos), to_unit, half, enter: request(&t.enter), exit: request(&t.exit) }
             })
             .collect();
-        Triggers { triggers, inside: Vec::new(), stack: Vec::new(), last: 0 }
+        Triggers { triggers, mask: modes, inside: Vec::new(), stack: Vec::new(), last: 0 }
     }
 
+    /// Whether none is live.
     pub fn is_empty(&self) -> bool {
-        self.triggers.is_empty()
+        !self.triggers.iter().any(|t| t.modes & self.mask != 0)
+    }
+
+    /// `cam_triggers_set_modes` (`0x16CFB8`): the triggers sharing a bit
+    /// with `mask` put in the octree, the others taken out; a player inside
+    /// one taken out leaves it at the next test.
+    pub fn set_modes(&mut self, mask: u32) {
+        self.mask = mask;
+    }
+
+    /// The modes live.
+    pub fn modes(&self) -> u32 {
+        self.mask
     }
 
     /// A tick at the rider's position (`0x16D390`): for each trigger left,
@@ -1855,7 +2058,14 @@ impl Triggers {
     /// with none the trigger's exit action. Then each trigger entered goes
     /// on the stack and applies its enter action.
     pub fn step(&mut self, pos: Vec3) -> Vec<Request> {
-        let now: Vec<usize> = (0..self.triggers.len()).filter(|&i| (self.triggers[i].to_unit * (pos - self.triggers[i].pos)).length_squared() <= 1.0).collect();
+        let holds = |t: &Trigger| {
+            let q = t.to_unit * (pos - t.pos);
+            match t.half {
+                None => q.length_squared() <= 1.0,
+                Some(h) => q.abs().cmple(h).all(),
+            }
+        };
+        let now: Vec<usize> = (0..self.triggers.len()).filter(|&i| self.triggers[i].modes & self.mask != 0 && holds(&self.triggers[i])).collect();
         let mut out = Vec::new();
         let left: Vec<usize> = self.inside.iter().copied().filter(|i| !now.contains(i)).collect();
         for i in left {
@@ -1866,11 +2076,11 @@ impl Triggers {
             match self.stack.last() {
                 Some(&top) if top != self.last => {
                     if let Some(t) = self.inside.iter().map(|&j| &self.triggers[j]).find(|t| t.id == top) {
-                        out.extend(t.enter);
+                        out.extend(t.enter.clone());
                     }
                 }
                 Some(_) => {}
-                None => out.extend(self.triggers[i].exit),
+                None => out.extend(self.triggers[i].exit.clone()),
             }
             self.inside.retain(|&j| j != i);
         }
@@ -1880,7 +2090,7 @@ impl Triggers {
                 let t = &self.triggers[i];
                 self.stack.push(t.id);
                 self.last = t.id;
-                out.extend(t.enter);
+                out.extend(t.enter.clone());
             }
         }
         out
@@ -2009,7 +2219,40 @@ mod tests {
     }
 
     #[test]
+    fn replay_cameras_follow_the_bound_triggers() {
+        let t = riding(Vec3::new(1000.0, 0.0, 0.0), 1000.0);
+        let bound = camtrig::Bound { time: 0.0, distance: 400.0, fov: 0.3, height: 25.0, pitch: 0.0, ahead: 100.0, fixed_look: false, look: [0.0; 3], shape: camtrig::BoundShape::Point([0.0, 500.0, 300.0]) };
+        let mut c = Camera::new(MID, &t);
+        // Forced to the game's own (0x5D): with no trigger holding, the
+        // chosen camera; a bound trigger's request then makes the Bounded
+        // camera on its point, looking ahead of the hips.
+        c.debug_force(0x5D, &t);
+        assert_eq!((c.stack(), c.forced()), (vec![MID.id], Some(0x5D)));
+        c.request(&Request { id: 0x5B, rate: 1.0, bound: Some(bound.clone()) }, &t);
+        assert_eq!(c.stack(), vec![0x5B]);
+        let (eye, look, fov) = c.entries[0].algo.view();
+        assert_eq!((eye, look, fov), (Vec3::new(0.0, 500.0, 300.0), t.hips + Vec3::X * 100.0 + Vec3::Z * 25.0, 0.3));
+        // Forced to Far, a trigger's request is held but not made; back to
+        // 0x5D the held camera returns at once.
+        c.debug_force(0x3E, &t);
+        c.request(&Request { id: 0x5B, rate: 1.0, bound: Some(bound) }, &t);
+        assert_eq!(c.stack(), vec![0x3E]);
+        c.debug_force(0x5D, &t);
+        assert_eq!(c.stack(), vec![0x5B]);
+        // After 10 s on it in a play-back the chosen camera comes back.
+        let n = (0..700).position(|_| {
+            c.replay_time(true, false, &t);
+            c.stack() == vec![MID.id]
+        });
+        assert_eq!(n.map(|n| n / 60), Some(9));
+        // Released: the chosen, nothing forced.
+        c.debug_release(&t);
+        assert_eq!((c.stack(), c.forced()), (vec![MID.id], None));
+    }
+
+    #[test]
     fn triggers_push_and_pop() {
+        let pairs = |v: Vec<Request>| v.into_iter().map(|r| (r.id, r.rate)).collect::<Vec<_>>();
         use camtrig::{Action, Shape, Transform, Trigger as T, Triggers as B, Volume};
         let sphere = |x: f32, r: f32| Volume { shape: Shape::Sphere, at: Transform { pos: [x, 0.0, 0.0], rot: [0.0; 3], scale: [r; 3] } };
         let block = B {
@@ -2025,22 +2268,22 @@ mod tests {
             ],
         };
         let mut tr = Triggers::new(&block, 2);
-        assert_eq!(tr.step(Vec3::new(-2000.0, 0.0, 0.0)), []);
-        assert_eq!(tr.step(Vec3::new(-900.0, 0.0, 0.0)), [(0x3D, 1.0)]);
-        assert_eq!(tr.step(Vec3::new(450.0, 0.0, 0.0)), [(0x42, 1.0 / 60.0)]);
+        assert_eq!(pairs(tr.step(Vec3::new(-2000.0, 0.0, 0.0))), []);
+        assert_eq!(pairs(tr.step(Vec3::new(-900.0, 0.0, 0.0))), [(0x3D, 1.0)]);
+        assert_eq!(pairs(tr.step(Vec3::new(450.0, 0.0, 0.0))), [(0x42, 1.0 / 60.0)]);
         // Out of the small one with the big one still entered: the big
         // one's action again.
-        assert_eq!(tr.step(Vec3::new(800.0, 0.0, 0.0)), [(0x3D, 1.0)]);
+        assert_eq!(pairs(tr.step(Vec3::new(800.0, 0.0, 0.0))), [(0x3D, 1.0)]);
         // Out of the last: its own exit action (none).
-        assert_eq!(tr.step(Vec3::new(2000.0, 0.0, 0.0)), []);
+        assert_eq!(pairs(tr.step(Vec3::new(2000.0, 0.0, 0.0))), []);
         // Rotated ellipsoids: the first rotation turns about Z.
         let mut long = block.clone();
         long.triggers.truncate(1);
         long.triggers[0].volume.at.scale = [1000.0, 100.0, 100.0];
         long.triggers[0].volume.at.rot = [std::f32::consts::FRAC_PI_2, 0.0, 0.0];
         let mut tr = Triggers::new(&long, 2);
-        assert_eq!(tr.step(Vec3::new(500.0, 0.0, 0.0)), []);
-        assert_eq!(tr.step(Vec3::new(0.0, 500.0, 0.0)), [(0x3D, 1.0)]);
+        assert_eq!(pairs(tr.step(Vec3::new(500.0, 0.0, 0.0))), []);
+        assert_eq!(pairs(tr.step(Vec3::new(0.0, 500.0, 0.0))), [(0x3D, 1.0)]);
     }
 
     #[test]

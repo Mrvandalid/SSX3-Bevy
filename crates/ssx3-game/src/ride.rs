@@ -739,8 +739,8 @@ pub fn setup(
         was_resetting: false,
         log,
         camera: None,
-        triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
-        triggers_start: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty()),
+        triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)),
+        triggers_start: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)),
         begun: false,
         painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
@@ -751,7 +751,7 @@ pub fn setup(
         reseat: Vec::new(),
         free_ride,
         events: std::sync::Arc::new(EventWorld::new(w, location_names)),
-        second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty())))),
+        second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2))))),
         race_rng,
         wp_restarts: 0,
     });
@@ -781,7 +781,7 @@ impl EventWorld {
             courses: locations.into_iter().filter_map(|l| Some((l, ssx3_ride::line::course(w, l)?))).collect(),
             radars: w.radars.iter().cloned().collect(),
             locations: names,
-            triggers: w.camera_triggers.iter().map(|(l, t)| (*l, camera::Triggers::new(t, 2))).filter(|(_, t)| !t.is_empty()).collect(),
+            triggers: w.camera_triggers.iter().map(|(l, t)| (*l, camera::Triggers::new(t, 2))).collect(),
         }
     }
 }
@@ -1476,8 +1476,8 @@ impl ViewCamera<'_> {
                 if c.chosen != params {
                     c.choose(params, target);
                 }
-                for (id, rate) in self.triggers.as_mut().map(|t| t.step(target.root)).unwrap_or_default() {
-                    c.request(id, rate, target);
+                for r in self.triggers.as_mut().map(|t| t.step(target.root)).unwrap_or_default() {
+                    c.request(&r, target);
                 }
                 if restart {
                     c.restart_painter();
