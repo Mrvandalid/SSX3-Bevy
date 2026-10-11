@@ -1162,13 +1162,20 @@ impl Tricks {
         }
         // What the board needs of the tricks next step: the drawn rotation
         // (its axes in the air) and whether a grab forbids a rail.
-        // The share of the flip's axis eases toward the rates' diagonal as
-        // each pose in the air applies the rotation (`air_apply_rotation`).
-        if !board.grounded && !board.falling {
-            self.rotation.ease_share();
-        }
         self.tell_board(board);
         landing
+    }
+
+    /// The pose's part of the air's rotation (`rider_pose` in state 5,
+    /// `air_apply_rotation`, `0x134DD0`): the share of the flip's axis
+    /// eases toward the rates' diagonal by a thirtieth of the gap, and the
+    /// rotation is then drawn with the eased share, so the board takes it
+    /// before the pose.
+    pub fn pose_step(&mut self, board: &mut Board) {
+        if self.in_air_state(board) {
+            self.rotation.ease_share();
+            self.tell_board(board);
+        }
     }
 
     /// Whether the rider is in the air state (5), whose step
