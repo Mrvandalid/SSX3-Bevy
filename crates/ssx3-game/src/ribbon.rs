@@ -386,13 +386,13 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static RibbonPipelines, &'static Msaa);
+type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static RibbonPipelines, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
 fn ribbon_pass(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
     if ribbons.vertices.is_empty() {
         return;
     }
-    let (extracted, target, depth, ids, msaa) = view.into_inner();
+    let (extracted, target, depth, ids, msaa, camera) = view.into_inner();
     let (Some(alpha), Some(add)) = (pipeline_cache.get_render_pipeline(ids.0[0]), pipeline_cache.get_render_pipeline(ids.0[1])) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
@@ -410,6 +410,7 @@ fn ribbon_pass(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribb
         })
         .collect();
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("ribbons"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    crate::views::set_viewport(&mut pass, camera);
     pass.set_vertex_buffer(0, vertices.slice(..));
     pass.set_bind_group(0, &view_group, &[]);
     for (group, blend, range) in &groups {

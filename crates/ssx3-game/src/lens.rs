@@ -307,13 +307,13 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type LensView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static LensPipelineId, &'static Msaa);
+type LensView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static LensPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
 fn lens_pass(view: ViewQuery<LensView>, state: Res<ExtractedLens>, lens_pipeline: Res<LensPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
     if state.vertices.is_empty() {
         return;
     }
-    let (extracted, target, depth, id, msaa) = view.into_inner();
+    let (extracted, target, depth, id, msaa, camera) = view.into_inner();
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let Some(ids) = state.textures else { return };
     let Some(t) = ids.iter().map(|&id| images.get(id)).collect::<Option<Vec<_>>>() else { return };
@@ -329,6 +329,7 @@ fn lens_pass(view: ViewQuery<LensView>, state: Res<ExtractedLens>, lens_pipeline
         &BindGroupEntries::sequential((&t[0].texture_view, &t[1].texture_view, &t[2].texture_view, &t[3].texture_view, &t[4].texture_view, &t[0].sampler, depth.view())),
     );
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("lens"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    crate::views::set_viewport(&mut pass, camera);
     pass.set_vertex_buffer(0, vertices.slice(..));
     pass.set_bind_group(0, &view_group, &[]);
     pass.set_bind_group(1, &texture_group, &[]);

@@ -528,13 +528,13 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa);
+type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
 fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipeline: Res<SprayPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
     if spray.vertices.is_empty() {
         return;
     }
-    let (extracted, target, depth, id, msaa) = view.into_inner();
+    let (extracted, target, depth, id, msaa, camera) = view.into_inner();
     let (Some(alpha), Some(additive)) = (pipeline_cache.get_render_pipeline(id.0[0]), pipeline_cache.get_render_pipeline(id.0[1])) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     // The view's matrix and its projection's x and y scales.
@@ -552,6 +552,7 @@ fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipe
         .filter_map(|(add, image, range)| images.get(*image).map(|t| (*add, device.create_bind_group(Some("spray_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
         .collect();
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("spray"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    crate::views::set_viewport(&mut pass, camera);
     pass.set_vertex_buffer(0, vertices.slice(..));
     pass.set_bind_group(0, &view_group, &[]);
     for (add, group, range) in &groups {

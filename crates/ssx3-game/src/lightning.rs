@@ -136,6 +136,8 @@ pub struct FlashUniform {
     colour: Vec4,
     enabled: u32,
     pad: UVec3,
+    /// The view's rectangle (`crate::views::view_rect`).
+    rect: Vec4,
 }
 
 impl SyncComponent for LightningFlash {
@@ -143,14 +145,15 @@ impl SyncComponent for LightningFlash {
 }
 
 impl ExtractComponent for LightningFlash {
-    type QueryData = &'static LightningFlash;
+    type QueryData = (&'static LightningFlash, Option<&'static Camera>);
     type QueryFilter = With<Camera3d>;
     type Out = FlashUniform;
 
-    fn extract_component(item: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+    fn extract_component((item, camera): QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+        let rect = crate::views::view_rect(camera);
         Some(match &item.0 {
-            Some(f) => FlashUniform { colour: Vec4::new(f.rgb[0] as f32, f.rgb[1] as f32, f.rgb[2] as f32, f.alpha as f32), enabled: 1, pad: UVec3::ZERO },
-            None => FlashUniform { colour: Vec4::ZERO, enabled: 0, pad: UVec3::ZERO },
+            Some(f) => FlashUniform { colour: Vec4::new(f.rgb[0] as f32, f.rgb[1] as f32, f.rgb[2] as f32, f.alpha as f32), enabled: 1, pad: UVec3::ZERO, rect },
+            None => FlashUniform { colour: Vec4::ZERO, enabled: 0, pad: UVec3::ZERO, rect },
         })
     }
 }

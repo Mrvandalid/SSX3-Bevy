@@ -60,12 +60,27 @@ pub(crate) struct Cell {
     pub patches: Vec<usize>,
     pub normals: bool,
     built: Vec<(usize, Lod)>,
+    /// Split screen: the cell's copy's mesh, which the second view draws
+    /// at the counts its own eye chooses, and its patches finer than 4 × 4.
+    copy: Option<(Handle<Mesh>, Built)>,
 }
 
 impl Cell {
     pub fn new(mesh: Handle<Mesh>, patches: Vec<usize>, normals: bool) -> Self {
-        Cell { mesh, patches, normals, built: Vec::new() }
+        Cell { mesh, patches, normals, built: Vec::new(), copy: None }
     }
+}
+
+/// A cell's patches finer than 4 × 4 as its mesh was last built.
+type Built = Vec<(usize, Lod)>;
+
+/// The counts one view's eye chose: its eye, the patches finer than 4 × 4,
+/// the cells last built with one.
+#[derive(Default)]
+struct Counts {
+    eye: Option<[f32; 3]>,
+    lods: HashMap<usize, Lod>,
+    active: Vec<usize>,
 }
 
 /// The terrain's cells and this frame's tessellation.
@@ -77,12 +92,10 @@ pub(crate) struct TerrainTess {
     /// The patches by the squares of the ground ([`SQUARE`]) their boxes
     /// overlap.
     squares: HashMap<(i32, i32), Vec<u32>>,
-    /// The eye this frame's counts were chosen from.
-    eye: Option<[f32; 3]>,
-    /// This frame's counts of every patch finer than 4 × 4.
-    lods: HashMap<usize, Lod>,
-    /// The cells last built with a patch finer than 4 × 4.
-    active: Vec<usize>,
+    /// The first view's counts this frame (the eye, the patches finer than
+    /// 4 × 4, the cells built with one), and the second view's.
+    counts: Counts,
+    counts2: Counts,
     /// The patches by the octree's cells (each node's patch list, `+0x24`).
     tree: Octree<u32>,
     /// This frame's lists.
@@ -92,6 +105,22 @@ pub(crate) struct TerrainTess {
     /// The terrain materials' `hidden` buffer, and the bits last put in it.
     hidden: Handle<ShaderBuffer>,
     bits: Vec<u32>,
+    /// Split screen's second view (`crate::views`): its own lists and the
+    /// `hidden` buffer of the terrain's copies it draws.
+    pub(crate) second: Option<ViewLists>,
+}
+
+/// A second view's frame lists and the bits put in its `hidden` buffer.
+pub(crate) struct ViewLists {
+    pub lists: Lists,
+    pub hidden: Handle<ShaderBuffer>,
+    bits: Vec<u32>,
+}
+
+impl ViewLists {
+    pub fn new(hidden: Handle<ShaderBuffer>) -> Self {
+        ViewLists { lists: Lists::default(), hidden, bits: Vec::new() }
+    }
 }
 
 /// The side of the squares the patches are found by (cm): 50 m.
@@ -138,7 +167,16 @@ impl TerrainTess {
 
     /// Patch `k`'s tessellation this frame.
     pub fn lod(&self, k: usize) -> Lod {
-        self.lods.get(&k).copied().unwrap_or(Lod::COARSEST)
+        self.counts.lods.get(&k).copied().unwrap_or(Lod::COARSEST)
+    }
+
+    /// Gives the cell drawn with `mesh` its copy for the second view, `copy`
+    /// (as the cell's mesh is now); whether there is such a cell.
+    pub(crate) fn set_copy(&mut self, mesh: AssetId<Mesh>, copy: Handle<Mesh>) -> bool {
+        let Some(cell) = self.cells.iter_mut().find(|c| c.mesh.id() == mesh) else { return false };
+        cell.copy = Some((copy, cell.built.clone()));
+        self.counts2.eye = None;
+        true
     }
 }
 
@@ -187,21 +225,37 @@ pub(crate) fn eye(camera: &GlobalTransform) -> [f32; 3] {
     [v.x * 100.0, -v.z * 100.0, v.y * 100.0]
 }
 
-/// This frame's counts for the patches near the camera, and every cell
-/// whose patches' counts differ from its mesh's built again.
-fn retessellate(cameras: Query<&GlobalTransform, crate::views::MainView>, terrain: Option<Res<crate::trail::Terrain>>, tess: Option<ResMut<TerrainTess>>, mut meshes: ResMut<Assets<Mesh>>) {
+/// This frame's counts for the patches near each view's camera, and every
+/// cell whose patches' counts differ from its mesh's built again: the first
+/// view's cells, and in split screen the second's copies by its own eye
+/// (`patch_lod_begin` runs in each view's draw).
+fn retessellate(cameras: Query<&GlobalTransform, crate::views::MainView>, second: Query<(&Camera, &GlobalTransform), With<crate::views::SecondView>>, terrain: Option<Res<crate::trail::Terrain>>, tess: Option<ResMut<TerrainTess>>, mut meshes: ResMut<Assets<Mesh>>) {
     let (Some(terrain), Some(mut tess)) = (terrain, tess) else { return };
-    let Some(eye) = cameras.iter().next().map(eye) else { return };
-    if tess.eye == Some(eye) {
+    let TerrainTess { cells, cell_of, squares, counts, counts2, .. } = &mut *tess;
+    if let Some(eye) = cameras.iter().next().map(eye) {
+        tessellate(&terrain, cells, cell_of, squares, counts, eye, false, &mut meshes);
+    }
+    if let Some(eye) = second.iter().find(|(c, _)| c.is_active).map(|(_, g)| eye(g))
+        && cells.iter().any(|c| c.copy.is_some())
+    {
+        tessellate(&terrain, cells, cell_of, squares, counts2, eye, true, &mut meshes);
+    }
+}
+
+/// One view's counts from `eye`, its cells (or with `copies` their copies)
+/// built again where they changed.
+#[allow(clippy::too_many_arguments)]
+fn tessellate(terrain: &crate::trail::Terrain, cells: &mut [Cell], cell_of: &[u32], squares: &HashMap<(i32, i32), Vec<u32>>, counts: &mut Counts, eye: [f32; 3], copies: bool, meshes: &mut Assets<Mesh>) {
+    if counts.eye == Some(eye) {
         return;
     }
-    tess.eye = Some(eye);
+    counts.eye = Some(eye);
     // How far across the ground a patch's box may lie and still have an
     // edge finer than 4: an edge gets 6 when its corners' squared distances
     // add up to at most near² + far², so one corner within that root
     // (153 m). A metre spare.
     let reach = (LOD_NEAR * LOD_NEAR + LOD_FAR * LOD_FAR).sqrt() + 100.0;
-    let TerrainTess { cells, cell_of, squares, lods, active, .. } = &mut *tess;
+    let Counts { lods, active, .. } = counts;
     lods.clear();
     let mut touched = std::mem::take(active);
     let (lo, hi) = (square(eye[0] - reach, eye[1] - reach), square(eye[0] + reach, eye[1] + reach));
@@ -228,13 +282,36 @@ fn retessellate(cameras: Query<&GlobalTransform, crate::views::MainView>, terrai
         if !finer.is_empty() {
             active.push(c);
         }
-        if finer != cell.built {
+        let (mesh, built) = if copies {
+            match cell.copy.as_mut() {
+                Some((m, b)) => (&*m, b),
+                None => continue,
+            }
+        } else {
+            (&cell.mesh, &mut cell.built)
+        };
+        if finer != *built {
             let lod = |k: usize| lods.get(&k).copied().unwrap_or(Lod::COARSEST);
             let (m, _) = cell_mesh(cell.patches.iter().filter_map(|&k| Some((k, terrain.0.patch(k)?, lod(k)))), cell.normals);
-            let _ = meshes.insert(&cell.mesh, m);
-            cell.built = finer;
+            let _ = meshes.insert(mesh, m);
+            *built = finer;
         }
     }
+}
+
+/// The `hidden` buffer's bits for `lists` (`words` words): the patches
+/// past their list's limit or behind an occluder.
+fn hidden_bits(lists: &Lists, words: usize) -> Vec<u32> {
+    let mut bits = vec![0_u32; words];
+    for &k in lists.over.iter().chain(&lists.occluded) {
+        bits[k as usize >> 5] |= 1 << (k & 31);
+    }
+    bits
+}
+
+/// The patch count's words in a `hidden` buffer.
+pub(crate) fn hidden_words(tess: &TerrainTess) -> usize {
+    tess.bits.len()
 }
 
 /// This frame's lists for the view drawn (`crate::in_view`'s, with its
@@ -259,15 +336,24 @@ fn file_lists(
     let started = std::time::Instant::now();
     let drawn = |p: &Patch| stream.as_ref().is_none_or(|s| s.streaming.cache.patch_drawn(p.stream.0, p.stream.1));
     tess.lists = patch_lists::file(&tess.tree, |k| terrain.0.patch(k as usize), drawn, &v, &view.0);
+    // The second view's, filed for its own camera into its copies' buffer.
+    let words = tess.bits.len();
+    if let (Some(second), Some((o, v2))) = (tess.second.as_mut(), view.2.as_ref()) {
+        second.lists = patch_lists::file(&tess.tree, |k| terrain.0.patch(k as usize), drawn, v2, o);
+        let bits = hidden_bits(&second.lists, words);
+        if bits != second.bits {
+            if let Some(mut buffer) = buffers.get_mut(&second.hidden) {
+                buffer.data = Some(bits.iter().flat_map(|b| b.to_le_bytes()).collect());
+            }
+            second.bits = bits;
+        }
+    }
     for (l, list) in tess.lists.lists.iter().enumerate() {
         for f in list {
             tess.listed[f.patch as usize] = l as u8;
         }
     }
-    let mut bits = vec![0_u32; tess.bits.len()];
-    for &k in tess.lists.over.iter().chain(&tess.lists.occluded) {
-        bits[k as usize >> 5] |= 1 << (k & 31);
-    }
+    let bits = hidden_bits(&tess.lists, tess.bits.len());
     if bits != tess.bits {
         if let Some(mut buffer) = buffers.get_mut(&tess.hidden) {
             buffer.data = Some(bits.iter().flat_map(|b| b.to_le_bytes()).collect());

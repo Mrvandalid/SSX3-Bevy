@@ -24,7 +24,10 @@
 //! the right half of the window; the HUD's camera still covers the whole
 //! window, as the game's HUD is drawn over the whole frame.
 
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::Viewport;
+use bevy::camera::visibility::RenderLayers;
+use bevy::render::storage::ShaderBuffer;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
@@ -70,6 +73,14 @@ pub(crate) fn mp_riders(you: &str, rider2: &str, mut rng: Rand) -> Vec<String> {
     let slots = ssx3_ride::multiplayer::seat([id(you), id(rider2)], &mut rng);
     let ai = slots[ssx3_ride::multiplayer::PLAYERS..ssx3_ride::multiplayer::RIDERS].iter().map(|&c| crate::frontend::RIDERS[c.clamp(0, 9) as usize].to_string());
     [you.to_string(), rider2.to_string()].into_iter().chain(ai).collect()
+}
+
+/// The human players a race from `setup` has: two in Multiplayer's race
+/// (handler 8; its trick events, handler 9, aren't ported, and a trace's
+/// replay is one player's), else one.
+pub(crate) fn players(args: &crate::Args, setup: &crate::mode::RaceSetup) -> usize {
+    let race = setup.event(args).is_none_or(|e| e.1 == ssx3_ride::event::kind::RACE);
+    if setup.players(args) == 2 && args.trace.is_none() && race { 2 } else { 1 }
 }
 
 /// Player 2's side of the race (`crate::ride::Ride::second`): its camera
@@ -119,6 +130,28 @@ impl Second {
     }
 }
 
+/// A camera's view on its target for the full-screen passes (the fog, the
+/// glow, the tint, the lightning's flash): its viewport's corners in pixels
+/// (x0, y0, x1, y1), or everything without one. With two views each pass
+/// is its view's alone, as the game runs them per view.
+pub fn view_rect(camera: Option<&Camera>) -> Vec4 {
+    match camera.and_then(|c| c.viewport.as_ref()) {
+        Some(v) => {
+            let (p, s) = (v.physical_position.as_vec2(), v.physical_size.as_vec2());
+            Vec4::new(p.x, p.y, p.x + s.x, p.y + s.y)
+        }
+        None => Vec4::new(0.0, 0.0, f32::MAX, f32::MAX),
+    }
+}
+
+/// A geometry pass drawn into a view's part of the target: its viewport
+/// (none with one view), as Bevy's own passes set it.
+pub fn set_viewport(pass: &mut bevy::render::render_phase::TrackedRenderPass, camera: Option<&bevy::render::camera::ExtractedCamera>) {
+    if let Some(v) = camera.and_then(|c| c.viewport.as_ref()) {
+        pass.set_camera_viewport(v);
+    }
+}
+
 /// The views drawn: 2 while the split screen is on.
 pub(crate) fn count(ride: &crate::ride::Ride) -> usize {
     ride.second.as_ref().map_or(1, |s| s.views)
@@ -139,7 +172,8 @@ pub struct ViewsPlugin;
 
 impl Plugin for ViewsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ExtractComponentPlugin::<SecondView>::default()).add_systems(Update, place_views.in_set(crate::ride::RideFrame).after(crate::ride::chase_camera).in_set(crate::mode::RaceSystems));
+        app.add_plugins(ExtractComponentPlugin::<SecondView>::default()).add_systems(Update, (place_views, split_terrain).chain().in_set(crate::ride::RideFrame).after(crate::ride::chase_camera).in_set(crate::mode::RaceSystems))
+            .add_systems(PostUpdate, split_sky.before(bevy::transform::TransformSystems::Propagate).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -178,11 +212,14 @@ fn place_views(
         commands.spawn((
             Camera3d::default(),
             crate::gs::gs_compositing(),
-            Camera { is_active: false, ..default() },
+            // Drawn before player 1's (a camera order of its own), into the
+            // right half (`place_views`).
+            Camera { is_active: false, order: -1, ..default() },
             crate::projection::viewer(300.0),
             Tonemapping::None,
             Transform::default(),
             SecondView,
+            RenderLayers::from_layers(&[0, TERRAIN_LAYERS[1]]),
         ));
         return;
     };
@@ -199,6 +236,121 @@ fn place_views(
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
     crate::projection::set(&mut projection, vertical_fov(c.fov, s.views), c.near / 100.0, c.far / 100.0);
+}
+
+/// The render layers of the terrain and the sky each view draws: player
+/// 1's camera the terrain's cells and the sky, player 2's their copies.
+const TERRAIN_LAYERS: [usize; 2] = [21, 22];
+
+/// A terrain cell's copy for the second view.
+#[derive(Component)]
+struct TerrainCopy;
+
+/// The terrain for each view: the game files each view's patches by its own
+/// cull and draws them through its own lists (`world_draw_view_cull`,
+/// `0x22ADC8`, per view in the GameModule's draw), so a patch past a list's
+/// limit or behind an occluder in one view may be drawn in the other. The
+/// patches left out are a bit each in a `hidden` buffer the terrain's
+/// materials read (`crate::tess`); with two views each cell gets a copy
+/// whose material reads the second view's buffer and whose mesh is
+/// tessellated by the second view's eye (`patch_lod_begin` in each view's
+/// draw), the cells drawn by player 1's camera alone and the copies by
+/// player 2's.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn split_terrain(
+    mut commands: Commands,
+    ride: Option<Res<crate::ride::Ride>>,
+    tess: Option<ResMut<crate::tess::TerrainTess>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cells: Query<(Entity, &Mesh3d, &MeshMaterial3d<crate::gs::TerrainMaterial>, &crate::stream::Streamed, &Visibility), (Without<TerrainCopy>, Without<RenderLayers>)>,
+    main: Query<Entity, (MainView, Without<RenderLayers>)>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut made: Local<crate::mode::Fresh<std::collections::HashMap<AssetId<crate::gs::TerrainMaterial>, Handle<crate::gs::TerrainMaterial>>>>,
+) {
+    let made = made.get(&race_epoch);
+    if ride.is_none_or(|r| r.second.is_none()) {
+        return;
+    }
+    let Some(mut tess) = tess else { return };
+    if tess.second.is_none() {
+        let words = crate::tess::hidden_words(&tess);
+        let hidden = buffers.add(ShaderBuffer::new(&vec![0_u8; words * 4], RenderAssetUsages::default()));
+        tess.second = Some(crate::tess::ViewLists::new(hidden));
+    }
+    let Some(hidden) = tess.second.as_ref().map(|s| s.hidden.clone()) else { return };
+    for e in &main {
+        commands.entity(e).insert(RenderLayers::from_layers(&[0, TERRAIN_LAYERS[0]]));
+    }
+    for (e, mesh, material, streamed, visibility) in &cells {
+        let copy = match made.get(&material.0.id()) {
+            Some(h) => h.clone(),
+            None => {
+                let Some(m) = materials.get(&material.0).cloned() else { continue };
+                let h = materials.add(crate::gs::TerrainMaterial { hidden: hidden.clone(), ..m });
+                made.insert(material.0.id(), h.clone());
+                h
+            }
+        };
+        // Its own mesh, tessellated by the second view's eye (`crate::tess`).
+        let Some(m) = meshes.get(&mesh.0).cloned() else { continue };
+        let copy_mesh = meshes.add(m);
+        if !tess.set_copy(mesh.0.id(), copy_mesh.clone()) {
+            continue;
+        }
+        commands.entity(e).insert(RenderLayers::layer(TERRAIN_LAYERS[0]));
+        commands.spawn((Mesh3d(copy_mesh), MeshMaterial3d(copy), *visibility, *streamed, RenderLayers::layer(TERRAIN_LAYERS[1]), TerrainCopy));
+    }
+}
+
+/// A sky's copy for the second view, by the sky it copies; and the mark of
+/// a sky copied.
+#[derive(Component)]
+struct SkyCopy(Entity);
+#[derive(Component)]
+struct SkyCopied;
+
+/// The sky for each view: the `SkyBox` draws its dome at the camera of the
+/// view being drawn (`skybox_draw`, `0x3535D8`, per view in the GameModule's
+/// draw; `crate::sky`), so with two views each sky gets a copy at player
+/// 2's camera, the sky drawn by player 1's camera alone and the copy by
+/// player 2's, shown as the sky is.
+#[allow(clippy::type_complexity)]
+fn split_sky(
+    mut commands: Commands,
+    ride: Option<Res<crate::ride::Ride>>,
+    skies: Query<(Entity, &crate::sky::Sky, &Transform, &Visibility, &Children), Without<SkyCopied>>,
+    shown: Query<&Visibility, (With<crate::sky::Sky>, Without<SkyCopy>)>,
+    parts: Query<(&Mesh3d, &MeshMaterial3d<crate::gs::SkyMaterial>)>,
+    second: Query<&Transform, (With<SecondView>, Without<SkyCopy>)>,
+    mut copies: Query<(&SkyCopy, &mut Transform, &mut Visibility), (Without<crate::sky::Sky>, Without<SecondView>)>,
+) {
+    if ride.is_none_or(|r| r.second.is_none()) {
+        return;
+    }
+    for (e, sky, t, v, children) in &skies {
+        let root = commands.spawn((*t, *v, SkyCopy(e))).id();
+        for &child in children {
+            let Ok((mesh, material)) = parts.get(child) else { continue };
+            commands.entity(child).insert(RenderLayers::layer(TERRAIN_LAYERS[0]));
+            let copy = commands.spawn((mesh.clone(), material.clone(), bevy::camera::visibility::NoFrustumCulling, RenderLayers::layer(TERRAIN_LAYERS[1]))).id();
+            commands.entity(root).add_child(copy);
+        }
+        commands.entity(e).insert(SkyCopied);
+        info!("sky: location {}'s copy for the second view", sky.0);
+    }
+    let eye = second.iter().next().map(|t| t.translation);
+    for (c, mut t, mut v) in &mut copies {
+        if let Some(eye) = eye {
+            t.translation = eye;
+        }
+        if let Ok(want) = shown.get(c.0)
+            && *v != *want
+        {
+            *v = *want;
+        }
+    }
 }
 
 #[cfg(test)]

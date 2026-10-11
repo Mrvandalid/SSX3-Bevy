@@ -81,7 +81,7 @@ fn load(
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
     // What the draw test streams by (`crate::stream`): a race's event's
     // locations, looking round every location.
-    if let Some(stream) = crate::stream::load(std::path::Path::new(&args.world), &bytes, setup.location) {
+    if let Some(stream) = crate::stream::load(std::path::Path::new(&args.world), &bytes, setup.location, crate::views::players(&args, &setup)) {
         commands.insert_race_resource(stream);
     }
 
@@ -197,11 +197,11 @@ fn load(
         Some(t) => crate::trace_view::racer_names(&t.rows, &you),
         // Multiplayer's race (handler 8): the two players, then the four AI
         // riders `gmhandler_mp_seat` seats (`crate::views::mp_riders`).
-        None if trick.is_none() && heats.is_none() && !free_ride && setup.players(&args) == 2 => crate::views::mp_riders(&you, &setup.rider2(&args), race_rng),
+        None if trick.is_none() && heats.is_none() && !free_ride && crate::views::players(&args, &setup) == 2 => crate::views::mp_riders(&you, &setup.rider2(&args), race_rng),
         None => crate::ride::event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
-    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, heats, game_rand, &career, free_ride, setup.players(&args), race_rng) {
+    let riding = setup.location.and_then(|location| match crate::ride::setup(&mut commands, &mut meshes, &mut rider_materials, &mut images, &w, &args, location, &racers, trace.clone(), setup.rules(&args), trick, heats, game_rand, &career, free_ride, crate::views::players(&args, &setup), race_rng) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

@@ -217,11 +217,11 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
     }
 }
 
-fn splash_pass(view: ViewQuery<(&'static ViewTarget, &'static SplashPipelineId)>, splash: Res<ExtractedSplash>, splash_pipeline: Res<SplashPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+fn splash_pass(view: ViewQuery<(&'static ViewTarget, &'static SplashPipelineId, Option<&'static bevy::render::camera::ExtractedCamera>)>, splash: Res<ExtractedSplash>, splash_pipeline: Res<SplashPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
     if splash.vertices.is_empty() {
         return;
     }
-    let (target, id) = view.into_inner();
+    let (target, id, camera) = view.into_inner();
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let device = ctx.render_device().clone();
     let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("splash_vertices"), contents: &bytes(splash.vertices.as_flattened()), usage: BufferUsages::VERTEX });
@@ -235,6 +235,7 @@ fn splash_pass(view: ViewQuery<(&'static ViewTarget, &'static SplashPipelineId)>
         })
         .collect();
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("splash"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    crate::views::set_viewport(&mut pass, camera);
     pass.set_render_pipeline(pipeline);
     pass.set_vertex_buffer(0, vertices.slice(..));
     for (group, range) in &groups {

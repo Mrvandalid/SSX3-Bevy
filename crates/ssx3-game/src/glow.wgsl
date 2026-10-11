@@ -10,6 +10,9 @@ struct Glow {
     // frame FIX, enabled
     b: vec4<f32>,
     strengths: vec4<f32>,
+    // The view's rectangle (x0, y0, x1, y1): in split screen the add-backs
+    // are the view's alone (`crate::views`).
+    rect: vec4<f32>,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -110,6 +113,9 @@ fn add_back(frame: vec3<f32>, t: texture_2d<f32>, strength: f32, p: vec2<f32>, s
 fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let p = floor(in.position.xy);
     let c = textureLoad(source, vec2<i32>(p), 0);
+    if (p.x < glow.rect.x || p.y < glow.rect.y || p.x >= glow.rect.z || p.y >= glow.rect.w) {
+        return c;
+    }
     let size = vec2<f32>(textureDimensions(source));
     var frame = round(clamp((c.rgb), vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0);
     frame = add_back(frame, level0, glow.strengths.x, p, size);

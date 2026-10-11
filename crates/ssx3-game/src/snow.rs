@@ -263,13 +263,13 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa);
+type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
 fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
     if snow.vertices.is_empty() {
         return;
     }
-    let (extracted, target, depth, id, msaa) = view.into_inner();
+    let (extracted, target, depth, id, msaa, camera) = view.into_inner();
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let Some(texture) = snow.texture.and_then(|id| images.get(id)) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
@@ -284,6 +284,7 @@ fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline:
     let layout = if msaa.samples() > 1 { &snow_pipeline.texture_layout_msaa } else { &snow_pipeline.texture_layout };
     let texture_group = device.create_bind_group(Some("snow_texture"), &pipeline_cache.get_bind_group_layout(layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler, depth.view())));
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("snowfall"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    crate::views::set_viewport(&mut pass, camera);
     pass.set_vertex_buffer(0, vertices.slice(..));
     pass.set_bind_group(0, &view_group, &[]);
     pass.set_bind_group(1, &texture_group, &[]);

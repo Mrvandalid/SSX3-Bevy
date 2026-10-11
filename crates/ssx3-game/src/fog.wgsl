@@ -13,8 +13,16 @@ struct Fog {
     finite: u32,
     enabled: u32,
     pad: vec2<u32>,
+    rect: vec4<f32>,
     alpha: array<vec4<u32>, 64>,
 }
+
+// In split screen the pass is the view's alone: its pixels outside the
+// view's rectangle (x0, y0, x1, y1) pass through (`crate::views`).
+fn outside_view(p: vec2<f32>, r: vec4<f32>) -> bool {
+    return p.x < r.x || p.y < r.y || p.x >= r.z || p.y >= r.w;
+}
+
 
 @group(0) @binding(0) var screen_texture: texture_2d<f32>;
 #ifdef MULTISAMPLED
@@ -28,6 +36,9 @@ struct Fog {
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let xy = vec2<i32>(in.position.xy);
     let c = textureLoad(screen_texture, xy, 0);
+    if (outside_view(in.position.xy, fog.rect)) {
+        return c;
+    }
     let depth = textureLoad(depth_texture, xy, 0);
     // The view distance (cm): reversed depth, 1 at the near plane, 0 at the
     // far one (or at infinity).

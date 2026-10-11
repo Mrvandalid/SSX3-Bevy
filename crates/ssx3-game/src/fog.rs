@@ -141,6 +141,8 @@ pub struct FogUniform {
     finite: u32,
     enabled: u32,
     pad: UVec2,
+    /// The view's rectangle (`crate::views::view_rect`).
+    rect: Vec4,
     alpha: [UVec4; 64],
 }
 
@@ -149,11 +151,11 @@ impl SyncComponent for DepthFog {
 }
 
 impl ExtractComponent for DepthFog {
-    type QueryData = &'static DepthFog;
+    type QueryData = (&'static DepthFog, Option<&'static Camera>);
     type QueryFilter = With<Camera3d>;
     type Out = FogUniform;
 
-    fn extract_component(item: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+    fn extract_component((item, camera): QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
         let mut alpha = [UVec4::ZERO; 64];
         let (colour, enabled) = match &item.clut {
             Some(clut) => {
@@ -165,7 +167,7 @@ impl ExtractComponent for DepthFog {
             None => (Vec4::ZERO, 0),
         };
         let p = item.projection.unwrap_or(FogProjection { m22: 0.0, m32: 0.0 });
-        Some(FogUniform { colour, m22: p.m22, m32: p.m32, near: item.near, far: item.far, finite: u32::from(item.finite), enabled, pad: UVec2::ZERO, alpha })
+        Some(FogUniform { colour, m22: p.m22, m32: p.m32, near: item.near, far: item.far, finite: u32::from(item.finite), enabled, pad: UVec2::ZERO, rect: crate::views::view_rect(camera), alpha })
     }
 }
 

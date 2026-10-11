@@ -87,6 +87,8 @@ pub struct TintUniform {
     add: Vec4,
     enabled: u32,
     pad: UVec3,
+    /// The view's rectangle (`crate::views::view_rect`).
+    rect: Vec4,
 }
 
 impl SyncComponent for ScreenTint {
@@ -94,15 +96,16 @@ impl SyncComponent for ScreenTint {
 }
 
 impl ExtractComponent for ScreenTint {
-    type QueryData = &'static ScreenTint;
+    type QueryData = (&'static ScreenTint, Option<&'static Camera>);
     type QueryFilter = With<Camera3d>;
     type Out = TintUniform;
 
-    fn extract_component(item: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+    fn extract_component((item, camera): QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+        let rect = crate::views::view_rect(camera);
         let colour = |c: [u32; 3]| Vec4::new(c[0] as f32, c[1] as f32, c[2] as f32, 0.0);
         Some(match &item.0 {
-            Some(t) => TintUniform { multiply: colour(t.multiply), add: colour(t.add), enabled: 1, pad: UVec3::ZERO },
-            None => TintUniform { multiply: Vec4::ZERO, add: Vec4::ZERO, enabled: 0, pad: UVec3::ZERO },
+            Some(t) => TintUniform { multiply: colour(t.multiply), add: colour(t.add), enabled: 1, pad: UVec3::ZERO, rect },
+            None => TintUniform { multiply: Vec4::ZERO, add: Vec4::ZERO, enabled: 0, pad: UVec3::ZERO, rect },
         })
     }
 }

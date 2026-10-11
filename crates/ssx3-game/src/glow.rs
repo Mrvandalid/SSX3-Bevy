@@ -87,6 +87,8 @@ pub struct GlowUniform {
     a: Vec4,
     b: Vec4,
     strengths: Vec4,
+    /// The view's rectangle (`crate::views::view_rect`).
+    rect: Vec4,
 }
 
 impl SyncComponent for LightGlow {
@@ -94,19 +96,21 @@ impl SyncComponent for LightGlow {
 }
 
 impl ExtractComponent for LightGlow {
-    type QueryData = &'static LightGlow;
+    type QueryData = (&'static LightGlow, Option<&'static Camera>);
     type QueryFilter = With<Camera3d>;
     type Out = GlowUniform;
 
-    fn extract_component(item: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+    fn extract_component((item, camera): QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
         let f = |v: u32| v as f32;
+        let rect = crate::views::view_rect(camera);
         Some(match &item.0 {
             Some(g) => GlowUniform {
                 a: Vec4::new(f(g.shrink), f(g.threshold), f(g.threshold_fix), f(g.tap)),
                 b: Vec4::new(f(g.frame_fix), 1.0, 0.0, 0.0),
                 strengths: Vec4::from_array(g.strengths.map(f)),
+                rect,
             },
-            None => GlowUniform { a: Vec4::ZERO, b: Vec4::ZERO, strengths: Vec4::ZERO },
+            None => GlowUniform { a: Vec4::ZERO, b: Vec4::ZERO, strengths: Vec4::ZERO, rect },
         })
     }
 }

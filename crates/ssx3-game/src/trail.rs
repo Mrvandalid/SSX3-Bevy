@@ -361,13 +361,13 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the passes read of a view.
-type TrailView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static TrailPipelines);
+type TrailView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static TrailPipelines, Option<&'static bevy::render::camera::ExtractedCamera>);
 
 fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pipeline: Res<TrailPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
     if trails.vertices.is_empty() {
         return;
     }
-    let (extracted, target, depth, ids) = view.into_inner();
+    let (extracted, target, depth, ids, camera) = view.into_inner();
     let get = |k: usize| pipeline_cache.get_render_pipeline(ids.0[k]);
     let (Some(clear), Some(mark), Some(punch), Some(faces), Some(face_depth)) = (get(0), get(1), get(2), get(3), get(4)) else { return };
     let Some(texture) = trails.texture.and_then(|id| images.get(id)) else { return };
@@ -388,6 +388,7 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
             depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
             ..default()
         });
+        crate::views::set_viewport(&mut pass, camera);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_bind_group(0, &view_group, &[]);
         pass.set_render_pipeline(clear);
@@ -397,6 +398,7 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
     }
     {
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("trail_punch"), color_attachments: &[], depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)), ..default() });
+        crate::views::set_viewport(&mut pass, camera);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_bind_group(0, &view_group, &[]);
         pass.set_bind_group(1, &mask_group, &[]);
@@ -410,6 +412,7 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
             depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
             ..default()
         });
+        crate::views::set_viewport(&mut pass, camera);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_bind_group(0, &view_group, &[]);
         pass.set_bind_group(1, &texture_group, &[]);
@@ -418,6 +421,7 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
     }
     {
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("trail_depth"), color_attachments: &[], depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)), ..default() });
+        crate::views::set_viewport(&mut pass, camera);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_bind_group(0, &view_group, &[]);
         pass.set_render_pipeline(face_depth);

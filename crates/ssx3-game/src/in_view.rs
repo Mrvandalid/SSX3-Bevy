@@ -85,9 +85,10 @@ pub struct Curtains(pub Vec<(u8, Curtain)>);
 
 /// The occluders `occluder_select` picked this frame for the view drawn,
 /// and that view (none without an active camera): the terrain's lists
-/// (`crate::tess`) are filed for it.
+/// (`crate::tess`) are filed for it. In split screen the second view's
+/// too (`crate::views`): the game culls and draws each view with its own.
 #[derive(Resource, Default)]
-pub struct ViewOccluders(pub Occluders, pub Option<View>);
+pub struct ViewOccluders(pub Occluders, pub Option<View>, pub Option<(Occluders, View)>);
 
 /// Where an instance sits in the world's octree for the occluders' walk:
 /// its root's cell and its own (`octree_key` of its box), and its sphere
@@ -103,12 +104,17 @@ pub struct Occludable {
 /// (shown by `crate::world`'s `hide_scripted` this frame) is dropped when
 /// its cell's walk or its own sphere puts it inside an occluder
 /// (`world_octree_cull` `0x22A820`, VU0 routines 297 and 387).
+/// In split screen an instance is shared by both views' cameras: it is
+/// dropped only when each view's occluders drop it (what one view's
+/// curtains hide lies behind the ground in that view).
 fn occlude_instances(occluders: Res<ViewOccluders>, mut instances: Query<(&Occludable, &mut Visibility)>) {
     if occluders.0.is_empty() {
         return;
     }
+    let second = occluders.2.as_ref().map(|(o, _)| o);
     for (o, mut v) in &mut instances {
-        if *v != Visibility::Hidden && occluders.0.hides_object(o.root, o.cell, o.sphere.truncate(), o.sphere.w) {
+        let hides = |occ: &Occluders| occ.hides_object(o.root, o.cell, o.sphere.truncate(), o.sphere.w);
+        if *v != Visibility::Hidden && hides(&occluders.0) && second.is_none_or(|s| !s.is_empty() && hides(s)) {
             *v = Visibility::Hidden;
         }
     }
@@ -120,6 +126,24 @@ fn pick(v: &View, curtains: &Curtains, stream: Option<&crate::stream::WorldStrea
     let loaded = |l: u8| stream.is_none_or(|s| s.streaming.cache.location_is_loaded(usize::from(l)));
     let (lo, hi) = ssx3_fx::occluder::view_box(v);
     Occluders::select(curtains.0.iter().filter(|(l, _)| loaded(*l)).map(|(_, c)| c), v, lo, hi)
+}
+
+/// The view a camera draws with: its place and axes, its planes
+/// (`crate::projection::planes`: the vertical field of view, the aspect
+/// ratio, near and far, metres), the window's scales and the letterbox's
+/// crop of the height.
+fn view_of(place: &GlobalTransform, (fov, aspect, near, far): (f32, f32, f32, f32), [sx, sy]: [f32; 2], crop: f32) -> View {
+    let tan_y = (fov * 0.5).tan();
+    View {
+        eye: game(place.translation()) * 100.0,
+        right: game(place.right().into()),
+        up: game(place.up().into()),
+        forward: game(place.forward().into()),
+        tan_x: tan_y * aspect / sx,
+        tan_y: tan_y * crop / sy,
+        near: near * 100.0,
+        far: far * 100.0,
+    }
 }
 
 /// A Bevy direction in game axes (Z up).
@@ -162,6 +186,7 @@ fn decide(
     ride: Option<Res<crate::ride::Ride>>,
     fixed: Res<Time<Fixed>>,
     cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::ride::ChaseCam>), crate::views::MainView>,
+    second: Query<(&Camera, &GlobalTransform, &Projection), With<crate::views::SecondView>>,
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut last_race: Local<crate::mode::Fresh<Option<View>>>,
     mut in_view: ResMut<InView>,
@@ -177,6 +202,7 @@ fn decide(
     in_view.0.clear();
     occluders.0 = Occluders::default();
     occluders.1 = None;
+    occluders.2 = None;
     let Some((place, chasing, (fov, aspect, near, far), [sx, sy])) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::projection::planes(p)?, crate::projection::scale(p)))) else { return };
     // The letterbox's window (`ssx3_ride::nis::Letterbox`) scales the
     // projection, widening the view, and clips the race camera's picture
@@ -185,21 +211,17 @@ fn decide(
         Some(ride) if chasing => ride.cine.nis.letterbox.height(),
         _ => 1.0,
     };
-    let tan_y = (fov * 0.5).tan();
-    let v = View {
-        eye: game(place.translation()) * 100.0,
-        right: game(place.right().into()),
-        up: game(place.up().into()),
-        forward: game(place.forward().into()),
-        tan_x: tan_y * aspect / sx,
-        tan_y: tan_y * crop / sy,
-        near: near * 100.0,
-        far: far * 100.0,
-    };
+    let v = view_of(place, (fov, aspect, near, far), [sx, sy], crop);
     if let Some(curtains) = &curtains {
         occluders.0 = pick(&v, curtains, stream.as_deref());
     }
     occluders.1 = Some(v);
+    // Split screen: the second view, with its own occluders.
+    let v2 = second.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p)| Some(view_of(g, crate::projection::planes(p)?, crate::projection::scale(p), 1.0)));
+    if let Some(v2) = v2 {
+        let o = curtains.as_ref().map(|c| pick(&v2, c, stream.as_deref())).unwrap_or_default();
+        occluders.2 = Some((o, v2));
+    }
     let Some(ride) = ride else { return };
     let alpha = fixed.overstep_fraction();
     // Each racer's hips bone in the world (game axes, cm).
@@ -210,6 +232,13 @@ fn decide(
         }
     }
     in_view.0 = visible(&ride, alpha, &v, &occluders.0, &hips);
+    // A rider's model is shared by both views' cameras: shown when it is in
+    // either view (`riders_draw` runs for each view).
+    if let Some((o, v2)) = &occluders.2 {
+        for (k, in2) in visible(&ride, alpha, v2, o, &hips).into_iter().enumerate() {
+            in_view.0[k] |= in2;
+        }
+    }
     // Which riders the game draws: those in the chase camera's view, which
     // is the race camera's (`chase_camera`). Another camera drawing (the fly
     // camera, `crate::inspect`'s) takes the race camera's view as the chase

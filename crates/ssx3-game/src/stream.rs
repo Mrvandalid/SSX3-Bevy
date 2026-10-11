@@ -45,12 +45,13 @@ impl WorldStream {
 /// The streaming over the disc's stream index (the `.sdb` beside the
 /// `.ssb`) and each page's chunks in `ssb`. For a race on `location`, its
 /// event's sections are loaded and activated; else every location and page
-/// is in. `None` without the index.
-pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>) -> Option<WorldStream> {
+/// is in; a view for each of the race's `players` (a camera each,
+/// `crate::views`). `None` without the index.
+pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>, players: usize) -> Option<WorldStream> {
     let index = std::fs::read(world.with_extension("sdb")).ok().and_then(|d| sdb::parse(&d).map_err(|e| error!("stream index: {e}")).ok())?;
     let chunks = index.pages.iter().map(|p| ssb::group_chunks(ssb_bytes, p.offset as usize).unwrap_or(1)).collect();
     let names: Vec<String> = index.locations.iter().map(|l| l.name.clone()).collect();
-    let mut streaming = Streaming::new(Cache::new(index, chunks), 1);
+    let mut streaming = Streaming::new(Cache::new(index, chunks), players);
     let event = race.and_then(|l| names.get(usize::from(l))).and_then(|n| ssx3_fx::sky::section(n)).and_then(ssx3_fx::sky::event_of);
     match event {
         Some(event) => {
@@ -93,8 +94,11 @@ pub(crate) fn zone(streaming: &mut Streaming, mode: i32, order: i32, kind: u8) {
 }
 
 /// The race camera's eye and far plane (game space, cm), once there is one.
-fn eyes(ride: &crate::ride::Ride) -> Option<[Eye; 1]> {
-    ride.camera.as_ref().map(|c| [Eye { eye: c.view, far: c.far }])
+/// In split screen player 2's camera's too.
+fn eyes(ride: &crate::ride::Ride) -> Option<Vec<Eye>> {
+    let first = ride.camera.as_ref()?;
+    let second = ride.second.as_ref().and_then(|s| s.camera.as_ref());
+    Some(std::iter::once(first).chain(second).map(|c| Eye { eye: c.view, far: c.far }).collect())
 }
 
 /// The GameModule's tick, its streaming (`gamemodule_tick` `0x2306A8`):

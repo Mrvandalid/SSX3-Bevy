@@ -109,6 +109,10 @@ const TOP_PIECE: f32 = 31.0;
 const SUFFIXES: [&str; 4] = ["st_w", "nd_w", "rd_w", "th_w"];
 /// The trick level's letters (`0x46E690`), one a pip.
 const LETTERS: &[u8; 9] = b"UBERSUPER";
+/// The letters' records in a view other than the first (`hud_draw_pip`,
+/// `0x21ED90`: the bytes at `0x46E980` + 4 × the letter): each word's from
+/// its other end, so the mirrored places spell it forwards.
+const MIRRORED_PIPS: [u8; 9] = [36, 34, 32, 30, 46, 44, 42, 40, 38];
 
 /// The meter's colours (`0x4C7EA8` while the trick level runs, else the coil
 /// by its fill: `0x4C7EC8`, `0x4C7EE8`, `0x4C7F08`), ARGB.
@@ -857,7 +861,9 @@ impl<'a> Painter<'a> {
     /// which isn't loaded: nothing drawn) and, while the level runs, a panel.
     #[allow(clippy::too_many_arguments)]
     fn pip(&mut self, i: usize, lit: bool, layer_up: i32, text_scale: [f32; 2], box_scale: [f32; 2], level_pulse: f32, level_colour: [f32; 4]) {
-        let r = 2 * i + 30;
+        // The second view takes each word's letters from the other end
+        // (`0x46E980`), so mirrored they still read forwards.
+        let r = if self.view == 0 { 2 * i + 30 } else { usize::from(MIRRORED_PIPS[i]) };
         let rc = *self.rec(r);
         let argb = if lit { rc.argb } else { [DIM, 1.0, 1.0, 1.0] };
         let size = place::size(&rc, None);
