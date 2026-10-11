@@ -1514,7 +1514,9 @@ impl Board {
     /// its normal, D its direction; on surface 0x12 the drawn up and the
     /// velocity), whether the drawn rider (`Rider+0x180` up, `+0x170`
     /// forward: the last pose's, the trick's rotation in it) would come down
-    /// facing against the landing: up on N's side, forward along the
+    /// facing against the landing (the last pose's matrix, the lean's tilt
+    /// in it; without a pose, the frame turned by the drawn rotation): up
+    /// on N's side, forward along the
     /// velocity at most 277.8 cm/s and along N at most 0.9, and its part in
     /// N's plane not along D's. The game's air state checks before the
     /// physics, so the frame, velocity and landing are those before this
@@ -1522,7 +1524,7 @@ impl Board {
     pub fn wall_turn_check(&self) -> bool {
         let (heading, normal, vel, predicted) = self.before_physics;
         let Some((n, d, surface)) = predicted else { return false };
-        let drawn = crate::crash::Axes::drawn(heading, normal, self.drawn[0], self.drawn[1], self.drawn_share);
+        let drawn = self.model_rot.map_or_else(|| crate::crash::Axes::drawn(heading, normal, self.drawn[0], self.drawn[1], self.drawn_share), crate::crash::Axes::model);
         let up = drawn.up;
         let (n, d) = if surface == 0x12 { (up, vel) } else { (n, d) };
         let fwd = drawn.forward;
@@ -3826,8 +3828,8 @@ impl Board {
     /// the model (× the model's scale: X side, Y forward, Z up, before the
     /// stance's turn), and where `rider_pose` puts it in the world: a root
     /// bone, it takes the model's root ([`crate::pose::leaned_root`]), which
-    /// `rider_lean` turned about the board root itself and shifted, and the
-    /// drawn rotation turned about the hips; then the chatter's raise along
+    /// the drawn rotation turned about the hips, then `rider_lean` about the
+    /// board root itself, and shifted; then the chatter's raise along
     /// the ground's normal. With it, the drawn rider's up (`+0x180`). The
     /// game's model holds the bones the last pose left (`rider_pose`, after
     /// the physics), so the air's touchdown, the post-step's, meets the

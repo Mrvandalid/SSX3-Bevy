@@ -122,22 +122,22 @@ pub struct RootFrame {
 
 /// The model's root as `rider_pose` (`0x11EB98`) makes it, in the port's
 /// frame (turned round with the stance flag, where the game turns the
-/// model's root bones instead): `rider_lean` (`0x11FA10`) turns the root
-/// by `lean` (applied on the right) about `pivot`, `board_rootg`'s local
-/// place × the scale (it reads `Model+0x24`, what the blender posed, so the
-/// lean leaves the board root where it was), then by `stand` about the root
-/// itself; in the air `air_apply_rotation` (`0x134DD0`) turns that leaned
-/// root by the drawn rotation about `hips`, the hips' local place × the
-/// scale. `rest` and `drawn` are the frame's axes before and after the
-/// drawn rotation (as columns: side, forward, up). Returns the root's
-/// offset from the rider's (shifted) position and its rotation (the drawn
-/// rider's matrix, `+0x160`–`+0x180`, before the stance's turn).
+/// model's root bones instead): in the air `air_apply_rotation`
+/// (`0x134DD0`, called first, at `0x11EBE4`) turns the root by the drawn
+/// rotation about `hips`, the hips' local place × the scale; then
+/// `rider_lean` (`0x11FA10`, at `0x11EBF0`) turns that root by `lean`
+/// (applied on the right, so about the drawn rider's own axes) about
+/// `pivot`, `board_rootg`'s local place × the scale (it reads `Model+0x24`,
+/// what the blender posed, so the lean leaves the board root where it
+/// was), then by `stand` about the root itself. `rest` and `drawn` are the
+/// frame's axes before and after the drawn rotation (as columns: side,
+/// forward, up). Returns the root's offset from the rider's (shifted)
+/// position and its rotation (the drawn rider's matrix, `+0x160`–`+0x180`,
+/// before the stance's turn).
 pub fn leaned_root(rest: Mat3, drawn: Mat3, lean: Quat, stand: Quat, pivot: Vec3, hips: Vec3) -> (Vec3, Mat3) {
-    let air = rest.transpose() * drawn;
-    let turned = rest * Mat3::from_quat(lean);
-    let leaned = turned * Mat3::from_quat(stand);
-    let rot = leaned * air;
-    (rest * pivot - turned * pivot + leaned * hips - rot * hips, rot)
+    let leaned = drawn * Mat3::from_quat(lean);
+    let rot = leaned * Mat3::from_quat(stand);
+    (rest * hips - drawn * hips + drawn * pivot - leaned * pivot, rot)
 }
 
 /// How a bone plays a clip mirrored (`anim_blend`, `docs/code/anim.md`):
@@ -558,9 +558,9 @@ impl Skeleton {
     pub fn posed(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<Posed> {
         let mut pose = self.anim_pose(bank, clips, inputs)?;
         let mut board = pose.board;
-        // `rider_lean` (`0x11FA10`) about the board root's local place,
-        // then the drawn rotation about the hips' (`air_apply_rotation`),
-        // in that order ([`leaned_root`]).
+        // The drawn rotation about the hips' local place
+        // (`air_apply_rotation`), then `rider_lean` (`0x11FA10`) about the
+        // board root's, in that order ([`leaned_root`]).
         let (lean, stand) = (f.lean, f.stand);
         let axes = Mat3::from_cols(f.side, f.forward, f.up);
         let h = pose.hips * f.scale;
