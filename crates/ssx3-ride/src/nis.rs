@@ -80,6 +80,64 @@ impl Library {
     }
 }
 
+/// The finish's podium by the last human's place among the first three
+/// (`0x481800`): 9 the winner's (`win_ps_<rider>`), 7 second, 8 third, 6
+/// none of them (`placeshow_ps`).
+pub const PODIUM: [u32; 4] = [9, 7, 8, 6];
+
+/// The 21 role words a choice tests (`nis_cast_masks`, `0x27BAE0`): the
+/// race's (3–20), and roles 0–2 the character of the rider each cast entry
+/// names among every rider (`+0x28`, roles 15–20 here), 0 for −1.
+fn entry_roles(roles: &[u32; 21], cast: [i32; 3]) -> [u32; 21] {
+    let mut out = *roles;
+    for (r, c) in out.iter_mut().zip(cast) {
+        *r = usize::try_from(c).ok().and_then(|c| roles.get(15 + c)).copied().unwrap_or(0);
+    }
+    out
+}
+
+/// What `nis_queue_finish` (`0x27A988`) reads as the finish starts.
+#[derive(Debug, Clone, Default)]
+pub struct FinishCast {
+    /// The game mode's kind (`0x535610`: 0 a race, 1–3 the trick events,
+    /// 4 free ride) and the set-up's mode (`0x535611`: 0 World Circuit).
+    pub kind: u8,
+    pub mode: u8,
+    /// The game mode's `+0x98` (the event has results) and the views
+    /// (`+0x84` → `+0x10`): nothing unless set and one.
+    pub results: bool,
+    pub views: usize,
+    /// The riders in the race (`+0x78`), the players' (`+0x40`), and by
+    /// rider whether it is human (`+0x44` of its interface, `Rider+0x874`).
+    pub racers: usize,
+    pub players: Vec<usize>,
+    pub human: Vec<bool>,
+    /// The places by rider (`0x536130`) and the rider at each place
+    /// (`0x536108`).
+    pub places: Vec<usize>,
+    pub order: Vec<usize>,
+    /// Each rider's override (`rider_override`).
+    pub overrides: Vec<i32>,
+    /// The Big Challenge's intro when due (`0x146150` and
+    /// `career_challenge_locked` both clear, the player's override not
+    /// 10–20; [`challenge_intro_due`]): the rider cast in it, the first AI
+    /// rider's (`+0x48`, else the others' `+0x5C`), or −1.
+    pub challenge: Option<i32>,
+}
+
+/// Whether the finish queues the Big Challenge's intro, from the player's
+/// character's flags (`+0x278`, [docs/code/backend.md]): not when
+/// `0x146150` finds it shown already (a race's bit 3 + the peak, a trick
+/// event's bit the peak; peaks past 2 never) nor when
+/// `career_challenge_locked` (`0x1464D0`) finds the rival challenge shut
+/// (a race's bit 6 + the peak, a trick event's 9 + the peak; past 2 open).
+pub fn challenge_intro_due(flags: u64, peak: i32, race: bool) -> bool {
+    let Ok(p) = u32::try_from(peak) else { return true };
+    let shown = p <= 2 && flags >> (p + if race { 3 } else { 0 }) & 1 != 0;
+    let locked = p <= 2 && flags >> (p + if race { 6 } else { 9 }) & 1 != 0;
+    !shown && !locked
+}
+
 /// A situation queued on a player (`nis_player_queue`, `0x275BF8`; 0x1C
 /// bytes): the situation, its flags, the script chosen for it (`+0x0C`)
 /// and the three riders cast in roles 0–2.
@@ -509,7 +567,17 @@ pub trait Places {
     fn rider(&self, _role: usize) -> Option<(Vec3, f32, f32)> {
         None
     }
+    /// Mark `index`'s instance's rows 0–2 (its rotation, `+0x10`–`+0x30`),
+    /// which turn an offset from it (`nis_mark_frame`'s eighth argument).
+    fn mark_rows(&self, _index: usize) -> Option<[Vec3; 3]> {
+        None
+    }
 }
+
+/// The podium's places about mark 0 (references 0x14–0x16; `0x4D3170`,
+/// filled once by `nis_reference_frame`: x −20 each, y 0, −275 (gp−0x47FC)
+/// and 275 (gp−0x47F8), z 340, 280 and 280), turned by the mark's rows.
+pub const PODIUM_PLACES: [[f32; 3]; 3] = [[-20.0, 0.0, 340.0], [-20.0, -275.0, 280.0], [-20.0, 275.0, 280.0]];
 
 /// A mark's place, pitch and yaw from its instance's stored rows (a pure
 /// rotation, the place in the last; `nis_mark_frame`, `0x27B830`): the
@@ -585,6 +653,8 @@ pub fn start_frame(place: Vec3, dir: Vec3) -> (Vec3, f32, f32) {
 pub struct WorldPlaces<'a> {
     /// Each mark's place, pitch and yaw ([`mark_frame`]), by index.
     pub marks: &'a [Option<(Vec3, f32, f32)>],
+    /// Each mark's instance's rotation rows, by index.
+    pub rows: &'a [Option<[Vec3; 3]>],
     pub world: &'a crate::collide::CollisionWorld,
     /// Each racer's start ([`start_frame`]), by racer.
     pub starts: &'a [(Vec3, f32, f32)],
@@ -597,6 +667,10 @@ impl Places for WorldPlaces<'_> {
 
     fn mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
         *self.marks.get(index)?
+    }
+
+    fn mark_rows(&self, index: usize) -> Option<[Vec3; 3]> {
+        *self.rows.get(index)?
     }
 
     /// The solid surfaces on the vertical 1 km up and down (the terrain
@@ -671,10 +745,20 @@ pub fn reference(kind: u8, places: &dyn Places) -> (Vec3, [f32; 3]) {
             let Some((p, pitch, yaw)) = places.rider(kind as usize + 2) else { return none };
             return (p, [0.0, pitch, yaw]);
         }
-        // The riders by role from 0x28 (`0x27B670`) and the podium's places
-        // (0x14–0x16) aren't read: no race intro is set by them. (The marks
-        // are the race event's table's; a script's byte asking for section
-        // 43's isn't read.)
+        // A podium place: mark 0 moved by its offset turned by the mark's
+        // rows (the VU0 product, w 0), as it is (not to the ground).
+        0x14..=0x16 => {
+            let Some((p, pitch, yaw)) = places.mark(0) else { return none };
+            let o = PODIUM_PLACES[kind as usize - 0x14];
+            let p = match places.mark_rows(0) {
+                Some([x, y, z]) => p + x * o[0] + y * o[1] + z * o[2],
+                None => p,
+            };
+            return (p, [0.0, pitch, yaw]);
+        }
+        // The riders by role from 0x28 (`0x27B670`) aren't read. (The marks
+        // are the race event's table's; 0x1D/0x1E in a script whose header
+        // byte asks for section 43's table aren't.)
         _ => return none,
     };
     let Some((mut p, pitch, yaw)) = places.mark(mark) else { return none };
@@ -763,9 +847,21 @@ pub struct ActorClip {
 }
 
 
+/// What a subject camera looks at of its rider: the root (`+0x110`, the
+/// interface's `+0x2C`, `0x1408F0`), the frame's forward (`+0x1B0`) and up
+/// (`+0x1C0`), and the model's scale (`[+0x780]+0x140`, `+0x144`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Subject {
+    pub root: Vec3,
+    pub forward: Vec3,
+    pub up: Vec3,
+    pub scale: [f32; 2],
+}
+
 /// The camera kinds' compute from their ten curves `v` (`0x27BE18`,
-/// `0x27C028`).
-fn compute(kind: u8, ext: &CameraExt, cam: &ScriptCam, v: &[f32; 10]) -> Option<ScriptView> {
+/// `0x27C028`; the subject's nine), `subject` the rider a subject camera
+/// looks at.
+fn compute(kind: u8, ext: &CameraExt, cam: &ScriptCam, v: &[f32; 10], subject: Option<Subject>) -> Option<ScriptView> {
     let (eye, look, fov) = match kind {
         // Manual (`cam_scriptman_compute`, `0x1695E0`): the eye and the
         // look-at in the camera's frame; the field of view v7 degrees. (Its
@@ -788,8 +884,19 @@ fn compute(kind: u8, ext: &CameraExt, cam: &ScriptCam, v: &[f32; 10]) -> Option<
             let eye = look - Vec3::new(cp * cy, cp * sy, sp) * v[3];
             (eye, look, v[7] * DEG)
         }
-        // The subject and algorithmic kinds aren't ported (no race intro
-        // has them).
+        // Subject (`cam_scriptsubject_compute`, `0x16A580`): the eye v0–v2
+        // in the frame; the look-at the rider's root moved along its
+        // forward by v3 × the model's second scale and along its up by v4 ×
+        // its first; the roll v5° plus the frame's, the field of view v6°,
+        // the jitters v7 and v8 (not applied, as the others' aren't).
+        2 => {
+            let s = subject?;
+            let eye = cam.frame.point(Vec3::new(v[0], v[1], v[2]));
+            let look = s.root + s.forward * (v[3] * s.scale[1]) + s.up * (v[4] * s.scale[0]);
+            (eye, look, v[6] * DEG)
+        }
+        // The algorithmic kind isn't ported (no cinematic the port plays
+        // has it).
         _ => return None,
     };
     Some(ScriptView { eye, look, fov, near: ext.near, far: ext.far, weight: cam.weight })
@@ -850,19 +957,114 @@ pub struct Nis {
 
 impl Nis {
     /// `0x278B78` (`nis_player_queue`): a situation at the queue's end, its
-    /// script chosen later; a playing player chooses it now if nothing is
-    /// next.
+    /// script chosen later, or with `now` at once (`0x2794C8`); a playing
+    /// player chooses it now if nothing is next. `cast` the riders in roles
+    /// 0–2 (indices into every rider, −1 none).
     #[allow(clippy::too_many_arguments)]
-    pub fn queue(&mut self, ch: usize, situation: u32, flags: u32, cast: [i32; 3], lib: &Library, roles: &[u32; 21], clock: &mut Rand) {
+    pub fn queue(&mut self, ch: usize, situation: u32, flags: u32, cast: [i32; 3], now: bool, lib: &Library, roles: &[u32; 21], clock: &mut Rand) {
         let p = &mut self.players[ch];
         if p.queue.len() >= QUEUE {
             return;
         }
-        p.queue.push(Entry { situation, flags, script: None, cast });
+        let script = if now { lib.choose(situation, &entry_roles(roles, cast), clock).filter(|&s| lib.script(s).is_some()) } else { None };
+        p.queue.push(Entry { situation, flags, script, cast });
         if p.state != 0 && p.next.is_none() {
             let k = p.queue.len() - 1;
             p.next = Self::find(p, k, false, lib, roles, clock);
         }
+    }
+
+    /// `nis_queue_finish` (`0x27A988`): what the finish shows on channel 0
+    /// (see [`FinishCast`]): World Circuit's podium when a human player
+    /// placed in the top three (flags 1, the three placed riders cast), then
+    /// the Big Challenge's intro (0x18 with flags 1, 0x19 with flags 3) when
+    /// it is due. Whether the latter was queued (the caller then marks it
+    /// shown, `0x146320`).
+    pub fn queue_finish(&mut self, f: &FinishCast, lib: &Library, roles: &[u32; 21], clock: &mut Rand) -> bool {
+        if f.kind == 4 || !f.results || f.views != 1 {
+            return false;
+        }
+        let human_placed = f.mode == 0 && f.players.iter().any(|&k| f.places.get(k).is_some_and(|&p| p < 3));
+        if human_placed {
+            // The riders at places 1–3 (`0x536108`), each kept while it is
+            // one of the race's (`+0x78`); the last human among them picks
+            // the situation (`0x481800`: 9, 7, 8, and 6 for none).
+            let mut cast = [-1i32; 3];
+            let mut which = 3;
+            for (k, c) in cast.iter_mut().enumerate() {
+                if let Some(&r) = f.order.get(k).filter(|&&r| r < f.racers) {
+                    *c = r as i32;
+                    if f.human.get(r).copied().unwrap_or(false) {
+                        which = k;
+                    }
+                }
+            }
+            let mut situation = PODIUM[which];
+            // The winner's own (`win_ps_<rider>`), or the cheat's for an
+            // override of 10–20 or 0x1C (`rider_override`).
+            if which == 0 {
+                situation = 9;
+                let o = f.overrides.get(cast[0].max(0) as usize).copied().unwrap_or(0);
+                if (10..=20).contains(&o) || o == 0x1C {
+                    situation = 10;
+                }
+            }
+            self.queue(0, situation, flags::SKIPPABLE, cast, false, lib, roles, clock);
+        }
+        if f.mode != 0 || f.kind > 3 {
+            return false;
+        }
+        let Some(cast) = f.challenge else { return false };
+        let cast = [cast, -1, -1];
+        self.queue(0, 0x18, flags::SKIPPABLE, cast, false, lib, roles, clock);
+        self.queue(0, 0x19, flags::SKIPPABLE | flags::PASSED_OVER, cast, false, lib, roles, clock);
+        true
+    }
+
+    /// The transport's cinematic on channel 1 (`nis_queue_transport`,
+    /// `0x27A588(engine, gondola, departure)`, from the transport state's
+    /// phase 1): the helicopter's (0xC the departure, flags 1, chosen now;
+    /// 0xD, chosen now; in the air 0xE alone, looping and chosen now, else
+    /// 0xF looping) or the gondola's (0x12, chosen now; 0x13; 0x14 alone or
+    /// 0x15, looping), readied and started at once without its start
+    /// transition's fade in. (It also sets a flag of gp−0x854's `+0xF44` and
+    /// sends the music event 0x14, which the port doesn't.) `players` is the
+    /// players' count (`+0x7C`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_transport(&mut self, gondola: bool, departure: bool, players: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) -> u8 {
+        let none = [-1; 3];
+        let alone = players == 1;
+        if !gondola {
+            if departure {
+                self.queue(1, 0xC, flags::SKIPPABLE, none, true, lib, roles, clock);
+            }
+            self.queue(1, 0xD, 0, none, true, lib, roles, clock);
+            if alone {
+                self.queue(1, 0xE, flags::LOOP, none, true, lib, roles, clock);
+            } else {
+                self.queue(1, 0xF, flags::LOOP, none, false, lib, roles, clock);
+            }
+        } else {
+            if departure {
+                self.queue(1, 0x12, flags::SKIPPABLE, none, true, lib, roles, clock);
+            }
+            self.queue(1, 0x13, 0, none, false, lib, roles, clock);
+            self.queue(1, if alone { 0x14 } else { 0x15 }, flags::LOOP, none, false, lib, roles, clock);
+        }
+        self.prepare(1, lib, roles, clock);
+        self.start(1, false, true, lib, places)
+    }
+
+    /// The racer in `role` for the script playing (`nis_cast_rider`,
+    /// `0x279C40`): roles 0–2 the playing entry's cast (`0x27A390`: an index
+    /// into every rider, −1 none), the others [`cast_racer`].
+    pub fn cast(&self, role: usize) -> Option<usize> {
+        if role < 3 {
+            let ch = self.active.or_else(|| (0..2).find(|&c| self.players[c].seq.is_some()))?;
+            let c = self.players[ch].queue.first()?.cast[role];
+            return usize::try_from(c).ok();
+        }
+        cast_racer(role)
     }
 
     /// `0x27A820`: the race's intro on channel 0 by `which` (0 the set-up's
@@ -875,7 +1077,7 @@ impl Nis {
             _ => &[],
         };
         for &(s, f) in list {
-            self.queue(0, s, f, [-1; 3], lib, roles, clock);
+            self.queue(0, s, f, [-1; 3], false, lib, roles, clock);
         }
     }
 
@@ -891,11 +1093,7 @@ impl Nis {
             if e.script.is_some() {
                 return Some(k);
             }
-            let mut cast = *roles;
-            for (r, &c) in cast.iter_mut().zip(&e.cast) {
-                *r = if c >= 0 { 1 << c } else { 0 };
-            }
-            e.script = lib.choose(e.situation, &cast, clock).filter(|&s| lib.script(s).is_some());
+            e.script = lib.choose(e.situation, &entry_roles(roles, e.cast), clock).filter(|&s| lib.script(s).is_some());
             if e.script.is_some() {
                 return Some(k);
             }
@@ -1516,8 +1714,10 @@ impl Nis {
 
     /// The script cameras' views on the script controller, newest first
     /// (`cam_script_ctrl_update`, `0x1693D8`): each computed from its
-    /// object's curves.
-    pub fn views(&self) -> Vec<ScriptView> {
+    /// object's curves; a subject camera looks at the rider in its role
+    /// (its byte `+0x22`, [`Nis::cast`]; else the race's first), as
+    /// `subject` gives it by racer.
+    pub fn views(&self, subject: &dyn Fn(usize) -> Option<Subject>) -> Vec<ScriptView> {
         let Some(ch) = self.active.or_else(|| (0..2).find(|&c| self.players[c].seq.is_some())) else { return Vec::new() };
         let Some(seq) = self.players[ch].seq.as_ref() else { return Vec::new() };
         self.stack
@@ -1531,7 +1731,8 @@ impl Nis {
                 for (i, x) in v.iter_mut().enumerate() {
                     *x = seq.value(k, i);
                 }
-                compute(o.kind, &ext, cam, &v)
+                let s = if o.kind == 2 { subject(o.ext.get(0x22).and_then(|&r| self.cast(usize::from(r))).unwrap_or(0)) } else { None };
+                compute(o.kind, &ext, cam, &v, s)
             })
             .collect()
     }
@@ -1771,6 +1972,97 @@ mod tests {
         Library { counts: vec![0; 3], filter, scripts: vec![Some(script(10, fade)), Some(script(10, fade)), Some(script(4, Transition::default()))] }
     }
 
+    /// Mark 0 at (1000, 0, 0) turned a quarter left (its x the world's y).
+    struct Podium;
+    impl Places for Podium {
+        fn mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
+            (index == 0).then_some((Vec3::new(1000.0, 0.0, 0.0), 0.0, std::f32::consts::FRAC_PI_2))
+        }
+        fn mark_rows(&self, index: usize) -> Option<[Vec3; 3]> {
+            (index == 0).then_some([Vec3::Y, -Vec3::X, Vec3::Z])
+        }
+        fn ground(&self, _: Vec3) -> Option<f32> {
+            Some(0.0)
+        }
+    }
+
+    #[test]
+    fn the_podium_places_turn_with_mark_zero() {
+        let (p, a) = reference(0x15, &Podium);
+        // (−20, −275, 280) through the rows: −20 y, +275 x.
+        assert!((p - Vec3::new(1275.0, -20.0, 280.0)).length() < 1e-3, "{p}");
+        assert_eq!(a, [0.0, 0.0, std::f32::consts::FRAC_PI_2]);
+    }
+
+    #[test]
+    fn the_finish_queues_the_winners_podium_with_the_placed_riders() {
+        let none = [0u16; 21];
+        let mut lib = library();
+        lib.filter.situations.resize(26, Vec::new());
+        // Situation 9 made for character 2 in role 0; 7 any.
+        let mut winner = none;
+        winner[0] = 1 << 2;
+        lib.filter.situations[9] = vec![Candidate { script: 0, cast: winner }];
+        lib.filter.situations[7] = vec![Candidate { script: 1, cast: none }];
+        let mut roles = [0u32; 21];
+        // Racers 0–2 are characters 4, 2 and 7.
+        (roles[15], roles[16], roles[17]) = (1 << 4, 1 << 2, 1 << 7);
+        let mut clock = Rand::seeded(3);
+        let f = FinishCast { kind: 0, mode: 0, results: true, views: 1, racers: 3, players: vec![0], human: vec![true, false, false], places: vec![1, 0, 2], order: vec![1, 0, 2], overrides: vec![0; 3], challenge: None };
+        let mut nis = Nis::default();
+        assert!(!nis.queue_finish(&f, &lib, &roles, &mut clock));
+        // You came second: `placeshow_2nd`, the three placed riders cast.
+        assert_eq!(nis.players[0].queue[0].situation, 7);
+        assert_eq!(nis.players[0].queue[0].cast, [1, 0, 2]);
+        nis.prepare(0, &lib, &roles, &mut clock);
+        nis.start(0, false, true, &lib, &Podium);
+        assert_eq!((nis.cast(0), nis.cast(1), nis.cast(2)), (Some(1), Some(0), Some(2)));
+        // You won: your own, chosen for your character in role 0.
+        let won = FinishCast { places: vec![0, 1, 2], order: vec![0, 1, 2], ..f.clone() };
+        let mut nis = Nis::default();
+        nis.queue_finish(&won, &lib, &roles, &mut clock);
+        assert_eq!(nis.players[0].queue[0].situation, 9);
+        assert_eq!(nis.prepare(0, &lib, &roles, &mut clock), 0);
+        let won = FinishCast { order: vec![1, 0, 2], places: vec![1, 0, 2], human: vec![false, true, false], players: vec![1], ..f.clone() };
+        let mut nis = Nis::default();
+        nis.queue_finish(&won, &lib, &roles, &mut clock);
+        assert_eq!(nis.prepare(0, &lib, &roles, &mut clock), 2);
+        // Quick Play, or out of the top three: nothing.
+        let mut nis = Nis::default();
+        nis.queue_finish(&FinishCast { mode: 1, ..f.clone() }, &lib, &roles, &mut clock);
+        nis.queue_finish(&FinishCast { places: vec![3, 0, 1], ..f.clone() }, &lib, &roles, &mut clock);
+        assert_eq!(nis.count(0), 0);
+        // The Big Challenge's intro when due, after the podium.
+        assert!(nis.queue_finish(&FinishCast { challenge: Some(2), ..f }, &lib, &roles, &mut clock));
+        assert_eq!(nis.players[0].queue.iter().map(|e| (e.situation, e.flags, e.cast[0])).collect::<Vec<_>>(), [(7, 1, 1), (0x18, 1, 2), (0x19, 3, 2)]);
+    }
+
+    #[test]
+    fn the_big_challenges_intro_waits_for_its_rival_challenge() {
+        // A new career's flags (bits 6–19): every rival challenge shut.
+        let new = 0xF_FFC0u64;
+        assert!(!challenge_intro_due(new, 1, true));
+        // Peak 1's rival time challenge open, its intro not shown.
+        let open = new & !(1 << 7);
+        assert!(challenge_intro_due(open, 1, true));
+        assert!(!challenge_intro_due(open | 1 << 4, 1, true));
+        assert!(!challenge_intro_due(open, 1, false));
+        assert!(challenge_intro_due(new, 3, true));
+    }
+
+    #[test]
+    fn a_subject_camera_looks_at_its_rider() {
+        let ext = camera_ext(2);
+        let cam = ScriptCam { object: Some(0), weight: 1.0, frame: Frame::IDENTITY, angles: [0.0; 3] };
+        let s = Subject { root: Vec3::new(10.0, 20.0, 30.0), forward: Vec3::Y, up: Vec3::Z, scale: [0.5, 2.0] };
+        let v = [1.0, 2.0, 3.0, 10.0, 100.0, 0.0, 35.0, 0.0, 0.0, 0.0];
+        let view = compute(2, &CameraExt::parse(&ext).unwrap(), &cam, &v, Some(s)).unwrap();
+        assert_eq!(view.eye, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(view.look, Vec3::new(10.0, 40.0, 80.0));
+        assert!((view.fov - 35.0 * DEG).abs() < 1e-6);
+        assert!(compute(2, &CameraExt::parse(&ext).unwrap(), &cam, &v, None).is_none());
+    }
+
     #[test]
     fn the_choice_takes_the_lowest_count_at_random_among_equals() {
         let mut lib = library();
@@ -1802,7 +2094,7 @@ mod tests {
         // cut in at once, placed by mark 1 on the ground below it.
         assert!(nis.out.contains(&Output::Hud(false)));
         assert_eq!(nis.fade.map(|f| (f.fade_out, f.white)), Some((1.0, false)));
-        let v = nis.views();
+        let v = nis.views(&|_| None);
         assert_eq!(v.len(), 1);
         // Mark 1 turned a quarter left: the frame's y is the world's −x.
         let eye = v[0].eye;
@@ -1817,14 +2109,14 @@ mod tests {
         assert_eq!(nis.status(0), 4);
         nis.tick(&lib, &roles, &mut clock, false, &Flat);
         assert_eq!((nis.situation(0, 0), nis.status(0)), (5, 1));
-        assert_eq!(nis.views().len(), 1);
+        assert_eq!(nis.views(&|_| None).len(), 1);
         // The gate can't be skipped; four frames on it stops: the letterbox
         // out, the HUD shown, the chase camera back.
         nis.out.clear();
         for _ in 0..6 {
             nis.tick(&lib, &roles, &mut clock, true, &Flat);
         }
-        assert_eq!((nis.status(0), nis.load_state(0), nis.views().len()), (0, 0, 0));
+        assert_eq!((nis.status(0), nis.load_state(0), nis.views(&|_| None).len()), (0, 0, 0));
         assert!(nis.out.contains(&Output::Hud(true)) && nis.out.contains(&Output::ChaseBack));
         assert!(!nis.playing);
     }
@@ -1840,7 +2132,7 @@ mod tests {
         nis.start(0, true, true, &lib, &Flat);
         nis.tick(&lib, &roles, &mut clock, true, &Flat);
         assert_eq!(nis.situation(0, 0), 5);
-        assert_eq!(nis.views().len(), 1);
+        assert_eq!(nis.views(&|_| None).len(), 1);
     }
 
     #[test]

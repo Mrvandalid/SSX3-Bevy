@@ -108,6 +108,17 @@ pub trait Cinematics {
     fn letterbox_off(&mut self);
     /// `0x278B10`: the skip's debounce (the engine's `+0x554`) set.
     fn skip_debounce(&mut self, n: i32);
+    /// `0x278B78`: a situation at the end of a channel's queue with its
+    /// flags (1 skippable, 2 passed over by a skip, 8 looping), no rider
+    /// cast (the lodge's 0x16 and 0x17, the transport's 0xB on channel 1).
+    fn queue(&mut self, _ch: usize, _situation: u32, _flags: u32) {}
+    /// `nis_queue_finish` (`0x27A988`): the finish's cinematics on channel
+    /// 0 (World Circuit's podium, the Big Challenge's intro), from what the
+    /// race left.
+    fn queue_finish(&mut self) {}
+    /// `nis_queue_transport` (`0x27A588`): the transport's departure and
+    /// flight on channel 1 (the helicopter's, or `gondola`'s), started.
+    fn queue_transport(&mut self, _gondola: bool, _departure: bool) {}
 }
 
 /// No cinematics: every channel idle.
@@ -494,10 +505,12 @@ impl Flow {
             // parameter, `+0x08` and `+0x1C` clear; with parameter 1
             // `+0x08` set and `+0x18` the event the map chose (gp−0x1F34).
             // Going to the event raced: `race_reset`. Parameter 0 queues the
-            // lodge's cinematics (0x16, 0x17) on channel 1 and plays them;
-            // 1–3 the transport's (0xB, not for 1) with the player's
-            // `rider_restart` (neither in the port's cinematics; the
-            // player's rider stays where it is under the map).
+            // lodge's cinematics (0x16 with flags 3, 0x17 with 1) on channel
+            // 1, readies and plays them (`nis_play(1, 1, 0)`); 1–3 the
+            // transport's (0xB with flags 3, not for 1), readied, the
+            // player's `rider_restart` (not in the port: the player's rider
+            // stays where it is under the map), played (`nis_play(1, param
+            // == 2, 0)`).
             14 => {
                 self.target = NO_EVENT;
                 self.phase = 0;
@@ -508,6 +521,22 @@ impl Flow {
                 }
                 if self.target == self.current_event() {
                     self.events.push(Event::Reset);
+                }
+                match param {
+                    0 => {
+                        nis.queue(1, 0x16, 3);
+                        nis.queue(1, 0x17, 1);
+                        nis.prepare(1);
+                        nis.start(1, true, false);
+                    }
+                    1..=3 => {
+                        if param != 1 {
+                            nis.queue(1, 0xB, 3);
+                        }
+                        nis.prepare(1);
+                        nis.start(1, param == 2, false);
+                    }
+                    _ => {}
                 }
             }
             // `gamestate_teleport_enter` (`0x235F30`): the mission stopped,
@@ -757,10 +786,11 @@ impl Flow {
                     return;
                 }
                 // The finish's cinematic (`0x27A988`) is World Circuit's
-                // podium when a human placed in the top three (and its
-                // medal's), which a Quick Play race never queues; with one
-                // queued state 12 shows it.
+                // podium when a human placed in the top three (and the Big
+                // Challenge's intro when due), which a Quick Play race never
+                // queues; with one queued state 12 shows it.
                 nis.stop(0);
+                nis.queue_finish();
                 nis.prepare(0);
                 if nis.count(0) > 0 {
                     self.next = 12;

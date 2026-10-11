@@ -23,8 +23,10 @@ pub struct Cine {
     /// riders (5–9), the others (10–14) and every rider (15–20), each its
     /// character's bit (`0x481520`).
     pub roles: [u32; 21],
-    /// The race event's marks (its location's NIS table) as places.
+    /// The race event's marks (its location's NIS table) as places, and
+    /// their instances' rotation rows.
     pub marks: Vec<Option<(Vec3, f32, f32)>>,
+    pub rows: Vec<Option<[Vec3; 3]>>,
     /// The set-up's mode (`0x535611`: 0 World Circuit, 1 Quick Play).
     pub mode: usize,
     /// The engine's cuts as the camera last took them.
@@ -97,10 +99,11 @@ use ssx3_formats::rider::afl;
 
 /// The racer an actor binds (`rider_actor_binds`, `0x280180`): the rider
 /// cast in its role (`0x279C40`: 3 the player, 5–9 the AI riders, 15–20
-/// every rider; role 0 any, the first registered), if the object is made
+/// every rider, 0–2 the playing entry's cast; role 0 any, the first
+/// registered), if the object is made
 /// for its character.
-fn cast(role: u8, characters: u16, racers: &[usize]) -> Option<usize> {
-    let k = if role == 0 { 0 } else { ssx3_ride::nis::cast_racer(usize::from(role) - 1)? };
+fn cast(nis: &Nis, role: u8, characters: u16, racers: &[usize]) -> Option<usize> {
+    let k = if role == 0 { 0 } else { nis.cast(usize::from(role) - 1)? };
     let c = *racers.get(k)?;
     (characters == 0 || u32::from(characters) & (1 << c) != 0).then_some(k)
 }
@@ -117,7 +120,7 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_ride
     cine.acting.resize(characters.len(), None);
     let mut bound = vec![false; characters.len()];
     for a in &actors {
-        let Some(k) = cast(a.ext.role, a.ext.characters, characters) else { continue };
+        let Some(k) = cast(&cine.nis, a.ext.role, a.ext.characters, characters) else { continue };
         if bound[k] {
             continue;
         }
@@ -171,7 +174,7 @@ impl Cine {
             }
         }
         let table = w.nis_tables.iter().find(|(l, _)| *l == location).map(|(_, t)| t.clone()).unwrap_or_default();
-        let marks = table
+        let frames: Vec<Option<[[f32; 4]; 4]>> = table
             .iter()
             .map(|m| {
                 let (l, id) = (*m)?;
@@ -184,9 +187,11 @@ impl Cine {
                         *v /= s;
                     }
                 }
-                Some(mark_frame(rows))
+                Some(rows)
             })
             .collect();
+        let marks = frames.iter().map(|f| f.map(mark_frame)).collect();
+        let rows = frames.iter().map(|f| f.map(|r| [0, 1, 2].map(|k| Vec3::new(r[k][0], r[k][1], r[k][2])))).collect();
         let bit = |c: usize| 1u32 << c;
         let mut roles = [0u32; 21];
         if let Some(&you) = characters.first() {
@@ -200,7 +205,7 @@ impl Cine {
         }
         // Each script's anim bank, loaded with it.
         let banks = lib.scripts.iter().enumerate().filter(|(_, s)| s.is_some()).filter_map(|(k, _)| Some((k, std::fs::read(dir.join(format!("{k:08}.big/anm{k:08}.afl"))).ok()?))).collect();
-        Cine { nis: Nis::default(), lib, roles, marks, mode, cuts_seen: 0, banks, acting: Vec::new() }
+        Cine { nis: Nis::default(), lib, roles, marks, rows, mode, cuts_seen: 0, banks, acting: Vec::new() }
     }
 }
 
@@ -222,9 +227,34 @@ pub struct Calls<'a> {
     pub clock: &'a mut Rand,
     pub world: &'a CollisionWorld,
     pub starts: &'a [(Vec3, f32, f32)],
+    /// What the finish's queue reads (`0x27A988`), while the race is at its
+    /// finish.
+    pub finish: Option<ssx3_ride::nis::FinishCast>,
+    /// The players' count (`+0x7C`).
+    pub players: usize,
 }
 
 impl ssx3_hud::flow::Cinematics for Calls<'_> {
+    fn queue(&mut self, ch: usize, situation: u32, flags: u32) {
+        let c = &mut *self.cine;
+        c.nis.queue(ch, situation, flags, [-1; 3], false, &c.lib, &c.roles, self.clock);
+    }
+
+    fn queue_finish(&mut self) {
+        let Some(f) = self.finish.as_ref() else { return };
+        let c = &mut *self.cine;
+        // The Big Challenge's intro, once queued, is marked shown
+        // (`0x146320`) in the character's flags, which the port doesn't
+        // write back (`docs/deviations.md`).
+        c.nis.queue_finish(f, &c.lib, &c.roles, self.clock);
+    }
+
+    fn queue_transport(&mut self, gondola: bool, departure: bool) {
+        let c = &mut *self.cine;
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts };
+        c.nis.queue_transport(gondola, departure, self.players, &c.lib, &c.roles, self.clock, &places);
+    }
+
     fn queue_intro(&mut self, which: u32) {
         let c = &mut *self.cine;
         c.nis.queue_intro(which, c.mode, &c.lib, &c.roles, self.clock);
@@ -237,7 +267,7 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 
     fn start(&mut self, ch: usize, with_transition: bool, now: bool) -> u8 {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, world: self.world, starts: self.starts };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts };
         c.nis.start(ch, with_transition, now, &c.lib, &places)
     }
 
@@ -366,4 +396,79 @@ pub fn driven(ride: &crate::ride::Ride, k: usize) -> Option<&ssx3_ride::nis::Int
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
 fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
+}
+
+/// What `nis_queue_finish` (`0x27A988`) reads as the finish's phase 0 ends
+/// (`ssx3_ride::nis::FinishCast`): the event's handler (its heats, `+0x98`;
+/// none while they go on, `+0x9C` clear: the finish queues nothing then),
+/// the places and order its results left (`0x536130`, `0x536108`; the
+/// race's standings without them), the humans (the player, racer 0), each
+/// slot's override, and the Big Challenge's intro as the player's
+/// character's flags (`flags`, `+0x278`) and the event's peak allow it.
+pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo, flags: u64) -> Option<ssx3_ride::nis::FinishCast> {
+    let n = ride.race.racers.len();
+    let (heats, done, overrides) = match (&ride.heats, &ride.trick) {
+        (Some(h), _) => (h.event.heats_on, h.event.done, h.event.overrides.to_vec()),
+        (None, Some(t)) => (t.event.heats_on, t.event.done, t.event.overrides.to_vec()),
+        _ => (false, false, vec![0; n]),
+    };
+    if heats && !done {
+        return None;
+    }
+    let human: Vec<bool> = ride.race.racers.iter().map(|r| matches!(r.control, ssx3_ride::race::Control::Player)).collect();
+    let players: Vec<usize> = (0..n).filter(|&k| human[k]).collect();
+    let (order, places) = if info.order.len() >= n && info.places.len() >= n && n > 0 {
+        (info.order.clone(), info.places.clone())
+    } else {
+        let order = ride.race.standings();
+        let mut places = vec![0; n];
+        for (p, &k) in order.iter().enumerate() {
+            places[k] = p;
+        }
+        (order, places)
+    };
+    // `0x27A988`'s second half: the player's slot (`newplayer_nth_used_slot`
+    // 0), its override not 10–20, the intro not shown and the rival
+    // challenge open; the cast the first AI rider (`+0x48`), −1 for none.
+    let you_override = overrides.first().copied().unwrap_or(0);
+    let code = usize::try_from(info.event_id).ok().and_then(|e| ssx3_hud::eventselect::EVENTS.get(e)).map_or("", |e| e.1);
+    let peak = ssx3_ride::stats::event_peak(code) as i32;
+    let due = !(10..=20).contains(&you_override) && ssx3_ride::nis::challenge_intro_due(flags, peak, info.kind == 0);
+    let first_ai = (0..n).find(|&k| !human[k]).map_or(-1, |k| k as i32);
+    Some(ssx3_ride::nis::FinishCast { kind: info.kind, mode: info.mode, results: heats, views: 1, racers: n, players, human, places, order, overrides, challenge: due.then_some(first_ai) })
+}
+
+/// `SSX3_NIS=situation[:a,b,c]` (a tool's, `crate::hud`): the situation
+/// queued on channel 0 with racers a, b, c in roles 0–2, readied and played
+/// with its start transition.
+pub fn tool_play(calls: &mut Calls) {
+    let Ok(v) = std::env::var("SSX3_NIS") else { return };
+    let (s, cast) = v.split_once(':').unwrap_or((&v, "0,1,2"));
+    let Ok(s) = s.trim().parse::<u32>() else { return };
+    let mut c = [-1i32; 3];
+    for (slot, x) in c.iter_mut().zip(cast.split(',')) {
+        *slot = x.trim().parse().unwrap_or(-1);
+    }
+    let cine = &mut *calls.cine;
+    cine.nis.stop(0, true);
+    cine.nis.queue(0, s, ssx3_ride::nis::flags::SKIPPABLE, c, false, &cine.lib, &cine.roles, calls.clock);
+    cine.nis.prepare(0, &cine.lib, &cine.roles, calls.clock);
+    let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts };
+    let state = cine.nis.start(0, true, true, &cine.lib, &places);
+    info!("SSX3_NIS: situation {s} cast {c:?}: state {state}");
+}
+
+/// What a subject camera looks at of racer `k` (`ssx3_ride::nis::Subject`):
+/// as an actor its root and frame, else its board's place, heading and up;
+/// the model's scale its size.
+pub fn subject(ride: &crate::ride::Ride, k: usize) -> Option<ssx3_ride::nis::Subject> {
+    let r = ride.race.racers.get(k)?;
+    let s = r.board.size();
+    Some(match ride.cine.acting.get(k).and_then(Option::as_ref) {
+        Some(a) => {
+            let (forward, _, up) = a.axes();
+            ssx3_ride::nis::Subject { root: a.pos, forward, up, scale: [s, s] }
+        }
+        None => ssx3_ride::nis::Subject { root: r.board.pos, forward: r.board.heading, up: r.board.up, scale: [s, s] },
+    })
 }

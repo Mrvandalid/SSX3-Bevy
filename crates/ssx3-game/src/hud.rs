@@ -594,9 +594,21 @@ pub fn tick(
         // The state step calls on the script engine's cinematics.
         let r = &mut *ride;
         let starts = crate::nis::starts(&r.race);
-        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts };
+        // The set-up's mode the intros are chosen by (`0x535611`), and at
+        // the finish what its queue reads (`0x27A988`).
+        r.cine.mode = usize::from(hud.flow.overlays.info.mode);
+        let finish = (hud.flow.state == 5).then(|| crate::nis::finish_cast(r, &hud.flow.overlays.info, hud.flow.overlays.career.flags)).flatten();
+        let players = r.race.racers.iter().filter(|x| matches!(x.control, ssx3_ride::race::Control::Player)).count();
+        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, finish, players };
         let (state, top) = (hud.flow.state, hud.flow.overlays.first_active());
         hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
+        // A tool's (`SSX3_NIS=situation[:a,b,c]`): that situation played on
+        // channel 0 as the race starts (state 4), its roles 0–2 cast with
+        // racers a, b, c (default 0, 1, 2), to look at a cinematic the race
+        // would reach only at its end. Never in a player's game.
+        if hud.flow.state == 4 && state != 4 {
+            crate::nis::tool_play(&mut calls);
+        }
         // For key scripts (`SSX3_UI_KEYS`): the game's state and the top
         // overlay as they change, by tick.
         if (state, top) != (hud.flow.state, hud.flow.overlays.first_active()) {
@@ -709,7 +721,8 @@ pub fn tick(
         if hud.flow.overlays.game_states.is_empty() {
             let starts = crate::nis::starts(&r.race);
             let marks = r.cine.marks.clone();
-            let places = ssx3_ride::nis::WorldPlaces { marks: &marks, world: &r.world, starts: &starts };
+            let rows = r.cine.rows.clone();
+            let places = ssx3_ride::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts };
             r.cine.nis.tick(&r.cine.lib, &r.cine.roles, &mut clock.0, pressed[1], &places);
             // The cast riders' side of the step (their objects' begin and
             // tick).
@@ -746,7 +759,7 @@ pub fn tick(
         // Under the script controller the camera takes the cinematic's
         // cameras, with the WorldPainter of gp+0x788; a cut isn't drawn
         // between two places.
-        let views = r.cine.nis.views();
+        let views = r.cine.nis.views(&|k| crate::nis::subject(r, k));
         if let (false, Some(c)) = (views.is_empty(), r.camera.as_mut()) {
             let cut = !c.scripted() || r.cine.nis.cuts != r.cine.cuts_seen;
             r.cam_prev = (c.view, c.look);

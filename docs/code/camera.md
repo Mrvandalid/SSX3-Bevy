@@ -115,7 +115,7 @@ The cinematics drive cameras through `ScriptObjCam` objects (two per script cont
 The kinds (`cam_script_base_new`, `0x169488`; vtable `0x45C4D8`; the look-at `+0x20`, the eye `+0x30`, roll, yaw and pitch `+0x40`–`+0x48`, near and far from the script's data; angles in degrees, the object's own `+0x70`–`+0x78` added; each `+0x10` builds the quaternion from the three angles):
 - Manual (`cam_scriptman_compute`, `0x1695E0`): the eye and the look-at are points in the script object's frame (its matrix `+0x30`); the yaw and pitch from them; the roll and fov from the data.
 - Target (`cam_scripttarget_compute`, `0x169E20`): the look-at a point in the object's frame, the eye at a distance from it along the yaw and pitch.
-- Subject (`cam_scriptsubject_compute`, `0x16A580`): the eye a point in the object's frame, the look-at a rider (by a byte id through `0x279C40`, else the race's first rider) offset along its forward and up by the data's numbers × the model's scale.
+- Subject (`cam_scriptsubject_compute`, `0x16A580`): the eye a point in the object's frame, the look-at a rider (by a byte id through `0x279C40`, else the race's first rider) offset along its forward and up by the data's numbers × the model's scale (in full in [nis.md](nis.md), *The kinds' curves*; ported, `ssx3_ride::nis`'s `compute` kind 2).
 - Algorithmic (`cam_scriptalgo_compute`, `0x16B1F0`): not read.
 
 Ported: `ssx3_ride::nis` (the manual and target kinds' views from their curves, without the roll and the jitter) and `Camera::script_step` (the script controller's blend, the planes clipped as the chase controller's, no clearance or shake), `Camera::restart` (the chase controller back, `cam_ctrl_restart`).
