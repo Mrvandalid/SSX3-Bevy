@@ -98,6 +98,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, setup: Option<Res<crate
 /// each view's camera's weather at its eye, on the location of the last
 /// patch your rider stood on (gp+0x788), then each box's step.
 fn tick(
+    mut seen: Local<u32>,
     ride: Option<Res<crate::ride::Ride>>,
     painters: Option<Res<Painters>>,
     cameras: Query<&Transform, crate::views::MainView>,
@@ -111,6 +112,9 @@ fn tick(
         return;
     }
     let snow = &mut *snow;
+    if crate::fog::queries_restarted(ride.as_deref(), &mut seen) {
+        snow.query.iter_mut().for_each(|q| q.restart());
+    }
     let mut weather = [None; 2];
     for ((w, query), place) in weather.iter_mut().zip(&mut snow.query).zip(places) {
         let Some((eye, location)) = place else { continue };

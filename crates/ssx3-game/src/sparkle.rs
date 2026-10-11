@@ -70,8 +70,11 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
 
 /// Each view's camera's Surface query, as its fog query is asked
 /// (`crate::fog`).
-fn query_surface(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<crate::fog::Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut sparkles: ResMut<Sparkles>, args: Res<crate::Args>) {
+fn query_surface(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<crate::fog::Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut sparkles: ResMut<Sparkles>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
+    if crate::fog::queries_restarted(ride.as_deref(), &mut seen) {
+        sparkles.surface.iter_mut().for_each(|q| q.restart());
+    }
     for (query, place) in sparkles.surface.iter_mut().zip(crate::fog::view_places(&ride, &cameras, &args)) {
         let Some((eye, location)) = place else { continue };
         query.at(painters.0.get(&location), eye.0, eye.1);

@@ -204,6 +204,7 @@ fn unit(b: Bone) -> Bone {
 /// segment the carve follows (`riders_tick` steps every wake first).
 #[allow(clippy::too_many_arguments)]
 fn step(
+    mut seen: Local<u32>,
     ride: Option<Res<crate::ride::Ride>>,
     ribbons: Res<crate::ribbon::Ribbons>,
     mut trails: ResMut<crate::trail::Trails>,
@@ -253,6 +254,9 @@ fn step(
     }
     let crate::trail::Trails { colours, rand, .. } = &mut *trails;
     let Sprays { riders, attached, .. } = &mut *sprays;
+    if crate::fog::queries_restarted(Some(&ride), &mut seen) {
+        riders.iter_mut().for_each(|(_, w)| w.restart());
+    }
     for (k, racer) in racers.iter().enumerate() {
         let Some((board_bone, head, hips, body)) = posed[k] else { continue };
         let b = &racer.board;

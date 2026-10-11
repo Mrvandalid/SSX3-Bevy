@@ -58,8 +58,11 @@ struct CameraGlow([GlowQuery; 2]);
 #[derive(Component, Clone, Default)]
 pub struct LightGlow(Option<Glow>);
 
-fn query_glow(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut glow: ResMut<CameraGlow>, args: Res<crate::Args>) {
+fn query_glow(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut glow: ResMut<CameraGlow>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
+    if crate::fog::queries_restarted(ride.as_deref(), &mut seen) {
+        glow.0.iter_mut().for_each(|q| q.restart());
+    }
     // Each view's camera's query (effects records 6 and 7), as the fog's.
     for (query, place) in glow.0.iter_mut().zip(view_places(&ride, &cameras, &args)) {
         let Some((eye, location)) = place else { continue };

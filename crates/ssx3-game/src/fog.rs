@@ -104,8 +104,20 @@ pub fn view_places(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Trans
     [first, second]
 }
 
-fn query_fog(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut fog: ResMut<CameraFog>, args: Res<crate::Args>) {
+/// Whether the race has restarted the WorldPainter's queries since `seen`
+/// (`wp_queries_restart` `0x2C0110` from `machine_reset` `0x111890`, at any
+/// rider's reset or placing: every query's next answer snaps; each system
+/// asking queries keeps its own `seen`).
+pub fn queries_restarted(ride: Option<&crate::ride::Ride>, seen: &mut u32) -> bool {
+    let Some(r) = ride else { return false };
+    std::mem::replace(seen, r.wp_restarts) != r.wp_restarts
+}
+
+fn query_fog(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut fog: ResMut<CameraFog>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
+    if queries_restarted(ride.as_deref(), &mut seen) {
+        fog.0.iter_mut().for_each(|q| q.restart());
+    }
     for (query, place) in fog.0.iter_mut().zip(view_places(&ride, &cameras, &args)) {
         let Some((eye, location)) = place else { continue };
         query.at(painters.0.get(&location), eye.0, eye.1);

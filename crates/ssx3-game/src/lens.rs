@@ -136,8 +136,11 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
 
 /// Each view's camera's Sun query at its eye, on the location of the last
 /// patch your rider stood on (gp+0x788), as the fog's.
-fn query_sun(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, lens: Option<ResMut<Lens>>, args: Res<crate::Args>) {
+fn query_sun(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, lens: Option<ResMut<Lens>>, args: Res<crate::Args>) {
     let (Some(painters), Some(mut lens)) = (painters, lens) else { return };
+    if crate::fog::queries_restarted(ride.as_deref(), &mut seen) {
+        lens.query.iter_mut().for_each(|q| q.restart());
+    }
     for (query, place) in lens.query.iter_mut().zip(view_places(&ride, &cameras, &args)) {
         let Some((eye, location)) = place else { continue };
         query.at(painters.0.get(&location), eye.0, eye.1);

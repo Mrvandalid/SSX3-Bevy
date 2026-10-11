@@ -76,13 +76,16 @@ pub struct LightningFlash(Option<Flash>);
 /// then the audio frame's thunder (`0x390A48` → `sound_thunder`: bank 8
 /// slot 16, mix 5, no place; the last one stopped first).
 #[allow(clippy::too_many_arguments)]
-fn strike(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(painters) = painters else { return };
     let places = view_places(&ride, &cameras, &args);
     if places[0].is_none() {
         return;
     }
     let s = &mut *strikes;
+    if crate::fog::queries_restarted(ride.as_deref(), &mut seen) {
+        s.weather.iter_mut().for_each(|q| q.restart());
+    }
     if let Some(ride) = &ride {
         replay_step(s, &ride.race);
     }

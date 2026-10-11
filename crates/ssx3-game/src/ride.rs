@@ -543,6 +543,12 @@ pub struct Ride {
     /// the load (`race_rng_seed`), given back by an event put away, drawn
     /// by the next event's set-up ([`enter_in_place`]).
     pub(crate) race_rng: ssx3_ride::rand::Rand,
+    /// How many times a rider's machine reset has restarted the
+    /// WorldPainter's queries (`machine_reset` `0x111890` →
+    /// `wp_queries_restart`): every rider's reset or placing, and the
+    /// race's restart; the effects' queries snap when it moves
+    /// (`crate::fog::queries_restarted`).
+    pub(crate) wp_restarts: u32,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -747,6 +753,7 @@ pub fn setup(
         events: std::sync::Arc::new(EventWorld::new(w, location_names)),
         second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)).filter(|t| !t.is_empty())))),
         race_rng,
+        wp_restarts: 0,
     });
     Ok(starts)
 }
@@ -1286,6 +1293,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // Any rider's reset or placing resets its machine (`machine_reset`,
     // `0x111890`), which restarts every WorldPainter query.
     let restart = !ev.reset.is_empty() || !ev.placed.is_empty();
+    ride.wp_restarts += u32::from(restart);
     // The scripts' camera shakes for each player's view (native 91, row 0).
     let shakes: Vec<(usize, f32)> = scripts.as_mut().map(|s| s.scripts.take_cam_shakes()).unwrap_or_default();
     ride.shakes = shakes.iter().filter(|&&(k, _)| k == 0).map(|&(_, d)| d).collect();
@@ -1340,6 +1348,8 @@ fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &mut Race,
 /// made at once); the screen's fade, the autopilot and the countdown's
 /// start undone.
 pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldScripts>) {
+    // The riders placed again: their machines reset.
+    ride.wp_restarts += 1;
     let mut rand = ride.race.rand;
     if let Some(s) = scripts {
         s.scripts.restart(&mut rand, &mut ride.world);

@@ -58,8 +58,11 @@ struct CameraTint([TintQuery; 2]);
 #[derive(Component, Clone, Default)]
 pub struct ScreenTint(Option<Tint>);
 
-fn query_tint(ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut tint: ResMut<CameraTint>, args: Res<crate::Args>) {
+fn query_tint(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut tint: ResMut<CameraTint>, args: Res<crate::Args>) {
     let Some(painters) = painters else { return };
+    if crate::fog::queries_restarted(ride.as_deref(), &mut seen) {
+        tint.0.iter_mut().for_each(|q| q.restart());
+    }
     // Each view's camera's query (effects records 6 and 7), as the fog's.
     for (query, place) in tint.0.iter_mut().zip(view_places(&ride, &cameras, &args)) {
         let Some((eye, location)) = place else { continue };
