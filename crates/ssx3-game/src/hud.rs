@@ -242,10 +242,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     // What the career in memory says the transport map may offer: the
     // player's character's flags (`+0x278`; a new career's without a
     // profile).
-    if let (Some(p), Some(r)) = (career.card.profile.as_ref(), ride.as_ref().and_then(|r| r.race.racers.first())) {
-        let f = p.flags(r.board.character);
-        let events_done = p.events_done(r.board.character.min(9));
-        flow.overlays.career = ssx3_hud::eventselect::Career { peak_locked: [f >> 12 & 1 != 0, f >> 13 & 1 != 0], flags: f, events_done };
+    if let Some(c) = ride.as_ref().and_then(|r| r.race.racers.first()).and_then(|r| career.map_career(r.board.character)) {
+        flow.overlays.career = c;
     }
     // The key script (`SSX3_UI_KEYS=tick:key,…`), a tool's: `n/tick:key`
     // only in the n-th race entered (1 the first), for runs that go from
@@ -517,6 +515,9 @@ pub fn tick(
             if k == 0 && t.event.done && t.event.mode == 0 {
                 let medal = career.event_finished(&player_name, you, t.event.event as u8, t.event.event_type, t.event.places[0], t.event.results[0]);
                 hud.flow.overlays.info.medal = medal;
+                if let Some(c) = career.map_career(you) {
+                    hud.flow.overlays.career = c;
+                }
             }
         }
         let info = &mut hud.flow.overlays.info;
@@ -594,6 +595,9 @@ pub fn tick(
             info.times = e.results[..n].to_vec();
             info.dnf = e.dnf[..n].to_vec();
             info.medal = medal;
+            if let Some(c) = career.map_career(you) {
+                hud.flow.overlays.career = c;
+            }
         }
         let info = &mut hud.flow.overlays.info;
         (info.mode, info.heat, info.next_heat) = (0, h.event.heat, h.event.next);
@@ -641,6 +645,9 @@ pub fn tick(
         // Circuit the event marked started for the player
         // (`player_event_mark`, the record's `+0xACC`), which the
         // transport map's peaks read (`player_event_new`).
+        if state != 10 && hud.flow.state == 10 {
+            career.event_start(you);
+        }
         if state == 10 && hud.flow.state != 10 && hud.flow.overlays.info.mode == 0 {
             let event = hud.flow.overlays.info.event_id;
             if let Some(done) = career.mark_event(&player_name, you, event) {

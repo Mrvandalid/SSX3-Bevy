@@ -19,6 +19,9 @@ use std::path::Path;
 use ssx3_formats::rider::bolt::Bolt;
 use ssx3_ride::rivals::Rivalry;
 
+pub mod rewards;
+pub use rewards::{Granted, RewardTables, Session};
+
 /// A profile's bank: ten character records.
 pub const BANK: usize = 0x9B50;
 /// A character's record in the bank.

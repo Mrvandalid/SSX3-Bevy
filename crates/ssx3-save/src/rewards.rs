@@ -1,0 +1,408 @@
+//! The career's rewards (`Reward`, interface 13; `docs/code/backend.md`,
+//! *The career: paths, milestones, rewards*): the four paths of each peak,
+//! the milestones and their cascade, what an event's result grants
+//! (`reward_event_result`), the prize money and its earnings goals
+//! (`reward_pay_prize`). Read 2026-10-11.
+//!
+//! What a milestone gives beyond its bit: the passes to peaks 2 and 3 and
+//! the characters are ported; the cards, posters, art and figures
+//! (`reward_pick_unowned`), the outfit items (`reward_pick_peak_bolt`,
+//! `reward_pick_bonus_bolt`) and the PDA's messages aren't
+//! (`docs/deviations.md`, *The back end*).
+
+use super::{Economy, EventAt, Profile, RECORD, put, reward_meets};
+
+/// What the rewards read from the executable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewardTables {
+    /// `0x45A6F8`: each peak's four paths (0 race, 1 freestyle, 2
+    /// explore, 3 earnings), five (type, event) pairs each, a negative type
+    /// ending the list (the explore path's two pairs are placeholders, each
+    /// asking the tiers; the earnings path's list is empty).
+    pub paths: [[[(i8, u8); 5]; 4]; 3],
+    /// `0x45AC68`: the lifetime earnings each peak's earnings path needs.
+    pub earnings: [u32; 3],
+    /// `0x45AC08`, `0x45AC38`: each peak's four tiers (0 the best) of
+    /// collectibles found and big challenges done.
+    pub collectible_tiers: [[i32; 4]; 3],
+    pub challenge_tiers: [[i32; 4]; 3],
+    /// Each event's peak (the events table's `+0x54`, `0x43D5A4` + event ×
+    /// 100; 23 events).
+    pub event_peaks: Vec<i32>,
+    /// Each big challenge's event (`0x43EA10`'s 88 records of 36 bytes,
+    /// their `+0x10`).
+    pub challenge_events: Vec<i32>,
+}
+
+impl RewardTables {
+    pub fn read(exe: &ssx3_formats::elf::Image) -> Option<RewardTables> {
+        let i = |d: &[u8], o: usize| i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        let p = exe.read(0x45A6F8, 3 * 0x28)?;
+        let paths = std::array::from_fn(|peak| std::array::from_fn(|path| std::array::from_fn(|k| {
+            let o = peak * 0x28 + path * 10 + 2 * k;
+            (p[o] as i8, p[o + 1])
+        })));
+        let e = exe.read(0x45AC68, 12)?;
+        let earnings = std::array::from_fn(|k| i(e, 4 * k) as u32);
+        let tiers = |at: u32| -> Option<[[i32; 4]; 3]> {
+            let d = exe.read(at, 0x30)?;
+            Some(std::array::from_fn(|peak| std::array::from_fn(|k| i(d, 0x10 * peak + 4 * k))))
+        };
+        let event_peaks = (0..23).map(|e| exe.read(0x43D5A4 + 100 * e, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
+        let challenge_events = (0..88).map(|k| exe.read(0x43EA20 + 36 * k, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
+        Some(RewardTables { paths, earnings, collectible_tiers: tiers(0x45AC08)?, challenge_tiers: tiers(0x45AC38)?, event_peaks, challenge_events })
+    }
+
+    /// `reward_event_peak` (`0x15A408`): an event's peak.
+    pub fn event_peak(&self, event: i32) -> i32 {
+        usize::try_from(event).ok().and_then(|e| self.event_peaks.get(e)).copied().unwrap_or(-1)
+    }
+
+    /// `reward_path_of_event` (`0x15A428`): the path whose list holds (type,
+    /// event), any peak's; a peak challenge (types 6–11) by its type alone.
+    /// None when no list holds it.
+    pub fn path_of(&self, event_type: u8, event: i32) -> Option<usize> {
+        for peak in &self.paths {
+            for (path, list) in peak.iter().enumerate() {
+                if list.iter().any(|&(t, e)| t as u8 == event_type && (i32::from(e) == event || (6..12).contains(&event_type))) {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// `reward_path_milestone` (`0x1590F0`): a path's milestone, 5 + peak + 3 ×
+/// path.
+pub fn path_milestone(peak: usize, path: usize) -> u32 {
+    (5 + peak + 3 * path) as u32
+}
+
+/// An entry of the rewards' log (`0x15A698` into `0x4C38F0`, which the
+/// rewards' list after the results reads): the milestone, the kind (2 a
+/// pass, 8 a character; 3–7 and 9, the pictures and outfit items, aren't
+/// granted) and its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Granted {
+    pub milestone: u32,
+    pub kind: u32,
+    pub value: u32,
+}
+
+/// What the rewards keep between calls: the earnings goal (gp−0x1E90,
+/// `reward_event_start` `0x158EA0` sets it as an event starts), the
+/// session's total (the log's first word) and the log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Session {
+    pub earnings_goal: u32,
+    pub total: u32,
+    pub log: Vec<Granted>,
+}
+
+impl Profile {
+    /// `reward_medal` (`0x158980`): a character's best medal for (type,
+    /// event) by its result record (`slot`, `result_slot`); none without
+    /// one.
+    pub fn medal_at(&self, c: usize, slot: usize) -> u8 {
+        if slot >= 26 { 0xFF } else { self.result(c, slot).1 }
+    }
+
+    /// `mission_collectibles` (`0x153778`) outside a race: the bits set in
+    /// the 64-bit masks of the peak's events (0–21).
+    pub fn peak_collectibles(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
+        (0..22).filter(|&e| t.event_peak(e as i32) == peak as i32).map(|e| self.collectibles(c, e).count_ones() as i32).sum()
+    }
+
+    /// `mission_big_challenges` (`0x154540`) outside a race: the peak's big
+    /// challenges done (bit 3 of each word).
+    pub fn peak_big_challenges(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
+        (0..88).filter(|&k| t.challenge_events.get(k).is_some_and(|&e| t.event_peak(e) == peak as i32)).map(|k| (self.big_challenge(c, k) >> 3 & 1) as i32).sum()
+    }
+
+    /// `reward_collectible_tier` (`0x158A20`), `reward_challenge_tier`
+    /// (`0x158AC0`): the first of the peak's four thresholds the count
+    /// reaches (0 the best), none (−1) below them all.
+    pub fn collectible_tier(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
+        tier(&t.collectible_tiers[peak], self.peak_collectibles(c, t, peak))
+    }
+
+    pub fn challenge_tier(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
+        tier(&t.challenge_tiers[peak], self.peak_big_challenges(c, t, peak))
+    }
+
+    /// `reward_path_done` (`0x157C60`): the race and freestyle paths when
+    /// every event on the list has a medal; the explore path when both
+    /// tiers are reached; the earnings path when the lifetime earnings
+    /// reach the peak's goal (`reward_earnings_tier`, `0x158B60`).
+    pub fn path_done(&self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize, path: usize) -> bool {
+        match path {
+            2 => self.collectible_tier(c, t, peak) >= 0 && self.challenge_tier(c, t, peak) >= 0,
+            3 => self.money(c).1 as u32 >= t.earnings[peak],
+            0 | 1 => t.paths[peak][path].iter().take_while(|&&(ty, _)| ty >= 0).all(|&(ty, e)| self.medal_at(c, slot(i32::from(e), ty as u8)) != 0xFF),
+            _ => false,
+        }
+    }
+
+    /// `reward_peak_conquered` (`0x157AE8`): the peak's four paths done.
+    pub fn peak_conquered(&self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize) -> bool {
+        (0..4).all(|path| self.path_done(c, t, slot, peak, path))
+    }
+
+    /// `reward_peak_mastered` (`0x157990`): on its paths' lists every race
+    /// and trick event (types 0–3) gold or platinum and every challenge
+    /// (types 4–11) a medal; the explore path's entries both tiers at the
+    /// best; the earnings path not asked.
+    pub fn peak_mastered(&self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize) -> bool {
+        for (path, list) in t.paths[peak].iter().enumerate() {
+            for &(ty, e) in list.iter().take_while(|&&(ty, _)| ty >= 0) {
+                match path {
+                    3 => {}
+                    2 => {
+                        if self.collectible_tier(c, t, peak) != 0 || self.challenge_tier(c, t, peak) != 0 {
+                            return false;
+                        }
+                    }
+                    _ => {
+                        let m = self.medal_at(c, slot(i32::from(e), ty as u8));
+                        let ok = if (4..12).contains(&ty) { m != 0xFF } else { m <= 1 };
+                        if !ok {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// `reward_mountain_mastered` (`0x157850`): the three peaks mastered and
+    /// the eight career-best levels (`score_best_level_of`, `0x155320`:
+    /// profile 0's record of rider 0's character) summing past 23.
+    pub fn mountain_mastered(&self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize) -> bool {
+        (0..3).all(|p| self.peak_mastered(c, t, slot, p)) && self.best_levels(c).iter().map(|&l| u32::from(l)).sum::<u32>() > 23
+    }
+
+    /// `reward_milestone_granted` (`0x15A350` → `0x15A390`): bit `m` of
+    /// `+0xF28`.
+    pub fn milestone_granted(&self, c: usize, m: u32) -> bool {
+        m < 32 && self.milestones(c) >> m & 1 != 0
+    }
+
+    fn set_flag_bits(&mut self, c: usize, clear: u64) {
+        let f = self.flags(c) & !clear;
+        let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
+        put(r, 0x278, f as u32);
+        put(r, 0x27C, (f >> 32) as u32);
+    }
+
+    /// `reward_grant_passes` (`0x158FD0`): with 2 the peak 3 pass (the
+    /// flags' bit 13 cleared, logged as character × 3 + 2), then with 1 or
+    /// 2 the peak 2 pass (bit 12, character × 3 + 1); each only when not
+    /// yet given.
+    fn grant_passes(&mut self, c: usize, m: u32, n: u32, s: &mut Session) {
+        if n == 2 && self.flags(c) >> 13 & 1 != 0 {
+            self.set_flag_bits(c, 1 << 13);
+            s.log.push(Granted { milestone: m, kind: 2, value: 3 * c as u32 + 2 });
+        }
+        if (1..=2).contains(&n) && self.flags(c) >> 12 & 1 != 0 {
+            self.set_flag_bits(c, 1 << 12);
+            s.log.push(Granted { milestone: m, kind: 2, value: 3 * c as u32 + 1 });
+        }
+    }
+
+    /// `reward_grant_milestone` (`0x159D40`): unless granted already (17–19,
+    /// a peak's first gold in a race or trick event, are granted each
+    /// time), its reward (0–4, 7, 10, 13, 16 a character; the peaks' first
+    /// paths the passes), its bit, the character unlocked
+    /// (`reward_unlock_character` `0x158688` without paying: bit character
+    /// − 10 from `+0xF57`), then the cascade: the mountain mastered (0),
+    /// all peaks conquered (1), each peak conquered (2 + peak), each path
+    /// done (`reward_grant_path`).
+    pub fn grant_milestone(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, m: u32, s: &mut Session) {
+        if !(17..20).contains(&m) && self.milestone_granted(c, m) {
+            return;
+        }
+        let character = match m {
+            0 => 0x1D,
+            1 => 0x18,
+            2 => 0x12,
+            3 => 0x19,
+            4 => 0x1A,
+            7 => 0x1B,
+            10 => 0x17,
+            13 => 0x1C,
+            16 => 0x15,
+            _ => 0,
+        };
+        match m {
+            5 | 8 | 11 | 14 => self.grant_passes(c, m, 1, s),
+            6 | 9 | 12 | 15 => self.grant_passes(c, m, 2, s),
+            _ => {}
+        }
+        if m < 32 {
+            let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
+            r[0xF28 + m as usize / 8] |= 1 << (m % 8);
+        }
+        if character != 0 {
+            s.log.push(Granted { milestone: m, kind: 8, value: character });
+            let bit = character as usize - 10;
+            let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
+            r[0xF57 + bit / 8] |= 1 << (bit % 8);
+        }
+        if self.mountain_mastered(c, t, slot) && !self.milestone_granted(c, 0) {
+            self.grant_milestone(c, t, slot, 0, s);
+        }
+        if (0..3).all(|p| self.peak_conquered(c, t, slot, p)) && !self.milestone_granted(c, 1) {
+            self.grant_milestone(c, t, slot, 1, s);
+        }
+        for peak in 0..3 {
+            if self.peak_conquered(c, t, slot, peak) && !self.milestone_granted(c, 2 + peak as u32) {
+                self.grant_milestone(c, t, slot, 2 + peak as u32, s);
+            }
+        }
+        for peak in 0..3 {
+            for path in 0..4 {
+                let pm = path_milestone(peak, path);
+                if self.path_done(c, t, slot, peak, path) && !self.milestone_granted(c, pm) {
+                    self.grant_path(c, t, slot, peak, path, s);
+                }
+            }
+        }
+    }
+
+    /// `reward_grant_path` (`0x1591E0`): the path's milestone, once.
+    pub fn grant_path(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize, path: usize, s: &mut Session) {
+        let m = path_milestone(peak, path);
+        if !self.milestone_granted(c, m) {
+            self.grant_milestone(c, t, slot, m, s);
+        }
+    }
+
+    /// `reward_next_earnings_goal` (`0x158C50`): the first peak's goal the
+    /// lifetime earnings haven't reached; 0 past them all.
+    pub fn next_earnings_goal(&self, c: usize, t: &RewardTables) -> u32 {
+        let earned = self.money(c).1 as u32;
+        t.earnings.iter().copied().find(|&g| earned < g).unwrap_or(0)
+    }
+
+    /// `reward_pay_prize` (`0x159888`): the session's total and the
+    /// character's money and earnings (`econ_add_money`); when the goal is
+    /// set and this crosses it, the earnings paths not done before granted
+    /// as they become done, the goal moved on.
+    pub fn pay_prize(&mut self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, amount: u32, s: &mut Session) {
+        s.total = s.total.wrapping_add(amount);
+        let earned = self.money(c).1 as u32;
+        if s.earnings_goal == 0 || earned.wrapping_add(amount) < s.earnings_goal {
+            self.add_money(c, amount as i32);
+            return;
+        }
+        let before: [bool; 3] = std::array::from_fn(|p| self.path_done(c, t, slot, p, 3));
+        self.add_money(c, amount as i32);
+        s.earnings_goal = self.next_earnings_goal(c, t);
+        for (peak, was) in before.into_iter().enumerate() {
+            if !was && self.path_done(c, t, slot, peak, 3) {
+                self.grant_path(c, t, slot, peak, 3, s);
+            }
+        }
+    }
+
+    /// `reward_event_result` (`0x159258`) in full but for the PDA's
+    /// messages (`0x1E1E18`, `0x1E1C58`, `0x1E23B8`): the event's path
+    /// and peak (the peak challenges' by their type); a first gold or
+    /// platinum (the record's gold count still 0) grants the event's
+    /// milestone (types 0–3 17 + peak, 4 20 + peak, 5 23 + peak, 6–8 26 +
+    /// peak, 9–11 29 + peak); a medal no better than the one held recorded
+    /// and half the prize paid; a better one the full prize, recorded, and
+    /// the path's milestone when that made the path done; the mountain's
+    /// milestone when mastered. With a medal, the path's list walked: every
+    /// race or trick event before its rival challenge with a medal clears
+    /// the path's rival-challenge notice (`+0x278` bits 6–8 for the race
+    /// path by peak, 9–11 for the freestyle path), and the rival challenge
+    /// with one too the peak-challenge notice (bits 14–16, 17–19). Returns
+    /// the prize paid (the Reward interface's `+0x10`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn event_result_full(&mut self, c: usize, econ: &Economy, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, at: EventAt, medal: u8, s: &mut Session) -> u32 {
+        let ty = at.event_type;
+        let path = t.path_of(ty, at.event);
+        let peak = match ty {
+            6 | 9 => 0,
+            7 | 10 => 1,
+            8 | 11 => 2,
+            _ => t.event_peak(at.event),
+        };
+        let p = peak.clamp(0, 2) as usize;
+        let rec = at.slot;
+        let held = self.medal_at(c, rec);
+        let mut prize = econ.prize(medal, at.event, ty);
+        let milestone = match ty {
+            0..=3 => Some(17 + peak),
+            4 => Some(20 + peak),
+            5 => Some(23 + peak),
+            6..=8 => Some(26 + peak),
+            9..=11 => Some(29 + peak),
+            _ => None,
+        };
+        if medal < 2
+            && rec < 26
+            && u16::from_le_bytes([self.record(c)[0xAD0 + 8 * rec + 2], self.record(c)[0xAD0 + 8 * rec + 3]]) == 0
+            && let Some(m) = milestone
+        {
+            self.grant_milestone(c, t, slot, m as u32, s);
+        }
+        if !reward_meets(held, medal) {
+            self.set_medal(c, rec, ty, at.peak, medal);
+            prize >>= 1;
+            self.pay_prize(c, t, slot, prize, s);
+        } else {
+            let before = path.is_some_and(|q| self.path_done(c, t, slot, p, q));
+            self.pay_prize(c, t, slot, prize, s);
+            self.set_medal(c, rec, ty, at.peak, medal);
+            if let Some(q) = path
+                && self.path_done(c, t, slot, p, q)
+                && !before
+            {
+                self.grant_path(c, t, slot, p, q, s);
+            }
+        }
+        if self.mountain_mastered(c, t, slot) && !self.milestone_granted(c, 0) {
+            self.grant_milestone(c, t, slot, 0, s);
+        }
+        if medal == 0xFF {
+            return prize;
+        }
+        let Some(q) = path else { return prize };
+        let (mut rival_seen, mut events_done, mut all_done) = (false, true, true);
+        for &(et, e) in &t.paths[p][q] {
+            if et < 0 {
+                break;
+            }
+            let m = self.medal_at(c, slot(i32::from(e), et as u8));
+            if (4..6).contains(&et) {
+                rival_seen = true;
+                if m == 0xFF {
+                    all_done = false;
+                    break;
+                }
+            } else if m == 0xFF {
+                if !rival_seen {
+                    events_done = false;
+                    all_done = false;
+                }
+                break;
+            }
+        }
+        let base = if q == 0 { 0 } else { 3 };
+        if events_done {
+            self.set_flag_bits(c, 1 << (6 + base + p));
+        }
+        if all_done {
+            self.set_flag_bits(c, 1 << (14 + base + p));
+        }
+        prize
+    }
+}
+
+fn tier(thresholds: &[i32; 4], count: i32) -> i32 {
+    thresholds.iter().position(|&t| t <= count).map_or(-1, |k| k as i32)
+}

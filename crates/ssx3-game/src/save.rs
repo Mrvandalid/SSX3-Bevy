@@ -58,6 +58,11 @@ pub struct Career {
     /// The Reward interface's `+0x10` and `+0x14`: the prize last paid and
     /// its medal (`reward_event_result`).
     pub last_reward: Option<(u32, u8)>,
+    /// The career's paths and milestones (`ssx3_save::rewards`) and what
+    /// they keep through an event: the earnings goal, the session's total
+    /// and the rewards' log.
+    rewards: Option<ssx3_save::RewardTables>,
+    pub session: ssx3_save::Session,
     /// The options word (`0x535010`): the console's first values
     /// (`0x14F4F8`) with the sound's defaults (`options_defaults_audio`,
     /// `0x14F458`), as `0x14F418` makes them; the options overlay changes
@@ -86,6 +91,8 @@ impl FromWorld for Career {
             slots: exe.as_ref().and_then(ssx3_hud::records::Records::defaults),
             dirty: false,
             last_reward: None,
+            rewards: exe.as_ref().and_then(ssx3_save::RewardTables::read),
+            session: ssx3_save::Session::default(),
             options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000) | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
         }
     }
@@ -205,12 +212,43 @@ impl Career {
         let medal = ssx3_ride::event::event_medal(place, event_type, result, econ.platinum_target(id, event_type))?;
         let peak = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or(0, |e| usize::from(e.2));
         let at = ssx3_save::EventAt { event: id, event_type, slot: slots.slot(id, event_type), peak };
+        let rewards = self.rewards.clone()?;
+        let mut session = std::mem::take(&mut self.session);
         let p = self.profile(name)?;
-        let paid = p.event_result(c, &econ, at, medal);
-        info!("World Circuit: medal {medal} at event {event} (type {event_type}), {paid} paid");
+        let slot = |e: i32, t: u8| slots.slot(e, t);
+        let paid = p.event_result_full(c, &econ, &rewards, &slot, at, medal, &mut session);
+        info!("World Circuit: medal {medal} at event {event} (type {event_type}), {paid} paid; granted {:?}", session.log);
+        self.session = session;
         self.last_reward = Some((paid, medal));
         self.dirty = true;
         Some(medal)
+    }
+
+    /// What the career says the transport map may offer for `character`:
+    /// its flags (`+0x278`: the passes' bits 12 and 13, the notices) and
+    /// the events started (`+0xACC`); none without a profile (a new
+    /// career's then).
+    pub fn map_career(&self, character: usize) -> Option<ssx3_hud::eventselect::Career> {
+        let p = self.card.profile.as_ref()?;
+        let c = character.min(9);
+        let f = p.flags(c);
+        Some(ssx3_hud::eventselect::Career { peak_locked: [f >> 12 & 1 != 0, f >> 13 & 1 != 0], flags: f, events_done: p.events_done(c) })
+    }
+
+    /// `reward_event_start` (`0x158EA0`, state 10's enter): the rewards'
+    /// log cleared (`0x15A580`, the session's total with it), the earnings
+    /// goal the player's next (`reward_next_earnings_goal`), the Reward
+    /// interface's medal none and prize 0. (The explore path's live goals,
+    /// `0x158CF0` and `0x158DC8` into `0x440B48`, aren't kept: nothing in
+    /// the port finds a collectible or finishes a big challenge.)
+    pub fn event_start(&mut self, character: usize) {
+        let goal = match (&self.card.profile, &self.rewards) {
+            (Some(p), Some(t)) => p.next_earnings_goal(character.min(9), t),
+            (None, Some(t)) => t.earnings[0],
+            _ => 0,
+        };
+        self.session = ssx3_save::Session { earnings_goal: goal, ..Default::default() };
+        self.last_reward = None;
     }
 
     /// `player_event_mark` (`0x145DD0`, from state 10's leave in World

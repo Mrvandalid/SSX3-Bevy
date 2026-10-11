@@ -29,6 +29,9 @@ const RESULT_LABELS: [&str; 9] = ["kT_CMNContinue", "kT_OVRCMNextHeat", "kT_OVRC
 /// The standings' options before the event changes the first
 /// (`0x46E288`): Go To Map, Restart, Replay, Records, Quit.
 const STANDINGS_OPTIONS: [u32; 5] = [2, 5, 6, 7, 8];
+/// The freestyle standings' options (`0x46E0C8`): Next Heat, Restart,
+/// Replay, Records, Quit.
+const FS_STANDINGS_OPTIONS: [u32; 5] = [1, 5, 6, 7, 8];
 /// A one-option screen's option (gpâˆ’0x890, never written): Continue.
 const ONE_OPTION: u32 = 0;
 /// The anim the player's lines pulse with (`0x46E128`, played back and
@@ -289,6 +292,9 @@ enum Kind {
     /// The map (0x21, `Map`, vtable `0x473038`, 0x390 bytes): the map
     /// object at `+0x9C` (`0x200700`), made by its setup.
     Map(Option<Box<Map>>),
+    /// The freestyle standings (10, `42freestyle_standings`, vtable
+    /// `0x473CC8`), after a trick event's heats 1 and 2.
+    FsStandings,
     /// The options (7, `37beoptions`, vtable `0x4727C8`): its menu's
     /// `save` item (the menu and the index), which its answers single out.
     Options(Option<(usize, u8)>),
@@ -439,6 +445,7 @@ impl Overlays {
             1..=5 => Kind::Pause(Pause { options: menu_options(id).to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None, streaming: false }),
             8 => Kind::PreRace,
             9 => Kind::PreTrick,
+            0xA => Kind::FsStandings,
             0xB => Kind::Standings(Standings { fill: false }),
             // `+0xA0` = 1; its id the hash of `finishov`.
             0xC | 0xD => Kind::Finish(Finish { timer: 0.0, ready: true }),
@@ -796,6 +803,124 @@ impl Overlays {
             Kind::TopTimes(_) => self.top_times_setup(ctx, s),
             Kind::Map(_) => self.map_setup(ctx, s),
             Kind::Options(_) => self.options_setup(ctx, s),
+            Kind::FsStandings => self.fs_standings_setup(ctx, s),
+        }
+    }
+
+    /// `ov_fsstandings_setup` (`0x1E5BC8`): `42freestyle_standings` and the
+    /// dark blue panel, each from its thread 0; the HUD hidden; the event
+    /// and the kind's word ("%s - %s"); the title by the heat (1
+    /// `kT_OVRCMNQFHeat1Stand` with `total` hidden, 2
+    /// `kT_OVRCMNQFHeat2Stand`); `heat1` `kT_OVRCMNScoreColon` outside
+    /// World Circuit. Heat 1 going straight to the final (`+0x70` = 3) is
+    /// the "final round". A line for each slot with a score (the
+    /// `GameModeMan`'s `+0x10` + 1), by the order: `rider_%d` its name,
+    /// `run_1.%d` its first run (`gmhandler_run_score(…, 0)`) or "DNF" on
+    /// the player's place's line when the player gave up in heat 1; in
+    /// heat 2 or the final round `run_2.%d` its second run and `total_%d`
+    /// their sum ("DNF" and no total for the player given up; "- - -" on
+    /// the player's line in the final round), else `run_2.%d` "- - -" and
+    /// no total. In heat 1 without a DNF shown the player's place's
+    /// `help_current0%d` (at most the sixth) shown, the others hidden, and
+    /// in the final round it says `kT_CMNHELPEarnedEnoughPoints`.
+    /// `help_advance` and `help_sorry` hidden, then in heat 2 the first for
+    /// the first three, else the second with option 0 the heat (2, Go To
+    /// Map); with a DNF shown option 0 Go To Map. The options (`0x46E0C8`:
+    /// Next Heat, Restart, Replay, Records, Quit) on `overlayOpt0`–`4`,
+    /// the first `kT_OVRCMNFinalRound` when it is Next Heat with `+0x70` at
+    /// 3. (The player's DNF is the given-up flag, `0x5360D0`; the port
+    /// takes the DNF mark.)
+    fn fs_standings_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "42freestyle_standings", true) {
+            return;
+        }
+        load(ctx, s, "OV_darkblue", false);
+        self.hide += 1;
+        let info = self.info.clone();
+        let (kind, heat, place) = (info.kind, info.heat, info.player_place());
+        let word = match kind {
+            1 => ctx.strings.get(name_hash("kT_cmnSlopeCaps")),
+            2 => ctx.strings.get(name_hash("kT_cmnBigAirCaps")),
+            3 => ctx.strings.get(name_hash("kT_cmnPipeCaps")),
+            _ => None,
+        }
+        .unwrap_or("");
+        set_raw(s, "track_event", &format!("{} - {word}", info.event));
+        match heat {
+            1 => {
+                set_key(s, "title", "kT_OVRCMNQFHeat1Stand");
+                set_shown(s, "total", false);
+            }
+            2 => set_key(s, "title", "kT_OVRCMNQFHeat2Stand"),
+            _ => {}
+        }
+        if info.mode != 0 {
+            set_key(s, "heat1", "kT_OVRCMNScoreColon");
+        }
+        let final_round = heat == 1 && info.next_heat == 3;
+        let player_dnf = info.dnf.get(info.player).copied().unwrap_or(false);
+        let run = |r: usize, slot: usize| info.runs.get(r).and_then(|row| row.get(slot)).copied().unwrap_or(0);
+        let mut dnf_shown = false;
+        for (i, &slot) in info.order.iter().enumerate() {
+            let n = i + 1;
+            let dnf = i == place && player_dnf;
+            set_raw(s, &format!("rider_{n}"), info.name(slot));
+            if dnf && heat == 1 {
+                set_raw(s, &format!("run_1.{n}"), "DNF");
+                dnf_shown = true;
+            } else {
+                set_raw(s, &format!("run_1.{n}"), &run(0, slot).to_string());
+            }
+            if heat == 2 || final_round {
+                if dnf {
+                    set_raw(s, &format!("run_2.{n}"), "DNF");
+                    dnf_shown = true;
+                    set_drawn(s, &format!("total_{n}"), false);
+                } else {
+                    set_raw(s, &format!("run_2.{n}"), &run(1, slot).to_string());
+                    set_raw(s, &format!("total_{n}"), &(run(0, slot) + run(1, slot)).to_string());
+                    if i == place && final_round {
+                        set_raw(s, &format!("run_2.{n}"), "- - -");
+                    }
+                }
+            } else {
+                set_raw(s, &format!("run_2.{n}"), "- - -");
+                set_drawn(s, &format!("total_{n}"), false);
+            }
+        }
+        let mut current = None;
+        for n in 1..7 {
+            let name = format!("help_current0{n}");
+            if heat == 1 && place.min(5) + 1 == n && !dnf_shown {
+                set_shown(s, &name, true);
+                current = Some(n);
+            } else {
+                set_shown(s, &name, false);
+            }
+        }
+        if final_round && let Some(n) = current {
+            set_key(s, &format!("help_current0{n}"), "kT_CMNHELPEarnedEnoughPoints");
+        }
+        let mut options = FS_STANDINGS_OPTIONS;
+        set_shown(s, "help_advance", false);
+        set_shown(s, "help_sorry", false);
+        if dnf_shown {
+            options[0] = 2;
+        } else if heat == 2 {
+            if place < 3 {
+                set_shown(s, "help_advance", true);
+            } else {
+                set_shown(s, "help_sorry", true);
+                options[0] = heat as u32;
+            }
+        }
+        let screen = &mut s.screens[s.main];
+        for (i, &o) in options.iter().enumerate() {
+            if let Some(k) = screen.find_name(&format!("overlayOpt{i}")) {
+                let key = if i == 0 && o == 1 && info.next_heat == 3 { "kT_OVRCMNFinalRound" } else { RESULT_LABELS[o as usize] };
+                screen.set_text_key(k, name_hash(key));
+                screen.elements[k].value = o;
+            }
         }
     }
 
@@ -1028,6 +1153,12 @@ impl Overlays {
             Kind::Standings(_) => {
                 let at = self.info.player_place() + 1;
                 vec![format!("rider{at}"), format!("timePoints{at}")]
+            }
+            // The freestyle standings' (`0x1E6510`): the player's name and
+            // this heat's run on its place's line (at most the sixth).
+            Kind::FsStandings => {
+                let at = (self.info.player_place() + 1).min(6);
+                vec![format!("rider_{at}"), format!("run_{}.{at}", self.info.heat)]
             }
             // The top times' (`0x1F7F50`): the line of the run just entered
             // (`+0x18`), and in Multiplayer the second player's (`+0x1C`).
@@ -1776,9 +1907,9 @@ impl Owner for StateOwner<'_> {
                     self.o.requests.push(Request::GoNext);
                 }
             }
-            // `0x1E7BD0`: chosen, the flow's next step after it, with the
-            // option.
-            Kind::Standings(_) => {
+            // `0x1E7BD0` (the freestyle standings' `0x1E6688` the same):
+            // chosen, the flow's next step after it, with the option.
+            Kind::Standings(_) | Kind::FsStandings => {
                 if event == 5 {
                     self.o.after = 1;
                     self.o.choice = screen.elements[element].value;
@@ -1841,7 +1972,8 @@ impl Owner for StateOwner<'_> {
             }
             // `0x20D350`, `0x1E7BC0`, `0x1F8110`: chosen, the item's thread
             // and sound.
-            Kind::PreRace | Kind::PreTrick | Kind::Standings(_) | Kind::TopTimes(_) => {
+            // (The freestyle standings' `0x1E6678` the same.)
+            Kind::PreRace | Kind::PreTrick | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) => {
                 if n == 6 {
                     0x101
                 } else {

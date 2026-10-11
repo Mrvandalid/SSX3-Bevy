@@ -67,3 +67,46 @@ fn a_new_careers_outfits() {
     assert_eq!(items.len(), bolt.items_of(3).count());
     assert!(items.iter().filter(|i| i.worn()).all(|i| i.owned()));
 }
+
+/// The peak 1 race path (`reward_event_result`, `reward_grant_milestone`):
+/// golds at Snow Jam and Metro-City open the rival challenge's notice; the
+/// rival time challenge at Happiness the peak challenge's; a medal in the
+/// time challenge too makes the path done: milestone 5, the peak 2 pass.
+#[test]
+fn the_peak_1_race_path_gives_the_peak_2_pass() {
+    let Some(exe) = exe() else { return };
+    let t = ssx3_save::RewardTables::read(&exe).expect("rewards");
+    assert_eq!(t.paths[0][0], [(0, 0), (0, 1), (4, 14), (6, 1), (-1, 0)]);
+    assert_eq!(t.paths[0][1], [(1, 5), (3, 8), (2, 11), (5, 14), (9, 5)]);
+    assert_eq!(t.earnings, [100_000, 250_000, 1_000_000]);
+    assert_eq!(t.collectible_tiers[0], [155, 100, 70, 40]);
+    assert_eq!(t.challenge_tiers[2], [21, 18, 16, 12]);
+    assert_eq!((t.event_peak(0), t.event_peak(4), t.event_peak(15)), (0, 2, 1));
+    assert_eq!((t.path_of(0, 1), t.path_of(5, 14), t.path_of(10, 3)), (Some(0), Some(1), Some(1)));
+    let tables = ssx3_save::CareerTables::read(&exe).unwrap();
+    let econ = ssx3_save::Economy::read(&exe).unwrap();
+    let records = ssx3_hud::records::Records::defaults(&exe).unwrap();
+    let slot = |e: i32, ty: u8| records.slot(e, ty);
+    let mut p = ssx3_save::Profile::new_career("PLAYER 1", &tables);
+    let zoe = 4;
+    let mut s = ssx3_save::Session { earnings_goal: p.next_earnings_goal(zoe, &t), ..Default::default() };
+    let at = |event: i32, ty: u8| ssx3_save::EventAt { event, event_type: ty, slot: records.slot(event, ty), peak: t.event_peak(event).max(0) as usize };
+    let f0 = p.flags(zoe);
+    assert_eq!(f0 >> 6 & 1, 1);
+    p.event_result_full(zoe, &econ, &t, &slot, at(0, 0), 1, &mut s);
+    // Snow Jam's gold: the peak's first gold in a race (17).
+    assert!(p.milestone_granted(zoe, 17));
+    assert_eq!(p.flags(zoe) >> 6 & 1, 1);
+    p.event_result_full(zoe, &econ, &t, &slot, at(1, 0), 2, &mut s);
+    assert_eq!(p.flags(zoe) >> 6 & 1, 0, "the rival challenge's notice");
+    assert_eq!(p.flags(zoe) >> 14 & 1, 1);
+    p.event_result_full(zoe, &econ, &t, &slot, at(14, 4), 1, &mut s);
+    assert_eq!(p.flags(zoe) >> 14 & 1, 0, "the peak challenge's notice");
+    assert!(p.milestone_granted(zoe, 20));
+    assert!(!p.milestone_granted(zoe, 5));
+    assert_eq!(p.flags(zoe) >> 12 & 1, 1);
+    p.event_result_full(zoe, &econ, &t, &slot, at(1, 6), 3, &mut s);
+    assert!(p.milestone_granted(zoe, 5), "the path's milestone");
+    assert_eq!(p.flags(zoe) >> 12 & 1, 0, "the peak 2 pass");
+    assert!(s.log.iter().any(|g| g.milestone == 5 && g.kind == 2));
+}
