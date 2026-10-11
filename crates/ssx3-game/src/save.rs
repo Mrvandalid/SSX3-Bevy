@@ -330,6 +330,50 @@ impl Career {
         Some(career)
     }
 
+    /// The paths' table (`0x45A6F8`), for the rider details' rooms.
+    pub fn room_paths(&self) -> Option<ssx3_hud::rooms::Paths> {
+        self.rewards.as_ref().map(|t| t.paths)
+    }
+
+    /// What the rider details' rooms read of `character`'s career
+    /// (`ssx3_hud::rooms::Record`): a new career's without a profile, the
+    /// totals the tables'.
+    pub fn room_record(&self, character: usize) -> ssx3_hud::rooms::Record {
+        let mut r = ssx3_hud::rooms::Record::default();
+        let Some(t) = self.rewards.as_ref() else { return r };
+        for peak in 0..3 {
+            r.collectibles[peak].1 = t.peak_collectibles_total(peak);
+            r.challenges[peak].1 = t.peak_challenges_total(peak);
+        }
+        let (Some(p), Some(slots)) = (self.card.profile.as_ref(), self.slots.as_ref()) else { return r };
+        let c = character.min(9);
+        let slot = |e: i32, ty: u8| slots.slot(e, ty);
+        // `career_peak_locked` (`player_peak_locked`): the flags' bits 12
+        // and 13 shut peaks 2 and 3.
+        let f = p.flags(c);
+        r.peak_open = (0..3).filter(|&k| k == 0 || f >> (11 + k) & 1 == 0).max().unwrap_or(0);
+        for peak in 0..3 {
+            for path in 0..4 {
+                r.paths_done[peak][path] = p.path_done(c, t, &slot, peak, path);
+                for goal in 0..5 {
+                    let (ty, e) = t.paths[peak][path][goal];
+                    if path >= 2 || ty >= 0 {
+                        r.medals[peak][path][goal] = p.goal_medal(c, t, &slot, peak, path, goal);
+                    }
+                    let at = slot(i32::from(e), ty as u8);
+                    if path < 2 && ty >= 0 && at < 26 {
+                        r.best[peak][path][goal] = p.result(c, at).3;
+                    }
+                }
+            }
+            r.collectibles[peak].0 = p.peak_collectibles_found(c, t, peak);
+            r.challenges[peak].0 = p.peak_big_challenges(c, t, peak);
+        }
+        r.earned = p.money(c).1;
+        r.owned = std::array::from_fn(|k| p.kind_owned(c, t, k as u32 + 3));
+        r
+    }
+
     /// The map's flags of `character` (the passes, the notices, the events
     /// started).
     fn map_flags(&self, character: usize) -> Option<ssx3_hud::eventselect::Career> {

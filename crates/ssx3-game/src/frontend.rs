@@ -86,7 +86,7 @@ impl Resume {
 /// The FEModule's load (`femodule_load`, `0x1A1EF8`): `FE.LUI` and
 /// `FE_1.SSH`, the strings (the common table and the front end's, in
 /// English), the fonts; then the title.
-fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>, loaded: Option<Res<Fe>>) {
+fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>, loaded: Option<Res<Fe>>, career: Res<crate::save::Career>) {
     if loaded.is_some() {
         return;
     }
@@ -113,10 +113,15 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     let strings = ui::Strings(["CMNAMER", "FEAMER"].iter().filter_map(|t| read(&format!("DATA/LOCALE/{t}.LOC")).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect());
     let fonts = [ssx3_hud::Metrics::new(&fefont), ssx3_hud::Metrics::new(&hudfont)];
     let names = read("DATA/BE/CHARDB.DBL").map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
-    let fe = {
+    let mut fe = {
         let ctx = ui::Ctx { lui: &lui, strings: &strings, fonts: [&fonts[0], &fonts[1]] };
         Frontend::new(&ctx, names, 1)
     };
+    // What the rider details' rooms read: the paths and the rewards file.
+    fe.set_room_tables(ssx3_hud::rooms::Tables {
+        paths: career.room_paths().unwrap_or([[[(-1, 0); 5]; 4]; 3]),
+        names: read("DATA/BE/RWRDPS2.DAT").ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d)).unwrap_or_default(),
+    });
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
     commands.insert_resource(Fe {
         fe,
@@ -177,7 +182,12 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     // rewards' ownership isn't read here).
     let view: [([i32; 7], u32); 10] = std::array::from_fn(|c| career.front_end(c));
     fe.fe.set_stats(view.map(|v| v.0));
-    fe.fe.set_places(view.map(|v| v.1), [false; 10]);
+    // The rooms' view of each character's career; an extra character owned
+    // (`0x157810` > 0) opens the cheat characters.
+    let records: Vec<_> = (0..10).map(|c| career.room_record(c)).collect();
+    let cheats = std::array::from_fn(|c| records[c].owned[5] > 0);
+    fe.fe.set_places(view.map(|v| v.1), cheats);
+    fe.fe.set_records(records);
     fe.started = false;
     fe.pressed = [false; 5];
     fe.lag = 0.0;

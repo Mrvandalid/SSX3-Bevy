@@ -22,6 +22,7 @@
 use crate::charequip;
 use crate::eventselect::{self, Map};
 use crate::lodge::{self, BuyAttrib, BuyDesc};
+use crate::rooms;
 use crate::fe_async::AsyncTextures;
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
@@ -57,6 +58,11 @@ pub mod id {
     pub const LODGE: u32 = 39;
     pub const LODGE_RIDER: u32 = 40;
     pub const BUY_ATTRIB: u32 = 41;
+    /// The rider details' rooms (`crate::rooms`).
+    pub const MOUNTAIN_ROOM: u32 = 43;
+    pub const PEAK_ROOM: u32 = 44;
+    pub const TROPHY_ROOM: u32 = 45;
+    pub const REWARDS_ROOM: u32 = 46;
     /// The buy popup's (`cUIStateBuyPopup`).
     pub const BUY_POPUP: u32 = 7;
     /// The generic popup's (`cFEPopupConfirm`; its own id is 0, which the
@@ -251,6 +257,14 @@ enum Kind {
     /// id 40, vtable `0x473618`; `+0x48` the character owns an extra
     /// character).
     RiderDetail { player: u8, lodge: bool, cheats: bool },
+    /// `cFEStateRewardsRoom` (id 46, vtable `0x469228`; `+0x44` the player,
+    /// `+0x48` its character).
+    RewardsRoom { player: u8 },
+    /// `cFEStateMountainRoom` (id 43), `cFEStatePeakRoom` (44),
+    /// `cFEStateTrophyRoom` (45).
+    Mountain(Box<rooms::Mountain>),
+    PeakRoom(Box<rooms::PeakRoom>),
+    TrophyRoom(Box<rooms::TrophyRoom>),
     /// `cUIStateBuyPopup` (vtable `0x46C748`, id 7): its description and
     /// `+0x6C` (`yes` chosen).
     BuyPopup { desc: Box<BuyDesc>, yes: bool },
@@ -282,6 +296,10 @@ impl Kind {
             Kind::RiderDetail { lodge: true, .. } => id::LODGE_RIDER,
             Kind::RiderDetail { .. } => id::RIDER_DETAIL,
             Kind::BuyPopup { .. } => id::BUY_POPUP,
+            Kind::RewardsRoom { .. } => id::REWARDS_ROOM,
+            Kind::Mountain(_) => id::MOUNTAIN_ROOM,
+            Kind::PeakRoom(_) => id::PEAK_ROOM,
+            Kind::TrophyRoom(_) => id::TROPHY_ROOM,
             Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
@@ -371,8 +389,12 @@ struct Core {
     /// gp−0x1718: in the lodge (set entering it, read and cleared by the
     /// next game load, `cGameLoadStateOutLodge`).
     in_lodge: bool,
-    /// The shop's pictures to upload, since last taken.
+    /// The shop's and the rooms' pictures to upload, since last taken.
     pictures: Vec<charequip::Picture>,
+    /// What the rider details' rooms read: the paths and the rewards file,
+    /// and each character's career.
+    rooms: rooms::Tables,
+    records: Vec<rooms::Record>,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -413,6 +435,8 @@ impl Frontend {
             cheats: [false; 10],
             in_lodge: false,
             pictures: Vec::new(),
+            rooms: rooms::Tables::default(),
+            records: vec![rooms::Record::default(); 10],
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -452,6 +476,8 @@ impl Frontend {
         fe.core.wardrobe = self.core.wardrobe.clone();
         fe.core.places = self.core.places;
         fe.core.cheats = self.core.cheats;
+        fe.core.rooms = self.core.rooms.clone();
+        fe.core.records = self.core.records.clone();
         if resume == id::LODGE {
             fe.stack.clear();
             fe.core.in_lodge = true;
@@ -471,6 +497,19 @@ impl Frontend {
     pub fn set_places(&mut self, places: [u32; 10], cheats: [bool; 10]) {
         self.core.places = places;
         self.core.cheats = cheats;
+    }
+
+    /// What the rider details' rooms read of the executable and the rewards
+    /// file ([`rooms::Tables`]).
+    pub fn set_room_tables(&mut self, t: rooms::Tables) {
+        self.core.rooms = t;
+    }
+
+    /// Each character's career as the rooms read it ([`rooms::Record`], by
+    /// character number).
+    pub fn set_records(&mut self, records: Vec<rooms::Record>) {
+        self.core.records = records;
+        self.core.records.resize(10, rooms::Record::default());
     }
 
     /// gp−0x1718 read and cleared (`gameloadscreen_load`): the game is
@@ -955,6 +994,18 @@ impl Frontend {
                     screen.set_text_raw(k, &name);
                 }
             }
+            // The rooms' setups (`0x1D4CA8`, `0x1D29D8`, `0x1D38D8`,
+            // `0x1D43B0`): their screens with their threads 0 (the music's
+            // screens 6 and 7 not ported); the mountain room's numbers.
+            Kind::RewardsRoom { .. } => self.load(ctx, s, "128rewardsroom", true),
+            Kind::Mountain(_) => {
+                self.load(ctx, s, "125mountainroom", true);
+                if let (Kind::Mountain(m), Some(screen)) = (&s.kind, s.screens.first_mut()) {
+                    m.setup(screen);
+                }
+            }
+            Kind::PeakRoom(_) => self.load(ctx, s, "126peakroom", true),
+            Kind::TrophyRoom(_) => self.load(ctx, s, "127trophyroom", true),
             // `fe_buypopup_setup` (`0x1CAC78`): `139buy_popup` with its
             // thread 0. The confirm popup's stand-in the same.
             Kind::BuyPopup { .. } | Kind::Popup { .. } => self.load(ctx, s, "139buy_popup", true),
@@ -998,6 +1049,13 @@ impl Frontend {
             Kind::CharEquip(e) => e.object_made(ctx, &self.core.wardrobe, screen, k),
             Kind::BuyAttrib(b) => b.object_made(screen, k),
             Kind::BuyPopup { desc, .. } => desc.object_made(screen, k),
+            Kind::RewardsRoom { player } => {
+                let c = self.core.setup.characters[usize::from(*player).min(1)].min(9);
+                rooms::rewards_object(screen, k, &self.core.rooms, &self.core.records[usize::from(c)]);
+            }
+            Kind::Mountain(m) => m.object_made(ctx, screen, k),
+            Kind::PeakRoom(p) => p.object_made(ctx, screen, k, &self.core.rooms, &self.core.records[usize::from(p.character)]),
+            Kind::TrophyRoom(t) => t.object_made(ctx, screen, k, &self.core.rooms, &self.core.records[usize::from(t.character)]),
             // The stand-in: the question alone, `yes` 0 and `no` 1.
             Kind::Popup { desc } => {
                 desc.object_made(screen, k);
@@ -1179,7 +1237,11 @@ impl Frontend {
                 }
                 // `fe_state_start_restore_menu` (`0x186588`): `Menu` on the
                 // item it was on last time.
-                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } => {
+                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) => {
+                    // `0x1D2AD8`: the mountain room's markers first.
+                    if let Kind::Mountain(m) = &*owner.kind {
+                        m.markers(ctx, &mut screen, &owner.core.rooms, &owner.core.records[usize::from(m.character)]);
+                    }
                     let at = owner.core.memory[owner.kind.id() as usize];
                     if let Some(m) = screen.find_name("Menu") {
                         screen.menu_select(ctx, &mut owner, m, at);
@@ -1224,7 +1286,7 @@ impl Frontend {
     /// The end (`+0x5C`, `fe_state_end_save_menu` `0x186618`): the item
     /// `Menu` is on kept for the state's id.
     fn end(&mut self, s: &State) {
-        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. }) {
+        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. } | Kind::RewardsRoom { .. } | Kind::Mountain(_) | Kind::PeakRoom(_) | Kind::TrophyRoom(_)) {
             return;
         }
         let Some(screen) = s.screens.first() else { return };
@@ -1237,6 +1299,23 @@ impl Frontend {
 
     /// The update (`+0x64`).
     fn update(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
+        // `0x1D3168`, `0x1D47A8`: the rooms' pictures polled before the
+        // input (asked for, then in the tick after).
+        match &mut s.kind {
+            Kind::Mountain(m) => {
+                if let Some(screen) = s.screens.first_mut() {
+                    m.update(screen);
+                }
+                self.core.pictures.append(&mut m.pictures);
+            }
+            Kind::TrophyRoom(t) => {
+                if let Some(screen) = s.screens.first_mut() {
+                    t.update(screen, &self.core.records[usize::from(t.character)]);
+                }
+                self.core.pictures.append(&mut t.pictures);
+            }
+            _ => {}
+        }
         self.input(ctx, s, input);
         match &mut s.kind {
             // `fe_title_update` (`0x1948E0`): the counter rises a tick and a
@@ -1304,6 +1383,14 @@ impl Frontend {
     /// turn until one takes it.
     fn input(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
         if *input == ui::Input::default() {
+            return;
+        }
+        // The state's `+0x44` first: the mountain room's pass takes every
+        // button while it is up (`0x1D2EE8`).
+        if let (Kind::Mountain(m), Some(screen)) = (&s.kind, s.screens.first_mut())
+            && let Some(sound) = m.before_input(screen, input.previous)
+        {
+            self.core.sounds.extend(sound);
             return;
         }
         for k in 0..s.screens.len() {
@@ -1474,8 +1561,8 @@ impl Core {
                     4 => Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false }),
                     5 => Next::Unported("the audio options (cFEStateAudioOptions)"),
                     6 => {
-                        // gp−0x1718 cleared (`fe_flow_next` stores 0 there;
-                        // which of its cases does isn't pinned down).
+                        // gp−0x1718 cleared (this case of `fe_flow_next`
+                        // stores 0 there, `0x1A13AC`).
                         self.in_lodge = false;
                         Next::State(Kind::Title { ticks: 0 })
                     }
@@ -1486,12 +1573,32 @@ impl Core {
             // mountain room, 12 the uber tricks, 13 the career stats, 15 the
             // bio; 13, the character setup's: 5 the rewards room, 7 the
             // uber tricks, 9 the bio.
-            Kind::RiderDetail { lodge, .. } => Next::Unported(match (lodge, choice) {
-                (true, 9) | (false, 5) => "the rewards room (cFEStateRewardsRoom)",
-                (true, 10) => "the mountain room (cFEStateMountainRoom)",
-                (true, 12) | (false, 7) => "the uber tricks (cFEStateUberTrick)",
-                (true, 13) => "the career stats (cFEStateCareerStats)",
-                _ => "the rider's bio",
+            Kind::RiderDetail { lodge, player, .. } => match (lodge, choice) {
+                (true, 9) | (false, 5) => Next::State(Kind::RewardsRoom { player: *player }),
+                (true, 10) => {
+                    let c = self.setup.characters[usize::from(*player).min(1)].min(9);
+                    let m = rooms::Mountain::new(*player, c, &self.stats[usize::from(c)], &self.rooms, &self.records[usize::from(c)]);
+                    Next::State(Kind::Mountain(Box::new(m)))
+                }
+                (true, 12) | (false, 7) => Next::Unported("the uber tricks (cFEStateUberTrick)"),
+                (true, 13) => Next::Unported("the career stats (cFEStateCareerStats)"),
+                (true, 15) | (false, 9) => Next::Unported("the rider's bio (cFEStateRiderBio)"),
+                (false, _) => Next::Unported("the radio (cFEStateRequestLine)"),
+                _ => Next::Nothing,
+            },
+            // 43, the mountain room: the peak room for the peak chosen.
+            Kind::Mountain(m) => Next::State(Kind::PeakRoom(Box::new(rooms::PeakRoom { player: m.player, character: m.character, peak: choice as usize }))),
+            // 44, the peak room: the trophy room for (peak << 16 | path).
+            Kind::PeakRoom(p) => Next::State(Kind::TrophyRoom(Box::new(rooms::TrophyRoom::new(p.player, p.character, (choice >> 16) as usize, (choice & 0xFFFF) as usize, &self.rooms)))),
+            // 46, the rewards room: the reward galleries by kind (3 posters,
+            // 4 cards, 5 art, 6 videos, 7 figures, 8 extra characters).
+            Kind::RewardsRoom { .. } => Next::Unported(match choice {
+                3 => "the posters' gallery (cFEStateGalleryPosters)",
+                4 => "the cards' gallery (cFEStateGalleryCards)",
+                5 => "the art's gallery (cFEStateGalleryArt)",
+                6 => "the videos' gallery (cFEStateGalleryVideos)",
+                7 => "the figures' gallery (cFEStateGalleryToys)",
+                _ => "the extra characters' gallery (cFEStateGalleryCheatChars)",
             }),
             _ => Next::Nothing,
         }
@@ -1529,6 +1636,22 @@ impl Core {
             Kind::CharEquip(e) => Next::State(Kind::CharSetup { player: e.player }),
             Kind::BuyAttrib(_) | Kind::RiderDetail { lodge: true, .. } => Next::State(Kind::Lodge { answered: false, asking: 0, yes: false }),
             Kind::RiderDetail { player, .. } => Next::State(Kind::CharSetup { player: *player }),
+            // 46: the rider details (the lodge's in the lodge); 43: the
+            // character setup (in the lodge its rider details); 44: the
+            // mountain room; 45: the peak room.
+            Kind::RewardsRoom { player } => Next::State(Kind::RiderDetail { player: *player, lodge: self.in_lodge, cheats: false }),
+            Kind::Mountain(m) => {
+                if self.in_lodge {
+                    Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false })
+                } else {
+                    Next::State(Kind::CharSetup { player: m.player })
+                }
+            }
+            Kind::PeakRoom(p) => {
+                let m = rooms::Mountain::new(p.player, p.character, &self.stats[usize::from(p.character)], &self.rooms, &self.records[usize::from(p.character)]);
+                Next::State(Kind::Mountain(Box::new(m)))
+            }
+            Kind::TrophyRoom(t) => Next::State(Kind::PeakRoom(Box::new(rooms::PeakRoom { player: t.player, character: t.character, peak: t.peak }))),
             // 39: the title.
             Kind::Lodge { .. } => Next::State(Kind::Title { ticks: 0 }),
             // 19: the character setup (player 1's in Multiplayer).
@@ -1838,7 +1961,7 @@ impl Owner for FeOwner<'_> {
             }
             return;
         }
-        if self.new_event(screen, element, event) {
+        if self.new_event(ctx, screen, element, event) {
             return;
         }
         let value = screen.elements[element].value;
@@ -1987,6 +2110,21 @@ impl Owner for FeOwner<'_> {
                 }
                 return r;
             }
+            // `0x1D3E50`: chosen, both on a path done, else the menu's
+            // refusal (0x10); 8 and 9 the thread; else both.
+            Kind::PeakRoom(p) => {
+                return match n {
+                    6 => {
+                        // `index` counts from the first shown.
+                        let item = screen.elements[menu].children.get(usize::from(index)).copied();
+                        let path = item.map_or(usize::MAX, |k| screen.elements[k].value as usize);
+                        let done = self.core.records[usize::from(p.character)].paths_done[p.peak.min(2)].get(path).copied().unwrap_or(false);
+                        if done { 0x101 } else { 0x10 }
+                    }
+                    8 | 9 => 0x100,
+                    _ => 0x101,
+                };
+            }
             _ => return self.menu_query(menu, n, index),
         };
         match n {
@@ -2063,6 +2201,11 @@ impl Owner for FeOwner<'_> {
             // (`0x1F4A80`), the buy popup's (`0x1CAF20`): 8 and 9 the
             // thread; else both.
             Kind::RiderDetail { .. } | Kind::BuyAttrib(_) | Kind::BuyPopup { .. } | Kind::Popup { .. } if (8..10).contains(&n) => 0x100,
+            // The rewards room's (`0x1D4FB0`), the mountain room's
+            // (`0x1D2F88`): 8 and 9 the thread; else both. The trophy
+            // room's (`0x1D46A8`): chosen, 8 and 9 the thread; else both.
+            Kind::RewardsRoom { .. } | Kind::Mountain(_) if (8..10).contains(&n) => 0x100,
+            Kind::TrophyRoom(_) if matches!(n, 6 | 8 | 9) => 0x100,
             // `0x1869C0` (`0x202780`): chosen, misc and 9 neither (the map
             // plays its own sounds); else both.
             Kind::EventSelect { .. } if matches!(n, 6 | 8 | 9) => 0,
@@ -2075,10 +2218,75 @@ impl Owner for FeOwner<'_> {
 impl FeOwner<'_> {
     /// The element events of the lodge's states and the popups; false for
     /// another state's.
-    fn new_event(&mut self, screen: &mut Screen, element: usize, event: u32) -> bool {
+    fn new_event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) -> bool {
         let value = screen.elements[element].value;
         let hash = screen.elements[element].hash;
+        let from = self.kind.clone();
         match &mut *self.kind {
+            // `fe_rewardsroom_event` (`0x1D4EF0`): chosen, the flow's next
+            // with the item's kind; back, the flow's back.
+            Kind::RewardsRoom { .. } => match event {
+                5 => {
+                    let next = self.core.flow_next(&from, value);
+                    self.core.go(next);
+                }
+                6 => {
+                    let next = self.core.flow_back(&from);
+                    self.core.go(next);
+                }
+                _ => {}
+            },
+            // `fe_mountainroom_event` (`0x1D2FB0`): chosen, `Peak pass
+            // text` shows the pass, a peak the flow's next with the peak
+            // (its value less one); back, the flow's back; focus, the help.
+            Kind::Mountain(m) => match event {
+                5 if value == 0 => m.show_pass(screen),
+                5 => {
+                    let next = self.core.flow_next(&from, value - 1);
+                    self.core.go(next);
+                }
+                6 => {
+                    let next = self.core.flow_back(&from);
+                    self.core.go(next);
+                }
+                1 => m.focus(screen, value),
+                _ => {}
+            },
+            // `fe_peakroom_event` (`0x1D3CC8`): chosen on a path done, the
+            // flow's next with (peak << 16 | path); focus, the help and the
+            // goals; back, the trophies hidden and the flow's back.
+            Kind::PeakRoom(p) => {
+                let r = self.core.records[usize::from(p.character)].clone();
+                match event {
+                    5 if r.paths_done[p.peak.min(2)].get(value as usize).copied().unwrap_or(false) => {
+                        let next = self.core.flow_next(&from, (p.peak as u32) << 16 | value);
+                        self.core.go(next);
+                    }
+                    1 => p.focus(ctx, screen, &self.core.rooms, &r, value as usize),
+                    6 => {
+                        p.back(screen);
+                        let next = self.core.flow_back(&from);
+                        self.core.go(next);
+                    }
+                    _ => {}
+                }
+            }
+            // `0x1D46E0`: focus, the row's picture and details; back,
+            // `bitmap` hidden and the flow's back.
+            Kind::TrophyRoom(t) => {
+                let r = self.core.records[usize::from(t.character)].clone();
+                match event {
+                    1 => t.focus(ctx, screen, &r, value),
+                    6 => {
+                        if let Some(k) = screen.find_name("bitmap") {
+                            screen.set_drawn(k, false);
+                        }
+                        let next = self.core.flow_back(&from);
+                        self.core.go(next);
+                    }
+                    _ => {}
+                }
+            }
             Kind::Lodge { .. } => self.lodge_event(screen, value, event),
             // `fe_buyattrib_event` (`0x1F4AD8`).
             Kind::BuyAttrib(b) => match b.event(event) {
@@ -2433,6 +2641,78 @@ mod tests {
         assert!(f.take_requests().contains(&Request::StartRace));
         assert_eq!((f.setup_now().event, f.setup_now().kind), (0x11, 4));
         assert!(f.take_out_of_lodge());
+    }
+
+    #[test]
+    fn retail_rooms() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let mut f = f0.reenter_at(&ctx, id::LODGE);
+        let mut paths = [[[(-1i8, 0u8); 5]; 4]; 3];
+        paths[0][0] = [(0, 0), (0, 1), (-1, 0), (-1, 0), (-1, 0)];
+        paths[0][1] = [(1, 5), (-1, 0), (-1, 0), (-1, 0), (-1, 0)];
+        paths[0][2] = [(0, 0), (0, 0), (-1, 0), (-1, 0), (-1, 0)];
+        f.set_room_tables(rooms::Tables { paths, names: crate::reward_list::RewardNames::parse(&read("DATA/BE/RWRDPS2.DAT")).unwrap() });
+        let mut r = rooms::Record::default();
+        r.paths_done[0][0] = true;
+        r.medals[0][0][0] = 1;
+        r.best[0][0][0] = 125;
+        r.owned = [1, 2, 3, 0, 1, 0];
+        f.set_records(vec![r; 10]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        let text = |f: &Frontend, name: &str| {
+            let s = &f.stack.iter().find(|s| s.active).unwrap().screens[0];
+            let k = s.find_name(name).unwrap();
+            match &s.elements[k].data {
+                ui::Data::Text(t) => String::from_utf16_lossy(&t.lines.concat()),
+                _ => String::new(),
+            }
+        };
+        run(&mut f, 120, Input::default());
+        for _ in 0..4 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::LODGE_RIDER));
+        // Rewards: the counts.
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::REWARDS_ROOM));
+        assert_eq!(text(&f, "txtmdl_1"), "1 / 43");
+        assert_eq!(text(&f, "txtmdl_4"), "0 / 20");
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::LODGE_RIDER));
+        // Trophies: the mountain room, its pass asked for.
+        run(&mut f, 20, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::MOUNTAIN_ROOM));
+        assert!(f.take_pictures().iter().any(|p| p.id == rooms::PASS_TEXTURE && p.file.ends_with("pass_zoe1.ssh")));
+        // Peak 1 (the menu's first): the peak room; the race path, its
+        // trophy room.
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::PEAK_ROOM));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::TROPHY_ROOM));
+        assert_eq!(f.take_pictures().len(), 5);
+        run(&mut f, 20, press(false, Some(1)));
+        assert!(text(&f, "stats").contains("02:05"), "{}", text(&f, "stats"));
+        // Back through the rooms to the lodge's rider details.
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::PEAK_ROOM));
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::MOUNTAIN_ROOM));
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::LODGE_RIDER));
     }
 
     #[test]

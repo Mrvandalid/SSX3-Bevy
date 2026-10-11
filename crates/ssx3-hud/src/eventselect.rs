@@ -45,7 +45,7 @@ pub const EVENTS: [(&str, &str, u8); 23] = [
 
 /// `wstr_sprintf` as the map uses it: each `%d`, `%s` or `%S` in turn
 /// takes the next argument.
-fn printf(f: &str, args: &[String]) -> String {
+pub(crate) fn printf(f: &str, args: &[String]) -> String {
     let mut out = String::new();
     let mut rest = f;
     let mut args = args.iter();

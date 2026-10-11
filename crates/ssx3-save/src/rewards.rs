@@ -355,6 +355,48 @@ impl Profile {
         (0..total).filter(|&i| self.owns(c, kind, i)).count()
     }
 
+    /// `reward_kind_owned` (`0x157588`) of kinds 3–8: how many are owned of
+    /// the kind's total (`reward_kind_total`; the extra characters, 8, the
+    /// 20 bits from `+0xF57`, `0x157810`).
+    pub fn kind_owned(&self, c: usize, t: &RewardTables, kind: u32) -> usize {
+        let unlock = match kind {
+            3 => Unlock::Posters,
+            4 => Unlock::Cards,
+            5 => Unlock::Art,
+            6 => Unlock::Videos,
+            7 => Unlock::Figures,
+            8 => {
+                let r = &self.bank[RECORD * c..RECORD * (c + 1)];
+                return (0..0x14).filter(|&i| r[0xF57 + i / 8] >> (i % 8) & 1 != 0).count();
+            }
+            _ => return 0,
+        };
+        self.owned_count(c, unlock, Self::total(t, unlock))
+    }
+
+    /// `fe_goal_medal` (`0x1CEDD8`): the explore path's goal 0 the
+    /// collectibles' tier, any other its big challenges' tier; the earnings
+    /// path 1 once the lifetime earnings reach the peak's goal, else −1
+    /// (`reward_earnings_tier` `0x158B60`); else the medal held in the
+    /// listed event (`reward_medal`, −1 none).
+    pub fn goal_medal(&self, c: usize, t: &RewardTables, slot: &dyn Fn(i32, u8) -> usize, peak: usize, path: usize, goal: usize) -> i32 {
+        match path {
+            2 if goal == 0 => self.collectible_tier(c, t, peak),
+            2 => self.challenge_tier(c, t, peak),
+            3 => {
+                if self.money(c).1 as u32 >= t.earnings[peak] {
+                    1
+                } else {
+                    -1
+                }
+            }
+            _ => {
+                let (ty, e) = t.paths[peak][path][goal];
+                i32::from(self.medal_at(c, slot(i32::from(e), ty as u8)) as i8)
+            }
+        }
+    }
+
     fn total(t: &RewardTables, kind: Unlock) -> usize {
         match kind {
             Unlock::Posters => t.item_counts[0],

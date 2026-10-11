@@ -20,6 +20,12 @@ const RECORD: [usize; 9] = [12, 12, 8, 16, 16, 16, 16, 16, 16];
 #[derive(Debug, Clone, Default)]
 pub struct RewardNames {
     pub types: [Vec<String>; 9],
+    /// Each record's second and third strings (`+0x04`, `+0x08`: a
+    /// trophy's or medal's picture file and its icon's texture name, a
+    /// pass's picture file, an extra character's face and help) and its
+    /// fourth word (`+0x0C`, the packed word: an extra character's id in
+    /// bits 24–31), by type.
+    pub records: [Vec<(String, String, u32)>; 9],
 }
 
 impl RewardNames {
@@ -47,6 +53,8 @@ impl RewardNames {
         let mut names = RewardNames::default();
         for (t, o, n) in sections {
             names.types[t] = (0..n).map(|k| word(o + k * RECORD[t]).map_or_else(String::new, text)).collect();
+            let field = |k: usize, f: usize| if 4 * f < RECORD[t] { word(o + k * RECORD[t] + 4 * f).unwrap_or(0) } else { 0 };
+            names.records[t] = (0..n).map(|k| (text(field(k, 1)), if RECORD[t] > 8 { text(field(k, 2)) } else { String::new() }, field(k, 3))).collect();
         }
         Some(names)
     }
