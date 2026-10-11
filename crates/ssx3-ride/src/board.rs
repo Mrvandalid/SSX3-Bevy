@@ -3854,6 +3854,13 @@ impl Board {
         free && !self.falling && (self.grounded || self.crouch_air || self.rail.is_some() || self.press != 0)
     }
 
+    /// This step's state is the riding state's hand-over to the fall
+    /// (`0x131CC0`, early in `state_ride_input`, which then returns before
+    /// `rider_boost`): the boost is left as it stands, no meter taken.
+    pub fn handing_to_fall(&self) -> bool {
+        self.falling && self.fall_wait == 2 && !self.grounded && self.finish.is_none()
+    }
+
     /// The riding/crouch states' first check (`rider_check_finished`, 0x116378),
     /// before attacks, reactions, jumps and new aims. A punch does not
     /// postpone the handover. State 7 (ordinary grinding) has no finish check.

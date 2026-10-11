@@ -875,8 +875,10 @@ impl Race {
             }
             // The boost's strength is picked from the meter as the button goes down.
             // No boost while resetting (state 9 has no controls) or down
-            // (`state_crash` calls `rider_boost` with nothing held).
-            if !r.board.finish_pending() {
+            // (`state_crash` calls `rider_boost` with nothing held). The
+            // riding state's hand-over to the fall returns before
+            // `rider_boost`: the boost stays as it was.
+            if !r.board.finish_pending() && !r.board.handing_to_fall() {
                 r.board.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boost) {
                     (false, _) => 0.0,
                     (true, 0.0) => crate::board::boost_strength(meter),
