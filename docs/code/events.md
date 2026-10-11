@@ -60,7 +60,7 @@ At each rider's finish (`rider_result_submit` calls the handler's `+0x44` with t
 - **Slope style**: ported (its AI rider in slot 1, scored at its finish and projected when the player's ends the race; the HUD's positions and progress bar, flags `0x1530C056`). The AI's riding in a trick event is the race's (its path, its tricks): no reader of the kind was found in the AI (`ssx3-extract code-refs 0x535610` lists the 25 readers; none is in the AI's code).
 - **Half pipe**: ported as big air (alone, `0x1530C016`, 120 s at The Junction); `+0x94` has no reader.
 - **World Circuit**: the three heats (`+0x70`), the freestyle standings (10), the difficulty drift, medals and rewards.
-- Other readers of the kind (`0x535610`) and type (`0x535612`) not followed for trick events: the music's category (`music_pick_race_song`), the DJ and speech, `arcade_level_line`, the finish cue (`audio_rider_finish`: cue 0x24 for kinds 2, 3).
+- **The sound by kind** (ported 2026-10-11): the music and the speech take the trick event's kind (`[0x535610]`), id (the event record's first word, which is its index) and type (`Ride::audio_setup`; the song's category by `music_event_category`, the DJ's race lines, the takeoff and crash lines); the finish cue (`audio_rider_finish`, `0x286BC8`, after `rider_result_submit` in `rider_finish`, `0x125108`): cue 0x24 for kinds 2 and 3 while the `GameModeMan`'s heat (`+0x00`) is below its next (`+0x70`, as `score_results` just left it), also clearing `+0x627C`, else cue 10, so Quick Play's final always cues 10 (`Ride::heats_to_go`); `rider_time_limit`'s `arcade_level_line(2)` as it puts the player out of time.
 
 ## Functions
 

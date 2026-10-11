@@ -464,6 +464,9 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
         }
         rm.entered = false;
         rm.finished = false;
+        // The event's kind, id and type for the song's category, the cues
+        // and the hub (`music_event_category`, `audio_rider_finish`).
+        music.setup = ride.audio_setup();
     }
     if !rm.entered {
         rm.entered = true;
@@ -487,7 +490,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, rm: Option<ResMut<RaceMusic>>, speec
     // (`crowd_crash_reaction`) and a reset to the course (`0x299F48`).
     if ride.last.finished.contains(&0) && !rm.finished {
         rm.finished = true;
-        music.rider_finish(false);
+        music.rider_finish(ride.heats_to_go());
     }
     let crashed = you.board.crash.is_some();
     let resetting = you.board.reset.is_some();

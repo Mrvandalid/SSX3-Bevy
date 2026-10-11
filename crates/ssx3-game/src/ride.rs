@@ -128,6 +128,27 @@ impl Trick {
     }
 }
 
+impl Ride {
+    /// What the sound code reads of the event (`ssx3_audio::music::Setup`):
+    /// in a trick event its kind (`[0x535610]`), id (the record's first
+    /// word, the event's index) and type (`[0x535612]`); a race as Quick
+    /// Play's default (kind 0, event 0: `docs/deviations.md`, *Speech*).
+    pub(crate) fn audio_setup(&self) -> ssx3_audio::music::Setup {
+        let mut s = ssx3_audio::music::Setup::default();
+        if let Some(t) = &self.trick {
+            (s.game_mode, s.event_kind, s.event_type) = (t.event.kind, t.event.event as u32, t.event.event_type);
+        }
+        s
+    }
+
+    /// The `GameModeMan`'s heat below its next (`+0x00` < `+0x70`), which
+    /// `audio_rider_finish` reads after the results (`rider_result_submit`
+    /// runs first in `rider_finish`): heats to go. Never in a race.
+    pub(crate) fn heats_to_go(&self) -> bool {
+        self.trick.as_ref().is_some_and(|t| t.event.heat < t.event.next)
+    }
+}
+
 /// The kinds the port runs as trick events: slope style (one AI rider on
 /// the course), big air and half pipe (the player alone).
 fn runs_as_trick(kind: u8) -> bool {

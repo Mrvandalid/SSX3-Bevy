@@ -23,7 +23,6 @@ use bevy::prelude::*;
 use crate::mode::RaceCommands;
 use crate::mode::RaceApp;
 use ssx3_audio::mix::cat;
-use ssx3_audio::music::Setup;
 use ssx3_audio::speech::{self, Segment, Speaker, Speech, StreamState};
 use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
@@ -315,7 +314,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     let listener = Listener::new(cam.view, cam.look);
     let racers = &ride.race.racers;
     let Some(you) = racers.first() else { return };
-    let setup = Setup::default();
+    let setup = ride.audio_setup();
     let deck = rs.deck.clone();
     let mut deck = deck.lock().expect("speech deck");
     if ride.is_added() {
@@ -464,6 +463,11 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // Leaving the crash state on an even tick (`state_crash_leave`).
     for &k in &ride.last.crash_left {
         sp.crash_leave_line(&speaker(k), setup.event_kind, setup.game_mode.into(), &stream, now);
+    }
+    // Out of time (`rider_time_limit`, the only DNF the port has): after
+    // `rider_finish`, `arcade_level_line(2)` for the rider.
+    for &k in ride.last.finished.iter().filter(|&&k| racers[k].dnf) {
+        sp.level_line(&speaker(k), 2, now);
     }
     // The trick level's timer starting (`sound_trick_level` `0x299360`,
     // yours before the finish): the announcer by the level (16 at 10, 4
