@@ -2896,12 +2896,15 @@ impl Board {
             // Not while the turn round (anim 0x15) plays, which the riding
             // and crouching states hold, nor on the step the riding state
             // hands over to the crouch (before its anim part); switched, it
-            // starts.
+            // starts. A landing playing (category 10) holds it off in the
+            // crouch only (`state_crouch_input`); the riding state turns
+            // round over one (`state_ride_input` checks only anims 0x16 and
+            // 0x15 first).
             // (`rider_rail_jump`: a press, or on the riding state's first
             // step the jump still held; a crouched landing stays crouching.)
             let first = self.ride_first && !self.crouch_air;
             let handing_over = input.jump && (!self.jump_held || first);
-            let switched = !up && self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !self.landing_plays() && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
+            let switched = !up && self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !(input.jump && self.landing_plays()) && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
             if switched {
                 self.turn_round();
                 fwd = -fwd;
