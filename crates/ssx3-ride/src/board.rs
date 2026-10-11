@@ -2085,7 +2085,12 @@ impl Board {
             self.air_time = 0.0;
             self.ground_time = crate::fpu::add(self.ground_time, dt);
             self.landing = None;
-            (self.falling, self.crouch_air, self.fall_wait) = (false, false, 0);
+            // The crouch state (2) stays on the snow (the touchdown changes
+            // the physics mode, not the state): its next step is the
+            // crouch's, not the riding state's first, so the landing anim
+            // the touchdown started plays on (`state_crouch_input` leaves a
+            // category-10 anim alone). That step's end clears the flag.
+            (self.falling, self.fall_wait) = (false, 0);
         }
     }
 
@@ -2838,8 +2843,7 @@ impl Board {
             // The jump pressed while riding: the riding state hands over to
             // the crouch (state 2, `rider_rail_jump`) before its aims, so
             // this step the values move on toward the last ones.
-            let crouching = handing_over && !pressing && !wobbling && !up;
-            self.snow_last = !pressing && !wobbling && !up;
+            let crouching = handing_over && !pressing && !wobbling && !up;            self.snow_last = !pressing && !wobbling && !up;
             // Crouching for an ollie (state 2) the lean follows its own
             // field, and the state reads no brake.
             let charging = input.jump && !pressing && !wobbling;
