@@ -3439,7 +3439,8 @@ impl Board {
         self.predictor.step(dt, world, t, start, moved);
         self.sync_prediction();
         self.orient_to_landing(dt);
-        self.pos = start + moved * dt;
+        // `air_substep`'s place (`vmulx`, `vadd`), rounded toward zero.
+        self.pos = crate::fpu::add3(start, crate::fpu::scale3(moved, dt));
         // Touchdown and body walls run after this tick's pose.
         self.air_post = true;
     }
