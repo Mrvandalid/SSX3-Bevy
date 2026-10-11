@@ -9,8 +9,10 @@
 //! video's rate (`av_stream_frame_due`, `0x3AE2D0`), one frame a tick
 //! (`movie_player_tick`, `0x253410`), and the clock (`av_stream_clock_ms`,
 //! `0x3AE4F0`) pulled toward the audio's played position. The movie ends
-//! when no frame is left. Where it differs (the decoder, the six-channel
-//! intro's downmix, the audio's level): `docs/deviations.md`, *Movies*.
+//! when no frame is left. The audio's channels go onto the two speakers as
+//! the game's stream player places them ([`stream_gains`]), and the picture
+//! fills the display the screen mode is for ([`picture_size`]). Where it
+//! differs (the decoder): `docs/deviations.md`, *Movies*.
 //!
 //! Who plays which movie: the front end's boot movies and the title's
 //! attract loop (`crate::frontend`, [`Boot`]) and the reward galleries'
@@ -38,8 +40,94 @@ pub struct MoviePlugin;
 
 impl Plugin for MoviePlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<MovieSource>();
+        app.add_audio_source::<MovieSource>().add_systems(PostUpdate, place);
     }
+}
+
+/// The picture's size in the 640 × 480 space (`crate::canvas::fit_projection`:
+/// stretched across a window wider than 4:3, else its width fitted) for a
+/// window `w` × `h` and the options word's screen mode (bits 20–21,
+/// `0x228C50`: 0 4:3, 1 16:9, 2 anamorphic, 3 as 0).
+///
+/// The player stretches the frame over the whole screen whatever the mode
+/// (`movie_player_begin`, `0x253090`, and its texture's draw, `0x2543A8`:
+/// the screen's width and height over the frame's, the orthographic view
+/// over the screen), so the movie fills the frame the console sends; the
+/// display shows that frame 4:3 in mode 0 and across 16:9 in the
+/// widescreen modes (mode 1's band zoomed to fill it, taken as the movie
+/// squeezed into the band: `docs/deviations.md`, *Movies*). Here the
+/// display is that shape fitted in the window, the rest black.
+pub fn picture_size(w: f32, h: f32, options: u32) -> Vec2 {
+    let aspect = if matches!((options >> 20) & 3, 1 | 2) { 16.0 / 9.0 } else { 4.0 / 3.0 };
+    let (dw, dh) = if w > h * aspect { (h * aspect, h) } else { (w, w / aspect) };
+    let wide = w * 3.0 >= h * 4.0;
+    if wide { Vec2::new(dw * 640.0 / w, dh * 480.0 / h) } else { Vec2::new(dw * 640.0 / w, dh * 640.0 / w) }
+}
+
+/// Each frame the movie's picture sized to the display ([`picture_size`]).
+fn place(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, career: Option<Res<crate::save::Career>>, mut sprites: Query<&mut Sprite, With<MovieSprite>>) {
+    let Ok(window) = windows.single() else { return };
+    let options = career.map_or(0, |c| c.options);
+    let size = picture_size(window.width(), window.height(), options);
+    for mut sprite in &mut sprites {
+        if sprite.custom_size != Some(size) {
+            sprite.custom_size = Some(size);
+        }
+    }
+}
+
+/// Where a `GSTR` stream's channels sit (the sound library's start,
+/// `0x3B4CA8`, into `0x50A5C8`; `snd_gstr_header_parse`, `0x3BB8F0`, gives
+/// channel i of n the row for n's entry i): azimuths, 0x4000 a quarter turn
+/// right, with the library's two speakers (a two-channel stream's pair is
+/// 0xC000 and 0x4000; with more speakers 0xE000 and 0x2000).
+const STREAM_AZIMUTHS: [&[u16]; 6] = [
+    &[0],
+    &[0xC000, 0x4000],
+    &[0xD555, 0x2AAA, 0x8000],
+    &[0xE000, 0x2000, 0xA000, 0x6000],
+    &[0xE000, 0, 0x2000, 0xA000, 0x6000],
+    &[0xE000, 0, 0x2000, 0xA000, 0x6000, 0],
+];
+
+/// The trims for a stream of several channels on two speakers
+/// (`snd_channel_trims_init`, `0x3C6FD0`, copies them from `0x44DDC8` to
+/// `0x50A520`; `snd_voice_channel_gains`, `0x3C3430`, picks row 3 for five
+/// or six channels, row 5 for four, else row 0): each channel's azimuth
+/// offset and its level (out of 0x7FFF).
+const TRIMS_FLAT: [(u16, i16); 6] = [(0, 0x7FFF); 6];
+const TRIMS_SIX: [(u16, i16); 6] = [(0xE000, 0x7FFF), (0, 0x7FFF), (0x2000, 0x7FFF), (0x2000, 0x7FFF), (0xE000, 0x7FFF), (0, 0)];
+const TRIMS_FOUR: [(u16, i16); 6] = [(0xE000, 0x7FFF), (0x2000, 0x7FFF), (0x2000, 0x7FFF), (0xE000, 0x7FFF), (0, 0), (0, 0)];
+
+/// Each channel's gain on the left and right speaker for a movie's stream
+/// of `n` channels (`snd_voice_channel_gains`, `0x3C3430`, with the
+/// library's two speakers and no LFE): one channel takes the voice's
+/// azimuth (0); several each their azimuth plus the trim's offset, the
+/// speakers' gains there (`Speakers::stereo`, `0x3BC010`) × the trim's
+/// level / 32767. Six channels so fold to left = 0 + 3 + 0.71 × 1, right =
+/// 2 + 4 + 0.71 × 1, the sixth silent. Then × the stream voice's factor
+/// (`0x3BA300`: its volume, level and envelope all 127, × the driver's
+/// master / 127; the master is category 0's 10/11 × 127, 115, from the
+/// sound object's set-up).
+fn stream_gains(n: usize) -> Vec<[f32; 2]> {
+    let speakers = ssx3_audio::snd::Speakers::stereo();
+    let factor = f32::from(ssx3_audio::mix::Mix::default().master()) / 127.0;
+    let Some(azimuths) = STREAM_AZIMUTHS.get(n.wrapping_sub(1)) else { return Vec::new() };
+    let trims = match n {
+        1 => return vec![[speakers.gain(1, 0) * factor, speakers.gain(0, 0) * factor]],
+        5 | 6 => &TRIMS_SIX,
+        4 => &TRIMS_FOUR,
+        _ => &TRIMS_FLAT,
+    };
+    azimuths
+        .iter()
+        .zip(trims)
+        .map(|(&az, &(offset, level))| {
+            let az = az.wrapping_add(offset);
+            let level = f32::from(level) / 32767.0;
+            [speakers.gain(1, az) * level * factor, speakers.gain(0, az) * level * factor]
+        })
+        .collect()
 }
 
 /// A movie's audio: stereo 16-bit samples, its rate, how far the output
@@ -52,10 +140,9 @@ pub struct MovieAudio {
 }
 
 impl MovieAudio {
-    /// The WAV vgmstream writes (16-bit PCM). Two channels as they are; six
-    /// (the intro's) folded to two by a stand-in (`docs/deviations.md`,
-    /// *Movies*): left and right with the centre and their surround at
-    /// 0.7071, the sixth channel dropped.
+    /// The WAV vgmstream writes (16-bit PCM), its channels mixed onto the
+    /// two speakers as the game's stream player places them
+    /// ([`stream_gains`]), the sum held to 16 bits.
     fn from_wav(bytes: &[u8]) -> Option<MovieAudio> {
         if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
             return None;
@@ -76,21 +163,20 @@ impl MovieAudio {
             pos += 8 + len + (len & 1);
         }
         let data = data?;
-        if channels == 0 || rate == 0 {
+        let gains = stream_gains(channels);
+        if gains.is_empty() || rate == 0 {
             return None;
         }
         let frames = data.len() / 2 / channels;
         let at = |f: usize, c: usize| f32::from(i16::from_le_bytes([data[(f * channels + c) * 2], data[(f * channels + c) * 2 + 1]]));
         let mut samples = Vec::with_capacity(frames * 2);
         for f in 0..frames {
-            let (l, r) = match channels {
-                1 => (at(f, 0), at(f, 0)),
-                2..=5 => (at(f, 0), at(f, 1)),
-                _ => {
-                    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
-                    (at(f, 0) + H * (at(f, 1) + at(f, 3)), at(f, 2) + H * (at(f, 1) + at(f, 4)))
-                }
-            };
+            let (mut l, mut r) = (0.0, 0.0);
+            for (c, g) in gains.iter().enumerate() {
+                let v = at(f, c);
+                l += v * g[0];
+                r += v * g[1];
+            }
             samples.push(l.clamp(-32768.0, 32767.0) as i16);
             samples.push(r.clamp(-32768.0, 32767.0) as i16);
         }
@@ -183,8 +269,8 @@ impl Movie {
     /// `movie_player_open` (`0x252E70`) and `movie_player_begin`
     /// (`0x253090`): the file opened, the first frame taken, the audio
     /// started (`audible`: not for a screenshot), the picture made full
-    /// screen (the screen's size over the frame's) in the 640 × 480 space
-    /// of `camera`'s layer. `now_ms` starts the clock.
+    /// screen (the screen's size over the frame's; sized to the display by
+    /// [`picture_size`]). `now_ms` starts the clock.
     pub fn open(path: &Path, now_ms: i64, audible: bool, commands: &mut Commands, images: &mut Assets<Image>, sources: &mut Assets<MovieSource>) -> Option<Movie> {
         let file = match File::open(path) {
             Ok(f) => f,
@@ -291,6 +377,11 @@ impl Movie {
         let due = (clock + LEAD_MS) as f32 * 0.001 * self.rate;
         if self.taken as f32 + 1.0 <= due {
             if let Some(f) = self.next.take() {
+                // RGB32 from the IPU's colour conversion (the decoder asks
+                // Sony's library for RGB32 pictures, `rcmp_get_picture` →
+                // `mpeg_get_picture_rgb32`): BT.601 from limited range, the
+                // chroma as it lies over each 2 × 2 (the hardware's integer
+                // rounding not checked).
                 na_mpeg2_decoder::frame_to_rgba_bt601_limited(&f, &mut self.rgba);
                 if let Some(mut img) = images.get_mut(&self.image) {
                     img.data = Some(self.rgba.clone());
@@ -428,6 +519,34 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_fits_the_display() {
+        // 4:3 in a 16:9 window: pillarboxed, 480 high.
+        let p = picture_size(1600.0, 900.0, 0);
+        assert!((p.y - 480.0).abs() < 1e-3 && (p.x - 1200.0 * 640.0 / 1600.0).abs() < 1e-3);
+        // Anamorphic (bits 20–21 at 2) or 16:9 (1): the whole window.
+        assert_eq!(picture_size(1600.0, 900.0, 0x20_0000), Vec2::new(640.0, 480.0));
+        assert_eq!(picture_size(1600.0, 900.0, 0x10_0000), Vec2::new(640.0, 480.0));
+        // A 4:3 window: the whole of it.
+        assert_eq!(picture_size(1024.0, 768.0, 0), Vec2::new(640.0, 480.0));
+        // A tall window: the width fitted, square units.
+        assert_eq!(picture_size(600.0, 900.0, 0), Vec2::new(640.0, 480.0));
+    }
+
+    #[test]
+    fn stream_gains_are_the_libraries() {
+        let f = 115.0 / 127.0;
+        let front = 181.0 / 255.0 * f;
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        let g = stream_gains(2);
+        assert!(close(g[0][0], f) && close(g[0][1], 0.0) && close(g[1][0], 0.0) && close(g[1][1], f));
+        let g = stream_gains(6);
+        let want = [[f, 0.0], [front, front], [0.0, f], [f, 0.0], [0.0, f], [0.0, 0.0]];
+        for (a, b) in g.iter().zip(want) {
+            assert!(close(a[0], b[0]) && close(a[1], b[1]), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
     fn six_channels_fold_to_two() {
         let mut wav = Vec::new();
         let frame: [i16; 6] = [1000, 2000, -1000, 400, -400, 9999];
@@ -442,6 +561,7 @@ mod tests {
         wav.extend_from_slice(&data);
         let a = MovieAudio::from_wav(&wav).unwrap();
         assert_eq!(a.rate, 44000);
-        assert_eq!(a.samples, [(1000.0 + 2400.0 * std::f32::consts::FRAC_1_SQRT_2) as i16, (-1000.0 + 1600.0 * std::f32::consts::FRAC_1_SQRT_2) as i16]);
+        let (f, front) = (115.0 / 127.0, 181.0 / 255.0 * 115.0 / 127.0);
+        assert_eq!(a.samples, [(1000.0 * f + 2000.0 * front + 400.0 * f) as i16, (2000.0 * front - 1000.0 * f - 400.0 * f) as i16]);
     }
 }
