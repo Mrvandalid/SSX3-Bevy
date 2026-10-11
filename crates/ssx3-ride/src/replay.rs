@@ -1383,11 +1383,20 @@ fn take_state(b: &mut Board, r: &Seen) {
     b.heading = (r.fwd - frame_up * r.fwd.dot(frame_up)).normalize_or(r.fwd);
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
     if let Some(flag) = r.flag {
+        // A stance taken from the game turns the ground's side with it, as
+        // `rider_switch_stance` (`0x115168`) does.
+        if b.switch != (flag != b.goofy) {
+            b.ground_side = -b.ground_side;
+        }
         b.switch = flag != b.goofy;
     }
     // The ground's side, which the trace doesn't hold, from its frame on
-    // the ground (in the air the game's is the last ground's).
-    if matches!(r.mode, 0 | 4) {
+    // the ground. In the air and on a rail the game's is the last ground's
+    // (only the ground probe, the touchdown and `rider_place` write
+    // `+0x3B0`, and `rider_switch_stance` negates it), which the port's
+    // own keeps: trace 7's flight off the rail at 940 leans the body along
+    // it, 38 cm at full lean.
+    if r.mode == 0 {
         b.set_ground_side();
     }
     // Put on the ground from the air: touched down now (the machine's
