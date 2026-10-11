@@ -1366,7 +1366,16 @@ pub fn catch_clip(stance: u8) -> usize {
 pub fn note_landing(anim: &Anim, b: &mut Board) {
     let c = &anim.clips;
     let own = |clip: usize| !c.empty && c.current.clip == clip && c.current.blend.is_none() && c.current.driven.is_none();
-    b.landing_anim = Some(b.landing_clip.filter(|&clip| own(clip)).map(|_| c.current.time));
+    let now = b.landing_clip.filter(|&clip| own(clip)).map(|_| c.current.time);
+    // Played and then replaced (by riding as it played out, a crouch, a
+    // fall), the landing is over: the category the game's states read is
+    // the current instance's, and only a touchdown starts a landing again.
+    // (The port's choice reads the time since the touchdown until the
+    // landing plays, and would start it again.)
+    if b.landing_anim.is_some_and(|t| t.is_some()) && now.is_none() {
+        (b.landing_clip, b.landing_id) = (None, None);
+    }
+    b.landing_anim = Some(now);
 }
 
 pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
@@ -1401,10 +1410,12 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             surface_4: b.surface == 4,
             anim_lean: if b.stance() { -b.lean.anim } else { b.lean.anim },
             // The landing's own time once it plays (it ends as its clip
-            // plays out), till then the time since the touchdown.
+            // plays out), till then the time since the touchdown; played
+            // (the last note had it current) and replaced, over.
             landing: b.landing_clip.filter(|_| b.grounded).map(|clip| {
                 let own = c.current.clip == clip && c.current.blend.is_none() && c.current.driven.is_none();
-                (clip, if own { c.current.time } else { b.ground_time })
+                let played = b.landing_anim.is_some_and(|t| t.is_some());
+                (clip, if own { c.current.time } else if played { landing_length(clip) } else { b.ground_time })
             }),
             flourish: b.flourish.map(|f| f.0),
         };
@@ -1746,6 +1757,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_landing_played_and_replaced_is_over() {
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        let mut a = Anim::default();
+        a.clips.reset();
+        (b.landing_clip, b.landing_id, b.landing_anim) = (Some(151), Some(0x3D), None);
+        a.clips.start_anim(Motion::Clip { clip: 151, looping: false }, 0.1, Some(0x3D));
+        note_landing(&a, &mut b);
+        assert_eq!(b.landing_anim, Some(Some(0.0)));
+        // Riding over it as it plays out: the landing is over, and isn't
+        // started again by the time since the touchdown.
+        a.clips.start(clips::RIDE.0, 0.23);
+        note_landing(&a, &mut b);
+        assert_eq!((b.landing_clip, b.landing_anim), (None, Some(None)));
+    }
 
     #[test]
     fn crouched_rail_and_active_catch_preserve_pending_reactions_and_random_state() {

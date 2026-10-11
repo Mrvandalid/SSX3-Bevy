@@ -1371,8 +1371,14 @@ fn take_landing(b: &mut Board, row: &Row) {
     } else if row.mode == 0 {
         let first = [151, 151, 154, 155, 156, 160, 161][usize::from(anim - 0x3D)];
         match row.inst2[0].map(|i| i.clips[0].0 as usize).filter(|c| matches!(c, 151..=156 | 160 | 161)) {
-            Some(clip) => (b.landing_clip, b.landing_id) = (Some(clip), Some(anim)),
-            None if b.landing_clip.is_none() => (b.landing_clip, b.landing_id) = (Some(first), Some(anim)),
+            // A landing new to the port is not yet played.
+            Some(clip) => {
+                if b.landing_clip.is_none() {
+                    b.landing_anim = None;
+                }
+                (b.landing_clip, b.landing_id) = (Some(clip), Some(anim));
+            }
+            None if b.landing_clip.is_none() => (b.landing_clip, b.landing_id, b.landing_anim) = (Some(first), Some(anim), None),
             None => {}
         }
     }

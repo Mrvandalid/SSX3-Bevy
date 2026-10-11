@@ -1741,6 +1741,8 @@ impl Tricks {
             Some((0x3D, 151))
         };
         (board.landing_id, board.landing_clip) = (anim.map(|a| a.0), anim.map(|a| a.1));
+        // A new landing, not yet played.
+        board.landing_anim = None;
         None
     }
 

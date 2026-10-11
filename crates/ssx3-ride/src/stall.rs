@@ -311,7 +311,7 @@ impl Stall {
                 } else if board.rail.is_some() || board.grounded {
                     // On a rail, or on the snow: riding (the soft landing).
                     if board.grounded && board.rail.is_none() {
-                        (board.landing_id, board.landing_clip) = (Some(0x3D), Some(151));
+                        (board.landing_id, board.landing_clip, board.landing_anim) = (Some(0x3D), Some(151), None);
                     }
                     return (ev, event, false);
                 }
@@ -320,7 +320,7 @@ impl Stall {
                     // Played out: in the air the fall (state 4), on the
                     // snow riding.
                     if board.grounded && board.rail.is_none() {
-                        (board.landing_id, board.landing_clip) = (Some(0x3D), Some(151));
+                        (board.landing_id, board.landing_clip, board.landing_anim) = (Some(0x3D), Some(151), None);
                     } else if !board.grounded && board.rail.is_none() {
                         board.enter_fall();
                     }

@@ -338,7 +338,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let c = &race.racers[0].anim.clips;
             let fading: Vec<String> = c.fading.iter().map(|f| format!("{} {:.2}", f.playing.clip, f.weight)).collect();
             let mut layers = if row.inst2[0].is_some() {
-                format!(" | game L2 [{}] [{}] port [{} {:.3} {:.2}] [{}]", inst(row.inst2[0]), inst(row.inst2[1]), c.current.clip, c.current.time, c.weight, fading.join(", "))
+                format!(" | game L2 [{}] [{}] port [{} {:.3} {:.2}] [{}]", inst(row.inst2[0]), inst(row.inst2[1]), c.current.clip, c.current.time, c.weight, fading.join(", ")) + &if std::env::var_os("LANDING").is_some() { format!(" landing {:?} {:?} {:?} gt {:.3} plays {} align {:.2}", b.landing_clip, b.landing_id, b.landing_anim, b.ground_time, b.landing_plays(), b.align.value) } else { String::new() }
             } else {
                 format!(" | port [{} {:.3} {:.2}] [{}] crouch {:.3} charge {:.3}", c.current.clip, c.current.time, c.weight, fading.join(", "), b.crouch.value, b.charge)
             };
