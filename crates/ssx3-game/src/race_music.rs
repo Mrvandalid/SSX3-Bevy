@@ -207,6 +207,12 @@ pub struct RaceMusic {
     crashed: bool,
     resetting: bool,
     finished: bool,
+    /// The music and mix queries' objects (`audio_race_enter`'s
+    /// `wp_query_new`s: `wp_music_new` `0x2BC420` and `wp_mix_new`
+    /// `0x2BC450` start every value at −1), which a record of another type
+    /// leaves as they are.
+    zone: (i32, i32),
+    mix_zone: i32,
     wind: Option<Voice>,
     /// The songs started since the HUD last took them (its message 5).
     pub song_starts: Vec<ssx3_hud::song::Song>,
@@ -495,6 +501,8 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         crashed: false,
         resetting: false,
         finished: false,
+        zone: (-1, -1),
+        mix_zone: -1,
         wind: None,
         song_starts: Vec::new(),
         calls: Vec::new(),
@@ -629,16 +637,30 @@ pub(crate) fn tick(
     }
     (rm.crashed, rm.resetting) = (crashed, resetting);
     // The music and mix zones under you (`music_zone_rider_tick`, the
-    // rider's phase 10): the WorldPainter's records at your (x, y), −1s
-    // off the map; the WorldPainter gp+0x788's, as every query's.
-    if let Some(p) = ride.painters.get(&ride.race.painter.location) {
-        let (x, y) = (you.board.pos.x, you.board.pos.y);
-        let rec = p.layer(setting::MUSIC).and_then(|l| l.record(x, y));
-        let (a, b) = rec.and_then(|r| Some((r.int(1)?, r.int(2)?))).unwrap_or((-1, -1));
-        music.zone(a, b, &mut timers.table, &mut draw, &mut io);
-        let mix = p.layer(setting::MIX).and_then(|l| l.record(x, y)).and_then(|r| r.int(1)).unwrap_or(0);
-        mixer.0.apply(mix);
-    }
+    // rider's phase 10, `wp_query_at` with no blend: these records' rate 0
+    // snaps every answer, so a restart of the queries changes nothing for
+    // them): the WorldPainter gp+0x788's record of the query's type at your
+    // (x, y); one of another type leaves the object as it was; no block, no
+    // layer or no record, the defaults (−1).
+    let (x, y) = (you.board.pos.x, you.board.pos.y);
+    let painter = ride.painters.get(&ride.race.painter.location);
+    let under = |kind: usize| -> Option<Option<&ssx3_formats::world::painter::Record>> {
+        let r = painter?.layer(kind)?.record(x, y)?;
+        Some((r.kind as usize == kind).then_some(r))
+    };
+    rm.zone = match under(setting::MUSIC) {
+        None => (-1, -1),
+        Some(Some(r)) => (r.int(1).unwrap_or(-1), r.int(2).unwrap_or(-1)),
+        Some(None) => rm.zone,
+    };
+    rm.mix_zone = match under(setting::MIX) {
+        None => -1,
+        Some(Some(r)) => r.int(1).unwrap_or(-1),
+        Some(None) => rm.mix_zone,
+    };
+    music.zone(rm.zone.0, rm.zone.1, &mut timers.table, &mut draw, &mut io);
+    // `mix_apply` takes a negative index as 0.
+    mixer.0.apply(rm.mix_zone);
     // PATH's passes.
     rm.ticks += 1;
     let now = (rm.ticks * 1000 / 60) as u32 + 1000;
