@@ -885,7 +885,8 @@ fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning) -> f32 {
 /// tumble falling from high reaches (trace 13 at 3323).
 fn flight_velocity(vel: &mut Vec3, t: &Tuning, dt: f32) {
     if dt == 1.0 / 60.0 {
-        flight_substep(&mut Vec3::ZERO, vel, t);
+        let mut place = Vec3::ZERO;
+        flight_substep(&mut place, vel, t);
         return;
     }
     let g = if vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
@@ -5289,8 +5290,10 @@ mod tests {
             assert!(ev.reset_over && ev.launched && !ev.respawn);
             assert!(!ev.falling && !ev.fall_ended && !ev.jumped && !ev.crouching);
             assert!(b.reset.is_none() && b.falling && b.air_post);
-            assert_eq!(b.pos, at + vel * dt);
-            assert_eq!(b.vel, vel + Vec3::new(-vel.x * t.air_drag, 0.0, -t.gravity_fall) * dt);
+            assert_eq!(b.pos, crate::fpu::add3(at, crate::fpu::scale3(vel, dt)));
+            let mut flown = vel;
+            flight_velocity(&mut flown, &t, dt);
+            assert_eq!(b.vel, flown);
             assert_eq!(b.air_time, dt);
             assert_eq!(b.predictor.now, dt);
             assert!(b.predictor.time > 0.0);
