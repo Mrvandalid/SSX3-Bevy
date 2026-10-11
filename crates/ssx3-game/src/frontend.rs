@@ -10,7 +10,9 @@
 //! Escape (Start) choose, Backspace (Triangle) goes back; a pad's Square
 //! and Circle are the options and misc buttons. `SSX3_UI_KEYS=40:next,…`
 //! presses keys at those ticks (`next`, `back`, `up`, `down`, `left`,
-//! `right`), for `--screenshot`.
+//! `right`), for `--screenshot`. The boot's movies come first
+//! (`crate::movie`: the EA logo, THX and the intro, which Start or Cross
+//! skips), unless `SSX3_MOVIES=0`.
 
 use crate::canvas::{Canvas, Shapes, Sprites};
 use bevy::camera::ScalingMode;
@@ -69,6 +71,11 @@ struct Fe {
     /// shop's pictures, `ssx3_hud::charequip::Picture`).
     root: std::path::PathBuf,
     icons: Option<(String, Vec<ssx3_formats::ssh::Image>)>,
+    /// The FEModule's movies (`crate::movie::Boot`: the boot's and the
+    /// title's attract loop), and a reward gallery's video playing
+    /// (`cFEStateVideoPlayer`).
+    boot: crate::movie::Boot,
+    video: Option<crate::movie::Movie>,
 }
 
 #[derive(Component)]
@@ -150,6 +157,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         bolt: read("DATA/CHAR/BOLTPS2.DAT").ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()).map(std::sync::Arc::new),
         root: extracted.to_path_buf(),
         icons: None,
+        boot: crate::movie::Boot::default(),
+        video: None,
     });
 }
 
@@ -212,6 +221,11 @@ fn leave(mut commands: Commands, fe: Option<ResMut<Fe>>, cameras: Query<Entity, 
         commands.entity(e).despawn();
     }
     if let Some(mut fe) = fe {
+        // `femodule_may_leave`: the movies stopped, the pending cleared.
+        fe.boot.leave(&mut commands);
+        if let Some(v) = fe.video.take() {
+            v.stop(&mut commands);
+        }
         for e in fe.canvas.entities().collect::<Vec<_>>() {
             commands.entity(e).despawn();
         }
@@ -277,7 +291,17 @@ fn read_input(
 }
 
 /// The FEModule's tick at 60 a second (one a frame for a screenshot).
-fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>, mut images: ResMut<Assets<Image>>, mut next: ResMut<NextState<crate::mode::AppState>>, mut career: ResMut<crate::save::Career>) {
+#[allow(clippy::too_many_arguments)]
+fn tick(
+    mut commands: Commands,
+    time: Res<Time>,
+    args: Res<crate::Args>,
+    fe: Option<ResMut<Fe>>,
+    mut images: ResMut<Assets<Image>>,
+    mut sources: ResMut<Assets<crate::movie::MovieSource>>,
+    mut next: ResMut<NextState<crate::mode::AppState>>,
+    mut career: ResMut<crate::save::Career>,
+) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     // `main_loop`'s switch once PreGameLoad is the next mode: its load (a
@@ -304,6 +328,10 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
     };
     for _ in 0..n {
         fe.ticks += 1;
+        // The frame after a movie (`+0xB5ADC`, cleared by the draw).
+        if fe.boot.after {
+            continue;
+        }
         // `femodule_tick`: the mode base's tick first.
         fe.mode.tick();
         let mut pressed = std::mem::take(&mut fe.pressed);
@@ -321,6 +349,28 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                 "right" => held[3] = true,
                 _ => {}
             }
+        }
+        // The movies (`crate::movie::Boot`), timed by the ticks (the EE
+        // timer's milliseconds); the intro is skipped by `UIStart` or
+        // `UINext` (Start, Cross).
+        let now_ms = i64::from(fe.ticks) * 1000 / 60;
+        let audible = args.screenshot.is_none();
+        let movies = fe.root.join("DATA/MOVIES");
+        if fe.boot.tick(&movies, now_ms, audible, pressed[0] || pressed[2], &mut commands, &mut images, &mut sources) == crate::movie::BootTick::Hold {
+            continue;
+        }
+        // A gallery's video on top of the stack (`fe_movie_update`): it
+        // steps, and ends when it runs out or on Cross or Triangle
+        // (`fe_movie_input`; `+0x270` is always 1), closing itself
+        // (`fe_movie_finish`).
+        if let Some(v) = fe.video.as_mut() {
+            if v.tick(now_ms, &mut images) && !(pressed[0] || pressed[1]) {
+                continue;
+            }
+            if let Some(v) = fe.video.take() {
+                v.stop(&mut commands);
+            }
+            continue;
         }
         let mut dirs = [false; 4];
         for i in 0..4 {
@@ -346,7 +396,8 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                     fe.leaving = Some(0);
                 }
                 Request::Unported(what) => warn!("the front end: {what} isn't ported"),
-                Request::Movie(m) => info!("the front end: movie {m} asked for (not ported)"),
+                // The intro asked for by the title's attract loop (gp−0x1724).
+                Request::Movie(m) => fe.boot.pending |= u32::from(m),
                 // The outfit shop's change, into player 1's profile.
                 Request::Outfit { player: 0, character, states, money } => {
                     let name = career.slot_name(&fe.strings, 0);
@@ -398,7 +449,17 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                     career.grant_reward(&name, usize::from(character), kind, index);
                     career.set_purchase(&name, usize::from(character), money, None);
                 }
-                Request::ViewReward { kind, index } => info!("the front end: reward {index} of kind {kind} viewed (the preview and the movie player aren't ported)"),
+                // A video (`fe_gallery_view`, kind 6): the movie player with
+                // the record's file (`data/movies/intro.mpc`,
+                // `mtnalive.mpc`) and no separate audio.
+                Request::ViewReward { kind: 6, index } => {
+                    let names = std::fs::read(fe.root.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d));
+                    let file = names.as_ref().and_then(|n| n.records[6].get(index)).map(|r| r.0.clone()).unwrap_or_default();
+                    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+                    let now_ms = i64::from(fe.ticks) * 1000 / 60;
+                    fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &mut sources);
+                }
+                Request::ViewReward { kind, index } => info!("the front end: reward {index} of kind {kind} viewed (the preview isn't ported)"),
                 // The uber tricks' assignments and purchases.
                 Request::Tricks { player: 0, character, records, money } => {
                     let name = career.slot_name(&fe.strings, 0);
@@ -493,7 +554,11 @@ fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mu
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     let mut out = ui::Output::default();
-    if !fe.mode.black() {
+    // `femodule_draw`: the frame after a movie counted down; while a movie
+    // plays, its picture alone (`crate::movie`), black while one is
+    // pending.
+    fe.boot.after = false;
+    if !fe.mode.black() && !fe.boot.covers() && fe.video.is_none() {
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
         fe.fe.draw(&ctx, &mut out);
     }

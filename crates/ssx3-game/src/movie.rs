@@ -1,0 +1,447 @@
+//! The movie player (`MoviePlayer`, 0x44 bytes, `0x252D90`;
+//! `docs/code/loading.md`, *Movies*): a `.MPC` file's MPEG-2 video decoded
+//! as it plays (the pure-Rust `na_mpeg2_decoder` in place of EA's RCMP
+//! codec) onto a full-screen picture, its audio track the WAV
+//! `ssx3-extract audio` makes of the movie's `SC*` chunks (`x.MPC.wav`).
+//!
+//! The pacing is the game's AV stream's: a 40 ms lead (`av_stream_start`),
+//! a frame due when the frames taken + 1 reach (clock + lead) / 1000 × the
+//! video's rate (`av_stream_frame_due`, `0x3AE2D0`), one frame a tick
+//! (`movie_player_tick`, `0x253410`), and the clock (`av_stream_clock_ms`,
+//! `0x3AE4F0`) pulled toward the audio's played position. The movie ends
+//! when no frame is left. Where it differs (the decoder, the six-channel
+//! intro's downmix, the audio's level): `docs/deviations.md`, *Movies*.
+//!
+//! Who plays which movie: the front end's boot movies and the title's
+//! attract loop (`crate::frontend`, [`Boot`]) and the reward galleries'
+//! videos (`fe_gallery_view` → `cFEStateVideoPlayer`).
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
+use bevy::prelude::*;
+use na_mpeg2_decoder::{Decoder, Frame};
+use ssx3_formats::movie::{Chunks, Kind, sequence_header};
+
+/// The AV stream's lead (`movie_player_begin`'s `av_stream_start(…, 40)`).
+const LEAD_MS: i64 = 40;
+/// Past this the smoothed drift (eight times the audio's lead over the
+/// clock) moves the clock's start (`av_stream_clock_ms`: 0x108).
+const DRIFT_MS: i64 = 0x108;
+
+pub struct MoviePlugin;
+
+impl Plugin for MoviePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_audio_source::<MovieSource>();
+    }
+}
+
+/// A movie's audio: stereo 16-bit samples, its rate, how far the output
+/// has taken it (frames) and a stop.
+pub struct MovieAudio {
+    samples: Vec<i16>,
+    rate: u32,
+    taken: AtomicUsize,
+    stop: AtomicBool,
+}
+
+impl MovieAudio {
+    /// The WAV vgmstream writes (16-bit PCM). Two channels as they are; six
+    /// (the intro's) folded to two by a stand-in (`docs/deviations.md`,
+    /// *Movies*): left and right with the centre and their surround at
+    /// 0.7071, the sixth channel dropped.
+    fn from_wav(bytes: &[u8]) -> Option<MovieAudio> {
+        if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
+            return None;
+        }
+        let (mut channels, mut rate, mut data) = (0usize, 0u32, None);
+        let mut pos = 12;
+        while pos + 8 <= bytes.len() {
+            let len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+            let body = &bytes[pos + 8..(pos + 8 + len).min(bytes.len())];
+            match &bytes[pos..pos + 4] {
+                b"fmt " if body.len() >= 16 => {
+                    channels = usize::from(u16::from_le_bytes([body[2], body[3]]));
+                    rate = u32::from_le_bytes(body[4..8].try_into().ok()?);
+                }
+                b"data" => data = Some(body),
+                _ => {}
+            }
+            pos += 8 + len + (len & 1);
+        }
+        let data = data?;
+        if channels == 0 || rate == 0 {
+            return None;
+        }
+        let frames = data.len() / 2 / channels;
+        let at = |f: usize, c: usize| f32::from(i16::from_le_bytes([data[(f * channels + c) * 2], data[(f * channels + c) * 2 + 1]]));
+        let mut samples = Vec::with_capacity(frames * 2);
+        for f in 0..frames {
+            let (l, r) = match channels {
+                1 => (at(f, 0), at(f, 0)),
+                2..=5 => (at(f, 0), at(f, 1)),
+                _ => {
+                    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+                    (at(f, 0) + H * (at(f, 1) + at(f, 3)), at(f, 2) + H * (at(f, 1) + at(f, 4)))
+                }
+            };
+            samples.push(l.clamp(-32768.0, 32767.0) as i16);
+            samples.push(r.clamp(-32768.0, 32767.0) as i16);
+        }
+        Some(MovieAudio { samples, rate, taken: AtomicUsize::new(0), stop: AtomicBool::new(false) })
+    }
+
+    /// The played position in milliseconds (what the output has taken).
+    fn played_ms(&self) -> i64 {
+        (self.taken.load(Ordering::Relaxed) as u64 * 1000 / u64::from(self.rate)) as i64
+    }
+}
+
+/// The movie's audio as a sound source.
+#[derive(Asset, TypePath)]
+pub struct MovieSource(Arc<MovieAudio>);
+
+impl Decodable for MovieSource {
+    type Decoder = MovieDecoder;
+    fn decoder(&self) -> MovieDecoder {
+        MovieDecoder { audio: self.0.clone(), at: 0 }
+    }
+}
+
+pub struct MovieDecoder {
+    audio: Arc<MovieAudio>,
+    /// The next sample (interleaved).
+    at: usize,
+}
+
+impl Iterator for MovieDecoder {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.audio.stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let s = *self.audio.samples.get(self.at)?;
+        self.at += 1;
+        if self.at.is_multiple_of(2) {
+            self.audio.taken.store(self.at / 2, Ordering::Relaxed);
+        }
+        Some(f32::from(s) / 32768.0)
+    }
+}
+
+impl Source for MovieDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        SampleRate::new(self.audio.rate).unwrap()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+/// The marker on the movie's picture.
+#[derive(Component)]
+struct MovieSprite;
+
+/// A movie playing.
+pub struct Movie {
+    chunks: Chunks<BufReader<File>>,
+    decoder: Decoder,
+    /// Frames decoded and not yet shown, in display order.
+    ready: VecDeque<Arc<Frame>>,
+    eof: bool,
+    /// The frame taken and waiting to be shown (`+0x0C`), none at the end.
+    next: Option<Arc<Frame>>,
+    /// The frames taken (the AV stream's `+0x44`) and the video's rate.
+    taken: u32,
+    rate: f32,
+    /// The clock's start (`+0x4C`), the audio's last position (`+0x50`) and
+    /// the smoothed drift (`+0x58`), in milliseconds.
+    start_ms: i64,
+    last_audio: i64,
+    drift: i64,
+    audio: Option<Arc<MovieAudio>>,
+    image: Handle<Image>,
+    rgba: Vec<u8>,
+    sprite: Entity,
+    /// No frame left: the player's end status (`*player`).
+    ended: bool,
+}
+
+impl Movie {
+    /// `movie_player_open` (`0x252E70`) and `movie_player_begin`
+    /// (`0x253090`): the file opened, the first frame taken, the audio
+    /// started (`audible`: not for a screenshot), the picture made full
+    /// screen (the screen's size over the frame's) in the 640 × 480 space
+    /// of `camera`'s layer. `now_ms` starts the clock.
+    pub fn open(path: &Path, now_ms: i64, audible: bool, commands: &mut Commands, images: &mut Assets<Image>, sources: &mut Assets<MovieSource>) -> Option<Movie> {
+        let file = match File::open(path) {
+            Ok(f) => f,
+            Err(e) => {
+                warn!("movie {}: {e}", path.display());
+                return None;
+            }
+        };
+        let mut m = Movie {
+            chunks: Chunks::new(BufReader::with_capacity(1 << 19, file)),
+            decoder: Decoder::new(),
+            ready: VecDeque::new(),
+            eof: false,
+            next: None,
+            taken: 0,
+            rate: 25.0,
+            start_ms: now_ms,
+            last_audio: 0,
+            drift: 0,
+            audio: None,
+            image: Handle::default(),
+            rgba: Vec::new(),
+            sprite: Entity::PLACEHOLDER,
+            ended: false,
+        };
+        m.next = m.take_frame();
+        let Some(first) = m.next.clone() else {
+            warn!("movie {}: no frame", path.display());
+            return None;
+        };
+        m.rgba = vec![0; first.width * first.height * 4];
+        let (image, _) = crate::canvas::image(images, first.width as u32, first.height as u32, m.rgba.clone());
+        m.image = image.clone();
+        m.sprite = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 50.0), MovieSprite)).id();
+        let mut wav = path.as_os_str().to_owned();
+        wav.push(".wav");
+        if audible && let Some(audio) = std::fs::read(&wav).ok().and_then(|b| MovieAudio::from_wav(&b)) {
+            let audio = Arc::new(audio);
+            commands.spawn((AudioPlayer(sources.add(MovieSource(audio.clone()))), PlaybackSettings::DESPAWN));
+            m.audio = Some(audio);
+        }
+        info!("movie {} ({} fps{})", path.display(), m.rate, if m.audio.is_some() { ", with audio" } else { "" });
+        Some(m)
+    }
+
+    /// The next frame in display order, decoding chunks as needed.
+    fn take_frame(&mut self) -> Option<Arc<Frame>> {
+        while self.ready.is_empty() && !self.eof {
+            match self.chunks.next_chunk() {
+                Ok(Some(c)) if c.kind() == Kind::Video => {
+                    if let Some((_, _, rate)) = sequence_header(&c.body) {
+                        self.rate = rate;
+                    }
+                    match self.decoder.decode_shared(&c.body, None) {
+                        Ok(f) => self.ready.extend(f),
+                        Err(e) => warn!("movie: {e:?}"),
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => {
+                    self.eof = true;
+                    self.ready.extend(self.decoder.flush_shared().unwrap_or_default());
+                }
+            }
+        }
+        let f = self.ready.pop_front();
+        if f.is_some() {
+            self.taken += 1;
+        }
+        f
+    }
+
+    /// `av_stream_clock_ms`: the milliseconds since the start; with audio,
+    /// each time its played position moves on, the drift d = d − d/8 + (the
+    /// audio's position − the clock), and past 264 the start moves by d/8
+    /// and d starts again from 0 (the driver's latency, `0x3B5AB0`, taken
+    /// as none).
+    fn clock_ms(&mut self, now_ms: i64) -> i64 {
+        let mut clock = now_ms - self.start_ms;
+        if let Some(a) = &self.audio {
+            let played = a.played_ms();
+            if self.last_audio < played {
+                self.last_audio = played;
+                let d = self.drift - self.drift / 8 + (played - clock);
+                self.drift = d;
+                if d.abs() > DRIFT_MS {
+                    self.drift = 0;
+                    self.start_ms -= d / 8;
+                    clock = now_ms - self.start_ms;
+                }
+            }
+        }
+        clock
+    }
+
+    /// `movie_player_tick`: when a frame is due, the one waiting is shown
+    /// and the next taken; with none left the movie has ended. False once
+    /// it has.
+    pub fn tick(&mut self, now_ms: i64, images: &mut Assets<Image>) -> bool {
+        if self.ended {
+            return false;
+        }
+        let clock = self.clock_ms(now_ms);
+        let due = (clock + LEAD_MS) as f32 * 0.001 * self.rate;
+        if self.taken as f32 + 1.0 <= due {
+            if let Some(f) = self.next.take() {
+                na_mpeg2_decoder::frame_to_rgba_bt601_limited(&f, &mut self.rgba);
+                if let Some(mut img) = images.get_mut(&self.image) {
+                    img.data = Some(self.rgba.clone());
+                }
+            }
+            self.next = self.take_frame();
+        }
+        if self.next.is_none() {
+            self.ended = true;
+        }
+        !self.ended
+    }
+
+    /// The player stopped and destroyed (`0x252DE0(…, 3)`): the audio cut,
+    /// the picture taken down.
+    pub fn stop(self, commands: &mut Commands) {
+        if let Some(a) = &self.audio {
+            a.stop.store(true, Ordering::Relaxed);
+        }
+        commands.entity(self.sprite).despawn();
+    }
+}
+
+/// The front end's movies (`femodule_tick`, `0x1A27D8`): the mask of those
+/// pending (gp−0x1724: 7 in the image, so the boot's three once), the
+/// one playing and whether it may be skipped (`+0xB5AD4`, `+0xB5AD8`), and
+/// the frame skipped after one (`+0xB5ADC`, which the draw clears).
+pub struct Boot {
+    pub pending: u32,
+    pub playing: Option<Movie>,
+    pub skippable: bool,
+    pub after: bool,
+    /// The intro's DJ version is still owed (the sound object's `+0x6C88`,
+    /// 1 from its creation, `0x284990`; read and cleared by `0x289B08`).
+    dj_owed: bool,
+}
+
+impl Default for Boot {
+    fn default() -> Self {
+        let on = std::env::var("SSX3_MOVIES").ok().is_none_or(|v| v != "0");
+        Boot { pending: if on { 7 } else { 0 }, playing: None, skippable: false, after: false, dj_owed: true }
+    }
+}
+
+/// What the front end's tick does this tick about its movies.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BootTick {
+    /// No movie: the front end ticks as usual.
+    Run,
+    /// A movie plays (or one just ended): the rest of the tick is skipped.
+    Hold,
+}
+
+impl Boot {
+    /// The movie for the lowest pending bit: 1 the EA logo, 2 THX, 4 the
+    /// intro, `intro_dj.mpc` when the language is English (bits 22–24 of
+    /// `0x535010` 0; the port's) and the DJ's intro is owed, else
+    /// `intro.mpc`; only the intro may be skipped. The bit is cleared.
+    fn choose(&mut self) -> Option<(&'static str, bool)> {
+        let bit = self.pending & self.pending.wrapping_neg();
+        self.pending &= !bit;
+        match bit {
+            1 => Some(("eabig.mpc", false)),
+            2 => Some(("thx.mpc", false)),
+            4 => Some((if std::mem::take(&mut self.dj_owed) { "intro_dj.mpc" } else { "intro.mpc" }, true)),
+            _ => None,
+        }
+    }
+
+    /// `femodule_tick`'s movie half, after the mode base's tick: with none
+    /// playing and one pending, it starts (the music paused: the front end's
+    /// isn't played); one playing steps, and is stopped at its end or, when
+    /// skippable, by `UIStart` or `UINext` on either pad (`skip`); then the
+    /// next tick is skipped (`+0xB5ADC`) and, with none pending, the music
+    /// resumes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(&mut self, movies: &Path, now_ms: i64, audible: bool, skip: bool, commands: &mut Commands, images: &mut Assets<Image>, sources: &mut Assets<MovieSource>) -> BootTick {
+        if self.playing.is_none() && self.pending != 0 {
+            let Some((file, skippable)) = self.choose() else { return BootTick::Run };
+            self.skippable = skippable;
+            self.playing = Movie::open(&find(movies, file), now_ms, audible, commands, images, sources);
+            if self.playing.is_none() {
+                return BootTick::Hold;
+            }
+        }
+        let Some(m) = self.playing.as_mut() else { return BootTick::Run };
+        if m.tick(now_ms, images) && !(self.skippable && skip) {
+            return BootTick::Hold;
+        }
+        if let Some(m) = self.playing.take() {
+            m.stop(commands);
+        }
+        self.after = true;
+        self.skippable = false;
+        BootTick::Hold
+    }
+
+    /// `femodule_may_leave`: any movie stopped, the pending ones cleared.
+    pub fn leave(&mut self, commands: &mut Commands) {
+        if let Some(m) = self.playing.take() {
+            m.stop(commands);
+        }
+        self.pending = 0;
+    }
+
+    /// The front end's draw shows only the movie (or black while one is
+    /// pending).
+    pub fn covers(&self) -> bool {
+        self.playing.is_some() || self.pending != 0
+    }
+}
+
+/// The disc's file `name` in `dir`, whatever its case (the dump keeps the
+/// disc's upper case).
+pub fn find(dir: &Path, name: &str) -> PathBuf {
+    std::fs::read_dir(dir)
+        .ok()
+        .and_then(|list| list.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name))))
+        .unwrap_or_else(|| dir.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_order() {
+        let mut b = Boot { pending: 7, ..Boot::default() };
+        assert_eq!(b.choose(), Some(("eabig.mpc", false)));
+        assert_eq!(b.choose(), Some(("thx.mpc", false)));
+        assert_eq!(b.choose(), Some(("intro_dj.mpc", true)));
+        assert_eq!(b.pending, 0);
+        b.pending |= 4;
+        assert_eq!(b.choose(), Some(("intro.mpc", true)));
+    }
+
+    #[test]
+    fn six_channels_fold_to_two() {
+        let mut wav = Vec::new();
+        let frame: [i16; 6] = [1000, 2000, -1000, 400, -400, 9999];
+        let data: Vec<u8> = frame.iter().flat_map(|s| s.to_le_bytes()).collect();
+        wav.extend_from_slice(b"RIFF\0\0\0\0WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&[1, 0, 6, 0]);
+        wav.extend_from_slice(&44000u32.to_le_bytes());
+        wav.extend_from_slice(&[0; 8]);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data);
+        let a = MovieAudio::from_wav(&wav).unwrap();
+        assert_eq!(a.rate, 44000);
+        assert_eq!(a.samples, [(1000.0 + 2400.0 * std::f32::consts::FRAC_1_SQRT_2) as i16, (-1000.0 + 1600.0 * std::f32::consts::FRAC_1_SQRT_2) as i16]);
+    }
+}
