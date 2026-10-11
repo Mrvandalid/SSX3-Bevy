@@ -324,6 +324,27 @@ impl Default for Flow {
     }
 }
 
+/// The states as a replay's frame keeps them (`gamemodule_save_state`,
+/// `0x231338`, in `snapshot_save`): the current state and its parameter
+/// (`+0x214`, `+0x218`), the request and its parameter (`+0x210`,
+/// `+0x21C`), and each state's fields (its next, `gamestate_base_save`
+/// `0x2339C8`; the set-up's `+0x08`, `+0x10`, `+0x14`, `+0x1C`, the
+/// finish's `+0x10`, `+0x14`, …), which the port keeps once for the state
+/// it is in. Not the overlays, nor the side state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct States {
+    state: u8,
+    param: u32,
+    request: Option<(u8, u32)>,
+    next: u8,
+    next_param: u32,
+    done: bool,
+    phase: u8,
+    timer: i32,
+    target: i32,
+    wait: bool,
+}
+
 /// State 14's `+0x18` when it goes nowhere.
 const NO_EVENT: i32 = 23;
 
@@ -961,6 +982,18 @@ impl Flow {
             }
             _ => {}
         }
+    }
+
+    /// The states for a replay's frame ([`States`]).
+    pub fn states(&self) -> States {
+        States { state: self.state, param: self.param, request: self.request, next: self.next, next_param: self.next_param, done: self.done, phase: self.phase, timer: self.timer, target: self.target, wait: self.wait }
+    }
+
+    /// A frame's states restored (`gamemodule_restore_state`): set as they
+    /// were, no state left or entered.
+    pub fn set_states(&mut self, s: &States) {
+        (self.state, self.param, self.request, self.next, self.next_param) = (s.state, s.param, s.request, s.next, s.next_param);
+        (self.done, self.phase, self.timer, self.target, self.wait) = (s.done, s.phase, s.timer, s.target, s.wait);
     }
 
     /// A saved replay installed at the recording's start

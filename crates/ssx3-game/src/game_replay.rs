@@ -43,6 +43,8 @@ pub(crate) struct Snapshot {
     begun: bool,
     transition: Option<f32>,
     was_resetting: bool,
+    /// The GameModule's states (`gamemodule_save_state`, `0x231338`).
+    flow: Option<ssx3_hud::flow::States>,
 }
 
 /// The race's replay, and the replay buttons pressed since the last tick.
@@ -135,6 +137,7 @@ impl GameReplay {
 struct Game<'a> {
     ride: &'a mut crate::ride::Ride,
     scripts: Option<&'a mut crate::world::WorldScripts>,
+    flow: Option<&'a mut ssx3_hud::flow::Flow>,
     sounds: Vec<u32>,
     /// The replay's music started (true) or stopped, in order.
     music: Vec<bool>,
@@ -143,7 +146,7 @@ struct Game<'a> {
 impl Host<Snapshot> for Game<'_> {
     fn save(&mut self) -> Snapshot {
         let r = &*self.ride;
-        Snapshot { race: r.race.clone(), world: r.world.dynamics(), scripts: self.scripts.as_ref().map(|s| s.scripts.clone()), begun: r.begun, transition: r.transition, was_resetting: r.was_resetting }
+        Snapshot { race: r.race.clone(), world: r.world.dynamics(), scripts: self.scripts.as_ref().map(|s| s.scripts.clone()), begun: r.begun, transition: r.transition, was_resetting: r.was_resetting, flow: self.flow.as_ref().map(|f| f.states()) }
     }
 
     fn restore(&mut self, s: &Snapshot) {
@@ -154,6 +157,9 @@ impl Host<Snapshot> for Game<'_> {
             w.scripts = sc.clone();
         }
         (r.begun, r.transition, r.was_resetting) = (s.begun, s.transition, s.was_resetting);
+        if let (Some(f), Some(st)) = (self.flow.as_deref_mut(), s.flow.as_ref()) {
+            f.set_states(st);
+        }
         // Drawn from where it now is, not moved there between steps.
         r.prev = r.race.racers.iter().map(|x| x.board.clone()).collect();
         r.prev_inputs = r.race.racers.iter().map(|x| x.anim.inputs).collect();
@@ -279,7 +285,8 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     if hud.flow.state == 5 {
         replay.replay.finish();
     }
-    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), sounds: Vec::new(), music: Vec::new() };
+    let hud = &mut *hud;
+    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new() };
     replay.replay.tick(&mut game, buttons(&keys));
     // The recording's first frame just taken: a saved replay takes over.
     if let Some(w) = watch.as_mut()
@@ -288,7 +295,9 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
         && let Some(file) = w.0.take()
     {
         install(&mut replay.replay, &mut game, &file);
-        hud.flow.watch_replay();
+        if let Some(f) = game.flow.as_deref_mut() {
+            f.watch_replay();
+        }
     }
     // Where your rider is as the recording's tick k begins, recorded and
     // played back (a check that a play-back runs the race again).
@@ -303,10 +312,10 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     {
         debug!("replay {} at {k}: {:?}", if r.state == 0 { "recorded" } else { "played" }, x.board.pos);
     }
-    let sounds = std::mem::take(&mut game.sounds);
+    let (sounds, calls) = (std::mem::take(&mut game.sounds), std::mem::take(&mut game.music));
     hud.flow.overlays.sounds.extend(sounds);
     if let Some(m) = music.as_deref_mut() {
-        m.calls.extend(game.music.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
+        m.calls.extend(calls.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
     }
 }
 
@@ -329,7 +338,8 @@ fn view(r: &Replay<Snapshot, Word>, hud: &mut crate::hud::GameHud, k: &Keys) {
 fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, mut career: Option<ResMut<crate::save::Career>>, setup: Option<Res<crate::mode::RaceSetup>>, mut music: Option<ResMut<crate::race_music::RaceMusic>>) {
     let (Some(mut replay), Some(mut ride), Some(mut hud)) = (replay, ride, hud) else { return };
     let keys = std::mem::take(&mut replay.taken);
-    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), sounds: Vec::new(), music: Vec::new() };
+    let hud = &mut *hud;
+    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new() };
     let r = &mut replay.replay;
     for e in std::mem::take(&mut hud.replay_events) {
         use ssx3_hud::flow::Event;
@@ -361,10 +371,10 @@ fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ri
     if let Some(c) = game.ride.camera.as_mut() {
         c.replay_time(playing, at_start, &t);
     }
-    let sounds = std::mem::take(&mut game.sounds);
+    let (sounds, calls) = (std::mem::take(&mut game.sounds), std::mem::take(&mut game.music));
     hud.flow.overlays.sounds.extend(sounds);
     if let Some(m) = music.as_deref_mut() {
-        m.calls.extend(game.music.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
+        m.calls.extend(calls.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
     }
 }
 
