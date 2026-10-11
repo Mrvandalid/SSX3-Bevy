@@ -1082,7 +1082,11 @@ fn take_wobble(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rai
     let time = inst.filter(|i| i.clips[0].0 as usize == clip).map(|i| i.clips[0].1);
     let Some(time) = time.or_else(|| b.wobble.filter(|w| w.0 == anim).map(|w| w.1)) else { return false };
     b.clear_down();
-    (b.fight, b.finish) = (None, None);
+    b.finish = None;
+    // A punch or block on layer 1 plays on through the wobble (`rider_bump`
+    // starts layer 2 alone); leaving the riding state lets its hold go
+    // (`state_ride_leave`).
+    b.leave_riding(false);
     b.wobble = Some((anim, time));
     if s.mode != 4 {
         b.leave_rail();
