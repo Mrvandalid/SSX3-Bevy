@@ -152,7 +152,9 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     ));
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
-    if std::mem::replace(&mut *entered, true) {
+    // Entered again, or the first time with a resume (`--circuit` starts in
+    // the race).
+    if std::mem::replace(&mut *entered, true) || resume.is_some() {
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
         // Where it resumes (gp−0x172C), which then returns to 0.
         let at = resume.map_or(0, |r| r.0);
