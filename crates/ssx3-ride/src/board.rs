@@ -2829,8 +2829,12 @@ impl Board {
                 self.crouch.step();
                 self.brake.step();
             } else if crouching {
-                // The crouch's entry aims the anim lean at 0.
+                // The crouch's entry (`0x12E980`) aims the anim lean at 0
+                // and plays its prewind anim (`rider_anim_by_prewind`) over
+                // a landing still playing, so the landing's category ends
+                // before this step's physics.
                 self.skate = None;
+                self.landing_clip = None;
                 self.lean.rest_anim();
                 self.lean.coast();
                 self.crouch.step();
