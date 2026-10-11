@@ -10,7 +10,7 @@
 use glam::{Mat3, Vec3};
 use ssx3_formats::world::{camtrig, painter};
 
-use crate::collide::CollisionWorld;
+use crate::collide::{CollisionWorld, Hit, PatchCache};
 use crate::rand::Rand;
 
 /// How the rider moves (its physics mode, `rider_physics_mode`), as the
@@ -46,6 +46,8 @@ pub struct Target {
     pub boost: f32,
     pub crouch: f32,
     pub surface: u16,
+    /// The ground's world section (`Rider+0x434`, [`crate::board::Board::section`]).
+    pub section: u8,
     pub tangent: Vec3,
     pub landing: Option<f32>,
     /// The predictor's time (`+0x64`): the landing's once found, else how
@@ -599,34 +601,27 @@ fn ease(t: f32) -> f32 {
 }
 
 impl Chase {
-    /// A new algorithm (its pitch level) activated on a target.
+    /// A new algorithm activated on a target: the chase base's constructor
+    /// (`cam_chase_base_new`, `0x162388`: the distance 200, the fov scale 1,
+    /// the stall's time 10, the pitch level, the rest zero), then the reset
+    /// (`cam_algo_create` → slot `+0x20`).
     pub fn new(params: Params, target: &Target) -> Self {
-        Chase::reset_on(params, target, 0.0)
-    }
-
-    /// Activates the algorithm on a target (`0x166CD0`, then DEFAULT_3's
-    /// `0x177050`): the direction tilted down behind the rider (559.7 cm
-    /// along the forward, 300 down), the stopped camera half faded in on an
-    /// offset 250 cm along the forward, then one compute and the
-    /// orientation. The lag's pitch is the one thing kept.
-    fn reset_on(params: Params, target: &Target, pitch: f32) -> Self {
-        let f = target.forward;
         let mut c = Chase {
             params,
-            eye: target.hips - f * 300.0,
-            look: target.hips,
-            fov: params.fov[1] * std::f32::consts::FRAC_PI_4,
-            vel: Velocity::new(target),
-            dir: (f * 559.744 - Vec3::Z * 300.0).normalize_or(f),
-            last_vel: f * 2.0,
+            eye: Vec3::ZERO,
+            look: Vec3::ZERO,
+            fov: std::f32::consts::FRAC_PI_4,
+            vel: Velocity { saved: Vec3::ZERO, flat: Vec3::ZERO },
+            dir: Vec3::ZERO,
+            last_vel: Vec3::ZERO,
             raw: [0.0; 5],
             filtered: [0.0; 5],
             residual: [0.0; 5],
             slot: 0,
-            dist: params.dist[0],
+            dist: 200.0,
             kick: 0.0,
             last_boost: 0.0,
-            height: params.height0,
+            height: 0.0,
             tuck: 0.0,
             fov_scale: 1.0,
             arc_time: 10.0,
@@ -634,20 +629,55 @@ impl Chase {
             look_height: 0.0,
             look_crouch: 0.0,
             rail_pull: Vec3::ZERO,
-            stop_state: 1,
-            stop_weight: 0.5,
-            stop_offset: f * 250.0,
+            stop_state: 0,
+            stop_weight: 0.0,
+            stop_offset: Vec3::ZERO,
             ticks: 0,
             last_air: i64::MIN / 2,
             in_air: false,
             bumps: Bumps::default(),
             pivot: Pivot::default(),
             reset: false,
-            pitch,
+            pitch: 0.0,
         };
-        c.compute(target);
-        c.orient(target);
+        c.reset(target);
         c
+    }
+
+    /// Activates the algorithm on a target (DEFAULT_3's `0x177050`): the
+    /// chase base's reset (`0x166CD0`: the travel direction the forward,
+    /// the stopped camera half faded in on an offset 250 cm along the
+    /// forward, the bumps and the pivot off, then a compute and the
+    /// orientation), the travel direction tilted down behind the rider
+    /// (`0x1665C0`: 559.7 cm along the forward, 300 down), and a second
+    /// compute. The distance (`+0x1D0`), the lag's pitch, the airborne flag
+    /// (`+0x2D4`) and the bumps' times and curves are kept.
+    fn reset(&mut self, t: &Target) {
+        let f = t.forward;
+        self.arc_time = 10.0;
+        self.fov_scale = 1.0;
+        self.look_height = 0.0;
+        self.rail_pull = Vec3::ZERO;
+        self.dir = f;
+        self.height = self.params.height0;
+        (self.kick, self.last_boost, self.tuck, self.look_crouch) = (0.0, 0.0, 0.0, 0.0);
+        let p = &mut self.pivot;
+        (p.on, p.ready, p.back, p.again, p.again_span, p.held) = (false, false, 0.0, 0.0, 0.0, Vec3::ZERO);
+        let b = &mut self.bumps;
+        (b.countdown, b.kick, b.landed, b.decay) = (-1, 1.0, true, 0.92);
+        (b.takeoff, b.landing) = (false, false);
+        (b.takeoff_look, b.takeoff_eye, b.landing_look, b.landing_eye) = (0.0, 0.0, 0.0, 0.0);
+        // The last tick in the air (`+0x2CC`) 0: long ago.
+        self.last_air = i64::MIN / 2;
+        (self.stop_state, self.stop_weight, self.stop_offset) = (1, 0.5, f * 250.0);
+        self.reset = false;
+        (self.raw, self.filtered, self.residual, self.slot) = ([0.0; 5], [0.0; 5], [0.0; 5], 0);
+        self.last_vel = f * 2.0;
+        self.vel = Velocity::new(t);
+        self.compute(t);
+        self.orient(t);
+        self.dir = (f * 559.744 - Vec3::Z * 300.0).normalize_or(f);
+        self.compute(t);
     }
 
     /// The orientation (`cam_algo_orient`, `0x166298`): the pitch lag (these
@@ -840,8 +870,11 @@ impl Chase {
     /// A tick (`cam_algo_tick`, `0x162558`): the reset if the sanity check
     /// asked for one, the compute and the orientation.
     pub fn step(&mut self, t: &Target) {
+        // The game's tick, which stage 3 reads: the same for a reset's two
+        // computes.
+        self.ticks += 1;
         if self.reset {
-            *self = Chase::reset_on(self.params, t, self.pitch);
+            self.reset(t);
         }
         self.compute(t);
         self.orient(t);
@@ -861,7 +894,6 @@ impl Chase {
         // wall rising at over 0.85 of the speed asks for the quarter-pipe
         // pivot, and after more than 30 ticks on the ground the takeoff
         // countdown starts (15).
-        self.ticks += 1;
         if !air {
             if self.in_air {
                 self.in_air = false;
@@ -904,7 +936,12 @@ impl Chase {
             self.filtered[i] = y;
             self.residual[i] = x - y;
             self.slot = (i + 1) % 5;
-            let w = (1.0 - (y * 2.521_413).clamp(0.0, 1.0)) * 0.039_464_056 + 0.955_526_6;
+            let mut w = (1.0 - (y * 2.521_413).clamp(0.0, 1.0)) * 0.039_464_056 + 0.955_526_6;
+            // In world sections 11–13 (the half-pipes, `Rider+0x434`) it
+            // follows slower still.
+            if (11..=13).contains(&t.section) {
+                w = w.sqrt().sqrt();
+            }
             self.dir = self.dir * w + vel / speed * (1.0 - w);
         }
         let dir = self.dir.normalize_or(t.forward);
@@ -1055,8 +1092,18 @@ impl PostRace {
         d.z = 0.0;
         let dir = if d.length() > 0.01 { d / d.length() } else { Vec3::X };
         let mut p = PostRace { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, dir, n: 0, wide };
-        p.step(t);
+        p.reset(t);
         p
+    }
+
+    /// `cam_postrace_reset` (`0x178F00`, also as it's made): the chase
+    /// base's reset (`0x166CD0`: a compute and the orientation, which turns
+    /// nothing here), the travel direction (100, 100: unread) and a second
+    /// compute. Its way and count are its own (`+0x390`, `+0x3A0`), kept:
+    /// the swing goes on two ticks.
+    fn reset(&mut self, t: &Target) {
+        self.step(t);
+        self.step(t);
     }
 
     pub fn step(&mut self, t: &Target) {
@@ -1095,19 +1142,25 @@ pub struct Spoke {
 impl Spoke {
     /// A new SPOKE (its pitch level) activated on a target.
     pub fn new(t: &Target) -> Self {
-        Spoke::reset_on(t, 0.0)
+        let mut s = Spoke { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, vel: Velocity::new(t), dir: t.forward, pitch: 0.0, reset: false };
+        s.reset(t);
+        s
     }
 
-    /// `0x178450`: the direction the forward, the camera at its aim (by
-    /// the target's velocity), the look-at 37 cm over the rider, then a
-    /// compute and the orientation (the chase reset's end, `0x166CD0`).
-    fn reset_on(t: &Target, pitch: f32) -> Self {
-        let mut s = Spoke { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, vel: Velocity::new(t), dir: t.forward, pitch, reset: false };
-        s.eye = s.aim(t, t.vel);
-        s.look = Self::point(t) + Vec3::Z * 37.0;
-        s.compute(t);
-        s.orient(t);
-        s
+    /// `cam_spoke_reset` (`0x178450`): the direction the forward, the
+    /// camera at its aim (by the target's velocity), the look-at 37 cm over
+    /// the rider; the chase base's reset (`0x166CD0`: a compute and the
+    /// orientation), the travel direction (unread here) and a second
+    /// compute. The lag's pitch is kept.
+    fn reset(&mut self, t: &Target) {
+        self.dir = t.forward;
+        self.eye = self.aim(t, t.vel);
+        self.look = Self::point(t) + Vec3::Z * 37.0;
+        self.vel = Velocity::new(t);
+        self.reset = false;
+        self.compute(t);
+        self.orient(t);
+        self.compute(t);
     }
 
     /// The orientation (`cam_algo_orient`, `0x166298`): the pitch lag (SPOKE
@@ -1146,7 +1199,7 @@ impl Spoke {
     /// compute and the orientation.
     pub fn step(&mut self, t: &Target) {
         if self.reset {
-            *self = Spoke::reset_on(t, self.pitch);
+            self.reset(t);
         }
         self.compute(t);
         self.orient(t);
@@ -1247,9 +1300,10 @@ impl Relative {
         r
     }
 
-    /// `0x161040`: the chase reset (the velocity's state), the travel
-    /// direction (100, 100: unread by this camera), not started, one
-    /// compute.
+    /// `0x161040`: the chase reset (the velocity's state, a compute and the
+    /// orientation), the travel direction (100, 100: unread by this
+    /// camera), not started, a second compute. Unstarted, a compute
+    /// overwrites all the first left, so one stands for both.
     fn reset_on(&mut self, t: &Target) {
         self.vel = Velocity::new(t);
         self.started = false;
@@ -1319,10 +1373,12 @@ impl Manual {
         m
     }
 
-    /// `0x160748`: the chase reset, the travel direction (100, 100), one
-    /// compute (which turns the globals by the sticks again).
+    /// `cam_manual_reset` (`0x160748`): the chase reset (`0x166CD0`: a
+    /// compute and the orientation, no lag), the travel direction (100,
+    /// 100), a second compute: the globals turn by the sticks twice.
     fn reset_on(&mut self, t: &Target) {
         self.vel = Velocity::new(t);
+        self.compute(t);
         self.compute(t);
     }
 
@@ -1463,11 +1519,18 @@ impl Algo {
     /// `cam_algo_rereset`): the lag's pitch kept.
     fn reset(&mut self, t: &Target) {
         *self = match self {
-            Algo::Chase(c) => Algo::Chase(Box::new(Chase::reset_on(c.params, t, c.pitch))),
-            Algo::Spoke(s) => Algo::Spoke(Spoke::reset_on(t, s.pitch)),
-            // `cam_postrace_reset` (`0x178F00`): made again on the rider's
-            // way, one compute.
-            Algo::PostRace(p) => Algo::PostRace(PostRace::new(t, p.wide)),
+            Algo::Chase(c) => {
+                c.reset(t);
+                return;
+            }
+            Algo::Spoke(s) => {
+                s.reset(t);
+                return;
+            }
+            Algo::PostRace(p) => {
+                p.reset(t);
+                return;
+            }
             Algo::Bounded(b) => Algo::Bounded(Bounded::new((*b.bound).clone(), t)),
             Algo::Relative(r) => {
                 r.reset_on(t);
@@ -1574,7 +1637,7 @@ impl Camera {
             entries: Vec::new(),
             flags: 0,
             stalled: false,
-            clearance: Clearance { lift: 0.0, normal: Vec3::Z },
+            clearance: Clearance::default(),
             shake: Shake::default(),
             eye: Vec3::ZERO,
             look: Vec3::ZERO,
@@ -1772,10 +1835,13 @@ impl Camera {
     }
 
     /// `cam_ctrl_replay_restore` (`0x162140`, after a replay's seek): flag
-    /// bit 0 cleared, the forced camera (the chosen for 0x5D) made at once;
+    /// bit 0 cleared, the line of sight's first tick flagged, the forced
+    /// camera (the chosen for 0x5D) made at once;
     /// the caller resets it on the target (the controller's `+0x24`).
     pub fn replay_restore(&mut self, t: &Target) {
         self.flags &= !1;
+        // Player 1's line of sight starts afresh (`0x15DB30`: `+0x4A4`).
+        self.clearance.los_first = true;
         let id = if self.forced == 0x5D { self.chosen.id } else { self.forced };
         self.create(id, 1.0, t);
         self.blend();
@@ -1892,7 +1958,8 @@ impl Camera {
             }
         }
         self.blend();
-        self.view = self.clearance.apply(self.eye, self.look, world);
+        let los = self.flags & 2 != 0 && self.forced != 0x5D && self.forced != 0x3C;
+        self.view = self.clearance.apply(self.eye, self.look, world, los);
         self.shake.step(t, self.view, &mut self.look, clock);
         // `fx_view_step` on the camera's queries at the eye, then `0x2EE0E0`.
         let painted = self.painted.at(painter, self.view.x, self.view.y);
@@ -2060,35 +2127,68 @@ impl Shake {
     }
 }
 
-/// The camera object's ground clearance offset (`+0x460`) and the last
-/// normal met (`+0x470`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The camera object's ground clearance offset (`+0x460`), the last normal
+/// met (`+0x470`) and the clearance query's patch cache (`+0x480`); the
+/// line of sight's last camera (`+0x490`), whether it was blocked last tick
+/// (`+0x4A0`) and its first tick (`+0x4A4`).
+#[derive(Debug, Clone, PartialEq)]
 struct Clearance {
     lift: f32,
     normal: Vec3,
+    cache: PatchCache,
+    los_eye: Vec3,
+    los_blocked: bool,
+    los_first: bool,
+}
+
+impl Default for Clearance {
+    /// As `cam_object_new` (`0x15DCE0`) leaves it: no offset, the normal
+    /// up, the line of sight's camera at the origin (`0x4FEB30`, the zero
+    /// vector the rider code clears with), its first tick flagged.
+    fn default() -> Self {
+        Clearance { lift: 0.0, normal: Vec3::Z, cache: PatchCache::default(), los_eye: Vec3::ZERO, los_blocked: false, los_first: true }
+    }
+}
+
+/// A camera object's segment query (`0x32DBC8`, type 2, its value 0.5)
+/// through `world_query_pick` (`0x336318`): the hit whose fraction along
+/// the segment is nearest one half (at equal distance an instance's over a
+/// patch's, then the lower id), with that fraction.
+fn camera_segment(world: &CollisionWorld, cache: &mut PatchCache, from: Vec3, to: Vec3) -> Option<(f32, Hit)> {
+    let len = from.distance(to);
+    if len <= 0.0 {
+        return None;
+    }
+    let mut hits = Vec::new();
+    world.world_segment_hits(cache, from, (to - from) / len, len, &mut hits);
+    world.pick_nearest(hits, |h| h.t / len, |h| h.tri, 0.5).map(|h| (h.t / len, h))
 }
 
 impl Clearance {
-    /// The camera object's ground clearance (`0x15EE70`): a vertical probe
-    /// through the camera (±300 × s, 50 cm to one side, s = 1 / max(0.05,
-    /// the view's flatness)) keeps it 50 × s clear of the surface below and
-    /// of a ceiling above, and lifts it out of ground it has sunk into (by
-    /// up to 150 cm); the offset decays by 0.97 a tick, and the camera keeps
-    /// its distance to the look-at.
-    fn apply(&mut self, eye: Vec3, look: Vec3, world: &CollisionWorld) -> Vec3 {
+    /// The camera object's ground clearance (`0x15EE70`): a vertical
+    /// segment through the camera raised by the offset, p (±300 × s, 50 cm
+    /// to the side away from the last normal met, s = 1 / max(0.05, the
+    /// view's flatness)), its hit nearest p taken: a surface below p keeps
+    /// it 50 × s above, a ceiling above 50 × s below; ground above p (the
+    /// camera sunk in) lifts it out and a downward face below drops it
+    /// through, each only when that is 150 cm or less. The offset decays by
+    /// 0.97 a tick, and the camera keeps its distance to the look-at. Then,
+    /// with `los` (the debug selector forcing a camera other than 0x5D and
+    /// 0x3C: the replays' cycled cameras), the line of sight.
+    fn apply(&mut self, eye: Vec3, look: Vec3, world: &CollisionWorld, los: bool) -> Vec3 {
         let p = eye + Vec3::Z * self.lift;
         let d = look - p;
         let (len, flat) = (d.length(), Vec3::new(d.x, d.y, 0.0).length());
         let keep = look.distance(eye);
-        let ratio = flat / (flat * flat + len * len).sqrt().max(1e-6);
+        // 0/0 is NaN, which the game's max takes as 0.05, as Rust's does.
+        let ratio = flat / (flat * flat + len * len).sqrt();
         let s = 1.0 / ratio.max(0.05);
         let (reach, clear) = (s * 300.0, s * 50.0);
         let side = d.cross(Vec3::Z);
         let sign = if self.normal.dot(side) > 0.0 { -1.0 } else { 1.0 };
         let off = side.normalize_or_zero() * (sign * 50.0);
-        let top = p + Vec3::Z * reach + off;
-        if let Some(hit) = world.raycast(top, Vec3::NEG_Z, 2.0 * reach) {
-            let t = hit.t / (2.0 * reach);
+        let (top, bottom) = (p + Vec3::Z * reach + off, p - Vec3::Z * reach + off);
+        if let Some((t, hit)) = camera_segment(world, &mut self.cache, top, bottom).filter(|h| h.0 > 0.0) {
             let n = hit.outward;
             if t > 0.5 {
                 let below = reach * (2.0 * t - 1.0);
@@ -2110,8 +2210,42 @@ impl Clearance {
             self.normal = n;
         }
         let lifted = eye + Vec3::Z * self.lift;
+        let mut view = look - (look - lifted).normalize_or(Vec3::Z) * keep;
         self.lift *= 0.97;
-        look - (look - lifted).normalize_or(Vec3::Z) * keep
+        if los {
+            view = self.line_of_sight(view, look, world);
+        } else {
+            self.los_blocked = false;
+        }
+        self.los_first = false;
+        view
+    }
+
+    /// The line of sight (`0x15EE70`'s end): a segment from 100 cm over the
+    /// look-at to the camera; blocked, the camera goes back to where it last
+    /// stood (on the first tick 180 cm over and 180 along +X from the
+    /// look-at), pushed 50 cm off the blocking face on the first blocked
+    /// tick; within 2 cm of the look-at, or above it within 1 cm on both x
+    /// and y, it stands 150 over and 100 along +X. The camera is kept for
+    /// the next tick.
+    fn line_of_sight(&mut self, mut view: Vec3, look: Vec3, world: &CollisionWorld) -> Vec3 {
+        let from = look + Vec3::Z * 100.0;
+        match camera_segment(world, &mut PatchCache::default(), from, view).filter(|h| h.0 > 0.0) {
+            Some((_, hit)) => {
+                view = if self.los_first { look + Vec3::Z * 180.0 + Vec3::X * 180.0 } else { self.los_eye };
+                if !self.los_blocked {
+                    view += hit.outward * 50.0;
+                }
+                self.los_blocked = true;
+                let d = look - view;
+                if d.length() < 2.0 || (d.x.abs() < 1.0 && d.y.abs() < 1.0) {
+                    view = look + Vec3::Z * 150.0 + Vec3::X * 100.0;
+                }
+            }
+            None => self.los_blocked = false,
+        }
+        self.los_eye = view;
+        view
     }
 }
 
@@ -2292,7 +2426,7 @@ mod tests {
     }
 
     fn riding(at: Vec3, speed: f32) -> Target {
-        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, tangent: Vec3::ZERO, landing: None, flight_time: 0.0, landing_angle: 0.0, kick: 0.0, launch: Vec3::X, sticks: [0.0; 3] }
+        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, section: 0, tangent: Vec3::ZERO, landing: None, flight_time: 0.0, landing_angle: 0.0, kick: 0.0, launch: Vec3::X, sticks: [0.0; 3] }
     }
 
     fn ride(t: &mut Target, c: &mut Camera, w: &CollisionWorld, ticks: usize) {

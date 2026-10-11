@@ -373,6 +373,24 @@ impl CollisionWorld {
     /// patch solves along ([`Self::on_surface`]).
     #[allow(clippy::too_many_arguments)]
     pub fn near_segment_hits_along(&self, near: &NearSet, cache: &mut PatchCache, origin: Vec3, dir: Vec3, len: f32, seg: Vec3, out: &mut Vec<Hit>) {
+        self.segment_hits_in(Some(near), cache, origin, dir, len, seg, out);
+    }
+
+    /// A segment query (type 2) against the world as `world_query_pick`
+    /// (`0x336318`) makes it, through the octree rather than a near set
+    /// (`world_query_hits`, its patches by `world_query_patch` `0x335428`
+    /// with the caller's cache): as [`Self::near_segment_hits`], every patch
+    /// and instance whose box the segment's crosses taken. The camera
+    /// object's ground clearance (`0x15EE70`, its cache `+0x480`) and line
+    /// of sight (no cache).
+    pub fn world_segment_hits(&self, cache: &mut PatchCache, origin: Vec3, dir: Vec3, len: f32, out: &mut Vec<Hit>) {
+        self.segment_hits_in(None, cache, origin, dir, len, dir * len, out);
+    }
+
+    /// [`Self::near_segment_hits_along`] through `near`, or with none the
+    /// world.
+    #[allow(clippy::too_many_arguments)]
+    fn segment_hits_in(&self, near: Option<&NearSet>, cache: &mut PatchCache, origin: Vec3, dir: Vec3, len: f32, seg: Vec3, out: &mut Vec<Hit>) {
         out.clear();
         let end = origin + dir * len;
         let (lo, hi) = (origin.min(end), origin.max(end));
@@ -381,7 +399,17 @@ impl CollisionWorld {
         met.sort_unstable_by(|a, b| a.tri.cmp(&b.tri).then(a.copy.cmp(&b.copy)).then(a.t.total_cmp(&b.t)));
         met.dedup_by_key(|h| (h.tri, h.copy));
         let mut on = Vec::new();
-        for &k in &near.patches {
+        let patches = match near {
+            Some(near) => near.patches.clone(),
+            None => {
+                // Only a patch the segment meets can give a hit.
+                let mut v: Vec<u32> = met.iter().filter_map(|h| self.patch_index(h.tri)).collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+        };
+        for k in patches {
             if !self.patch_taken(k, lo, hi) {
                 continue;
             }
@@ -395,9 +423,10 @@ impl CollisionWorld {
             }
         }
         for h in &met {
-            let taken = match self.source(h.tri) {
-                Some(s) => self.near_reaches(near, s.instance, h.copy, lo, hi),
-                None => self.patch_index(h.tri).is_none(),
+            let taken = match (self.source(h.tri), near) {
+                (Some(s), Some(near)) => self.near_reaches(near, s.instance, h.copy, lo, hi),
+                (Some(s), None) => self.box_reaches(s.instance, h.copy, lo, hi),
+                (None, _) => self.patch_index(h.tri).is_none(),
             };
             if taken {
                 out.push(*h);

@@ -613,6 +613,7 @@ pub(crate) fn camera_target(ride: &Ride, k: usize) -> camera::Target {
         boost: b.boost,
         crouch: b.crouch.value,
         surface: b.surface,
+        section: b.section,
         tangent: b.stall.map_or(Vec3::ZERO, |s| s.tangent),
         landing: b.landing,
         flight_time: b.predictor.time,
