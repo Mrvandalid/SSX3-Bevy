@@ -361,6 +361,25 @@ impl Profile {
         std::array::from_fn(|i| self.record(c)[0xBDF + i])
     }
 
+    /// A character's stats written back (`econ_buy_stat`, `0x150C90`, adds
+    /// a point to one at a time; the lodge's Buy Attributes).
+    pub fn set_stats(&mut self, c: usize, stats: [u8; 7]) {
+        let at = RECORD * c + 0xBDF;
+        self.bank[at..at + 7].copy_from_slice(&stats);
+    }
+
+    /// A character's money set, its earnings left (`econ_spend`,
+    /// `0x150BB8`, takes from the money only: the shop's purchases).
+    pub fn set_money(&mut self, c: usize, money: i32) {
+        put(&mut self.bank[RECORD * c..], 0xAC4, money as u32);
+    }
+
+    /// The word at `+0x27C` (`charsave_last_place`, `0x146D98`): the
+    /// character's last place, 0x11 on a new career.
+    pub fn last_place_raw(&self, c: usize) -> u32 {
+        word(self.record(c), 0x27C)
+    }
+
     /// A character's events done, a bit per event (`+0xACC`).
     pub fn events_done(&self, c: usize) -> u32 {
         word(self.record(c), 0xACC)
@@ -783,6 +802,18 @@ mod tests {
 
     fn tables() -> CareerTables {
         CareerTables { stats: [[5; 7]; 10], challenges: [(1, 0); 88], outfits: Vec::new(), trick_counts: [0; 15] }
+    }
+
+    /// The lodge's purchases: stats and money written, the earnings kept;
+    /// a new career's last place 0x11.
+    #[test]
+    fn purchases() {
+        let mut p = Profile::new_career("A", &tables());
+        p.add_money(3, 5000);
+        p.set_money(3, 4000);
+        p.set_stats(3, [6, 5, 5, 7, 5, 5, 5]);
+        assert_eq!((p.money(3), p.stats(3)[3], p.stats(2)[3]), ((4000, 5000), 7, 5));
+        assert_eq!(p.last_place_raw(0), 0x11);
     }
 
     #[test]

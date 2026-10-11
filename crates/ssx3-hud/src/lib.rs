@@ -17,6 +17,7 @@
 //! `docs/deviations.md` (*The HUD*).
 
 pub mod charequip;
+pub mod lodge;
 pub mod draw;
 pub mod eventselect;
 pub mod fe_async;

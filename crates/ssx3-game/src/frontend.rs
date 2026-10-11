@@ -65,10 +65,23 @@ struct Fe {
     started: bool,
     /// The outfit data (`BOLTPS2.DAT`), for the outfit shop.
     bolt: Option<std::sync::Arc<ssx3_formats::rider::bolt::Bolt>>,
+    /// The disc's files, and the last icons archive decoded (the outfit
+    /// shop's pictures, `ssx3_hud::charequip::Picture`).
+    root: std::path::PathBuf,
+    icons: Option<(String, Vec<ssx3_formats::ssh::Image>)>,
 }
 
 #[derive(Component)]
 struct FeCamera;
+
+/// Where the front end resumes when it is entered again (gp−0x172C, which
+/// the lodge overlay's Yes sets to 39 and `femodule_first_state` reads).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resume(pub u32);
+
+impl Resume {
+    pub const LODGE: Resume = Resume(ssx3_hud::frontend::id::LODGE);
+}
 
 /// The FEModule's load (`femodule_load`, `0x1A1EF8`): `FE.LUI` and
 /// `FE_1.SSH`, the strings (the common table and the front end's, in
@@ -122,12 +135,14 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         lag: 0.0,
         started: false,
         bolt: read("DATA/CHAR/BOLTPS2.DAT").ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()).map(std::sync::Arc::new),
+        root: extracted.to_path_buf(),
+        icons: None,
     });
 }
 
 /// The FEModule entered (`femodule_enter`): the first time as loaded, and
 /// after a race the module again (`Frontend::reenter`); its 2D camera.
-fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate::mode::RaceSetup>>, career: Res<crate::save::Career>, mut entered: Local<bool>) {
+fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate::mode::RaceSetup>>, career: Res<crate::save::Career>, resume: Option<Res<Resume>>, mut entered: Local<bool>) {
     commands.insert_resource(ClearColor(Color::BLACK));
     commands.spawn((
         Camera2d,
@@ -139,7 +154,10 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     let fe = &mut *fe;
     if std::mem::replace(&mut *entered, true) {
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
-        fe.fe = fe.fe.reenter(&ctx);
+        // Where it resumes (gp−0x172C), which then returns to 0.
+        let at = resume.map_or(0, |r| r.0);
+        commands.remove_resource::<Resume>();
+        fe.fe = fe.fe.reenter_at(&ctx, at);
         // The back end's setup as the races left it (the map over a race
         // writes NewRace too: Next Event).
         if let Some(setup) = race.and_then(|r| r.frontend.clone()) {
@@ -152,6 +170,12 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     fe.fe.set_last_places(places);
     // The outfits and money the outfit shop shows: the career's.
     fe.fe.set_wardrobe(ssx3_hud::charequip::Wardrobe { bolt: fe.bolt.clone(), states: (0..10).map(|c| career.outfit_states(c)).collect(), money: std::array::from_fn(|c| career.money(c)) });
+    // The stats the character select shows and the lodge sells, and the
+    // record's `+0x27C` the lodge reads (no extra characters owned: the
+    // rewards' ownership isn't read here).
+    let view: [([i32; 7], u32); 10] = std::array::from_fn(|c| career.front_end(c));
+    fe.fe.set_stats(view.map(|v| v.0));
+    fe.fe.set_places(view.map(|v| v.1), [false; 10]);
     fe.started = false;
     fe.pressed = [false; 5];
     fe.lag = 0.0;
@@ -217,7 +241,10 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
     if let Some(passes) = fe.leaving.as_mut() {
         *passes += 1;
         if *passes > 2 && fe.mode.may_leave() {
-            commands.insert_resource(crate::loadscreen::Loading::to_race());
+            // `gameloadscreen_load`: out of the lodge (gp−0x1718, read and
+            // cleared) its own screen.
+            let loading = if fe.fe.take_out_of_lodge() { crate::loadscreen::Loading::out_of_lodge() } else { crate::loadscreen::Loading::to_race() };
+            commands.insert_resource(loading);
             next.set(crate::mode::AppState::Loading);
             return;
         }
@@ -274,7 +301,15 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                 Request::Unported(what) => warn!("the front end: {what} isn't ported"),
                 Request::Movie(m) => info!("the front end: movie {m} asked for (not ported)"),
                 // The outfit shop's change, into player 1's profile.
-                Request::Outfit { player: 0, character, states } => career.set_outfit(&ssx3_hud::overlay::slot_name(&fe.strings, 0), usize::from(character), &states),
+                Request::Outfit { player: 0, character, states, money } => {
+                    let name = ssx3_hud::overlay::slot_name(&fe.strings, 0);
+                    career.set_outfit(&name, usize::from(character), &states);
+                    career.set_purchase(&name, usize::from(character), money, None);
+                }
+                // Attributes bought in the lodge.
+                Request::Stats { player: 0, character, stats, money } => career.set_purchase(&ssx3_hud::overlay::slot_name(&fe.strings, 0), usize::from(character), money, Some(stats)),
+                // The profile save (its memory card screens aren't ported).
+                Request::Save => career.write_card(),
                 _ => {}
             }
         }
@@ -286,6 +321,28 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
 /// bigfile, its first image uploaded under the id the loader gave it; the
 /// ids given back dropped.
 fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
+    // The outfit shop's pictures (the outfit cache's files): an icon from
+    // the character's icons archive by its name, or a preview's file, each
+    // uploaded under its id in place of the last.
+    for p in fe.fe.take_pictures() {
+        let file = fe.root.join(p.file.replace('|', "/"));
+        if fe.icons.as_ref().is_none_or(|(f, _)| *f != p.file) {
+            let decoded = std::fs::read(&file).ok().and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
+            fe.icons = Some((p.file.clone(), decoded));
+        }
+        let found = fe.icons.as_ref().and_then(|(_, list)| match &p.image {
+            Some(name) => list.iter().find(|i| i.short_name.chars().take(4).eq(name.chars())),
+            None => list.first(),
+        });
+        fe.canvas.drop_loaded(p.id);
+        match found {
+            Some(i) => {
+                let t = crate::canvas::image(images, i.width, i.height, i.rgba.clone());
+                fe.canvas.loaded.push((p.id, t));
+            }
+            None => warn!("the outfit shop: no picture {} {:?}", file.display(), p.image),
+        }
+    }
     let (loads, frees) = fe.fe.take_textures();
     for id in frees {
         fe.canvas.drop_loaded(id);

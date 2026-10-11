@@ -756,6 +756,13 @@ pub fn tick(
                 commands.insert_resource(crate::loadscreen::Loading::to_front_end());
                 next.set(crate::mode::AppState::Loading);
             }
+            // The lodge overlay's Yes: the front end resumes at the lodge
+            // (gp−0x172C = 39, which FELoad and `femodule_first_state` read).
+            ssx3_hud::flow::Event::Lodge => {
+                commands.insert_resource(crate::frontend::Resume::LODGE);
+                commands.insert_resource(crate::loadscreen::Loading::into_lodge());
+                next.set(crate::mode::AppState::Loading);
+            }
             // The map's choice (Next Event): written into NewRace
             // (`Setup::choose`), and the race left for that one
             // (`race_leave(…, 1)`): PreGameLoad, cGameLoadScreen and the

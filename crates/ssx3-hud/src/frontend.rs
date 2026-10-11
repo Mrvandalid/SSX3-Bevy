@@ -9,13 +9,19 @@
 //! `whitefade`) residents; the title (`06title`), the main menu
 //! (`07main_men`), the character select (`08sel_char`), the character
 //! setup (`09set_char`), the event select (`Map`, [`crate::eventselect`])
-//! and the rules (`11my_rules`); the menu memory. What the states would
-//! open that isn't ported (the options, the shop, the rider details,
-//! online, movies) comes back as [`Request::Unported`] and nothing is
-//! pushed (`docs/deviations.md`, *The front end*).
+//! and the rules (`11my_rules`); the menu memory. World Circuit's lodge
+//! (`28lodge`, where the front end resumes after the lodge overlay's Yes):
+//! the outfit shop's two flavours ([`crate::charequip`]), buying attributes
+//! ([`crate::lodge`]), the rider details (`155rider_details_conquer`, and
+//! the character setup's `154rider_details`), the buy popup and the confirm
+//! questions as children over their states. What the states would open
+//! that isn't ported (the options, the rider details' rooms, online,
+//! movies) comes back as [`Request::Unported`] and nothing is pushed
+//! (`docs/deviations.md`, *The front end*).
 
 use crate::charequip;
 use crate::eventselect::{self, Map};
+use crate::lodge::{self, BuyAttrib, BuyDesc};
 use crate::fe_async::AsyncTextures;
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
@@ -47,6 +53,15 @@ pub mod id {
     pub const CHAR_SELECT: u32 = 9;
     pub const CHAR_SETUP: u32 = 12;
     pub const CHAR_EQUIP: u32 = 14;
+    pub const RIDER_DETAIL: u32 = 13;
+    pub const LODGE: u32 = 39;
+    pub const LODGE_RIDER: u32 = 40;
+    pub const BUY_ATTRIB: u32 = 41;
+    /// The buy popup's (`cUIStateBuyPopup`).
+    pub const BUY_POPUP: u32 = 7;
+    /// The generic popup's (`cFEPopupConfirm`; its own id is 0, which the
+    /// title has here).
+    pub const POPUP: u32 = 0x102;
     pub const EVENT_SELECT: u32 = 19;
     pub const RULES: u32 = 20;
     /// The residents (their ids aren't the flow's).
@@ -194,9 +209,16 @@ pub enum Request {
     /// A state or mode the port hasn't: nothing is pushed.
     Unported(&'static str),
     /// The outfit shop changed a character's record in the player's
-    /// profile (`outfit_equip`, `outfit_commit`): its states (item id,
-    /// flags) to be written.
-    Outfit { player: u8, character: u8, states: Vec<(i16, u16)> },
+    /// profile (`outfit_equip`, `outfit_commit`, `bolt_unlock`): its states
+    /// (item id, flags) and its money to be written.
+    Outfit { player: u8, character: u8, states: Vec<(i16, u16)>, money: i32 },
+    /// Attributes bought (`econ_buy_stat`): the character's seven stats (by
+    /// the Stats interface's indices) and its money to be written.
+    Stats { player: u8, character: u8, stats: [i32; 7], money: i32 },
+    /// The profile saved to the memory card (the lodge's Save Game and its
+    /// questions' Yes: the profile save, `fe_profileload_new(…, 3, …)`,
+    /// whose screens aren't ported).
+    Save,
 }
 
 #[derive(Debug, Clone)]
@@ -215,8 +237,27 @@ enum Kind {
     CharSelect { player: u8 },
     /// `cFEStateCharSetup` (vtable `0x46CAA0`): `+0x44` the player.
     CharSetup { player: u8 },
-    /// `cFEStateCharEquip` (vtable `0x46A188`), equipping.
+    /// `cFEStateCharEquip` (vtable `0x46A188`), either flavour.
     CharEquip(Box<charequip::Equip>),
+    /// `cFEStateLodge` (vtable `0x4736E8`, id 39): `+0x4C` a question
+    /// answered No (the choice goes on), `+0x50` the question asked (6
+    /// quit, 0x10 save before riding, 0x11 save before quitting), `+0x54`
+    /// it was answered Yes.
+    Lodge { answered: bool, asking: u32, yes: bool },
+    /// `cFEStateBuyAttrib` (vtable `0x473548`, id 41).
+    BuyAttrib(Box<BuyAttrib>),
+    /// The rider details: the character setup's (`cFEStateRiderDetail`,
+    /// id 13, vtable `0x46C9D0`) or the lodge's (`cFEStateLodgeRiderDetail`,
+    /// id 40, vtable `0x473618`; `+0x48` the character owns an extra
+    /// character).
+    RiderDetail { player: u8, lodge: bool, cheats: bool },
+    /// `cUIStateBuyPopup` (vtable `0x46C748`, id 7): its description and
+    /// `+0x6C` (`yes` chosen).
+    BuyPopup { desc: Box<BuyDesc>, yes: bool },
+    /// `cFEPopupConfirm` (vtable `0x46C4D0`): a question with Yes and No
+    /// that tells its parent the button chosen (0x0F + n). Drawn in the
+    /// buy popup's screen (`docs/deviations.md`).
+    Popup { desc: Box<BuyDesc> },
     /// `cFEStateRuleSelect` (vtable `0x46ACD0`, 0x60 bytes): `+0x48` the
     /// rules offered (`+0x50` their count), `+0x51` a count per rule of
     /// the rules greying it out.
@@ -236,6 +277,12 @@ impl Kind {
             Kind::CharSelect { .. } => id::CHAR_SELECT,
             Kind::CharSetup { .. } => id::CHAR_SETUP,
             Kind::CharEquip(_) => id::CHAR_EQUIP,
+            Kind::Lodge { .. } => id::LODGE,
+            Kind::BuyAttrib(_) => id::BUY_ATTRIB,
+            Kind::RiderDetail { lodge: true, .. } => id::LODGE_RIDER,
+            Kind::RiderDetail { .. } => id::RIDER_DETAIL,
+            Kind::BuyPopup { .. } => id::BUY_POPUP,
+            Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
         }
@@ -254,12 +301,16 @@ struct State {
     active: bool,
     drawn: bool,
     destroy: bool,
+    /// Bit 0 of `+0x1C`: a child of the state behind it; bits 1–2 its
+    /// open children.
+    child: bool,
+    children: u8,
     screens: Vec<Screen>,
 }
 
 impl State {
     fn new(kind: Kind) -> State {
-        State { kind, phase: 2, again: true, active: false, drawn: true, destroy: false, screens: Vec::new() }
+        State { kind, phase: 2, again: true, active: false, drawn: true, destroy: false, child: false, children: 0, screens: Vec::new() }
     }
 }
 
@@ -269,6 +320,15 @@ enum Op {
     Replace(Kind),
     /// A message to the transition (`+0xC4`, `0x1946E0`).
     Transition(u32),
+    /// `uistack_push_child` (`0x39EDE0`): over the top state, which waits
+    /// for it.
+    Child(Kind),
+    /// `uistack_close_top(…, 1)` (`0x39ECE0`): the top state leaves (phase
+    /// 6), destroyed.
+    CloseTop,
+    /// A child's news to its parent (`+0x8C`): 0x0F + n a popup's button
+    /// n.
+    News(u32),
 }
 
 /// What the states share besides the stack: the flow object's fields, the
@@ -303,6 +363,16 @@ struct Core {
     /// The player's outfits and money, which the outfit shop reads and
     /// changes.
     wardrobe: charequip::Wardrobe,
+    /// Each character's record's `+0x27C` as it stands
+    /// (`charsave_last_place`, 0x11 on a new career), which the lodge reads.
+    places: [u32; 10],
+    /// Each character owns an extra character (`0x157810` > 0).
+    cheats: [bool; 10],
+    /// gp−0x1718: in the lodge (set entering it, read and cleared by the
+    /// next game load, `cGameLoadStateOutLodge`).
+    in_lodge: bool,
+    /// The shop's pictures to upload, since last taken.
+    pictures: Vec<charequip::Picture>,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -339,6 +409,10 @@ impl Frontend {
             textures: AsyncTextures::default(),
             last_places: [None; 10],
             wardrobe: charequip::Wardrobe::default(),
+            places: [0x11; 10],
+            cheats: [false; 10],
+            in_lodge: false,
+            pictures: Vec::new(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -363,13 +437,52 @@ impl Frontend {
     /// setup and its rules (cleared only on the first enter), the stats and
     /// the title's wait (once per boot) are kept.
     pub fn reenter(&self, ctx: &Ctx) -> Frontend {
+        self.reenter_at(ctx, 0)
+    }
+
+    /// The same where the front end resumes at `resume` (gp−0x172C,
+    /// `femodule_first_state` `0x1A2C78`): 39 the lodge (`cFEStateLodge`,
+    /// gp−0x1718 = 1), anything else here the title.
+    pub fn reenter_at(&self, ctx: &Ctx, resume: u32) -> Frontend {
         let mut fe = Frontend::new(ctx, self.core.names.clone(), self.core.pads);
         fe.core.setup = self.core.setup.clone();
         fe.core.stats = self.core.stats;
         fe.core.title_wait = self.core.title_wait;
         fe.core.last_places = self.core.last_places;
         fe.core.wardrobe = self.core.wardrobe.clone();
+        fe.core.places = self.core.places;
+        fe.core.cheats = self.core.cheats;
+        if resume == id::LODGE {
+            fe.stack.clear();
+            fe.core.in_lodge = true;
+            fe.push_replace(Kind::Lodge { answered: false, asking: 0, yes: false });
+        }
         fe
+    }
+
+    /// Each character's stats (the Stats interface's, by its indices),
+    /// which the character select shows and the lodge sells.
+    pub fn set_stats(&mut self, stats: [[i32; 7]; 10]) {
+        self.core.stats = stats;
+    }
+
+    /// Each character's record's `+0x27C` (`charsave_last_place`) and
+    /// whether it owns an extra character (`0x157810`).
+    pub fn set_places(&mut self, places: [u32; 10], cheats: [bool; 10]) {
+        self.core.places = places;
+        self.core.cheats = cheats;
+    }
+
+    /// gp−0x1718 read and cleared (`gameloadscreen_load`): the game is
+    /// entered out of the lodge.
+    pub fn take_out_of_lodge(&mut self) -> bool {
+        std::mem::take(&mut self.core.in_lodge)
+    }
+
+    /// The outfit shop's pictures to upload ([`charequip::Picture`]), since
+    /// last taken.
+    pub fn take_pictures(&mut self) -> Vec<charequip::Picture> {
+        std::mem::take(&mut self.core.pictures)
     }
 
     /// The player's outfits (the profile's records' states) and money,
@@ -424,7 +537,7 @@ impl Frontend {
             self.tick_screens(ctx, &mut r);
             self.residents.insert(i, r);
         }
-        self.apply_ops();
+        self.apply_ops(ctx);
         // After the UI: the async loader (`fe_async_tick`, `0x1A3A28`).
         self.core.textures.tick();
     }
@@ -472,18 +585,65 @@ impl Frontend {
         self.stack.insert(0, s);
     }
 
-    fn apply_ops(&mut self) -> usize {
+    fn apply_ops(&mut self, ctx: &Ctx) -> usize {
         let mut pushed = 0;
-        for op in std::mem::take(&mut self.core.ops) {
-            match op {
-                Op::Replace(kind) => {
-                    self.push_replace(kind);
-                    pushed += 1;
+        // News can ask for more (a question after a question).
+        while !self.core.ops.is_empty() {
+            for op in std::mem::take(&mut self.core.ops) {
+                match op {
+                    Op::Replace(kind) => {
+                        self.push_replace(kind);
+                        pushed += 1;
+                    }
+                    Op::Transition(m) => self.transition_message(m),
+                    Op::Child(kind) => {
+                        self.push_child(kind);
+                        pushed += 1;
+                    }
+                    // `uistack_close_top` (`0x39ECE0`, one state): the top
+                    // leaves (phase 6), to be destroyed.
+                    Op::CloseTop => {
+                        if let Some(s) = self.stack.first_mut() {
+                            s.phase = 6;
+                            s.destroy = true;
+                        }
+                    }
+                    Op::News(code) => self.news(ctx, code, None),
                 }
-                Op::Transition(m) => self.transition_message(m),
             }
         }
         pushed
+    }
+
+    /// `uistack_push_child` (`0x39EDE0`): the top state (the child's
+    /// parent) counts one more open child and stops taking part (bit 5
+    /// cleared); the child, active, goes in front in phase 2.
+    fn push_child(&mut self, kind: Kind) {
+        if let Some(parent) = self.stack.first_mut() {
+            parent.children += 1;
+            parent.active = false;
+        }
+        let mut s = State::new(kind);
+        s.child = true;
+        s.active = true;
+        self.stack.insert(0, s);
+    }
+
+    /// A child's news to its parent (`+0x8C`, the first state behind it
+    /// with open children): 0x15 opened, 0x16 closed (`child` the child's
+    /// kind), 0x0F + n a popup's button.
+    fn news(&mut self, ctx: &Ctx, code: u32, child: Option<&Kind>) {
+        let Some(at) = self.stack.iter().position(|s| s.children > 0) else { return };
+        let mut parent = self.stack.remove(at);
+        let mut screen = parent.screens.first().cloned().unwrap_or_default();
+        {
+            let mut owner = FeOwner { core: &mut self.core, kind: &mut parent.kind };
+            owner.child_news(ctx, &mut screen, code, child, &mut parent.drawn);
+        }
+        if let Some(s) = parent.screens.first_mut() {
+            *s = screen;
+        }
+        self.stack.insert(at, parent);
     }
 
     /// `fe_transition_message` (`0x1946E0`): 0 shows `transition` and plays
@@ -514,6 +674,12 @@ impl Frontend {
                     set_up = true;
                     self.setup(ctx, &mut s);
                     s.phase = 4;
+                    if s.child {
+                        self.stack.insert(i, s);
+                        let kind = self.stack[i].kind.clone();
+                        self.news(ctx, 0x15, Some(&kind));
+                        s = self.stack.remove(i);
+                    }
                     self.tick_screens(ctx, &mut s);
                     s.drawn = true;
                     if self.transition_in(ctx, &mut s) {
@@ -541,7 +707,7 @@ impl Frontend {
                 5 => {
                     self.update(ctx, &mut s, input);
                     self.stack.insert(i, s);
-                    i += self.apply_ops();
+                    i += self.apply_ops(ctx);
                     s = self.stack.remove(i);
                     self.tick_screens(ctx, &mut s);
                 }
@@ -565,6 +731,18 @@ impl Frontend {
                     s.phase = 8;
                     s.active = false;
                     s.drawn = false;
+                    // A child tells its parent, which takes part again once
+                    // it has no open children.
+                    if s.child {
+                        let kind = s.kind.clone();
+                        self.news(ctx, 0x16, Some(&kind));
+                        if let Some(p) = self.stack.iter_mut().skip(i).find(|p| p.children > 0) {
+                            p.children -= 1;
+                            if p.children == 0 {
+                                p.active = true;
+                            }
+                        }
+                    }
                     if !s.destroy {
                         self.stack.insert(i, s);
                         i += 1;
@@ -577,7 +755,7 @@ impl Frontend {
                 _ => {}
             }
             self.stack.insert(i, s);
-            i += 1 + self.apply_ops();
+            i += 1 + self.apply_ops(ctx);
         }
         closed && !set_up
     }
@@ -744,6 +922,42 @@ impl Frontend {
             // `0x199278`: `12equ_char` with its thread 0; the rider view's
             // anim and camera and the music's screen 2 (not ported).
             Kind::CharEquip(_) => self.load(ctx, s, "12equ_char", true),
+            // `fe_lodge_setup` (`0x1F37D8`): `28lodge` with its thread 0;
+            // the slot's cheat character (`+0x48`); Return to Game's next
+            // option (`0x441714`, option 7) shut; the music's screen 1 (not
+            // ported); no question asked.
+            Kind::Lodge { .. } => {
+                s.kind = Kind::Lodge { answered: false, asking: 0x12, yes: false };
+                self.load(ctx, s, "28lodge", true);
+            }
+            // `fe_buyattrib_setup` (`0x1F4878`): `33buyattribs` with its
+            // thread 0, the cost, the money and the stats shown; the music's
+            // screen 3 (not ported).
+            Kind::BuyAttrib(_) => {
+                self.load(ctx, s, "33buyattribs", true);
+                if let (Kind::BuyAttrib(b), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+                    b.money = self.core.wardrobe.money_of(b.character);
+                    b.setup(screen);
+                }
+            }
+            // `fe_lodgerider_setup` (`0x1F4098`): `155rider_details_conquer`
+            // with its thread 0; whether the character owns an extra
+            // character (`0x157810`). The character setup's (`0x182998`
+            // through `0x182930`): `154rider_details`, the rider's name.
+            Kind::RiderDetail { player, lodge, .. } => {
+                let c = self.core.setup.characters[usize::from(player)].min(9);
+                s.kind = Kind::RiderDetail { player, lodge, cheats: self.core.cheats[usize::from(c)] };
+                self.load(ctx, s, if lodge { "155rider_details_conquer" } else { "154rider_details" }, true);
+                let name = self.core.names.get(usize::from(c)).cloned().unwrap_or_default();
+                if let Some(screen) = s.screens.first_mut()
+                    && let Some(k) = screen.find_name("rider name")
+                {
+                    screen.set_text_raw(k, &name);
+                }
+            }
+            // `fe_buypopup_setup` (`0x1CAC78`): `139buy_popup` with its
+            // thread 0. The confirm popup's stand-in the same.
+            Kind::BuyPopup { .. } | Kind::Popup { .. } => self.load(ctx, s, "139buy_popup", true),
             // `fe_charsetup_setup` (`0x182998`): `09set_char`; the rider's
             // name (`fe_charsetup_show_rider`, `0x182E28`); the title in
             // Multiplayer; the four options with their values; the GBA
@@ -782,6 +996,50 @@ impl Frontend {
         match kind {
             // `0x199490`.
             Kind::CharEquip(e) => e.object_made(ctx, &self.core.wardrobe, screen, k),
+            Kind::BuyAttrib(b) => b.object_made(screen, k),
+            Kind::BuyPopup { desc, .. } => desc.object_made(screen, k),
+            // The stand-in: the question alone, `yes` 0 and `no` 1.
+            Kind::Popup { desc } => {
+                desc.object_made(screen, k);
+                if ["group cash", "group credit"].iter().any(|n| name_hash(n) == h) {
+                    screen.set_drawn(k, false);
+                } else if h == name_hash("yes") {
+                    screen.elements[k].value = 0;
+                } else if h == name_hash("no") {
+                    screen.elements[k].value = 1;
+                }
+            }
+            // `fe_lodge_object` (`0x1F3888`): the options' values
+            // (`option_0`–`option_5` 0–5, `option_5b` 8, `option_6` 6,
+            // `option_7` 7 passed over and hidden); `title_lodge` the peak
+            // by the character's last place (0x11–0x12 peak 1, 0x13–0x14
+            // peak 2, else peak 3).
+            Kind::Lodge { .. } => {
+                let values = [("option_0", 0), ("option_1", 1), ("option_2", 2), ("option_3", 3), ("option_4", 4), ("option_5", 5), ("option_5b", 8), ("option_6", 6), ("option_7", 7)];
+                if let Some(&(name, v)) = values.iter().find(|(n, _)| name_hash(n) == h) {
+                    screen.elements[k].value = v;
+                    if name == "option_7" {
+                        screen.elements[k].set(flag::SKIP, true);
+                        screen.set_drawn(k, false);
+                    }
+                } else if h == name_hash("title_lodge") {
+                    let c = usize::from(self.core.setup.characters[0]).min(9);
+                    let key = match self.core.places[c] {
+                        0x11 | 0x12 => "kT_TITLELodgePeak1",
+                        0x13 | 0x14 => "kT_TITLELodgePeak2",
+                        _ => "kT_TITLELodgePeak3",
+                    };
+                    screen.set_text_key(k, name_hash(key));
+                }
+            }
+            // `fe_lodgerider_object` (`0x1F4260`): `Option_1`–`Option_7`
+            // the values 9–15; `rider name` the first used slot's
+            // character's first name.
+            Kind::RiderDetail { lodge: true, .. } => {
+                if let Some(i) = (1..=7u32).find(|i| name_hash(&format!("Option_{i}")) == h) {
+                    screen.elements[k].value = i + 8;
+                }
+            }
             // `0x1949C0`: `tReal`'s value 0.
             Kind::Title { .. } => {
                 if h == name_hash("tReal") {
@@ -860,6 +1118,16 @@ impl Frontend {
                 }
                 false
             }
+            // `fe_buyattrib_transition_in` (`0x1F4A18`): entering again, the
+            // bars; not done.
+            Kind::BuyAttrib(b) => {
+                if s.again
+                    && let Some(screen) = s.screens.first_mut()
+                {
+                    b.show_bars(screen);
+                }
+                false
+            }
             // `0x186798` (`0x200AB8`): entering again, the level shown and
             // filled; not done (the screen's thread says when).
             Kind::EventSelect { .. } => {
@@ -911,7 +1179,20 @@ impl Frontend {
                 }
                 // `fe_state_start_restore_menu` (`0x186588`): `Menu` on the
                 // item it was on last time.
-                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } => {
+                Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } | Kind::Lodge { .. } | Kind::RiderDetail { lodge: true, .. } => {
+                    let at = owner.core.memory[owner.kind.id() as usize];
+                    if let Some(m) = screen.find_name("Menu") {
+                        screen.menu_select(ctx, &mut owner, m, at);
+                    }
+                }
+                // `fe_riderdetail_start` (`0x183440`): `Option_1`–`Option_5`
+                // the values 5–9, then the menu as it was.
+                Kind::RiderDetail { .. } => {
+                    for i in 1..=5u32 {
+                        if let Some(k) = screen.find_name(&format!("Option_{i}")) {
+                            screen.elements[k].value = i + 4;
+                        }
+                    }
                     let at = owner.core.memory[owner.kind.id() as usize];
                     if let Some(m) = screen.find_name("Menu") {
                         screen.menu_select(ctx, &mut owner, m, at);
@@ -921,6 +1202,13 @@ impl Frontend {
             }
             // `uistate_start` (`0x39E010`): the first screen's root active.
             screen.activate(ctx, &mut owner, 0, true);
+            // `fe_buyattrib_start` (`0x1F4A40`): `AttribMenu` active after
+            // the menu restored (it has no `Menu`).
+            if matches!(owner.kind, Kind::BuyAttrib(_))
+                && let Some(m) = screen.find_name("AttribMenu")
+            {
+                screen.activate(ctx, &mut owner, m, true);
+            }
             // `0x1867B8`: after it, the map's start (`0x200B08`): the level
             // shown, its menu the only one active.
             if matches!(owner.kind, Kind::EventSelect { .. }) {
@@ -936,7 +1224,7 @@ impl Frontend {
     /// The end (`+0x5C`, `fe_state_end_save_menu` `0x186618`): the item
     /// `Menu` is on kept for the state's id.
     fn end(&mut self, s: &State) {
-        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. }) {
+        if !matches!(s.kind, Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSelect { .. } | Kind::CharSetup { .. } | Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) | Kind::RiderDetail { .. }) {
             return;
         }
         let Some(screen) = s.screens.first() else { return };
@@ -970,7 +1258,17 @@ impl Frontend {
             // `0x199970`.
             Kind::CharEquip(e) => {
                 if let Some(screen) = s.screens.first_mut() {
-                    e.update(screen);
+                    e.update(&self.core.wardrobe, screen);
+                }
+                self.core.pictures.append(&mut e.pictures);
+            }
+            // `fe_lodgerider_predraw` (`0x1F43C8`, before each draw):
+            // Cheat Characters greyed out while the character owns none.
+            Kind::RiderDetail { lodge: true, cheats: false, .. } => {
+                if let Some(screen) = s.screens.first_mut()
+                    && let Some(k) = screen.find_name("Option_3")
+                {
+                    grey_out(screen, k);
                 }
             }
             _ => {}
@@ -1021,6 +1319,13 @@ impl Frontend {
                 }
                 break;
             }
+        }
+        // `fe_buyattrib_after_input` (`0x1F4C78`): Left and Right on the
+        // stat selected.
+        if let (Kind::BuyAttrib(b), Some(screen)) = (&mut s.kind, s.screens.first_mut())
+            && let lodge::Done::Sound(n) = b.after_input(screen, input.dirs[2], input.dirs[3])
+        {
+            self.core.sounds.push(n);
         }
         // `+0x4C` after any button (`0x186A08`: the map's `0x2027B8`, which
         // asks the input for Up and Down, `+0x8C` and `+0x94`).
@@ -1131,9 +1436,10 @@ impl Core {
                 // 0, 0)`): the slot's character.
                 1 => {
                     let c = self.setup.characters[usize::from(*player)].min(9);
-                    Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(*player, c, &mut self.wardrobe))))
+                    let place = self.places[usize::from(c)];
+                    Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(*player, c, false, false, place, &mut self.wardrobe))))
                 }
-                2 => Next::Unported("the rider details (cFEStateRiderDetail)"),
+                2 => Next::State(Kind::RiderDetail { player: *player, lodge: false, cheats: false }),
                 3 => Next::Unported("the audio options (cFEStateAudioOptions)"),
                 _ => Next::Unported("the radio (cFEStateRequestLine)"),
             },
@@ -1147,6 +1453,46 @@ impl Core {
             }
             // 20: `cPreGameLoadScreen`, the race starts.
             Kind::Rules { .. } => Next::Game,
+            // 39, the lodge: 0 free ride from the lodge (kind 4, type 12,
+            // the event the character's last place, committed: the game
+            // starts); 1 and 2 the outfit shop's lodge flavours
+            // (`fe_charequip_new(…, 0, 0, 1)` equipping, `(…, 0, 1, 1)`
+            // buying); 3 buying attributes; 4 the lodge's rider details; 5
+            // the audio options; 6 the title.
+            Kind::Lodge { .. } => {
+                let c = self.setup.characters[0].min(9);
+                let place = self.places[usize::from(c)];
+                match choice {
+                    0 => {
+                        self.setup.kind = 4;
+                        self.setup.event_type = 12;
+                        self.setup.event = place as u8;
+                        Next::Game
+                    }
+                    1 | 2 => Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(0, c, choice == 2, true, place, &mut self.wardrobe)))),
+                    3 => Next::State(Kind::BuyAttrib(Box::new(BuyAttrib::new(0, c, self.stats[usize::from(c)], self.wardrobe.money_of(c))))),
+                    4 => Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false }),
+                    5 => Next::Unported("the audio options (cFEStateAudioOptions)"),
+                    6 => {
+                        // gp−0x1718 cleared (`fe_flow_next` stores 0 there;
+                        // which of its cases does isn't pinned down).
+                        self.in_lodge = false;
+                        Next::State(Kind::Title { ticks: 0 })
+                    }
+                    _ => Next::Nothing,
+                }
+            }
+            // 40, the lodge's rider details: 9 the rewards room, 10 the
+            // mountain room, 12 the uber tricks, 13 the career stats, 15 the
+            // bio; 13, the character setup's: 5 the rewards room, 7 the
+            // uber tricks, 9 the bio.
+            Kind::RiderDetail { lodge, .. } => Next::Unported(match (lodge, choice) {
+                (true, 9) | (false, 5) => "the rewards room (cFEStateRewardsRoom)",
+                (true, 10) => "the mountain room (cFEStateMountainRoom)",
+                (true, 12) | (false, 7) => "the uber tricks (cFEStateUberTrick)",
+                (true, 13) => "the career stats (cFEStateCareerStats)",
+                _ => "the rider's bio",
+            }),
             _ => Next::Nothing,
         }
     }
@@ -1177,8 +1523,14 @@ impl Core {
                 }
             }
             Kind::CharSetup { player } => Next::State(Kind::CharSelect { player: *player }),
-            // 14: the character setup (outside the lodge).
+            // 14: the character setup, or the lodge in the lodge; 41 and 40
+            // the lodge; 13 the character setup.
+            Kind::CharEquip(e) if e.lodge => Next::State(Kind::Lodge { answered: false, asking: 0, yes: false }),
             Kind::CharEquip(e) => Next::State(Kind::CharSetup { player: e.player }),
+            Kind::BuyAttrib(_) | Kind::RiderDetail { lodge: true, .. } => Next::State(Kind::Lodge { answered: false, asking: 0, yes: false }),
+            Kind::RiderDetail { player, .. } => Next::State(Kind::CharSetup { player: *player }),
+            // 39: the title.
+            Kind::Lodge { .. } => Next::State(Kind::Title { ticks: 0 }),
             // 19: the character setup (player 1's in Multiplayer).
             Kind::EventSelect { .. } => Next::State(Kind::CharSetup { player: u8::from(self.setup.mode == 2) }),
             // 20: the event select, come back to (gp−0xB58 = 1, gp−0xB5C =
@@ -1464,21 +1816,29 @@ impl Owner for FeOwner<'_> {
         // after it.
         if let Kind::CharEquip(e) = &mut *self.kind {
             let (done, select) = e.event(ctx, &mut self.core.wardrobe, screen, element, event);
+            self.core.pictures.append(&mut e.pictures);
             match done {
                 charequip::Done::Changed => {
                     let states = e.states(&self.core.wardrobe);
-                    self.core.requests.push(Request::Outfit { player: e.player, character: e.character, states });
+                    let money = self.core.wardrobe.money_of(e.character);
+                    self.core.requests.push(Request::Outfit { player: e.player, character: e.character, states, money });
                 }
                 charequip::Done::Leave => {
                     let from = self.kind.clone();
                     let next = self.core.flow_back(&from);
                     self.core.go(next);
                 }
+                // `fe_charequip_open_buy` (`0x19C820`): the buy popup as a
+                // child.
+                charequip::Done::Buy { name, price, money } => self.core.ops.push(Op::Child(Kind::BuyPopup { desc: Box::new(BuyDesc::item(&name, price, money)), yes: false })),
                 charequip::Done::Stay => {}
             }
             if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
                 screen.menu_select(ctx, self, m, i);
             }
+            return;
+        }
+        if self.new_event(screen, element, event) {
             return;
         }
         let value = screen.elements[element].value;
@@ -1620,7 +1980,13 @@ impl Owner for FeOwner<'_> {
         let (list, greyed) = match &mut *self.kind {
             Kind::Rules { list, greyed } => (*list, *greyed),
             // `0x199F58`.
-            Kind::CharEquip(e) => return e.ask(ctx, &self.core.wardrobe, screen, n, index),
+            Kind::CharEquip(e) => {
+                let (r, select) = e.ask(ctx, &self.core.wardrobe, screen, n, index);
+                if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
+                    screen.menu_select(ctx, self, m, i);
+                }
+                return r;
+            }
             _ => return self.menu_query(menu, n, index),
         };
         match n {
@@ -1691,11 +2057,233 @@ impl Owner for FeOwner<'_> {
             },
             // `0x182CD8`: misc the thread; else both.
             Kind::CharSetup { .. } if n == 9 => 0x100,
+            // The lodge's (`0x1F3D10`): 7–9 the thread; else both.
+            Kind::Lodge { .. } if (7..10).contains(&n) => 0x100,
+            // The lodge's rider details' (`0x1F4420`), buying attributes'
+            // (`0x1F4A80`), the buy popup's (`0x1CAF20`): 8 and 9 the
+            // thread; else both.
+            Kind::RiderDetail { .. } | Kind::BuyAttrib(_) | Kind::BuyPopup { .. } | Kind::Popup { .. } if (8..10).contains(&n) => 0x100,
             // `0x1869C0` (`0x202780`): chosen, misc and 9 neither (the map
             // plays its own sounds); else both.
             Kind::EventSelect { .. } if matches!(n, 6 | 8 | 9) => 0,
             // `0x3A5670`, and the character setup's other answers.
             _ => 0x101,
+        }
+    }
+}
+
+impl FeOwner<'_> {
+    /// The element events of the lodge's states and the popups; false for
+    /// another state's.
+    fn new_event(&mut self, screen: &mut Screen, element: usize, event: u32) -> bool {
+        let value = screen.elements[element].value;
+        let hash = screen.elements[element].hash;
+        match &mut *self.kind {
+            Kind::Lodge { .. } => self.lodge_event(screen, value, event),
+            // `fe_buyattrib_event` (`0x1F4AD8`).
+            Kind::BuyAttrib(b) => match b.event(event) {
+                lodge::Done::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc: Box::new(desc), yes: false })),
+                lodge::Done::Sound(n) => self.core.sounds.push(n),
+                lodge::Done::Leave => {
+                    let from = self.kind.clone();
+                    let next = self.core.flow_back(&from);
+                    if matches!(next, Next::State(_))
+                        && let Some(f) = screen.labelled("TransitionOut")
+                    {
+                        screen.play(f, true);
+                    }
+                    self.core.go(next);
+                }
+                lodge::Done::Stay => {}
+            },
+            Kind::RiderDetail { player, lodge, cheats } => {
+                let (player, lodge, cheats) = (*player, *lodge, *cheats);
+                self.rider_event(screen, player, lodge, cheats, value, event);
+            }
+            // `fe_buypopup_event` (`0x1CAF48`): chosen, `+0x6C` whether it
+            // was `yes`.
+            Kind::BuyPopup { yes, .. } => {
+                if event == 5 {
+                    *yes = hash == name_hash("yes");
+                }
+            }
+            // `fe_popup_event` (`0x1CA2E0`): chosen on button n, the parent
+            // told 0x0F + n.
+            Kind::Popup { .. } => {
+                if event == 5 {
+                    self.core.ops.push(Op::News(0x0F + value));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `fe_lodge_event` (`0x1F3A80`): chosen (5) on an option still open
+    /// (`0x4416F8`; option 7 shut by the setup): Return to Game (0) or
+    /// Quit (6) not yet answered asks first (the confirm popup,
+    /// `kT_CMNSaveProgress` as question 0x10, `kT_OVRCMNQuitTitlePrompt` as
+    /// 6); Save Game (8) the profile save over the lodge (the flow's `+0x0C`
+    /// = 39, `fe_profileload_new(…, 3, pads)`: saved at once here, then the
+    /// lodge again as the save's end goes back through the flow); any other,
+    /// `TransitionOut` and the flow's next with its value in its place.
+    fn lodge_event(&mut self, screen: &mut Screen, value: u32, event: u32) {
+        let Kind::Lodge { answered, asking, .. } = &mut *self.kind else { return };
+        if event != 5 || value == 7 {
+            return;
+        }
+        let question = match value {
+            0 if !*answered => Some((0x10, "kT_CMNSaveProgress")),
+            6 if !*answered => Some((6, "kT_OVRCMNQuitTitlePrompt")),
+            _ => None,
+        };
+        if let Some((q, key)) = question {
+            *asking = q;
+            self.core.ops.push(Op::Child(Kind::Popup { desc: Box::new(BuyDesc::question(key)) }));
+            return;
+        }
+        if value == 8 {
+            self.core.requests.push(Request::Save);
+            self.core.ops.push(Op::Replace(Kind::Lodge { answered: false, asking: 0, yes: false }));
+            return;
+        }
+        if let Some(f) = screen.labelled("TransitionOut") {
+            screen.play(f, true);
+        }
+        let from = self.kind.clone();
+        let next = self.core.flow_next(&from, value);
+        self.core.go(next);
+    }
+
+    /// The rider details' events: the lodge's (`fe_lodgerider_event`
+    /// `0x1F4448`) and the character setup's (`fe_riderdetail_event`
+    /// `0x183780`). Chosen: the nickname (14; 8) opens the keyboard and the
+    /// cheat characters (11; 6) their select when the character owns one,
+    /// neither ported; any other, `TransitionOut` and the flow's next. Back:
+    /// the flow's back.
+    fn rider_event(&mut self, screen: &mut Screen, _player: u8, lodge: bool, cheats: bool, value: u32, event: u32) {
+        let from = self.kind.clone();
+        match event {
+            5 => match (lodge, value) {
+                (true, 14) | (false, 8) => self.core.requests.push(Request::Unported("the nickname's keyboard (cKeyboardPopup)")),
+                (true, 11) | (false, 6) => {
+                    if cheats {
+                        self.core.requests.push(Request::Unported("the cheat character select (cFEStateCheatCharSelect)"));
+                    }
+                }
+                _ => {
+                    if let Some(f) = screen.labelled("TransitionOut") {
+                        screen.play(f, true);
+                    }
+                    let next = self.core.flow_next(&from, value);
+                    self.core.go(next);
+                }
+            },
+            6 => {
+                let next = self.core.flow_back(&from);
+                self.core.go(next);
+            }
+            _ => {}
+        }
+    }
+
+    /// A child's news (`+0x8C`) to this state (`drawn` its bit 3).
+    fn child_news(&mut self, ctx: &Ctx, screen: &mut Screen, code: u32, child: Option<&Kind>, drawn: &mut bool) {
+        match &mut *self.kind {
+            // `fe_charequip_child_news` (`0x1998A8`): a child other than
+            // the buy popup hides the shop while it is open; closing, the
+            // shop shows again, and the buy popup's Yes buys the item.
+            Kind::CharEquip(e) => match code {
+                0x15 if !matches!(child, Some(Kind::BuyPopup { .. })) => *drawn = false,
+                0x16 => {
+                    *drawn = true;
+                    if let Some(Kind::BuyPopup { yes: true, .. }) = child {
+                        let (bought, select) = e.bought(ctx, &mut self.core.wardrobe, screen);
+                        if bought {
+                            let states = e.states(&self.core.wardrobe);
+                            let money = self.core.wardrobe.money_of(e.character);
+                            self.core.requests.push(Request::Outfit { player: e.player, character: e.character, states, money });
+                        }
+                        if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
+                            screen.menu_select(ctx, self, m, i);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            // `fe_buyattrib_child_news` (`0x1F4AA8`): the buy popup's Yes
+            // buys the points (`fe_buyattrib_buy`).
+            Kind::BuyAttrib(b) => {
+                if code == 0x16
+                    && let Some(Kind::BuyPopup { yes: true, .. }) = child
+                {
+                    let c = usize::from(b.character).min(9);
+                    let mut stats = self.core.stats[c];
+                    let mut money = self.core.wardrobe.money[c];
+                    b.buy(screen, &mut stats, &mut money);
+                    self.core.stats[c] = stats;
+                    self.core.wardrobe.money[c] = money;
+                    self.core.requests.push(Request::Stats { player: b.player, character: b.character, stats, money });
+                }
+            }
+            // `fe_lodge_child_news` (`0x1F3D38`).
+            Kind::Lodge { answered, asking, yes } => match code {
+                // No (button 1): the popup closed; to Save Progress the
+                // ride goes on unsaved (the choice made again, now
+                // answered); to Save Before Quit the title, unsaved.
+                0x10 => {
+                    *yes = false;
+                    self.core.ops.push(Op::CloseTop);
+                    match *asking {
+                        0x10 => {
+                            *answered = true;
+                            self.lodge_event(screen, 0, 5);
+                        }
+                        0x11 => {
+                            *answered = true;
+                            if let Some(f) = screen.labelled("TransitionOut") {
+                                screen.play(f, true);
+                            }
+                            let from = self.kind.clone();
+                            let next = self.core.flow_next(&from, 6);
+                            self.core.go(next);
+                        }
+                        _ => {}
+                    }
+                }
+                // Yes (button 0): the popup closed.
+                0x0F => {
+                    *yes = true;
+                    if matches!(*asking, 6 | 0x10 | 0x11) {
+                        self.core.ops.push(Op::CloseTop);
+                    }
+                }
+                // The popup gone after a Yes: to Save Progress the profile
+                // save, then free ride (its `+0x27C` 1); to Quit the save
+                // question (0x11); to Save Before Quit the profile save,
+                // then the title (2).
+                0x16 if *yes && matches!(child, Some(Kind::Popup { .. })) => match *asking {
+                    0x10 => {
+                        self.core.requests.push(Request::Save);
+                        let from = self.kind.clone();
+                        let next = self.core.flow_next(&from, 0);
+                        self.core.go(next);
+                    }
+                    6 => {
+                        *asking = 0x11;
+                        self.core.ops.push(Op::Child(Kind::Popup { desc: Box::new(BuyDesc::question("kT_CMNSaveBeforeQuit")) }));
+                    }
+                    0x11 => {
+                        self.core.requests.push(Request::Save);
+                        let from = self.kind.clone();
+                        let next = self.core.flow_next(&from, 6);
+                        self.core.go(next);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            },
+            _ => {}
         }
     }
 }
@@ -1768,6 +2356,83 @@ mod tests {
         assert_eq!(f.top(), Some(id::CHAR_EQUIP));
         run(&mut f, 120, Input { previous: true, ..Input::default() });
         assert_eq!(f.top(), Some(id::CHAR_SETUP));
+    }
+
+    /// The lodge (the front end resumed at 39): Buy Gear buys the first
+    /// item of the first folder through the buy popup (owned, paid for);
+    /// Buy Attributes adds a point and buys it; Return to Game asks to
+    /// save, No starts free ride at the last place, out of the lodge.
+    #[test]
+    fn retail_lodge() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let bolt = ssx3_formats::rider::bolt::parse(&read("DATA/CHAR/BOLTPS2.DAT")).unwrap();
+        // The defaults owned and worn, nothing else owned.
+        let states = (0..10u8)
+            .map(|c| {
+                let worn: Vec<i16> = bolt.default_outfit(c).iter().map(|i| i.id).collect();
+                bolt.items_of(c).map(|i| (i.id, if worn.contains(&i.id) { 0x12 } else { 0 })).collect()
+            })
+            .collect();
+        let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let mut f = f0.reenter_at(&ctx, id::LODGE);
+        f.set_wardrobe(charequip::Wardrobe { bolt: Some(std::sync::Arc::new(bolt)), states, money: [100_000; 10] });
+        f.set_places([0x11; 10], [false; 10]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 120, Input::default());
+        assert_eq!(f.top(), Some(id::LODGE));
+        // Buy Gear (the third), a folder, its first item, Yes.
+        run(&mut f, 20, press(false, Some(1)));
+        run(&mut f, 20, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::CHAR_EQUIP));
+        run(&mut f, 30, press(true, None));
+        run(&mut f, 30, press(true, None));
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::BUY_POPUP));
+        f.take_requests();
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::CHAR_EQUIP));
+        let asked = f.take_requests();
+        let Some(Request::Outfit { character: 4, money, .. }) = asked.first() else { panic!("{asked:?}") };
+        assert!(*money < 100_000);
+        // Back to the lodge, Buy Attributes: Right adds a point, Next buys.
+        run(&mut f, 30, Input { previous: true, ..Input::default() });
+        run(&mut f, 30, Input { previous: true, ..Input::default() });
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::LODGE));
+        run(&mut f, 20, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::BUY_ATTRIB));
+        run(&mut f, 20, press(false, Some(3)));
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::BUY_POPUP));
+        run(&mut f, 120, press(true, None));
+        let asked = f.take_requests();
+        assert!(matches!(asked.first(), Some(Request::Stats { character: 4, stats, .. }) if stats[1] == 6), "{asked:?}");
+        // Back, up to Return to Game: the save question, No: free ride.
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::LODGE));
+        for _ in 0..3 {
+            run(&mut f, 20, press(false, Some(0)));
+        }
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::POPUP));
+        run(&mut f, 20, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert!(f.take_requests().contains(&Request::StartRace));
+        assert_eq!((f.setup_now().event, f.setup_now().kind), (0x11, 4));
+        assert!(f.take_out_of_lodge());
     }
 
     #[test]

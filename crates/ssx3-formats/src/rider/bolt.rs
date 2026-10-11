@@ -54,6 +54,10 @@ pub struct Item {
     /// The i16 at +0x0A: its place in the shop's lists (their sort,
     /// `0x198DD8`).
     pub order: i16,
+    /// Byte 2: the peak (1–3) whose lodge sells it (the outfit shop's buy
+    /// flavour lists an item only at its peak's lodge, `fe_charequip_fill`
+    /// `0x19B1B8`).
+    pub peak: i8,
     /// The i16 at +0x0C: the equip points it takes (`0x14B478` adds them
     /// up over the worn items; the shop's limit is 3,392).
     pub weight: i16,
@@ -364,6 +368,7 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
             emitter: rec[0x11] as i8,
             emitter_bones: [rec[0x12] as i8, rec[0x13] as i8],
             texture_type: rec[3],
+            peak: rec[2] as i8,
             price: word(0x0E),
             shop_folder: word(0x08),
             order: word(0x0A),

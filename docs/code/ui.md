@@ -409,7 +409,7 @@ Every post a race makes comes before the slots' clock in the same tick (the ride
 | 20, 21, 22 | `68rival_pre`, `50multifs_pre`, `70peakchal_results` | |
 | 23–28, 38 | `87yndialog` (`0x20D380`) | **yes/no dialogs**, kinds 0–5 and 6 |
 | 29, 30 | `63bc_start`, `90bc_fail` | a big challenge's start, failure |
-| 31 | `98enterlodge` | |
+| 31 | `98enterlodge` | entering the lodge: yes/no (read and ported 2026-10-11, [frontend.md](frontend.md) *The lodge*) |
 | 32, 33 | `38session` (`0x2086F0`); the map (`0x200700`) | session points; transport |
 | 34 | `112messagecenter` (`0x1E3C48`) | the PDA's messages |
 | 35 | `109MultiplayerStandings` | |
@@ -648,9 +648,9 @@ Ported: the four screens, `ov_one_option`, `ov_flow_tick`, `ov_after_close` (wit
 | `0x1E66B0`–`0x1E7BD0` (9) | — | read | Final standings (11): rows above. |
 | `0x1E8968`–`0x1E8F18` (6), `0x1E8F48`–`0x1E9010` (3), `0x1E9038`, `0x1E9178` | — | skim | Peak challenge results (22), multiplayer standings (35), a high score list. |
 | `0x1F3108`–`0x1F3748` (8) | — | skim | The loading text (`kT_ovrcmnloading`), `ov_pulse_tick`, `0x1F3228`. |
-| `0x1F37D8`–`0x1F4770` (13) | — | skim | The lodge (`28lodge`), quit and save prompts, profile load, rider details, cheat characters: front-end states. |
-| `0x1F4878`–`0x1F54F8` (15), `0x1F5550`–`0x1F6F78` (14) | — | skim | Buying attributes (`33buyattribs`, `UITRICKBUY`); career stats and highlights (`35car_stat`). |
-| `0x1F71E0`–`0x1F7848` (16) | — | skim | Enter the lodge (31), a big challenge's start (29) and failure (30). |
+| `0x1F37D8`–`0x1F4770` (13) | — | read | The lodge (`28lodge`), its questions, the lodge's rider details: [frontend.md](frontend.md) *The lodge* (named there). |
+| `0x1F4878`–`0x1F54F8` (15), `0x1F5550`–`0x1F6F78` (14) | — | read; skim | Buying attributes (`33buyattribs`, `UITRICKBUY`; read, [frontend.md](frontend.md) *The lodge*); career stats and highlights (`35car_stat`, skimmed). |
+| `0x1F71E0`–`0x1F7848` (16) | — | read; skim | Enter the lodge (31: `0x1F71E0`–`0x1F7328`, read); a big challenge's start (29) and failure (30), skimmed. |
 | `0x1F79A0`, `0x1F7EB0`, `0x1F7F50`, `0x1F8110`, `0x1F8120`, `0x1F8160` | `ov_toptimes_setup`, `ov_toptimes_object`, `ov_toptimes_start`, —, —, `ov_toptimes_chosen` | read, ported | The top times (15): its setup, its items as they're made, its start, its answers (not a Ghidra function), its element events (not one either) and its chosen item (*The race's screens in detail*). `ssx3_hud::overlay`. |
 | `0x1F91D0`, `0x1FA148`, `0x1FA280`, `0x1FAA28`, `0x1FAAC0` | `ov_options_setup`, `ov_options_before_draw`, `ov_options_event`, `ov_options_update`, `ov_options_answers` | read, ported | The options overlay (7), above. `0x1FAB38`, `0x1FAB50` (not Ghidra functions): its list-box and pair answers. |
 | `0x39DB00`, `0x39DB38`, `0x39DC80` | `ui_slider_load`, `ui_slider_input`, `ui_slider_draw` | read, ported | The slider, above. |

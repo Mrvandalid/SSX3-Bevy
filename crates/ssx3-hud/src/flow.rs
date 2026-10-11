@@ -27,6 +27,9 @@ pub enum Event {
     Decay,
     /// The race is left for the front end (`race_leave(…, 0)`).
     Leave,
+    /// The race is left for the lodge (the lodge overlay's Yes: the front
+    /// end's resume gp−0x172C = 39, then `race_leave(…, 0)`).
+    Lodge,
     /// The profile saved to the memory card (the save dialog's Yes,
     /// `memcard_save_state_new`, `0x2110D0`; the options overlay's Save).
     Save,
@@ -439,6 +442,16 @@ impl Flow {
                     }
                 }
                 Request::GiveUp => self.events.push(Event::GiveUp),
+                // `ov_lodge_yesno_event` (`0x1F7328`): state 14's `+0x08`
+                // either way; Yes leaves for the lodge.
+                Request::Lodge | Request::LodgeDone => {
+                    if self.state == 14 {
+                        self.done = true;
+                    }
+                    if r == Request::Lodge {
+                        self.events.push(Event::Lodge);
+                    }
+                }
                 // `0x231310` on the state, its `gamestate_go_next`
                 // (`0x233978`): the state's next with its parameter, unless
                 // the next is 0.
@@ -900,8 +913,6 @@ impl Flow {
                         self.overlays.game_states.push(2);
                         self.done = false;
                     } else {
-                        // The lodge isn't the port's: as though left at
-                        // once (`docs/deviations.md`).
                         self.done = true;
                     }
                 }

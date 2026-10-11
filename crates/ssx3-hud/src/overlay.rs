@@ -220,6 +220,13 @@ pub enum Request {
     /// The save dialog's Yes (38), the options' Save: the profile saved to
     /// the memory card (`memcard_save_state_new`, `0x2110D0`).
     Save,
+    /// The lodge overlay's Yes (31, `ov_lodge_yesno_event` `0x1F7328`):
+    /// state 14's `+0x08` set, the front end to resume at the lodge
+    /// (gp−0x172C = 39) and `race_leave(…, 0)`.
+    Lodge,
+    /// The lodge overlay's No or Back: state 14's `+0x08` set, the overlay
+    /// closed (the game goes on where it is).
+    LodgeDone,
     /// The options overlay's camera choice for a player
     /// (`cam_ctrl_choose` on that view's chase controller): the player
     /// (0, 1) and the camera's id (0x3C Near, 0x3D Mid, 0x3E Far).
@@ -298,6 +305,10 @@ enum Kind {
     /// The options (7, `37beoptions`, vtable `0x4727C8`): its menu's
     /// `save` item (the menu and the index), which its answers single out.
     Options(Option<(usize, u8)>),
+    /// Entering the lodge (31, `98enterlodge`, vtable `0x4733A0`): a yes/no
+    /// (`ov_lodge_setup` `0x1F71E0`, `ov_lodge_start` `0x1F7258`,
+    /// `ov_lodge_exit` `0x1F72E0`, `ov_lodge_yesno_event` `0x1F7328`).
+    Lodge,
 }
 
 /// A state on the stack (`uistate_new`).
@@ -455,6 +466,7 @@ impl Overlays {
             0x26 => Kind::YesNo(YesNo { kind: 6 }),
             0x21 => Kind::Map(None),
             7 => Kind::Options(None),
+            0x1F => Kind::Lodge,
             _ => return false,
         };
         // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
@@ -778,6 +790,13 @@ impl Overlays {
                 s.screens.push(screen);
             }
             Kind::Pda => {}
+            // `ov_lodge_setup` (`0x1F71E0`): `98enterlodge` with its thread
+            // 0, the PDA resident (`0x20D158`), the HUD hidden.
+            Kind::Lodge => {
+                load(ctx, s, "98enterlodge", true);
+                self.add_pda(ctx);
+                self.hide += 1;
+            }
             Kind::PreRace => self.pre_race_setup(ctx, s),
             Kind::PreTrick => self.pre_trick_setup(ctx, s),
             Kind::Finish(_) if s.id == 0xD => self.trick_finish_setup(ctx, s),
@@ -1116,6 +1135,17 @@ impl Overlays {
                     (false, true) => NORMAL,
                     (false, false) => NORMAL_OFF,
                 };
+            }
+        }
+        // `ov_lodge_start` (`0x1F7258`): `yes` the value 0, `no` 1, then the
+        // base's start.
+        if let Kind::Lodge = s.kind
+            && let Some(screen) = s.screens.get_mut(s.main)
+        {
+            for (name, v) in [("yes", 0), ("no", 1)] {
+                if let Some(k) = screen.find_name(name) {
+                    screen.elements[k].value = v;
+                }
             }
         }
         if !s.screens.is_empty() {
@@ -1892,6 +1922,7 @@ impl Owner for StateOwner<'_> {
             Kind::Options(_) => options_event(self.o, screen, element, event),
             Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
+            Kind::Lodge => lodge_event(self.o, screen, element, event),
             Kind::Pda | Kind::Map(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
             Kind::PreRace | Kind::PreTrick => {
@@ -1952,8 +1983,8 @@ impl Owner for StateOwner<'_> {
                 8 | 9 => 0x100,
                 _ => 0x101,
             },
-            // `0x20D5B0`.
-            Kind::YesNo(_) => {
+            // `0x20D5B0`; the lodge's `0x1F7300` the same.
+            Kind::YesNo(_) | Kind::Lodge => {
                 if (8..10).contains(&n) {
                     0x100
                 } else {
@@ -2212,6 +2243,21 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
             if let Some(fr) = top.labelled("TransitionOut") {
                 top.play(fr, true);
             }
+            o.ops.push(Op::CloseTop);
+        }
+        _ => {}
+    }
+}
+
+/// `ov_lodge_yesno_event` (`0x1F7328`): chosen (5), state 14's `+0x08`
+/// set either way; `yes` (0) resumes the front end at the lodge and leaves
+/// the race (`race_leave(…, 0)`), `no` (1) closes the overlay; Back (6)
+/// closes it too.
+fn lodge_event(o: &mut Overlays, screen: &Screen, element: usize, event: u32) {
+    match (event, screen.elements[element].value) {
+        (5, 0) => o.requests.push(Request::Lodge),
+        (5, 1) | (6, _) => {
+            o.requests.push(Request::LodgeDone);
             o.ops.push(Op::CloseTop);
         }
         _ => {}

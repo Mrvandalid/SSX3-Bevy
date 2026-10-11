@@ -1,20 +1,25 @@
-//! The outfit shop's equip flavour (`cFEStateCharEquip`, id 14, 0xAF0
-//! bytes, vtable `0x46A188`; `12equ_char`), as the character setup's Equip
-//! Gear opens it (`fe_charequip_new(…, player, 0, 0)`): the character's
-//! items as a tree of folders, each owned item with a box ticked while it is
-//! worn; choosing one puts it on or takes it off through `outfit_equip`
-//! when the equip points stay within the limit, written to the profile's
-//! record at once. Spec: `docs/code/frontend.md`, *The outfit shop*.
+//! The outfit shop (`cFEStateCharEquip`, id 14, 0xAF0 bytes, vtable
+//! `0x46A188`; `12equ_char`) in its two flavours: **equip**, as the
+//! character setup's Equip Gear (`fe_charequip_new(…, player, 0, 0)`) and
+//! the lodge's (`(…, 0, 0, 1)`) open it, the character's owned items as a
+//! tree of folders, each with a box ticked while it is worn, put on or taken
+//! off through `outfit_equip` while the equip points stay within the limit;
+//! and **buy**, the lodge's Buy Gear (`(…, 0, 1, 1)`): the items not yet
+//! owned that the lodge's peak sells, each with a dollar sign green or red
+//! by the money, bought through the buy popup (`bolt_unlock`). In the lodge
+//! Square switches between the two. Spec: `docs/code/frontend.md`, *The
+//! outfit shop*.
 //!
 //! Not ported (the front end has no 3D views): the rider view and its
 //! camera (`0x19C020`, `0x19F420`), the item's preview on it and the
-//! loading text, the item icons' archive (`0x19DA48`; `bolt01` stays
-//! hidden), and the buy flavour and the lodge's.
+//! loading text. The item icons (`bolt01` equipping, `largeshape` buying)
+//! are asked for as [`Picture`]s, which the game loads (the outfit cache,
+//! `BoltFileIndexManager`, is the game's files at once).
 
 use std::sync::Arc;
 
 use ssx3_formats::lui::name_hash;
-use ssx3_formats::rider::bolt::Bolt;
+use ssx3_formats::rider::bolt::{Bolt, Item};
 
 use crate::ui::{self, Ctx, Screen};
 
@@ -24,6 +29,9 @@ pub const LIMIT: i32 = 3392;
 const BAR_FROM: i32 = 1500;
 /// The top of the tree (gp−0x1F20).
 const ROOT: i16 = -1;
+/// The boards' folder (gp−0x1F10), which turns the rider view (its mode 3,
+/// and 4 coming out; the port has no view).
+const BOARDS: i16 = 3;
 /// The rows the list shows (`1`–`6`, `check1`–`check6`; `0x440E18`,
 /// `0x440E30`).
 const ROWS: usize = 6;
@@ -37,6 +45,59 @@ const WITHIN: [f32; 4] = [1.0, 0.862_745_17, 0.341_176_48, 0.0];
 const WHITE: [f32; 4] = [1.0; 4];
 /// The menu over the rows.
 const MENU: &str = "MnuGroups";
+/// The ticks before a focused item's preview is asked for
+/// (`fe_charequip_ask_preview` `0x19A520` from the focus: 0x14).
+const PREVIEW_DELAY: i32 = 0x14;
+
+/// Each character's icons archive (`0x14B700`, the strings at `0x45A018`,
+/// by character number): its images are the items' icons by name (`i044`),
+/// and the buy previews are files beside it (`moby_icon_044.ssh`).
+pub const ICONS: [&str; 10] = [
+    "data/char/mobytxp.big|moby_icons.ssh",
+    "data/char/kaoritxp.big|kaori_icons.ssh",
+    "data/char/allegtxp.big|arielle_icons.ssh",
+    "data/char/mactxp.big|mac_icons.ssh",
+    "data/char/zoetxp.big|zoe_icons.ssh",
+    "data/char/grifftxp.big|grommet_icons.ssh",
+    "data/char/elisetxp.big|elise_icons.ssh",
+    "data/char/natetxp.big|rocco_icons.ssh",
+    "data/char/psymotxp.big|psymon_icons.ssh",
+    "data/char/viggotxp.big|deiter_icons.ssh",
+];
+
+/// The ids the shop's pictures are uploaded under (the canvas's loaded
+/// textures; the async loader's slots are 0–4): the icon (`+0xA68`) and the
+/// preview (`+0xA70`).
+pub const ICON_TEXTURE: u16 = 0x100;
+pub const PREVIEW_TEXTURE: u16 = 0x101;
+
+/// A picture the shop asks the game to upload under `id`: a file
+/// (`data/char/…big|….ssh`) and, for an icon, the image in it by name (the
+/// first four characters, `fe_charequip_icon` `0x19A0D0`); else its first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub id: u16,
+    pub file: String,
+    pub image: Option<String>,
+}
+
+/// An item's price (`+0x0E` × 10 when positive, as every reader of it
+/// has it).
+pub fn price(item: &Item) -> i32 {
+    let p = i32::from(item.price);
+    if p > 0 { p * 10 } else { p }
+}
+
+/// The preview's file for an icon (`fe_charequip_ask_preview`): the icons
+/// archive's name up to its last `.` less one character, `_`, the icon's
+/// digits from its first, and the rest from that `.` (`%s_%s%s`):
+/// `data/char/mobytxp.big|moby_icon_044.ssh`.
+pub fn preview_file(archive: &str, icon: &str) -> String {
+    let dot = archive.rfind('.').unwrap_or(archive.len());
+    let base = &archive[..dot.saturating_sub(1)];
+    let digits = icon.trim_start_matches(|c: char| !c.is_ascii_digit());
+    format!("{base}_{digits}{}", &archive[dot..])
+}
 
 /// The outfits the front end reads and changes: the outfit data and, per
 /// character 0–9, its record's states in the player's profile (item id and
@@ -61,6 +122,11 @@ impl Wardrobe {
 
     fn worn(&self, c: u8) -> Vec<i16> {
         self.states(c).iter().filter(|s| s.1 & 0x10 != 0).map(|s| s.0).collect()
+    }
+
+    /// The character's money (`econ_money`).
+    pub fn money_of(&self, c: u8) -> i32 {
+        self.money.get(usize::from(c)).copied().unwrap_or(0)
     }
 
     /// The equip points of what the character wears (`outfit_points`
@@ -90,15 +156,46 @@ impl Wardrobe {
             }
         }
     }
+
+    /// `charsave_set_item_owned` (`0x151CB8`): an item's state bit 0x02.
+    fn set_owned(&mut self, c: u8, id: i16) {
+        if let Some(s) = self.states.get_mut(usize::from(c)).and_then(|st| st.iter_mut().find(|s| s.0 == id)) {
+            s.1 |= 2;
+        }
+    }
+
+    /// `bolt_unlock` (`0x14B560`): the item owned, and with it every item
+    /// of the character whose price is minus its id (a bundle); paid for
+    /// when asked (`econ_spend`, the price as the shop shows it). The money
+    /// left (`econ_money` when not paying).
+    pub fn unlock(&mut self, c: u8, id: i16, pay: bool) -> i32 {
+        let Some(b) = self.bolt.clone() else { return self.money_of(c) };
+        self.set_owned(c, id);
+        for item in b.items_of(c) {
+            if price(item) == -i32::from(id) {
+                self.set_owned(c, item.id);
+            }
+        }
+        if pay && let Some(m) = self.money.get_mut(usize::from(c)) {
+            *m -= b.item(c, id).map_or(0, price);
+        }
+        self.money_of(c)
+    }
 }
 
-/// The shop's state (the fields of `cFEStateCharEquip` the equip flavour
-/// uses).
+/// The shop's state (the fields of `cFEStateCharEquip`).
 #[derive(Debug, Clone)]
 pub struct Equip {
     /// `+0x44` the player, `+0xBC` their character.
     pub player: u8,
     pub character: u8,
+    /// `+0xC8`: buying (else equipping).
+    pub buy: bool,
+    /// `+0xAE4`: opened from the lodge.
+    pub lodge: bool,
+    /// `+0xCC`: the peak whose items are sold (from the character's last
+    /// place in the lodge or buying, else −1).
+    peak: i32,
     /// `+0xC0` the money, `+0xC4` the equip points in use.
     money: i32,
     points: i32,
@@ -108,9 +205,20 @@ pub struct Equip {
     folders: Vec<i16>,
     /// `+0xA78`: each shown row's change to the points if chosen.
     changes: [i32; ROWS],
+    /// `+0xA60`: the icons archive is in.
+    icons_in: bool,
+    /// `+0x95C` the ticks before the preview is asked for (−1 none),
+    /// `+0x960` its file, `+0xA6C` asked, `+0xA70` the preview's texture.
+    preview_delay: i32,
+    preview_file: String,
+    preview_asked: bool,
+    preview: Option<u16>,
+    /// The pictures to upload, since last taken.
+    pub pictures: Vec<Picture>,
 }
 
 /// What a button did to the shop.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Done {
     /// Nothing more.
     Stay,
@@ -118,15 +226,49 @@ pub enum Done {
     Changed,
     /// Back from the top: the flow's back.
     Leave,
+    /// Buying an item the money covers: the buy popup over the shop
+    /// (`fe_charequip_open_buy` `0x19C820`, `buydesc_set_item` `0x1CAB58`:
+    /// the item's name, `kT_CMNItemColon`, `kT_OVRCMNBuyItem`, its price
+    /// and the money).
+    Buy { name: String, price: i32, money: i32 },
 }
 
 impl Equip {
-    /// `fe_charequip_new` (`0x198DF0`) for the equip flavour: the money,
-    /// the states committed (`outfit_commit`), the points in use, the top
-    /// folder's items.
-    pub fn new(player: u8, character: u8, w: &mut Wardrobe) -> Equip {
+    /// `fe_charequip_new` (`0x198DF0`): the money, the states committed
+    /// (`outfit_commit`), the points in use; in the lodge or buying, the
+    /// peak by the character's last place (`charsave_last_place`, the
+    /// record's `+0x27C`: 0x11 and 0x12 peak 1, 0x13 and 0x14 peak 2, 0x15
+    /// peak 3, anything else 1), else −1; the top folder's items; the icons
+    /// archive asked for (`0x19DA48`).
+    pub fn new(player: u8, character: u8, buy: bool, lodge: bool, last_place: u32, w: &mut Wardrobe) -> Equip {
         w.commit(character);
-        let mut e = Equip { player, character, money: w.money.get(usize::from(character)).copied().unwrap_or(0), points: w.points(character), items: Vec::new(), folders: vec![ROOT], changes: [NO_CHANGE; ROWS] };
+        let peak = if buy || lodge {
+            match last_place {
+                0x13 | 0x14 => 2,
+                0x15 => 3,
+                _ => 1,
+            }
+        } else {
+            -1
+        };
+        let mut e = Equip {
+            player,
+            character,
+            buy,
+            lodge,
+            peak,
+            money: w.money_of(character),
+            points: w.points(character),
+            items: Vec::new(),
+            folders: vec![ROOT],
+            changes: [NO_CHANGE; ROWS],
+            icons_in: false,
+            preview_delay: -1,
+            preview_file: String::new(),
+            preview_asked: false,
+            preview: None,
+            pictures: Vec::new(),
+        };
         e.fill(w, ROOT);
         e
     }
@@ -135,23 +277,38 @@ impl Equip {
         self.folders.len() - 1
     }
 
-    /// `fe_charequip_fill` (`0x19B1B8`), equipping: the items the shop
-    /// lists in `folder` (`bolt_items_in_folder(…, folder, −1, 0)`), those
-    /// named: an item (flag 4) when owned (state 0x02), a folder (flag
-    /// 0x20) when it holds an owned item (`0x19B008`, through its folders);
-    /// sorted by their place (`0x198DD8`, the i16 at +0x0A; the game's
-    /// `qsort`, here a stable sort).
+    fn item<'a>(&self, w: &'a Wardrobe, id: i16) -> Option<&'a Item> {
+        w.bolt.as_ref().and_then(|b| b.item(self.character, id))
+    }
+
+    /// `fe_charequip_fill` (`0x19B1B8`): the items the shop lists in
+    /// `folder` (`bolt_items_in_folder(…, folder, −1, 0)`), those named
+    /// with flag 4 (an item) or 0x20 (a folder). Equipping: an item when
+    /// owned (state 0x02), a folder when it holds an owned item
+    /// (`fe_charequip_folder_owned` `0x19B008`, through its folders).
+    /// Buying: an item not owned and of the shop's peak (any with no peak),
+    /// a folder when it holds one (`fe_charequip_folder_buyable`
+    /// `0x19B0D0`: through its folders, an item with flag 4, not a folder,
+    /// not owned, of the peak). Sorted by their place (`0x198DD8`, the i16
+    /// at +0x0A; the game's `qsort`, here a stable sort).
     fn fill(&mut self, w: &Wardrobe, folder: i16) {
         self.items.clear();
         let Some(b) = w.bolt.as_ref() else { return };
         let c = self.character;
         let owned = |id: i16| w.state(c, id) & 2 != 0;
+        let of_peak = |i: &Item| self.peak == -1 || i32::from(i.peak) == self.peak;
         let mut items: Vec<(i16, i16)> = Vec::new();
         for item in b.in_folder(c, folder, -1, false) {
             if item.name.is_empty() || item.flags & 0x24 == 0 {
                 continue;
             }
-            let shown = if item.flags & 0x20 == 0 { owned(item.id) } else { b.in_folder(c, item.id, -1, true).iter().any(|i| i.flags & 4 != 0 && i.flags & 0x20 == 0 && owned(i.id)) };
+            let inside = || b.in_folder(c, item.id, -1, true);
+            let shown = match (item.flags & 0x20 != 0, self.buy) {
+                (false, false) => owned(item.id),
+                (true, false) => inside().iter().any(|i| i.flags & 4 != 0 && i.flags & 0x20 == 0 && owned(i.id)),
+                (false, true) => !owned(item.id) && of_peak(item),
+                (true, true) => inside().iter().any(|i| i.flags & 4 != 0 && !owned(i.id) && i32::from(i.peak) == self.peak && i.flags & 0x20 == 0),
+            };
             if shown {
                 items.push((item.order, item.id));
             }
@@ -164,27 +321,51 @@ impl Equip {
     /// folder's name as a string key.
     fn heading(&self, w: &Wardrobe, screen: &mut Screen, folder: i16) {
         let Some(k) = screen.find_name("heading") else { return };
-        let key = if folder == ROOT { name_hash("kT_FECategories") } else { w.bolt.as_ref().and_then(|b| b.item(self.character, folder)).map_or(0, |i| name_hash(&i.name)) };
+        let key = if folder == ROOT { name_hash("kT_FECategories") } else { self.item(w, folder).map_or(0, |i| name_hash(&i.name)) };
         screen.set_text_key(k, key);
     }
 
-    /// Each object as it is made (`0x199490`).
+    fn title(buy: bool) -> u32 {
+        name_hash(if buy { "kT_CMNBuyGear" } else { "kT_CMNEquipGear" })
+    }
+
+    /// Each object as it is made (`fe_charequip_object`, `0x199490`):
+    /// `title equip character` the flavour's title; `helptext` hidden;
+    /// `btext5` in the lodge the other flavour's title, else hidden;
+    /// `ps2sq`, `xby`, `ngcy` hidden outside the lodge; `heading` the top's;
+    /// `MnuGroups` over the items; `buytotals` hidden equipping; `1right`
+    /// the money; `2right` and `points` emptied; `bolt01` and `equip
+    /// points` kept; `barandpoints`, `overbar`, `overbar2`, `equip btm
+    /// left`, `largeshape` hidden; the rows filled, or hidden past the
+    /// items.
     pub fn object_made(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen, k: usize) {
         let h = screen.elements[k].hash;
         let is = |n: &str| h == name_hash(n);
         if is("title equip character") {
-            screen.set_text_key(k, name_hash("kT_CMNEquipGear"));
+            screen.set_text_key(k, Self::title(self.buy));
+        } else if is("btext5") {
+            if self.lodge {
+                screen.set_text_key(k, Self::title(!self.buy));
+            } else {
+                screen.set_drawn(k, false);
+            }
+        } else if is("ps2sq") || is("xby") || is("ngcy") {
+            if !self.lodge {
+                screen.set_drawn(k, false);
+            }
         } else if is("heading") {
             self.heading(w, screen, ROOT);
         } else if is(MENU) {
             screen.menu_set_count(k, self.items.len() as u8);
+        } else if is("buytotals") {
+            if !self.buy {
+                screen.set_drawn(k, false);
+            }
         } else if is("1right") {
             screen.set_text_raw(k, &money_text(self.money, 0));
         } else if is("2right") || is("points") {
             screen.set_text_raw(k, "");
-        } else if ["helptext", "btext5", "ps2sq", "xby", "ngcy", "buytotals", "barandpoints", "overbar", "overbar2", "equip btm left", "largeshape"].iter().any(|n| is(n)) {
-            // Shown only in the lodge or when buying; the bars and the
-            // help as the list is focused.
+        } else if ["helptext", "barandpoints", "overbar", "overbar2", "equip btm left", "largeshape"].iter().any(|n| is(n)) {
             screen.set_drawn(k, false);
         } else if let Some(r) = (0..ROWS).find(|r| is(&(r + 1).to_string())) {
             screen.elements[k].value = r as u32;
@@ -207,19 +388,50 @@ impl Equip {
         screen.find_name(MENU).map_or((0, 0), |m| (usize::from(screen.menu(m).first), usize::from(screen.menu(m).selected)))
     }
 
-    /// `fe_charequip_row` (`0x19B818`): row `r`'s item (the window's first
-    /// plus `r`): an item's name as written, a folder's as a string key; an
-    /// item's box ticked while equipped (state 0x04: `checkbox`, else
-    /// `empty box`) and the change to the points if it were chosen
-    /// (`outfit_equip` tried on a copy of the states); a folder has no box.
     fn row(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen, r: usize) {
+        if self.buy { self.row_buy(ctx, w, screen, r) } else { self.row_equip(ctx, w, screen, r) }
+    }
+
+    /// A row's box (`check1`–`check6`) shown with a texture of the `.LUI`
+    /// by name, or hidden.
+    fn row_box(ctx: &Ctx, screen: &mut Screen, r: usize, texture: Option<&str>) {
+        let Some(k) = screen.find_name(&format!("check{}", r + 1)) else { return };
+        match texture.and_then(|n| ctx.lui.texture_by_hash(name_hash(n))) {
+            Some(t) => {
+                screen.set_drawn(k, true);
+                if let ui::Data::Icon(i) = &mut screen.elements[k].data {
+                    i.texture = Some(*t);
+                    i.loaded = None;
+                }
+            }
+            None => screen.set_drawn(k, false),
+        }
+    }
+
+    /// A row's text: an item's name as written, a folder's as a string key.
+    fn row_text(screen: &mut Screen, r: usize, item: &Item) {
+        if let Some(k) = screen.find_name(&(r + 1).to_string()) {
+            if item.flags & 0x20 != 0 {
+                screen.set_text_key(k, name_hash(&item.name));
+            } else {
+                screen.set_text_raw(k, &item.name);
+            }
+            screen.set_drawn(k, true);
+        }
+    }
+
+    /// `fe_charequip_row` (`0x19B818`): row `r`'s item (the window's first
+    /// plus `r`): its text; an item's box ticked while equipped (state
+    /// 0x04: `checkbox`, else `empty box`) and the change to the points if
+    /// it were chosen (`outfit_equip` tried on a copy of the states); a
+    /// folder has no box (`+0xAA0`, 0).
+    fn row_equip(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen, r: usize) {
         let (first, _) = Self::window(screen);
         let Some(&id) = self.items.get(first + r) else { return };
-        let Some(item) = w.bolt.as_ref().and_then(|b| b.item(self.character, id)) else { return };
+        let Some(item) = self.item(w, id) else { return };
         self.changes[r] = NO_CHANGE;
         let mut icon = None;
-        let folder = item.flags & 0x20 != 0;
-        if !folder {
+        if item.flags & 0x20 == 0 {
             let equipped = w.state(self.character, id) & 4 != 0;
             let mut trial = w.clone();
             let before = trial.points(self.character);
@@ -227,33 +439,28 @@ impl Equip {
             self.changes[r] = trial.points(self.character) - before;
             icon = Some(if equipped { "checkbox" } else { "empty box" });
         }
-        if let Some(k) = screen.find_name(&(r + 1).to_string()) {
-            if folder {
-                screen.set_text_key(k, name_hash(&item.name));
-            } else {
-                screen.set_text_raw(k, &item.name);
-            }
-            screen.set_drawn(k, true);
-        }
-        if let Some(k) = screen.find_name(&format!("check{}", r + 1)) {
-            match icon.and_then(|n| ctx.lui.texture_by_hash(name_hash(n))) {
-                Some(t) => {
-                    screen.set_drawn(k, true);
-                    if let ui::Data::Icon(i) = &mut screen.elements[k].data {
-                        i.texture = Some(*t);
-                        i.loaded = None;
-                    }
-                }
-                None => screen.set_drawn(k, false),
-            }
-        }
+        Self::row_text(screen, r, item);
+        Self::row_box(ctx, screen, r, icon);
+    }
+
+    /// `fe_charequip_row_buy` (`0x19BA98`): row `r`'s text; an item's box
+    /// `dollarred` when its price is over the money, else `dollargreen`; a
+    /// folder's none (`+0xAA0`).
+    fn row_buy(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen, r: usize) {
+        let (first, _) = Self::window(screen);
+        let Some(&id) = self.items.get(first + r) else { return };
+        let Some(item) = self.item(w, id) else { return };
+        let icon = (item.flags & 0x20 == 0).then(|| if self.money < price(item) { "dollarred" } else { "dollargreen" });
+        Self::row_text(screen, r, item);
+        Self::row_box(ctx, screen, r, icon);
     }
 
     /// `fe_charequip_rows` (`0x19B650`): every row hidden; with `reset`
     /// the menu over the items (at least one); the rows from the window's
-    /// first filled; none filled, row `1` says `kT_FEEmpty` in white and the
-    /// menu has one item. The item to select (the same row, or the first
-    /// with `reset`), when `select`.
+    /// first filled (`fe_charequip_rows_buy` `0x19B5D0` or the equip
+    /// flavour's `0x19B550`); none filled, row `1` says `kT_FEEmpty` in
+    /// white and the menu has one item. The item to select (the same row,
+    /// or the first with `reset`), when `select`.
     fn rows(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen, reset: bool, select: bool) -> Option<u8> {
         let m = screen.find_name(MENU)?;
         for r in 0..ROWS {
@@ -311,79 +518,181 @@ impl Equip {
         screen.elements[k].scale = [1.0, -f, 1.0];
     }
 
-    /// The start (`0x1993D8`, with `0x19A270`): the title, `buytotals` and
-    /// `largeshape` hidden, `equip btm left` shown; the bars; the rows
-    /// filled from the first. The item to select.
-    pub fn start(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen) -> Option<u8> {
+    fn draw_named(screen: &mut Screen, name: &str, on: bool) {
+        if let Some(k) = screen.find_name(name) {
+            screen.set_drawn(k, on);
+        }
+    }
+
+    /// The flavour's own start: equipping `0x19A270` (the title, `buytotals`
+    /// and `largeshape` hidden, `equip btm left` shown, the view on);
+    /// buying `fe_charequip_start_buy` (`0x19A340`: the title, `equip btm
+    /// left` and `barandpoints` hidden, the view off, `buytotals` shown).
+    fn start_flavour(&self, screen: &mut Screen) {
         if let Some(k) = screen.find_name("title equip character") {
-            screen.set_text_key(k, name_hash("kT_CMNEquipGear"));
+            screen.set_text_key(k, Self::title(self.buy));
         }
-        for (name, on) in [("buytotals", false), ("largeshape", false), ("equip btm left", true)] {
-            if let Some(k) = screen.find_name(name) {
-                screen.set_drawn(k, on);
-            }
+        let on: &[(&str, bool)] = if self.buy {
+            &[("equip btm left", false), ("barandpoints", false), ("buytotals", true)]
+        } else {
+            &[("buytotals", false), ("largeshape", false), ("equip btm left", true)]
+        };
+        for &(name, on) in on {
+            Self::draw_named(screen, name, on);
         }
+    }
+
+    /// The start (`fe_charequip_start`, `0x1993D8`): the flavour's start;
+    /// the bars; the rows filled from the first; the item to select.
+    pub fn start(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen) -> Option<u8> {
+        self.start_flavour(screen);
         self.bar(screen);
         self.prospect(screen, 0);
         self.rows(ctx, w, screen, true, true)
     }
 
-    /// The focus moved (`0x19AA40`, then `fe_charequip_help` `0x19A7D0`):
-    /// `barandpoints`, `bolt01` and `points` hidden; on an item, the
-    /// `barandpoints` shown and `overbar2` at its change (else at 0); the
-    /// help by what is focused.
-    fn focused(&self, w: &Wardrobe, screen: &mut Screen) {
-        let Some(m) = screen.find_name(MENU) else { return };
-        for name in ["barandpoints", "bolt01", "points"] {
-            if let Some(k) = screen.find_name(name) {
-                screen.set_drawn(k, false);
-            }
+    /// The focus moved (`fe_charequip_focus` `0x19A9F0`): the flavour's,
+    /// then the help.
+    fn focused(&mut self, w: &Wardrobe, screen: &mut Screen) {
+        if screen.find_name(MENU).is_none() {
+            return;
         }
-        let (first, selected) = (usize::from(screen.menu(m).first), usize::from(screen.menu(m).selected));
-        let item = self.items.get(selected).copied();
-        let change = selected.checked_sub(first).and_then(|r| self.changes.get(r)).copied().unwrap_or(0);
+        if self.buy {
+            self.focus_buy(w, screen);
+        } else {
+            self.focus_equip(w, screen);
+        }
+        self.help(w, screen);
+    }
+
+    /// `fe_charequip_focus_equip` (`0x19AA40`): `barandpoints`, `bolt01`
+    /// and `points` hidden; on an item (flag 4, not a folder)
+    /// `barandpoints` shown, `overbar2` at its change (else at 0), and
+    /// once the icons archive is in, `bolt01` shown with the item's icon
+    /// (`fe_charequip_icon`, `0x19A0D0`).
+    fn focus_equip(&mut self, w: &Wardrobe, screen: &mut Screen) {
+        for name in ["barandpoints", "bolt01", "points"] {
+            Self::draw_named(screen, name, false);
+        }
+        let (first, selected) = Self::window(screen);
         let mut prospect = 0;
-        let mut help = "kT_HELPBuyItemInCTM";
-        if let Some(id) = item {
-            let flags = self.flags(w, id);
-            if flags & 0x20 != 0 {
-                help = "kT_FEHELPChooseCatContinue";
-            } else {
-                if flags & 4 != 0 {
-                    if let Some(k) = screen.find_name("barandpoints") {
-                        screen.set_drawn(k, true);
-                    }
-                    prospect = change;
+        if let Some(item) = self.items.get(selected).and_then(|&id| self.item(w, id))
+            && item.flags & 4 != 0
+            && item.flags & 0x20 == 0
+        {
+            Self::draw_named(screen, "barandpoints", true);
+            prospect = selected.checked_sub(first).and_then(|r| self.changes.get(r)).copied().unwrap_or(0);
+            if !item.icon.is_empty()
+                && self.icons_in
+                && let Some(k) = screen.find_name("bolt01")
+            {
+                screen.set_drawn(k, true);
+                self.pictures.push(Picture { id: ICON_TEXTURE, file: ICONS[usize::from(self.character).min(9)].to_string(), image: Some(item.icon.chars().take(4).collect()) });
+                if let ui::Data::Icon(i) = &mut screen.elements[k].data {
+                    i.loaded = Some(ICON_TEXTURE);
+                    i.texture = None;
                 }
-                help = if LIMIT < self.points + change { "kT_FEHELPRemoveItems" } else { "kT_FEYourCurrentOutfit" };
             }
         }
         self.prospect(screen, prospect);
-        if let Some(k) = screen.find_name("helptext") {
-            screen.set_text_key(k, name_hash(help));
-            screen.set_drawn(k, true);
+    }
+
+    /// `fe_charequip_focus_buy` (`0x19ABB0`): `largeshape` hidden, then on
+    /// an item with its preview in, shown with it; `2right` hidden, then on
+    /// an item (not a folder) its price.
+    fn focus_buy(&mut self, w: &Wardrobe, screen: &mut Screen) {
+        let (_, selected) = Self::window(screen);
+        let item = self.items.get(selected).and_then(|&id| self.item(w, id));
+        if let Some(k) = screen.find_name("largeshape") {
+            screen.set_drawn(k, false);
+            if item.is_some()
+                && let Some(t) = self.preview
+            {
+                if let ui::Data::Icon(i) = &mut screen.elements[k].data {
+                    i.loaded = Some(t);
+                    i.texture = None;
+                }
+                screen.set_drawn(k, true);
+            }
         }
+        if let Some(k) = screen.find_name("2right") {
+            screen.set_drawn(k, false);
+            if let Some(item) = item.filter(|i| i.flags & 0x20 == 0) {
+                screen.set_text_raw(k, &money_text(price(item), 0));
+                screen.set_drawn(k, true);
+            }
+        }
+    }
+
+    /// `fe_charequip_ask_preview` (`0x19A520`): the preview shown so far
+    /// given up; on an item with an icon, its preview's file
+    /// ([`preview_file`]) to be asked for after `delay` ticks (20 from the
+    /// focus).
+    fn ask_preview(&mut self, w: &Wardrobe, screen: &Screen, delay: i32) {
+        let Some(m) = screen.find_name(MENU) else { return };
+        self.preview = None;
+        let selected = usize::from(screen.menu(m).selected);
+        if let Some(item) = self.items.get(selected).and_then(|&id| self.item(w, id))
+            && !item.icon.is_empty()
+        {
+            self.preview_delay = delay;
+            self.preview_file = preview_file(ICONS[usize::from(self.character).min(9)], &item.icon);
+        }
+    }
+
+    /// `fe_charequip_help` (`0x19A7D0`): `helptext` shown with, past the
+    /// items, `kT_HELPBoughtMaxItems` (buying), `kT_HELPBuyItemInCTM`
+    /// (equipping outside the lodge) or `kT_HELPNoItemsCTM`; on a folder
+    /// `kT_FEHELPChooseCatContinue`; buying, `kT_129HELPSaveCashItem` when
+    /// the price is over the money, else `kT_FEHELPItemAvailBuy`;
+    /// equipping, `kT_FEHELPRemoveItems` when the row's change would go
+    /// over the limit, else `kT_FEYourCurrentOutfit`.
+    fn help(&self, w: &Wardrobe, screen: &mut Screen) {
+        let Some(k) = screen.find_name("helptext") else { return };
+        let (first, selected) = Self::window(screen);
+        let key = match self.items.get(selected).and_then(|&id| self.item(w, id)) {
+            None if self.buy => "kT_HELPBoughtMaxItems",
+            None if !self.lodge => "kT_HELPBuyItemInCTM",
+            None => "kT_HELPNoItemsCTM",
+            Some(i) if i.flags & 0x20 != 0 => "kT_FEHELPChooseCatContinue",
+            Some(i) if self.buy => {
+                if self.money < price(i) {
+                    "kT_129HELPSaveCashItem"
+                } else {
+                    "kT_FEHELPItemAvailBuy"
+                }
+            }
+            Some(_) => {
+                let change = selected.checked_sub(first).and_then(|r| self.changes.get(r)).copied().unwrap_or(NO_CHANGE);
+                if LIMIT < self.points + change { "kT_FEHELPRemoveItems" } else { "kT_FEYourCurrentOutfit" }
+            }
+        };
+        screen.set_text_key(k, name_hash(key));
+        screen.set_drawn(k, true);
     }
 
     /// An item's flags (its `+0x34`).
     fn flags(&self, w: &Wardrobe, id: i16) -> u32 {
-        w.bolt.as_ref().and_then(|b| b.item(self.character, id)).map_or(0, |i| i.flags)
+        self.item(w, id).map_or(0, |i| i.flags)
     }
 
-    /// `fe_charequip_event` (`0x199C60`) for the equip flavour, and the
-    /// item to select after it. Focus (1): the bars and the help. Chosen
-    /// (5) on row `r` (its value): a folder opened (one deeper, the
-    /// heading its name, its items, the rows from the first); an item
-    /// (flag 4) put on or taken off (`fe_charequip_toggle` `0x19BF20`: by
-    /// its state's bit 0x04, through `outfit_equip`, then `outfit_commit`)
-    /// when the points in use plus its change stay within the limit, the
-    /// points counted again, the rows filled again on the same item, the
-    /// bars. Back (6): from the top, the flow's back; in a folder, the
-    /// heading, items and rows of the one above (the depth itself goes down
-    /// in the menu's question 7, [`Equip::ask`]).
+    /// `fe_charequip_event` (`0x199C60`), and the item to select after it.
+    /// Focus (1): buying, the preview asked for; the focus. Chosen (5) on
+    /// row `r` (its value): a folder opened (one deeper, the heading its
+    /// name, its items, the rows from the first); an item (flag 4) bought
+    /// when the money covers its price (the buy popup, [`Done::Buy`]), or
+    /// put on or taken off (`fe_charequip_toggle` `0x19BF20`) when the
+    /// points in use plus its change stay within the limit, the points
+    /// counted again, the rows filled again on the same item, the bars.
+    /// Back (6): from the top, the flow's back; in a folder, the heading,
+    /// items and rows of the one above (the depth itself goes down in the
+    /// menu's question 7, [`Equip::ask`]).
     pub fn event(&mut self, ctx: &Ctx, w: &mut Wardrobe, screen: &mut Screen, element: usize, event: u32) -> (Done, Option<u8>) {
         match event {
             1 => {
+                if self.buy {
+                    self.ask_preview(w, screen, PREVIEW_DELAY);
+                }
                 self.focused(w, screen);
                 (Done::Stay, None)
             }
@@ -400,8 +709,18 @@ impl Equip {
                     let select = self.rows(ctx, w, screen, true, true);
                     return (Done::Stay, select);
                 }
+                if flags & 4 == 0 {
+                    return (Done::Stay, None);
+                }
+                if self.buy {
+                    let Some(item) = self.item(w, id) else { return (Done::Stay, None) };
+                    if price(item) <= self.money {
+                        return (Done::Buy { name: item.name.clone(), price: price(item), money: self.money }, None);
+                    }
+                    return (Done::Stay, None);
+                }
                 let change = self.changes.get(r).copied().unwrap_or(NO_CHANGE);
-                if flags & 4 == 0 || LIMIT < change + self.points || !self.toggle(w, screen) {
+                if LIMIT < change + self.points || !self.toggle(w, screen) {
                     return (Done::Stay, None);
                 }
                 self.points = w.points(self.character);
@@ -439,25 +758,44 @@ impl Equip {
         true
     }
 
-    /// The menu's questions (`0x199F58`, `+0xA4`): 1 may it stop on
-    /// `index` (the first always, any while the list is empty, else those
-    /// in the list); 2 and 3 (scrolled) the rows filled again; 6 (chosen)
-    /// the thread and the item's sound, or the menu's (0x110) on an empty
-    /// row or an item that would go over the limit; 7 (back) one folder up
-    /// when in one (1), else 0x101; 8 and 9 the thread; the rest 0x101.
-    pub fn ask(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen, n: u32, index: u8) -> u32 {
-        match n {
+    /// `fe_charequip_switch` (`0x19A408`, the lodge's Square): the other
+    /// flavour, its start, `btext5` the first one's title; back at the top,
+    /// the heading, items and rows from the first.
+    fn switch(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen) -> Option<u8> {
+        self.buy = !self.buy;
+        self.start_flavour(screen);
+        if let Some(k) = screen.find_name("btext5") {
+            screen.set_text_key(k, Self::title(!self.buy));
+        }
+        self.folders = vec![ROOT];
+        self.heading(w, screen, ROOT);
+        self.fill(w, ROOT);
+        self.rows(ctx, w, screen, true, true)
+    }
+
+    /// The menu's questions (`fe_charequip_query` `0x199F58`, `+0xA4`, a
+    /// jump table at `0x4604D0`), with the item to select after it: 1 may
+    /// it stop on `index` (the first always, any while the list is empty,
+    /// else those in the list); 2 and 3 (scrolled) the rows filled again;
+    /// 6 (chosen) the item's thread and sound (0x101), or the menu's sound
+    /// (0x110) on a row past the list or, equipping, on an item that would
+    /// go over the limit (buying always 0x101: the price test's result is
+    /// dropped); 7 (back) one folder up when in one (1), else 0x101; 8
+    /// (Square) in the lodge the flavours switched (0x101), else the thread;
+    /// 9 the thread; the rest 0x101.
+    pub fn ask(&mut self, ctx: &Ctx, w: &Wardrobe, screen: &mut Screen, n: u32, index: u8) -> (u32, Option<u8>) {
+        let r = match n {
             1 => u32::from(index == 0 || self.items.is_empty() || usize::from(index) < self.items.len()),
             2 | 3 => {
                 self.rows(ctx, w, screen, false, false);
                 1
             }
             6 => {
-                let Some(m) = screen.find_name(MENU) else { return 0x101 };
+                let Some(m) = screen.find_name(MENU) else { return (0x101, None) };
                 let (first, selected) = (usize::from(screen.menu(m).first), usize::from(screen.menu(m).selected));
-                let Some(&id) = self.items.get(selected) else { return 0x110 };
-                if self.flags(w, id) & 0x20 != 0 {
-                    return 0x101;
+                let Some(&id) = self.items.get(selected) else { return (0x110, None) };
+                if self.flags(w, id) & 0x20 != 0 || self.buy {
+                    return (0x101, None);
                 }
                 let change = selected.checked_sub(first).and_then(|r| self.changes.get(r)).copied().unwrap_or(NO_CHANGE);
                 if LIMIT < change + self.points { 0x110 } else { 0x101 }
@@ -470,23 +808,87 @@ impl Equip {
                     0x101
                 }
             }
+            8 if self.lodge => return (0x101, self.switch(ctx, w, screen)),
             8 | 9 => 0x100,
             _ => 0x101,
-        }
+        };
+        (r, None)
     }
 
     /// The update after the input (`0x199970`): `loading text` shown while
-    /// the rider view's model isn't in (its `+0xCC8`); the port has no
-    /// view, taken as in.
-    pub fn update(&self, screen: &mut Screen) {
+    /// the rider view's model isn't in (the port has no view: taken as in);
+    /// the icons archive in once (`+0xA60`; the port's at once), then the
+    /// focus again; buying, the preview's tick (`fe_charequip_preview_tick`
+    /// `0x19A670`: the delay counted down and the file asked for at 0; once
+    /// in, uploaded as the preview and the focus again).
+    pub fn update(&mut self, w: &Wardrobe, screen: &mut Screen) {
         if let Some(k) = screen.find_name("loading text") {
             screen.set_drawn(k, false);
         }
+        if !self.icons_in {
+            self.icons_in = true;
+            self.focused(w, screen);
+        }
+        if !self.buy {
+            return;
+        }
+        if self.preview_delay < 1 {
+            if self.preview_asked {
+                // The game's loads are done by the next tick.
+                self.preview = Some(PREVIEW_TEXTURE);
+                self.preview_asked = false;
+                self.focused(w, screen);
+            }
+        } else {
+            self.preview_delay -= 1;
+            if self.preview_delay == 0 {
+                self.pictures.push(Picture { id: PREVIEW_TEXTURE, file: self.preview_file.clone(), image: None });
+                self.preview_asked = true;
+                self.preview_delay = -1;
+            }
+        }
+    }
+
+    /// `fe_charequip_child_news` (`0x1998A8`) on a child closing (0x16):
+    /// the buy popup (id 7) answered Yes: the item bought
+    /// (`fe_charequip_buy` `0x19BEB8`: `bolt_unlock(…, item, 1)`, the money
+    /// left kept), `1right` the money, the item out of the list
+    /// (`fe_charequip_remove_item` `0x19B490`: the menu's first at most the
+    /// count less 6, its selection at most the count less 1, its count
+    /// left as it was) and the rows filled again. True when bought.
+    pub fn bought(&mut self, ctx: &Ctx, w: &mut Wardrobe, screen: &mut Screen) -> (bool, Option<u8>) {
+        let Some(m) = screen.find_name(MENU) else { return (false, None) };
+        let selected = usize::from(screen.menu(m).selected);
+        let Some(&id) = self.items.get(selected) else { return (false, None) };
+        self.money = w.unlock(self.character, id, true);
+        if let Some(k) = screen.find_name("1right") {
+            screen.set_text_raw(k, &money_text(self.money, 0));
+        }
+        self.items.remove(selected);
+        let n = self.items.len() as i32;
+        let menu = screen.menu_mut(m);
+        menu.first = (i32::from(menu.first).min(n - 6)).max(0) as u8;
+        menu.selected = (i32::from(menu.selected).min(n - 1)).max(0) as u8;
+        (true, self.rows(ctx, w, screen, false, true))
     }
 
     /// The record's states for the profile.
     pub fn states(&self, w: &Wardrobe) -> Vec<(i16, u16)> {
         w.states(self.character).to_vec()
+    }
+
+    /// The pictures asked for since last taken.
+    pub fn take_pictures(&mut self) -> Vec<Picture> {
+        std::mem::take(&mut self.pictures)
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.folders.last() == Some(&ROOT)
+    }
+
+    /// Whether the folder open is the boards' (the rider view's mode 3).
+    pub fn in_boards(&self) -> bool {
+        self.folders.last() == Some(&BOARDS)
     }
 }
 
@@ -534,5 +936,12 @@ mod tests {
         assert_eq!(money_text(12_345, 1), "12 345 $");
         assert_eq!(money_text(999, 2), "$ 999");
         assert_eq!(money_text(0, 0), "$ 0");
+    }
+
+    /// The preview's file beside the icons archive.
+    #[test]
+    fn preview_files() {
+        assert_eq!(preview_file(ICONS[0], "i044"), "data/char/mobytxp.big|moby_icon_044.ssh");
+        assert_eq!(preview_file(ICONS[2], "i365"), "data/char/allegtxp.big|arielle_icon_365.ssh");
     }
 }

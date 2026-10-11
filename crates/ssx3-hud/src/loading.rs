@@ -328,6 +328,21 @@ impl LoadScreen {
         Some(LoadScreen { screen })
     }
 
+    /// The lodge's two loading states, each one screen with its thread 0
+    /// and the load printed into `%` (`gameload_outlodge_transition_in`
+    /// `0x2453A8`, as the others): going out of the lodge to the mountain,
+    /// `cGameLoadStateOutLodge` (`gameload_outlodge_setup` `0x245338`,
+    /// `118loadoutlodge`; `gameloadscreen_load` when gp−0x1718 is set), or
+    /// into it, `cFELoadStateInLodge` (`feload_inlodge_setup` `0x245A60`,
+    /// `117loadinlodge`; `feload_load` when the front end resumes at the
+    /// lodge, gp−0x172C = 39).
+    pub fn lodge(ctx: &Ctx, out: bool) -> Option<LoadScreen> {
+        let data = ctx.lui.screen(if out { "118loadoutlodge" } else { "117loadinlodge" })?;
+        let mut screen = Screen::new(ctx, &data);
+        screen.play(0, false);
+        Some(LoadScreen { screen })
+    }
+
     /// cFELoadHintState's setup (`0x245660`): `101QPMPHints` with its thread
     /// 0; the hint after `hints` (gp−0x4D8: the next is its + 1, 12 passed
     /// over), its title and body by key (`kT_FEHINTTitle%d`,

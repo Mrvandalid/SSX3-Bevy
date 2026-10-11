@@ -154,6 +154,34 @@ impl Career {
         }
     }
 
+    /// The lodge's purchases for `character` (profile 0, made a new career
+    /// under `name` if there's none yet): its money (`econ_spend`) and,
+    /// for attributes, its stats (`econ_buy_stat`); `--save`'s card
+    /// written as the outfit's is.
+    pub fn set_purchase(&mut self, name: &str, character: usize, money: i32, stats: Option<[i32; 7]>) {
+        let Some(p) = self.profile(name) else { return };
+        let c = character.min(9);
+        p.set_money(c, money);
+        if let Some(s) = stats {
+            p.set_stats(c, s.map(|v| v.clamp(0, 255) as u8));
+        }
+        if let Some(path) = &self.path
+            && let Err(e) = self.card.save(path)
+        {
+            warn!("--save {}: {e}", path.display());
+        }
+    }
+
+    /// The front end's view of the career for `character`: its stats (a new
+    /// career's without a profile), its record's `+0x27C` (0x11 new).
+    pub fn front_end(&self, character: usize) -> ([i32; 7], u32) {
+        let c = character.min(9);
+        match &self.card.profile {
+            Some(p) => (p.stats(c).map(i32::from), p.last_place_raw(c)),
+            None => (self.tables.as_ref().map_or([5; 7], |t| t.stats[c].map(i32::from)), 0x11),
+        }
+    }
+
     /// The profile's freestyle difficulty for `character`
     /// (`newplayer_difficulty(0)`, `+0x284`), which the trick events' AI
     /// scores read; none without a profile.

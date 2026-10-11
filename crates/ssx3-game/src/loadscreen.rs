@@ -60,6 +60,10 @@ pub struct Loading {
     /// To a race (PreGameLoad, cGameLoadScreen), else back to the front
     /// end (PreFELoad, FELoad).
     to_race: bool,
+    /// The lodge's way: to a race out of it (gp−0x1718, which
+    /// `gameloadscreen_load` reads and clears), or back into it (the front
+    /// end's resume 39, which `feload_load` reads).
+    lodge: bool,
     mode: Mode,
     /// A next mode asked for (`game_set_next_mode`).
     next: bool,
@@ -82,6 +86,7 @@ impl Loading {
     fn new(to_race: bool) -> Loading {
         Loading {
             to_race,
+            lodge: false,
             mode: Mode::Pre { leaving: false },
             next: false,
             switch: Switch::default(),
@@ -105,6 +110,17 @@ impl Loading {
     /// `race_leave`'s way back: PreFELoad first.
     pub fn to_front_end() -> Loading {
         Loading::new(false)
+    }
+
+    /// The lodge's Return to Game: PreGameLoadScreen, then
+    /// `cGameLoadStateOutLodge`.
+    pub fn out_of_lodge() -> Loading {
+        Loading { lodge: true, ..Loading::new(true) }
+    }
+
+    /// The lodge overlay's Yes: PreFELoad, then `cFELoadStateInLodge`.
+    pub fn into_lodge() -> Loading {
+        Loading { lodge: true, ..Loading::new(false) }
     }
 }
 
@@ -184,9 +200,12 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
             0
         })
     };
-    let screen = if loading.to_race && mode == 0 && !matches!(fe.kind, 5 | 6) {
-        // `gameloadscreen_load`: World Circuit outside the challenges (and
-        // not out of the lodge, gp−0x1718, which the port hasn't),
+    let screen = if loading.lodge {
+        // `gameloadscreen_load` out of the lodge (gp−0x1718),
+        // `feload_load` into it (the resume 39).
+        LoadScreen::lodge(&ctx, loading.to_race)
+    } else if loading.to_race && mode == 0 && !matches!(fe.kind, 5 | 6) {
+        // `gameloadscreen_load`: World Circuit outside the challenges,
         // cGameLoadStateConquer: the controller layout, player 0's default
         // configuration (the port has no other).
         LoadScreen::conquer(&ctx, false)
