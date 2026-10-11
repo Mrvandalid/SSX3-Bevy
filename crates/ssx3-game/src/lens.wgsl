@@ -1,11 +1,11 @@
 // The sun, its lens flares and the light glows (`lens.rs`;
 // docs/code/effects.md, "The sun, glows and lens flares"): sprites laid out
-// on the CPU in the game's 512 x 512 frame. A sprite read back
-// (`lensfx_visibility`) takes its alpha x the fraction of its test
-// rectangle's frame pixels where the scene's depth is no nearer than its
-// point; one not read back (a far glow) is drawn where it is no farther
-// than the scene (ZTST GEQUAL). The texture MODULATEd by the vertex colour
-// (texel * colour >> 7), added Cs * As >> 7 + Cd (ALPHA_1 mode 7).
+// on the CPU in the game's 512 x 512 frame. A sprite read back takes its
+// alpha x its visibility as the last frame's read left it (`read_back`, after the
+// frame: `lensfx_after_frame` with `lensfx_visibility`); one not read back
+// (a far glow) is drawn where it is no farther than the scene (ZTST
+// GEQUAL). The texture MODULATEd by the vertex colour (texel * colour >> 7),
+// added Cs * As >> 7 + Cd (ALPHA_1 mode 7).
 
 struct View {
     clip_from_world: mat4x4<f32>,
@@ -15,17 +15,38 @@ struct View {
     texels: vec4<f32>,
 }
 
+#ifdef MULTISAMPLED
+alias Depth = texture_depth_multisampled_2d;
+#else
+alias Depth = texture_depth_2d;
+#endif
+
+// A read-back: the test and read rectangles in frame pixels (a test 0 wide
+// writes 0: the sun off the screen), the point (Bevy metres) and the slot.
+struct Read {
+    test: vec4<f32>,
+    rect: vec4<f32>,
+    point: vec3<f32>,
+    slot: f32,
+}
+
 @group(0) @binding(0) var<uniform> view: View;
+
+#ifdef READ
+// The read-back's stage.
+@group(0) @binding(1) var read_depth: Depth;
+@group(0) @binding(2) var<storage, read> reads: array<Read>;
+@group(0) @binding(3) var<storage, read_write> visibility: array<f32>;
+#else
+// The vertex and fragment stages: the visibilities, the art and the depth.
+@group(0) @binding(1) var<storage, read> seen: array<f32>;
 @group(1) @binding(0) var lens_texture: texture_2d<f32>;
 @group(1) @binding(1) var sun1_texture: texture_2d<f32>;
 @group(1) @binding(2) var sun2_texture: texture_2d<f32>;
 @group(1) @binding(3) var shal_texture: texture_2d<f32>;
 @group(1) @binding(4) var mhal_texture: texture_2d<f32>;
 @group(1) @binding(5) var art_sampler: sampler;
-#ifdef MULTISAMPLED
-@group(1) @binding(6) var depth_texture: texture_depth_multisampled_2d;
-#else
-@group(1) @binding(6) var depth_texture: texture_depth_2d;
+@group(1) @binding(6) var depth_texture: Depth;
 #endif
 
 struct Vertex {
@@ -35,12 +56,9 @@ struct Vertex {
     // The alpha's two factors, around the visibility.
     @location(3) alpha: vec2<f32>,
     @location(4) texture: f32,
-    // 1: read back; 0: depth-tested at its point.
-    @location(5) mode: f32,
-    // The test and read rectangles (x, y, w, h) in frame pixels.
-    @location(6) test: vec4<f32>,
-    @location(7) read: vec4<f32>,
-    @location(8) point: vec3<f32>,
+    // The visibility's slot; below 0, depth-tested at its point.
+    @location(5) slot: f32,
+    @location(6) point: vec3<f32>,
 }
 
 struct Out {
@@ -53,26 +71,27 @@ struct Out {
     @location(4) depth: f32,
 }
 
+#ifdef READ
 // The scene's depth under a frame pixel: the port's texel at its centre.
 fn scene_depth(x: i32, y: i32) -> f32 {
     var origin = vec2<f32>(0.0);
-    var size = vec2<f32>(textureDimensions(depth_texture));
+    var size = vec2<f32>(textureDimensions(read_depth));
     if view.texels.z > 0.0 {
         origin = view.texels.xy;
         size = view.texels.zw;
     }
     let at = (vec2<f32>(f32(x), f32(y)) + 0.5 - view.frame_view.xy) / view.frame_view.zw;
     let texel = vec2<i32>(origin + at * size);
-    return textureLoad(depth_texture, texel, 0);
+    return textureLoad(read_depth, texel, 0);
 }
 
 // `lensfx_visibility`: the read rectangle's pixels inside the test one are
 // counted, those where the scene is no nearer than the point seen; all of
 // the test rectangle on the screen gives seen / total, else what lies beyond
 // half its area, held at 0.
-fn visibility(test: vec4<f32>, read: vec4<f32>, depth: f32) -> f32 {
+fn measure(test: vec4<f32>, rect: vec4<f32>, depth: f32) -> f32 {
     let t = vec4<i32>(test);
-    let r = vec4<i32>(read);
+    let r = vec4<i32>(rect);
     var total = 0.0;
     var seen = 0.0;
     for (var y = r.y; y < r.y + r.w; y++) {
@@ -93,6 +112,22 @@ fn visibility(test: vec4<f32>, read: vec4<f32>, depth: f32) -> f32 {
     return max((seen - half) / half, 0.0);
 }
 
+// `lensfx_after_frame`: each read into its slot, for the next frame.
+@compute @workgroup_size(64)
+fn read_back(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= arrayLength(&reads)) {
+        return;
+    }
+    let r = reads[id.x];
+    var v = 0.0;
+    if (r.test.z > 0.0) {
+        let clip = view.clip_from_world * vec4<f32>(r.point, 1.0);
+        v = measure(r.test, r.rect, clip.z / clip.w);
+    }
+    visibility[u32(r.slot)] = v;
+}
+#else
+
 @vertex
 fn vertex(v: Vertex) -> Out {
     var out: Out;
@@ -101,11 +136,10 @@ fn vertex(v: Vertex) -> Out {
     out.rgb = v.rgb;
     out.texture = v.texture;
     let clip = view.clip_from_world * vec4<f32>(v.point, 1.0);
-    let depth = clip.z / clip.w;
     var a = v.alpha.x * v.alpha.y;
-    out.depth = depth;
-    if (v.mode > 0.5) {
-        a = v.alpha.x * visibility(v.test, v.read, depth) * v.alpha.y;
+    out.depth = clip.z / clip.w;
+    if (v.slot >= 0.0) {
+        a = v.alpha.x * seen[u32(v.slot)] * v.alpha.y;
         out.depth = -1.0;
     }
     // The renderer's byte: x 128 truncated, the low byte kept.
@@ -139,3 +173,4 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let add = min(floor(rgb * a / 128.0), vec3<f32>(255.0));
     return vec4<f32>((add / 255.0), 0.0);
 }
+#endif
