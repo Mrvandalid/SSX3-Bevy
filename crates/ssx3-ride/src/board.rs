@@ -840,15 +840,26 @@ pub struct Predictor {
 }
 
 /// A step of the flight (`air_substep`, `0x1139A0`, 1/60 s): the position
-/// takes the velocity, which loses 1/300 of its horizontal part and gains
-/// gravity (weaker while rising), held to the speed cap; its speed.
+/// takes the velocity × 0.016666668, which then gains its horizontal part
+/// × −0.0033333336 (a drag of 1/300 a step) and gravity, −14.166667 a step
+/// while rising, −31.666668 falling (850 and 1,900 cm/s²), held to the
+/// speed cap; its speed. In the EE's arithmetic (VU0 macro ops and the
+/// FPU, both rounding toward zero, [`crate::fpu`]): over a flight of a few
+/// seconds rounding to nearest moves the search's segments by centimetres,
+/// enough to miss what the game's meets (Metro City's flight at 4110, a
+/// car's edge 21 cm above the snow; `docs/traces.md`).
 fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning) -> f32 {
-    *pos += *vel / 60.0;
-    let g = if vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
-    *vel += Vec3::new(-vel.x * t.air_drag, -vel.y * t.air_drag, -g) / 60.0;
-    let speed = vel.length();
-    if speed > t.speed_cap {
-        *vel *= t.speed_cap / speed;
+    use crate::fpu::{add, chop, mul};
+    let step = 0.016_666_668;
+    *pos = Vec3::new(add(pos.x, mul(vel.x, step)), add(pos.y, mul(vel.y, step)), add(pos.z, mul(vel.z, step)));
+    let drag = -0.003_333_333_6;
+    let g = if 0.0 < vel.z { -14.166_667 } else { -31.666_668 };
+    *vel = Vec3::new(add(vel.x, mul(vel.x, drag)), add(vel.y, mul(vel.y, drag)), add(vel.z, g));
+    let squared = add(add(mul(vel.x, vel.x), mul(vel.y, vel.y)), mul(vel.z, vel.z));
+    let speed = chop(f64::from(squared).sqrt());
+    if t.speed_cap < speed {
+        let s = chop(f64::from(t.speed_cap) / f64::from(speed));
+        *vel = Vec3::new(mul(vel.x, s), mul(vel.y, s), mul(vel.z, s));
         return t.speed_cap;
     }
     speed
