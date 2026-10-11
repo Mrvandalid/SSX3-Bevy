@@ -884,6 +884,10 @@ fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning) -> f32 {
 /// drag and gravity, then held to the speed cap (3,333.33 cm/s), which a
 /// tumble falling from high reaches (trace 13 at 3323).
 fn flight_velocity(vel: &mut Vec3, t: &Tuning, dt: f32) {
+    if dt == 1.0 / 60.0 {
+        flight_substep(&mut Vec3::ZERO, vel, t);
+        return;
+    }
     let g = if vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
     *vel += Vec3::new(-vel.x * t.air_drag, -vel.y * t.air_drag, -g) * dt;
     let speed = vel.length();
@@ -2686,7 +2690,8 @@ impl Board {
             self.predictor.step(dt, world, t, start, moved);
             self.sync_prediction();
             self.tumble_orient(dt);
-            self.pos = start + moved * dt;
+            // `air_substep`'s place, rounded toward zero.
+            self.pos = crate::fpu::add3(start, crate::fpu::scale3(moved, dt));
         }
         // The body against the world comes in the post-step, after the
         // tick's pose (`tumble_post`).
