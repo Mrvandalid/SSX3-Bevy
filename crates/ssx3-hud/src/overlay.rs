@@ -297,6 +297,10 @@ pub enum Request {
     /// The replay's buttons read (`0x26F8B0` with 0): the replay menu's
     /// input with its popup closed.
     ReplayButtons,
+    /// The replay menu's Save replay: the replay saved to the memory card
+    /// (overlays 18 and 19, `119Save Replay`, which the port doesn't show:
+    /// the first free replay file, `docs/deviations.md`).
+    ReplaySave,
 }
 
 #[derive(Debug, Clone)]
@@ -1223,6 +1227,7 @@ impl Overlays {
                 }
                 Some(0) => {
                     self.requests.push(Request::ReplayStop);
+                    self.requests.push(Request::ReplaySave);
                     self.ops.push(Op::Open(0x12));
                     self.game_states.pop();
                 }

@@ -732,7 +732,7 @@ pub fn tick(
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, ..Default::default() };
+    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, ..Default::default() };
     let status = match stream.as_deref_mut() {
         Some(s) => change_status(s, status),
         None => status,
@@ -1103,7 +1103,7 @@ pub fn tick(
             // The replay's: `crate::game_replay` after this tick (the race's
             // reset and the countdown's enter reset it too).
             ssx3_hud::flow::Event::Countdown => hud.replay_events.push(e),
-            ssx3_hud::flow::Event::ReplayEnd | ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons => hud.replay_events.push(e),
+            ssx3_hud::flow::Event::ReplayEnd | ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons | ssx3_hud::flow::Event::ReplaySave => hud.replay_events.push(e),
             ssx3_hud::flow::Event::Decay => ride.race.decay_rivalries(),
             // Leaving the race (`race_leave`): the race taken down and the
             // front end entered again through PreFELoad and FELoad

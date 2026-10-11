@@ -92,6 +92,9 @@ pub struct Career {
     /// which the options' screen position popup sets (not applied to the
     /// picture: `docs/deviations.md`).
     pub screen_pos: (i8, i8),
+    /// A replay file the load replay read (`replay_load_saved`'s buffer),
+    /// for the game the front end starts next to watch.
+    pub replay: Option<ssx3_save::replay::ReplayFile>,
 }
 
 impl FromWorld for Career {
@@ -138,6 +141,7 @@ impl FromWorld for Career {
             slot_name: None,
             cheat_character: 0,
             screen_pos: (0, 0),
+            replay: None,
         };
         career.startup_load();
         career
@@ -749,7 +753,12 @@ impl Career {
     /// (its title's word, `mc_set_title`).
     pub fn card_view(&self, strings: &ssx3_hud::ui::Strings) -> ssx3_hud::memcard::CardView {
         let title = strings.get(ssx3_formats::lui::name_hash("kT_OVGameOptions")).unwrap_or("Game Options").to_string();
-        ssx3_hud::memcard::CardView { profiles: std::array::from_fn(|i| self.card.files[i].as_ref().map(|p| p.name.clone())), settings: self.card.global.as_ref().map(|_| title) }
+        let replay = strings.get(ssx3_formats::lui::name_hash("kT_MEMFileNameReplay")).unwrap_or("Replay").to_string();
+        ssx3_hud::memcard::CardView {
+            profiles: std::array::from_fn(|i| self.card.files[i].as_ref().map(|p| p.name.clone())),
+            settings: self.card.global.as_ref().map(|_| title),
+            replays: std::array::from_fn(|i| self.card.replays[i].as_ref().map(|_| replay.clone())),
+        }
     }
 
     /// The memory card screens' work, at once on the card (`--save`'s file
@@ -804,6 +813,21 @@ impl Career {
             Job::Load { bind: Bind::Settings, .. } => {
                 self.load_settings();
                 return;
+            }
+            // A replay read (`replay_load_saved`'s buffer) for the game the
+            // front end starts next.
+            Job::Load { bind: Bind::Replay, slot } => {
+                self.replay = self.card.replays.get(slot).and_then(|f| f.as_deref()).and_then(ssx3_save::replay::ReplayFile::from_card);
+                if self.replay.is_none() {
+                    warn!("the load replay: file {slot} isn't a replay");
+                }
+                return;
+            }
+            Job::Delete { bind: Bind::Replay, slot } => {
+                if let Some(f) = self.card.replays.get_mut(slot) {
+                    *f = None;
+                }
+                self.card.replay_dates[slot.min(ssx3_save::replay::REPLAY_FILES - 1)] = None;
             }
             _ => return,
         }

@@ -24,8 +24,9 @@
 
 use bevy::prelude::*;
 use ssx3_ride::board::Input;
-use ssx3_ride::game_replay::{Buttons, Host, Replay};
+use ssx3_ride::game_replay::{Buttons, Host, Replay, Saved, runs_from_bytes, runs_to_bytes};
 use ssx3_ride::trick::TrickInput;
+use ssx3_save::replay::{NO_FRAME, ReplayFile, ReplaySetup, SavedFrame, StartFrame};
 
 use crate::mode::RaceApp;
 
@@ -68,6 +69,42 @@ struct Keys {
     down: bool,
 }
 
+/// A saved replay to watch (the load replay's, gp−0x1EC8 set): the race is
+/// built from its set-up and run to the recording's start, where the file
+/// takes over ([`install`]).
+#[derive(Resource, Default)]
+pub(crate) struct Watch(pub(crate) Option<ReplayFile>);
+
+/// `--watch <n>`: the card's (`--save`'s) replay file `n` watched, as the
+/// load replay starts it (`crate::frontend`'s `start_race`); false when
+/// there is none to watch.
+pub(crate) fn watch_from_args(args: &crate::Args, commands: &mut Commands) -> bool {
+    let Some(n) = args.watch else { return false };
+    let Some(path) = &args.save else {
+        warn!("--watch: needs --save's card file");
+        return false;
+    };
+    let card = match ssx3_save::Card::load(std::path::Path::new(path)) {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("--watch: {path}: {e}");
+            return false;
+        }
+    };
+    let Some(file) = card.replays.get(n).and_then(|f| f.as_deref()).and_then(ReplayFile::from_card) else {
+        warn!("--watch: the card has no replay {n}");
+        return false;
+    };
+    let Some(s) = ReplaySetup::from_bytes(&file.back_end) else {
+        warn!("--watch: replay {n}'s set-up doesn't read");
+        return false;
+    };
+    info!("watching replay {n}: location {:?}, {:?}", s.location, s.rider);
+    commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, frontend: s.frontend, arrive: false });
+    commands.insert_resource(Watch(Some(file)));
+    true
+}
+
 pub(crate) struct GameReplayPlugin;
 
 impl Plugin for GameReplayPlugin {
@@ -78,11 +115,29 @@ impl Plugin for GameReplayPlugin {
     }
 }
 
+impl GameReplay {
+    /// `replay_manual_cam_views` (`0x26F7A0`): paused (state 3), the views
+    /// updated this tick when `ReplayCycleCamera` was pressed, or on the
+    /// Manual camera (0xB) when any of the free camera's inputs (0x30–0x33)
+    /// is off centre.
+    pub(crate) fn manual_views(&self, i: &Input, k: &TrickInput) -> bool {
+        let r = &self.replay;
+        if r.state != 3 {
+            return false;
+        }
+        let manual = ssx3_ride::game_replay::CAMERAS[r.camera] == 0x0B;
+        let sticks = i.steer != 0.0 || k.flip != 0.0 || k.adjust[1] != 0.0 || k.press != [0.0; 2];
+        self.taken.triangle || (manual && sticks)
+    }
+}
+
 /// The game a replay saves and restores, and its cameras.
 struct Game<'a> {
     ride: &'a mut crate::ride::Ride,
     scripts: Option<&'a mut crate::world::WorldScripts>,
     sounds: Vec<u32>,
+    /// The replay's music started (true) or stopped, in order.
+    music: Vec<bool>,
 }
 
 impl Host<Snapshot> for Game<'_> {
@@ -148,6 +203,14 @@ impl Host<Snapshot> for Game<'_> {
     fn sound(&mut self, id: u32) {
         self.sounds.push(id);
     }
+
+    fn music_start(&mut self) {
+        self.music.push(true);
+    }
+
+    fn music_stop(&mut self) {
+        self.music.push(false);
+    }
 }
 
 /// The replay buttons each frame, latched for the next tick (held: Circle
@@ -197,10 +260,14 @@ fn buttons(k: &Keys) -> Buttons {
 /// game-state word holds the world (the pause menu, the replay menu's
 /// popup); the finish's request (`replay_finish` from the finish state's
 /// entry, `0x26F778`) first. Then the replay menu's view of it.
-pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>) {
+pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, watch: Option<ResMut<Watch>>, mut music: Option<ResMut<crate::race_music::RaceMusic>>) {
     let (Some(mut replay), Some(mut ride), Some(mut hud)) = (replay, ride, hud) else { return };
     if trace.is_some() {
         return;
+    }
+    let mut watch = watch.filter(|w| w.0.is_some());
+    if watch.is_some() {
+        hud.flow.watching = true;
     }
     let keys = take_keys(&mut replay, &hud);
     replay.taken = keys;
@@ -212,8 +279,17 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     if hud.flow.state == 5 {
         replay.replay.finish();
     }
-    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), sounds: Vec::new() };
+    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), sounds: Vec::new(), music: Vec::new() };
     replay.replay.tick(&mut game, buttons(&keys));
+    // The recording's first frame just taken: a saved replay takes over.
+    if let Some(w) = watch.as_mut()
+        && replay.replay.state == 0
+        && replay.replay.rec_tick == 1
+        && let Some(file) = w.0.take()
+    {
+        install(&mut replay.replay, &mut game, &file);
+        hud.flow.watch_replay();
+    }
     // Where your rider is as the recording's tick k begins, recorded and
     // played back (a check that a play-back runs the race again).
     let r = &replay.replay;
@@ -229,6 +305,9 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     }
     let sounds = std::mem::take(&mut game.sounds);
     hud.flow.overlays.sounds.extend(sounds);
+    if let Some(m) = music.as_deref_mut() {
+        m.calls.extend(game.music.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
+    }
 }
 
 /// What the replay menu reads of the replay and the keys.
@@ -247,10 +326,10 @@ fn view(r: &Replay<Snapshot, Word>, hud: &mut crate::hud::GameHud, k: &Keys) {
 /// order (the race's reset and the countdown's enter reset it, the
 /// countdown's restarts it: `0x26EF50`, `0x26F4E0`); the replay camera's
 /// return to the chosen after 10 s (`cam_ctrl_update`'s end).
-fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>) {
+fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, mut career: Option<ResMut<crate::save::Career>>, setup: Option<Res<crate::mode::RaceSetup>>, mut music: Option<ResMut<crate::race_music::RaceMusic>>) {
     let (Some(mut replay), Some(mut ride), Some(mut hud)) = (replay, ride, hud) else { return };
     let keys = std::mem::take(&mut replay.taken);
-    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), sounds: Vec::new() };
+    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), sounds: Vec::new(), music: Vec::new() };
     let r = &mut replay.replay;
     for e in std::mem::take(&mut hud.replay_events) {
         use ssx3_hud::flow::Event;
@@ -268,6 +347,11 @@ fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ri
             Event::ReplayButtons => {
                 r.buttons(&mut game, buttons(&keys));
             }
+            Event::ReplaySave => {
+                if let (Some(career), Some(setup)) = (career.as_deref_mut(), setup.as_deref()) {
+                    save(r, game.ride, setup, career);
+                }
+            }
             _ => {}
         }
     }
@@ -279,4 +363,74 @@ fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ri
     }
     let sounds = std::mem::take(&mut game.sounds);
     hud.flow.overlays.sounds.extend(sounds);
+    if let Some(m) = music.as_deref_mut() {
+        m.calls.extend(game.music.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
+    }
+}
+
+/// `replay_load_saved` (`0x271480`) at the recording's start: the file's
+/// start frame laid over the race run again to it (its random numbers,
+/// rivalries and stats: the port's frame isn't the game's whole state),
+/// that state the replay's first frame (the later ones aren't kept: played
+/// again from it), the channels filled; state 8, which starts it paused.
+fn install(r: &mut Replay<Snapshot, Word>, game: &mut Game, file: &ReplayFile) {
+    let Some(first) = file.frames.first() else {
+        warn!("the saved replay has no frame");
+        return;
+    };
+    match StartFrame::from_bytes(&first.data) {
+        Some(start) => {
+            if !start.apply(&mut game.ride.race) {
+                warn!("the saved replay: the riders don't stand where the recording's did; it will part");
+            }
+        }
+        None => warn!("the saved replay's first frame doesn't read"),
+    }
+    let saved = Saved::<Word> {
+        key_every: file.key_every,
+        held: file.held,
+        rec_tick: file.rec_tick,
+        last: file.last,
+        frames: vec![first.tick],
+        channels: file.channels.iter().map(|c| c.as_ref().and_then(|(_, b)| runs_from_bytes(b))).collect(),
+    };
+    let state = game.save();
+    r.load_saved(saved, vec![state]);
+    info!("the saved replay installed: {} ticks", file.last);
+}
+
+/// The replay menu's Save replay (overlays 18 and 19 in the game, which the
+/// port doesn't show): the replay as its save writes it (`0x270DD0`) into
+/// the card's first free replay file (else the first), dated, the card
+/// written.
+fn save(r: &Replay<Snapshot, Word>, ride: &crate::ride::Ride, setup: &crate::mode::RaceSetup, career: &mut crate::save::Career) {
+    let players = if r.channels[1].is_empty() { 1 } else { 2 };
+    let s = r.saved(players);
+    let frames = r.frames().iter().filter(|f| s.frames.contains(&f.tick));
+    let file = ReplayFile {
+        key_every: s.key_every,
+        held: s.held,
+        rec_tick: s.rec_tick,
+        last: s.last,
+        players: players as u32,
+        race_words: [0; 2],
+        frames: frames.enumerate().map(|(k, f)| SavedFrame { size: 0, tick: f.tick, data: if k == 0 { StartFrame::of(&f.state.race).to_bytes() } else { NO_FRAME.to_vec() } }).collect(),
+        channels: s.channels.iter().map(|c| c.as_ref().map(|runs| (runs.len() as u32, runs_to_bytes(runs)))).collect(),
+        back_end: ReplaySetup {
+            location: setup.location,
+            rider: setup.rider.clone(),
+            frontend: setup.frontend.clone(),
+            characters: ride.race.racers.iter().map(|x| x.board.character as u8).collect(),
+        }
+        .to_bytes(),
+    };
+    let Some(bytes) = file.to_card() else {
+        warn!("the replay doesn't fit its file");
+        return;
+    };
+    let slot = career.card.free_replay().unwrap_or(0);
+    career.card.replays[slot] = Some(bytes);
+    career.card.replay_dates[slot] = Some(ssx3_save::CardDate::now());
+    career.write_card();
+    info!("the replay saved to replay file {slot} ({} ticks)", file.last);
 }

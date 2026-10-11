@@ -7,7 +7,7 @@
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
 //!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
-//!           [--mod <name,…>] [--mod list] [--save <card file>] [--frontend [--ride <location>]]
+//!           [--mod <name,…>] [--mod list] [--save <card file> [--watch <replay 0-3>]] [--frontend [--ride <location>]]
 //!           [--rules super-ai,unlimited-boost,head-start=5,…] [--players 2 [--rider2 mac]]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
@@ -170,6 +170,9 @@ pub struct Args {
     pub list_mods: bool,
     /// `--save <file>`: the memory card's stand-in (`save.rs`).
     pub save: Option<String>,
+    /// `--watch <n>`: watch the card's replay file `n` (0–3), as the
+    /// options' load replay does (`game_replay.rs`).
+    pub watch: Option<usize>,
     /// `--rules <rule,…>`: the race's rules for `--ride`
     /// (`ssx3_ride::rules::Rules::parse`); the front end's race has its own.
     pub rules: ssx3_ride::rules::Rules,
@@ -195,7 +198,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, watch: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -271,6 +274,7 @@ fn parse_args() -> Result<Args, String> {
             "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
             "--trace" => args.trace = Some(value),
             "--save" => args.save = Some(value),
+            "--watch" => args.watch = Some(value.parse().map_err(|e| format!("--watch: {e}"))?),
             "--event" => {
                 let k = ssx3_hud::eventselect::EVENTS.iter().position(|e| e.1.eq_ignore_ascii_case(&value)).ok_or_else(|| format!("--event: no event {value}"))?;
                 args.event = Some(k as u8);

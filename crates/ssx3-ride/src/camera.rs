@@ -56,6 +56,11 @@ pub struct Target {
     pub landing_angle: f32,
     pub kick: f32,
     pub launch: Vec3,
+    /// The player's chase manual camera inputs through its input map
+    /// (`ChaseManualCamHeading`, `ChaseManualCamPitch`,
+    /// `ChaseManualCamStrafe`: codes 0xBE–0xC0, the left stick's x and y and
+    /// the right stick's x), which the Manual camera reads.
+    pub sticks: [f32; 3],
 }
 
 /// The renderer's vertical field of view (full angle, rad) for the
@@ -1198,6 +1203,161 @@ impl Default for Choices {
     }
 }
 
+/// The chase base's sanity check (`0x1681C0`, its orientation `+0x40`
+/// with the lag off, `+0x38`): within 20 cm of the look-at or lost, the
+/// camera 200 cm behind the hips and 50 up, looking at them, reset before
+/// its next tick.
+fn sanity(eye: &mut Vec3, look: &mut Vec3, t: &Target) -> bool {
+    let d = look.distance(*eye);
+    if (20.0..=1e20).contains(&d) {
+        return false;
+    }
+    *eye = t.hips - t.forward * 200.0 + Vec3::Z * 50.0;
+    *look = t.hips;
+    true
+}
+
+/// A Relative camera (ids 0x21–0x28 at (id − 0x21) × π/4, and the replay's
+/// fixed four, 0x5E −π/8, 0x5F π/8, 0x60 −3π/4, 0x61 3π/4: the factory's
+/// angles, gp−0x6CD4…; `cam_relative_new` `0x160BE0`, compute
+/// `cam_relative_compute` `0x160C68`, reset `0x161040`): it stands 385.9 cm
+/// from the hips at its angle from the way the rider goes (0 ahead looking
+/// back, π behind) and 53.2 up, the look-at and the offset smoothed after
+/// the first tick. No pitch lag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relative {
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub fov: f32,
+    vel: Velocity,
+    /// `+0x390`: the angle.
+    angle: f32,
+    /// `+0x394`: computed once since the reset.
+    started: bool,
+    /// `+0x3B0`: the last look-at; `+0x3A0` the last look-at − camera.
+    last_look: Vec3,
+    last_off: Vec3,
+    reset: bool,
+}
+
+impl Relative {
+    pub fn new(angle: f32, t: &Target) -> Self {
+        let mut r = Relative { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, vel: Velocity::new(t), angle, started: false, last_look: Vec3::ZERO, last_off: Vec3::ZERO, reset: false };
+        r.reset_on(t);
+        r
+    }
+
+    /// `0x161040`: the chase reset (the velocity's state), the travel
+    /// direction (100, 100: unread by this camera), not started, one
+    /// compute.
+    fn reset_on(&mut self, t: &Target) {
+        self.vel = Velocity::new(t);
+        self.started = false;
+        self.reset = false;
+        self.compute(t);
+    }
+
+    fn compute(&mut self, t: &Target) {
+        // Stage 1 (`0x1625D8`) with DEFAULT_3's smoothing: the way the
+        // rider goes, flat (the forward's when both its x and y are within
+        // 0.001; +X when that is too), and its side.
+        let v = self.vel.step(t, &SMOOTH);
+        let mut d = if v.x.abs() > 0.001 || v.y.abs() > 0.001 { v } else if t.forward.x.abs() < 0.001 && t.forward.y.abs() < 0.001 { Vec3::X } else { t.forward };
+        d.z = 0.0;
+        let side = Vec3::Z.cross(d);
+        let d = d.normalize();
+        let side = side.normalize();
+        let mut look = t.hips;
+        if self.started {
+            look = self.last_look * 0.64 + look * 0.36;
+        }
+        self.look = look;
+        self.last_look = look;
+        let r = 385.918_4;
+        let mut eye = look + d * (self.angle.cos() * r) + side * (self.angle.sin() * r) + Vec3::Z * 53.241_573;
+        if self.started {
+            eye = look - (self.last_off * 0.97 + (look - eye) * 0.029_999_971);
+        }
+        self.eye = eye;
+        self.started = true;
+        self.last_off = look - eye;
+    }
+
+    pub fn step(&mut self, t: &Target) {
+        if self.reset {
+            self.reset_on(t);
+        }
+        self.compute(t);
+        self.reset = sanity(&mut self.eye, &mut self.look, t);
+    }
+}
+
+/// The Manual camera's yaw, pitch and distance (`0x4A0BFC`, `0x4A0C00`,
+/// `0x4A0C04`): globals, 0, 0 and 220 cm from start-up, shared by every
+/// Manual camera and never reset.
+static MANUAL: std::sync::Mutex<[f32; 3]> = std::sync::Mutex::new([0.0, 0.0, 220.0]);
+
+/// The Manual camera (id 0xB, `cam_manual_compute` `0x160528`, reset
+/// `0x160748`): an orbit about the hips the player steers with the
+/// chase manual camera's inputs ([`Target::sticks`]): the heading turns
+/// the yaw by a|a| × 0.05 a tick (wrapped to 0–2π), the pitch the pitch by
+/// b|b| × 0.05 (0 to 1.508, above the rider), the strafe scales the
+/// distance by 1 − c|c| × 0.05 (150 to 850 cm). No pitch lag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Manual {
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub fov: f32,
+    vel: Velocity,
+    reset: bool,
+}
+
+impl Manual {
+    pub fn new(t: &Target) -> Self {
+        let mut m = Manual { eye: Vec3::ZERO, look: Vec3::ZERO, fov: std::f32::consts::FRAC_PI_4, vel: Velocity::new(t), reset: false };
+        m.reset_on(t);
+        m
+    }
+
+    /// `0x160748`: the chase reset, the travel direction (100, 100), one
+    /// compute (which turns the globals by the sticks again).
+    fn reset_on(&mut self, t: &Target) {
+        self.vel = Velocity::new(t);
+        self.compute(t);
+    }
+
+    fn compute(&mut self, t: &Target) {
+        self.vel.step(t, &SMOOTH);
+        let [a, b, c] = t.sticks;
+        let mut g = MANUAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut yaw = g[0] + a * a.abs() * 0.05;
+        if yaw > 6.283_185_5 {
+            yaw -= 6.283_185_5;
+        } else if yaw < 0.0 {
+            yaw += 6.283_185_5;
+        }
+        let pitch = g[1] + b * b.abs() * 0.05;
+        let pitch = if pitch >= 0.0 { pitch.min(1.507_964_5) } else { 0.0 };
+        // `cam_dir_from_angles` (`0x166928`): +X turned by −pitch about Y,
+        // then by −yaw about Z (row vectors): along the yaw, down by the
+        // pitch.
+        let dir = Vec3::new(pitch.cos() * yaw.cos(), pitch.cos() * yaw.sin(), -pitch.sin()).normalize();
+        let dist = g[2] * (-c * (-c).abs() * 0.05 + 1.0);
+        let dist = if dist >= 150.0 { dist.min(850.0) } else { 150.0 };
+        *g = [yaw, pitch, dist];
+        self.look = t.hips;
+        self.eye = self.look - dir * dist;
+    }
+
+    pub fn step(&mut self, t: &Target) {
+        if self.reset {
+            self.reset_on(t);
+        }
+        self.compute(t);
+        self.reset = sanity(&mut self.eye, &mut self.look, t);
+    }
+}
+
 /// The Bounded camera (id 0x5B, `0x174200`): a replay trigger's bound
 /// action (`docs/code/camera.md`, *The Bounded camera*). Each tick
 /// (`cam_bounded_update`, `0x174270`) the look-at is the action's fixed
@@ -1264,16 +1424,26 @@ enum Algo {
     Spoke(Spoke),
     PostRace(PostRace),
     Bounded(Bounded),
+    Relative(Relative),
+    Manual(Manual),
 }
 
 impl Algo {
     /// 1 and 0x3E are DEFAULT_4 (Far), 2 and 0x3C DEFAULT_2 (Near), 0x42
-    /// SPOKE; 0 and most others DEFAULT_3 (Mid). The port has no other
-    /// algorithm (Idle, Lazy, Direction, Look Back, Relative, Bounded,
-    /// Spline…: only replays ask for them), so they fall to DEFAULT_3 too.
+    /// SPOKE, 0xB Manual, 0x21–0x28 and 0x5E–0x61 Relative; 0 and most
+    /// others DEFAULT_3 (Mid). The port has no other algorithm (Idle, Lazy,
+    /// Direction, Look Back, Matrix, Spline…: only replay triggers ask for
+    /// them), so they fall to DEFAULT_3 too.
     fn new(id: u32, t: &Target) -> Self {
+        use std::f32::consts::{FRAC_PI_4, FRAC_PI_8};
         match id {
             0x42 => Algo::Spoke(Spoke::new(t)),
+            0x0B => Algo::Manual(Manual::new(t)),
+            0x21..=0x28 => Algo::Relative(Relative::new((id - 0x21) as f32 * FRAC_PI_4, t)),
+            0x5E => Algo::Relative(Relative::new(-FRAC_PI_8, t)),
+            0x5F => Algo::Relative(Relative::new(FRAC_PI_8, t)),
+            0x60 => Algo::Relative(Relative::new(-2.356_194_5, t)),
+            0x61 => Algo::Relative(Relative::new(2.356_194_5, t)),
             _ => Algo::Chase(Box::new(Chase::new(chase(id), t))),
         }
     }
@@ -1284,6 +1454,8 @@ impl Algo {
             Algo::Spoke(s) => s.step(t),
             Algo::PostRace(p) => p.step(t),
             Algo::Bounded(b) => b.step(t),
+            Algo::Relative(r) => r.step(t),
+            Algo::Manual(m) => m.step(t),
         }
     }
 
@@ -1297,6 +1469,14 @@ impl Algo {
             // way, one compute.
             Algo::PostRace(p) => Algo::PostRace(PostRace::new(t, p.wide)),
             Algo::Bounded(b) => Algo::Bounded(Bounded::new((*b.bound).clone(), t)),
+            Algo::Relative(r) => {
+                r.reset_on(t);
+                return;
+            }
+            Algo::Manual(m) => {
+                m.reset_on(t);
+                return;
+            }
         };
     }
 
@@ -1313,6 +1493,8 @@ impl Algo {
             Algo::Spoke(s) => (s.eye, s.look, s.fov),
             Algo::PostRace(p) => (p.eye, p.look, p.fov),
             Algo::Bounded(b) => (b.eye, b.look, b.bound.fov),
+            Algo::Relative(r) => (r.eye, r.look, r.fov),
+            Algo::Manual(m) => (m.eye, m.look, m.fov),
         }
     }
 }
@@ -2110,7 +2292,7 @@ mod tests {
     }
 
     fn riding(at: Vec3, speed: f32) -> Target {
-        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, tangent: Vec3::ZERO, landing: None, flight_time: 0.0, landing_angle: 0.0, kick: 0.0, launch: Vec3::X }
+        Target { hips: at + Vec3::Z * 90.0, root: at, vel: Vec3::X * speed, forward: Vec3::X, prev_normal: Vec3::Z, mode: Mode::Ground, boost: 0.0, crouch: 0.0, surface: 0, tangent: Vec3::ZERO, landing: None, flight_time: 0.0, landing_angle: 0.0, kick: 0.0, launch: Vec3::X, sticks: [0.0; 3] }
     }
 
     fn ride(t: &mut Target, c: &mut Camera, w: &CollisionWorld, ticks: usize) {

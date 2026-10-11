@@ -245,6 +245,10 @@ impl Plugin for ModePlugin {
 
 /// The first mode: the front end with `--frontend`, else the race.
 fn first_mode(args: Res<crate::Args>, mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
+    if crate::game_replay::watch_from_args(&args, &mut commands) {
+        next.set(AppState::Race);
+        return;
+    }
     commands.insert_resource(RaceSetup::from_args(&args));
     next.set(if args.frontend { AppState::FrontEnd } else { AppState::Race });
 }

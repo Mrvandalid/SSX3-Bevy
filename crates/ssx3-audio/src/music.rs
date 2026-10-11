@@ -297,6 +297,11 @@ pub struct Music {
     song: Option<Song>,
     /// `+0x418` cues allowed (set by a song's start), `+0x41C` the last.
     cues_on: bool,
+    /// `+0x6294`: the replay's music started (`music_replay_start`): the
+    /// race music allowed while a replay plays; `+0x6298`: a replay began
+    /// over a song taking cues, which its end cues.
+    pub replay_music: bool,
+    pub replay_cue: bool,
     last_cue: i32,
     /// `+0x627C` (set by the world's load): Go cues 0, else 0x25.
     go_cue_zero: bool,
@@ -398,6 +403,8 @@ impl Music {
             last_race_song: usize::MAX,
             song: None,
             cues_on: false,
+            replay_music: false,
+            replay_cue: false,
             last_cue: -1,
             go_cue_zero: true,
             challenge_kind: 0,
@@ -593,6 +600,39 @@ impl Music {
         if self.song.take().is_some() {
             out.stop_song();
         }
+    }
+
+    /// `music_replay_start` (`0x28EF28`, `game_start_replay`'s, not quiet
+    /// and not the results' loop): with no song taking cues (`+0x530`) or
+    /// the finish camera's `chartune` (tag 0xC9) playing, in a radio mode
+    /// that takes cues a forced request of kind 3 in 10 ms (the race music
+    /// with cue 0x24; over `chartune` the song it remembered, `+0x62AC`,
+    /// which the port's finish never plays), and the replay's music on
+    /// (`+0x6294`); else the song playing goes on (`+0x6298`).
+    pub fn replay_start(&mut self, timers: &mut Timers) {
+        self.replay_music = false;
+        self.replay_cue = false;
+        if !self.cues_on || self.song.as_ref().is_some_and(|s| s.tag == 0xC9) {
+            if self.setup.allows_cues() {
+                Self::timer_sound(timers, 10, TimerCall::Change, 3, 1);
+            }
+            self.replay_music = true;
+        } else {
+            self.replay_cue = true;
+        }
+    }
+
+    /// The replay's music stopped (`0x28EFE8`, from `replay_stop`): its own
+    /// song stopped (`music_stop`), or the one it played over cued 0x24
+    /// (the listener's `+0x24`, `music_cue`).
+    pub fn replay_stop(&mut self, out: &mut dyn Output) {
+        if self.replay_music {
+            self.stop(out);
+        } else if self.replay_cue {
+            self.cue(0x24);
+        }
+        self.replay_cue = false;
+        self.replay_music = false;
     }
 
     /// `music_cue` → `music_cue_once` (`0x2B38E8`): sent when cues are on

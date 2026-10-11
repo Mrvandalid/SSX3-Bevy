@@ -2837,7 +2837,9 @@ impl Core {
             // 33: 1 a replay's playback (the game starts), 2 online; 0 the
             // options when `+0x0C` is 34, else the save screen.
             Kind::DeviceSelect(d) => match d.back_choice {
-                1 => Next::Unported("a replay's playback"),
+                // The game's load then watches the replay (gp−0x1EC8, state
+                // 16): `cPreGameLoadScreen` with the replay's set-up.
+                1 => Next::Game,
                 2 => Next::Unported("online (the SSX World state)"),
                 _ if self.flow_from == 0x22 => Next::State(Kind::Options(crate::options::Options::default())),
                 _ => Next::State(Kind::SaveLoad { pad: 0, yes: false }),

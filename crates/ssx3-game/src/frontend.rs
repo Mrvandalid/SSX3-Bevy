@@ -511,7 +511,7 @@ fn tick(
                 // `cPreGameLoadScreen` the next mode (`crate::loadscreen`).
                 Request::StartRace if !fe.started => {
                     fe.started = true;
-                    start_race(&args, fe, &mut commands);
+                    start_race(&args, fe, &mut commands, career.replay.take());
                     fe.leaving = Some(0);
                 }
                 Request::Unported(what) => warn!("the front end: {what} isn't ported"),
@@ -671,7 +671,22 @@ fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
 
 /// The race set up with the front end's setup (NewRace and NewPlayer),
 /// on the event's course, for the GameModule `crate::loadscreen` loads.
-fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands) {
+///
+/// With a replay loaded (the load replay, `replay_load_saved`), the race
+/// is the replay's: built from the set-up its file keeps (the back end's
+/// part) and watched ([`crate::game_replay::Watch`]).
+fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands, replay: Option<ssx3_save::replay::ReplayFile>) {
+    if let Some(file) = replay {
+        match ssx3_save::replay::ReplaySetup::from_bytes(&file.back_end) {
+            Some(s) => {
+                info!("the front end starts a saved replay (location {:?}, {:?})", s.location, s.rider);
+                commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, frontend: s.frontend, arrive: false });
+                commands.insert_resource(crate::game_replay::Watch(Some(file)));
+                return;
+            }
+            None => warn!("the load replay: the file's set-up doesn't read"),
+        }
+    }
     let setup = fe.fe.setup_now();
     info!("the front end starts the game (mode {})", setup.mode);
     let mut race = race_setup(args, setup);

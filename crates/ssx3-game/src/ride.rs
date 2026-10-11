@@ -543,6 +543,10 @@ pub struct Ride {
     /// plane.
     pub(crate) painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
     pub(crate) cam_prev: (Vec3, Vec3),
+    /// Your pad's chase manual camera inputs this tick (the Manual replay
+    /// camera's, [`camera::Target::sticks`]): the left stick and the right
+    /// stick's x.
+    pub(crate) sticks: [f32; 3],
     /// The script engine's cinematics (`crate::nis`): the race's intro.
     pub(crate) cine: crate::nis::Cine,
     /// The racers' riders as set up (file-name prefixes, you first).
@@ -616,6 +620,7 @@ pub(crate) fn camera_target(ride: &Ride, k: usize) -> camera::Target {
         }),
         kick: b.kick,
         launch: b.launch,
+        sticks: if k == 0 { ride.sticks } else { [0.0; 3] },
     }
 }
 
@@ -773,6 +778,7 @@ pub fn setup(
         begun: false,
         painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
+        sticks: [0.0; 3],
         cine,
         names: riders.iter().map(|s| s.to_string()).collect(),
         trick,
@@ -1314,6 +1320,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
     let input2 = input.2;
+    ride.sticks = [input.1.adjust[0], input.1.adjust[1], input.1.press[0]];
     // Split screen follows the race's state (`gameviews_split_update`,
     // after the state step: the hud's tick last moved it).
     if let (Some(s), Some(h)) = (ride.second.as_deref_mut(), hud.as_ref()) {
@@ -1337,6 +1344,14 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // its end): nothing of the race runs.
     if replay.as_ref().is_some_and(|r| r.replay.frozen()) {
         ride.last = RaceEvents::default();
+        // `replay_manual_cam_views` (`0x26F7A0`, the replay menu's update):
+        // paused, the views updated on `ReplayCycleCamera` or, on the
+        // Manual camera, any of `CameraTurn`, `CameraPitch`, `CameraMove`
+        // and `CameraStrafe` (the left stick or the D-pad, the right
+        // stick).
+        if replay.as_ref().is_some_and(|r| r.manual_views(&input.0, &input.1)) {
+            step_camera(ride, false, false, choices.0.0[0], &mut clock.0);
+        }
         return;
     }
     // The countdown begins (state 3's enter): the game's random numbers go

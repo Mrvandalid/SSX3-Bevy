@@ -48,6 +48,8 @@ impl Bind {
 pub struct CardView {
     pub profiles: [Option<String>; 6],
     pub settings: Option<String>,
+    /// The replay files' titles (`mc_set_title`: `kT_MEMFileNameReplay`).
+    pub replays: [Option<String>; 4],
 }
 
 impl CardView {
@@ -55,7 +57,7 @@ impl CardView {
     pub fn file(&self, bind: Bind, i: usize) -> Option<&str> {
         match bind {
             Bind::Profile => self.profiles.get(i).and_then(|f| f.as_deref()),
-            Bind::Replay => None,
+            Bind::Replay => self.replays.get(i).and_then(|f| f.as_deref()),
             Bind::Settings => self.settings.as_deref().filter(|_| i == 0),
         }
     }

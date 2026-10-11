@@ -113,6 +113,8 @@ pub enum Event {
     ReplayStop,
     /// `0x26F8B0` with 0: the replay buttons read (the replay menu's input).
     ReplayButtons,
+    /// The replay saved to the memory card (the replay menu's Save replay).
+    ReplaySave,
     /// `gamestate_start_side_begin` (`0x234E18`) for a World Circuit
     /// back-country event the player never started: the sound object's
     /// `+0x5790` = 0 (the DJ's next banter the first), `+0x6254` and
@@ -159,6 +161,8 @@ pub struct Status {
     /// location (`zones_view_radius_all`) at least 20,000 (gp−0x516C), and
     /// the view's camera controller idle.
     pub arrival_in: bool,
+    /// A replay plays (the GameModule's `Replay` in state 1–9).
+    pub replay: bool,
 }
 
 /// The script engine's cinematics as the race's states call on them
@@ -305,6 +309,13 @@ pub struct Flow {
     ride_on: bool,
     /// What the flow asked of the game since last taken.
     pub events: Vec<Event>,
+    /// Watching a saved replay (gp−0x1EC8): the game's load goes to state
+    /// 16 and restores the recording's states with its first frame; the
+    /// port runs its states to the recording's start again, without the
+    /// screen before the race ([`Self::watch_replay`]).
+    pub watching: bool,
+    /// A replay plays, as the race's status last said ([`Status::replay`]).
+    replay: bool,
 }
 
 impl Default for Flow {
@@ -336,7 +347,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new(), watching: false, replay: false }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
@@ -522,6 +533,7 @@ impl Flow {
     /// sequence (state 10's side state, `gamestate_start_side_begin`
     /// `0x234E18` and its tick) queues and readies the intro first.
     pub fn tick_with(&mut self, ctx: &Ctx, input: &ui::Input, start: bool, race: &Status, nis: &mut dyn Cinematics) {
+        self.replay = race.replay;
         if self.state == 0 {
             self.load_start(race, nis);
         }
@@ -572,6 +584,7 @@ impl Flow {
                 Request::ReplayStop => self.events.push(Event::ReplayStop),
                 Request::ReplayLoop => self.events.push(Event::ReplayLoop),
                 Request::ReplayButtons => self.events.push(Event::ReplayButtons),
+                Request::ReplaySave => self.events.push(Event::ReplaySave),
                 Request::Session(_) => {
                     self.events.push(Event::NextSong);
                     self.request = Some((15, 0));
@@ -842,6 +855,7 @@ impl Flow {
             // trick event's 9; [`event_screen`]) and the game-state kind 1
             // pushed (which holds the cinematics, flag 8); the letterbox
             // off at once (`0x2EA548`).
+            2 if self.watching => self.request = Some((self.next, self.next_param)),
             2 => {
                 match event_screen(&self.overlays.info) {
                     Some(id) => {
@@ -863,8 +877,13 @@ impl Flow {
                     self.overlays.close_all();
                 }
             }
-            // `gamestate_racing_enter` (`0x234CF8`).
-            4 => self.overlays.close_all(),
+            // `gamestate_racing_enter` (`0x234CF8`): the overlays closed
+            // while no replay plays (a play-back runs the states again).
+            4 => {
+                if !self.replay {
+                    self.overlays.close_all();
+                }
+            }
             // `gamestate_finish_enter` (`0x233B28`): the overlays closed,
             // the cinematic stopped.
             5 => {
@@ -944,8 +963,20 @@ impl Flow {
         }
     }
 
+    /// A saved replay installed at the recording's start
+    /// (`gamestate_replay_enter`, `0x236EC0`, state 16's: the replay menu,
+    /// 17).
+    pub fn watch_replay(&mut self) {
+        self.watching = true;
+        self.overlays.open(0x11);
+    }
+
     fn leave(&mut self, nis: &mut dyn Cinematics) {
         match self.state {
+            2 if self.watching => {
+                nis.stop(0);
+                self.events.push(Event::SoundReset);
+            }
             // `gamestate_intro_leave` (`0x236B60`): the word popped;
             // `gamestate_intro_end` (`0x236BB0`): the cinematic stopped,
             // (outside free ride the AI on, which the race already is) and
@@ -1199,7 +1230,8 @@ impl Flow {
     fn finish_tick(&mut self, race: &Status, nis: &mut dyn Cinematics) {
         if self.timer != 0 {
             self.timer -= 1;
-            if self.timer == 0 {
+            // While a replay plays the screen never opens (the timer spent).
+            if self.timer == 0 && !self.replay {
                 // `ov_open_finish` (`0x20CCA8`): a race's, or any in
                 // Multiplayer, 12; the trick events' and the points
                 // challenge's 13; free ride's none (the flow on, gp−0x9F4

@@ -251,6 +251,10 @@ pub enum MusicCall {
     ChallengeFail { fe_sound: bool },
     /// `sound_mission_success` (`0x29D608`)'s music.
     MissionSuccess,
+    /// `music_replay_start` (`0x28EF28`) and its stop (`0x28EFE8`): a
+    /// play-back with its cameras began, or ended.
+    ReplayStart,
+    ReplayStop,
 }
 
 /// The music's view of a World Circuit event (`newrace_event_record`'s id,
@@ -641,6 +645,8 @@ pub(crate) fn tick(
                 }
             }
             MusicCall::MissionSuccess => music.mission_success(),
+            MusicCall::ReplayStart => music.replay_start(&mut timers.table),
+            MusicCall::ReplayStop => music.replay_stop(&mut io),
         }
     }
     // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.
