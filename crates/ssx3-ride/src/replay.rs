@@ -118,12 +118,19 @@ pub struct Hidden {
     pub level_timer: Option<f32>,
     /// The grind stance (`+0x328`), which a rail's crouch and takeoff read.
     pub grind: Option<u8>,
+    /// The ground's forward and side as the last probe set them (`+0x3A0`,
+    /// `+0x3B0`), which traces from 2026-10-11 on hold: before the up's
+    /// turn, so not the frame's at the row's end.
+    pub ground: Option<[[f32; 3]; 2]>,
 }
 
 impl Hidden {
     /// Into a board (the meter is the tricks', `take_meter`).
     fn apply(&self, b: &mut Board) {
         let smoothed = |v: [f32; 3]| crate::lean::Smoothed { value: v[0], rate: v[1], target: v[2] };
+        if let Some([f, s]) = self.ground {
+            (b.ground_fwd, b.ground_side) = (Vec3::from(f), Vec3::from(s));
+        }
         if let Some([rate, target]) = self.lean {
             (b.lean.rate, b.lean.target) = (rate, target);
         }
@@ -393,6 +400,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                 level: one("level").map(|l| l as u8),
                 level_timer: one("level_timer"),
                 grind: one("grind").map(|g| g as u8),
+                ground: three("ground_fwd").zip(three("ground_side")).map(|(f, s)| [f, s]),
             }
         };
         // A rider's states' objects, by its columns' prefix.

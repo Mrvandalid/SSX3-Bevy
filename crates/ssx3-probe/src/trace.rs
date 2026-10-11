@@ -76,7 +76,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 64] = [
+const MORE: [(&str, Base, u32, u32, bool); 69] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -163,6 +163,16 @@ const MORE: [(&str, Base, u32, u32, bool); 64] = [
     ("override", Base::Rider, 0x9d0, 3, false),
     // The body's bump absorption: its value, rate and target (`+0x2C8`–`+0x2D0`).
     ("absorb", Base::Rider, 0x2c8, 3, false),
+    // The ground's frame as the last probe set it (`+0x3A0` forward, `+0x3B0`
+    // side), which the ground step splits the velocity along and the next
+    // probe's point leans along; set before the up's turn, so not the
+    // frame's at the row's end. Then the probe's hit point (`+0x460`), the
+    // ground's patch (`+0x430`) and its (s, t) there (`+0xAAC`, `+0xAB0`).
+    ("ground_fwd", Base::Rider, 0x3a0, 3, false),
+    ("ground_side", Base::Rider, 0x3b0, 3, false),
+    ("ground_point", Base::Rider, 0x460, 3, false),
+    ("ground_patch", Base::Rider, 0x430, 1, true),
+    ("ground_st", Base::Rider, 0xaac, 2, false),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
@@ -171,7 +181,7 @@ const MORE: [(&str, Base, u32, u32, bool); 64] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 50] = [
+const OTHER: [(&str, Base, u32, u32, bool); 52] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -224,6 +234,9 @@ const OTHER: [(&str, Base, u32, u32, bool); 50] = [
     ("reset_progress", Base::Machine, 0x354, 1, false),
     ("level", Base::Rider, 0x2f4, 1, true),
     ("level_timer", Base::Rider, 0x2f0, 1, false),
+    // The ground's frame from the last probe, as the player's.
+    ("ground_fwd", Base::Rider, 0x3a0, 3, false),
+    ("ground_side", Base::Rider, 0x3b0, 3, false),
 ];
 
 /// The anim controller's layers (`Controller+0x50`).
@@ -282,6 +295,46 @@ fn instances(p: &mut Pine, at: &[u32], poll: [u32; 2], (tick, slot): (u32, u32),
         }
     }
     Ok((words, next))
+}
+
+/// A rider's pose: its posed hips and board root in the world (the model's
+/// bone array, `[[rider+0x780]+0x2C]`, 0x20 bytes a bone, at the indices
+/// `+0x89C` and `+0x8A0`) and its sphere tree (`[rider+0xAA0]`: the bound's
+/// centre `+0x10`, each sphere's centre `+0x30`, 0x20 apart, `+0x2C` of
+/// them), as columns `{prefix}hips{w}`, `{prefix}board{w}`,
+/// `{prefix}tree_bound{w}` and `{prefix}tree{k}_{w}`.
+fn pose_words(p: &mut Pine, rider: u32, prefix: &str, names: &mut Vec<String>) -> Result<Vec<(u32, bool)>> {
+    let word = |p: &mut Pine, a: u32| -> Result<u32> { Ok(p.read_words(&[a])?[0]) };
+    let live = |a: u32| a != 0 && a < 0x0200_0000;
+    let mut out = Vec::new();
+    let model = word(p, rider + 0x780)?;
+    if live(model) {
+        let bones = word(p, model + 0x2c)?;
+        let (hips, board) = (word(p, rider + 0x89c)?, word(p, rider + 0x8a0)?);
+        if live(bones) && hips < 64 && board < 64 {
+            for (name, i) in [("hips", hips), ("board", board)] {
+                for w in 0..3 {
+                    out.push((bones + 0x20 * i + 4 * w, false));
+                    names.push(format!("{prefix}{name}{w}"));
+                }
+            }
+        }
+    }
+    let tree = word(p, rider + 0xaa0)?;
+    if live(tree) {
+        let count = word(p, tree + 0x2c)?.min(16);
+        for w in 0..3 {
+            out.push((tree + 0x10 + 4 * w, false));
+            names.push(format!("{prefix}tree_bound{w}"));
+        }
+        for k in 0..count {
+            for w in 0..3 {
+                out.push((tree + 0x30 + 0x20 * k + 4 * w, false));
+                names.push(format!("{prefix}tree{k}_{w}"));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The addresses of `fields` for a rider, and whether each word is an
@@ -409,6 +462,10 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             continue;
         }
         more.extend(field_words(&mut p, &OTHER, r, m, &format!("r{k}_"), &mut names)?);
+        // Its pose as the last pose left it, for the contacts between riders
+        // (`r{slot}_hips`, `_board`: the posed hips and board root; then its
+        // sphere tree's bound and spheres, as the player's).
+        more.extend(pose_words(&mut p, r, &format!("r{k}_"), &mut names)?);
         others += 1;
     }
     // Last, the player's posed bones in the world (position first), each
