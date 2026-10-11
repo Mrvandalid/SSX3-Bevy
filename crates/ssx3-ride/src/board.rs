@@ -3685,13 +3685,18 @@ impl Board {
     }
 
     /// Whether this step's state looks round at the other riders
-    /// (`0x115D48`, [`crate::glance`]): riding, pressing, or on a rail.
+    /// (`0x115D48`, [`crate::glance`]): riding (`state_ride_input`),
+    /// pressing (`state_press`) or grinding (`state_grind`, `0x131D30`). On
+    /// a rail neither the crouch (state 2: the jump held, or pressed, which
+    /// `rider_rail_jump` hands over to it before the glances) nor the
+    /// wobble (state 3) looks round.
     pub fn glances(&self, input: &Input) -> bool {
         if self.finish_pending() {
             return false;
         }
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        free && (self.rail.is_some() || (self.grounded && self.press != 0)) || self.riding(input)
+        let grinding = self.rail.is_some() && !input.jump && self.wobble.is_none();
+        free && (grinding || (self.rail.is_none() && self.grounded && self.press != 0)) || self.riding(input)
     }
 
     /// Whether the rider is in the riding state now, as a step's parts
