@@ -380,6 +380,26 @@ pub fn spawn_worn(
     feet: Vec3,
     facing: Vec3,
 ) -> Result<(Entity, f32), String> {
+    spawn_model(commands, meshes, materials, images, bindposes, extracted, rider, worn, feet, facing, true)
+}
+
+/// [`spawn_worn`]; `race` also hands the race its anim bank
+/// ([`Animation`]), which the front end's views (`crate::rider_view`,
+/// their own bank) don't.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_model(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<RiderMaterial>,
+    images: &mut Assets<Image>,
+    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+    extracted: &Path,
+    rider: &str,
+    worn: Option<&[i16]>,
+    feet: Vec3,
+    facing: Vec3,
+    race: bool,
+) -> Result<(Entity, f32), String> {
     let char_dir = extracted.join("DATA/CHAR");
     let (look, prefix) = outfit(&char_dir, rider, worn)?;
     let rider = prefix.as_str();
@@ -576,7 +596,9 @@ pub fn spawn_worn(
                 }
             }
         }
-        commands.insert_race_resource(Animation { data, clip: 0, time: 0.0, paused: false });
+        if race {
+            commands.insert_race_resource(Animation { data, clip: 0, time: 0.0, paused: false });
+        }
     }
     let masks = ssx3_ride::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
     // The shadow meshes and the bones that bound the shadow
@@ -894,6 +916,25 @@ pub fn animate(
             flap_step(&bank, entity, rider, &mut f, lean.mirror, dt, body_only, &mut joints);
         }
     }
+}
+
+/// Poses `rider`'s joints from the motions on its layer 2 alone, in
+/// `bank` (`anim_update` on a front-end view's controller, which plays
+/// nothing on the other layers), and gives the board bones' pose; none
+/// when nothing plays.
+pub fn pose_layer2(bank: &afl::Bank, rider: &Rider, clips: &ssx3_ride::anim::Clips, joints: &mut Query<&mut Transform>) -> Option<BoardPose> {
+    use ssx3_ride::anim::Instance;
+    let lean = Lean::default();
+    let xs: Vec<_> = clips.layer().filter(|(w, _)| *w >= 0.03).filter_map(|(w, p)| Some(Instance { layer: 2, weight: w, pose: playing_pose(bank, rider, p, &lean)?, mask: None })).collect();
+    let pose = ssx3_ride::anim::blend(&xs).or_else(|| playing_pose(bank, rider, &clips.current, &lean))?;
+    for (i, &joint) in rider.joints.iter().enumerate() {
+        let Ok(mut t) = joints.get_mut(joint) else { continue };
+        t.rotation = pose.rotations[i];
+        if i == 0 {
+            t.translation = pose.hips;
+        }
+    }
+    Some(pose.board)
 }
 
 /// The pose of a racer acting in a cinematic with a clip of its script's

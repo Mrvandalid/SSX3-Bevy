@@ -38,12 +38,16 @@ impl Plugin for FrontendPlugin {
         use crate::mode::AppState;
         app.add_systems(OnEnter(AppState::FrontEnd), (load, enter).chain())
             .add_systems(OnExit(AppState::FrontEnd), leave)
-            .add_systems(Update, (read_input, tick, draw, fit).chain().run_if(in_state(AppState::FrontEnd)).run_if(not(resource_exists::<crate::mode::ModeHeld>)));
+            .add_systems(Update, (read_input, tick, draw, crate::rider_view::update, fit).chain().run_if(in_state(AppState::FrontEnd)).run_if(not(resource_exists::<crate::mode::ModeHeld>)))
+            .add_systems(OnExit(AppState::FrontEnd), crate::rider_view::leave);
     }
 }
 #[derive(Resource)]
-struct Fe {
-    fe: Frontend,
+pub(crate) struct Fe {
+    pub(crate) fe: Frontend,
+    /// The screens drawn this frame (not under the fade's black, a movie or
+    /// a video), which the rider views (`crate::rider_view`) go with.
+    pub(crate) ui_drawn: bool,
     lui: ssx3_formats::lui::Lui,
     strings: ui::Strings,
     fonts: [ssx3_hud::Metrics; 2],
@@ -71,7 +75,7 @@ struct Fe {
     bolt: Option<std::sync::Arc<ssx3_formats::rider::bolt::Bolt>>,
     /// The disc's files, and the last icons archive decoded (the outfit
     /// shop's pictures, `ssx3_hud::charequip::Picture`).
-    root: std::path::PathBuf,
+    pub(crate) root: std::path::PathBuf,
     icons: Option<(String, Vec<ssx3_formats::ssh::Image>)>,
     /// The FEModule's movies (`crate::movie::Boot`: the boot's and the
     /// title's attract loop), and a reward gallery's video or a bonus
@@ -172,6 +176,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         icons: None,
         boot: crate::movie::Boot::default(),
         video: None,
+        ui_drawn: false,
     });
 }
 
@@ -668,7 +673,8 @@ fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mu
     // plays, its picture alone (`crate::movie`), black while one is
     // pending.
     fe.boot.after = false;
-    if !fe.mode.black() && !fe.boot.covers() && fe.video.is_none() {
+    fe.ui_drawn = !fe.mode.black() && !fe.boot.covers() && fe.video.is_none();
+    if fe.ui_drawn {
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
         fe.fe.draw(&ctx, &mut out);
     }

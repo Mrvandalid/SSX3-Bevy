@@ -10,9 +10,8 @@
 //! Square switches between the two. Spec: `docs/code/frontend.md`, *The
 //! outfit shop*.
 //!
-//! Not ported (the front end has no 3D views): the rider view and its
-//! camera (`0x19C020`, `0x19F420`), the item's preview on it and the
-//! loading text. The item icons (`bolt01` equipping, `largeshape` buying)
+//! The rider view and its camera (`0x19C020`) are `crate::rider_view`'s;
+//! not ported: the item's preview on it and the loading text. The item icons (`bolt01` equipping, `largeshape` buying)
 //! are asked for as [`Picture`]s, which the game loads (the outfit cache,
 //! `BoltFileIndexManager`, is the game's files at once).
 

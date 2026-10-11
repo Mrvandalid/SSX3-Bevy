@@ -162,7 +162,8 @@ impl UberTricks {
     }
 
     /// The setup's part (`0x184A20` after the screen and its thread 0;
-    /// the rider view, its camera and the music's screen 5 not ported): the
+    /// the rider view and its camera in `crate::rider_view`, the music's
+    /// screen 5 not ported): the
     /// costs hidden (`0x1846D8(…, 0)`) and the buttons' help (`0x1847F0`).
     pub fn setup(&self, screen: &mut Screen) {
         show_costs(screen, false);

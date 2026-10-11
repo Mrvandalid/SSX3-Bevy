@@ -790,6 +790,25 @@ mod tests {
         assert!(v.views[0].shown);
     }
 
+    /// The executable's tables: 0x1B2 for Zoe's style is her gear cycle,
+    /// 0x1B3 her select anim, 0x1B4 the uber screen's idle; the records'
+    /// update kinds and end behaviours as read.
+    #[test]
+    fn retail_anim_table() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let Ok(data) = std::fs::read(root.join("SLES_516.97")) else { return };
+        let exe = ssx3_formats::elf::Image::parse(&data).unwrap();
+        let t = AnimTable::read(&exe).unwrap();
+        assert_eq!(t.clip_name(GEAR, style(4)), Some("FE_GEAR_ZOE_CYC"));
+        assert_eq!(t.clip_name(SELECT, style(4)), Some("FE_CHARSEL_ZOE"));
+        assert_eq!(t.clip_name(GEAR, style(2)), Some("FE_GEAR_ARIELLE_CYC"));
+        assert_eq!(t.clip_name(IDLE, 0), Some("FE_A_CYC"));
+        assert_eq!(t.clip_name(0x71, 8), Some("UBER_INDY_1_L1"));
+        let (gear, select, trick) = (t.record(GEAR).unwrap(), t.record(SELECT).unwrap(), t.record(0x71).unwrap());
+        assert_eq!((gear.update, gear.end, select.update, select.end, trick.end), (2, 0, 0, 10, 5));
+        assert!((gear.blend - 0.23).abs() < 1e-6 && !gear.fade_in);
+    }
+
     #[test]
     fn light_sets() {
         assert_eq!(light_set(7, false), "elise");

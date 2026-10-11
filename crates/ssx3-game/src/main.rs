@@ -85,6 +85,7 @@ mod ride;
 mod ride_sound;
 mod rider;
 mod rider_light;
+mod rider_view;
 mod save;
 mod shadow;
 mod sky;
