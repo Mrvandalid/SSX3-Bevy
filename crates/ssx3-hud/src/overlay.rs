@@ -270,6 +270,14 @@ pub enum Request {
     /// The rewards' list chosen: `reward_event_start` (`0x158EA0`: the log
     /// cleared, the prize 0 and the medal none).
     RewardsSeen,
+    /// The replay's play-back stopped (`0x26F6A8`: the game as it was
+    /// before it, the cameras back in play).
+    ReplayStop,
+    /// The replay asked to loop behind the results (`0x2703E0`).
+    ReplayLoop,
+    /// The replay's buttons read (`0x26F8B0` with 0): the replay menu's
+    /// input with its popup closed.
+    ReplayButtons,
 }
 
 #[derive(Debug, Clone)]
@@ -364,6 +372,76 @@ enum Kind {
     /// The rewards' list (16, `62reward_list`, vtable `0x471D48`;
     /// [`crate::reward_list`]).
     RewardList(Option<RewardList>),
+    /// The replay menu (17, `64replay`: set-up `0x20DCB0`, input
+    /// `0x20DF80`, update `0x20E578`).
+    ReplayMenu(ReplayMenu),
+}
+
+/// The replay menu's fields.
+#[derive(Debug, Clone, Default)]
+struct ReplayMenu {
+    /// `+0x9C`: its popup (`ReplayMenuPopup`, the menu `ReplayMenu`) open,
+    /// the game-state kind 2 pushed.
+    open: bool,
+    /// `+0xA0`: the timeline hidden (`ReplayTimeLine`, Square).
+    timeline_hidden: bool,
+    /// `+0xA4`: the help panel's (`bottom`) height on the screen, moving by
+    /// `+0xA8` a tick between `+0xAC` (245, shown) and `+0xB0` (480,
+    /// hidden).
+    help_y: i32,
+    help_speed: i32,
+    /// `+0xB4`: watching a saved replay (the `Replay`'s `+0x608`).
+    saved: bool,
+}
+
+/// The help panel's heights (`0x20DCB0`: `+0xAC`, `+0xB0`).
+const HELP_SHOWN: i32 = 0xF5;
+const HELP_HIDDEN: i32 = 0x1E0;
+
+/// The replay as the replay menu reads it (the GameModule's `Replay`:
+/// `+0x484` the tick, `+0x3CC` the last, `+0x630` the camera, `+0x608` a
+/// saved replay) and this tick's presses of its player's buttons; the game
+/// sets them.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReplayView {
+    pub tick: u32,
+    pub last: u32,
+    pub camera: usize,
+    pub saved: bool,
+    pub keys: ReplayKeys,
+}
+
+/// The presses the replay menu's input asks for (`INPUT.MAP`): `UIStart`
+/// (Start), `UINext` (Cross or Start), `UIPrevious` (Triangle),
+/// `ReplayMenuUp` and `ReplayMenuDown` (the D-pad's), `ReplayTimeLine`
+/// (Square); `any` any UI button (the state's input runs only then,
+/// `uistate_input`'s `+0x14C`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayKeys {
+    pub start: bool,
+    pub next: bool,
+    pub previous: bool,
+    pub menu_up: bool,
+    pub menu_down: bool,
+    pub timeline: bool,
+    pub any: bool,
+}
+
+/// The replay camera's label (`0x20E6F8`, on `camera`), by its index in
+/// `ssx3_ride::game_replay::CAMERAS`.
+pub fn replay_camera_label(camera: usize) -> String {
+    match camera {
+        0 => "-  Web-cam".into(),
+        1 => "-  Manual-cam".into(),
+        2 => "-  Near-cam".into(),
+        3 => "-  Mid-cam".into(),
+        4 => "-  Far-cam".into(),
+        5 => "-  2:00".into(),
+        6 => "-  10:00".into(),
+        7 => "-  4:00".into(),
+        8 => "-  8:00".into(),
+        n => (n + 1).to_string(),
+    }
 }
 
 /// The stack's id for the front end's audio options (its state id 16, kept
@@ -471,6 +549,8 @@ pub struct Overlays {
     /// medal, its log) and the rewards file's names.
     pub reward_log: RewardLog,
     pub reward_names: RewardNames,
+    /// What the replay menu reads of the replay ([`ReplayView`]).
+    pub replay: ReplayView,
     /// GameModule `+0x224`: the human players' pads unplugged, a bit each
     /// (`gamemodule_pause_wanted` `0x231830`, every tick it runs).
     pub unplugged: u32,
@@ -562,6 +642,7 @@ impl Overlays {
             0x22 => Kind::Messages(None),
             AUDIO_STATE => Kind::Audio(None),
             0x10 => Kind::RewardList(None),
+            0x11 => Kind::ReplayMenu(ReplayMenu::default()),
             _ => return false,
         };
         // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
@@ -983,6 +1064,177 @@ impl Overlays {
                 let c = Center::setup(ctx, &mut s.screens[s.main], &self.mailbox, 2);
                 s.kind = Kind::Messages(Some(Box::new(c)));
             }
+            Kind::ReplayMenu(_) => self.replay_setup(ctx, s),
+        }
+    }
+
+    /// The replay menu's set-up (`0x20DCB0`): `64replay` with its thread 0,
+    /// the HUD hidden, the popup and the help's `showhelp` hidden, the
+    /// timeline shown (`hidetimeline` shown, `showtimeline` hidden), the
+    /// help panel up; the camera's label; watching a saved replay its
+    /// `+0xB4` (the menu then on item 2, `option_savereplay` neither drawn
+    /// nor enabled); the menu silent as it moves (`+0x90` bit 3).
+    fn replay_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        let saved = self.replay.saved;
+        if let Kind::ReplayMenu(m) = &mut s.kind {
+            *m = ReplayMenu { open: false, timeline_hidden: false, help_y: HELP_SHOWN, help_speed: 0, saved };
+        }
+        if !load(ctx, s, "64replay", true) {
+            return;
+        }
+        self.hide += 1;
+        set_shown(s, "ReplayMenuPopup", false);
+        set_shown(s, "showhelp", false);
+        set_shown(s, "hidetimeline", true);
+        set_shown(s, "showtimeline", false);
+        replay_camera(s, self.replay.camera);
+        let screen = &mut s.screens[s.main];
+        if let Some(k) = screen.find_name("ReplayMenu") {
+            if let ui::Data::Menu(menu) = &mut screen.elements[k].data {
+                menu.flags |= 8;
+            }
+            if saved {
+                screen.menu_select(ctx, &mut Quiet, k, 2);
+            }
+        }
+        if saved && let Some(k) = screen.find_name("option_savereplay") {
+            screen.set_drawn(k, false);
+            screen.elements[k].set(flag::ENABLED, false);
+        }
+    }
+
+    /// The replay menu's input (`0x20DF80`, as the state's `+0x44`, when a
+    /// UI button is pressed): closed, `ReplayMenuUp` and `ReplayMenuDown`
+    /// move the help panel (sound 2 when it stands at that end or turns
+    /// round), Start opens the popup (sound 6, the game-state kind 2
+    /// pushed, the menu moving with sounds), Square shows or hides the
+    /// timeline; open, `UINext` chooses: item 1 leaves (the overlay closed
+    /// with `TransitionOut`, the play-back stopped, the results' loop asked,
+    /// or watching a saved replay the race left), item 0 saves (the
+    /// play-back stopped, the save, 18), item 2 goes back to the replay;
+    /// `UIPrevious` closes the popup (sound 3). With none taken and the
+    /// popup closed, the replay's buttons (`0x26F8B0`). True when taken.
+    fn replay_input(&mut self, s: &mut State) -> bool {
+        let k = self.replay.keys;
+        let Kind::ReplayMenu(m) = &mut s.kind else { return false };
+        if !m.open {
+            if k.menu_up {
+                if m.help_y == HELP_HIDDEN || m.help_speed == 4 {
+                    self.sounds.push(2);
+                }
+                m.help_speed = -4;
+                return true;
+            }
+            if k.menu_down {
+                if m.help_y == HELP_SHOWN || m.help_speed == -4 {
+                    self.sounds.push(2);
+                }
+                m.help_speed = 4;
+                return true;
+            }
+        }
+        if k.start && !m.open {
+            self.sounds.push(6);
+            self.game_states.push(2);
+            m.open = true;
+            let screen = &mut s.screens[s.main];
+            if let Some(i) = screen.find_name("ReplayMenu")
+                && let ui::Data::Menu(menu) = &mut screen.elements[i].data
+            {
+                menu.flags &= !8;
+            }
+            return true;
+        }
+        if m.open && k.next {
+            let screen = &mut s.screens[s.main];
+            // The focused item's `+0x18`: no code read sets it on these
+            // items (Save replay, Exit replay, Continue), whose places the
+            // choices follow; taken as its place.
+            let chosen = screen.find_name("ReplayMenu").and_then(|i| match &screen.elements[i].data {
+                ui::Data::Menu(menu) => menu.focus.map(|_| menu.selected),
+                _ => None,
+            });
+
+            match chosen {
+                Some(1) => {
+                    self.ops.push(Op::CloseTop);
+                    if let Some(fr) = screen.labelled("TransitionOut") {
+                        screen.play(fr, true);
+                    }
+                    self.requests.push(Request::ReplayStop);
+                    if !m.saved {
+                        self.requests.push(Request::ReplayLoop);
+                    } else {
+                        self.requests.push(Request::Leave);
+                    }
+                    self.game_states.pop();
+                }
+                Some(0) => {
+                    self.requests.push(Request::ReplayStop);
+                    self.ops.push(Op::Open(0x12));
+                    self.game_states.pop();
+                }
+                Some(2) => {
+                    m.open = false;
+                    self.game_states.pop();
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if !m.open {
+            if k.timeline {
+                m.timeline_hidden = !m.timeline_hidden;
+                let hidden = m.timeline_hidden;
+                set_shown(s, "top", !hidden);
+                set_shown(s, "hidetimeline", !hidden);
+                set_shown(s, "showtimeline", hidden);
+                return true;
+            }
+            self.requests.push(Request::ReplayButtons);
+            return false;
+        }
+        if k.previous {
+            self.sounds.push(3);
+            self.game_states.pop();
+            m.open = false;
+            let screen = &mut s.screens[s.main];
+            if let Some(i) = screen.find_name("ReplayMenu")
+                && let ui::Data::Menu(menu) = &mut screen.elements[i].data
+            {
+                menu.flags |= 8;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The replay menu's update (`0x20E578`): the help panel moved and held
+    /// at its ends (`hidehelp` shown at the top, `showhelp` at the bottom),
+    /// `bottom` at its height, the popup shown while open; the camera's
+    /// label and the timeline's mark (`percentcomplete` at 170 + 315 × the
+    /// tick ÷ the last, `0x20E860`).
+    fn replay_update(&mut self, s: &mut State) {
+        let view = self.replay;
+        let Kind::ReplayMenu(m) = &mut s.kind else { return };
+        let y = m.help_y + m.help_speed;
+        m.help_y = y;
+        if !(HELP_SHOWN < y && y < HELP_HIDDEN) {
+            m.help_y = if HELP_SHOWN < y { HELP_HIDDEN } else { HELP_SHOWN };
+            m.help_speed = 0;
+        }
+        let (y, open) = (m.help_y, m.open);
+        set_shown(s, "hidehelp", y == HELP_SHOWN);
+        set_shown(s, "showhelp", y == HELP_HIDDEN);
+        set_shown(s, "ReplayMenuPopup", open);
+        replay_camera(s, view.camera);
+        let Some(screen) = s.screens.get_mut(s.main) else { return };
+        if let Some(k) = screen.find_name("bottom") {
+            screen.elements[k].pos[1] = y as f32;
+        }
+        if let Some(k) = screen.find_name("percentcomplete") {
+            let f = if view.last < 1 { 0.0 } else { view.tick as f32 / view.last as f32 };
+            screen.elements[k].pos[0] = f * 315.0 + 170.0;
         }
     }
 
@@ -1491,6 +1743,14 @@ impl Overlays {
     /// the screens in order (`uistate_input`, `0x39E060`), the first to take
     /// it keeping it.
     fn update(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
+        if let Kind::ReplayMenu(_) = s.kind {
+            let taken = self.replay.keys.any && self.replay_input(s);
+            if !taken {
+                self.update_input(ctx, s, input);
+            }
+            self.replay_update(s);
+            return;
+        }
         self.update_input(ctx, s, input);
         // The map's: after any button its `0x2027B8` (`0x2086A0`, which asks
         // the input for Up and Down); then `ov_update` and `map_update`
@@ -2192,6 +2452,14 @@ fn set_shown(s: &mut State, name: &str, on: bool) {
     }
 }
 
+/// The replay camera's label on `camera` (`0x20E6F8`).
+fn replay_camera(s: &mut State, camera: usize) {
+    let Some(screen) = s.screens.get_mut(s.main) else { return };
+    if let Some(k) = screen.find_name("camera") {
+        screen.set_text_raw(k, &replay_camera_label(camera));
+    }
+}
+
 /// An object of the `+0x40` screen drawn or not (its `+0x4C`).
 fn set_drawn(s: &mut State, name: &str, on: bool) {
     let screen = &mut s.screens[s.main];
@@ -2415,7 +2683,8 @@ impl Owner for StateOwner<'_> {
             Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Lodge => lodge_event(self.o, screen, element, event),
-            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) => {}
+            // The replay menu's events: its input (`0x20DF80`) chooses.
+            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) | Kind::ReplayMenu(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
             Kind::PreRace | Kind::PreTrick => {
                 if event == 5 {
@@ -2493,8 +2762,10 @@ impl Owner for StateOwner<'_> {
                     0x101
                 }
             }
-            Kind::Pda => 0x101,
+            // The replay menu's answers aren't read: the base's.
+            Kind::Pda | Kind::ReplayMenu(_) => 0x101,
             Kind::Session(_) => session::answers(n),
+
             Kind::Messages(Some(c)) => match c.view {
                 Some(v) => v.answer(n),
                 None => 0x101,
@@ -3146,6 +3417,68 @@ mod tests {
 
     /// The rewards' list: the prize, a peak's race path (its pass) and a
     /// peak conquered (its character), each under its header.
+    #[test]
+    fn retail_the_replay_menu() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let mut o = Overlays { replay: ReplayView { tick: 30, last: 60, camera: 3, ..ReplayView::default() }, ..Overlays::default() };
+        assert!(o.open(0x11));
+        while o.stack[0].phase != 5 {
+            o.tick(&ctx, &Input::default());
+        }
+        o.tick(&ctx, &Input::default());
+
+        let shown = |o: &Overlays, name: &str| {
+            let s = &o.stack[0];
+            let screen = &s.screens[s.main];
+            screen.find_name(name).map(|k| screen.elements[k].is(flag::VISIBLE))
+        };
+        {
+            let s = &o.stack[0];
+            let screen = &s.screens[s.main];
+            let ui::Data::Text(t) = &screen.elements[screen.find_name("camera").unwrap()].data else { panic!() };
+            assert_eq!(t.lines.first().map(|l| String::from_utf16_lossy(l)).as_deref(), Some("-  Mid-cam"));
+
+            assert_eq!(screen.elements[screen.find_name("percentcomplete").unwrap()].pos[0], 327.5);
+        }
+        assert_eq!((shown(&o, "ReplayMenuPopup"), shown(&o, "hidehelp"), shown(&o, "showhelp")), (Some(false), Some(true), Some(false)));
+        // Closed, a press reads the replay's buttons.
+        o.replay.keys = ReplayKeys { next: true, any: true, ..ReplayKeys::default() };
+        o.tick(&ctx, &Input::default());
+        assert_eq!(o.requests, [Request::ReplayButtons]);
+        o.requests.clear();
+        // Start opens the popup and pauses the game.
+        o.replay.keys = ReplayKeys { start: true, next: true, any: true, ..ReplayKeys::default() };
+        o.tick(&ctx, &Input::default());
+        o.replay.keys = ReplayKeys::default();
+        o.tick(&ctx, &Input::default());
+        assert_eq!((shown(&o, "ReplayMenuPopup"), o.game_states.as_slice()), (Some(true), [2].as_slice()));
+        let s = &o.stack[0];
+        let screen = &s.screens[s.main];
+        let m = screen.find_name("ReplayMenu").unwrap();
+        let ui::Data::Menu(menu) = &screen.elements[m].data else { panic!() };
+        // Its items: Save replay, Exit replay, Continue.
+        let labels: Vec<Option<&str>> = screen
+            .elements
+            .iter()
+            .filter(|e| e.parent == Some(m))
+            .map(|e| match &e.data {
+                ui::Data::Text(t) => ctx.strings.get(t.key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((menu.selected, labels), (0, vec![Some("Save replay"), Some("Exit replay"), Some("Continue")]));
+        // Down to Exit replay and chosen: the overlay closes, the play-back
+        // stops, the loop asked, the game goes on.
+        o.tick(&ctx, &Input { dirs: [false, true, false, false], ..Input::default() });
+        o.replay.keys = ReplayKeys { next: true, any: true, ..ReplayKeys::default() };
+        o.tick(&ctx, &Input::default());
+        assert_eq!((o.requests.as_slice(), o.game_states.as_slice()), ([Request::ReplayStop, Request::ReplayLoop].as_slice(), [].as_slice()));
+    }
+
     #[test]
     fn retail_the_rewards_list() {
         let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };

@@ -101,6 +101,18 @@ pub enum Event {
     RadioMode(u32),
     /// The rewards' list chosen: `reward_event_start` (`0x158EA0`).
     RewardsSeen,
+    /// `replay_race_end` (`0x270418`): the results' loop stopped, the
+    /// replay closed (state 13).
+    ReplayEnd,
+    /// `game_start_replay(…, 0, 0, 0)` (`0x26F5C8`): the results' Replay,
+    /// a play-back from the start with the replay cameras and music.
+    ReplayStart,
+    /// `0x2703E0`: the replay asked to loop (behind the results).
+    ReplayLoop,
+    /// `0x26F6A8`: the play-back stopped (the replay menu).
+    ReplayStop,
+    /// `0x26F8B0` with 0: the replay buttons read (the replay menu's input).
+    ReplayButtons,
     /// `gamestate_start_side_begin` (`0x234E18`) for a World Circuit
     /// back-country event the player never started: the sound object's
     /// `+0x5790` = 0 (the DJ's next banter the first), `+0x6254` and
@@ -507,7 +519,10 @@ impl Flow {
             match r {
                 Request::Restart => self.restart_in_place(nis),
                 // The replay ended, `0x238220`, state 13 at once.
-                Request::Retry => self.set_state(13, 0, true, race, nis),
+                Request::Retry => {
+                    self.events.push(Event::ReplayEnd);
+                    self.set_state(13, 0, true, race, nis);
+                }
                 Request::Leave => self.events.push(Event::Leave),
                 Request::Save => self.events.push(Event::Save),
                 Request::Camera(player, id) => self.events.push(Event::Camera(player, id)),
@@ -535,6 +550,9 @@ impl Flow {
                 // (the Mission interface's `+0x10` set by the overlay).
                 Request::RadioMode(m) => self.events.push(Event::RadioMode(m)),
                 Request::RewardsSeen => self.events.push(Event::RewardsSeen),
+                Request::ReplayStop => self.events.push(Event::ReplayStop),
+                Request::ReplayLoop => self.events.push(Event::ReplayLoop),
+                Request::ReplayButtons => self.events.push(Event::ReplayButtons),
                 Request::Session(_) => {
                     self.events.push(Event::NextSong);
                     self.request = Some((15, 0));
@@ -1224,6 +1242,7 @@ impl Flow {
             // The state's screen done: the replay ended, the state's flag.
             2 => {
                 self.overlays.after = 0;
+                self.events.push(Event::ReplayEnd);
                 self.done = true;
             }
             // The PDA removed (`0x20D1D8`), every overlay closed.
@@ -1253,9 +1272,15 @@ impl Flow {
             // The standings, by the option chosen.
             0xA | 0xB => match self.overlays.choice {
                 // Next Heat: the replay ended, state 13 at once.
-                1 => self.set_state(13, 0, true, &Status::default(), nis),
-                // Go To Map: on to the map.
-                2 => self.overlays.after = 4,
+                1 => {
+                    self.events.push(Event::ReplayEnd);
+                    self.set_state(13, 0, true, &Status::default(), nis);
+                }
+                // Go To Map: the replay ended, on to the map.
+                2 => {
+                    self.events.push(Event::ReplayEnd);
+                    self.overlays.after = 4;
+                }
                 // Restart: the dialog (not from the pause menu).
                 5 => {
                     self.overlays.from_pause = false;
@@ -1273,12 +1298,21 @@ impl Flow {
                 // Next Event: the replay ended, the map in mode 1
                 // (gp−0xB5C = 1) over the race (0x21).
                 3 => {
+                    self.events.push(Event::ReplayEnd);
                     self.overlays.map.mode = 1;
                     self.overlays.open(0x21);
                 }
-                // The Multiplayer standings (0x23) and Replay (the replay
-                // menu, 0x11, with the replay): screens the port hasn't.
-                4 | 6 => {}
+                // Replay: the replay ended (the results' loop stopped), the
+                // replay menu (0x11) and a play-back from the start.
+                6 => {
+                    self.events.push(Event::ReplayEnd);
+                    self.overlays.open(0x11);
+                    self.events.push(Event::ReplayStart);
+                }
+                // The Multiplayer standings (0x23): a screen the port
+                // hasn't.
+                4 => {}
+
                 // Any other choice goes on as the top times do.
                 _ => self.after_top_times(),
             },
@@ -1300,8 +1334,9 @@ impl Flow {
     /// show their list (16), else the results screen for the event
     /// (`0x20A8F8`: a race's are the final standings, 11). The rewards
     /// (`0x158FA0`'s log counted, `0x15A760`, or the Reward interface's
-    /// `+0x10`) come only from World Circuit's events. The replay's
-    /// call outside the peak challenges (`0x2703E0`) isn't here.
+    /// `+0x10`) come only from World Circuit's events. Outside the peak
+    /// challenges (types 6–11) the replay is asked to loop behind them
+    /// (`0x2703E0`).
     fn open_results(&mut self) {
         let o = &mut self.overlays;
         if o.info.kind == 4 {
@@ -1318,7 +1353,11 @@ impl Flow {
             crate::overlay::results_screen(o.info.event_type, o.info.heat)
         };
         o.open(next);
+        if !(6..=11).contains(&o.info.event_type) {
+            self.events.push(Event::ReplayLoop);
+        }
     }
+
 
     /// `ov_after_close` with the top times on top (and the standings'
     /// choices it doesn't name): the save (19) when gp−0x9F0 is 0x13, which
@@ -1627,7 +1666,7 @@ mod tests {
         assert!(f.overlays.showing(0x17) && f.state == 7);
         f.tick(&ctx, &BACK, false, &stopped);
         f.tick(&ctx, &NEXT, false, &stopped);
-        assert_eq!(f.events, [Event::Reset]);
+        assert_eq!(f.events, [Event::ReplayEnd, Event::Reset]);
         run(&mut f, &ctx, 60, &idle);
         assert_eq!((f.state, f.overlays.hide), (2, 1));
         assert!(f.overlays.showing(8) && !f.overlays.showing(0xB) && !f.overlays.showing(0x17));
