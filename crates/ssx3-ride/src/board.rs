@@ -560,6 +560,9 @@ pub struct Board {
     /// The landing's anim (its clip in `basic.afl`), played out on the
     /// ground after a clean landing (`0x13A968`; category 10).
     pub landing_clip: Option<usize>,
+    /// Its anim id (`0x13A968`: 0x3D–0x43; 0x3D and 0x3E both play clip
+    /// 151), which an older instance must share to be revived.
+    pub landing_id: Option<u16>,
     /// What the anims last chose on layer 2, when the board has anims
     /// ([`crate::anim::note_landing`]): the landing clip's own time while
     /// it is the current instance, else `None`. Ground step 15 reads the
@@ -1280,6 +1283,7 @@ impl Board {
             finished: false,
             finish: None,
             landing_clip: None,
+            landing_id: None,
             landing_anim: None,
             landing: None,
             drop: 0.0,

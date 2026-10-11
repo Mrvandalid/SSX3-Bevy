@@ -755,11 +755,15 @@ pub struct Playing {
     /// `+0x40` into the instance's `+0x60`, `+0x70`), then as
     /// `anim_transform_roots` turns the playing ones ([`Root`]).
     pub root: Root,
+    /// The game's anim id, where the port tells apart anims that play the
+    /// same clip (the landings 0x3D and 0x3E both play clip 151), which
+    /// `anim_start_clip` doesn't revive for each other.
+    pub anim: Option<u16>,
 }
 
 impl Default for Playing {
     fn default() -> Self {
-        Playing { clip: 0, rate: 1.0, time: 0.0, looping: false, blend: None, driven: None, second: None, mirror: false, root: Root::IDENTITY }
+        Playing { clip: 0, rate: 1.0, time: 0.0, looping: false, blend: None, driven: None, second: None, mirror: false, root: Root::IDENTITY, anim: None }
     }
 }
 
@@ -795,11 +799,17 @@ impl Root {
 impl Clips {
     /// Starts `motion`, crossfading over `fade_time` seconds; nothing if it's already playing.
     pub fn start(&mut self, motion: Motion, fade_time: f32) {
+        self.start_anim(motion, fade_time, None);
+    }
+
+    /// [`Clips::start`] under the game's anim id `anim` (`None` where the
+    /// port doesn't tell anims apart by more than their clips).
+    pub fn start_anim(&mut self, motion: Motion, fade_time: f32, anim: Option<u16>) {
         let next = match motion {
-            Motion::Clip { clip, looping } => Playing { clip, looping, ..Playing::default() },
-            m => Playing { clip: m.centre(), looping: true, blend: Some(m), ..Playing::default() },
+            Motion::Clip { clip, looping } => Playing { clip, looping, anim, ..Playing::default() },
+            m => Playing { clip: m.centre(), looping: true, blend: Some(m), anim, ..Playing::default() },
         };
-        let same = match next.blend {
+        let same = self.current.anim == next.anim && match next.blend {
             Some(_) => self.current.blend == next.blend,
             None => self.current.blend.is_none() && self.current.clip == next.clip && self.current.driven.is_none(),
         };
@@ -855,7 +865,7 @@ impl Clips {
     }
 
     fn revival_index(&self, next: Playing) -> Option<usize> {
-        let same = |p: &Playing| p.driven == next.driven && p.mirror == next.mirror && p.root == next.root && match (p.blend, next.blend) {
+        let same = |p: &Playing| p.driven == next.driven && p.anim == next.anim && p.mirror == next.mirror && p.root == next.root && match (p.blend, next.blend) {
             (Some(a), Some(b)) => a == b,
             (None, None) => p.clip == next.clip || next.driven.is_some_and(crate::air::AirPlay::revival_ignores_clip),
             _ => false,
@@ -943,7 +953,7 @@ impl Clips {
     /// straight on (`anim_swap`): when `key` changes it takes the old one's
     /// place ([`Clips::swap`] over its record's `blend`).
     pub fn drive_swapped(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, blend: f32) {
-        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate };
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate, anim: None };
         if self.empty || self.current.driven != Some(key) {
             self.swap(next, blend);
         } else {
@@ -956,7 +966,7 @@ impl Clips {
     /// `crate::trick`), crossfading over `fade_time` when `key` (the
     /// anim) changes.
     pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
-        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate };
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate, anim: None };
         if self.empty || self.current.driven != Some(key) {
             self.switch(next, fade_time);
         } else {
@@ -1537,7 +1547,9 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                         c.swap(Playing { clip: ride.centre(), looping: true, blend: Some(ride), ..Default::default() }, blend);
                     }
                     let (motion, fade) = pick_motion(state, &c.current);
-                    c.start(motion, fade);
+                    // A landing under its anim id (0x3D and 0x3E share clip 151).
+                    let landing = matches!(motion, Motion::Clip { clip, looping: false } if state.landing.is_some_and(|(c, _)| c == clip));
+                    c.start_anim(motion, fade, b.landing_id.filter(|_| landing));
                 }
             }
         }
@@ -1591,6 +1603,22 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_landing_revives_only_its_own_anim_id() {
+        // The soft landing (0x3D, clip 151) fading out under the fall: the
+        // next landing on the same clip comes back to it only as 0x3D;
+        // as 0x3E it starts afresh (`anim_start_clip` matches the id).
+        for (id, revived) in [(0x3D, true), (0x3E, false)] {
+            let mut c = Clips::default();
+            c.reset();
+            c.start_anim(Motion::Clip { clip: 151, looping: false }, 0.0, Some(0x3D));
+            c.current.time = 0.8;
+            c.start(Motion::Lean3([55, 54, 56]), 0.23);
+            c.start_anim(Motion::Clip { clip: 151, looping: false }, 0.1, Some(id));
+            assert_eq!((c.current.clip, c.current.time == 0.8), (151, revived));
+        }
+    }
+
     #[test]
     fn driven_air_revival_adopts_the_oldest_instances_time_and_new_rate() {
         let mut c = Clips::default();

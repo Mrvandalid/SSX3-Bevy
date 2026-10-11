@@ -1719,28 +1719,28 @@ impl Tricks {
         // π rad/s its own (0x42, 0x43); past 1,250 one of three (0x3E, drawn
         // as `anim_pick_variant` draws: records 84–86, weighted 100 each for
         // every style); else the soft one (0x3D).
-        let clip = if crouching && into <= 1388.8889 || !crouching && press != 0 {
+        let anim = if crouching && into <= 1388.8889 || !crouching && press != 0 {
             None
         } else if !crouching && landed_backwards(board) {
             if into > 2222.2222 {
                 board.ground_spin = 0.0;
-                Some(156)
+                Some((0x41, 156))
             } else {
-                Some(155)
+                Some((0x40, 155))
             }
         } else if into > 2222.2222 {
             board.ground_spin = 0.0;
-            Some(154)
+            Some((0x3F, 154))
         } else if board.ground_spin < -PI {
-            Some(160)
+            Some((0x42, 160))
         } else if board.ground_spin > PI {
-            Some(161)
+            Some((0x43, 161))
         } else if into > 1250.0 {
-            Some(151 + crate::anim::pick_variant(&[(100, !0); 3], crate::glance::style(board.character), rand))
+            Some((0x3E, 151 + crate::anim::pick_variant(&[(100, !0); 3], crate::glance::style(board.character), rand)))
         } else {
-            Some(151)
+            Some((0x3D, 151))
         };
-        board.landing_clip = clip;
+        (board.landing_id, board.landing_clip) = (anim.map(|a| a.0), anim.map(|a| a.1));
         None
     }
 

@@ -1366,12 +1366,12 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
 fn take_landing(b: &mut Board, row: &Row) {
     let Some(anim) = row.layer2 else { return };
     if !(0x3D..=0x43).contains(&anim) {
-        b.landing_clip = None;
+        (b.landing_clip, b.landing_id) = (None, None);
     } else if row.mode == 0 {
         let first = [151, 151, 154, 155, 156, 160, 161][usize::from(anim - 0x3D)];
         match row.inst2[0].map(|i| i.clips[0].0 as usize).filter(|c| matches!(c, 151..=156 | 160 | 161)) {
-            Some(clip) => b.landing_clip = Some(clip),
-            None if b.landing_clip.is_none() => b.landing_clip = Some(first),
+            Some(clip) => (b.landing_clip, b.landing_id) = (Some(clip), Some(anim)),
+            None if b.landing_clip.is_none() => (b.landing_clip, b.landing_id) = (Some(first), Some(anim)),
             None => {}
         }
     }

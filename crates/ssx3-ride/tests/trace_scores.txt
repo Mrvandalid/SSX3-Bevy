@@ -301,31 +301,32 @@ metrocity-allegra-2-race.csv	player: game mode 0, port 1, in state 0	1	1
 metrocity-allegra-2-race.csv	player: game mode 0, port 2, in state 0	1	1
 metrocity-allegra-2-race.csv	player: game mode 0, port 4, in state 0	1	1
 metrocity-allegra-2-race.csv	player: game mode 1, port 0, in state 0	4	4
+metrocity-allegra-2-race.csv	player: game mode 1, port 0, in state 5	1	1
 metrocity-allegra-2-race.csv	player: game mode 3, port 2, in state 9	1	1
 metrocity-allegra-2-race.csv	player: game mode 4, port 1, in state 7	1	1
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 3	2	2
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 7	2	2
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 8	10	4
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	253	235
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	254	236
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 10	2	2
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 12	72	40
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 2	49	38
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 3	13	9
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 4	6	6
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 4	5	5
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	84	84
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 6	6	2
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	86	52
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 8	67	46
 metrocity-allegra-2-race.csv	random state	428	83
-metrocity-allegra-2-race.csv	value: air normal	56	15
-metrocity-allegra-2-race.csv	value: align	93	9
-metrocity-allegra-2-race.csv	value: board root	736	84
-metrocity-allegra-2-race.csv	value: body	1020	167
+metrocity-allegra-2-race.csv	value: air normal	57	16
+metrocity-allegra-2-race.csv	value: align	90	7
+metrocity-allegra-2-race.csv	value: board root	676	82
+metrocity-allegra-2-race.csv	value: body	961	170
 metrocity-allegra-2-race.csv	value: crouch	18	4
-metrocity-allegra-2-race.csv	value: height	33	13
+metrocity-allegra-2-race.csv	value: height	35	15
 metrocity-allegra-2-race.csv	value: lean	25	5
-metrocity-allegra-2-race.csv	value: meter	144	8
+metrocity-allegra-2-race.csv	value: meter	148	8
 metrocity-allegra-2-race.csv	value: speed cap	155	10
-metrocity-allegra-2-race.csv	value: spring	2	2
+metrocity-allegra-2-race.csv	value: spring	3	3
 metrocity-allegra-2-race.csv	value: stance	1	1
 metrocity-allegra-2-race.csv	value: surface	142	6
