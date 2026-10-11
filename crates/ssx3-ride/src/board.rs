@@ -3362,10 +3362,12 @@ impl Board {
                 if !led {
                     self.fall_lead = None;
                 }
-                // 0.05 a step; the anim lean follows the lean as it was.
+                // 0.05 a step, the aim's rate kept (the air state after it
+                // coasts on toward the aim at it); the anim lean follows the
+                // lean as it was.
                 let step = 3.0 * dt;
                 let was = self.lean.value;
-                self.lean.target = x;
+                (self.lean.target, self.lean.rate) = (x, step);
                 self.lean.value = crate::lean::approach(self.lean.value, x, step);
                 (self.lean.anim_target, self.lean.anim_rate) = (was, step);
                 self.lean.anim = crate::lean::approach(self.lean.anim, was, step);
