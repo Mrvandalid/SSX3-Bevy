@@ -88,6 +88,8 @@ pub enum Event {
     /// The audio options chose a radio mode: stored for the character
     /// (`0x158868`) and applied (`music_set_radio_mode`).
     RadioMode(u32),
+    /// The rewards' list chosen: `reward_event_start` (`0x158EA0`).
+    RewardsSeen,
 }
 
 /// What the flow reads of the race each tick.
@@ -462,6 +464,7 @@ impl Flow {
                 // The session overlay's Yes: the music's next song, state 15
                 // (the Mission interface's `+0x10` set by the overlay).
                 Request::RadioMode(m) => self.events.push(Event::RadioMode(m)),
+                Request::RewardsSeen => self.events.push(Event::RewardsSeen),
                 Request::Session(_) => {
                     self.events.push(Event::NextSong);
                     self.request = Some((15, 0));
@@ -1149,10 +1152,9 @@ impl Flow {
     /// interface's `+0x18` or `+0x1C` ≥ 0) the top times (15, gp−0x9F0
     /// cleared; online the results screen instead); else with rewards to
     /// show their list (16), else the results screen for the event
-    /// (`0x20A8F8`: a race's are the final standings, 11). The rewards'
-    /// list is empty here (`0x158FA0`: the milestones granted this event,
-    /// and the Reward interface's `+0x10`): only World Circuit grants
-    /// rewards, and a new career's mountain isn't mastered. The replay's
+    /// (`0x20A8F8`: a race's are the final standings, 11). The rewards
+    /// (`0x158FA0`'s log counted, `0x15A760`, or the Reward interface's
+    /// `+0x10`) come only from World Circuit's events. The replay's
     /// call outside the peak challenges (`0x2703E0`) isn't here.
     fn open_results(&mut self) {
         let o = &mut self.overlays;
@@ -1164,6 +1166,8 @@ impl Flow {
         let next = if o.records.new_record() {
             o.choice = 0;
             0xF
+        } else if o.reward_log.any() {
+            0x10
         } else {
             crate::overlay::results_screen(o.info.event_type, o.info.heat)
         };
@@ -1172,11 +1176,17 @@ impl Flow {
 
     /// `ov_after_close` with the top times on top (and the standings'
     /// choices it doesn't name): the save (19) when gp−0x9F0 is 0x13, which
-    /// the port hasn't; else the rewards' list (16) when there are any (none
-    /// here, as in [`Self::open_results`]), else the results screen.
+    /// the port hasn't; else the rewards' list (16) when there are any, else
+    /// the results screen.
     fn after_top_times(&mut self) {
         let o = &mut self.overlays;
-        let next = if o.choice == 0x13 { 0x13 } else { crate::overlay::results_screen(o.info.event_type, o.info.heat) };
+        let next = if o.choice == 0x13 {
+            0x13
+        } else if o.reward_log.any() {
+            0x10
+        } else {
+            crate::overlay::results_screen(o.info.event_type, o.info.heat)
+        };
         o.open(next);
     }
 }

@@ -20,6 +20,7 @@ use crate::audio_options::{AudioOptions, AudioOut};
 use crate::eventselect::{self, Chosen, Map};
 use crate::fe_async::AsyncTextures;
 use crate::records::Records;
+use crate::reward_list::{RewardList, RewardLog, RewardNames};
 use crate::mail::Mailbox;
 use crate::messages::{Center, CenterOut, View, ViewOut};
 use crate::session::{self, Session};
@@ -244,6 +245,9 @@ pub enum Request {
     /// The audio options' radio mode stored for the character
     /// (`0x158868`) and applied (`music_set_radio_mode`).
     RadioMode(u32),
+    /// The rewards' list chosen: `reward_event_start` (`0x158EA0`: the log
+    /// cleared, the prize 0 and the medal none).
+    RewardsSeen,
 }
 
 #[derive(Debug, Clone)]
@@ -331,6 +335,9 @@ enum Kind {
     /// The front end's audio options pushed by the pause menu's Audio
     /// (`cFEStateAudioOptions`, id 16; [`crate::audio_options`]).
     Audio(Option<AudioOptions>),
+    /// The rewards' list (16, `62reward_list`, vtable `0x471D48`;
+    /// [`crate::reward_list`]).
+    RewardList(Option<RewardList>),
 }
 
 /// The stack's id for the front end's audio options (its state id 16, kept
@@ -434,6 +441,10 @@ pub struct Overlays {
     pub radio_mode: u32,
     pub playlist: bool,
     audio_menu: u8,
+    /// What the rewards' list shows (the Reward interface's prize and
+    /// medal, its log) and the rewards file's names.
+    pub reward_log: RewardLog,
+    pub reward_names: RewardNames,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -517,6 +528,7 @@ impl Overlays {
             0x20 => Kind::Session(None),
             0x22 => Kind::Messages(None),
             AUDIO_STATE => Kind::Audio(None),
+            0x10 => Kind::RewardList(None),
             _ => return false,
         };
         // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
@@ -895,6 +907,17 @@ impl Overlays {
             Kind::Options(_) => self.options_setup(ctx, s),
             Kind::FsStandings => self.fs_standings_setup(ctx, s),
             Kind::Session(_) => self.session_setup(ctx, s),
+            // `0x1FF5D8`: `62reward_list` (the state's) and `OV_darkblue`,
+            // each from its thread 0; the HUD hidden; the lines counted.
+            Kind::RewardList(_) => {
+                if !load(ctx, s, "62reward_list", true) {
+                    return;
+                }
+                load(ctx, s, "OV_darkblue", false);
+                self.hide += 1;
+                let r = RewardList::setup(ctx, &mut s.screens[s.main], &self.reward_log, &self.reward_names);
+                s.kind = Kind::RewardList(Some(r));
+            }
             // `0x196180`: `142audio_pda` with its thread 0, the HUD told 3
             // (its hide count up).
             Kind::Audio(_) => {
@@ -1251,6 +1274,15 @@ impl Overlays {
             });
             return false;
         }
+        // `0x1FFFC0`: the title and the greeting, once.
+        if let Kind::RewardList(Some(r)) = &mut s.kind {
+            let player = slot_name(ctx.strings, self.info.player);
+            let (event, kind, ty) = (self.info.event.clone(), self.info.kind, self.info.event_type);
+            if let Some(screen) = s.screens.get_mut(s.main) {
+                r.transition_in(ctx, screen, &event, kind, ty, &player);
+            }
+            return false;
+        }
         // `0x1962E0`: entering again, the playlist's parts hidden.
         if let Kind::Audio(Some(a)) = &s.kind {
             let again = s.again;
@@ -1321,6 +1353,8 @@ impl Overlays {
                 }
             }
         }
+        // `0x1FF718`: after the base's, the lines from the first.
+        let reward_fill = matches!(s.kind, Kind::RewardList(Some(_)));
         // `0x1963B0`, then `fe_state_start_restore_menu` (`0x186588`): the
         // menu on the item it was left on.
         if let Kind::Audio(Some(a)) = &s.kind
@@ -1339,6 +1373,11 @@ impl Overlays {
                 screen.activate(ctx, &mut owner, 0, true);
             }
             s.screens[0] = screen;
+        }
+        if reward_fill
+            && let (Kind::RewardList(Some(r)), Some(screen)) = (&s.kind, s.screens.get_mut(s.main))
+        {
+            r.fill(screen, 0);
         }
         // `0x2085A0`: after the base's, the map's start (`0x200B08`): the
         // level shown, its menu the only one active.
@@ -2130,6 +2169,9 @@ impl Owner for StateOwner<'_> {
     /// The message center's list asks with its screen (`0x1E45C0`: the
     /// window scrolled refills it).
     fn menu_ask(&mut self, ctx: &Ctx, screen: &mut Screen, menu: usize, n: u32, index: u8) -> u32 {
+        if let Kind::RewardList(Some(r)) = &*self.kind {
+            return r.answer(screen, n, index);
+        }
         if let Kind::Messages(Some(c)) = &mut *self.kind
             && c.view.is_none()
         {
@@ -2155,6 +2197,16 @@ impl Owner for StateOwner<'_> {
         if let Kind::Map(_) = self.kind {
             if self.map_do(ctx, screen, |m, ctx, sc, g| m.event(ctx, sc, g, element, event)) == 1 {
                 self.o.ops.push(Op::CloseTopNow);
+            }
+            return;
+        }
+        // `0x1FF748`: chosen, the flow's next step after it and
+        // `reward_event_start` (the log cleared).
+        if let Kind::RewardList(_) = self.kind {
+            if event == 5 {
+                self.o.after = 1;
+                self.o.reward_log = RewardLog::default();
+                self.o.requests.push(Request::RewardsSeen);
             }
             return;
         }
@@ -2226,7 +2278,7 @@ impl Owner for StateOwner<'_> {
             Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Lodge => lodge_event(self.o, screen, element, event),
-            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) => {}
+            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
             Kind::PreRace | Kind::PreTrick => {
                 if event == 5 {
@@ -2303,6 +2355,14 @@ impl Owner for StateOwner<'_> {
             Kind::Messages(None) => 0x101,
             Kind::Audio(Some(a)) => a.answer(n, _index),
             Kind::Audio(None) => 0x101,
+            // `0x1FF790` without its screen (4 refills it, through
+            // `menu_ask`).
+            Kind::RewardList(r) => match n {
+                2 | 3 if r.as_ref().is_some_and(|r| r.lines.len() < 10) => 0,
+                4 => 1,
+                7..=9 => 0,
+                _ => 0x101,
+            },
             // `0x208658` (`0x202780`): chosen, misc and 9 neither (the map
             // plays its own sounds); else both.
             Kind::Map(_) => {
@@ -2935,6 +2995,39 @@ mod tests {
             o.tick(&ctx, &idle);
         }
         assert!(o.stack.iter().all(|s| s.phase == 8 || !s.active));
+    }
+
+    /// The rewards' list: the prize, a peak's race path (its pass) and a
+    /// peak conquered (its character), each under its header.
+    #[test]
+    fn retail_the_rewards_list() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let names = RewardNames::parse(&read("DATA/BE/RWRDPS2.DAT")).unwrap();
+        assert_eq!(names.types[2].len(), 30);
+        let log = RewardLog { prize: 5000, medal: Some(1), granted: vec![(2, 8, 0x12), (5, 2, 4)] };
+        let lines = crate::reward_list::lines(&ctx, &log, &names);
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert!(lines[2].starts_with("      ") && lines[4].starts_with("      "), "{lines:?}");
+        let mut o = Overlays { reward_log: log, reward_names: names, ..Overlays::default() };
+        o.open(0x10);
+        for _ in 0..60 {
+            o.tick(&ctx, &Input::default());
+        }
+        o.draw(&ctx, &mut ui::Output::default());
+        let s = &o.stack[0];
+        let screen = &s.screens[s.main];
+        let ui::Data::Text(t) = &screen.elements[screen.find_name("0").unwrap()].data else { panic!() };
+        assert!(!t.lines.is_empty());
+        // Pressed while it runs (its thread starts it again now and then).
+        while o.stack[0].phase != 5 {
+            o.tick(&ctx, &Input::default());
+        }
+        o.tick(&ctx, &Input { next: true, ..Input::default() });
+        assert_eq!((o.after, o.requests.as_slice()), (1, [Request::RewardsSeen].as_slice()));
     }
 
     #[test]

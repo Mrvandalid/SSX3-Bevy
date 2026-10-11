@@ -338,6 +338,13 @@ impl Career {
         self.last_reward = None;
     }
 
+    /// What the rewards' list shows: the prize paid and its medal (the
+    /// Reward interface's `+0x10`, `+0x14`) and the rewards' log.
+    pub fn reward_log(&self) -> ssx3_hud::reward_list::RewardLog {
+        let (prize, medal) = self.last_reward.map_or((0, None), |(p, m)| (p, (m != 0xFF).then_some(m)));
+        ssx3_hud::reward_list::RewardLog { prize, medal, granted: self.session.log.iter().map(|g| (g.milestone, g.kind, g.value)).collect() }
+    }
+
     /// `player_event_mark` (`0x145DD0`, from state 10's leave in World
     /// Circuit): `event`'s bit of the player's character's events started
     /// (`+0xACC`, `charsave_set_event_done`). The bits after it; none for

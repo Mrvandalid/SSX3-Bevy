@@ -240,6 +240,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     // The session overlay's areas (`0x440370`) and the world's kind-2
     // starts (`pathman_find_start` falls back to the first record).
     flow.overlays.session_areas = exe.as_ref().map(ssx3_hud::session::areas).unwrap_or_default();
+    // The rewards file's names, for the rewards' list.
+    flow.overlays.reward_names = std::fs::read(extracted.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d)).unwrap_or_default();
     if let Some(r) = ride.as_ref() {
         let c = &r.race.course;
         let w = &mut flow.overlays.world;
@@ -678,6 +680,9 @@ pub fn tick(
             o.world.player = p.board.pos.to_array();
         }
         o.world.money = career.money(you);
+        // What the rewards' list reads: the Reward interface's prize and
+        // medal, the rewards' log.
+        o.reward_log = career.reward_log();
         // What the audio options read: the character's radio mode and
         // whether it has a playlist.
         let (mode, list) = career.character_radio(you);
@@ -852,6 +857,11 @@ pub fn tick(
                 }
             }
             ssx3_hud::flow::Event::SoundReset => sounds.race_sound_reset(),
+            // The rewards' list seen: `reward_event_start` (`0x158EA0`).
+            ssx3_hud::flow::Event::RewardsSeen => {
+                let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+                career.event_start(you);
+            }
             // The audio options' mode: kept for the character (`0x158868`)
             // and given the sound object (`music_set_radio_mode`), the mix's
             // DJ by it.

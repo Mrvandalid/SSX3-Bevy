@@ -33,6 +33,7 @@ pub mod overlay;
 pub mod place;
 pub mod progress;
 pub mod records;
+pub mod reward_list;
 pub mod session;
 pub mod song;
 pub mod ui;
