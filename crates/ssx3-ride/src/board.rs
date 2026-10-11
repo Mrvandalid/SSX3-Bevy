@@ -3049,7 +3049,9 @@ impl Board {
                 // the last step left it) below 833.3 cm/s and the tuck (or the
                 // jump) or the stick past 0.2, the skate starts, unless a
                 // landing's anim plays or the stance just turned round. The
-                // values move after (`rider_smooth_values`).
+                // values move after (`rider_smooth_values`). The gate's push
+                // off (state 6) rides through here for its physics but isn't
+                // `state_ride_input`: no skate starts.
                 let crouch = if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) };
                 let braking = self.brake.value != 0.0;
                 let brake = if charging { 0.0 } else { input.brake.clamp(0.0, 1.0) };
@@ -3062,7 +3064,7 @@ impl Board {
                     self.brake.aim(0.0, 1.0 / 30.0);
                 } else if self.flourish.is_some() {
                     self.brake.aim(0.0, 1.0 / 30.0);
-                } else if !charging && !braking && !switched && self.turning.is_none() && !self.landing_plays() && self.vel.length() < 833.3334 && (crouch > 0.0 || steer.abs() > 0.2) {
+                } else if self.gate.is_none() && !charging && !braking && !switched && self.turning.is_none() && !self.landing_plays() && self.vel.length() < 833.3334 && (crouch > 0.0 || steer.abs() > 0.2) {
                     self.skate = Some(0.0);
                 }
                 self.crouch.step();
