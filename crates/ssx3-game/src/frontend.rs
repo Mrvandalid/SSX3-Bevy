@@ -124,6 +124,10 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         paths: career.room_paths().unwrap_or([[[(-1, 0); 5]; 4]; 3]),
         names: read("DATA/BE/RWRDPS2.DAT").ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d)).unwrap_or_default(),
     });
+    // The uber tricks' slots, from the executable.
+    if let Some(t) = read("SLES_516.97").ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok()).and_then(|exe| ssx3_hud::ubertricks::Tables::read(&exe)) {
+        fe.set_uber_tables(t);
+    }
     // The songs the radio offers.
     fe.set_songs(crate::race_music::front_end_songs(&args));
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
@@ -364,6 +368,12 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                     let view: [([i32; 7], u32); 10] = std::array::from_fn(|c| career.front_end(c));
                     fe.fe.set_places(view.map(|v| v.1), std::array::from_fn(|c| records[c].owned[5] > 0));
                     fe.fe.set_records(records);
+                }
+                // The uber tricks' assignments and purchases.
+                Request::Tricks { player: 0, character, records, money } => {
+                    let name = career.slot_name(&fe.strings, 0);
+                    career.set_tricks(&name, usize::from(character), &records);
+                    career.set_purchase(&name, usize::from(character), money, None);
                 }
                 Request::SongPreview(song) => info!("the front end: song {song}'s preview asked for (the front end's music isn't ported)"),
                 // The profile save (its memory card screens aren't ported).

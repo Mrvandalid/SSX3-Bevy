@@ -107,6 +107,9 @@ pub struct Record {
     /// a bit per song, which the radio shows and changes.
     pub songs_owned: u64,
     pub songs: u64,
+    /// The uber tricks' 15 records (the record's `+0xBE6`, the BAGT
+    /// interface's), which the uber tricks show and change.
+    pub tricks: [u8; 0x5A],
 }
 
 impl Default for Record {
@@ -126,6 +129,7 @@ impl Default for Record {
             playlist: false,
             songs_owned: 0,
             songs: 0,
+            tricks: [0; 0x5A],
         }
     }
 }

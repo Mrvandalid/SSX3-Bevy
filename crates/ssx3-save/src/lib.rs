@@ -479,6 +479,12 @@ impl Profile {
         &self.record(c)[0xBE6..0xBE6 + 0x5A]
     }
 
+    /// The uber tricks' screen's changes committed (`bagt_commit`
+    /// `0x14F9D0`): the 15 records written back.
+    pub fn set_trick_assignments(&mut self, c: usize, records: &[u8; 0x5A]) {
+        self.bank[RECORD * c + 0xBE6..RECORD * c + 0xBE6 + 0x5A].copy_from_slice(records);
+    }
+
     /// `charsave_set_event_done` (`0x1524A0`): an event's bit of `+0xACC`
     /// set or cleared.
     pub fn set_event_done(&mut self, c: usize, event: u32, done: bool) {

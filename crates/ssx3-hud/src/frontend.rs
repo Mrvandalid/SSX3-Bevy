@@ -66,6 +66,7 @@ pub mod id {
     pub const CHEAT_CHAR: u32 = 10;
     pub const AUDIO: u32 = 16;
     pub const RADIO: u32 = 17;
+    pub const UBER_TRICKS: u32 = 18;
     pub const OPTIONS: u32 = 24;
     /// The keyboard's (`cKeyboardPopup`'s own id is 0, which the title has
     /// here).
@@ -247,6 +248,9 @@ pub enum Request {
     /// (`0x158890`, `0x1588B8`), the playlist given the sound object
     /// (`music_set_custom_playlist`), and its money after buying.
     Songs { player: u8, character: u8, owned: u64, playlist: u64, money: i32 },
+    /// The uber tricks' records changed (`bagt_commit`, and `econ_spend`'s
+    /// money after buying): the character's 15 records at `+0xBE6`.
+    Tricks { player: u8, character: u8, records: [u8; 0x5A], money: i32 },
     /// A cheat code accepted (`fe_cheat_code`): what it gives profile 0's
     /// characters.
     CheatCode(crate::options::Cheat),
@@ -309,6 +313,8 @@ enum Kind {
     Radio(Box<Radio>),
     /// `cFEStateOptions` (id 24, vtable `0x46C400`).
     Options(crate::options::Options),
+    /// `cFEStateUberTrick` (id 18, vtable `0x46C900`).
+    UberTricks(Box<crate::ubertricks::UberTricks>),
     /// `cFEStateCheatCharSelect` (id 10; a child).
     CheatChar(Box<rooms::CheatChar>),
     /// `cKeyboardPopup` (its id 0; a child) and the slot it names.
@@ -354,6 +360,7 @@ impl Kind {
             Kind::Audio { .. } => id::AUDIO,
             Kind::Radio(_) => id::RADIO,
             Kind::Options(_) => id::OPTIONS,
+            Kind::UberTricks(_) => id::UBER_TRICKS,
             Kind::Popup { .. } => id::POPUP,
             Kind::Rules { .. } => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
@@ -462,6 +469,8 @@ struct Core {
     /// The options screens' changed flags and the save question asked
     /// (gp−0x1C20…gp−0x1C10).
     changed: crate::options::Changed,
+    /// The uber tricks' slots (`0x45AAE4`).
+    uber: crate::ubertricks::Tables,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -507,6 +516,7 @@ impl Frontend {
             slot_names: [crate::overlay::slot_name(ctx.strings, 0), crate::overlay::slot_name(ctx.strings, 1)],
             songs: Vec::new(),
             changed: crate::options::Changed::default(),
+            uber: crate::ubertricks::Tables::default(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -551,6 +561,7 @@ impl Frontend {
         fe.core.slot_names = self.core.slot_names.clone();
         fe.core.songs = self.core.songs.clone();
         fe.core.changed = self.core.changed;
+        fe.core.uber = self.core.uber.clone();
         if resume == id::LODGE {
             fe.stack.clear();
             fe.core.in_lodge = true;
@@ -583,6 +594,11 @@ impl Frontend {
     pub fn set_records(&mut self, records: Vec<rooms::Record>) {
         self.core.records = records;
         self.core.records.resize(10, rooms::Record::default());
+    }
+
+    /// The uber tricks' slots (`ubertricks::Tables::read`).
+    pub fn set_uber_tables(&mut self, t: crate::ubertricks::Tables) {
+        self.core.uber = t;
     }
 
     /// The songs the radio offers: `MUSIC.INF`'s first songs, as many as
@@ -1151,6 +1167,14 @@ impl Frontend {
                 s.kind = Kind::Options(crate::options::Options::default());
                 self.load(ctx, s, "18options", true);
             }
+            // `0x184A20`: `66ut_btnmap` with its thread 0; the costs and the
+            // buttons' help hidden.
+            Kind::UberTricks(_) => {
+                self.load(ctx, s, "66ut_btnmap", true);
+                if let (Kind::UberTricks(u), Some(screen)) = (&s.kind, s.screens.first_mut()) {
+                    u.setup(screen);
+                }
+            }
             // `fe_radio_setup` (`0x196DE8`): `16radio` with its thread 0,
             // `Menu0000` over the songs.
             Kind::Radio(_) => {
@@ -1217,6 +1241,7 @@ impl Frontend {
             Kind::Mountain(m) => m.object_made(ctx, screen, k),
             Kind::CheatChar(c) => c.object_made(ctx, screen, k),
             Kind::Radio(r) => r.object_made(ctx, screen, k),
+            Kind::UberTricks(u) => u.object_made(screen, k),
             // `fe_options_object` (`0x1888E0`): the items' values.
             Kind::Options(_) => {
                 if let Some(v) = crate::options::item_value(h) {
@@ -1322,6 +1347,13 @@ impl Frontend {
         // playlist's parts hidden without one; not done.
         if let (Kind::Audio { opts, .. }, Some(screen)) = (&s.kind, s.screens.first_mut()) {
             return opts.transition_in(screen, s.again);
+        }
+        // `0x184C28`: entering again, the rows; not done.
+        if let (Kind::UberTricks(u), Some(screen)) = (&s.kind, s.screens.first_mut()) {
+            if s.again {
+                u.fill(ctx, screen);
+            }
+            return false;
         }
         // `0x196F88`: entering again, the arrows, buttons and help; not done.
         if let (Kind::Radio(r), Some(screen)) = (&s.kind, s.screens.first_mut()) {
@@ -1442,6 +1474,9 @@ impl Frontend {
                         screen.menu_select(ctx, &mut owner, m, at);
                     }
                 }
+                // `0x184C50`: the grabs' side, `MenuMain` active, `MenuTrick`
+                // not (no menu memory).
+                Kind::UberTricks(_) => crate::ubertricks::UberTricks::start(ctx, &mut screen, &mut owner),
                 // `0x1CD338`: the cursor held inside the text, placed.
                 Kind::Keyboard(kb, _) => kb.start(ctx, &mut screen),
                 // `fe_riderdetail_start` (`0x183440`): `Option_1`–`Option_5`
@@ -1796,7 +1831,12 @@ impl Core {
                     let m = rooms::Mountain::new(*player, c, &self.stats[usize::from(c)], &self.rooms, &self.records[usize::from(c)]);
                     Next::State(Kind::Mountain(Box::new(m)))
                 }
-                (true, 12) | (false, 7) => Next::Unported("the uber tricks (cFEStateUberTrick)"),
+                // The uber tricks (`fe_ubertrick_new(…, slot)`).
+                (true, 12) | (false, 7) => {
+                    let c = self.setup.characters[usize::from(*player).min(1)].min(9);
+                    let u = crate::ubertricks::UberTricks::new(*player, c, self.records[usize::from(c)].tricks, self.wardrobe.money_of(c), self.setup.mode, self.uber.clone());
+                    Next::State(Kind::UberTricks(Box::new(u)))
+                }
                 (true, 13) => Next::Unported("the career stats (cFEStateCareerStats)"),
                 (true, 15) | (false, 9) => {
                     let c = self.setup.characters[usize::from(*player).min(1)].min(9);
@@ -1888,6 +1928,8 @@ impl Core {
             }
             // 15: the rider details (the lodge's in the lodge).
             Kind::Bio(b) => Next::State(Kind::RiderDetail { player: b.player, lodge: self.in_lodge, cheats: false }),
+            // 18: the rider details (the lodge's in the lodge).
+            Kind::UberTricks(u) => Next::State(Kind::RiderDetail { player: u.player, lodge: self.in_lodge, cheats: false }),
             Kind::Mountain(m) => {
                 if self.in_lodge {
                     Next::State(Kind::RiderDetail { player: 0, lodge: true, cheats: false })
@@ -2366,6 +2408,8 @@ impl Owner for FeOwner<'_> {
             Kind::CheatChar(c) => return c.ask(ctx, screen, n, index),
             // `0x196B40`.
             Kind::Audio { opts, .. } => return opts.answer(n, index),
+            // `0x185A48`.
+            Kind::UberTricks(_) => return crate::ubertricks::UberTricks::answer(screen, menu, n),
             // `fe_options_answer` (`0x188CD8`): `index` counts in the
             // menu's items.
             Kind::Options(o) => {
@@ -2649,6 +2693,28 @@ impl FeOwner<'_> {
                     *yes = hash == name_hash("yes");
                 }
             }
+            // `fe_ubertrick_event` (`0x1852D8`): a trick assigned (committed),
+            // the buy popup, the refusal, or back through the flow.
+            Kind::UberTricks(u) => {
+                let mut u = u.clone();
+                let out = u.event(ctx, screen, self, element, event);
+                let (player, character, records, money) = (u.player, u.character, u.records, u.money);
+                *self.kind = Kind::UberTricks(u);
+                match out {
+                    crate::ubertricks::UberOut::Commit => {
+                        self.core.records[usize::from(character)].tricks = records;
+                        self.core.requests.push(Request::Tricks { player, character, records, money });
+                    }
+                    crate::ubertricks::UberOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false })),
+                    crate::ubertricks::UberOut::Refuse => self.core.sounds.push(4),
+                    crate::ubertricks::UberOut::Back => {
+                        let from = self.kind.clone();
+                        let next = self.core.flow_back(&from);
+                        self.core.go(next);
+                    }
+                    crate::ubertricks::UberOut::None => {}
+                }
+            }
             // `fe_options_event` (`0x1889F0`): chosen on `6`, the cheat
             // codes' keyboard as a child; back, or chosen on `8`, leaving
             // (the save question first when a screen changed something:
@@ -2805,6 +2871,22 @@ impl FeOwner<'_> {
                 }
                 _ => {}
             },
+            // `fe_ubertrick_child_news` (`0x184FB0`): the buy popup closed;
+            // with Yes the trick bought and committed; the rows again.
+            Kind::UberTricks(u) => {
+                if code == 0x16 {
+                    let (yes, cost) = match child {
+                        Some(Kind::BuyPopup { yes, desc }) => (*yes, desc.cost),
+                        _ => (false, 0),
+                    };
+                    if u.bought(ctx, screen, yes, cost) {
+                        let c = usize::from(u.character);
+                        self.core.records[c].tricks = u.records;
+                        self.core.wardrobe.money[c] = u.money;
+                        self.core.requests.push(Request::Tricks { player: u.player, character: u.character, records: u.records, money: u.money });
+                    }
+                }
+            }
             // `fe_options_event`'s 0xD (the keyboard's Enter, told as it
             // closes): the code checked (`fe_cheat_code`), the accepted
             // sound (6) or the refusal (4).
@@ -3266,6 +3348,73 @@ mod tests {
         assert_eq!(f.top(), Some(id::AUDIO));
         let asked = f.take_requests();
         assert!(asked.contains(&Request::Songs { player: 0, character: 4, owned: 0b11, playlist: 0b10, money: 100_000 }), "{asked:?}");
+    }
+
+    /// The lodge's rider details, Uber Tricks: Mute's tricks (those
+    /// available: 2–5, the second for sale... the record's), the one
+    /// assigned checked; Next on Mute, down to an owned trick, Next: it is
+    /// assigned and committed; a trick for sale opens the buy popup.
+    #[test]
+    fn retail_uber_tricks() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let exe = ssx3_formats::elf::Image::parse(&read("SLES_516.97")).unwrap();
+        let tables = crate::ubertricks::Tables::read(&exe).unwrap();
+        assert_eq!(tables.slots[1].len(), 6);
+        let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let mut f = f0.reenter_at(&ctx, id::LODGE);
+        f.set_uber_tables(tables.clone());
+        f.set_places([0x11; 10], [false; 10]);
+        f.set_wardrobe(charequip::Wardrobe { money: [100_000; 10], ..Default::default() });
+        let mut r = rooms::Record::default();
+        // Slot 1 (Mute): trick 2 assigned; 2–5 available, 4 and 5 for sale.
+        r.tricks[6] = 0;
+        r.tricks[7] = 2;
+        r.tricks[8..10].copy_from_slice(&0b11_0000u16.to_le_bytes());
+        r.tricks[10..12].copy_from_slice(&0b11_1100u16.to_le_bytes());
+        f.set_records(vec![r; 10]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        let text = |f: &Frontend, name: &str| {
+            let s = &f.stack.iter().find(|s| s.active).unwrap().screens[0];
+            let k = s.find_name(name).unwrap();
+            match &s.elements[k].data {
+                ui::Data::Text(t) => String::from_utf16_lossy(&t.lines.concat()),
+                _ => String::new(),
+            }
+        };
+        run(&mut f, 120, Input::default());
+        for _ in 0..4 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::LODGE_RIDER));
+        // Cheat Characters is passed over (none owned).
+        for _ in 0..2 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::UBER_TRICKS));
+        assert_eq!(text(&f, "Trick00"), tables.slots[1][2].name);
+        assert_eq!(text(&f, "Trick01"), tables.slots[1][3].name);
+        run(&mut f, 30, press(true, None));
+        run(&mut f, 20, press(false, Some(1)));
+        f.take_requests();
+        run(&mut f, 30, press(true, None));
+        let asked = f.take_requests();
+        assert!(matches!(asked.first(), Some(Request::Tricks { records, .. }) if records[7] == 3), "{asked:?}");
+        run(&mut f, 20, press(false, Some(1)));
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::BUY_POPUP));
     }
 
     /// The lodge's rider details, Bio: the fourth page's scrolling text

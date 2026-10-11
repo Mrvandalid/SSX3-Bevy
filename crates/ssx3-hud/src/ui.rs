@@ -644,6 +644,32 @@ impl Screen {
         }
     }
 
+    /// `0x3A0B80`: a text's size, its string measured in its font at its
+    /// scale (refreshed first while not in place); none without lines.
+    pub fn text_size(&mut self, ctx: &Ctx, k: usize) -> [f32; 2] {
+        if !self.elements[k].is(flag::READY) {
+            self.refresh_text(ctx, k);
+        }
+        let e = &self.elements[k];
+        let Data::Text(t) = &e.data else { return [0.0; 2] };
+        let font = ctx.fonts[usize::from(t.font == 1)];
+        let w = t.lines.iter().map(|l| font.measure_codes(l.iter().copied(), [e.scale[0], e.scale[1]], [0.0; 2], false)[2]).fold(0.0f32, f32::max);
+        [w, t.lines.len() as f32 * font.line as f32 * e.scale[1]]
+    }
+
+    /// `0x39FDE0`: an element's place plus its parents'.
+    pub fn world_pos(&self, k: usize) -> [f32; 3] {
+        let mut p = self.elements[k].pos;
+        let mut at = self.elements[k].parent;
+        while let Some(q) = at {
+            for (a, b) in p.iter_mut().zip(self.elements[q].pos) {
+                *a += b;
+            }
+            at = self.elements[q].parent;
+        }
+        p
+    }
+
     /// Set the colour (vtable `+0x5C`, A, R, G, B 0–1): the element's
     /// (`0x3A4648`); a vector's (`0x3A2EE8`) also every vertex's, each part
     /// × 255 cut to a whole number.

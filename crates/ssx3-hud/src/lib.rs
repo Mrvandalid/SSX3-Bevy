@@ -40,6 +40,7 @@ pub mod reward_list;
 pub mod rooms;
 pub mod session;
 pub mod song;
+pub mod ubertricks;
 pub mod ui;
 
 use ssx3_formats::hud_layout::Record;

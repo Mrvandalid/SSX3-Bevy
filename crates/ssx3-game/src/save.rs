@@ -347,7 +347,14 @@ impl Career {
     /// (`ssx3_hud::rooms::Record`): a new career's without a profile, the
     /// totals the tables'.
     pub fn room_record(&self, character: usize) -> ssx3_hud::rooms::Record {
-        let mut r = ssx3_hud::rooms::Record::default();
+        // The uber tricks' records: the profile's, else a new career's
+        // (`bagt_defaults`).
+        let tricks = match (&self.card.profile, &self.tables) {
+            (Some(p), _) => p.trick_assignments(character.min(9)).try_into().unwrap_or([0; 0x5A]),
+            (None, Some(t)) => ssx3_save::trick_defaults(character.min(9) as u8, &t.trick_counts),
+            (None, None) => [0; 0x5A],
+        };
+        let mut r = ssx3_hud::rooms::Record { tricks, ..Default::default() };
         let Some(t) = self.rewards.as_ref() else { return r };
         for peak in 0..3 {
             r.collectibles[peak].1 = t.peak_collectibles_total(peak);
@@ -483,6 +490,13 @@ impl Career {
         }
         self.dirty = true;
         true
+    }
+
+    /// The uber tricks' records (`bagt_commit`) of `character`.
+    pub fn set_tricks(&mut self, name: &str, character: usize, records: &[u8; 0x5A]) {
+        let Some(p) = self.profile(name) else { return };
+        p.set_trick_assignments(character.min(9), records);
+        self.dirty = true;
     }
 
     /// The radio's back (`fe_radio_event`): the songs owned and the
