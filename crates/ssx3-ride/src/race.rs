@@ -1217,7 +1217,24 @@ impl Race {
         if let (Some(k), None) = (take_at, &self.taken)
             && self.racers.iter().all(|r| r.finished.is_some() || !matches!(r.control, Control::Player))
         {
-            self.taken = Some(self.results_of(|j| if j <= k { (self.racers[j].finished, self.racers[j].tracking.left) } else { before[j] }));
+            let taken = self.results_of(|j| if j <= k { (self.racers[j].finished, self.racers[j].tracking.left) } else { before[j] });
+            // The results end by setting the first human player's meter
+            // (`Rider+0x2F8`, `0x23AA54`) by the finishing rider's place:
+            // 0.7 first (gp−0x515C), 0.35 second (gp−0x5158), else empty.
+            // (A trick event's results, `score_results`, do the same by its
+            // own places: `crate::event::TrickEvent::reward_place`.)
+            if self.time_limit.is_none() {
+                let place = taken.iter().position(|&(j, _, _)| j == k);
+                let meter = match place {
+                    Some(0) => 0.7,
+                    Some(1) => 0.35,
+                    _ => 0.0,
+                };
+                if let Some(r) = self.racers.iter_mut().find(|r| matches!(r.control, Control::Player)) {
+                    r.tricks.meter = meter;
+                }
+            }
+            self.taken = Some(taken);
         }
         // Phase 9's effects step for view 0, your rider (`fx_view_step`):
         // the WorldPainter's location from its ground, or while a NIS plays
