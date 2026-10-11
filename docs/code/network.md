@@ -596,7 +596,7 @@ A float item changes with the analogue axis, faster the longer it is held and sl
 
 ## Tools: the Huffman codex
 
-`0x2C8070`–`0x2C9E28` is EA's Huffman "codex" (its description, `huff_about`: `HUFF`, "Huffman", by FrANK G. Barchard). Packed data starts with a 2-byte header: 0x30FB plain, 0x32FB delta-coded, 0x34FB double delta-coded, with 0x100 added when an unpacked size follows the 3-byte packed size (`huff_is`, `huff_size`). **The encoder (`huff_encode`, `0x2C9E28`) packs saved replays** (the replay writer `0x2710A8`, `0x271238`, [loading.md](loading.md)); the decoder it pairs with (`huff_decode`, `0x2C82C8` → `0x2C73E8`, in the worldpainter area) is used by the snapshot streams ([system.md](system.md)). Nothing in the riding game uses it.
+`0x2C8070`–`0x2C9E28` is EA's Huffman "codex" (its description, `huff_about`: `HUFF`, "Huffman", by FrANK G. Barchard). Packed data starts with a 2-byte header: 0x30FB plain, 0x32FB delta-coded, 0x34FB double delta-coded, with 0x100 added when an unpacked size follows the 3-byte packed size (`huff_is`, `huff_size`). **The encoder (`huff_encode`, `0x2C9E28`) packs saved replays** (the replay writer `0x2710A8`, `0x271238`, [loading.md](loading.md)); the decoder it pairs with (`huff_decode`, `0x2C82C8` → `0x2C73E8`, in the worldpainter area) is used by the snapshot streams ([system.md](system.md)). Nothing in the riding game uses it. Read in full and ported 2026-10-11 (`ssx3_formats::huff`, [formats/huff.md](../formats/huff.md)): `0x2C8498` (the lengths: the two lightest weights paired, searched from the list's end), `0x2C8420` (a leaf's depth), `0x2C87A0` (a number), `0x2C89D0`/`0x2C8958` (a symbol; the clue as the clue, 0 and nine bits), `0x2C8A20` (the numbers' class table).
 
 ## The rest
 
@@ -789,10 +789,10 @@ A float item changes with the analogue axis, faster the longer it is held and sl
 | `0x2C8278` | `huff_size` | read | The unpacked size: three bytes after the header (after five when bit 0x100 is set). |
 | `0x2C82C8` | `huff_decode` | read | Decodes through `0x2C73E8` (the worldpainter area); the snapshot streams use it. |
 | `0x2C82E8` | — | skim | Delta-codes a buffer (each byte less the one before). |
-| `0x2C8328` | — | skim | Writes n bits. |
+| `0x2C8328` | `huff_put_bits` | read, ported | Writes n bits, most significant first through a 24-bit window (over 16: the high part, then 16); a partial last byte is never written (`ssx3_formats::huff`). |
 | `0x2C8420`–`0x2C8A20` (7) | — | skim | The tree: counts, sorting, code lengths, the table's set-up. |
-| `0x2C8B70` | `huff_build_codes` | skim | Builds the codes (and the run-length escape 0x39 / 15). |
-| `0x2C9770` | — | skim | Writes the table and the coded data. |
+| `0x2C8B70` | `huff_build_codes` | read, ported | The counts, the clue, the runs' escapes, the lengths (held to 15) and the canonical codes; with the replay's options 0x39 and 15 ([formats/huff.md](../formats/huff.md)). |
+| `0x2C9770` | `huff_write` | read, ported | The clue, the counts by length, the symbols as skips, the data (runs escaped by the clue), the end. |
 | `0x2C9C88` | `huff_encode_core` | read | The header (0x30FB plain, 0x32FB delta, 0x34FB double delta; +0x100 when the unpacked size differs, then that size), the table, the data; returns the packed size. |
 | `0x2C9E28` | `huff_encode` | read | Encodes a buffer (context 0x31EC bytes, `HuffEncodeContext`), delta-coding it once or twice first by the option; used to pack saved replays (`0x2710A8`, `0x271238`). |
 | `0x2C9F80` | `dbgitem_base_new` | read | An item: `+0x04` 1, `+0x08` an id, `+0x10` the vtable (`0x486898`). |
