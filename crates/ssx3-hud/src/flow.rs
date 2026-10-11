@@ -1305,7 +1305,12 @@ mod tests {
     }
 
     fn retail() -> Option<Retail> {
-        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from)?;
+        // The dump at `SSX3_EXTRACTED`, else at the repository's root (as
+        // `draw.rs`'s retail tests); none, and the test skips.
+        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        if !root.join("SLES_516.97").is_file() {
+            return None;
+        }
         let a = crate::Assets::load(&root).unwrap();
         let read = |p: &str| std::fs::read(root.join(p)).unwrap();
         let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
@@ -1632,8 +1637,10 @@ mod tests {
         f.tick(&ctx, &NEXT, false, &idle);
         run(&mut f, &ctx, 5, &idle);
         // State 14 waits for the transport's flight (none without the
-        // cinematics) to stream Snow Jam in.
-        assert!(f.events.is_empty());
+        // cinematics) to stream Snow Jam in; the map's choice tells the
+        // music the next event (Snow Jam, 0) and the departure leaves the
+        // event's music for the mountain's.
+        assert_eq!(f.events, [Event::MusicNextEvent(0), Event::MusicToMountain]);
         assert_eq!((f.state, f.param, f.phase, f.target), (14, 1, 2, 0));
         assert!(!f.overlays.paused() && !f.overlays.showing(0x21) && !f.overlays.showing(3));
     }
