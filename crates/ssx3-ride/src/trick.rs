@@ -1028,6 +1028,9 @@ impl Tricks {
         // ends (`trick_takeoff_end`) and the air state starts again
         // (states 0xD, then 5) with anim 0x10C.
         if events.object_landed.is_some() && !self.air_anim.is_some_and(|a| a.id == air::anim::TAKEOFF && a.time <= 0.2) {
+            // The surface (`Rider+0x438`) is cleared first (`0x105C54`, `0x105C78`):
+            // the jump goes on from no ground's.
+            board.surface = 0;
             self.touched_down = None;
             let landing = self.land_tricks(board, events.object_puff, 0);
             // Out of the air state (to 0xD) and back: its exit

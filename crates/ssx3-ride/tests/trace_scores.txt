@@ -25,7 +25,7 @@ snowjam-zoe-5.csv	value: crouch	23	2
 snowjam-zoe-5.csv	value: height	34	12
 snowjam-zoe-5.csv	value: meter	133	4
 snowjam-zoe-5.csv	value: speed cap	46	6
-snowjam-zoe-5.csv	value: surface	188	4
+snowjam-zoe-5.csv	value: surface	41	3
 snowjam-zoe-6.csv	others: in another physics mode	541	46
 snowjam-zoe-6.csv	others: over 10 cm	1534	41
 snowjam-zoe-6.csv	others: within 10 cm	6362	623
@@ -59,7 +59,7 @@ snowjam-zoe-6.csv	value: meter	99	3
 snowjam-zoe-6.csv	value: pitch	14	1
 snowjam-zoe-6.csv	value: speed cap	271	7
 snowjam-zoe-6.csv	value: spring	104	2
-snowjam-zoe-6.csv	value: surface	212	6
+snowjam-zoe-6.csv	value: surface	59	5
 snowjam-zoe-7.csv	others: in another physics mode	437	62
 snowjam-zoe-7.csv	others: over 10 cm	416	23
 snowjam-zoe-7.csv	others: within 10 cm	7168	1770
@@ -154,7 +154,7 @@ snowjam-zoe-9.csv	value: pitch	14	1
 snowjam-zoe-9.csv	value: speed cap	80	2
 snowjam-zoe-9.csv	value: spring	14	1
 snowjam-zoe-9.csv	value: stance	2	1
-snowjam-zoe-9.csv	value: surface	157	4
+snowjam-zoe-9.csv	value: surface	3	3
 snowjam-zoe-10.csv	others: in another physics mode	94	26
 snowjam-zoe-10.csv	others: over 10 cm	636	37
 snowjam-zoe-10.csv	others: within 10 cm	4647	1072
