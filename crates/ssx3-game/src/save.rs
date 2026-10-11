@@ -88,6 +88,10 @@ pub struct Career {
     /// NewPlayer's slot 0's cheat character (`+0x4C`, `0x1474A8`) as the
     /// cheat character select set it: 0 the character's own.
     pub cheat_character: u32,
+    /// The screen position: the options block's bytes 6 (x) and 5 (y),
+    /// which the options' screen position popup sets (not applied to the
+    /// picture: `docs/deviations.md`).
+    pub screen_pos: (i8, i8),
 }
 
 impl FromWorld for Career {
@@ -133,6 +137,7 @@ impl FromWorld for Career {
             radio_mode: 0,
             slot_name: None,
             cheat_character: 0,
+            screen_pos: (0, 0),
         }
     }
 }
@@ -635,6 +640,8 @@ impl Career {
             Job::Save { bind: Bind::Settings, .. } => {
                 let g = self.card.global.get_or_insert_with(|| ssx3_save::Global::new(self.slots.as_ref().unwrap_or(&ssx3_hud::records::Records::default())));
                 g.set_options_word(self.options);
+                g.options[5] = self.screen_pos.1 as u8;
+                g.options[6] = self.screen_pos.0 as u8;
                 for (i, c) in self.controls.iter().enumerate() {
                     g.slots[i] = (g.slots[i] & !0x1FF) | u32::from(c.vibration) | (u32::from(c.layout) << 1);
                 }
@@ -642,6 +649,9 @@ impl Career {
             Job::Load { bind: Bind::Settings, .. } => {
                 if let Some(g) = &self.card.global {
                     self.options = g.options_word();
+                    if let (Some(&y), Some(&x)) = (g.options.get(5), g.options.get(6)) {
+                        self.screen_pos = (x as i8, y as i8);
+                    }
                     for (i, c) in self.controls.iter_mut().enumerate() {
                         c.vibration = g.slots[i] & 1 != 0;
                         c.layout = ((g.slots[i] >> 1) & 0xFF) as u8;
@@ -702,6 +712,8 @@ fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::Gam
         None => {
             let mut g = ssx3_save::Global::new(hud.records());
             g.set_options_word(career.options);
+            g.options[5] = career.screen_pos.1 as u8;
+            g.options[6] = career.screen_pos.0 as u8;
             for (i, c) in career.controls.iter().enumerate() {
                 g.slots[i] = u32::from(c.vibration) | (u32::from(c.layout) << 1);
             }

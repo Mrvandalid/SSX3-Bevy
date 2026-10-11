@@ -27,9 +27,12 @@ pub enum Out {
     Back,
     /// Event 7: the reset question as a child.
     Reset,
-    /// A popup the port hasn't (the screen position, `cFEPopupScreenPos`;
-    /// the video calibration, `cFEPopupVideoCalibration`).
-    Unported(&'static str),
+    /// `6`: the screen position (`cFEPopupScreenPos`, 0x54 bytes, vtable
+    /// `0x46AE70`) as a child.
+    ScreenPos,
+    /// `7`: the video calibration (`cFEPopupVideoCalibration`, id 27,
+    /// vtable `0x46AF40`) as a child.
+    VideoCalibration,
 }
 
 /// A slot's controller settings (NewPlayer: `0x1474E8`/`0x147528` the
@@ -144,8 +147,8 @@ pub fn game_event(screen: &mut Screen, element: usize, event: u32, word: &mut u3
     let hash = screen.elements[element].hash;
     match event {
         6 => Out::Back,
-        5 if hash == name_hash("6") => Out::Unported("the screen position (cFEPopupScreenPos)"),
-        5 if hash == name_hash("7") => Out::Unported("the video calibration (cFEPopupVideoCalibration)"),
+        5 if hash == name_hash("6") => Out::ScreenPos,
+        5 if hash == name_hash("7") => Out::VideoCalibration,
         7 => Out::Reset,
         9 => {
             let mut out = Out::Word;

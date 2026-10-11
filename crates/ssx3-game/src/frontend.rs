@@ -248,6 +248,7 @@ fn career_views(fe: &mut Fe, career: &crate::save::Career) {
     // options' screens show and change.
     fe.fe.set_options(career.options);
     fe.fe.set_controls(career.controls);
+    fe.fe.set_screen_pos(career.screen_pos.0, career.screen_pos.1);
     // The slots' names (the nickname's).
     fe.fe.set_slot_names([career.slot_name(&fe.strings, 0), career.slot_name(&fe.strings, 1)]);
     // What the memory card holds, for its screens.
@@ -553,6 +554,13 @@ fn tick(
                 Request::Card(job) => {
                     career.card_job(&fe.strings, &job);
                     career_views(fe, &career);
+                }
+                // The screen position: kept in the options block (the
+                // picture isn't moved: no CRT's overscan to correct).
+                Request::ScreenPosition { x, y, kept } => {
+                    if kept {
+                        career.screen_pos = (x, y);
+                    }
                 }
                 // A new game (`newplayer_slot_reset`): slot 0's name and
                 // career made new.

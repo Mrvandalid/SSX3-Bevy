@@ -80,6 +80,8 @@ pub mod id {
     pub const DEVICE_SELECT: u32 = 33;
     pub const PROFILE_LOAD: u32 = 35;
     pub const CREDITS: u32 = 36;
+    /// The video calibration's (`cFEPopupVideoCalibration`).
+    pub const THX: u32 = 27;
     /// The reward viewer (`fe_preview_new`).
     pub const PREVIEW: u32 = 0x30;
     /// `cFEPopupOptionReset`'s (its own id the hash of `111resetopts`).
@@ -313,6 +315,11 @@ pub enum Request {
     /// gives the card again ([`Frontend::set_card`]) and, after a load, the
     /// options and the career.
     Card(memcard::Job),
+    /// The screen position moved (the graphics manager's `+0x64(x, y)`, at
+    /// once) and, when `kept`, stored in the options block's bytes 6 and 5
+    /// (the game options' news, `0x189648`) and the game's changed flag
+    /// set.
+    ScreenPosition { x: i8, y: i8, kept: bool },
     /// A new game (the save and load screen's `4new game`, Yes):
     /// `newplayer_slot_reset` (`0x149A88`: the slot's name `kT_MEMPlayerName`
     /// with its number, its character saves reset) and the BAGT reloaded
@@ -414,6 +421,12 @@ enum Kind {
     ProfileLoad(Box<memcard::ProfileLoad>),
     /// `cFEOptionsCredits` (id 36, vtable `0x46BA38`).
     Credits(crate::credits::Credits),
+    /// `cFEPopupScreenPos` (0x54 bytes, vtable `0x46AE70`; its id the hash
+    /// of `24screen_position`): `+0x48` x, `+0x4C` y, `+0x50` kept.
+    ScreenPos { x: i32, y: i32, kept: bool },
+    /// `cFEPopupVideoCalibration` (id 27, vtable `0x46AF40`, `156thx`):
+    /// `+0x48` the bars' page shown.
+    Thx { bars: bool },
     /// `cFEStateRuleSelect` (vtable `0x46ACD0`, 0x60 bytes): `+0x48` the
     /// rules offered (`+0x50` their count), `+0x51` a count per rule of
     /// the rules greying it out.
@@ -466,6 +479,8 @@ impl Kind {
             Kind::DeviceSelect(_) => id::DEVICE_SELECT,
             Kind::ProfileLoad(_) => id::PROFILE_LOAD,
             Kind::Credits(_) => id::CREDITS,
+            Kind::ScreenPos { .. } => name_hash("24screen_position"),
+            Kind::Thx { .. } => id::THX,
             Kind::Rules { .. } | Kind::Brag(_) => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
         }
@@ -607,6 +622,9 @@ struct Core {
     flow_from: u32,
     /// What the memory card holds (the device's answers).
     card: memcard::CardView,
+    /// The screen position: the options block's bytes 6 (x) and 5 (y)
+    /// (`0x535016`, `0x535015`).
+    screen_pos: (i8, i8),
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -663,6 +681,7 @@ impl Frontend {
             input_pad: None,
             flow_from: 0,
             card: memcard::CardView::default(),
+            screen_pos: (0, 0),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -710,6 +729,7 @@ impl Frontend {
         fe.core.uber = self.core.uber.clone();
         fe.core.full_names = self.core.full_names.clone();
         fe.core.card = self.core.card.clone();
+        fe.core.screen_pos = self.core.screen_pos;
         if resume == id::LODGE {
             fe.stack.clear();
             fe.core.in_lodge = true;
@@ -784,6 +804,11 @@ impl Frontend {
     /// What the memory card holds, for the save screens.
     pub fn set_card(&mut self, card: memcard::CardView) {
         self.core.card = card;
+    }
+
+    /// The screen position (the options block's bytes 6 and 5).
+    pub fn set_screen_pos(&mut self, x: i8, y: i8) {
+        self.core.screen_pos = (x, y);
     }
 
     /// gp−0x1718 read and cleared (`gameloadscreen_load`): the game is
@@ -1119,7 +1144,9 @@ impl Frontend {
                     s.again = true;
                     // The keyboard's transition out (`0x1DE320`) answers
                     // done at once.
-                    if matches!(s.kind, Kind::Keyboard(..)) {
+                    // The screen position's and the video calibration's
+                    // (`0x1DF3C0`, `0x1DEBD0`) too.
+                    if matches!(s.kind, Kind::Keyboard(..) | Kind::ScreenPos { .. } | Kind::Thx { .. }) {
                         s.phase = 7;
                     }
                     // The memory card base's (`0x1D9420`): done once its
@@ -1518,6 +1545,22 @@ impl Frontend {
             Kind::BuyPopup { .. } | Kind::Popup { .. } => self.load(ctx, s, "139buy_popup", true),
             // `0x18D2B8`: `25saveload` with its thread 0.
             Kind::SaveLoad { .. } => self.load(ctx, s, "25saveload", true),
+            // `fe_screenpos_setup` (`0x1DEE58`): `24screen_position` with
+            // its thread 0 (x and y given as it is made, here).
+            Kind::ScreenPos { .. } => self.load(ctx, s, "24screen_position", true),
+            // `0x1DEBD8`: `156thx` with its thread 0, `brightps2` shown,
+            // `Text0000` `kT_THXBrightness`, the first page.
+            Kind::Thx { .. } => {
+                self.load(ctx, s, "156thx", true);
+                if let Some(screen) = s.screens.first_mut() {
+                    if let Some(k) = screen.find_name("brightps2") {
+                        screen.set_drawn(k, true);
+                    }
+                    if let Some(k) = screen.find_name("Text0000") {
+                        screen.set_text_key(k, name_hash("kT_THXBrightness"));
+                    }
+                }
+            }
             // `0x185B08`: `26credits` with its thread 0.
             Kind::Credits(_) => {
                 self.load(ctx, s, "26credits", true);
@@ -2006,6 +2049,46 @@ impl Frontend {
             }
             _ => {}
         }
+        // `fe_screenpos_update` (`0x1DF098`, in place of the input): Cross
+        // keeps the offsets (sound 6), Triangle drops them (sound 3), either
+        // closes it; left and right move x by one, up y up by one, down
+        // down, each playing its `hl …` thread; pushed past ±20 (x) or ±30
+        // (y) sound 4, held there; the offsets given the graphics manager.
+        if let Kind::ScreenPos { x, y, kept } = &mut s.kind {
+            let mut thread = None;
+            if input.next || input.previous {
+                *kept = input.next;
+                self.core.sounds.push(if input.next { 6 } else { 3 });
+                s.destroy = true;
+                self.core.ops.push(Op::CloseTop);
+            } else if input.dirs[2] {
+                *x -= 1;
+                thread = Some("hl left");
+            } else if input.dirs[3] {
+                *x += 1;
+                thread = Some("hl right");
+            } else if input.dirs[0] {
+                *y += 1;
+                thread = Some("hl up");
+            } else if input.dirs[1] {
+                *y -= 1;
+                thread = Some("hl down");
+            }
+            if let (Some(t), Some(screen)) = (thread, s.screens.first_mut())
+                && let Some(f) = screen.labelled(t)
+            {
+                screen.play(f, true);
+            }
+            if !(-20..=20).contains(x) || !(-30..=30).contains(y) {
+                self.core.sounds.push(4);
+            }
+            *x = (*x).clamp(-20, 20);
+            *y = (*y).clamp(-30, 30);
+            if thread.is_some() {
+                self.core.requests.push(Request::ScreenPosition { x: *x as i8, y: *y as i8, kept: false });
+            }
+            return;
+        }
         // `0x186428`: the credits' scroll moved before the input.
         if let Kind::Credits(c) = &mut s.kind {
             c.update();
@@ -2216,6 +2299,30 @@ impl Frontend {
             if took {
                 return;
             }
+        }
+        // The video calibration's `+0x44` (`fe_thx_input`, `0x1DECB0`): it
+        // takes every button; Cross shows the bars (`brightps2` hidden,
+        // `barsps2` shown, `Text0000` `kT_THXBars`, `Text0001` hidden), or
+        // on the bars closes it (phase 7, destroyed); sound 6 either way.
+        if let Kind::Thx { bars } = &mut s.kind {
+            if input.next {
+                if *bars {
+                    s.phase = 7;
+                    s.destroy = true;
+                } else if let Some(screen) = s.screens.first_mut() {
+                    for (n, on) in [("brightps2", false), ("barsps2", true), ("Text0001", false)] {
+                        if let Some(k) = screen.find_name(n) {
+                            screen.set_drawn(k, on);
+                        }
+                    }
+                    if let Some(k) = screen.find_name("Text0000") {
+                        screen.set_text_key(k, name_hash("kT_THXBars"));
+                    }
+                    *bars = true;
+                }
+                self.core.sounds.push(6);
+            }
+            return;
         }
         // The credits' `+0x44` (`0x186458`): up and down the speed.
         if let Kind::Credits(c) = &mut s.kind
@@ -3620,7 +3727,14 @@ impl FeOwner<'_> {
                         self.core.go(next);
                     }
                     crate::optscreens::Out::Reset => self.core.ops.push(Op::Child(Kind::ResetOpts { yes: false, save: false })),
-                    crate::optscreens::Out::Unported(what) => self.core.requests.push(Request::Unported(what)),
+                    // `cFEPopupScreenPos` (`0x1DEE58`: the offsets from the
+                    // options block's bytes 6 and 5) and the video
+                    // calibration, children.
+                    crate::optscreens::Out::ScreenPos => {
+                        let (x, y) = self.core.screen_pos;
+                        self.core.ops.push(Op::Child(Kind::ScreenPos { x: i32::from(x), y: i32::from(y), kept: false }));
+                    }
+                    crate::optscreens::Out::VideoCalibration => self.core.ops.push(Op::Child(Kind::Thx { bars: false })),
                     crate::optscreens::Out::Word | crate::optscreens::Out::None => {}
                 }
             }
@@ -3793,6 +3907,9 @@ impl FeOwner<'_> {
             Kind::OptGame if yes => {
                 self.core.options = crate::optscreens::game_defaults(self.core.options);
                 self.core.changed.screens[0] = true;
+                // The screen position's bytes cleared (`0x14F4F8`).
+                self.core.screen_pos = (0, 0);
+                self.core.requests.push(Request::ScreenPosition { x: 0, y: 0, kept: true });
                 crate::optscreens::game_refill(screen, self.core.options);
                 self.core.requests.push(Request::Language(self.core.options >> 22 & 7));
             }
@@ -3833,6 +3950,23 @@ impl FeOwner<'_> {
             && let Some(&Kind::ResetOpts { yes, save }) = child
         {
             self.reset_answered(ctx, screen, yes, save);
+            return;
+        }
+        // `fe_optgame_child_news` (`0x189648`), the screen position closed
+        // (its `+0xBC`: 0 x, 1 y, 2 kept): kept, the options block's bytes
+        // 6 and 5 and the changed flag; else the offsets the block holds
+        // given the graphics manager again. The Option interface committed.
+        if code == 0x16
+            && let Some(&Kind::ScreenPos { x, y, kept }) = child
+        {
+            let (x, y) = if kept {
+                self.core.changed.screens[0] = true;
+                self.core.screen_pos = (x as i8, y as i8);
+                (x as i8, y as i8)
+            } else {
+                self.core.screen_pos
+            };
+            self.core.requests.push(Request::ScreenPosition { x, y, kept });
             return;
         }
         let from = self.kind.clone();
