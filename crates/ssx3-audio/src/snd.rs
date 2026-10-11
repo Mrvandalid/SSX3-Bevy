@@ -30,14 +30,31 @@ pub const BEND: i32 = 64;
 pub const STOP_TICKS: i32 = 25;
 
 /// The library's random numbers (`0x3BC118`): six words added into each
-/// other with their carries, the last counting up. The state starts at
-/// zero (its seeding isn't read).
-#[derive(Debug, Clone, Default)]
+/// other with their carries, the last counting up.
+#[derive(Debug, Clone)]
 pub struct Rand {
     s: [u32; 6],
 }
 
+/// The words `snd_rand_seed` (`0x3BC0D8`) adds the seed to (`0x44C290`).
+const RAND_BASE: [u32; 6] = [0xF22D_0E56, 0x8831_26E9, 0xC624_DD2F, 0x0702_C49C, 0x9E35_3F7D, 0x6FDF_3B64];
+
+/// The library's state as it starts (`0x3B4CA8`, once, as the sound
+/// manager comes up): seeded with its config's `+0x24`, which nothing
+/// sets (the game's set-up `0x2A8AB8` leaves it, the defaults `0x3C07E0`
+/// don't write it, and the word is bss), so 0.
+impl Default for Rand {
+    fn default() -> Self {
+        Rand::seeded(0)
+    }
+}
+
 impl Rand {
+    /// `snd_rand_seed` (`0x3BC0D8`): each word the table's + the seed.
+    pub fn seeded(seed: u32) -> Self {
+        Rand { s: RAND_BASE.map(|w| w.wrapping_add(seed)) }
+    }
+
     pub fn draw(&mut self) -> u32 {
         let s = &mut self.s;
         let u1 = s[5].wrapping_add(s[4]);
@@ -270,6 +287,12 @@ impl Default for Pacer {
 }
 
 impl Pacer {
+    /// The service's count with `pass` passes run (every voice's, one
+    /// clock): the next [`Pacer::pass`] is pass `pass + 1`.
+    pub fn after(pass: u32) -> Self {
+        Pacer { passes: pass, ticks: pass.wrapping_mul(TICK_HZ) / PASSES_HZ + 1 }
+    }
+
     pub fn pass(&mut self) -> u32 {
         self.passes = self.passes.wrapping_add(1);
         let due = self.passes.wrapping_mul(TICK_HZ) / PASSES_HZ;
@@ -386,6 +409,41 @@ impl SpuVolume {
     /// Whether a sweep runs.
     pub fn sweeping(&self) -> bool {
         self.sweep.is_some()
+    }
+}
+
+/// An SPU channel's envelope (ENVX) as the IOP driver keys it on
+/// (`SNDIOP_updatevoices`: ADSR1 0x000F, ADSR2 0x0005) and the library's
+/// key-off (`snd_voice_keyoff` `0x3C1F90`: the channel's tag record's
+/// address 0, which the driver's next buffer keys off, `SNDIOP_keyoff`)
+/// releases: a linear attack at rate 0 (+7 << 11 a sample, full in three
+/// samples), sustain at full (level 15, rate 0 up), a linear release at
+/// rate 5 (−8 << 6 a sample: 64 samples, 1.3 ms, from full).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SpuEnvelope {
+    level: i32,
+    released: bool,
+}
+
+impl SpuEnvelope {
+    /// One SPU sample.
+    pub fn step(&mut self) {
+        self.level = if self.released { (self.level - (8 << 6)).max(0) } else { (self.level + (7 << 11)).min(0x7FFF) };
+    }
+
+    /// The key-off: the release from where it stands.
+    pub fn key_off(&mut self) {
+        self.released = true;
+    }
+
+    /// Whether a key-off has run it down to nothing.
+    pub fn ended(&self) -> bool {
+        self.released && self.level == 0
+    }
+
+    /// The envelope as a gain (the SPU's `sample × ENVX >> 15`).
+    pub fn gain(&self) -> f32 {
+        self.level as f32 / 32768.0
     }
 }
 
@@ -649,7 +707,10 @@ pub fn pitch_change(last: i32, requested: i32) -> Option<i32> {
 /// Whether the sound object sends a voice a new azimuth
 /// (`voice_set_azimuth`, `0x2ABAB8`): only when it moves by more than 0x1FF
 /// from the last sent (the voice's `+0xB8`, compared as plain ints, no
-/// wrap). A voice stopped is set to 0xFFFF, so its next start sends any.
+/// wrap). Every start clears the record's to 0xFFFF first
+/// (`voice_start` → `voice_record_clear` `0x2AB860`; the constructor's
+/// −30,000, `voice_record_init` `0x2AB708`, never meets a send), and no
+/// azimuth (±0x8000) lies within 0x1FF of it, so a start sends any.
 pub fn azimuth_moves(last: Option<i32>, azimuth: i32) -> bool {
     last.is_none_or(|l| (azimuth.wrapping_sub(l).wrapping_add(0x1FF) as u32) > 0x3FE)
 }
@@ -804,6 +865,46 @@ mod tests {
         assert_eq!(v.level, 60 * 258);
         v.step();
         assert_eq!(v.level, 60 * 258 + 4);
+    }
+
+    /// Attack in three samples, release in 64 from full.
+    #[test]
+    fn the_spu_envelope_keys_on_and_off() {
+        let mut e = SpuEnvelope::default();
+        let attack = std::iter::from_fn(|| {
+            e.step();
+            (e.level < 0x7FFF).then_some(())
+        })
+        .count();
+        assert_eq!(attack, 2);
+        e.key_off();
+        let release = std::iter::from_fn(|| {
+            e.step();
+            (!e.ended()).then_some(())
+        })
+        .count();
+        assert_eq!(release + 1, 64);
+    }
+
+    /// A voice started after pass `p` runs what the shared count owes
+    /// from there.
+    #[test]
+    fn the_pacer_runs_the_shared_count() {
+        let mut whole = Pacer::default();
+        let ticks: Vec<u32> = (0..200).map(|_| whole.pass()).collect();
+        let mut late = Pacer::after(57);
+        let from: Vec<u32> = (57..200).map(|_| late.pass()).collect();
+        assert_eq!(from, ticks[57..]);
+        assert_eq!(Pacer::after(0).pass(), Pacer::default().pass());
+    }
+
+    /// The seed's table as the library starts.
+    #[test]
+    fn the_library_rand_starts_from_its_table() {
+        let mut r = Rand::default();
+        assert_eq!(r.s[0], 0xF22D_0E56);
+        let first = r.draw();
+        assert_ne!(first, Rand { s: [0; 6] }.draw());
     }
 
     #[test]

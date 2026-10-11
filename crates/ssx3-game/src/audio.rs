@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::ecs::system::SystemParam;
@@ -276,39 +276,93 @@ impl Decodable for VoiceSource {
         let ended = snd.is_none();
         let region = snd.as_ref().map_or(0, snd::Voice::azimuth);
         let bent = self.ctrl.bend.load(Ordering::Relaxed);
-        let mut d = VoiceDecoder {
+        VoiceDecoder {
             pcm: self.pcm.clone(),
             ctrl: self.ctrl.clone(),
             snd,
             region,
             pos: 0.0,
             right: None,
-            pass_clock: 0,
-            spu_clock: 0,
+            frame: None,
             pacer: snd::Pacer::default(),
             spu: [snd::SpuVolume::default(); 2],
+            env: snd::SpuEnvelope::default(),
+            keyed: false,
             applied,
             bent,
             released: false,
             stopping: false,
             factor,
             pitch,
+            freed: ended,
             ended,
-        };
-        // The key-on: the bytes as they stand, fixed.
-        let (l, r) = d.bytes();
-        d.spu = [snd::SpuVolume::key_on(l), snd::SpuVolume::key_on(r)];
-        d
+        }
     }
+}
+
+/// The output's frames mixed so far, the clock every voice's service
+/// passes and SPU samples are counted on (the library's one service for
+/// all its voices, `0x3C14F8`): advanced by [`ClockSource`], which plays
+/// for as long as the game runs. Without it (offline, in tests) every
+/// voice counts from 0.
+static OUTPUT_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// A silent source that counts the mixer's frames ([`OUTPUT_FRAMES`]).
+#[derive(Asset, TypePath)]
+pub struct ClockSource;
+
+impl Decodable for ClockSource {
+    type Decoder = ClockDecoder;
+
+    fn decoder(&self) -> ClockDecoder {
+        ClockDecoder
+    }
+}
+
+pub struct ClockDecoder;
+
+impl Iterator for ClockDecoder {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        OUTPUT_FRAMES.fetch_add(1, Ordering::Relaxed);
+        Some(0.0)
+    }
+}
+
+impl Source for ClockDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::new(1).unwrap()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        SampleRate::new(OUT_RATE).unwrap()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+/// The service passes (94 a second) and SPU samples (48 kHz) that fall
+/// in the output's frame `frame` (counted from 1), on the one clock.
+fn passes_in(frame: u64) -> (bool, u64) {
+    let at = |f: u64, rate: u32| f * u64::from(rate) / u64::from(OUT_RATE);
+    (at(frame, snd::PASSES_HZ) > at(frame - 1, snd::PASSES_HZ), at(frame, snd::SPU_RATE) - at(frame - 1, snd::SPU_RATE))
 }
 
 /// Steps through the sound at its rate × the pitches, interpolating, round
 /// its loop if it has one; stereo out. The library's service passes run 94
-/// a second, each with the library's ticks it owes (`snd::Pacer`: the
-/// level the game set, a stop's fade, the envelope and tables) and then
-/// the IOP driver's look at the channels' bytes (the factor through each
-/// speaker's gain, `snd::Speakers`), which sets the SPU's volume or sweeps
-/// it there (`snd::SpuVolume`) at the SPU's 48 kHz.
+/// a second on one clock for every voice ([`OUTPUT_FRAMES`]), each with
+/// the library's ticks it owes (`snd::Pacer`: the level the game set, a
+/// stop's fade, the envelope and tables) and then the IOP driver's look
+/// at the channels' bytes (the factor through each speaker's gain,
+/// `snd::Speakers`), which sets the SPU's volume or sweeps it there
+/// (`snd::SpuVolume`) at the SPU's 48 kHz. A voice sounds from the first
+/// pass after its start, which keys it on with the bytes as they then
+/// stand (the driver's key-on from the tag buffer); a library stop keys
+/// it off in that pass, and the SPU's release ends it (`snd::SpuEnvelope`).
 pub struct VoiceDecoder {
     pcm: Arc<Pcm>,
     ctrl: Arc<VoiceCtrl>,
@@ -317,13 +371,14 @@ pub struct VoiceDecoder {
     region: u16,
     pos: f64,
     right: Option<f32>,
-    /// The passes' and the SPU's clocks against the output's (each gains
-    /// its rate a frame, a step at [`OUT_RATE`]).
-    pass_clock: u32,
-    spu_clock: u32,
+    /// The last output frame mixed, on the shared clock (none before the
+    /// first).
+    frame: Option<u64>,
     pacer: snd::Pacer,
-    /// VOLL and VOLR.
+    /// VOLL and VOLR, and the channel's envelope.
     spu: [snd::SpuVolume; 2],
+    env: snd::SpuEnvelope,
+    keyed: bool,
     applied: i32,
     /// The bend last taken, and whether the note-off has been.
     bent: i32,
@@ -331,14 +386,22 @@ pub struct VoiceDecoder {
     stopping: bool,
     factor: f32,
     pitch: f32,
+    /// The library has let the voice go (it no longer plays for the
+    /// game), and the output has ended.
+    freed: bool,
     ended: bool,
 }
 
 impl VoiceDecoder {
-    fn end(&mut self) -> Option<f32> {
-        if !std::mem::replace(&mut self.ended, true) {
+    fn free(&mut self) {
+        if !std::mem::replace(&mut self.freed, true) {
             self.ctrl.alive.fetch_sub(1, Ordering::Relaxed);
         }
+    }
+
+    fn end(&mut self) -> Option<f32> {
+        self.free();
+        self.ended = true;
         None
     }
 
@@ -352,17 +415,26 @@ impl VoiceDecoder {
     }
 
     /// A service pass: the library's ticks it owes, then the driver's look
-    /// at the channels; false once the library has stopped the voice.
-    fn pass(&mut self) -> bool {
+    /// at the channels (the key-on at the first); a stop keys it off.
+    fn pass(&mut self) {
+        if self.freed {
+            return;
+        }
         for _ in 0..self.pacer.pass() {
             if !self.tick() {
-                return false;
+                self.free();
+                self.env.key_off();
+                return;
             }
         }
         let (l, r) = self.bytes();
-        self.spu[0].update(l);
-        self.spu[1].update(r);
-        true
+        if self.keyed {
+            self.spu[0].update(l);
+            self.spu[1].update(r);
+        } else {
+            self.spu = [snd::SpuVolume::key_on(l), snd::SpuVolume::key_on(r)];
+            self.keyed = true;
+        }
     }
 
     /// The library's tick: the game's level or a stop taken in, the voice
@@ -412,18 +484,31 @@ impl Iterator for VoiceDecoder {
         if self.ended {
             return None;
         }
-        self.pass_clock += snd::PASSES_HZ;
-        if self.pass_clock >= OUT_RATE {
-            self.pass_clock -= OUT_RATE;
-            if !self.pass() {
+        let last = *self.frame.get_or_insert_with(|| {
+            let origin = OUTPUT_FRAMES.load(Ordering::Relaxed);
+            self.pacer = snd::Pacer::after((origin * u64::from(snd::PASSES_HZ) / u64::from(OUT_RATE)) as u32);
+            origin
+        });
+        let frame = last + 1;
+        self.frame = Some(frame);
+        let (pass, spu_steps) = passes_in(frame);
+        if pass {
+            self.pass();
+        }
+        if !self.keyed {
+            if self.freed {
                 return self.end();
             }
+            self.right = Some(0.0);
+            return Some(0.0);
         }
-        self.spu_clock += snd::SPU_RATE;
-        while self.spu_clock >= OUT_RATE {
-            self.spu_clock -= OUT_RATE;
+        for _ in 0..spu_steps {
             self.spu[0].step();
             self.spu[1].step();
+            self.env.step();
+        }
+        if self.env.ended() {
+            return self.end();
         }
         let p = self.pcm.clone();
         if let Some((a, b)) = p.looping {
@@ -442,7 +527,8 @@ impl Iterator for VoiceDecoder {
         };
         let sample = |c| p.at(i, c) * (1.0 - f) + p.at(next, c) * f;
         let bits = |g: &AtomicU32| f32::from_bits(g.load(Ordering::Relaxed));
-        let (left, right) = (LEVEL * self.spu[0].gain(), LEVEL * self.spu[1].gain());
+        let env = self.env.gain();
+        let (left, right) = (LEVEL * self.spu[0].gain() * env, LEVEL * self.spu[1].gain() * env);
         self.pos += f64::from(p.rate) * f64::from(self.pitch * bits(&self.ctrl.pitch)) / f64::from(OUT_RATE);
         self.right = Some(sample(1) * right);
         Some(sample(0) * left)
@@ -790,7 +876,18 @@ impl Audio<'_, '_> {
         // The start's level, nothing sent yet: the first 3D update's goes
         // through whatever it is. The sound object's voices are its voice
         // manager's records (a sequencer's notes aren't).
-        let voice = self.start(bank, slot, gain.master, gain.level(volume), snd::VELOCITY, snd::KEY, snd::BEND, azimuth_int(azimuth) as u16, pitch)?;
+        // `voice_start` (`0x2ACD08`) after the library's play: with all 64
+        // records taken (`voice_record_find_free` `0x2ACC88`) the library's
+        // voice is stopped at once (`snd_voice_stop`), before any pass
+        // keys it on; its start's draws stand.
+        let full = self.records.live().count() >= VoiceRecords::COUNT;
+        let voice = self.start_spawned(bank, slot, gain.master, gain.level(volume), snd::VELOCITY, snd::KEY, snd::BEND, azimuth_int(azimuth) as u16, pitch, !full)?;
+        if full {
+            if log_on() {
+                info!("sound: no free voice record for bank {bank} slot {slot}");
+            }
+            return None;
+        }
         self.records.0.push(Arc::downgrade(&voice.0));
         Some(voice)
     }
@@ -811,8 +908,19 @@ impl Audio<'_, '_> {
     /// whose ranges take the velocity and key.
     #[allow(clippy::too_many_arguments)]
     fn start(&mut self, bank: u8, slot: usize, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32) -> Option<Voice> {
+        self.start_spawned(bank, slot, master, level, velocity, key, bend, azimuth, pitch, true)
+    }
+
+    /// [`Audio::start`], its voices mixed only with `spawn` (else stopped
+    /// before they sound).
+    #[allow(clippy::too_many_arguments)]
+    fn start_spawned(&mut self, bank: u8, slot: usize, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32, spawn: bool) -> Option<Voice> {
         let sound = self.sounds.get(bank, slot)?;
         let (voice, sources) = sound.start(&mut self.rand.0, master, level, velocity, key, bend, azimuth, pitch);
+        if !spawn {
+            voice.0.alive.store(0, Ordering::Relaxed);
+            return None;
+        }
         for source in sources {
             let handle = self.sources.add(source);
             self.commands.spawn((AudioPlayer(handle), PlaybackSettings::DESPAWN));
@@ -839,6 +947,9 @@ pub fn azimuth_int(radians: f32) -> i32 {
 pub struct VoiceRecords(Vec<Weak<VoiceCtrl>>);
 
 impl VoiceRecords {
+    /// The records (`0x2ACC88` walks 64).
+    pub const COUNT: usize = 64;
+
     fn live(&mut self) -> impl Iterator<Item = Voice> + '_ {
         self.0.retain(|w| w.strong_count() > 0);
         self.0.iter().filter_map(Weak::upgrade).map(Voice).filter(Voice::playing)
@@ -1066,15 +1177,22 @@ pub struct SoundPlugin;
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<VoiceSource>()
+            .add_audio_source::<ClockSource>()
+            .init_resource::<SndRand>()
+            .add_systems(Startup, start_clock)
             .init_race_resource::<Sounds>()
             .init_race_resource::<Mixer>()
-            .init_race_resource::<SndRand>()
             .init_race_resource::<VoiceRecords>()
             .init_race_resource::<AudioFrame>()
             .init_race_resource::<SoundTimers>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load_sounds)
             .add_systems(FixedUpdate, frame_tick.after(crate::stream::tick).before(crate::ride::RaceTick));
     }
+}
+
+/// The voices' one clock ([`ClockSource`]), playing from the start.
+fn start_clock(mut commands: Commands, mut sources: ResMut<Assets<ClockSource>>) {
+    commands.spawn((AudioPlayer(sources.add(ClockSource)), PlaybackSettings::ONCE));
 }
 
 /// With `SSX3_SOUND_LOG` set, every sound started (bank, slot, volume) and
@@ -1234,14 +1352,45 @@ mod tests {
     fn one_shots_end_and_loops_go_round() {
         let samples: Vec<i16> = (0..1000).map(|i| (i * 30) as i16).collect();
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), None).unwrap(), 10_000, None);
+        // Silent until the first service pass keys it on (469 frames), then
         // 1000 frames at 22,050 Hz, mixed at 44,100: about 2000 stereo frames.
-        assert!(!playing && (3990..=4000).contains(&out.len()), "{}", out.len());
+        assert!(!playing && (4930..=4940).contains(&out.len()), "{}", out.len());
+        assert!(out[..938].iter().all(|&s| s == 0.0) && out[940..960].iter().any(|&s| s != 0.0));
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 10_000, None);
         assert!(playing && out.len() == 10_000);
-        // A stop fades out over 25 of the library's ticks (10 ms each).
-        let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 100_000, Some(500));
+        // A stop fades out over 25 of the library's ticks (10 ms each), then
+        // the key-off's release (64 SPU samples).
+        let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 100_000, Some(2000));
         let ticks = (OUT_RATE / snd::TICK_HZ * 2) as usize;
-        assert!(!playing && (500 + 23 * ticks..=500 + 26 * ticks).contains(&out.len()), "{}", out.len());
+        assert!(!playing && (2000 + 23 * ticks..=2000 + 27 * ticks).contains(&out.len()), "{}", out.len());
+    }
+
+    /// The release after a library stop: the voice no longer plays for the
+    /// game at once, while the SPU's envelope runs down over 64 samples at
+    /// 48 kHz (about 59 output frames).
+    #[test]
+    fn a_stop_keys_off_and_releases() {
+        let pcm = Arc::new(Pcm::from_wav(&wav(&[16384; 2000]), Some((0, 1000))).unwrap());
+        let ctrl = Arc::new(VoiceCtrl::default());
+        let voice = Voice(ctrl.clone());
+        voice.send(127, 0.0);
+        ctrl.alive.store(1, Ordering::Relaxed);
+        let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
+        let mut d = VoiceSource { pcm, ctrl, snd: Mutex::new(Some(snd)) }.decoder();
+        let held = frames(&mut d, 1000);
+        assert!(held[..469].iter().all(|&(l, r)| l == 0.0 && r == 0.0) && held[999].0 > 0.0);
+        voice.kill();
+        // Killed at the next pass: the game sees it gone, the sound fades.
+        let mut waited = 0;
+        while voice.playing() {
+            frames(&mut d, 1);
+            waited += 1;
+            assert!(waited <= 470);
+        }
+        let tail: Vec<f32> = std::iter::from_fn(|| d.next().zip(d.next()).map(|(l, _)| l)).collect();
+        assert!(!voice.playing());
+        assert!((55..=62).contains(&tail.len()), "{}", tail.len());
+        assert!(tail[0] > tail[30] && tail[30] > 0.0);
     }
 
     /// A held voice's stereo frames from its decoder.
@@ -1262,9 +1411,13 @@ mod tests {
             voice.send(127, azimuth);
             ctrl.alive.store(1, Ordering::Relaxed);
             let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
-            (voice, VoiceSource { pcm: pcm.clone(), ctrl, snd: Mutex::new(Some(snd)) }.decoder())
+            let mut d = VoiceSource { pcm: pcm.clone(), ctrl, snd: Mutex::new(Some(snd)) }.decoder();
+            // Keyed on at the first pass (frame 470), the envelope full
+            // three SPU samples on.
+            frames(&mut d, 473);
+            (voice, d)
         };
-        let at = |byte: i32| 0.5 * LEVEL * (byte * 258) as f32 / 32768.0;
+        let at = |byte: i32| 0.5 * LEVEL * (byte * 258) as f32 / 32768.0 * (0x7FFF as f32 / 32768.0);
         let near = |(l, r): (f32, f32), (a, b): (f32, f32)| (l - a).abs() < 1e-6 && (r - b).abs() < 1e-6;
         let (_, mut d) = start(0.0);
         assert!(near(frames(&mut d, 1)[0], (at(90), at(90))));
