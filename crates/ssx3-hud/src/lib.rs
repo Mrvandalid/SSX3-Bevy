@@ -16,6 +16,7 @@
 //! the runs are entered in ([`records`]). What isn't ported is listed in
 //! `docs/deviations.md` (*The HUD*).
 
+pub mod charequip;
 pub mod draw;
 pub mod eventselect;
 pub mod fe_async;

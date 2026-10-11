@@ -429,6 +429,20 @@ impl Profile {
             .collect()
     }
 
+    /// The character's outfit states written back (the outfit shop's
+    /// `outfit_equip`, `outfit_commit` change them in place): the count at
+    /// `+0x28C` and the states at `+0x290`, at most 0x20D.
+    pub fn set_outfit_items(&mut self, c: usize, items: &[OutfitItem]) {
+        let n = items.len().min(0x20D);
+        let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
+        put(r, 0x28C, n as u32);
+        for (i, item) in items.iter().take(n).enumerate() {
+            let o = 0x290 + 4 * i;
+            r[o..o + 2].copy_from_slice(&item.id.to_le_bytes());
+            r[o + 2..o + 4].copy_from_slice(&item.flags.to_le_bytes());
+        }
+    }
+
     /// The ids of the character's items worn (flag 0x10), in the record's
     /// order: what `rider_outfit_items` (`0x11BBE8`) gives the rider's
     /// set-up.

@@ -14,6 +14,7 @@
 //! online, movies) comes back as [`Request::Unported`] and nothing is
 //! pushed (`docs/deviations.md`, *The front end*).
 
+use crate::charequip;
 use crate::eventselect::{self, Map};
 use crate::fe_async::AsyncTextures;
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
@@ -45,6 +46,7 @@ pub mod id {
     pub const MAIN_MENU: u32 = 2;
     pub const CHAR_SELECT: u32 = 9;
     pub const CHAR_SETUP: u32 = 12;
+    pub const CHAR_EQUIP: u32 = 14;
     pub const EVENT_SELECT: u32 = 19;
     pub const RULES: u32 = 20;
     /// The residents (their ids aren't the flow's).
@@ -191,6 +193,10 @@ pub enum Request {
     Movie(u8),
     /// A state or mode the port hasn't: nothing is pushed.
     Unported(&'static str),
+    /// The outfit shop changed a character's record in the player's
+    /// profile (`outfit_equip`, `outfit_commit`): its states (item id,
+    /// flags) to be written.
+    Outfit { player: u8, character: u8, states: Vec<(i16, u16)> },
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +215,8 @@ enum Kind {
     CharSelect { player: u8 },
     /// `cFEStateCharSetup` (vtable `0x46CAA0`): `+0x44` the player.
     CharSetup { player: u8 },
+    /// `cFEStateCharEquip` (vtable `0x46A188`), equipping.
+    CharEquip(Box<charequip::Equip>),
     /// `cFEStateRuleSelect` (vtable `0x46ACD0`, 0x60 bytes): `+0x48` the
     /// rules offered (`+0x50` their count), `+0x51` a count per rule of
     /// the rules greying it out.
@@ -227,6 +235,7 @@ impl Kind {
             Kind::MainMenu { .. } => id::MAIN_MENU,
             Kind::CharSelect { .. } => id::CHAR_SELECT,
             Kind::CharSetup { .. } => id::CHAR_SETUP,
+            Kind::CharEquip(_) => id::CHAR_EQUIP,
             Kind::Rules { .. } => id::RULES,
             Kind::EventSelect { .. } => id::EVENT_SELECT,
         }
@@ -291,6 +300,9 @@ struct Core {
     /// Each character's last place on the mountain (its record's `+0x27C`),
     /// none on a new career (`+0x000` set): where World Circuit starts.
     last_places: [Option<u8>; 10],
+    /// The player's outfits and money, which the outfit shop reads and
+    /// changes.
+    wardrobe: charequip::Wardrobe,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -326,6 +338,7 @@ impl Frontend {
             career: eventselect::Career::default(),
             textures: AsyncTextures::default(),
             last_places: [None; 10],
+            wardrobe: charequip::Wardrobe::default(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -355,7 +368,14 @@ impl Frontend {
         fe.core.stats = self.core.stats;
         fe.core.title_wait = self.core.title_wait;
         fe.core.last_places = self.core.last_places;
+        fe.core.wardrobe = self.core.wardrobe.clone();
         fe
+    }
+
+    /// The player's outfits (the profile's records' states) and money,
+    /// which the outfit shop shows and changes ([`Request::Outfit`]).
+    pub fn set_wardrobe(&mut self, w: charequip::Wardrobe) {
+        self.core.wardrobe = w;
     }
 
     /// The career's last places by character (the character save's
@@ -623,7 +643,7 @@ impl Frontend {
         let Some(data) = ctx.lui.screen(name) else { return };
         let mut screen = Screen::new(ctx, &data);
         for k in 1..screen.elements.len() {
-            self.object_made(ctx, &s.kind, &mut screen, k);
+            self.object_made(ctx, &mut s.kind, &mut screen, k);
         }
         if play {
             screen.play(0, false);
@@ -721,6 +741,9 @@ impl Frontend {
             // `fe_charselect_setup` (`0x1811B8`): `08sel_char`; the camera
             // and the player's rider view (not ported).
             Kind::CharSelect { .. } => self.load(ctx, s, "08sel_char", true),
+            // `0x199278`: `12equ_char` with its thread 0; the rider view's
+            // anim and camera and the music's screen 2 (not ported).
+            Kind::CharEquip(_) => self.load(ctx, s, "12equ_char", true),
             // `fe_charsetup_setup` (`0x182998`): `09set_char`; the rider's
             // name (`fe_charsetup_show_rider`, `0x182E28`); the title in
             // Multiplayer; the four options with their values; the GBA
@@ -754,9 +777,11 @@ impl Frontend {
     }
 
     /// Each object as it is made (`+0x94`).
-    fn object_made(&self, _ctx: &Ctx, kind: &Kind, screen: &mut Screen, k: usize) {
+    fn object_made(&self, ctx: &Ctx, kind: &mut Kind, screen: &mut Screen, k: usize) {
         let h = screen.elements[k].hash;
         match kind {
+            // `0x199490`.
+            Kind::CharEquip(e) => e.object_made(ctx, &self.core.wardrobe, screen, k),
             // `0x1949C0`: `tReal`'s value 0.
             Kind::Title { .. } => {
                 if h == name_hash("tReal") {
@@ -872,6 +897,18 @@ impl Frontend {
                         screen.menu_select(ctx, &mut owner, m, i as u8);
                     }
                 }
+                // `0x1993D8`: the shop's start, the rows filled and the
+                // first selected (`fe_state_start_restore_menu` after it
+                // finds no `Menu`).
+                Kind::CharEquip(_) => {
+                    let select = match &mut *owner.kind {
+                        Kind::CharEquip(e) => e.start(ctx, &owner.core.wardrobe, &mut screen),
+                        _ => None,
+                    };
+                    if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
+                        screen.menu_select(ctx, &mut owner, m, i);
+                    }
+                }
                 // `fe_state_start_restore_menu` (`0x186588`): `Menu` on the
                 // item it was on last time.
                 Kind::Title { .. } | Kind::MainMenu { .. } | Kind::CharSetup { .. } => {
@@ -930,6 +967,12 @@ impl Frontend {
             }
             // `0x194E08`: the pads counted again.
             Kind::MainMenu { pads, .. } => *pads = self.core.pads,
+            // `0x199970`.
+            Kind::CharEquip(e) => {
+                if let Some(screen) = s.screens.first_mut() {
+                    e.update(screen);
+                }
+            }
             _ => {}
         }
         // `0x186A48`: the map's `0x202870`.
@@ -1084,7 +1127,12 @@ impl Core {
                         _ => Next::Nothing,
                     }
                 }
-                1 => Next::Unported("the outfit shop (cFEStateCharEquip)"),
+                // The outfit shop, equipping (`fe_charequip_new(…, player,
+                // 0, 0)`): the slot's character.
+                1 => {
+                    let c = self.setup.characters[usize::from(*player)].min(9);
+                    Next::State(Kind::CharEquip(Box::new(charequip::Equip::new(*player, c, &mut self.wardrobe))))
+                }
                 2 => Next::Unported("the rider details (cFEStateRiderDetail)"),
                 3 => Next::Unported("the audio options (cFEStateAudioOptions)"),
                 _ => Next::Unported("the radio (cFEStateRequestLine)"),
@@ -1129,6 +1177,8 @@ impl Core {
                 }
             }
             Kind::CharSetup { player } => Next::State(Kind::CharSelect { player: *player }),
+            // 14: the character setup (outside the lodge).
+            Kind::CharEquip(e) => Next::State(Kind::CharSetup { player: e.player }),
             // 19: the character setup (player 1's in Multiplayer).
             Kind::EventSelect { .. } => Next::State(Kind::CharSetup { player: u8::from(self.setup.mode == 2) }),
             // 20: the event select, come back to (gp−0xB58 = 1, gp−0xB5C =
@@ -1409,6 +1459,28 @@ impl Owner for FeOwner<'_> {
             self.eventselect_event(ctx, screen, element, event);
             return;
         }
+        // `fe_charequip_event` (`0x199C60`): a change written to the
+        // profile, back from the top through the flow, the item to select
+        // after it.
+        if let Kind::CharEquip(e) = &mut *self.kind {
+            let (done, select) = e.event(ctx, &mut self.core.wardrobe, screen, element, event);
+            match done {
+                charequip::Done::Changed => {
+                    let states = e.states(&self.core.wardrobe);
+                    self.core.requests.push(Request::Outfit { player: e.player, character: e.character, states });
+                }
+                charequip::Done::Leave => {
+                    let from = self.kind.clone();
+                    let next = self.core.flow_back(&from);
+                    self.core.go(next);
+                }
+                charequip::Done::Stay => {}
+            }
+            if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
+                screen.menu_select(ctx, self, m, i);
+            }
+            return;
+        }
         let value = screen.elements[element].value;
         let core = &mut *self.core;
         let from = self.kind.clone();
@@ -1545,8 +1617,10 @@ impl Owner for FeOwner<'_> {
     /// The rules' `+0xA4` (`0x191E80`); the others' answers as
     /// [`Owner::menu_query`].
     fn menu_ask(&mut self, ctx: &Ctx, screen: &mut Screen, menu: usize, n: u32, index: u8) -> u32 {
-        let (list, greyed) = match &*self.kind {
+        let (list, greyed) = match &mut *self.kind {
             Kind::Rules { list, greyed } => (*list, *greyed),
+            // `0x199F58`.
+            Kind::CharEquip(e) => return e.ask(ctx, &self.core.wardrobe, screen, n, index),
             _ => return self.menu_query(menu, n, index),
         };
         match n {
@@ -1643,6 +1717,59 @@ mod tests {
     /// its 300 ticks, Start goes to the main menu, Quick Play to the
     /// character select (Zoe first), Right then Next picks Moby, Continue
     /// starts the race.
+    /// The character setup's Equip Gear: the shop opens on the top
+    /// folders; Upper Body, Tops, then Next on the first top puts it on (it
+    /// wasn't equipped) and the record's change is asked to be written;
+    /// Back twice returns to the top and once more to the character setup.
+    #[test]
+    fn retail_equip_gear() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let names = crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL"));
+        let bolt = ssx3_formats::rider::bolt::parse(&read("DATA/CHAR/BOLTPS2.DAT")).unwrap();
+        // Everything owned, the defaults worn.
+        let states = (0..10u8)
+            .map(|c| {
+                let worn: Vec<i16> = bolt.default_outfit(c).iter().map(|i| i.id).collect();
+                bolt.items_of(c).map(|i| (i.id, if worn.contains(&i.id) { 0x12 } else { 2 })).collect()
+            })
+            .collect();
+        let mut f = Frontend::new(&ctx, names, 1);
+        f.set_wardrobe(charequip::Wardrobe { bolt: Some(std::sync::Arc::new(bolt)), states, money: [0; 10] });
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 320, Input::default());
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::CHAR_SETUP));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::CHAR_EQUIP));
+        run(&mut f, 30, press(false, Some(1)));
+        run(&mut f, 30, press(true, None));
+        run(&mut f, 30, press(true, None));
+        f.take_requests();
+        run(&mut f, 30, press(true, None));
+        let asked = f.take_requests();
+        let Some(Request::Outfit { character: 4, states, .. }) = asked.first() else { panic!("{asked:?}") };
+        assert!(states.iter().any(|s| s.1 & 0x14 == 0x14));
+        run(&mut f, 30, Input { previous: true, ..Input::default() });
+        run(&mut f, 30, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::CHAR_EQUIP));
+        run(&mut f, 120, Input { previous: true, ..Input::default() });
+        assert_eq!(f.top(), Some(id::CHAR_SETUP));
+    }
+
     #[test]
     fn retail_title_to_quick_play() {
         let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };

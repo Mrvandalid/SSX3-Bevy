@@ -858,14 +858,14 @@ impl Screen {
         self.elements[k].events.get(n).copied().filter(|&f| f != 0xFFFF)
     }
 
-    fn menu(&self, k: usize) -> &Menu {
+    pub(crate) fn menu(&self, k: usize) -> &Menu {
         match &self.elements[k].data {
             Data::Menu(m) => m,
             _ => unreachable!("not a menu"),
         }
     }
 
-    fn menu_mut(&mut self, k: usize) -> &mut Menu {
+    pub(crate) fn menu_mut(&mut self, k: usize) -> &mut Menu {
         match &mut self.elements[k].data {
             Data::Menu(m) => m,
             _ => unreachable!("not a menu"),

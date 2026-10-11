@@ -63,6 +63,8 @@ struct Fe {
     /// Real time not yet ticked.
     lag: f32,
     started: bool,
+    /// The outfit data (`BOLTPS2.DAT`), for the outfit shop.
+    bolt: Option<std::sync::Arc<ssx3_formats::rider::bolt::Bolt>>,
 }
 
 #[derive(Component)]
@@ -119,6 +121,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         ticks: 0,
         lag: 0.0,
         started: false,
+        bolt: read("DATA/CHAR/BOLTPS2.DAT").ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()).map(std::sync::Arc::new),
     });
 }
 
@@ -147,6 +150,8 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     // last places (none without a profile: a new career).
     let places = std::array::from_fn(|c| career.card.profile.as_ref().and_then(|p| p.last_place(c)).map(|e| e as u8));
     fe.fe.set_last_places(places);
+    // The outfits and money the outfit shop shows: the career's.
+    fe.fe.set_wardrobe(ssx3_hud::charequip::Wardrobe { bolt: fe.bolt.clone(), states: (0..10).map(|c| career.outfit_states(c)).collect(), money: std::array::from_fn(|c| career.money(c)) });
     fe.started = false;
     fe.pressed = [false; 5];
     fe.lag = 0.0;
@@ -203,7 +208,7 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, args: Res<
 }
 
 /// The FEModule's tick at 60 a second (one a frame for a screenshot).
-fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>, mut images: ResMut<Assets<Image>>, mut next: ResMut<NextState<crate::mode::AppState>>) {
+fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Option<ResMut<Fe>>, mut images: ResMut<Assets<Image>>, mut next: ResMut<NextState<crate::mode::AppState>>, mut career: ResMut<crate::save::Career>) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     // `main_loop`'s switch once PreGameLoad is the next mode: its load (a
@@ -268,6 +273,8 @@ fn tick(mut commands: Commands, time: Res<Time>, args: Res<crate::Args>, fe: Opt
                 }
                 Request::Unported(what) => warn!("the front end: {what} isn't ported"),
                 Request::Movie(m) => info!("the front end: movie {m} asked for (not ported)"),
+                // The outfit shop's change, into player 1's profile.
+                Request::Outfit { player: 0, character, states } => career.set_outfit(&ssx3_hud::overlay::slot_name(&fe.strings, 0), usize::from(character), &states),
                 _ => {}
             }
         }

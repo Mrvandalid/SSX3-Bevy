@@ -107,6 +107,36 @@ impl Career {
         self.card.profile.as_ref().map(|p| p.worn(c)).filter(|w| !w.is_empty())
     }
 
+    /// The outfit states of `character`'s record (item id, flags) as the
+    /// outfit shop reads them: the profile's, else a new career's
+    /// (`charsave_bolts_init`, `charsave_outfit_defaults`).
+    pub fn outfit_states(&self, character: usize) -> Vec<(i16, u16)> {
+        let items = match &self.card.profile {
+            Some(p) => p.outfit_items(character.min(9)),
+            None => self.tables.as_ref().and_then(|t| t.outfits.get(character.min(9)).cloned()).unwrap_or_default(),
+        };
+        items.iter().map(|i| (i.id as i16, i.flags)).collect()
+    }
+
+    /// `character`'s money (`econ_money`): 0 without a profile.
+    pub fn money(&self, character: usize) -> i32 {
+        self.card.profile.as_ref().map_or(0, |p| p.money(character.min(9)).0)
+    }
+
+    /// The outfit shop's change to `character`'s record (profile 0, made a
+    /// new career under `name` if there's none yet), and `--save`'s card
+    /// written.
+    pub fn set_outfit(&mut self, name: &str, character: usize, states: &[(i16, u16)]) {
+        let items: Vec<ssx3_save::OutfitItem> = states.iter().map(|&(id, flags)| ssx3_save::OutfitItem { id: id as u16, flags }).collect();
+        let Some(p) = self.profile(name) else { return };
+        p.set_outfit_items(character.min(9), &items);
+        if let Some(path) = &self.path
+            && let Err(e) = self.card.save(path)
+        {
+            warn!("--save {}: {e}", path.display());
+        }
+    }
+
     /// The profile's freestyle difficulty for `character`
     /// (`newplayer_difficulty(0)`, `+0x284`), which the trick events' AI
     /// scores read; none without a profile.
