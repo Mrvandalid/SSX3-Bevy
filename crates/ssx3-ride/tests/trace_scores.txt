@@ -18,7 +18,7 @@ snowjam-zoe-5.csv	player: over 10 cm, in state 2	1	1
 snowjam-zoe-5.csv	player: over 10 cm, in state 5	4	4
 snowjam-zoe-5.csv	player: over 10 cm, in state 7	110	4
 snowjam-zoe-5.csv	player: over 10 cm, in state 8	166	2
-snowjam-zoe-5.csv	player: within 10 cm, in state 0	127	127
+snowjam-zoe-5.csv	player: within 10 cm, in state 0	128	128
 snowjam-zoe-5.csv	player: within 10 cm, in state 2	17	17
 snowjam-zoe-5.csv	player: within 10 cm, in state 3	8	7
 snowjam-zoe-5.csv	player: within 10 cm, in state 5	42	42
@@ -32,7 +32,7 @@ snowjam-zoe-5.csv	value: crouch	45	3
 snowjam-zoe-5.csv	value: height	289	30
 snowjam-zoe-5.csv	value: lean	71	1
 snowjam-zoe-5.csv	value: meter	310	7
-snowjam-zoe-5.csv	value: speed cap	755	13
+snowjam-zoe-5.csv	value: speed cap	727	12
 snowjam-zoe-5.csv	value: surface	300	5
 snowjam-zoe-6.csv	others: in another physics mode	591	54
 snowjam-zoe-6.csv	others: over 10 cm	1652	44

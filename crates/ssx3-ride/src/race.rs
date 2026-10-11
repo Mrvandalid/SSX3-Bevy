@@ -635,6 +635,9 @@ impl Race {
         // The stick at the gate, for a rider held there by a start delay.
         let mut sticks = vec![0.0; n];
         for (k, r) in self.racers.iter_mut().enumerate() {
+            // `rider_boost` (`0x114130`) picks the strength from the meter
+            // before that step's drain.
+            let meter = r.tricks.meter;
             if let Some(t) = &mut r.track {
                 (t.tick, t.past_finish) = (Some(tick), r.tracking.least <= 0.0);
                 t.track(&self.course.ai, &r.board);
@@ -820,7 +823,7 @@ impl Race {
             if !r.board.finish_pending() {
                 r.board.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boost) {
                     (false, _) => 0.0,
-                    (true, 0.0) => crate::board::boost_strength(r.tricks.meter),
+                    (true, 0.0) => crate::board::boost_strength(meter),
                     (true, b) => b,
                 };
             }
