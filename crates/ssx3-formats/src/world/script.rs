@@ -61,13 +61,33 @@ pub struct SplineFlags {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Challenge {
     pub id: u32,
-    /// Its scripts, run as it goes (not read further; on location 8 the
-    /// first of the gate run's shows its gates).
+    /// Its scripts, run as it goes (the slots set, in order).
     pub scripts: Vec<u32>,
+    /// The sixteen slots by place (`+0x0C`–`+0x48`): as a mission's
+    /// process (`wscript_process_new` `0x3072C0`) 0 start, 1 tick, 2 end,
+    /// 3–12 the events 0–9; then the mission's own (`wscript_mission_new`
+    /// `0x306E50`): 13 (`+0x40`), 14 (`+0x44`) run when it is completed,
+    /// 15 (`+0x48`) when it fails.
+    pub slots: [Option<u32>; 16],
     /// Run for every challenge not under way as a race or challenge
     /// starts (`0x308AE0`, from `0x308988`): it hides the challenge's
     /// gates, flags and markers.
     pub off: Option<u32>,
+    /// Its stages (`+0x04` the count, `+0x08` the offset of the first in
+    /// the stage table `+0x30`): its process's tasks.
+    pub stages: Vec<Stage>,
+    /// `+0x50` (2 on the disc; the mission's `+0x60`, which
+    /// `0x30B5E8` counts as running only when 2).
+    pub number: u32,
+}
+
+/// A challenge's stage (0x38 bytes, `wscript_task_init` `0x307FA0`): an
+/// id (a name's hash) and thirteen script slots: 0 start, 1 tick, 2 end,
+/// 3–12 the events 0–9.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stage {
+    pub id: u32,
+    pub scripts: [Option<u32>; 13],
 }
 
 /// An instance entry: a u32 collision kind, the flags (the instance's in
@@ -229,9 +249,23 @@ pub fn parse(data: &[u8]) -> Result<Scripts> {
     for k in 0..challenge_count {
         let at = challenges_at + 0x54 * k;
         let id = word(&mut r, at)?;
-        let scripts = (0..16).map(|j| word(&mut r, at + 0xC + 4 * j).map(index_of)).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
+        let slot_list = (0..16).map(|j| word(&mut r, at + 0xC + 4 * j).map(index_of)).collect::<Result<Vec<_>>>()?;
+        let slots: [Option<u32>; 16] = std::array::from_fn(|j| slot_list[j]);
+        let scripts = slot_list.into_iter().flatten().collect();
         let off = index_of(word(&mut r, at + 0x4C)?);
-        challenges.push(Challenge { id, scripts, off });
+        let (stage_count, stages_at) = (word(&mut r, at + 4)? as usize, word(&mut r, at + 8)? as usize);
+        if stage_count > data.len() / 0x38 {
+            return Err(bad(FORMAT, format!("challenge {k}: {stage_count} stages")));
+        }
+        let mut stages = Vec::with_capacity(stage_count);
+        for s in 0..stage_count {
+            let sat = stages_at + 0x38 * s;
+            let sid = word(&mut r, sat)?;
+            let list = (0..13).map(|j| word(&mut r, sat + 4 + 4 * j).map(index_of)).collect::<Result<Vec<_>>>()?;
+            stages.push(Stage { id: sid, scripts: std::array::from_fn(|j| list[j]) });
+        }
+        let number = word(&mut r, at + 0x50)?;
+        challenges.push(Challenge { id, scripts, slots, off, stages, number });
     }
     let splines = (0..spline_count)
         .map(|k| word(&mut r, splines_at + 4 * k).map(|w| SplineFlags { flags: w as u16, surface: (w >> 16) as i16 }))

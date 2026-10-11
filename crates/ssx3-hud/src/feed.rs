@@ -42,6 +42,10 @@ pub mod id {
     pub const MODIFIER: u8 = 0xE;
     /// The points' pop (the meter's width and the score's colour).
     pub const POP: u8 = 0x18;
+    /// A mission started (1 s: GO) and done (1.5 s, its money as its
+    /// points: MISSION SUCCESS).
+    pub const MISSION_STARTED: u8 = 0x1A;
+    pub const MISSION_DONE: u8 = 0x1B;
     /// The milestones: big air, long rail, long press, long plant, long grab.
     pub const BIG_AIR: u8 = 0x1C;
     pub const LONG_GRAB: u8 = 0x20;

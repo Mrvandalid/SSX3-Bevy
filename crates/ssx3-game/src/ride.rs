@@ -1186,6 +1186,46 @@ fn respawn(ride: &mut Ride) {
     ride.race.reset(0);
 }
 
+/// The scripts' rider's events in a step, for the missions (`docs/code/scripts.md`,
+/// *The events*): an ollie (`wscript_post_ollie`, from `rider_ollie`: a
+/// jump or a fall off the ground), each trick named (`wscript_post_trick`
+/// with its descriptor, `trick_name_message`), a landing
+/// (`wscript_post_landing`, `air_touchdown`), a crash begun
+/// (`wscript_post_crash`, `state_crash_enter`), a reset
+/// (`wscript_post_reset`, `rider_reset_motion`); then what the missions'
+/// natives read of the rider ([`ssx3_script::world::mission::MissionRider`]).
+fn mission_events(sc: &mut ssx3_ride::scripted::Scripts, race: &ssx3_ride::race::Race, ev: &ssx3_ride::race::RaceEvents, crashed_before: bool) {
+    use ssx3_script::world::mission::{MissionRider, event, trick_event};
+    let Some(you) = race.racers.first() else { return };
+    let steps = || ev.steps.iter().filter(|(k, _)| *k == 0).map(|(_, e)| e);
+    if steps().any(|e| e.jumped || e.launched) {
+        sc.post(event(1));
+    }
+    for d in &you.tricks.named {
+        sc.post(trick_event(d.0));
+    }
+    if steps().any(|e| e.landed.is_some()) {
+        sc.post(event(2));
+    }
+    if !crashed_before && you.board.crash.is_some() {
+        sc.post(event(4));
+    }
+    if ev.reset.contains(&0) {
+        sc.post(event(5));
+    }
+    let b = &you.board;
+    let mut predicates = [0; 19];
+    predicates[1] = i32::from(b.reset.is_some());
+    predicates[2] = i32::from(!b.grounded);
+    predicates[3] = i32::from(b.grounded);
+    predicates[8] = you.tricks.score as i32;
+    predicates[9] = i32::from(b.press == 1);
+    predicates[10] = i32::from(b.press == 2);
+    predicates[11] = i32::from(b.boost <= 0.0);
+    let touched = ev.touches.iter().filter(|(k, _, _)| *k == 0).map(|(_, s, _)| s.instance.1 << 8 | u32::from(s.instance.0)).collect();
+    sc.set_mission_rider(&MissionRider { predicates, speed: b.vel.length(), touched });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>, mut replay: Option<ResMut<crate::game_replay::GameReplay>>) {
     let boost_was = boost_was.get(&race_epoch);
@@ -1291,6 +1331,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         (i, t)
     });
     ride.race.scripted = scripts.is_some();
+    let crashed_before = ride.race.racers.first().is_some_and(|r| r.board.crash.is_some());
     let ev = match second {
         Some(pad) => ride.race.step_players(&ride.world, &[(input, tricks), pad]),
         None => ride.race.step(&ride.world, &input, &tricks),
@@ -1336,6 +1377,11 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         s.scripts.push_objects(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
         let you: Vec<_> = riders.iter().take(if ride.second.is_some() { 2 } else { 1 }).copied().collect();
+        // The missions' events from the scripts' rider (rider 0) as its
+        // step posted them, and what their natives read of it.
+        if s.scripts.missions.is_some() {
+            mission_events(&mut s.scripts, &ride.race, &ev, crashed_before);
+        }
         let world = &mut ride.world;
         s.scripts.with_rand(&mut ride.race.rand, |sc| {
             sc.step_riders(&you, &riders, Some(world));

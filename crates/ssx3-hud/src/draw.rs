@@ -6,7 +6,7 @@
 use crate::feed::{Slot, id};
 use crate::font::Metrics;
 use crate::place::{self, place, rgba};
-use crate::{Assets, Hud, Player, Race, BIG_GO, BIG_NONE, flags, song};
+use crate::{Assets, BIG_GO, BIG_MISSION, BIG_NONE, Hud, Player, Race, flags, song};
 use ssx3_formats::hud_layout::Record;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +180,48 @@ const POP_MULTIPLIER: [f32; 4] = [1.0, 0.0, 1.0, 0.0];
 const GOAL_MET: [f32; 4] = [1.0, 0.493749, 1.0, 0.491797];
 const SPLIT_OVER: [f32; 4] = [1.0, 0.782853, 0.061406, 0.041463];
 const SPLIT_UNDER: [f32; 4] = [1.0, 0.324876, 1.0, 0.352801];
+/// MISSION SUCCESS (`0x46E858`).
+const MISSION_SUCCESS: &[u8] = b"MISSION SUCCESS";
+/// The height's metres from its centimetres (gp−0x55AC).
+const HEIGHT_METRES: f32 = 0.01;
+/// The challenge icon's (`0x21FD80`): its circle's offset into the icon
+/// (6, 6), its size (34, 34), the number's height share (gp−0x5328) and
+/// its scale on the font's (gp−0x5324); the circle green when the
+/// challenge is done (`0x4C8228`, from `0x4C64A8`), else yellow
+/// (`0x4C8248`, from `0x4C64C8`), the number white (`0x4C8268`).
+const ICON_CIRCLE_AT: f32 = 6.0;
+const ICON_CIRCLE: f32 = 34.0;
+const ICON_NUMBER_RISE: f32 = 0.38805678;
+const ICON_NUMBER_SCALE: f32 = 0.77611357;
+const ICON_DONE: [f32; 4] = [1.0, 0.324438, 1.0, 0.0];
+const ICON_OPEN: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+
+/// `0x21FD80`: the challenge's icon at layout 69: `bigc` (the icon's own
+/// size, scale 1, the record's colour and layer); over it, a layer up,
+/// `bigcCIRC` 34 × 34 at (6, 6) into it, green once done, else yellow;
+/// then, three layers up, the challenge's number centred on the circle,
+/// raised by the font's line × its scale × 0.388, in `hudfont` at its
+/// scale × 0.776, white.
+fn draw_challenge_icon(d: &mut Painter, c: &crate::Challenge) {
+    let rc = *d.rec(69);
+    let size = place::size(&rc, Some([1.0, 1.0]));
+    let at = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+    let layer = i32::from(rc.layer);
+    d.set_layer(layer);
+    d.quad("bigc", at, size, [1.0, 1.0], rc.argb);
+    d.set_layer(layer + 1);
+    let circle = [at[0] + ICON_CIRCLE_AT, at[1] + ICON_CIRCLE_AT];
+    d.quad("bigcCIRC", circle, [ICON_CIRCLE; 2], [1.0, 1.0], if c.done { ICON_DONE } else { ICON_OPEN });
+    let line = d.a.hudfont.line as f32;
+    let rise = line * ICON_NUMBER_RISE;
+    let scale = [ICON_NUMBER_SCALE; 2];
+    let text = c.number.to_string();
+    let width = d.measure(FontId::Hud, text.as_bytes(), scale)[2];
+    d.set_layer(layer + 3);
+    let middle = ICON_CIRCLE_AT + ICON_CIRCLE * 0.5;
+    d.string(FontId::Hud, at[0] + middle - width * 0.5, at[1] + middle - rise, text.as_bytes(), scale, WHITE);
+}
+
 /// The splits' pop (gp−0x56AC) and their text's scale on the icon's
 /// (gp−0x56A8).
 const SPLIT_WOBBLE: f32 = 0.1;
@@ -708,19 +750,23 @@ impl<'a> Painter<'a> {
     /// record's width (lines of up to 49 bytes), the lines stacked by its
     /// vertical alignment, each aligned on its own.
     fn wrapped(&mut self, r: usize, text: &[u8]) {
+        self.wrapped_in(FontId::Fe, r, text);
+    }
+
+    /// [`Painter::wrapped`] in a font.
+    fn wrapped_in(&mut self, fe: FontId, r: usize, text: &[u8]) {
         let rc = *self.rec(r);
         let size = place::size(&rc, None);
         let scale = rc.scale;
-        let fe = FontId::Fe;
         let mut lines = Vec::new();
         let mut rest = Some(text);
         while let Some(t) = rest {
-            let (line, next) = self.a.fefont.wrap(t, scale[0], size[0], self.shadow[fe as usize][0], 0x32);
+            let (line, next) = self.font(fe).wrap(t, scale[0], size[0], self.shadow[fe as usize][0], 0x32);
             lines.push(line);
             rest = next;
         }
         self.set_layer(i32::from(rc.layer));
-        let line_h = self.a.fefont.line as f32 * scale[1];
+        let line_h = self.font(fe).line as f32 * scale[1];
         let total = line_h * lines.len() as f32;
         let mut y = f32::from(rc.y);
         match rc.align[1] {
@@ -1082,6 +1128,22 @@ impl Hud {
             c[0] = 1.0 - (self.big_progress - GROW[0]) * FADE;
             d.set_layer(i32::from(rc.layer));
             d.quad("go", p, size, rc.scale, c);
+        } else if self.big == BIG_MISSION {
+            // MISSION SUCCESS (`0x1F0970`): "MISSION SUCCESS" at layout 58
+            // and, with money, its amount (`fe_format_money`, the race's English) at 59, `hudfont` at
+            // the records' scale × (0.4 + 0.6 p), their alphas faded past
+            // 0.6 as GO's.
+            let p = self.big_progress;
+            let fade = if GROW[0] < p { 1.0 - (p - GROW[0]) * FADE } else { 1.0 };
+            let s = p * GROW[0] + GROW[1];
+            let mut c = d.rec(58).argb;
+            c[0] *= fade;
+            d.text_ex(FontId::Hud, 58, MISSION_SUCCESS, [s, s], [0.0, 0.0], Some(c), None);
+            if self.big_value > 0 {
+                let mut c = d.rec(59).argb;
+                c[0] *= fade;
+                d.text_ex(FontId::Hud, 59, crate::charequip::money_text(self.big_value, 0).as_bytes(), [s, s], [0.0, 0.0], Some(c), None);
+            }
         } else if self.big == BIG_NONE && race.to_start > 0 {
             let n = race.to_start / 60 + i32::from(race.to_start % 60 != 0);
             let f = (race.to_start % 60) as f32 * 0.016666668;
@@ -1182,6 +1244,14 @@ impl Hud {
             }
             d.set_layer(i32::from(rc.layer));
             d.quad("switch", p, size, rc.scale, c);
+        }
+        // A Big Challenge's (`0x1F044C`, with any of 0x400000 and
+        // 0x400–0x2000): its icon, then its texts down layouts 48–50 and
+        // the trick it asks for.
+        if vf & 0x40_3C00 != 0
+            && let Some(c) = &self.challenge
+        {
+            self.draw_challenge(d, c, vf);
         }
         // The progress bar: with one view `0x20EDE8`, with two `0x20FB88`
         // (its third argument the view isn't the first).
@@ -1330,7 +1400,10 @@ impl Hud {
             }
             // The score, larger and green while points pop.
             id::SCORE if vf & (flags::SCORE | flags::SCORE_CHALLENGE) != 0 => {
-                let text = s.points.to_string();
+                // A challenge's score (0x400: the script manager's `+0x08`)
+                // in place of the run's.
+                let challenge = self.challenge.as_ref().and_then(|c| c.score).filter(|_| vf & flags::SCORE_CHALLENGE != 0);
+                let text = challenge.map_or(s.points, |c| c.0).to_string();
                 if m.popping {
                     d.text_ex(hud, 17, text.as_bytes(), [m.pop, m.pop], [0.0, 0.0], Some(POP_GREEN), None);
                 } else {
@@ -1525,6 +1598,44 @@ impl Hud {
         let (a, time_flags) = if v < 0 { (v.wrapping_neg(), 2) } else { (v, 4) };
         let fields = [a / 3600, a % 3600 / 60, a % 3600 % 60, 0];
         d.time_at(below, text_scale, [0, -1], 0, fields, time_flags, colour);
+    }
+
+    /// A Big Challenge's part of the draw (`0x1F044C`): with 0x400000 its
+    /// icon (`0x21FD80`); then from layout 48 on, a line each: with 0x400
+    /// and a goal (native 98's second word, not negative) "Goal: %d"
+    /// (`0x46E820`); with 0x800 "Count: %d / %d" (`0x46E830`); with 0x1000
+    /// "Height: %d.%02dm" (`0x46E840`: the height × 0.01 m, its
+    /// hundredths rounded); with 0x2000 the trick it asks for, wrapped at
+    /// layout 51 in `hudfont`.
+    fn draw_challenge(&self, d: &mut Painter, c: &crate::Challenge, vf: u32) {
+        if vf & 0x40_0000 != 0 {
+            draw_challenge_icon(d, c);
+        }
+        let hud = FontId::Hud;
+        let mut r = 48;
+        if vf & 0x400 != 0
+            && let Some((_, goal)) = c.score.filter(|s| s.1 >= 0)
+        {
+            d.text(hud, r, format!("Goal: {goal}").as_bytes(), None);
+            r += 1;
+        }
+        if vf & 0x800 != 0
+            && let Some((n, of)) = c.count
+        {
+            d.text(hud, r, format!("Count: {n} / {of}").as_bytes(), None);
+            r += 1;
+        }
+        if vf & 0x1000 != 0 {
+            let m = c.height.unwrap_or(0.0) * HEIGHT_METRES;
+            let whole = m as i32;
+            let cm = ((m - whole as f32) * 100.0 + 0.5) as i32;
+            d.text(hud, r, format!("Height: {whole}.{cm:02}m").as_bytes(), None);
+        }
+        if vf & 0x2000 != 0
+            && let Some(t) = &c.trick
+        {
+            d.wrapped_in(hud, 51, t.as_bytes());
+        }
     }
 
     fn draw_combo(&self, d: &mut Painter, s: &Slot, p: f32) {
@@ -1897,7 +2008,7 @@ mod tests {
         let mut h = Hud::default();
         h.progress.load(Radar { nodes, checkpoints: vec![(0, 0.0), (2, 100_000.0)], length: 100_000.0 });
         let racers = vec![Racer { to_finish: 70_000.0, pos: [30_000.0, 0.0], human: true }, Racer { to_finish: 68_000.0, pos: [32_000.0, 3000.0], human: false }, Racer { to_finish: 50_000.0, pos: [50_000.0, 0.0], human: false }];
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 3, over: false, paused: false, event_type: 0, limit: None, racers, goal: None };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 3, over: false, paused: false, event_type: 0, limit: None, racers, goal: None, challenge: None };
         let you = Player::default();
         h.update(&race, &you);
         h.update(&race, &you);
@@ -1941,7 +2052,7 @@ mod tests {
         let Some(a) = assets() else { return };
         let ckpt = a.textures.texture("ckpt").expect("ckpt");
         let mut h = Hud::default();
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 1, over: false, paused: false, event_type: 6, limit: Some(48_000), racers: Vec::new(), goal: None };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 1, over: false, paused: false, event_type: 6, limit: Some(48_000), racers: Vec::new(), goal: None, challenge: None };
         let you = Player::default();
         h.feed.message(id::SPLIT_TIME, 5.0, -8, 0);
         h.update(&race, &you);
@@ -1986,7 +2097,7 @@ mod tests {
         let mut h = Hud::default();
         let you = Player { speed: 2000.0, ..Default::default() };
         // 2.5 s to go: the 3, centred under the top at 120, and the clock.
-        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None };
+        let race = Race { phase: Phase::Countdown, to_start: 150, elapsed: 0, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None };
         h.feed.tick(&crate::feed::Rider { meter: 0.5, ..Default::default() });
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
@@ -1996,7 +2107,7 @@ mod tests {
         // "00:00:00" and its shadow, the score's "0", "KM/H", "72", and nine letters.
         assert_eq!(glyphs, 16 + 2 + 8 + 4 + 9);
         // Racing in third: the place, its suffix, "/", "6".
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None };
         let you = Player { place: 2, ..you };
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, options);
@@ -2012,7 +2123,7 @@ mod tests {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None };
         let you = Player { place: 0, ..Default::default() };
         let rider = crate::feed::Rider { meter: 1.0, level: 3, level_timer: 10.0, ..Default::default() };
         for _ in 0..120 {
@@ -2038,7 +2149,7 @@ mod tests {
         for n in ["chyronleft", "chyron", "chyronright", "x NML"] {
             assert!(a.textures.texture(n).is_some(), "{n}");
         }
-        let race = Race { phase: Phase::Countdown, to_start: 300, elapsed: 0, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None };
+        let race = Race { phase: Phase::Countdown, to_start: 300, elapsed: 0, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None };
         let you = Player::default();
         // A cinematic: the HUD hidden, the box and the prompt still drawn.
         let mut h = Hud { hidden: true, skippable: true, skip_text: "Press @skip to skip".into(), ..Default::default() };
@@ -2073,7 +2184,7 @@ mod tests {
         for n in ["knkd", "Off Limits", "monster trick", "ptstar", "cc_bg", "cc_25", "cc_50", "cc_75", "cc_100", "stylebonus", "Wipeout Bar Cap", "Wipeout Bar Mid", "square NML"] {
             assert!(a.textures.texture(n).is_some(), "{n}");
         }
-        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None };
         let you = Player { place: 3, ..Default::default() };
         let count = |q: &[Quad], name: &str| {
             let t = a.textures.texture(name).unwrap();
@@ -2128,7 +2239,7 @@ mod tests {
         use crate::{Phase, Player, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None };
+        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 7600, riders: 6, over: true, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None };
         let you = Player { finished: Some(125 * 60 + 30), ..Default::default() };
         h.update(&race, &you);
         let q = h.draw(&a, &race, &you, Options { kmh: true, anamorphic: false });
@@ -2146,7 +2257,7 @@ mod tests {
         use crate::{Phase, Player, Points, Race};
         let Some(a) = assets() else { return };
         let mut h = Hud::default();
-        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 3600, riders: 1, over: true, paused: false, event_type: 3, limit: Some(3600), racers: Vec::new(), goal: None };
+        let race = Race { phase: Phase::EndRace, to_start: 0, elapsed: 3600, riders: 1, over: true, paused: false, event_type: 3, limit: Some(3600), racers: Vec::new(), goal: None, challenge: None };
         let points = Points { score: 5000, bonus: 0, results: vec![12345, 9000, 4000], order: vec![0, 1, 2], slot: 0, name: "Zoe".into() };
         let you = Player { finished: Some(600), points: Some(points.clone()), ..Default::default() };
         h.update(&race, &you);

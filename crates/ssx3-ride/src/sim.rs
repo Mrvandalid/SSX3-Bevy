@@ -269,6 +269,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
                     RiderEffect::TrickBoost(t) => board.trick_boost += t,
                     RiderEffect::Reset => script_reset = true,
                     RiderEffect::Teleport(m) => board.teleport(world, m.w_axis.truncate() + m.x_axis.truncate() * 200.0, m.x_axis.truncate()),
+                    RiderEffect::Respawn(m) => board.teleport(world, m.w_axis.truncate(), m.x_axis.truncate()),
                     _ => {}
                 }
             }

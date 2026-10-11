@@ -124,6 +124,15 @@ pub enum Event {
     /// `music_session_start` (`0x286FD0`): the challenge's screen before
     /// the run chosen (overlay 0x14's events, `0x1FDBD0`).
     MusicSessionStart,
+    /// A Big Challenge's overlays chose: the script manager's result
+    /// (`+0x2AC`: 1 start, 2 start again, 3 decline) for the challenge
+    /// (`+0x2A0`), which its next tick's `challenge_end` acts on; the UI's
+    /// sound (`0x29D3F8`) with 1 and 2.
+    Mission(i32, u32),
+    /// A peak challenge restarted (its restart dialog's Yes): the race
+    /// left for the challenge's back country again, NewRace's event 14, 15
+    /// or 16 by its type (`race_leave(…, 1)`).
+    PeakRestart,
 }
 
 /// What the flow reads of the race each tick.
@@ -458,6 +467,13 @@ impl Flow {
         matches!(self.state, 3 | 4 | 5 | 7) || (self.state == 11 && self.ride_on)
     }
 
+    /// The GameModule's tick took a script's request (`0x230854`: a Big
+    /// Challenge's start or failure opened, [`Overlays::open_challenge`]):
+    /// the rest of its tick skipped as the pause skips it.
+    pub fn request_taken(&mut self) {
+        self.pause_opened = true;
+    }
+
     /// The GameModule's pause (`0x230A24`, step 4 of `gamemodule_tick`,
     /// before the world's step): with Start pressed (`gamemodule_pause_wanted`
     /// `0x231830`), no pause menu up and the menu allowed (`ov_can_pause`),
@@ -565,6 +581,8 @@ impl Flow {
                 // the next is 0.
                 Request::StateDone => self.done = true,
                 Request::MusicSession => self.events.push(Event::MusicSessionStart),
+                Request::Mission(r, id) => self.events.push(Event::Mission(r, id)),
+                Request::PeakRestart => self.events.push(Event::PeakRestart),
                 Request::GoNext => {
                     if self.next != 0 {
                         self.request = Some((self.next, self.next_param));

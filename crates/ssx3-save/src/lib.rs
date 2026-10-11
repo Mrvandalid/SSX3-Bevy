@@ -444,6 +444,14 @@ impl Profile {
         word(self.record(c), 0x118 + 4 * challenge)
     }
 
+    /// A big challenge's word written (the mission interface's bit
+    /// setters, `0x154080`–`0x154240`); nothing past the 88.
+    pub fn set_big_challenge(&mut self, c: usize, challenge: usize, w: u32) {
+        if challenge < 88 {
+            put(&mut self.bank[RECORD * c..], 0x118 + 4 * challenge, w);
+        }
+    }
+
     /// The 64 flag bits at `+0x278`: bits 6–19 the notices still to show
     /// (12 and 13 the peak 2 and 3 passes not yet given, `econ_set_flag`).
     pub fn flags(&self, c: usize) -> u64 {

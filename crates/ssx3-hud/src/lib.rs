@@ -116,6 +116,30 @@ pub struct Race {
     /// The `GameModeMan`'s `+0x7C` when its `+0x8C` is set (a points
     /// challenge's target, "GOAL: %d").
     pub goal: Option<i32>,
+    /// A Big Challenge under way (the script manager's `+0x2A0` with a
+    /// mission running, `0x30B5E8`) and its one-tick requests.
+    pub challenge: Option<Challenge>,
+}
+
+/// A Big Challenge under way as `hud_update` (`0x1EB370`) and the draw read
+/// it: its id (`hud+0x18C`), its number (its index in the big challenges'
+/// table + 1, `0x1542B0`) and whether it is done
+/// (`charsave_big_challenge_done`), and the script manager's one-tick
+/// requests: native 98's score and goal (`+0x08`, `+0x0C`), native 75's
+/// count and total (`+0x14`, `+0x18`), native 76's clock (`+0x20` ticks,
+/// `+0x24` negative counting down), native 81's height (the rider's above
+/// the instance, cm: `wscript_height_request` `0x3098D0`), native 83's
+/// trick (its name, `0x116950` of the descriptor).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Challenge {
+    pub id: u32,
+    pub number: i32,
+    pub done: bool,
+    pub score: Option<(i32, i32)>,
+    pub count: Option<(i32, i32)>,
+    pub timer: Option<(i32, i32)>,
+    pub height: Option<f32>,
+    pub trick: Option<String>,
 }
 
 /// What the HUD reads of the view's rider.
@@ -225,6 +249,8 @@ pub mod flags {
 /// The big message (`+0x3C0`, `+0x3C4`).
 pub const BIG_NONE: u32 = 0x50;
 pub const BIG_GO: u32 = 8;
+/// MISSION SUCCESS (0x3A).
+pub const BIG_MISSION: u32 = 0x3A;
 /// Its progress a tick (`0x49D32C`) and the clock's ticks to seconds
 /// (`0x49D338`).
 const BIG_STEP: f32 = 0.016666668;
@@ -350,6 +376,10 @@ pub struct Hud {
     pub second: Option<SecondView>,
     /// The race's goal as the last update read it ([`Race::goal`]).
     pub goal: Option<i32>,
+    /// `+0x3C8`: the big message's value (MISSION SUCCESS's money).
+    pub big_value: i32,
+    /// The Big Challenge under way as the last update read it.
+    pub challenge: Option<Challenge>,
 }
 
 /// The second player's view in split screen: its view state (the HUD's
@@ -392,6 +422,8 @@ impl Default for Hud {
             views: 1,
             second: None,
             goal: None,
+            big_value: 0,
+            challenge: None,
         }
     }
 }
@@ -438,6 +470,26 @@ impl Hud {
         self.goal = race.goal;
         if race.goal.is_some() {
             self.flags = (self.flags | SCORE | GOAL) & !0x100;
+        }
+        // A Big Challenge under way (`0x1EB370`): its id kept, 0x400000 set
+        // and 0x80 cleared; native 98's score 0x400 (the run's score and
+        // the free-ride flags 0x100 and 0x200 off), native 75's count
+        // 0x800, native 81's height 0x1000, native 83's trick 0x6000.
+        self.challenge.clone_from(&race.challenge);
+        if let Some(c) = &race.challenge {
+            self.flags = (self.flags | 0x40_0000) & !0x80;
+            if c.score.is_some() {
+                self.flags = (self.flags | 0x400) & !0x302;
+            }
+            if c.count.is_some() {
+                self.flags |= 0x800;
+            }
+            if c.height.is_some() {
+                self.flags |= 0x1000;
+            }
+            if c.trick.is_some() {
+                self.flags |= 0x6000;
+            }
         }
         // More than one rider: the position, no records board or goal.
         if race.riders > 1 {
@@ -504,11 +556,19 @@ impl Hud {
         // `0x4135E8`) × 60 less the elapsed ticks), its seconds rounded up
         // without hundredths; counting down with 10 s or less the low-time
         // blink runs (a second's cycle), held at 0.5 at zero.
-        if clock_wanted {
-            let down = race.limit.is_some();
-            let ticks = match race.limit {
-                Some(limit) => (((limit as f32) * TICK_SECONDS) as u32 as i32).wrapping_mul(60).wrapping_sub(race.elapsed),
-                None => race.elapsed,
+        // A challenge's clock (native 76, the update's mode 2): its ticks,
+        // with hundredths (0xC), counting down while its second word is
+        // negative.
+        let timer = race.challenge.as_ref().and_then(|c| c.timer);
+        if timer.is_some() {
+            self.flags |= CLOCK | HUNDREDTHS;
+        }
+        if clock_wanted || timer.is_some() {
+            let down = timer.map_or(race.limit.is_some(), |t| t.1 < 0);
+            let ticks = match (timer, race.limit) {
+                (Some(t), _) => t.0,
+                (None, Some(limit)) => (((limit as f32) * TICK_SECONDS) as u32 as i32).wrapping_mul(60).wrapping_sub(race.elapsed),
+                (None, None) => race.elapsed,
             };
             if ticks < 1 {
                 self.clock = [0; 4];
@@ -549,6 +609,20 @@ impl Hud {
             self.board_name = pts.name.chars().take(3).collect();
         }
         self.update_view(you);
+        // A mission's messages starting (`0x1EC0CC`): 0x1A GO; 0x1B (which
+        // sets 0x400000 while it shows) MISSION SUCCESS with its money.
+        if let Some(s) = self.feed.get(feed::id::MISSION_STARTED)
+            && s.progress() == 0.0
+        {
+            (self.big, self.big_progress, self.big_value) = (BIG_GO, 0.0, 0);
+        }
+        if let Some(s) = self.feed.get(feed::id::MISSION_DONE) {
+            let (p, money) = (s.progress(), s.points);
+            self.flags |= 0x40_0000;
+            if p == 0.0 {
+                (self.big, self.big_progress, self.big_value) = (BIG_MISSION, 0.0, money);
+            }
+        }
         if self.big != BIG_NONE {
             self.flags &= !FINISH;
         }
@@ -752,7 +826,7 @@ mod tests {
     use super::*;
 
     fn race(phase: Phase, elapsed: i32) -> Race {
-        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None }
+        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None }
     }
 
     #[test]

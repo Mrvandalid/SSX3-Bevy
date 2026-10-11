@@ -52,6 +52,14 @@ pub struct Scripts {
     /// group's id and the member's place, for the saved game and the
     /// rider's credit (`rider_collectible_found`, the game's).
     pub collects: Vec<(usize, i32, u32)>,
+    /// The script manager's missions (`ssx3_script::world::mission`):
+    /// made in World Circuit's free ride ([`Scripts::start_missions`]),
+    /// lent to each runtime for its call.
+    pub missions: Option<ssx3_script::world::mission::Missions>,
+    /// The events the riders posted since the manager's last tick (ollie,
+    /// landing, trick, crash, reset: `0x309570`-`0x309720`), after the
+    /// touches each location's runtime queued.
+    events: Vec<ssx3_script::world::ScriptEvent>,
 }
 
 /// Where `world_activate` (`0x101B60`) meets each instance, by location and
@@ -135,7 +143,7 @@ impl Scripts {
             .collect();
         let (mut serial, mut group) = (0, None);
         let runtimes = origins.iter().map(|o| (o.location(), o.start_with(&mut rand, &mut serial, &mut group))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, group, origins, ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new() }
+        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, group, origins, ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new() }
     }
 
     /// The saved game's collectables changed (one found): what a restart's
@@ -160,10 +168,195 @@ impl Scripts {
     /// the object serial.
     fn lend<R>(&mut self, location: u8, f: impl FnOnce(&mut ssx3_script::world::Runtime) -> R) -> Option<R> {
         let rt = self.runtimes.get_mut(&location)?;
-        (rt.rand, rt.serial, rt.group) = (self.rand, self.serial, self.group.take());
+        (rt.rand, rt.serial, rt.group, rt.missions) = (self.rand, self.serial, self.group.take(), self.missions.take());
         let r = f(rt);
-        (self.rand, self.serial, self.group) = (rt.rand, rt.serial, rt.group.take());
+        (self.rand, self.serial, self.group, self.missions) = (rt.rand, rt.serial, rt.group.take(), rt.missions.take());
+        // What a mission asked of other locations in the call: the
+        // challenges put away, calls on their missions.
+        self.after_mission_call();
         Some(r)
+    }
+
+    /// `challenges_put_away` (`0x308AE0`) asked within a call, and the
+    /// calls on missions of other locations, made now.
+    fn after_mission_call(&mut self) {
+        let Some(ms) = self.missions.as_mut() else { return };
+        let put_away = std::mem::take(&mut ms.put_away);
+        let deferred = std::mem::take(&mut ms.deferred);
+        if put_away {
+            self.put_away_challenges();
+        }
+        for (id, kind) in deferred {
+            let Some(l) = self.missions.as_ref().and_then(|ms| ms.list.iter().find(|m| m.id() == id).map(|m| m.location)) else { continue };
+            self.lend(l, |rt| rt.mission_control(id, kind));
+        }
+    }
+
+    /// `challenges_put_away` (`0x308AE0`): every location's challenge
+    /// records but the one under way run their put-away scripts, the
+    /// locations in order.
+    pub fn put_away_challenges(&mut self) {
+        let under_way = self.missions.as_ref().map_or(-1, |ms| ms.under_way);
+        for l in self.locations() {
+            let Some(rt) = self.runtimes.get_mut(&l) else { continue };
+            (rt.rand, rt.serial, rt.group, rt.missions) = (self.rand, self.serial, self.group.take(), self.missions.take());
+            rt.put_away_challenges(under_way);
+            (self.rand, self.serial, self.group, self.missions) = (rt.rand, rt.serial, rt.group.take(), rt.missions.take());
+        }
+        if let Some(ms) = self.missions.as_mut() {
+            ms.put_away = false;
+        }
+    }
+
+    /// `challenges_start` (`0x308988`; state 10's leave, the race's
+    /// start): in free ride with one player, every location's challenge
+    /// records made missions (idle), with the back end's mission words;
+    /// then the challenges put away.
+    pub fn start_missions(&mut self, progress: ssx3_script::world::mission::Progress, mission_mode: bool) {
+        if mission_mode {
+            let mut ms = ssx3_script::world::mission::Missions::new(progress, true);
+            if let Some(old) = self.missions.take() {
+                ms.under_way = old.under_way;
+            }
+            for l in self.locations() {
+                for c in self.runtimes[&l].challenges() {
+                    ms.add(l, c.clone());
+                }
+            }
+            self.missions = Some(ms);
+        }
+        self.put_away_challenges();
+    }
+
+    /// A rider's event for the missions (`wscript_post_ollie` and the
+    /// rest: kind 1 an ollie, 2 a landing, 3 a trick with its descriptor,
+    /// 4 a crash, 5 a reset), queued after the touches so far.
+    pub fn post(&mut self, e: ssx3_script::world::ScriptEvent) {
+        self.gather_events();
+        self.events.push(e);
+    }
+
+    /// Each location's queued touches into the manager's one queue.
+    fn gather_events(&mut self) {
+        for l in self.locations() {
+            if let Some(rt) = self.runtimes.get_mut(&l) {
+                self.events.extend(rt.take_events());
+            }
+        }
+    }
+
+    /// What the missions' natives read of the scripts' rider, for every
+    /// location.
+    pub fn set_mission_rider(&mut self, rider: &ssx3_script::world::mission::MissionRider) {
+        for rt in self.runtimes.values_mut() {
+            rt.mission_rider = rider.clone();
+        }
+    }
+
+    /// `wscriptman_tick` (`0x308F98`): `challenge_end` by the result; the
+    /// HUD's requests cleared and the missions waiting started; the events
+    /// handed to every running mission (a touch first making its instance
+    /// current); then each running mission's tick.
+    pub fn tick_missions(&mut self) {
+        self.gather_events();
+        let events = std::mem::take(&mut self.events);
+        if self.missions.is_none() {
+            return;
+        }
+        self.challenge_end();
+        let start = self.missions.as_mut().map(|ms| ms.begin_tick()).unwrap_or_default();
+        for k in start {
+            let l = self.missions.as_ref().map_or(0, |ms| ms.list[k].location);
+            self.lend(l, |rt| rt.mission_start(k));
+        }
+        for e in &events {
+            let running = self.missions.as_ref().map(|ms| ms.running()).unwrap_or_default();
+            for k in running {
+                let l = self.missions.as_ref().map_or(0, |ms| ms.list[k].location);
+                let touched = (e.kind == 0).then_some(e.payload).filter(|p| (p & 0xFF) as u8 == l).map(|p| p >> 8);
+                self.lend(l, |rt| {
+                    rt.set_current(touched);
+                    rt.mission_event(k, e);
+                    rt.set_current(None);
+                });
+            }
+        }
+        let running = self.missions.as_ref().map(|ms| ms.running()).unwrap_or_default();
+        for k in running {
+            let l = self.missions.as_ref().map_or(0, |ms| ms.list[k].location);
+            self.lend(l, |rt| rt.mission_tick(k));
+        }
+    }
+
+    /// `challenge_end` (`0x308E40`), by the result the overlays left: 1
+    /// the challenges put away, the mission started (the query's kind 1),
+    /// the music's challenge end and the replay restarted; 2 the mission
+    /// restarted (kind 3); 3 stopped (0x12), 4 failed (5), each with the
+    /// challenges put away and `0x29D8D8(1)`; 5 started again (the
+    /// playback's) and put away; 6 stopped and put away. Then the result
+    /// cleared.
+    fn challenge_end(&mut self) {
+        use ssx3_script::world::mission::MissionOutput;
+        let Some(ms) = self.missions.as_ref() else { return };
+        let (result, id) = (ms.result, ms.result_id);
+        let l = ms.list.iter().find(|m| m.id() as i32 == id).map(|m| m.location);
+        let query = |s: &mut Self, kind: i32, rider: i32| {
+            if let Some(l) = l {
+                s.lend(l, |rt| rt.mission_query(id, kind, rider));
+            }
+        };
+        match result {
+            1 => {
+                self.put_away_challenges();
+                query(self, 1, 0);
+                if let Some(ms) = self.missions.as_mut() {
+                    let under_way = ms.under_way;
+                    ms.outputs.push(MissionOutput::MusicEnd(under_way as u32));
+                    ms.outputs.push(MissionOutput::ReplayRestart);
+                }
+            }
+            2 => query(self, 3, 0),
+            3 | 4 => {
+                query(self, if result == 3 { 0x12 } else { 5 }, 0);
+                self.put_away_challenges();
+                if let Some(ms) = self.missions.as_mut() {
+                    ms.outputs.push(MissionOutput::SoundFail(1));
+                }
+            }
+            5 => {
+                query(self, 1, 1);
+                self.put_away_challenges();
+            }
+            6 => {
+                query(self, 0x12, 0);
+                self.put_away_challenges();
+            }
+            _ => {}
+        }
+        if let Some(ms) = self.missions.as_mut() {
+            ms.result = 0;
+            ms.result_id = -1;
+        }
+    }
+
+    /// The GameModule's tick taking a failure from the queue (`0x230854`,
+    /// kind 9): `wscript_mission_query(id, 5, rider)` on the mission.
+    pub fn mission_fail(&mut self, id: u32, rider: i32) {
+        let l = self.missions.as_ref().and_then(|ms| ms.list.iter().find(|m| m.id() == id).map(|m| m.location));
+        if let Some(l) = l {
+            self.lend(l, |rt| rt.mission_query(id as i32, 5, rider));
+        }
+    }
+
+    /// The height of an instance (an id word: the id over the location's
+    /// byte), its matrix's z.
+    pub fn instance_z(&self, word: u32) -> Option<f32> {
+        self.runtimes.get(&(word as u8)).and_then(|rt| rt.instance_matrix(word >> 8)).map(|m| m.w_axis.z)
+    }
+
+    /// What the missions asked of their owner since last taken.
+    pub fn take_mission_outputs(&mut self) -> Vec<ssx3_script::world::mission::MissionOutput> {
+        self.missions.as_mut().map(|ms| std::mem::take(&mut ms.outputs)).unwrap_or_default()
     }
 
     /// A tick of every location's scripts, in the game's order: each
@@ -174,10 +367,10 @@ impl Scripts {
     fn tick_all(&mut self, players: &[Vec3]) {
         let locations = self.locations();
         for &l in &locations {
-            self.lend(l, |rt| {
-                rt.activate(players);
-                rt.take_events();
-            });
+            self.lend(l, |rt| rt.activate(players));
+            if let Some(rt) = self.runtimes.get_mut(&l) {
+                self.events.extend(rt.take_events());
+            }
         }
         let mut ticks: Vec<(u64, u8, u32, bool)> = self.runtimes.iter().flat_map(|(l, rt)| rt.ticking().into_iter().map(move |(n, id, d)| (n, *l, id, d))).collect();
         ticks.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
@@ -187,6 +380,8 @@ impl Scripts {
         for &l in &locations {
             self.lend(l, |rt| rt.tick_rest());
         }
+        // The script manager's tick: its missions and their events.
+        self.tick_missions();
     }
 
     /// The scripts started again where the world left them, for a race's
@@ -490,6 +685,7 @@ impl Scripts {
                 RiderEffect::TrickBoost(t) => r.board.trick_boost += t,
                 RiderEffect::Reset => race.script_reset(k),
                 RiderEffect::Teleport(m) => race.teleport(k, m),
+                RiderEffect::Respawn(m) => race.respawn_at(k, m),
                 RiderEffect::Shade => r.shade = true,
                 RiderEffect::RideState(s) => self.ride_states.push((k, s)),
                 RiderEffect::Zone(m) => self.zones.push((k, m)),

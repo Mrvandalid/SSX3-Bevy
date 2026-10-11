@@ -95,6 +95,11 @@ pub struct GameHud {
     /// The flow's events for the replay (`crate::game_replay`), which its
     /// tick takes after the HUD's.
     pub(crate) replay_events: Vec<ssx3_hud::flow::Event>,
+    /// The big challenges' table (`0x43EA10`), which the back end's
+    /// mission interface reads, and what the HUD shows of the challenge
+    /// under way this tick.
+    missions: Vec<ssx3_script::world::mission::ChallengeInfo>,
+    mission_hud: Option<ssx3_hud::Challenge>,
 }
 
 impl GameHud {
@@ -255,6 +260,9 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     info.nickname.clone_from(&career.slot_name);
     let mut flow = ssx3_hud::flow::Flow::default();
     flow.overlays.info = info;
+    // The big challenges' table: their overlays' name and description keys.
+    let missions = exe.as_ref().and_then(|e| e.read(0x43EA10, 88 * 36)).map(ssx3_script::world::mission::ChallengeInfo::table).unwrap_or_default();
+    flow.overlays.challenge_keys = missions.iter().map(|c| (c.id, c.name, c.description)).collect();
     flow.overlays.records = records;
     // The session overlay's areas (`0x440370`) and the world's kind-2
     // starts (`pathman_find_start` falls back to the first record).
@@ -308,6 +316,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         held: [false; 4],
         repeat: [0; 4],
         tick_input: None,
+        missions,
+        mission_hud: None,
         script,
         ticks: 0,
         replay_events: Vec::new(),
@@ -442,7 +452,7 @@ fn race_now(race: &ssx3_ride::race::Race, event_type: u8, points: Option<ssx3_hu
     // The event's type and its limit, but with race rule 9 (No
     // Checkpoints).
     let limit = race.time_limit.filter(|_| !race.rules.no_checkpoints());
-    let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, event_type, limit, racers, goal };
+    let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, event_type, limit, racers, goal, challenge: None };
     (r, player_now(race, 0, points))
 }
 
@@ -937,6 +947,29 @@ pub fn tick(
                 section_change(&mut hud.flow, c, &status, &mut calls);
             }
         }
+        // The GameModule's tick taking the script manager's first request
+        // (`0x230854`): kind 8 the challenge's start offered (29), 9 its
+        // failure (`wscript_mission_query(…, 5, rider)`, then 30 unless up);
+        // the rest of the tick skipped.
+        if let Some(s) = scripts.as_deref_mut()
+            && let Some(q) = s.scripts.missions.as_mut().and_then(|ms| ms.pop())
+        {
+            debug!("tick {}: the scripts ask {} of challenge {:#010X}", hud.ticks, q.kind, q.id);
+            match q.kind {
+                8 => {
+                    hud.flow.overlays.open_challenge(0x1D, q.id);
+                    hud.flow.request_taken();
+                }
+                9 => {
+                    s.scripts.mission_fail(q.id, q.rider);
+                    if !hud.flow.overlays.showing(0x1E) {
+                        hud.flow.overlays.open_challenge(0x1E, q.id);
+                    }
+                    hud.flow.request_taken();
+                }
+                _ => {}
+            }
+        }
         hud.flow.tick_with(&ctx, &input, false, &status, &mut calls);
         if let Some(s) = stream.as_deref_mut() {
             s.streaming.side_done = hud.flow.side_done();
@@ -953,12 +986,35 @@ pub fn tick(
         if hud.flow.state == 4 && state != 4 {
             crate::nis::tool_play(&mut calls);
         }
+        // A tool's (`SSX3_MISSION=<id, hex>`): that big challenge's start
+        // offered as the race starts, as its scripts' request would (the
+        // queue's kind 8), to look at a mission without riding to it.
+        // Never in a player's game.
+        if hud.flow.state == 4 && state != 4
+            && let Some(id) = std::env::var("SSX3_MISSION").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+            && let Some(ms) = scripts.as_deref_mut().and_then(|s| s.scripts.missions.as_mut())
+        {
+            ms.queue.push_back(ssx3_script::world::mission::QueueEntry { id, kind: 8, rider: 0 });
+        }
         // State 10's leave (`gamestate_start_leave`, `0x235740`): in World
         // Circuit the event marked started for the player
         // (`player_event_mark`, the record's `+0xACC`), which the
         // transport map's peaks read (`player_event_new`).
         if state != 10 && hud.flow.state == 10 {
             career.event_start(you);
+        }
+        // `challenges_start` (`0x308988`) there too: in free ride with
+        // one player, every location's challenge records made missions,
+        // with the character's big challenge words; the challenges put
+        // away.
+        if state == 10 && hud.flow.state != 10
+            && let Some(s) = scripts.as_deref_mut()
+        {
+            let info = &hud.flow.overlays.info;
+            let mission_mode = info.kind == ssx3_ride::event::kind::FREE_RIDE && players == 1;
+            let words = if mission_mode { career.big_challenge_words(&player_name, you) } else { Vec::new() };
+            let progress = ssx3_script::world::mission::Progress { words, table: hud.missions.clone(), changed: false };
+            s.scripts.start_missions(progress, mission_mode);
         }
         if state == 10 && hud.flow.state != 10 && hud.flow.overlays.info.mode == 0 {
             let event = hud.flow.overlays.info.event_id;
@@ -1159,6 +1215,25 @@ pub fn tick(
             ssx3_hud::flow::Event::BackCountryIntro | ssx3_hud::flow::Event::MusicStartSide => {}
             // The challenge's screen before the run chosen: the music's
             // `music_session_start` (and its DJ part after it).
+            // A Big Challenge's overlays chose: the script manager's result
+            // and its challenge (`0x30B268`–`0x30B480`), which its next
+            // tick's `challenge_end` acts on.
+            ssx3_hud::flow::Event::Mission(result, id) => {
+                if let Some(ms) = scripts.as_deref_mut().and_then(|s| s.scripts.missions.as_mut()) {
+                    ms.choose(result, Some(id));
+                }
+            }
+            // A peak challenge restarted (`ov_yesno_event`): NewRace's
+            // event its back country's (14 for types 6 and 9, 15 for 7 and
+            // 10, 16 for 8 and 11), kind and type kept, and the race left
+            // for it (`race_leave(…, 1)`).
+            ssx3_hud::flow::Event::PeakRestart => leave_for(&args, &mut setup, &mut commands, &mut next, false, |fe| {
+                fe.event = match fe.event_type {
+                    6 | 9 => 14,
+                    7 | 10 => 15,
+                    _ => 16,
+                };
+            }),
             ssx3_hud::flow::Event::MusicSessionStart => {
                 if let Some(m) = music.as_deref_mut() {
                     m.calls.push(crate::race_music::MusicCall::SessionStart);
@@ -1268,6 +1343,63 @@ pub fn tick(
         r.cine.cuts_seen = r.cine.nis.cuts;
     }
     hud.hud.hide = hud.flow.overlays.hide;
+    // The missions' asks of the riders and the career, their words written
+    // back, and what the overlays and the HUD read of them.
+    hud.mission_hud = None;
+    if let Some(s) = scripts.as_deref_mut()
+        && s.scripts.missions.is_some()
+    {
+        use ssx3_script::world::mission::MissionOutput;
+        for o in s.scripts.take_mission_outputs() {
+            match o {
+                // `rider_mission_started` (`0x10F2B8`).
+                MissionOutput::Started { rider } => {
+                    if let Some(x) = ride.race.racers.get_mut(rider) {
+                        x.tricks.mission_started();
+                    }
+                }
+                // `rider_mission_done` (`0x10F2D8`): the message and the
+                // pay, then `reward_challenge_done` for the race's peak.
+                MissionOutput::Completed { rider, money } => {
+                    if let Some(x) = ride.race.racers.get_mut(rider) {
+                        x.tricks.mission_done(money);
+                    }
+                    let code = usize::try_from(hud.flow.overlays.info.event_id).ok().and_then(|e| ssx3_hud::eventselect::EVENTS.get(e)).map_or("", |e| e.1);
+                    let peak = ssx3_ride::stats::event_peak(code) as usize;
+                    career.challenge_completed(&player_name, you, peak, money.max(0) as u32, &mut || clock.draw());
+                }
+                // The sounds, the music's challenge end and the replay's
+                // restart: not played (`docs/deviations.md`).
+                _ => {}
+            }
+        }
+        let Some(ms) = s.scripts.missions.as_mut() else { unreachable!() };
+        if std::mem::take(&mut ms.progress.changed) {
+            career.set_big_challenge_words(&player_name, you, &ms.progress.words);
+        }
+        let running = ms.any_running();
+        let o = &mut hud.flow.overlays;
+        o.mission_running = running;
+        o.challenge_under_way = ms.under_way as u32;
+        // The HUD's challenge (`0x1F044C`): the one under way, its number
+        // (its place in the table, from 1), whether done (bit 3), and the
+        // requests its scripts made this tick.
+        if running && let Ok(id) = u32::try_from(ms.under_way) {
+            let q = ms.requests;
+            let height = q.height.and_then(|(word, k)| Some(ride.race.racers.get(k)?.board.pos.z - s.scripts.instance_z(word)?)).map(|h| h.max(0.0));
+            let ms = s.scripts.missions.as_ref().unwrap_or_else(|| unreachable!());
+            hud.mission_hud = Some(ssx3_hud::Challenge {
+                id,
+                number: ms.progress.index(id).map_or(0, |k| k as i32 + 1),
+                done: ms.progress.bit(id, 3),
+                score: q.score,
+                count: q.count,
+                timer: q.timer,
+                height,
+                trick: q.trick.map(|d| ssx3_ride::trick_name::Descriptor(d).name()),
+            });
+        }
+    }
     // The songs started (message 5), "Press X to skip"'s test (the
     // game-state word's bit 3: no state pushed), and the screen window the
     // song box's draw reads (the letterbox's; the port plays no movies, the
@@ -1306,6 +1438,7 @@ pub fn tick(
     let points = points_now(&ride, &hud.flow.overlays.info.characters);
     let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
     r.paused = paused;
+    r.challenge.clone_from(&hud.mission_hud);
     // The HUD option (bits 30–31 of the options word).
     hud.hud.option = career.options >> 30;
     hud.hud.update(&r, &p);
@@ -1526,7 +1659,8 @@ fn draw(
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
     let points = points_now(&ride, &hud.flow.overlays.info.characters);
-    let (r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
+    let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
+    r.challenge.clone_from(&hud.mission_hud);
     let mut items: Vec<Item> = Vec::new();
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };

@@ -632,6 +632,9 @@ pub struct Tricks {
     combo: (u32, u32),
     /// The HUD's messages posted since they were last drained ([`Post`]).
     pub posts: Vec<Post>,
+    /// The tricks named since they were last drained (`trick_name_message`
+    /// `0x118FF8` posts each to the world scripts, `wscript_post_trick`).
+    pub named: Vec<Descriptor>,
     /// The air state as the HUD's feed reads it, set by its step (none
     /// outside it).
     pub air_hud: Option<AirHud>,
@@ -911,7 +914,7 @@ impl Tricks {
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             let layer1 = std::mem::take(&mut self.layer1);
-            *self = Tricks { posts, layer1, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, base: self.base, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            *self = Tricks { posts, named: std::mem::take(&mut self.named), layer1, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, base: self.base, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -933,6 +936,7 @@ impl Tricks {
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
                             posts,
+                            named: std::mem::take(&mut self.named),
                             layer1: std::mem::take(&mut self.layer1),
                             ubers_total: self.ubers_total, stats: self.stats,
                             rail_button: self.rail_button, rules: self.rules, base: self.base,
@@ -1015,6 +1019,7 @@ impl Tricks {
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
                 posts,
+                named: std::mem::take(&mut self.named),
                 layer1: std::mem::take(&mut self.layer1),
                 ubers_total: self.ubers_total, stats: self.stats,
                 rail_button: self.rail_button, rules: self.rules, base: self.base,
@@ -1169,6 +1174,7 @@ impl Tricks {
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
                 posts,
+                named: std::mem::take(&mut self.named),
                 ubers_total: self.ubers_total, stats: self.stats,
                 rail_button: self.rail_button, rules: self.rules, base: self.base,
                 prewind: keep.0,
@@ -1508,6 +1514,7 @@ impl Tricks {
 
     /// Into the last ten (`0x118FF8`).
     fn remember(&mut self, d: Descriptor) {
+        self.named.push(d);
         self.history.push_back(d);
         if self.history.len() > 10 {
             self.history.pop_front();
@@ -2582,6 +2589,20 @@ impl Tricks {
             3 => self.show(msg::COLLECT, 1.5, count, count),
             _ => {}
         }
+    }
+
+    /// A Big Challenge started (`trick_mission_started` `0x11A0E0`):
+    /// message 0x1A, 1 s.
+    pub fn mission_started(&mut self) {
+        self.show(0x1A, 1.0, 0, 0);
+    }
+
+    /// A Big Challenge done (`trick_mission_done` `0x11A110`): message
+    /// 0x1B, 1.5 s, with its money, then `trick_reward(4, money)` (the pop;
+    /// the pay is the caller's).
+    pub fn mission_done(&mut self, money: i32) {
+        self.show(0x1B, 1.5, money, 0);
+        self.reward(4, money);
     }
 
     /// A peak challenge's split as the run passes a station: message 0x2A

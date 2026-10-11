@@ -576,6 +576,44 @@ impl Career {
         Some(done)
     }
 
+    /// The big challenges' words of `character` (`+0x118`, 88: what the
+    /// back end's mission interface reads for rider 0), the profile made
+    /// as a new career's when there is none (`charsave_reset`'s words).
+    pub fn big_challenge_words(&mut self, name: &str, character: usize) -> Vec<u32> {
+        let c = character.min(9);
+        self.profile(name).map_or_else(|| vec![0; 88], |p| (0..88).map(|k| p.big_challenge(c, k)).collect())
+    }
+
+    /// The words the missions changed written back.
+    pub fn set_big_challenge_words(&mut self, name: &str, character: usize, words: &[u32]) {
+        let c = character.min(9);
+        if let Some(p) = self.profile(name) {
+            for (k, &w) in words.iter().enumerate() {
+                p.set_big_challenge(c, k, w);
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// A big challenge completed (`0x10F2D8`): its money paid
+    /// (`trick_reward(4, …)` → `reward_pay_rider`) and
+    /// `reward_challenge_done` for the race's peak.
+    pub fn challenge_completed(&mut self, name: &str, character: usize, peak: usize, amount: u32, draw: &mut dyn FnMut() -> u32) {
+        let c = character.min(9);
+        let (Some(rewards), Some(slots)) = (self.rewards.clone(), self.slots.clone()) else { return };
+        let mut session = std::mem::take(&mut self.session);
+        if let Some(p) = self.profile(name) {
+            let slot = |e: i32, t: u8| slots.slot(e, t);
+            if amount != 0 {
+                p.pay_prize(c, &rewards, &slot, amount, &mut session, draw);
+            }
+            p.challenge_done(c, &rewards, &slot, peak, &mut session, draw);
+            info!("World Circuit: a big challenge done on peak {}, {amount} paid", peak + 1);
+        }
+        self.session = session;
+        self.dirty = true;
+    }
+
     /// `score_best_medal` (`0x155968`) for rider 0 in World Circuit:
     /// `character`'s best medal (its result record's `+1`, 0 platinum to 3
     /// bronze) for the event and type (`result_slot`; the peak challenges'

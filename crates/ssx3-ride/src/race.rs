@@ -534,6 +534,15 @@ impl Race {
         }
     }
 
+    /// A mission's respawn (native 64, `rider_respawn_at` `0x1234D0`): the
+    /// rider at the matrix's place facing its x axis, taken on the next
+    /// step (the gate state it waits in after isn't the port's).
+    pub fn respawn_at(&mut self, k: usize, m: glam::Mat4) {
+        if let Some(r) = self.racers.get_mut(k) {
+            r.teleport_to = Some((m.w_axis.truncate(), m.x_axis.truncate()));
+        }
+    }
+
     /// The transport's placing (state 15, `gamestate_teleport_enter`):
     /// `rider_reset_to_start` (`0x11DE60`: `trick_reset_to_path(1)`, state
     /// 0, physics mode 0, `rider_place` with height 0 at `point` facing
@@ -583,6 +592,7 @@ impl Race {
         // `0x120F20`), the touches after the step setting it again.
         for r in &mut self.racers {
             r.tricks.posts.clear();
+            r.tricks.named.clear();
             r.board.puffs.clear();
             r.shade = false;
             // What the last step told objects, if no scripts took it.

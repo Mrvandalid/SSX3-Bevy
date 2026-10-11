@@ -255,6 +255,14 @@ pub enum Request {
     /// The player's rider gives up (the Give Up dialog's Yes:
     /// `rider_mark_dnf`, `0x1253D0`).
     GiveUp,
+    /// A peak challenge restarted from its dialog: the race left for its
+    /// back country again (`race_leave(…, 1)`).
+    PeakRestart,
+    /// A Big Challenge's overlays chose (`0x30B268`–`0x30B420`, the script
+    /// manager's `+0x2A0` the challenge, `+0x2AC` the result): 1 started, 2
+    /// started again, 3 declined; with the UI's sound (`0x29D3F8`) for
+    /// the first two.
+    Mission(i32, u32),
     /// The save dialog's Yes (38), the options' Save: the profile saved to
     /// the memory card (`memcard_save_state_new`, `0x2110D0`).
     Save,
@@ -362,6 +370,15 @@ enum Kind {
     /// `0x473B18`: `ov_peakchal_results_setup` `0x1E8968`, its start
     /// `0x1E8F18`, events `0x1E8EF0`, answers `0x1E8EE0`).
     PeakResults,
+    /// A Big Challenge offered (29, `63bc_start`, vtable `0x4732C8`: its
+    /// constructor `0x1F7590`, setup `0x1F73F0`, transition in `0x1F7460`,
+    /// objects `0x1F7528`, events `0x1F75E8`, answers `0x1F75D8`): the
+    /// challenge's id (`+0x9C`).
+    BcStart(u32),
+    /// A Big Challenge failed (30, `90bc_fail`, vtable `0x4731F0`:
+    /// constructor `0x1F7780`, setup `0x1F7700`, objects `0x1F77B8`,
+    /// events `0x1F7848`, answers `0x1F7838`).
+    BcFail(u32),
     /// The map (0x21, `Map`, vtable `0x473038`, 0x390 bytes): the map
     /// object at `+0x9C` (`0x200700`), made by its setup.
     Map(Option<Box<Map>>),
@@ -509,6 +526,15 @@ pub struct Overlays {
     pub choice: u32,
     /// gpâˆ’0xFB4: the finish showed platinum.
     platinum: bool,
+    /// The Big Challenges' overlays (29, 30): the challenge the request
+    /// named, the one under way (the script manager's `+0x2A0`, which
+    /// their constructors take without a request), whether a mission runs
+    /// (`0x30B5E8`), and each challenge's name and description keys (the
+    /// big challenges' table, `0x43EA10`: id, `+0x04`, `+0x08`).
+    challenge_asked: Option<u32>,
+    pub challenge_under_way: u32,
+    pub mission_running: bool,
+    pub challenge_keys: Vec<(u32, u32, u32)>,
     /// What the overlays show of the race.
     pub info: RaceInfo,
     /// The records (the Score interface's): the screen before the race,
@@ -603,7 +629,9 @@ impl Overlays {
     /// Circuit outside free ride 1; the GameModule in state 11 (free ride
     /// while an event streams in) 4; free ride 3; else 5.
     pub fn pause_menu(&self, state: u8) -> u32 {
-        if self.info.mode == 0 && self.info.kind != 4 {
+        if self.mission_running {
+            2
+        } else if self.info.mode == 0 && self.info.kind != 4 {
             1
         } else if state == 11 {
             4
@@ -648,6 +676,11 @@ impl Overlays {
             0xC | 0xD => Kind::Finish(Finish { timer: 0.0, ready: true }),
             0xF => Kind::TopTimes(TopTimes { chosen: false }),
             0x16 => Kind::PeakResults,
+            // The constructors (`0x1F7590`, `0x1F7780`) take the script
+            // manager's request queue's first (`0x30C548`), or the
+            // challenge under way ([`Overlays::open_challenge`]).
+            0x1D => Kind::BcStart(self.challenge_asked.take().unwrap_or(self.challenge_under_way)),
+            0x1E => Kind::BcFail(self.challenge_asked.take().unwrap_or(self.challenge_under_way)),
             // The dialogs 23â€“28 are kinds 0â€“5, 38 kind 6 (`ov_open`).
             0x17..=0x1C => Kind::YesNo(YesNo { kind: id - 0x17 }),
             0x26 => Kind::YesNo(YesNo { kind: 6 }),
@@ -1046,6 +1079,8 @@ impl Overlays {
             }
             Kind::TopTimes(_) => self.top_times_setup(ctx, s),
             Kind::PeakResults => self.peak_results_setup(ctx, s),
+            Kind::BcStart(_) => self.bc_setup(ctx, s, "63bc_start"),
+            Kind::BcFail(_) => self.bc_setup(ctx, s, "90bc_fail"),
             Kind::Map(_) => self.map_setup(ctx, s),
             Kind::Options(_) => self.options_setup(ctx, s),
             Kind::FsStandings => self.fs_standings_setup(ctx, s),
@@ -1510,6 +1545,47 @@ impl Overlays {
         }
     }
 
+    /// A Big Challenge's overlays' setup (`0x1F73F0`, `0x1F7700`): the
+    /// screen with its thread 0, the HUD hidden; their objects
+    /// (`0x1F7528`, `0x1F77B8`) `yes` 0, `no` 1, `info` 2.
+    fn bc_setup(&mut self, ctx: &Ctx, s: &mut State, name: &str) {
+        if !load(ctx, s, name, true) {
+            return;
+        }
+        self.hide += 1;
+        let screen = &mut s.screens[s.main];
+        for (n, v) in [("yes", 0), ("no", 1), ("info", 2)] {
+            if let Some(k) = screen.find_name(n) {
+                screen.elements[k].value = v;
+            }
+        }
+    }
+
+    /// The challenge's start's transition in (`0x1F7460`, entering anew):
+    /// `chalname` its name, `ObjText` its description wrapped to its box
+    /// (the mission interface's `0x153CF8`, `0x153D98`: the big
+    /// challenges' table's keys).
+    fn bc_start_transition_in(&self, ctx: &Ctx, screen: &mut Screen, id: u32) {
+        let Some(&(_, title, text)) = self.challenge_keys.iter().find(|c| c.0 == id) else { return };
+        if let Some(k) = screen.find_name("chalname") {
+            screen.set_text_raw(k, ctx.strings.get(title).unwrap_or(""));
+        }
+        if let Some(k) = screen.find_name("ObjText") {
+            screen.set_text_wrapped(ctx, k, ctx.strings.get(text).unwrap_or(""));
+        }
+    }
+
+    /// The GameModule's tick taking the script manager's request
+    /// (`0x230854`): overlay 29 (the challenge's start) or 30 (its
+    /// failure) for the challenge `id`, the game-state kind 3 pushed.
+    pub fn open_challenge(&mut self, overlay: u32, id: u32) {
+        self.challenge_asked = Some(id);
+        if self.open(overlay) {
+            self.game_states.push(3);
+        }
+        self.challenge_asked = None;
+    }
+
     /// `ov_options_setup` (`0x1F91D0`): `37beoptions` with thread 0, the
     /// HUD hidden; each control filled from the options word and the
     /// cameras, and the sound told the sliders' and switches' levels as
@@ -1684,6 +1760,14 @@ impl Overlays {
             self.session_screen(ctx, s, |se, ctx, sc, w| {
                 se.transition_in(ctx, sc, again, w);
             });
+            return false;
+        }
+        if let Kind::BcStart(id) = s.kind {
+            if s.again
+                && let Some(screen) = s.screens.get_mut(s.main)
+            {
+                self.bc_start_transition_in(ctx, screen, id);
+            }
             return false;
         }
         if let Kind::Standings(st) = &mut s.kind {
@@ -2801,6 +2885,48 @@ impl Owner for StateOwner<'_> {
             }
             // `0x1E7BD0` (the freestyle standings' `0x1E6688` the same):
             // chosen, the flow's next step after it, with the option.
+            // A Big Challenge offered (`0x1F75E8`): Yes starts it (none
+            // running: `0x30B268`, result 1) or starts it again (`0x30B420`,
+            // 2), with the sound; No or back declines it (`0x30B380`, 3);
+            // either way the game-state word popped and every overlay
+            // closed (gp−0x9F4 = 3).
+            Kind::BcStart(id) => {
+                let id = *id;
+                let value = screen.elements[element].value;
+                let result = match (event, value) {
+                    (5, 0) => Some(if self.o.mission_running { 2 } else { 1 }),
+                    (5, _) | (6, _) => Some(3),
+                    _ => None,
+                };
+                if let Some(r) = result {
+                    self.o.requests.push(Request::Mission(r, id));
+                    self.o.game_states.pop();
+                    self.o.after = 3;
+                }
+            }
+            // Its failure (`0x1F7848`): Yes tries again (`0x30B420`, 2, with
+            // the sound), Info opens its start again (29), No or back gives
+            // it up (`0x30B380`, 3; back first plays `TransitionOut`); the
+            // top closed and the game-state word popped.
+            Kind::BcFail(id) => {
+                let id = *id;
+                let value = screen.elements[element].value;
+                match (event, value) {
+                    (5, 2) => self.o.ops.push(Op::Open(0x1D)),
+                    (5, v) | (6, v) => {
+                        if event == 6
+                            && let Some(f) = screen.labelled("TransitionOut")
+                        {
+                            screen.play(f, true);
+                        }
+                        let r = if event == 5 && v == 0 { 2 } else { 3 };
+                        self.o.requests.push(Request::Mission(r, id));
+                        self.o.ops.push(Op::CloseTop);
+                        self.o.game_states.pop();
+                    }
+                    _ => {}
+                }
+            }
             // A peak challenge's results (`0x1E8EF0`) the same.
             Kind::Standings(_) | Kind::FsStandings | Kind::PeakResults => {
                 if event == 5 {
@@ -2885,7 +3011,7 @@ impl Owner for StateOwner<'_> {
             // and sound.
             // (The freestyle standings' `0x1E6678` the same.)
             // (A peak challenge's results', `0x1E8EE0`, the same.)
-            Kind::PreRace | Kind::PreTrick | Kind::RivalPre | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) | Kind::PeakResults => {
+            Kind::PreRace | Kind::PreTrick | Kind::RivalPre | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) | Kind::PeakResults | Kind::BcStart(_) | Kind::BcFail(_) => {
                 if n == 6 {
                     0x101
                 } else {
@@ -3055,8 +3181,11 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Opt
                 // Audio: the front end's audio options pushed over the
                 // menu (`fe_audioopt_new(…, 0, 0)`, `uistack_push`).
                 4 => o.ops.push(Op::Open(AUDIO_STATE)),
-                // The challenges' dialogs (25–27): not ported; the menu
-                // stays.
+                // A Big Challenge's: Restart Challenge and Quit Challenge,
+                // their dialogs (25, 26).
+                7 => o.ops.push(Op::Open(0x19)),
+                8 => o.ops.push(Op::Open(0x1A)),
+                // Quit Competition (27): not ported; the menu stays.
                 _ => p.leaving = false,
             }
         }
@@ -3085,6 +3214,18 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
                 // in place (`0x230298`); from the results it's tried again
                 // (the replay ended, `0x238220`, state 13 at once). Either
                 // way the flow closes every overlay next (gpâˆ’0x9F4 = 3).
+                // Yes, restart a peak challenge (types 6–11): the race
+                // left for its back country again (the replay ended, the
+                // word popped from the pause, NewRace's event 14, 15 or 16
+                // by the type, kind and type kept, `gamemode_select`,
+                // `race_leave(…, 1)`), every overlay closed next.
+                (0, 0) if (6..=11).contains(&o.info.event_type) => {
+                    if o.from_pause {
+                        o.game_states.pop();
+                    }
+                    o.after = 3;
+                    o.requests.push(Request::PeakRestart);
+                }
                 (0, 0) => {
                     if o.from_pause {
                         o.game_states.pop();
@@ -3104,6 +3245,17 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
                     } else {
                         o.requests.push(Request::Leave);
                     }
+                }
+                // Yes, restart the challenge: its start offered again (29).
+                (0, 2) => o.ops.push(Op::Open(0x1D)),
+                // Yes, quit the challenge: the game resumed, every overlay
+                // closed next, the script manager's abort (`0x30B480`:
+                // result 4 for the challenge under way, none under way).
+                (0, 3) => {
+                    o.game_states.pop();
+                    o.after = 3;
+                    let id = o.challenge_under_way;
+                    o.requests.push(Request::Mission(4, id));
                 }
                 // Yes, give up: the game resumed (the word popped), every
                 // overlay closed next tick, the player's rider marked DNF.

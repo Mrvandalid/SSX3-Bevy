@@ -43,6 +43,8 @@ use ssx3_formats::world::spline::Spline;
 
 use crate::vm::{self, Arg, FuncRef, Host, Value};
 
+pub mod mission;
+
 /// The game runs at 60 ticks a second (`[gp+0x2AF4]+0x10`).
 pub const TICK: f32 = 1.0 / 60.0;
 
@@ -832,6 +834,10 @@ pub enum RiderEffect {
     /// Native 34: off to an instance's matrix (game space; the rider's
     /// `rider_teleport`, `0x123210`).
     Teleport(Mat4),
+    /// Native 64 (`native_respawn_at` `0x300670`): the scripts' rider put
+    /// at the instance's matrix and waiting at a gate (`rider_respawn_at`
+    /// `0x1234D0`: physics mode 3, state 0xD, `rider_place`, then state 6).
+    Respawn(Mat4),
     /// Native 74: in shade this tick (`Rider+0x3FC`), which the effects
     /// step's shade fade reads (`fx_view_step`).
     Shade,
@@ -1100,7 +1106,10 @@ fn spline_motion((p, t, c): (Vec3, Vec3, Vec3), m: &[[f32; 4]; 4], speed: f32) -
 pub struct ScriptEvent {
     pub kind: u16,
     pub flags: u32,
+    /// The payload's two words (a touch's instance id word; a trick's
+    /// descriptor, both).
     pub payload: u32,
+    pub extra: u32,
 }
 
 /// One location's scripts, running.
@@ -1222,6 +1231,12 @@ pub struct Runtime {
     /// The game's random numbers (`rand`), which `native_random` draws
     /// from (`rand_range`): the race's, lent for each call.
     pub rand: crate::rand::Rand,
+    /// The script manager's missions ([`mission::Missions`]), lent by the
+    /// scripts' owner for each call as the group is; none outside
+    /// World Circuit's free ride.
+    pub missions: Option<mission::Missions>,
+    /// What the missions' natives read of the scripts' rider.
+    pub mission_rider: mission::MissionRider,
     /// The show's random numbers (`rand_clock`, `0x317518`, seeded from the
     /// console's clock at boot): the wind's walk (`flags_tick`), the
     /// pieces a mesh breaks into (`meshanim_scatter`), the emitters' seeds.
@@ -1393,6 +1408,8 @@ impl Runtime {
             options: 0,
             rand: crate::rand::Rand::default(),
             show: crate::rand::Rand::seeded(1),
+            missions: None,
+            mission_rider: mission::MissionRider::default(),
         }
     }
 
@@ -2071,7 +2088,7 @@ impl Runtime {
     /// 0x70000 and the instance's id word (its location in the low byte),
     /// at the queue's end (its count not checked against the 32 records).
     fn post_touch(&mut self, id: u32) {
-        self.events.push(ScriptEvent { kind: 0, flags: 0x70000, payload: id << 8 | u32::from(self.location) });
+        self.events.push(ScriptEvent { kind: 0, flags: 0x70000, payload: id << 8 | u32::from(self.location), extra: 0 });
     }
 
     /// The manager's tick for its events (`wscriptman_tick`, `0x308F98`,
@@ -2084,6 +2101,17 @@ impl Runtime {
     /// they are returned, for a mission runner to come.
     pub fn take_events(&mut self) -> Vec<ScriptEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The location's challenge records (its Big Challenges).
+    pub fn challenges(&self) -> &[ssx3_formats::world::script::Challenge] {
+        &self.scripts.challenges
+    }
+
+    /// The current instance (the manager's `+0x290`), as the manager's
+    /// tick sets it for a touch's event.
+    pub fn set_current(&mut self, instance: Option<u32>) {
+        self.current = instance;
     }
 
     /// The instances whose collision the scripts have turned off.
@@ -2285,6 +2313,11 @@ fn slide_size(lo: Vec3, hi: Vec3) -> f32 {
 
 impl Host for Runtime {
     fn native(&mut self, index: u8, args: &[Arg]) -> Value {
+        // The missions' natives (40, 47, 50, 59, 62–65, 75, 76, 78, 79,
+        // 81, 83, 98: `mission`).
+        if let Some(v) = self.mission_native(index, args) {
+            return v;
+        }
         match index {
             // Object (`0x2FBDF8`): a wrapper for scripting, to take modifiers.
             0 => {
@@ -2462,9 +2495,6 @@ impl Host for Runtime {
                 let hit = usize::try_from(k).ok().and_then(|k| MODE_TABLES[which].get(k)).is_some_and(|&v| v == self.modes[which]);
                 return Value::Int(i32::from(hit));
             }
-            // Mission state (`0x30A590`): only in mission mode (4) or for
-            // kinds 0xF and 0x13 (the statistics' unlocks); none here.
-            40 => return Value::Int(0),
             // An instance's state (`native_deadnode`, `0x2FC148` →
             // `0x2FBFE8`; defaults `0x4FAF00`: the instance −1, the mode 0):
             // parameter 1 = 1 releases its object (its flags back to its
@@ -3451,7 +3481,7 @@ mod tests {
         rt.native(0, &on(5));
         assert_eq!(order(&rt), vec![5, 9, 2]);
         rt.touch(2);
-        assert_eq!(rt.take_events(), vec![ScriptEvent { kind: 0, flags: 0x70000, payload: 2 << 8 | 8 }]);
+        assert_eq!(rt.take_events(), vec![ScriptEvent { kind: 0, flags: 0x70000, payload: 2 << 8 | 8, extra: 0 }]);
         assert!(rt.take_events().is_empty());
     }
 
