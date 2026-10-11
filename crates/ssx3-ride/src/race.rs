@@ -1192,6 +1192,12 @@ impl Race {
             if let Some(cr) = r.board.crash {
                 r.anim.clips.set_driven_time(0x3_0000 | u32::from(cr.anim), cr.time);
             }
+            // An Uber grind's held pose is scrubbed by the grind blend as
+            // the tick's smoothing left it (update kind 10).
+            if let Some(u) = r.tricks.uber_grind {
+                let (clip, t) = crate::anim::uber_grind_clip(&u, r.board.grind_lean.value);
+                r.anim.clips.set_driven_time(0x7_0000 | clip as u32, t);
+            }
             // At the gate, anim 0 is held at the rock the state step left
             // (update kind 8, `anim_kind_gate_rock`, in the tick's pose).
             if let Some(g) = r.board.gate.filter(|g| g.respawn.is_none()) {

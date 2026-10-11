@@ -1042,6 +1042,24 @@ pub fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Inputs) {
     }
 }
 
+/// An Uber grind's clip and time on the top layer: its start, hold and
+/// end at the piece's anim time, and the held pose (update kind 10,
+/// `anim_kind_pose`) one of two clips by the grind blend's sign (`+0x238`,
+/// `grind_lean`), scrubbed by its size.
+pub fn uber_grind_clip(u: &crate::trick::UberGrind, grind_lean: f32) -> (usize, f32) {
+    let crate::trick::UberGrindClips { start, hold, pose, end } = crate::trick::UBER_GRINDS[u.which];
+    let k = usize::from(u.anim - (0xD5 + 8 * u.which as u16));
+    match k {
+        0..=3 => (start[k].0, u.anim_time),
+        4 => (hold.0, u.anim_time % (f32::from(hold.1 - 1) / 30.0)),
+        5 => {
+            let (clip, frames) = pose[usize::from(grind_lean < 0.0)];
+            (clip, grind_lean.abs().min(1.0) * f32::from(frames - 1) / 30.0)
+        }
+        _ => (end.0, u.anim_time),
+    }
+}
+
 /// The gate's anim 0 (clip 32, 35 frames) held at the rock × its length
 /// (update kind 8, `anim_kind_gate_rock`, `0x1045D8`).
 pub fn gate_rock_time(rock: f32) -> f32 {
@@ -1420,18 +1438,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // its start, hold, held pose (by the grind blend's sign,
                 // scrubbed by its size) and end.
                 (_, _, None, _, None, Some(u)) => {
-                    let crate::trick::UberGrindClips { start, hold, pose, end } = crate::trick::UBER_GRINDS[u.which];
-                    let k = usize::from(u.anim - (0xD5 + 8 * u.which as u16));
-                    let (clip, t) = match k {
-                        0..=3 => (start[k].0, u.anim_time),
-                        4 => (hold.0, u.anim_time % (f32::from(hold.1 - 1) / 30.0)),
-                        5 => {
-                            let p = b.grind_lean.value;
-                            let (clip, frames) = pose[usize::from(p < 0.0)];
-                            (clip, p.abs().min(1.0) * f32::from(frames - 1) / 30.0)
-                        }
-                        _ => (end.0, u.anim_time),
-                    };
+                    let (clip, t) = uber_grind_clip(&u, b.grind_lean.value);
                     c.drive(0x7_0000 | clip as u32, clip, t, None, 0.23);
                 }
                 // Crouching on a rail (state 2): the crouch's anim, its
