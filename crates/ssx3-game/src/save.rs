@@ -37,8 +37,13 @@ pub struct Career {
     pub card: ssx3_save::Card,
     /// What a new profile is made from (`chardb_load`'s tables).
     tables: Option<ssx3_save::CareerTables>,
-    /// `--save`'s file, written at each change.
+    /// `--save`'s file, written when the front end's save screens save and
+    /// World Circuit's save question says Yes.
     path: Option<std::path::PathBuf>,
+    /// The records in memory (the global save's block, `save_global_load`
+    /// fills it and `save_settings_build` copies it): none, the disc's
+    /// defaults.
+    records: Option<Vec<u8>>,
     /// The Score interface's run statistics for profile 0 (`+0x20`), as
     /// `score_submit` (`0x154B28`) copied them at the player's last finish,
     /// with the finish time they came with.
@@ -57,9 +62,6 @@ pub struct Career {
     economy: Option<ssx3_save::Economy>,
     /// The records' rows (`result_slot`), for an event's result record.
     slots: Option<ssx3_hud::records::Records>,
-    /// The profile changed outside the rivalries and the records (a medal,
-    /// money, a difficulty): to be written.
-    dirty: bool,
     /// The Reward interface's `+0x10` and `+0x14`: the prize last paid and
     /// its medal (`reward_event_result`).
     pub last_reward: Option<(u32, u8)>,
@@ -125,12 +127,12 @@ impl FromWorld for Career {
                 None => t,
             }),
             path,
+            records: None,
             run_stats: None,
             mp_results: None,
             event_done: false,
             economy: exe.as_ref().and_then(ssx3_save::Economy::read),
             slots: exe.as_ref().and_then(ssx3_hud::records::Records::defaults),
-            dirty: false,
             last_reward: None,
             rewards,
             bolt_names: bolt.as_ref().map(|b| b.items.iter().map(|i| ((i.character, i.id), i.name.clone())).collect()).unwrap_or_default(),
@@ -175,6 +177,7 @@ impl Career {
     /// word, the screen position and the slots' controls.
     fn load_settings(&mut self) {
         if let Some(g) = &self.card.global {
+            self.records = Some(g.records.clone());
             self.options = g.options_word();
             if let (Some(&y), Some(&x)) = (g.options.get(5), g.options.get(6)) {
                 self.screen_pos = (x as i8, y as i8);
@@ -243,11 +246,6 @@ impl Career {
         let items: Vec<ssx3_save::OutfitItem> = states.iter().map(|&(id, flags)| ssx3_save::OutfitItem { id: id as u16, flags }).collect();
         let Some(p) = self.profile(name) else { return };
         p.set_outfit_items(character.min(9), &items);
-        if let Some(path) = &self.path
-            && let Err(e) = self.card.save(path)
-        {
-            warn!("--save {}: {e}", path.display());
-        }
     }
 
     /// The lodge's purchases for `character` (profile 0, made a new career
@@ -260,11 +258,6 @@ impl Career {
         p.set_money(c, money);
         if let Some(s) = stats {
             p.set_stats(c, s.map(|v| v.clamp(0, 255) as u8));
-        }
-        if let Some(path) = &self.path
-            && let Err(e) = self.card.save(path)
-        {
-            warn!("--save {}: {e}", path.display());
         }
     }
 
@@ -318,7 +311,6 @@ impl Career {
             ssx3_ride::event::Drift::Up => p.difficulty_up(c, which),
             ssx3_ride::event::Drift::Down => p.difficulty_down(c, which),
         }
-        self.dirty = true;
     }
 
     /// `score_event_finished` (`0x154F58`, from `rider_result_submit` once
@@ -348,7 +340,6 @@ impl Career {
         let p = self.profile(name)?;
         let slot = |e: i32, t: u8| slots.slot(e, t);
         p.mail_rival_result(c, event_type, id, place, draw);
-        self.dirty = true;
         let Some(medal) = medal else {
             self.session = session;
             return None;
@@ -362,7 +353,6 @@ impl Career {
         info!("World Circuit: medal {medal} at event {event} (type {event_type}), {paid} paid; granted {:?}", session.log);
         self.session = session;
         self.last_reward = Some((paid, medal));
-        self.dirty = true;
         Some(medal)
     }
 
@@ -547,7 +537,6 @@ impl Career {
             info!("World Circuit: collectable {bit} of record {record} found; {} on peak {}, {amount} paid", p.peak_collectibles_found(c, &rewards, peak), peak + 1);
         }
         self.session = session;
-        self.dirty = true;
     }
 
     /// What the rewards' list shows: the prize paid and its medal (the
@@ -576,7 +565,6 @@ impl Career {
         let p = self.profile(name)?;
         p.set_event_done(c, event, true);
         let done = p.events_done(c);
-        self.dirty = true;
         Some(done)
     }
 
@@ -595,7 +583,6 @@ impl Career {
             for (k, &w) in words.iter().enumerate() {
                 p.set_big_challenge(c, k, w);
             }
-            self.dirty = true;
         }
     }
 
@@ -615,7 +602,6 @@ impl Career {
             info!("World Circuit: a big challenge done on peak {}, {amount} paid", peak + 1);
         }
         self.session = session;
-        self.dirty = true;
     }
 
     /// `score_best_medal` (`0x155968`) for rider 0 in World Circuit:
@@ -640,7 +626,6 @@ impl Career {
         let p = self.profile(name)?;
         p.set_flag(c, bit, true);
         let flags = p.flags(c);
-        self.dirty = true;
         Some(flags)
     }
 
@@ -661,7 +646,6 @@ impl Career {
     pub fn set_character_radio(&mut self, name: &str, character: usize, mode: u32) {
         let Some(p) = self.profile(name) else { return };
         p.set_radio_mode(character.min(9), mode);
-        self.dirty = true;
     }
 
     /// A cheat code's grants (`fe_cheat_code`) to every character of the
@@ -685,7 +669,6 @@ impl Career {
                 Cheat::Passes { .. } | Cheat::OutfitsAllowed | Cheat::Outfits => return false,
             }
         }
-        self.dirty = true;
         true
     }
 
@@ -694,14 +677,12 @@ impl Career {
         let tables = self.rewards.clone();
         let (Some(p), Some(t)) = (self.profile(name), tables.as_ref()) else { return };
         p.grant_reward(character.min(9), t, kind, index);
-        self.dirty = true;
     }
 
     /// The uber tricks' records (`bagt_commit`) of `character`.
     pub fn set_tricks(&mut self, name: &str, character: usize, records: &[u8; 0x5A]) {
         let Some(p) = self.profile(name) else { return };
         p.set_trick_assignments(character.min(9), records);
-        self.dirty = true;
     }
 
     /// The radio's back (`fe_radio_event`): the songs owned and the
@@ -709,7 +690,6 @@ impl Career {
     pub fn set_songs(&mut self, name: &str, character: usize, owned: u64, playlist: u64) {
         let Some(p) = self.profile(name) else { return };
         p.set_songs(character.min(9), owned, playlist);
-        self.dirty = true;
     }
 
     /// `character`'s messages and the message center's flags (its record's
@@ -723,7 +703,6 @@ impl Career {
     pub fn set_mailbox(&mut self, name: &str, character: usize, m: &ssx3_hud::mail::Mailbox) {
         let Some(p) = self.profile(name) else { return };
         p.set_mailbox(character.min(9), m);
-        self.dirty = true;
     }
 
     /// A slot's name (`newplayer_name`, `0x147170`): player 1's as the
@@ -803,6 +782,9 @@ impl Career {
             }
             Job::Save { bind: Bind::Settings, .. } => {
                 let g = self.card.global.get_or_insert_with(|| ssx3_save::Global::new(self.slots.as_ref().unwrap_or(&ssx3_hud::records::Records::default())));
+                if let Some(r) = &self.records {
+                    g.records.clone_from(r);
+                }
                 g.set_options_word(self.options);
                 g.options[5] = self.screen_pos.1 as u8;
                 g.options[6] = self.screen_pos.0 as u8;
@@ -840,33 +822,32 @@ impl Career {
         self.slot_name = None;
         self.card.profile = None;
         self.cheat_character = 0;
-        self.dirty = false;
     }
 
     /// The global save's records (`save_global_load`) into `records`.
     pub fn load_records(&self, records: &mut ssx3_hud::records::Records) {
-        if let Some(g) = &self.card.global {
-            records.load_bytes(&g.records);
+        if let Some(r) = &self.records {
+            records.load_bytes(r);
         }
     }
 }
 
-/// Keeps the career when the rivalries or the records have changed, and
-/// writes `--save`'s card (outside World Circuit, whose card the save
-/// dialog writes).
-fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, mut career: ResMut<Career>, (args, setup): (Res<crate::Args>, Option<Res<crate::mode::RaceSetup>>)) {
+/// Keeps the rivalries and the records in the career in memory as they
+/// change; the card is written only when the front end's save screens
+/// save (`Career::card_job`) or World Circuit's save question says Yes
+/// (`Career::write_card`), as the game saves only from its memory card
+/// screens.
+fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, mut career: ResMut<Career>) {
     let (Some(ride), Some(hud)) = (ride, hud) else { return };
     if trace.is_some() {
         return;
     }
     let rivalries = ride.race.relations.banks[0];
     let records = hud.records().to_bytes();
-    let card = &career.card;
-    if !career.dirty && card.profile.as_ref().is_some_and(|p| p.rivalries() == rivalries) && card.global.as_ref().is_some_and(|g| g.records == records) {
+    if career.card.profile.as_ref().is_some_and(|p| p.rivalries() == rivalries) && career.records.as_ref().is_some_and(|r| *r == records) {
         return;
     }
     let career = &mut *career;
-    career.dirty = false;
     if career.card.profile.is_none() {
         let Some(tables) = &career.tables else { return };
         career.card.profile = Some(ssx3_save::Profile::new_career(&hud.player_name(), tables));
@@ -874,31 +855,7 @@ fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::Gam
     if let Some(p) = &mut career.card.profile {
         p.set_rivalries(&rivalries);
     }
-    match &mut career.card.global {
-        Some(g) => g.records = records,
-        // A new global save: the records, with the options word and the
-        // slots' controls as they stand (`save_settings_build` copies the
-        // block and the slots, never zeros).
-        None => {
-            let mut g = ssx3_save::Global::new(hud.records());
-            g.set_options_word(career.options);
-            g.options[5] = career.screen_pos.1 as u8;
-            g.options[6] = career.screen_pos.0 as u8;
-            for (i, c) in career.controls.iter().enumerate() {
-                g.slots[i] = u32::from(c.vibration) | (u32::from(c.layout) << 1);
-            }
-            career.card.global = Some(g);
-        }
-    }
-    career.card.commit();
-    // In World Circuit the card is written only when the save dialog's
-    // Yes asks (`Career::write_card`); the career stays in memory.
-    let circuit = setup.is_some_and(|s| s.mode(&args) == 0);
-    if let Some(path) = career.path.as_ref().filter(|_| !circuit)
-        && let Err(e) = career.card.save(path)
-    {
-        warn!("--save {}: {e}", path.display());
-    }
+    career.records = Some(records);
 }
 
 /// The player's run statistics as it crosses the line (`rider_finish` →
