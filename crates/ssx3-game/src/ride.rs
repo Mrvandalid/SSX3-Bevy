@@ -628,6 +628,7 @@ pub fn setup(
     free_ride: bool,
     players: usize,
     race_rng: ssx3_ride::rand::Rand,
+    collision: Option<CollisionWorld>,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -647,7 +648,8 @@ pub fn setup(
     let (world, race) = match trace {
         Some(trace) => crate::trace_view::start(commands, w, names, args, location, trace)?,
         None => {
-            let world = collide::from_world(w, &names);
+            // Built on the load's thread when it could be (`crate::world`).
+            let world = collision.unwrap_or_else(|| collide::from_world(w, &names));
             let course = ssx3_ride::line::course(w, location).ok_or(format!("location {location} has no race line"))?;
             info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
             let anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);

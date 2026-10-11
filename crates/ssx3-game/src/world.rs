@@ -79,17 +79,26 @@ struct Loader<'w, 's> {
 struct Parsed {
     w: world::World,
     stream: Option<crate::stream::WorldStream>,
+    /// A race's collision (`collide::from_world`), built on the parse's
+    /// thread rather than in the ride's stage.
+    collision: Option<ssx3_ride::collide::CollisionWorld>,
 }
 
 /// Reads and parses the world (`bam.ssb`) and its stream index.
-fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize) -> Result<Parsed, String> {
+fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool) -> Result<Parsed, String> {
     let bytes = std::fs::read(&world_path).map_err(|e| format!("{world_path}: {e} (run ssx3-extract first, or pass --world)"))?;
     let w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).map_err(|e| format!("bam.ssb parses: {e:?}"))?;
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
     // What the draw test streams by (`crate::stream`): a race's event's
     // locations, looking round every location.
     let stream = crate::stream::load(std::path::Path::new(&world_path), &bytes, location, players);
-    Ok(Parsed { w, stream })
+    let collision = location.filter(|_| collide).and_then(|_| {
+        let ssb = std::path::Path::new(&world_path);
+        let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
+        let names = ssx3_formats::world::names::Names::parse(&read("psm")?, &read("phm")?).ok()?;
+        Some(ssx3_ride::collide::from_world(&w, &names))
+    });
+    Ok(Parsed { w, stream, collision })
 }
 
 /// The race's load running over frames while its loading screen is up
@@ -114,6 +123,7 @@ struct Staged {
     default_set: usize,
     vertices: usize,
     racers: Vec<String>,
+    collision: Option<ssx3_ride::collide::CollisionWorld>,
     riding: Option<Vec<(Vec3, Vec3)>>,
     trace: bool,
     from: Vec3,
@@ -154,15 +164,17 @@ fn load(mut l: Loader) {
         info!("the race set up by the front end: {fe:?}");
     }
     let (world_path, tracks, location, players) = (l.args.world.clone(), l.args.tracks.clone(), l.setup.location, crate::views::players(&l.args, &l.setup));
+    // A trace's replay builds its own collision (`crate::trace_view`).
+    let collide = l.args.trace.is_none();
     if let Some(mode_load) = l.mode_load.as_mut() {
         // `gamemodule_load`: the progress's rate, then its first target.
         mode_load.calls.push(Ease::Init(loading::GAME_RATE));
         mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[0]));
-        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players) });
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide) });
         l.commands.insert_race_resource(WorldLoad { parse: Some(task), staged: None, started });
         return;
     }
-    let parsed = parse(world_path, tracks, location, players).unwrap_or_else(|e| panic!("{e}"));
+    let parsed = parse(world_path, tracks, location, players, collide).unwrap_or_else(|e| panic!("{e}"));
     let mut staged = begin(&mut l, parsed);
     while staged.stage != Stage::Done {
         stage(&mut l, &mut staged);
@@ -202,16 +214,17 @@ fn step_load(mut l: Loader, load: Option<ResMut<WorldLoad>>) {
 
 /// What the stages start from.
 fn begin(l: &mut Loader, parsed: Parsed) -> Staged {
-    let Parsed { w, stream } = parsed;
+    let Parsed { w, stream, collision } = parsed;
     if let Some(stream) = stream {
         l.commands.insert_race_resource(stream);
     }
-    Staged { w, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO }
+    Staged { w, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO }
 }
 
 /// Runs the next stage; returns the stage run.
 fn stage(l: &mut Loader, s: &mut Staged) -> Stage {
     let run = s.stage;
+    let t = std::time::Instant::now();
     match run {
         Stage::Terrain => stage_terrain(l, s),
         Stage::Models => stage_models(l, s),
@@ -226,6 +239,7 @@ fn stage(l: &mut Loader, s: &mut Staged) -> Stage {
         Stage::Riders => Stage::Upload,
         Stage::Upload | Stage::Done => Stage::Done,
     };
+    debug!("load stage {run:?}: {:.1?}", t.elapsed());
     run
 }
 
@@ -351,7 +365,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
     s.trace = trace.is_some();
-    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(args), trick, heats, game_rand, career, free_ride, crate::views::players(args, setup), race_rng) {
+    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(args), trick, heats, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take()) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
