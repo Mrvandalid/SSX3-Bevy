@@ -15,6 +15,7 @@ pub mod fpu;
 pub mod glance;
 pub mod lean;
 pub mod line;
+pub mod multiplayer;
 pub mod nis;
 pub mod object;
 pub mod pad;

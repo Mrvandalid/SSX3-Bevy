@@ -376,10 +376,17 @@ impl Race {
     /// again by their own sizes and [`Race::decay_rivalries`] decays their
     /// rivalries, as the set-up's leave does.
     pub fn new(world: &CollisionWorld, course: Course, tuning: Tuning, riders: usize, player: bool, countdown: f32) -> Self {
+        Race::new_players(world, course, tuning, riders, usize::from(player), countdown)
+    }
+
+    /// [`Race::new`] with `players` human players in the first slots (the
+    /// players first, `riders_create_players`, `0x1298E0`; two in
+    /// Multiplayer, `docs/code/multiplayer.md`).
+    pub fn new_players(world: &CollisionWorld, course: Course, tuning: Tuning, riders: usize, players: usize, countdown: f32) -> Self {
         let mut racers: Vec<Racer> = Vec::with_capacity(riders);
         for k in 0..riders {
             let mut like = Board::fresh(Vec3::ZERO, Vec3::X);
-            like.human = player && k == 0;
+            like.human = k < players;
             racers.push(Racer::at_start(world, &course, k, &like, None));
         }
         // A new career's rivalries: `gamestate_setup_leave`'s
@@ -462,8 +469,8 @@ impl Race {
     /// (`gamestate_setup_leave`'s `aggression_decay`, outside World
     /// Circuit).
     pub fn restarted(&self, world: &CollisionWorld, countdown: f32) -> Race {
-        let player = self.racers.first().is_some_and(|r| matches!(r.control, Control::Player));
-        let mut race = Race::new(world, self.course.clone(), self.tuning.clone(), self.racers.len(), player, countdown);
+        let players = self.racers.iter().take_while(|r| matches!(r.control, Control::Player)).count();
+        let mut race = Race::new_players(world, self.course.clone(), self.tuning.clone(), self.racers.len(), players, countdown);
         race.rules = self.rules;
         race.time_limit = self.time_limit;
         for (r, old) in race.racers.iter_mut().zip(&self.racers) {
@@ -538,6 +545,14 @@ impl Race {
     /// Boost takes adrenaline, the AI's as well as the player's; the AI earns it by
     /// grabbing on big air and on rails.
     pub fn step(&mut self, world: &CollisionWorld, player: &Input, tricks: &TrickInput) -> RaceEvents {
+        self.step_players(world, &[(*player, *tricks)])
+    }
+
+    /// [`Race::step`] with each human player's input: `pads[k]` drives the
+    /// player in slot k (the players come first; a player past the inputs
+    /// given rides with none).
+    pub fn step_players(&mut self, world: &CollisionWorld, pads: &[(Input, TrickInput)]) -> RaceEvents {
+        let pad = |k: usize| pads.get(k).copied().unwrap_or_default();
         let mut ev = RaceEvents::default();
         // The HUD's messages are the last step's, drained after it (only
         // the human player's trick object has the slots: `trick_message`
@@ -602,7 +617,7 @@ impl Race {
             for (k, r) in self.racers.iter_mut().enumerate() {
                 let stick = match r.control {
                     // `GateAnticipate`: the crouch less the brake, one field.
-                    Control::Player => crate::board::pad_field(player.tuck - player.brake),
+                    Control::Player => crate::board::pad_field(pad(k).0.tuck - pad(k).0.brake),
                     Control::Ai(ref mut brain) => ai_gate(k, to_start, &mut brain.desired, &mut self.rand),
                 };
                 r.board.gate_wait(stick, DT);
@@ -683,15 +698,16 @@ impl Race {
             });
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
+                    let (player, tricks) = pad(k);
                     sticks[k] = crate::board::pad_field(player.tuck - player.brake);
-                    let mut input = *player;
+                    let mut input = player;
                     // Boost works in the states that boost (in the air the
                     // button tweaks grabs; the Uber grind boosts each tick,
                     // `state_uber_grind`); down, the recover button is its
                     // own action ([`Input::recover`]).
                     let boosting = r.board.boosting();
                     input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
-                    (input, *tricks)
+                    (input, tricks)
                 }
                 Control::Ai(brain) if r.board.gate.is_some() => {
                     // In the gate's state (6: pushing off, or back after a
