@@ -41,6 +41,8 @@ pub struct Cine {
     pub banks: std::collections::HashMap<usize, Vec<u8>>,
     /// The racers the cinematic drives (`Rider+0xAC4`), by racer.
     pub acting: Vec<Option<Acting>>,
+    /// The video player's calls since [`movie_tick`] last took them.
+    pub movie_calls: Vec<ssx3_ride::nis::MovieCall>,
 }
 
 /// A racer as a cinematic's actor (`Rider+0xAC4` set by
@@ -165,7 +167,7 @@ impl Cine {
         let tables: std::collections::HashMap<u8, Marks> = w.nis_tables.iter().map(|(l, t)| (*l, table_marks(w, t))).collect();
         let (marks, rows) = tables.get(&location).cloned().unwrap_or_default();
         let transp = transp.and_then(|l| tables.get(&l)).map(|t| t.0.clone()).unwrap_or_default();
-        let mut cine = Cine { nis: Nis::default(), lib, roles: [0; 21], marks, rows, transp, tables, mode, cuts_seen: 0, banks: Default::default(), acting: Vec::new() };
+        let mut cine = Cine { nis: Nis::default(), lib, roles: [0; 21], marks, rows, transp, tables, mode, cuts_seen: 0, banks: Default::default(), acting: Vec::new(), movie_calls: Vec::new() };
         cine.set_cast(characters);
         if let Some(code) = code {
             cine.load_event_files(extracted, code);
@@ -524,4 +526,87 @@ pub fn subject(ride: &crate::ride::Ride, k: usize) -> Option<ssx3_ride::nis::Sub
         }
         None => ssx3_ride::nis::Subject { root: r.board.pos, forward: r.board.heading, up: r.board.up, scale: [s, s] },
     })
+}
+
+/// The script engine's video player in the game (`+0x500`; `docs/code/nis.md`,
+/// *The back country's movies*): the movie its entry opened, played through
+/// `crate::movie` once it plays, and the voices it paused.
+#[derive(Resource, Default)]
+pub struct NisMovie {
+    /// The path opened (`nis_video_open`), played at `nis_video_play`.
+    path: Option<std::path::PathBuf>,
+    movie: Option<crate::movie::Movie>,
+    /// A black backdrop behind the picture over the whole window (the
+    /// console's frame is the movie's alone).
+    backdrop: Option<Entity>,
+    /// The engine's ticks while it plays: its clock (1/60 s each).
+    ticks: i64,
+    /// The voices paused by its play (`voices_pause_all`).
+    voices_paused: bool,
+}
+
+/// Each race tick after the script engine's (`scriptengine_tick`'s
+/// `0x2837C8`, after the sequences): the video player's calls, then the
+/// movie's `movie_player_tick` while it plays unpaused, its end told to the
+/// engine (what `0x2838E0` reads). Its picture fills the 4:3 display (the
+/// screen mode held at 0 while it plays), drawn by the HUD's camera over a
+/// black backdrop; every voice is paused while it plays
+/// (`voices_pause_all`; `voices_resume_all` at its close). The back
+/// country's movies have no audio.
+#[allow(clippy::too_many_arguments)]
+pub fn movie_tick(
+    ride: Option<ResMut<crate::ride::Ride>>,
+    args: Res<crate::Args>,
+    mut state: ResMut<NisMovie>,
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut sources: ResMut<Assets<crate::movie::MovieSource>>,
+    mut audio: crate::audio::Audio,
+    mut timers: ResMut<crate::audio::SoundTimers>,
+) {
+    let Some(mut ride) = ride else { return };
+    let calls = std::mem::take(&mut ride.cine.movie_calls);
+    for call in calls {
+        match call {
+            ssx3_ride::nis::MovieCall::Open(path) => {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                state.path = Some(crate::movie::find(&crate::audio::extracted(&args).join("DATA/MOVIES"), name));
+            }
+            ssx3_ride::nis::MovieCall::Play => {
+                state.ticks = 0;
+                let movie = state.path.as_deref().and_then(|p| crate::movie::Movie::open(p, 0, args.screenshot.is_none(), &mut commands, &mut images, &mut sources));
+                match movie {
+                    Some(m) => {
+                        m.hold_screen_mode(&mut commands, 0);
+                        state.backdrop = Some(commands.spawn((Sprite { color: Color::BLACK, custom_size: Some(Vec2::new(8000.0, 8000.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 49.0))).id());
+                        state.movie = Some(m);
+                    }
+                    // A movie that can't be read ends at once.
+                    None => ride.cine.nis.video.ended = true,
+                }
+                crate::audio::voices_pause(&mut audio, &mut timers);
+                state.voices_paused = true;
+            }
+            ssx3_ride::nis::MovieCall::Close { played } => {
+                if let Some(m) = state.movie.take() {
+                    m.stop(&mut commands);
+                }
+                if let Some(b) = state.backdrop.take() {
+                    commands.entity(b).despawn();
+                }
+                state.path = None;
+                if played && std::mem::take(&mut state.voices_paused) {
+                    crate::audio::voices_resume(&mut audio, &mut timers);
+                }
+            }
+        }
+    }
+    if ride.cine.nis.video_ticks() {
+        state.ticks += 1;
+        let now_ms = state.ticks * 1000 / 60;
+        let more = state.movie.as_mut().is_some_and(|m| m.tick(now_ms, &mut images));
+        if !more {
+            ride.cine.nis.video.ended = true;
+        }
+    }
 }

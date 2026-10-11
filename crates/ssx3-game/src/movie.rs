@@ -65,11 +65,14 @@ pub fn picture_size(w: f32, h: f32, options: u32) -> Vec2 {
 }
 
 /// Each frame the movie's picture sized to the display ([`picture_size`]).
-fn place(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, career: Option<Res<crate::save::Career>>, mut sprites: Query<&mut Sprite, With<MovieSprite>>) {
+fn place(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, career: Option<Res<crate::save::Career>>, mut sprites: Query<(&mut Sprite, &MovieSprite)>) {
     let Ok(window) = windows.single() else { return };
     let options = career.map_or(0, |c| c.options);
-    let size = picture_size(window.width(), window.height(), options);
-    for mut sprite in &mut sprites {
+    for (mut sprite, held) in &mut sprites {
+        // A screen mode held while it plays (the NIS video player's 0) in
+        // the options word's bits 20–21.
+        let options = held.0.map_or(options, |m| options & !(3 << 20) | (m & 3) << 20);
+        let size = picture_size(window.width(), window.height(), options);
         if sprite.custom_size != Some(size) {
             sprite.custom_size = Some(size);
         }
@@ -237,8 +240,10 @@ impl Source for MovieDecoder {
 }
 
 /// The marker on the movie's picture.
+/// A movie's picture, and the screen mode held while it plays (none: the
+/// options').
 #[derive(Component)]
-struct MovieSprite;
+struct MovieSprite(Option<u32>);
 
 /// A movie playing.
 pub struct Movie {
@@ -304,7 +309,7 @@ impl Movie {
         m.rgba = vec![0; first.width * first.height * 4];
         let (image, _) = crate::canvas::image(images, first.width as u32, first.height as u32, m.rgba.clone());
         m.image = image.clone();
-        m.sprite = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 50.0), MovieSprite)).id();
+        m.sprite = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 50.0), MovieSprite(None))).id();
         let mut wav = path.as_os_str().to_owned();
         wav.push(".wav");
         if audible && let Some(audio) = std::fs::read(&wav).ok().and_then(|b| MovieAudio::from_wav(&b)) {
@@ -393,6 +398,12 @@ impl Movie {
             self.ended = true;
         }
         !self.ended
+    }
+
+    /// The display's screen mode held at `mode` while it plays
+    /// (`nis_video_play` sets 0 and its close puts the options' back).
+    pub fn hold_screen_mode(&self, commands: &mut Commands, mode: u32) {
+        commands.entity(self.sprite).insert(MovieSprite(Some(mode)));
     }
 
     /// The player stopped and destroyed (`0x252DE0(…, 3)`): the audio cut,

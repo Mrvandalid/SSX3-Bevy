@@ -431,6 +431,9 @@ impl Plugin for RidePlugin {
             // tick runs the state step alone.
             .add_systems(FixedUpdate, (crate::hud::pause, step, crate::ride_sound::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks))
             .add_systems(FixedUpdate, crate::hud::tick.after(crate::ride_sound::tick).in_set(RaceTick).run_if(crate::stream::state_steps))
+            // The script engine's video player, after its tick in the HUD's.
+            .init_race_resource::<crate::nis::NisMovie>()
+            .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::hud::tick).in_set(RaceTick).run_if(crate::stream::state_steps))
             // The riders' tick for the racers a cinematic drives, before
             // their effects (`crate::nis::actors_tick`).
             .add_systems(FixedPostUpdate, crate::nis::actors_tick.before(crate::trail::ground_colours).before(crate::sparks::SparksStep).run_if(riders_tick));

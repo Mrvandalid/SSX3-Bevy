@@ -1010,6 +1010,20 @@ pub(crate) fn pause_sound(frame: &mut AudioFrame, timers: &mut SoundTimers, audi
     audio.play(b, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
 }
 
+/// `voices_pause_all` (`0x29CB50`, the NIS video player's play,
+/// `nis_video_play`): every voice paused and the timers held.
+pub(crate) fn voices_pause(audio: &mut Audio, timers: &mut SoundTimers) {
+    audio.records.pause_all();
+    timers.table.held = true;
+}
+
+/// `voices_resume_all` (`0x29CB98`, the video player's close): every voice
+/// resumed and the timers let go.
+pub(crate) fn voices_resume(audio: &mut Audio, timers: &mut SoundTimers) {
+    audio.records.resume_all();
+    timers.table.held = false;
+}
+
 /// Each game tick, before the race's (and before the pause's check,
 /// `crate::hud::pause`, which pauses the sound itself, [`pause_sound`]):
 /// the GameModule's tick count (none

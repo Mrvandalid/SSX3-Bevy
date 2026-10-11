@@ -496,6 +496,20 @@ fn tick_buttons(hud: &mut GameHud, auto: bool) -> ([bool; 4], [bool; 4]) {
     (pressed, held)
 }
 
+/// The game-state kind the script engine's video player pushes while a
+/// movie plays (`nis_video_play`).
+pub const MOVIE_STATE: u8 = 10;
+
+/// Whether a game-state kind's word holds the script engine (bit 8; the
+/// words by kind at `0x4424F0`: 0, 0xFFFFFFDB, 0xFFFFFFDF, 0xFFFFFFDF, 9,
+/// 0xFFFFFFDF, 0, 9, 0, 1, 0xFFFFFFD7, 0, 0xFFFFFFDF, 0xFFFFFFFF): every
+/// kind but 0, 6, 8, 9, 10 and 11. Kind 10, a movie's, holds the rest
+/// but lets the engine (and so the movie) tick.
+pub fn holds_scripts(kind: u8) -> bool {
+    const WORDS: [u32; 14] = [0, 0xFFFF_FFDB, 0xFFFF_FFDF, 0xFFFF_FFDF, 9, 0xFFFF_FFDF, 0, 9, 0, 1, 0xFFFF_FFD7, 0, 0xFFFF_FFDF, 0xFFFF_FFFF];
+    WORDS.get(usize::from(kind)).is_some_and(|w| w & 8 != 0)
+}
+
 /// The GameModule's pause (`0x230A24`), step 4 of `gamemodule_tick`, before
 /// the world's step (`crate::ride`'s `step`): Start pressed when the menu
 /// may open (`ssx3_hud::flow::Flow::pause_check`) opens the pause menu, and
@@ -797,6 +811,9 @@ pub fn tick(
         // The set-up's mode the intros are chosen by (`0x535611`), and at
         // the finish what its queue reads (`0x27A988`).
         r.cine.mode = usize::from(hud.flow.overlays.info.mode);
+        // Which cut of a movie (`nis_movie_record`): the options' screen
+        // mode anamorphic.
+        r.cine.nis.anamorphic = career.options >> 20 & 3 == 2;
         let finish = (hud.flow.state == 5).then(|| crate::nis::finish_cast(r, &hud.flow.overlays.info, hud.flow.overlays.career.flags)).flatten();
         let players = r.race.racers.iter().filter(|x| matches!(x.control, ssx3_ride::race::Control::Player)).count();
         let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, finish, players };
@@ -1015,6 +1032,10 @@ pub fn tick(
                 }
             }
             ssx3_hud::flow::Event::SoundReset => sounds.race_sound_reset(),
+            // The back country's first start: the sound object's DJ marks
+            // and `pktrans` (`music_start_side`) aren't ported
+            // (`docs/deviations.md`, *Movies*).
+            ssx3_hud::flow::Event::BackCountryIntro | ssx3_hud::flow::Event::MusicStartSide => {}
             // The rewards' list seen: `reward_event_start` (`0x158EA0`).
             ssx3_hud::flow::Event::RewardsSeen => {
                 let you = ride.race.racers.first().map_or(4, |r| r.board.character);
@@ -1050,7 +1071,7 @@ pub fn tick(
     // them); `NISSkip` is Cross pressed.
     {
         let r = &mut *ride;
-        if hud.flow.overlays.game_states.is_empty() {
+        if hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k)) {
             let starts = crate::nis::starts(&r.race);
             let marks = r.cine.marks.clone();
             let rows = r.cine.rows.clone();
@@ -1082,8 +1103,23 @@ pub fn tick(
                     }
                 }
                 // The cue lists' music, audio and sounds (none in a Quick
-                // Play race's intro) aren't played.
-                ssx3_ride::nis::Output::Music(_) | ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) => {}
+                // Play race's intro) aren't played; nor the music's cue as a
+                // movie is dropped (`docs/deviations.md`, *Movies*).
+                ssx3_ride::nis::Output::Music(_) | ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) | ssx3_ride::nis::Output::MusicCue(_) => {}
+                // The video player's: played by `crate::nis::movie_tick`,
+                // its game-state kind 10 pushed while it plays.
+                ssx3_ride::nis::Output::Movie(call) => {
+                    match call {
+                        ssx3_ride::nis::MovieCall::Play => hud.flow.overlays.game_states.push(MOVIE_STATE),
+                        ssx3_ride::nis::MovieCall::Close { played: true } => {
+                            if let Some(k) = hud.flow.overlays.game_states.iter().rposition(|&k| k == MOVIE_STATE) {
+                                hud.flow.overlays.game_states.remove(k);
+                            }
+                        }
+                        _ => {}
+                    }
+                    r.cine.movie_calls.push(call);
+                }
             }
         }
         // gp+0xA84 while one plays: the effects' next step (the riders'
@@ -1113,7 +1149,7 @@ pub fn tick(
             hud.hud.song_started(song);
         }
     }
-    hud.hud.skippable = hud.flow.overlays.game_states.is_empty() && ride.cine.nis.skip_prompt();
+    hud.hud.skippable = hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k)) && ride.cine.nis.skip_prompt();
     hud.hud.window_height = ride.cine.nis.letterbox.height();
     hud.hud.window_top = ride.cine.nis.letterbox.amount * ssx3_ride::nis::Letterbox::TOP;
     let paused = hud.flow.overlays.paused();

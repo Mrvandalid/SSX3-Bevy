@@ -101,6 +101,14 @@ pub enum Event {
     RadioMode(u32),
     /// The rewards' list chosen: `reward_event_start` (`0x158EA0`).
     RewardsSeen,
+    /// `gamestate_start_side_begin` (`0x234E18`) for a World Circuit
+    /// back-country event the player never started: the sound object's
+    /// `+0x5790` = 0 (the DJ's next banter the first), `+0x6254` and
+    /// `+0x578C` = 1.
+    BackCountryIntro,
+    /// Its tick's phase 0 for event 14: `music_start_side` (`0x28CA70`:
+    /// `pktrans`) then `music_pause`.
+    MusicStartSide,
 }
 
 /// What the flow reads of the race each tick.
@@ -255,6 +263,10 @@ pub struct Flow {
     /// `0x234F58`), and one requested (`+0x208`).
     side: Option<Side>,
     side_requested: bool,
+    /// State 10's `+0x14` once its start sequence has become the current
+    /// state: the back country's intro was queued on channel 1, which
+    /// state 10's enter starts in World Circuit.
+    start_intro: bool,
     /// The pause opened this tick ([`Self::pause_check`]): the GameModule's
     /// tick then skips the UI engine's tick, the state step and the world
     /// (`0x230A24`–`0x230AF4` branch to the tick's end).
@@ -300,7 +312,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new() }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
@@ -480,17 +492,7 @@ impl Flow {
     /// `0x234E18` and its tick) queues and readies the intro first.
     pub fn tick_with(&mut self, ctx: &Ctx, input: &ui::Input, start: bool, race: &Status, nis: &mut dyn Cinematics) {
         if self.state == 0 {
-            // Quick Play's start sequence: channel 0 stopped, the intro for
-            // the set-up's mode queued (`0x27A820` with 0) and readied
-            // (`0x278C60`); then state 10. World Circuit queues none there
-            // (`gamestate_start_side_begin`: `0x27A820(0)` in Quick Play
-            // only): its event's intro comes with state 1's parameter 1.
-            if self.overlays.info.mode != 0 {
-                nis.stop(0);
-                nis.queue_intro(0);
-                nis.prepare(0);
-            }
-            self.request = Some((10, 0));
+            self.load_start(race, nis);
         }
         self.after_tick(nis);
         self.pause_check(start, self.overlays.unplugged, true);
@@ -548,6 +550,34 @@ impl Flow {
             }
         }
         self.step(race, nis);
+    }
+
+    /// The load's start (`gamemodule_load`'s first state, gameflow.md
+    /// step 7): state 10's start sequence, then state 10.
+    fn load_start(&mut self, race: &Status, nis: &mut dyn Cinematics) {
+        // Quick Play's start sequence: channel 0 stopped, the intro for
+        // the set-up's mode queued (`0x27A820` with 0) and readied
+        // (`0x278C60`); then state 10. World Circuit queues none there
+        // (`gamestate_start_side_begin`: `0x27A820(0)` in Quick Play
+        // only): its event's intro comes with state 1's parameter 1.
+        if self.overlays.info.mode != 0 {
+            nis.stop(0);
+            nis.queue_intro(0);
+            nis.prepare(0);
+        } else {
+            // World Circuit's: the side state stepped by the load until
+            // it is done (`gamemodule_side_state_done`), the 180 ticks
+            // a back-country intro waits among them (the port's load
+            // takes no ticks: `docs/deviations.md`).
+            self.side_begin(nis);
+            for _ in 0..240 {
+                if self.side_done() {
+                    break;
+                }
+                self.side_tick(race, nis);
+            }
+        }
+        self.request = Some((10, 0));
     }
 
     /// `0x230298`: the race reset (`0x230170`, the handler set up again,
@@ -609,10 +639,18 @@ impl Flow {
     /// queued (`0x27A820(0)`); phase 0.
     fn side_begin(&mut self, nis: &mut dyn Cinematics) {
         nis.stop(0);
+        let event = self.current_event();
+        let mut intro = false;
         if self.overlays.info.mode != 0 {
             nis.queue_intro(0);
+        } else if back_country(event) && self.overlays.career.events_done & (1 << event) == 0 {
+            // `player_event_new` (`0x145D38`): the player's character's
+            // `+0xACC` bit for the event clear.
+            intro = true;
+            self.events.push(Event::BackCountryIntro);
         }
-        self.side = Some(Side::default());
+        self.start_intro = intro;
+        self.side = Some(Side { intro, ..Side::default() });
     }
 
     /// `gamestate_start_side_tick` (`0x234F58`), by its phase: 0 once the
@@ -630,9 +668,28 @@ impl Flow {
         match side.phase {
             0 => {
                 nis.prepare(0);
-                if !side.intro && race.relocating && back_country(event) {
-                    nis.queue(1, 0x10, 3);
-                    nis.queue(1, 0x11, 3);
+                if !side.intro {
+                    if race.relocating && back_country(event) {
+                        nis.queue(1, 0x10, 3);
+                        nis.queue(1, 0x11, 3);
+                    }
+                } else {
+                    // The back country's intro on channel 1, flags 3
+                    // (`nis_queue_plain`): its movie (0x1D–0x1F), then for
+                    // event 14 the music's `pktrans` paused and its own
+                    // arrival (0, 1), for 15 and 16 the back country's
+                    // (0x10, 0x11); readied.
+                    if event == 14 {
+                        nis.queue(1, 0x1D, 3);
+                        self.events.push(Event::MusicStartSide);
+                        nis.queue(1, 0, 3);
+                        nis.queue(1, 1, 3);
+                    } else {
+                        nis.queue(1, if event == 15 { 0x1E } else { 0x1F }, 3);
+                        nis.queue(1, 0x10, 3);
+                        nis.queue(1, 0x11, 3);
+                    }
+                    nis.prepare(1);
                 }
                 side.phase = 1;
             }
@@ -706,6 +763,12 @@ impl Flow {
             // without the start transition's fade in (`0x278C90` with 0, 1).
             10 => {
                 self.start_flight = nis.in_flight();
+                // World Circuit: with the back country's intro (`+0x14`)
+                // channel 1 started with its start transition
+                // (`nis_play(1, 1, 0)`).
+                if self.overlays.info.mode == 0 && self.start_intro {
+                    nis.start(1, true, false);
+                }
                 if self.overlays.info.mode != 0 && !nis.playing() {
                     nis.start(1, false, true);
                     if !nis.playing() {
@@ -1386,6 +1449,73 @@ mod tests {
         }
         fn transport_arrive(&mut self) -> bool {
             std::mem::take(&mut self.flying)
+        }
+    }
+
+    /// The calls the flow makes on the cinematics.
+    #[derive(Default)]
+    struct Log(Vec<String>);
+
+    impl Cinematics for Log {
+        fn queue_intro(&mut self, w: u32) {
+            self.0.push(format!("intro {w}"));
+        }
+        fn prepare(&mut self, ch: usize) {
+            self.0.push(format!("prepare {ch}"));
+        }
+        fn start(&mut self, ch: usize, t: bool, now: bool) -> u8 {
+            self.0.push(format!("start {ch} {t} {now}"));
+            3
+        }
+        fn stop(&mut self, ch: usize) {
+            self.0.push(format!("stop {ch}"));
+        }
+        fn status(&self, _: usize) -> u8 {
+            0
+        }
+        fn situation(&self, _: usize, _: usize) -> u32 {
+            28
+        }
+        fn load_state(&self, _: usize) -> u8 {
+            0
+        }
+        fn waiting(&self) -> bool {
+            false
+        }
+        fn playing(&self) -> bool {
+            false
+        }
+        fn pause(&mut self, _: usize, _: bool) {}
+        fn count(&self, _: usize) -> usize {
+            0
+        }
+        fn letterbox_off(&mut self) {}
+        fn skip_debounce(&mut self, _: i32) {}
+        fn queue(&mut self, ch: usize, situation: u32, flags: u32) {
+            self.0.push(format!("queue {ch} {situation:#x} {flags}"));
+        }
+    }
+
+    #[test]
+    fn the_back_country_plays_its_movie_the_first_time() {
+        for (event, movie, after) in [(14, "0x1d", ["0x0", "0x1"]), (15, "0x1e", ["0x10", "0x11"]), (16, "0x1f", ["0x10", "0x11"])] {
+            let mut f = Flow::new(Overlays::default());
+            f.overlays.info = RaceInfo { mode: 0, kind: 4, event_type: 12, event_id: event, ..info() };
+            let mut nis = Log::default();
+            f.load_start(&Status::default(), &mut nis);
+            f.step(&Status::default(), &mut nis);
+            let want = ["stop 0".to_string(), "prepare 0".into(), format!("queue 1 {movie} 3"), format!("queue 1 {} 3", after[0]), format!("queue 1 {} 3", after[1]), "prepare 1".into(), "start 1 true false".into()];
+            assert_eq!(nis.0, want, "event {event}");
+            assert_eq!(f.events.first(), Some(&Event::BackCountryIntro));
+            assert_eq!(f.events.contains(&Event::MusicStartSide), event == 14);
+            // Started before: none.
+            let mut f = Flow::new(Overlays::default());
+            f.overlays.info = RaceInfo { mode: 0, kind: 4, event_type: 12, event_id: event, ..info() };
+            f.overlays.career.events_done = 1 << event;
+            let mut nis = Log::default();
+            f.load_start(&Status::default(), &mut nis);
+            f.step(&Status::default(), &mut nis);
+            assert_eq!(nis.0, ["stop 0", "prepare 0"]);
         }
     }
 
