@@ -204,6 +204,8 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     }
     let keys = take_keys(&mut replay, &hud);
     replay.taken = keys;
+    // The menu reads its presses every tick, the popup open or not.
+    view(&replay.replay, &mut hud, &keys);
     if hud.paused() {
         return;
     }
@@ -227,7 +229,6 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     }
     let sounds = std::mem::take(&mut game.sounds);
     hud.flow.overlays.sounds.extend(sounds);
-    view(&replay.replay, &mut hud, &keys);
 }
 
 /// What the replay menu reads of the replay and the keys.
