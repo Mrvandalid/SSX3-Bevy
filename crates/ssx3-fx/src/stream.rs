@@ -376,6 +376,17 @@ impl Cache {
         (r > 0.0).then_some(r)
     }
 
+    /// `zones_view_radius_all` (`0x3A92C0`): the same over every loaded
+    /// location's pages (`+0x288`).
+    pub fn view_radius_all(&mut self, k: usize) -> Option<f32> {
+        if !self.views[k].on {
+            return None;
+        }
+        self.view_refresh(k);
+        let r = self.views[k].loaded_all - 0.5;
+        (r > 0.0).then_some(r)
+    }
+
     /// `zones_view_refresh` (`0x3A98B0`): both loaded radii start at the
     /// radius; each loaded location's tree is walked.
     fn view_refresh(&mut self, k: usize) {
@@ -592,7 +603,33 @@ pub struct Sections {
     /// `+0x1C4` the stream mode, `+0x1D0` nothing blocking.
     pub mode: usize,
     pub unblocked: bool,
+    /// `+0x1B4` the event change's phase (0 none; 1 streamed, 2 its free
+    /// ride, 3 loaded, 4 waiting on the start sequence) and `+0x1B8` its
+    /// kind (`0x442424` by the event).
+    pub change: u8,
+    change_kind: i32,
+    /// `+0x1C8`: the transport's relocation pending (state 14's phase 2
+    /// sets it, state 11 clears it).
+    pub relocating: bool,
 }
+
+/// What an event change asks of the GameModule from `section_tick`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// `section_event_ready` (`0x22DF40`): state 11 at once, the race
+    /// setup's event the one loaded (`+0x1BC`), committed, and state 10's
+    /// start sequence as the side state.
+    Ready(usize),
+    /// `section_change_restart` (`0x22DFE0`): the event's light codes
+    /// (`0x22E170`), then state 10 (not at once).
+    Restart,
+}
+
+/// Each event's change kind (`0x442420`, 8 bytes an event: its id, then
+/// the kind `section_stream_event` and `section_load_event` take for 7):
+/// the races 2, slope style 3, big air 4, half pipe 5, the back country 6,
+/// the stations 1.
+pub const CHANGE_KINDS: [i32; 22] = [2, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 1, 1, 1, 1, 1];
 
 /// A section's state (`0x441D70` + 16·i).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -626,7 +663,70 @@ impl Sections {
             })
             .collect();
         records.push((Some(0), Request::Idle, 0));
-        Sections { records, queue: Vec::new(), event: None, load_blocks: false, mode: 0, unblocked: true }
+        Sections { records, queue: Vec::new(), event: None, load_blocks: false, mode: 0, unblocked: true, change: 0, change_kind: 0, relocating: false }
+    }
+
+    /// `section_change_start` (`0x22D630`): with a kind and no change under
+    /// way, the change begins (phase 1).
+    fn change_start(&mut self, kind: i32) {
+        if kind != 0 && self.change == 0 {
+            self.change_kind = kind;
+            self.change = 1;
+        }
+    }
+
+    /// `section_change_load` (`0x22D658`): with a kind, no change → 3 (the
+    /// kind kept), 1 → 3, 2 → 4.
+    fn change_load(&mut self, kind: i32) {
+        if kind == 0 {
+            return;
+        }
+        match self.change {
+            0 => {
+                self.change_kind = kind;
+                self.change = 3;
+            }
+            1 => self.change = 3,
+            2 => self.change = 4,
+            _ => {}
+        }
+    }
+
+    /// `section_in` (`0x22E068`): loaded or active.
+    fn is_in(&self, s: usize) -> bool {
+        matches!(self.records.get(s).map(|r| r.1), Some(Request::Loaded | Request::Active))
+    }
+
+    /// `section_event_in` (`0x22D268`): the event's sections, its sky and
+    /// `TRANSP` all in (the sky and `TRANSP` only when their records have
+    /// a location; every section has one on the disc, and a test's index
+    /// without one counts it in).
+    pub fn event_in(&self, event: usize) -> bool {
+        let Some(&(sky, sections)) = crate::sky::EVENTS.get(event) else { return false };
+        sections.iter().map(|&s| usize::from(s)).chain([usize::from(sky), 43]).all(|s| self.records.get(s).is_none_or(|r| r.0.is_none()) || self.is_in(s))
+    }
+
+    /// `section_stream_event` (`0x22CE98`, the transport's and native 68's):
+    /// every section but the event's, `TRANSP` and the skies let go; the
+    /// event's asked for (not activated, nothing blocking: `+0x1C0` 0), its
+    /// sky and `TRANSP`; the change begun with `kind` (7: the event's,
+    /// [`CHANGE_KINDS`]).
+    pub fn stream_event(&mut self, event: usize, kind: i32) {
+        let Some(&(sky, sections)) = crate::sky::EVENTS.get(event) else { return };
+        let kind = if kind == 7 { CHANGE_KINDS[event] } else { kind };
+        for s in 0..self.records.len() {
+            if !sections.contains(&(s as u8)) && !Self::kept(s) {
+                self.request_unload(s);
+            }
+        }
+        self.event = Some(event);
+        self.load_blocks = false;
+        for &s in sections {
+            self.request_load(usize::from(s));
+        }
+        self.request_load(usize::from(sky));
+        self.request_load(43);
+        self.change_start(kind);
     }
 
     pub fn state(&self, section: usize) -> Option<Request> {
@@ -685,9 +785,11 @@ impl Sections {
 
     /// `section_load_event` (`0x22D078`): every section but the event's,
     /// `TRANSP` and the skies let go; the event's activated (blocking), then
-    /// its sky and `TRANSP`.
-    pub fn load_event(&mut self, event: usize, cache: &mut Cache) {
+    /// its sky and `TRANSP`; then `section_change_load` with `kind` (the
+    /// race's load passes 0, state 11's 7: the event's, [`CHANGE_KINDS`]).
+    pub fn load_event(&mut self, event: usize, kind: i32, cache: &mut Cache) {
         let (sky, sections) = crate::sky::EVENTS[event];
+        let kind = if kind == 7 { CHANGE_KINDS[event] } else { kind };
         for s in 0..self.records.len() {
             if !sections.contains(&(s as u8)) && !Self::kept(s) {
                 self.request_unload(s);
@@ -700,15 +802,20 @@ impl Sections {
         }
         self.request_activate(usize::from(sky), cache);
         self.request_activate(43, cache);
+        self.change_load(kind);
     }
 
     /// `section_tick` (`0x22D8C8`), its streaming: the queued sections
     /// moved on, loads started when nothing is unloading, the stream mode
-    /// and the reader's rate. The skies' hand-over (`0x22DE48`) and the
-    /// event changes (`+0x1B4`) are left out.
-    pub fn tick(&mut self, cache: &mut Cache) {
-        if self.queue.is_empty() {
-            return;
+    /// and the reader's rate; then the event change (`+0x1B4`): phase 1 and
+    /// 3 make the event ready ([`Change::Ready`]; 1 → 2, 3 → 4), phase 4
+    /// waits until nothing blocks and the start sequence (the side state)
+    /// is done (`side_done`, `0x22DFC0`), then restarts ([`Change::Restart`],
+    /// the change over); phases 3 and 4 block. The skies' hand-over
+    /// (`0x22DE48`) is left out.
+    pub fn tick(&mut self, cache: &mut Cache, side_done: bool) -> Option<Change> {
+        if self.queue.is_empty() && self.change == 0 {
+            return None;
         }
         let (mut unloading, mut loading, mut to_start, mut blocking) = (false, false, false, false);
         let mut kept = Vec::with_capacity(self.queue.len());
@@ -784,11 +891,35 @@ impl Sections {
         } else {
             0
         };
-        self.unblocked = !blocking;
-        if blocking {
+        let mut held = false;
+        let mut change = None;
+        match self.change {
+            1 => {
+                change = self.event.map(Change::Ready);
+                self.change = 2;
+            }
+            3 => {
+                held = true;
+                change = self.event.map(Change::Ready);
+                self.change = 4;
+            }
+            4 => {
+                if !blocking && side_done {
+                    change = Some(Change::Restart);
+                    self.change = 0;
+                    self.change_kind = 0;
+                } else {
+                    held = true;
+                }
+            }
+            _ => {}
+        }
+        self.unblocked = !(blocking || held);
+        if !self.unblocked {
             self.mode = 4;
         }
         cache.set_rate(RATES[self.mode]);
+        change
     }
 }
 
@@ -805,6 +936,12 @@ pub struct Streaming {
     /// `+0x9C` a wait under way, `+0xA0` its start still to handle.
     waiting: bool,
     starting: bool,
+    /// The GameModule's side state done (`gamemodule_side_state_done`,
+    /// `0x22DFC0`), as the state step last left it, for the event change.
+    pub side_done: bool,
+    /// What the event change asked of the GameModule (`section_tick`'s
+    /// calls), in order, for the state step to take.
+    pub changes: Vec<Change>,
 }
 
 /// A player camera for the prefetch: its eye (cm, game axes) and far plane.
@@ -817,7 +954,20 @@ pub struct Eye {
 impl Streaming {
     pub fn new(cache: Cache, players: usize) -> Self {
         let sections = Sections::new(cache.index());
-        Streaming { cache, sections, ready: vec![false; players.clamp(1, VIEWS)], waiting: false, starting: false }
+        Streaming { cache, sections, ready: vec![false; players.clamp(1, VIEWS)], waiting: false, starting: false, side_done: true, changes: Vec::new() }
+    }
+
+    /// `section_tick`, its change's calls kept for the state step.
+    fn section_tick(&mut self) {
+        if let Some(c) = self.sections.tick(&mut self.cache, self.side_done) {
+            self.changes.push(c);
+        }
+    }
+
+    /// Whether a blocking load (or an event change's) holds the race: the
+    /// GameModule then runs only its state step (and `section_tick`).
+    pub fn blocking(&self) -> bool {
+        !self.sections.unblocked
     }
 
     /// `0x22E910`: every player's view streamed in.
@@ -836,13 +986,13 @@ impl Streaming {
             self.waiting = false;
             self.starting = false;
             self.cache.tick(1);
-            self.sections.tick(&mut self.cache);
+            self.section_tick();
             return true;
         }
         self.cache.set_paced(false);
         self.cache.tick(1);
         if !self.sections.unblocked {
-            self.sections.tick(&mut self.cache);
+            self.section_tick();
         }
         if !self.waiting && !self.ready() {
             self.starting = true;
@@ -889,11 +1039,11 @@ impl Streaming {
     /// the world's tick until all are in (`0x22D268`). How long that takes
     /// isn't kept (the race isn't there yet), so the reader isn't paced.
     pub fn load_sections(&mut self, event: usize) {
-        self.sections.load_event(event, &mut self.cache);
+        self.sections.load_event(event, 0, &mut self.cache);
         let mut guard = 0;
         while !self.sections.unblocked || guard == 0 {
             self.cache.set_paced(false);
-            self.sections.tick(&mut self.cache);
+            self.sections.tick(&mut self.cache, true);
             self.cache.tick(1);
             guard += 1;
             if guard > 100_000 {
@@ -1049,5 +1199,50 @@ mod tests {
         assert!(s.cache.instance_drawn(0, 0) && s.cache.instance_drawn(0, 1));
         assert_eq!(s.sections.mode, 0);
         assert!(s.tick(&eye));
+    }
+
+    #[test]
+    fn an_event_streams_in_place_through_its_change() {
+        // Snow Jam's ARA1 and TRANSP, and Metro-City's BRA2 (event 1).
+        let mut ix = index();
+        ix.locations.push(Location { name: "BRA2".into(), node_count: 0, page_count: 0, base_page: 4, root: 4, kinds: [0; sdb::KINDS] });
+        ix.nodes.push(Node { min: [9000.0, 0.0, 0.0], max: [9500.0, 1000.0, 1000.0], planes: [[0.0; 4]; 3], children: [-1, -1], page: -1 });
+        ix.pages.push(sdb::Page { blocks: 1, index: 4, offset: 0, size: 0, kinds: [0; sdb::KINDS] });
+        let mut s = Streaming::new(Cache::new(ix, vec![2, 3, 4, 1, 2]), 1);
+        let eye = [Eye { eye: Vec3::new(500.0, 500.0, 500.0), far: 30_000.0 }];
+        s.load_event(0, &eye);
+        // The transport streams Metro-City: Snow Jam let go, BRA2 asked for
+        // (not activated), the change begun with the races' kind.
+        s.sections.stream_event(1, 7);
+        assert_eq!((s.sections.state(0), s.sections.state(1)), (Some(Request::Unload), Some(Request::Load)));
+        assert_eq!((s.sections.change, s.sections.change_kind), (1, 2));
+        // The next tick makes it ready (state 11) and goes on.
+        s.side_done = false;
+        assert!(s.tick(&eye));
+        assert_eq!(s.changes, [Change::Ready(1)]);
+        assert_eq!(s.sections.change, 2);
+        let mut ticks = 0;
+        while !s.sections.event_in(1) {
+            assert!(s.tick(&eye));
+            s.draw(&eye);
+            ticks += 1;
+            assert!(ticks < 200);
+        }
+        assert_eq!((s.cache.zone(0), s.cache.zone(2)), (Some(Zone::Unloaded), Some(Zone::Loaded)));
+        // State 11 loads it (kind 7): activated at once, the change on to 4,
+        // which blocks until the start sequence is done.
+        s.sections.load_event(1, 7, &mut s.cache);
+        assert_eq!((s.sections.state(1), s.sections.change), (Some(Request::Active), 4));
+        s.changes.clear();
+        // The tick that finds it blocking still runs (the GameModule asks
+        // `+0x1D0` before `section_tick`); the next is held.
+        assert!(s.tick(&eye) && s.blocking());
+        assert!(!s.tick(&eye) && s.blocking());
+        assert!(s.changes.is_empty());
+        s.side_done = true;
+        s.tick(&eye);
+        assert_eq!(s.changes.last(), Some(&Change::Restart));
+        assert_eq!(s.sections.change, 0);
+        assert!(!s.blocking());
     }
 }

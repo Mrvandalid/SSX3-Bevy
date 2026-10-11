@@ -88,3 +88,31 @@ fn snow_jams_nis_table_marks_its_start_gate() {
         [(0, "mdl_ARA1_end_bdlg_podium_steps_1000"), (1, "mdl_ARA1_startgate_mainmodules_1000"), (8, "mdl_ARA1_end_bdlg_podium_floor_1000"), (10, "mdl_ARA1_start_bldg_jumbotron")]
     );
 }
+
+#[test]
+fn the_transports_fly_from_section_43s_marks() {
+    let dir = scripts_dir();
+    let Ok(d) = std::fs::read(dir.join("scfilterARA1.dat")) else {
+        eprintln!("no extracted scripts: skipped");
+        return;
+    };
+    let f = nis::parse_filter(&d).unwrap();
+    // A course has no departure (12, 18: the peaks' own); the helicopter's
+    // transition (13) and flight (14) and the gondola's (19, 20).
+    assert!(f.situations[12].is_empty() && f.situations[18].is_empty());
+    for s in [13usize, 14, 19, 20] {
+        assert!(!f.situations[s].is_empty());
+        for c in &f.situations[s] {
+            let k = c.script as usize;
+            let sc = nis::parse_script(&std::fs::read(dir.join(format!("{k:08}.big/scr{k:08}.isb"))).unwrap()).unwrap();
+            let h = sc.header.unwrap();
+            // Their own marks (section 43's), each camera on 0x1D (the
+            // helicopter's) or 0x1E (the gondola's), and a black fade as
+            // they end (in 30, out 30).
+            assert_eq!(h.own, 1);
+            assert_eq!((h.end.kind, h.end.fade_in, h.end.hold, h.end.fade_out), (1, 30, 0, 30));
+            let reference = if s < 19 { 0x1D } else { 0x1E };
+            assert!(sc.objects.iter().filter(|o| o.kind <= 2).filter_map(|o| nis::CameraExt::parse(&o.ext)).all(|e| e.reference == reference));
+        }
+    }
+}

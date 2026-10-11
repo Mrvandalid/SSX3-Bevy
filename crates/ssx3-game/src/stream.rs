@@ -27,6 +27,9 @@ impl Plugin for StreamPlugin {
 pub struct WorldStream {
     pub streaming: Streaming,
     pub held: bool,
+    /// A blocking load held it (the sections' `+0x1D0` clear as the tick
+    /// began): the state step runs alone (`state_steps`).
+    pub blocking: bool,
     /// The cache's changes when the terrain's and copies' visibility was
     /// last set.
     shown: Option<u64>,
@@ -57,7 +60,7 @@ pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>) -> Opti
         }
         None => streaming.cache.all_in(),
     }
-    Some(WorldStream { streaming, held: false, shown: None })
+    Some(WorldStream { streaming, held: false, blocking: false, shown: None })
 }
 
 /// The race camera's eye and far plane (game space, cm), once there is one.
@@ -71,9 +74,10 @@ fn eyes(ride: &crate::ride::Ride) -> Option<[Eye; 1]> {
 pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::ride::Ride>>) {
     let (Some(mut stream), Some(ride)) = (stream, ride) else { return };
     let Some(eyes) = eyes(&ride) else { return };
+    stream.blocking = stream.streaming.blocking();
     let ticks = stream.streaming.tick(&eyes);
     if stream.held == ticks {
-        info!("streaming: the race {}", if ticks { "goes on" } else { "is held: a view isn't streamed in" });
+        info!("streaming: the race {}", if ticks { "goes on" } else if stream.blocking { "is held: a blocking load" } else { "is held: a view isn't streamed in" });
     }
     stream.held = !ticks;
 }
@@ -82,6 +86,12 @@ pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::
 /// race's tick.
 pub fn race_ticks(stream: Option<Res<WorldStream>>) -> bool {
     stream.is_none_or(|s| !s.held)
+}
+
+/// The GameModule's state step runs: the race ticks, or a blocking load
+/// holds it (`0x2306A8`: then the state step alone).
+pub fn state_steps(stream: Option<Res<WorldStream>>) -> bool {
+    stream.is_none_or(|s| !s.held || s.blocking)
 }
 
 /// The draw's prefetch (`0x22AFF8` → `cam_stream_prefetch`), once a tick

@@ -302,8 +302,10 @@ impl Plugin for RidePlugin {
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .init_race_resource::<crate::ride_sound::RideSounds>()
             // The race's tick, held while the camera's view isn't streamed in
-            // (`crate::stream`).
-            .add_systems(FixedUpdate, (step, crate::ride_sound::tick, crate::hud::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks))
+            // (`crate::stream`); while a blocking load holds it, the HUD's
+            // tick runs the state step alone.
+            .add_systems(FixedUpdate, (step, crate::ride_sound::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks))
+            .add_systems(FixedUpdate, crate::hud::tick.after(crate::ride_sound::tick).in_set(RaceTick).run_if(crate::stream::state_steps))
             // The riders' tick for the racers a cinematic drives, before
             // their effects (`crate::nis::actors_tick`).
             .add_systems(FixedPostUpdate, crate::nis::actors_tick.before(crate::trail::ground_colours).before(crate::sparks::SparksStep).run_if(riders_tick));
@@ -398,6 +400,9 @@ pub struct Ride {
     /// World Circuit's free ride (kind 4): no countdown, also when the race
     /// is set up again ([`restart`]).
     pub(crate) free_ride: bool,
+    /// Every location's course, radar and triggers, for the transport's
+    /// event change ([`switch_event`]).
+    pub(crate) events: std::sync::Arc<EventWorld>,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -494,6 +499,10 @@ pub fn setup(
     let mut names = Names::parse(&read("psm")?, &read("phm")?).map_err(|e| e.to_string())?;
     // The locations' names, which give each its section (`Board::section`).
     names.locations = ssx3_formats::world::sdb::location_names(&read("sdb")?).map_err(|e| e.to_string())?;
+    // Section 43's location (`TRANSP`), whose NIS table the transports'
+    // flights take their marks from.
+    let transp = names.locations.iter().position(|n| n == "TRANSP").and_then(|l| u8::try_from(l).ok());
+    let location_names = names.locations.clone();
     let started = std::time::Instant::now();
     let pilot = None;
     // A trace's replay makes the race and its world itself (`crate::trace_view`).
@@ -563,7 +572,7 @@ pub fn setup(
         let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
         let code = ssx3_ride::rivals::course_code(&world, location);
         let characters: Vec<usize> = race.racers.iter().map(|r| r.board.character).collect();
-        crate::nis::Cine::load(extracted, code.as_deref(), w, location, &characters, 1)
+        crate::nis::Cine::load(extracted, code.as_deref(), w, location, transp, &characters, 1)
     };
     let log = match &args.ride_log {
         Some(p) => {
@@ -641,8 +650,96 @@ pub fn setup(
         heats,
         reseat: Vec::new(),
         free_ride,
+        events: std::sync::Arc::new(EventWorld::new(w, location_names)),
     });
     Ok(starts)
+}
+
+/// What riding another event needs of the world, kept from the load for
+/// the transport's event change (the world's other parts are the race's
+/// already: the port keeps every location's collision and scripts): each
+/// location's course (its race line and start records), radar and camera
+/// triggers.
+#[derive(Default)]
+pub(crate) struct EventWorld {
+    /// The stream index's location names, by location.
+    pub(crate) locations: Vec<String>,
+    courses: std::collections::HashMap<u8, ssx3_ride::line::Course>,
+    radars: std::collections::HashMap<u8, ssx3_formats::world::radar::Radar>,
+    triggers: std::collections::HashMap<u8, camera::Triggers>,
+}
+
+impl EventWorld {
+    fn new(w: &World, names: Vec<String>) -> Self {
+        let mut locations: Vec<u8> = w.paths.iter().map(|(l, _, _)| *l).collect();
+        locations.sort_unstable();
+        locations.dedup();
+        EventWorld {
+            courses: locations.into_iter().filter_map(|l| Some((l, ssx3_ride::line::course(w, l)?))).collect(),
+            radars: w.radars.iter().cloned().collect(),
+            locations: names,
+            triggers: w.camera_triggers.iter().map(|(l, t)| (*l, camera::Triggers::new(t, 2))).filter(|(_, t)| !t.is_empty()).collect(),
+        }
+    }
+}
+
+/// The race moved to another event's location in place (the transport's
+/// event change, `section_event_ready` `0x22DF40`: the race setup's event
+/// the one streamed): its course, radar and camera triggers; the riders
+/// set up on it again (`Race::restarted`, the race's own random numbers
+/// kept) and the player put at the spawn point (`rider_spawn_point`,
+/// `0x123F38`, kind 3: the event's kind-2 record `spot`), at rest, with the
+/// camera started there. Whether it could: a location without a course
+/// stays put.
+pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: u32) -> bool {
+    let Some(course) = ride.events.courses.get(&location).cloned() else { return false };
+    ride.location = location;
+    ride.radar = ride.events.radars.get(&location).cloned();
+    ride.triggers = ride.events.triggers.get(&location).cloned();
+    ride.triggers_start.clone_from(&ride.triggers);
+    let rand = ride.race.rand;
+    ride.race.course = course;
+    let mut race = ride.race.restarted(&ride.world, if ride.free_ride { 0.0 } else { COUNTDOWN });
+    race.rand = rand;
+    ride.race = race;
+    if let Some((point, dir)) = ride.race.course.spot(spot) {
+        let r = &mut *ride;
+        r.race.reset_to_start(&r.world, 0, point, dir);
+    }
+    ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+    ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
+    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
+    ride.ups = ride.race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect();
+    ride.last = RaceEvents::default();
+    ride.transition = None;
+    ride.was_resetting = false;
+    ride.pilot = None;
+    let target = camera_target(ride, 0);
+    if let Some(c) = ride.camera.as_mut() {
+        c.restart(&target);
+        ride.cam_prev = (c.view, c.look);
+    }
+    true
+}
+
+/// `rider_spawn_point`'s kind 3 (`0x123F38`): the kind-2 start record by
+/// the event loaded: a course or the debug track id 1, the back country's
+/// the rider's slot (`Rider+0x86C`; the player's 0), a station's id 0.
+pub(crate) fn spawn_spot(event: u8) -> u32 {
+    match event {
+        14..=16 => 0,
+        17..=21 => 0,
+        _ => 1,
+    }
+}
+
+/// The world scripts reset and started anew (`wscriptman_reset`,
+/// `scripts_start`: state 10's enter), drawing on from the race's random
+/// numbers, with what they hid or moved put back in the collision.
+pub(crate) fn scripts_reset(ride: &mut Ride, scripts: &mut crate::world::WorldScripts) {
+    let mut rand = ride.race.rand;
+    scripts.scripts.restart(&mut rand, &mut ride.world);
+    ride.race.rand = rand;
 }
 
 pub fn chase_cam(feet: Vec3, facing: Vec3) -> (ChaseCam, Transform) {

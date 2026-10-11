@@ -27,6 +27,11 @@ pub struct Cine {
     /// their instances' rotation rows.
     pub marks: Vec<Option<(Vec3, f32, f32)>>,
     pub rows: Vec<Option<[Vec3; 3]>>,
+    /// Section 43's marks (`TRANSP`'s table: the transports' own).
+    pub transp: Vec<Option<(Vec3, f32, f32)>>,
+    /// Every location's table, as `marks` and `rows`, for the event the
+    /// race streams to.
+    pub tables: std::collections::HashMap<u8, Marks>,
     /// The set-up's mode (`0x535611`: 0 World Circuit, 1 Quick Play).
     pub mode: usize,
     /// The engine's cuts as the camera last took them.
@@ -127,7 +132,7 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_ride
         bound[k] = true;
         let fresh = cine.acting[k].as_ref().is_none_or(|x| (x.script, x.object) != (a.script, a.object));
         if fresh {
-            let (frame, angles) = ssx3_ride::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, places);
+            let (frame, angles) = ssx3_ride::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, a.own, places);
             cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, clip: None, flags: a.ext.flags, interface: None, puff: None });
         }
         let bank = cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
@@ -147,51 +152,19 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_ride
 
 impl Cine {
     /// The engine at the race's load: `scmaster.dat`'s counters, the event
-    /// `code`'s `scfilter<code>.dat` (`scriptengine_load_event_files`,
-    /// `0x2788C0`) and every script it names (`%08d.big`'s `.isb`), the
-    /// marks of `location`'s table; `characters` the riders' (you first).
-    pub fn load(extracted: &Path, code: Option<&str>, w: &World, location: u8, characters: &[usize], mode: usize) -> Cine {
+    /// `code`'s files ([`Self::load_event_files`]), every location's NIS
+    /// table's marks (`location`'s the race's, `transp`'s section 43's);
+    /// `characters` the riders' (you first).
+    pub fn load(extracted: &Path, code: Option<&str>, w: &World, location: u8, transp: Option<u8>, characters: &[usize], mode: usize) -> Cine {
         let dir = extracted.join("DATA/SCRIPTS/SCDAT.BIG/data/scripts");
         let mut lib = Library::default();
         if let Ok(m) = std::fs::read(dir.join("scmaster.dat")).map_err(|e| e.to_string()).and_then(|d| files::parse_master(&d).map_err(|e| e.to_string())) {
             lib.counts = m.iter().map(|e| e.count).collect();
             lib.scripts = vec![None; m.len()];
         }
-        if let Some(code) = code {
-            match std::fs::read(dir.join(format!("scfilter{code}.dat"))).map_err(|e| e.to_string()).and_then(|d| files::parse_filter(&d).map_err(|e| e.to_string())) {
-                Ok(f) => lib.filter = f,
-                Err(e) => warn!("the cinematics' filter for {code}: {e}"),
-            }
-        }
-        let wanted: Vec<usize> = lib.filter.situations.iter().flatten().map(|c| c.script as usize).collect();
-        for k in wanted {
-            if lib.scripts.get(k).is_some_and(Option::is_some) || k >= lib.scripts.len() {
-                continue;
-            }
-            match std::fs::read(dir.join(format!("{k:08}.big/scr{k:08}.isb"))).map_err(|e| e.to_string()).and_then(|d| files::parse_script(&d).map_err(|e| e.to_string())) {
-                Ok(s) => lib.scripts[k] = Some(std::sync::Arc::new(s)),
-                Err(e) => warn!("cinematic {k}: {e}"),
-            }
-        }
-        let table = w.nis_tables.iter().find(|(l, _)| *l == location).map(|(_, t)| t.clone()).unwrap_or_default();
-        let frames: Vec<Option<[[f32; 4]; 4]>> = table
-            .iter()
-            .map(|m| {
-                let (l, id) = (*m)?;
-                let inst = w.instances.iter().find(|(il, i)| *il == l && i.id == (l, id)).map(|(_, i)| i)?;
-                // The stored rows are a pure rotation; the port's carry the scale.
-                let s = if inst.scale != 0.0 { inst.scale } else { 1.0 };
-                let mut rows = inst.matrix;
-                for r in rows.iter_mut().take(3) {
-                    for v in r.iter_mut() {
-                        *v /= s;
-                    }
-                }
-                Some(rows)
-            })
-            .collect();
-        let marks = frames.iter().map(|f| f.map(mark_frame)).collect();
-        let rows = frames.iter().map(|f| f.map(|r| [0, 1, 2].map(|k| Vec3::new(r[k][0], r[k][1], r[k][2])))).collect();
+        let tables: std::collections::HashMap<u8, Marks> = w.nis_tables.iter().map(|(l, t)| (*l, table_marks(w, t))).collect();
+        let (marks, rows) = tables.get(&location).cloned().unwrap_or_default();
+        let transp = transp.and_then(|l| tables.get(&l)).map(|t| t.0.clone()).unwrap_or_default();
         let bit = |c: usize| 1u32 << c;
         let mut roles = [0u32; 21];
         if let Some(&you) = characters.first() {
@@ -203,10 +176,73 @@ impl Cine {
         for (k, &c) in characters.iter().take(6).enumerate() {
             roles[15 + k] = bit(c);
         }
-        // Each script's anim bank, loaded with it.
-        let banks = lib.scripts.iter().enumerate().filter(|(_, s)| s.is_some()).filter_map(|(k, _)| Some((k, std::fs::read(dir.join(format!("{k:08}.big/anm{k:08}.afl"))).ok()?))).collect();
-        Cine { nis: Nis::default(), lib, roles, marks, rows, mode, cuts_seen: 0, banks, acting: Vec::new() }
+        let mut cine = Cine { nis: Nis::default(), lib, roles, marks, rows, transp, tables, mode, cuts_seen: 0, banks: Default::default(), acting: Vec::new() };
+        if let Some(code) = code {
+            cine.load_event_files(extracted, code);
+        }
+        cine
     }
+
+    /// `scriptengine_load_event_files` (`0x2788C0`): the event `code`'s
+    /// `scfilter<code>.dat` and every script it names (`%08d.big`'s `.isb`,
+    /// with its anim bank, `anm<index>.afl`). The scripts already in stay
+    /// (the one playing among them: a transport's flight).
+    pub fn load_event_files(&mut self, extracted: &Path, code: &str) {
+        let dir = extracted.join("DATA/SCRIPTS/SCDAT.BIG/data/scripts");
+        let lib = &mut self.lib;
+        match std::fs::read(dir.join(format!("scfilter{code}.dat"))).map_err(|e| e.to_string()).and_then(|d| files::parse_filter(&d).map_err(|e| e.to_string())) {
+            Ok(f) => lib.filter = f,
+            Err(e) => warn!("the cinematics' filter for {code}: {e}"),
+        }
+        let wanted: Vec<usize> = lib.filter.situations.iter().flatten().map(|c| c.script as usize).collect();
+        for k in wanted {
+            if lib.scripts.get(k).is_some_and(Option::is_some) || k >= lib.scripts.len() {
+                continue;
+            }
+            match std::fs::read(dir.join(format!("{k:08}.big/scr{k:08}.isb"))).map_err(|e| e.to_string()).and_then(|d| files::parse_script(&d).map_err(|e| e.to_string())) {
+                Ok(s) => {
+                    lib.scripts[k] = Some(std::sync::Arc::new(s));
+                    if let Ok(bank) = std::fs::read(dir.join(format!("{k:08}.big/anm{k:08}.afl"))) {
+                        self.banks.insert(k, bank);
+                    }
+                }
+                Err(e) => warn!("cinematic {k}: {e}"),
+            }
+        }
+    }
+
+    /// The race event's marks those of `location`'s table (the event the
+    /// race streamed to).
+    pub fn set_location(&mut self, location: u8) {
+        (self.marks, self.rows) = self.tables.get(&location).cloned().unwrap_or_default();
+    }
+}
+
+/// A NIS table's marks as places, and their instances' rotation rows.
+pub type Marks = (Vec<Option<(Vec3, f32, f32)>>, Vec<Option<[Vec3; 3]>>);
+
+/// A location's NIS table (`.ssb` kind 20) as marks: each mark's instance's
+/// frame (`nis_mark_frame`, `0x27B830`).
+fn table_marks(w: &World, table: &ssx3_formats::world::nis::Marks) -> Marks {
+    let frames: Vec<Option<[[f32; 4]; 4]>> = table
+        .iter()
+        .map(|m| {
+            let (l, id) = (*m)?;
+            let inst = w.instances.iter().find(|(il, i)| *il == l && i.id == (l, id)).map(|(_, i)| i)?;
+            // The stored rows are a pure rotation; the port's carry the scale.
+            let s = if inst.scale != 0.0 { inst.scale } else { 1.0 };
+            let mut rows = inst.matrix;
+            for r in rows.iter_mut().take(3) {
+                for v in r.iter_mut() {
+                    *v /= s;
+                }
+            }
+            Some(rows)
+        })
+        .collect();
+    let marks = frames.iter().map(|f| f.map(mark_frame)).collect();
+    let rows = frames.iter().map(|f| f.map(|r| [0, 1, 2].map(|k| Vec3::new(r[k][0], r[k][1], r[k][2])))).collect();
+    (marks, rows)
 }
 
 /// Each racer's start as the cinematics' references take it
@@ -251,8 +287,14 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 
     fn queue_transport(&mut self, gondola: bool, departure: bool) {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp };
         c.nis.queue_transport(gondola, departure, self.players, &c.lib, &c.roles, self.clock, &places);
+    }
+
+    fn transport_arrive(&mut self) -> bool {
+        let c = &mut *self.cine;
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp };
+        c.nis.transport_arrive(&c.lib, &c.roles, self.clock, &places)
     }
 
     fn queue_intro(&mut self, which: u32) {
@@ -267,7 +309,7 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 
     fn start(&mut self, ch: usize, with_transition: bool, now: bool) -> u8 {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp };
         c.nis.start(ch, with_transition, now, &c.lib, &places)
     }
 
@@ -453,7 +495,7 @@ pub fn tool_play(calls: &mut Calls) {
     cine.nis.stop(0, true);
     cine.nis.queue(0, s, ssx3_ride::nis::flags::SKIPPABLE, c, false, &cine.lib, &cine.roles, calls.clock);
     cine.nis.prepare(0, &cine.lib, &cine.roles, calls.clock);
-    let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts };
+    let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts, transp: &cine.transp };
     let state = cine.nis.start(0, true, true, &cine.lib, &places);
     info!("SSX3_NIS: situation {s} cast {c:?}: state {state}");
 }

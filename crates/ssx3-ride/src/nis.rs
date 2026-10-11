@@ -393,10 +393,12 @@ impl Sequence {
                 self.state = SeqState::Running;
             }
             if self.state != SeqState::Ended {
-                if ended && self.looping {
-                    // A looping script starts its objects over (`0x273C90`):
-                    // none of the race's loop.
-                    self.time = 0.0;
+                if self.looping {
+                    // A looping script starts its objects over at its end
+                    // (`0x273C90`) and never ends (the transports' flights).
+                    if ended {
+                        self.time = 0.0;
+                    }
                     return steps;
                 }
                 if self.time + self.rate < len {
@@ -572,6 +574,12 @@ pub trait Places {
     fn mark_rows(&self, _index: usize) -> Option<[Vec3; 3]> {
         None
     }
+    /// Mark `index` of section 43's table (`TRANSP`, the transports' own
+    /// marks; `0x27B830` with the table of `0x481FD0` by section 0x2B),
+    /// as [`Places::mark`].
+    fn transp_mark(&self, _index: usize) -> Option<(Vec3, f32, f32)> {
+        None
+    }
 }
 
 /// The podium's places about mark 0 (references 0x14–0x16; `0x4D3170`,
@@ -658,6 +666,8 @@ pub struct WorldPlaces<'a> {
     pub world: &'a crate::collide::CollisionWorld,
     /// Each racer's start ([`start_frame`]), by racer.
     pub starts: &'a [(Vec3, f32, f32)],
+    /// Section 43's marks (`TRANSP`'s table), as `marks`.
+    pub transp: &'a [Option<(Vec3, f32, f32)>],
 }
 
 impl Places for WorldPlaces<'_> {
@@ -671,6 +681,10 @@ impl Places for WorldPlaces<'_> {
 
     fn mark_rows(&self, index: usize) -> Option<[Vec3; 3]> {
         *self.rows.get(index)?
+    }
+
+    fn transp_mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
+        *self.transp.get(index)?
     }
 
     /// The solid surfaces on the vertical 1 km up and down (the terrain
@@ -725,8 +739,10 @@ impl Frame {
 }
 
 /// A script camera's reference (`0x279E00` by the camera's byte `+0x20`):
-/// its place, roll, pitch and yaw.
-pub fn reference(kind: u8, places: &dyn Places) -> (Vec3, [f32; 3]) {
+/// its place, roll, pitch and yaw. `own` is the script header's byte
+/// (`0x27BD98`, [`ssx3_formats::nis::Header::own`]): 0x1D and 0x1E then
+/// take section 43's marks (the transports' flights).
+pub fn reference(kind: u8, own: bool, places: &dyn Places) -> (Vec3, [f32; 3]) {
     let none = (Vec3::ZERO, [0.0; 3]);
     // A mark, and whether it goes to the ground, from z less `drop`.
     let (mark, ground, drop) = match kind {
@@ -756,12 +772,11 @@ pub fn reference(kind: u8, places: &dyn Places) -> (Vec3, [f32; 3]) {
             };
             return (p, [0.0, pitch, yaw]);
         }
-        // The riders by role from 0x28 (`0x27B670`) aren't read. (The marks
-        // are the race event's table's; 0x1D/0x1E in a script whose header
-        // byte asks for section 43's table aren't.)
+        // The riders by role from 0x28 (`0x27B670`) aren't read.
         _ => return none,
     };
-    let Some((mut p, pitch, yaw)) = places.mark(mark) else { return none };
+    let found = if own && matches!(kind, 0x1D | 0x1E) { places.transp_mark(mark) } else { places.mark(mark) };
+    let Some((mut p, pitch, yaw)) = found else { return none };
     if ground {
         p.z -= drop;
         if let Some(z) = places.ground(p) {
@@ -792,9 +807,10 @@ impl ScriptCam {
     /// Its frame as it is activated (`0x27D698`, types 0–2): the camera's
     /// own place and turn (yaw about Z, pitch about Y, roll about X, from
     /// its bytes, degrees), then its reference's (yaw, pitch, roll and
-    /// place); the angles its own plus the reference's.
-    fn place(&mut self, ext: &CameraExt, places: &dyn Places) {
-        (self.frame, self.angles) = object_frame(ext.offset, ext.turn, ext.reference, places);
+    /// place); the angles its own plus the reference's. `own` the
+    /// script header's byte ([`reference`]).
+    fn place(&mut self, ext: &CameraExt, own: bool, places: &dyn Places) {
+        (self.frame, self.angles) = object_frame(ext.offset, ext.turn, ext.reference, own, places);
     }
 }
 
@@ -802,14 +818,15 @@ impl ScriptCam {
 /// reference (the cameras' `0x27D698`, the riders' `rider_actor_place`
 /// `0x27F720`): the own place, turned by the yaw about Z, the pitch about Y
 /// and the roll about X (degrees), then the reference's the same way; the
-/// angles (roll, pitch, yaw) the own plus the reference's.
-pub fn object_frame(offset: [f32; 3], turn: [f32; 3], kind: u8, places: &dyn Places) -> (Frame, [f32; 3]) {
+/// angles (roll, pitch, yaw) the own plus the reference's (`own_marks` the
+/// script header's byte, [`reference`]).
+pub fn object_frame(offset: [f32; 3], turn: [f32; 3], kind: u8, own_marks: bool, places: &dyn Places) -> (Frame, [f32; 3]) {
     let [yaw, pitch, roll] = turn.map(|a| a * DEG);
     let own = Frame::translation(Vec3::from(offset));
     let own = Frame::rotation(Vec3::Z, -yaw).then(&own);
     let own = Frame::rotation(Vec3::Y, pitch).then(&own);
     let own = Frame::rotation(Vec3::X, roll).then(&own);
-    let (p, [r_roll, r_pitch, r_yaw]) = reference(kind, places);
+    let (p, [r_roll, r_pitch, r_yaw]) = reference(kind, own_marks, places);
     let reff = Frame::translation(p);
     let reff = Frame::rotation(Vec3::Z, -r_yaw).then(&reff);
     let reff = Frame::rotation(Vec3::Y, r_pitch).then(&reff);
@@ -829,6 +846,8 @@ pub struct Actor {
     pub ext: ActorExt,
     pub clip: Option<ActorClip>,
     pub values: [f32; 6],
+    /// The script header's byte ([`reference`]).
+    pub own: bool,
 }
 
 /// A live clip of an actor (`0x273588`'s record): the clip (the `value`-th
@@ -918,6 +937,9 @@ pub struct Player {
     autostart: u8,
     /// `+0xBC`: the next entry ready, if any.
     next: Option<usize>,
+    /// `+0xC0`: the entry a skip ahead aims at (`0x2763F8`), from the
+    /// first.
+    skip_to: usize,
     /// `+0xC4`: paused while above 0.
     pause: i32,
     /// `+0xC8`: a skip under way.
@@ -1224,6 +1246,116 @@ impl Nis {
         }
     }
 
+    /// `nis_transport_arrive` (`0x27A718`): channel 1 moved on past the
+    /// transport's departure, its transition and its flight, by the
+    /// situation playing (0xC, 0x12 by three entries; 0xD, 0x13 by two;
+    /// 0xE, 0x14 by one; otherwise none), the flight's end transition
+    /// first (`0x278D98` → [`Self::skip_ahead`] with it); whether it moved.
+    pub fn transport_arrive(&mut self, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) -> bool {
+        let n = match self.situation(1, 0) {
+            0xC | 0x12 => 3,
+            0xD | 0x13 => 2,
+            0xE | 0x14 => 1,
+            _ => 0,
+        };
+        self.skip_ahead(1, n, true, lib, roles, clock, places);
+        n != 0
+    }
+
+    /// `nis_player_skip_ahead` (`0x2763F8(player, n, with_end)`): the aim
+    /// (`+0xC0`) moved on by `n` entries, no nearer than the next. Playing:
+    /// a next before the aim is let go and the next found from the aim;
+    /// frozen, nothing more; with `with_end` the script playing's end
+    /// transition first (`0x2776A8`: while it runs the player waits, then
+    /// moves on); then on to the next, or with none stopped. Not playing:
+    /// the entries before the aim dropped and the player readied again
+    /// (`0x275F98` with its `+0xB4`), or with none left stopped. Its state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn skip_ahead(&mut self, ch: usize, n: usize, with_end: bool, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) -> u8 {
+        let p = &mut self.players[ch];
+        let mut aim = p.skip_to + n;
+        if aim == p.skip_to {
+            return p.state;
+        }
+        if let Some(next) = p.next {
+            aim = aim.max(next);
+        }
+        if p.state == 3 {
+            p.skip_to = aim;
+            if p.next.is_some_and(|next| next >= 1 && next < aim) {
+                // The next's script let go (the port keeps the library's),
+                // the absolute pause off, the next found from the aim.
+                p.next = None;
+                if p.frozen {
+                    p.frozen = false;
+                    if let Some(s) = p.seq.as_mut() {
+                        s.hold = (s.hold - 1).max(0);
+                    }
+                }
+                p.next = Self::find(p, aim, false, lib, roles, clock);
+            }
+            if self.players[ch].frozen {
+                return 3;
+            }
+            if with_end && self.end_transition(ch) {
+                return self.players[ch].state;
+            }
+            if self.players[ch].next.is_some() {
+                self.advance_or_freeze(ch, lib, roles, clock, places);
+                return self.players[ch].state;
+            }
+        } else {
+            p.skip_to = 0;
+            if aim < p.queue.len() {
+                p.queue.drain(..aim);
+                p.next = None;
+                let was = p.state;
+                p.state = 0;
+                if was != 0 {
+                    let autostart = p.autostart;
+                    self.prepare(ch, lib, roles, clock);
+                    self.players[ch].autostart = autostart;
+                }
+                return self.players[ch].state;
+            }
+        }
+        self.stop(ch, true);
+        self.players[ch].state
+    }
+
+    /// `nis_player_end_transition` (`0x2776A8`): unless one runs already,
+    /// the playing script's end transition (its header's): kinds 1–6 the
+    /// view's transition (the port's plain fade, as the start's), the
+    /// player waiting in + hold frames without holding its script (kind 7,
+    /// the script's own fade, isn't drawn and doesn't wait); whether the
+    /// player waits. One running: still waiting unless it holds the script
+    /// (then stopped, and not).
+    fn end_transition(&mut self, ch: usize) -> bool {
+        let p = &mut self.players[ch];
+        if p.start_wait {
+            if !p.start_held {
+                return true;
+            }
+            self.fade = None;
+            return false;
+        }
+        let Some(tr) = p.seq.as_ref().and_then(|s| s.script.header).map(|h| h.end) else { return false };
+        if !tr.lasts() || tr.kind == 7 {
+            return false;
+        }
+        if tr.kind == 0 || tr.kind > 6 {
+            return false;
+        }
+        self.fade = Some(Fade { t: 0.0, fade_in: f32::from(tr.fade_in) * FRAME, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1 });
+        let p = &mut self.players[ch];
+        p.start_frames = i32::from(tr.fade_in) + i32::from(tr.hold);
+        if p.start_frames > 0 {
+            p.start_held = false;
+            p.start_wait = true;
+        }
+        p.start_wait
+    }
+
     /// `0x278B10`: the skip's debounce (`+0x554`) set (the finish's leave
     /// sets 1).
     pub fn set_skip_debounce(&mut self, n: i32) {
@@ -1404,6 +1536,11 @@ impl Nis {
                     if p.seq.as_ref().is_some_and(|s| s.state == SeqState::Made) {
                         self.run_first_tick(ch, places);
                     }
+                } else if p.start_frames == 0 {
+                    // An end transition's wait over (`0x2776A8` holds no
+                    // script): on at once.
+                    self.advance_or_freeze(ch, lib, roles, clock, places);
+                    return;
                 }
             }
             let p = &mut self.players[ch];
@@ -1462,6 +1599,7 @@ impl Nis {
         };
         p.skip = 0;
         p.queue.drain(..next);
+        p.skip_to = p.skip_to.saturating_sub(next);
         p.next = None;
         let had = p.seq.take().is_some();
         if had {
@@ -1618,12 +1756,13 @@ impl Nis {
         let Some((k, o)) = found else { return };
         if self.cams[cam].object != Some(k) {
             let ext = CameraExt::parse(&o.ext).expect("checked above");
+            let own = seq.script.header.is_some_and(|h| h.own != 0);
             self.deactivate(cam);
             // `0x27D578`: weight 1, placed, pushed on the script controller.
             let c = &mut self.cams[cam];
             c.object = Some(k);
             c.weight = 1.0;
-            c.place(&ext, places);
+            c.place(&ext, own, places);
             self.stack.insert(0, cam);
             self.cuts += 1;
         }
@@ -1757,7 +1896,7 @@ impl Nis {
                 for (i, v) in values.iter_mut().enumerate() {
                     *v = seq.value(k, 3 + i);
                 }
-                Some(Actor { script: seq.id, object: k, ext, clip, values })
+                Some(Actor { script: seq.id, object: k, ext, clip, values, own: seq.script.header.is_some_and(|h| h.own != 0) })
             })
             .collect()
     }
@@ -1988,7 +2127,7 @@ mod tests {
 
     #[test]
     fn the_podium_places_turn_with_mark_zero() {
-        let (p, a) = reference(0x15, &Podium);
+        let (p, a) = reference(0x15, false, &Podium);
         // (−20, −275, 280) through the rows: −20 y, +275 x.
         assert!((p - Vec3::new(1275.0, -20.0, 280.0)).length() < 1e-3, "{p}");
         assert_eq!(a, [0.0, 0.0, std::f32::consts::FRAC_PI_2]);
@@ -2078,6 +2217,95 @@ mod tests {
         let mut cast = roles;
         cast[0] = 1 << 3;
         assert_eq!(lib.choose(5, &cast, &mut clock), Some(2));
+    }
+
+    /// A course's transports (`ARA1`'s filter): no departure (12), the
+    /// helicopter's transition (13, 120 frames) and its flight (14, 600
+    /// frames, looping), each ending with a black fade (in 30, out 30), and
+    /// an arrival (16).
+    fn transport_library() -> Library {
+        let none = [0u16; 21];
+        let mut filter = Filter { situations: vec![Vec::new(); 17] };
+        filter.situations[13] = vec![Candidate { script: 0, cast: none }];
+        filter.situations[14] = vec![Candidate { script: 1, cast: none }];
+        filter.situations[16] = vec![Candidate { script: 2, cast: none }];
+        let fade = Transition { kind: 1, colour: 0, fade_in: 0, hold: 0, fade_out: 60 };
+        let end = Transition { kind: 1, colour: 0, fade_in: 30, hold: 0, fade_out: 30 };
+        let with_end = |len, start| {
+            let s = script(len, start);
+            let mut s = (*s).clone();
+            s.header = s.header.map(|h| Header { end, own: 1, ..h });
+            Arc::new(s)
+        };
+        Library { counts: vec![0; 3], filter, scripts: vec![Some(with_end(120, fade)), Some(with_end(600, fade)), Some(script(50, fade))] }
+    }
+
+    #[test]
+    fn the_transport_flies_until_the_event_is_in_then_fades_out() {
+        let lib = transport_library();
+        let mut clock = Rand::seeded(1);
+        let roles = [0u32; 21];
+        let mut nis = Nis::default();
+        // The helicopter's departure: 0xC has no script on a course, so the
+        // transition (0xD) plays at once, then the flight loops.
+        assert_eq!(nis.queue_transport(false, true, 1, &lib, &roles, &mut clock, &Flat), 3);
+        assert_eq!((nis.situation(1, 0), nis.count(1)), (0xD, 2));
+        for _ in 0..121 {
+            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        }
+        assert_eq!((nis.situation(1, 0), nis.status(1)), (0xE, 1));
+        for _ in 0..1500 {
+            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        }
+        assert_eq!(nis.situation(1, 0), 0xE, "the flight loops");
+        // The event in: the flight's end transition, 30 frames, then the
+        // player stops (no arrival queued).
+        assert!(nis.transport_arrive(&lib, &roles, &mut clock, &Flat));
+        assert_eq!(nis.fade.map(|f| (f.fade_in, f.fade_out)), Some((0.5, 0.5)));
+        assert_eq!(nis.status(1), 2);
+        for _ in 0..29 {
+            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        }
+        assert_eq!(nis.status(1), 5);
+        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        assert_eq!(nis.status(1), 0);
+        // With the arrival queued (the back country's, 0x10), the fade's end
+        // goes on to it instead.
+        let mut nis = Nis::default();
+        nis.queue_transport(false, true, 1, &lib, &roles, &mut clock, &Flat);
+        for _ in 0..121 {
+            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        }
+        nis.queue(1, 0x10, flags::SKIPPABLE | flags::PASSED_OVER, [-1; 3], false, &lib, &roles, &mut clock);
+        assert!(nis.transport_arrive(&lib, &roles, &mut clock, &Flat));
+        for _ in 0..30 {
+            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        }
+        assert_eq!(nis.situation(1, 0), 0x10);
+        // Under the fade's second half the wait stays (status 5), then plays.
+        for _ in 0..31 {
+            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        }
+        assert_eq!((nis.situation(1, 0), nis.status(1)), (0x10, 1));
+    }
+
+    #[test]
+    fn a_flight_takes_its_camera_from_section_43s_marks() {
+        struct Transp;
+        impl Places for Transp {
+            fn mark(&self, _: usize) -> Option<(Vec3, f32, f32)> {
+                Some((Vec3::ZERO, 0.0, 0.0))
+            }
+            fn transp_mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
+                (index == 5).then_some((Vec3::new(1.0, 2.0, 3.0), 0.0, 0.0))
+            }
+            fn ground(&self, _: Vec3) -> Option<f32> {
+                None
+            }
+        }
+        assert_eq!(reference(0x1D, true, &Transp).0, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(reference(0x1D, false, &Transp).0, Vec3::ZERO);
+        assert_eq!(reference(0x1E, true, &Transp).0, Vec3::ZERO);
     }
 
     #[test]
@@ -2199,7 +2427,7 @@ mod tests {
                 (role == 15).then_some((Vec3::new(100.0, 0.0, 0.0), 0.0, std::f32::consts::FRAC_PI_2))
             }
         }
-        let (frame, angles) = object_frame([10.0, 0.0, 0.0], [0.0; 3], 13, &Starts);
+        let (frame, angles) = object_frame([10.0, 0.0, 0.0], [0.0; 3], 13, false, &Starts);
         assert!((frame.point(Vec3::ZERO) - Vec3::new(100.0, 10.0, 0.0)).length() < 1e-4, "{:?}", frame.point(Vec3::ZERO));
         assert_eq!(angles[2], std::f32::consts::FRAC_PI_2);
     }

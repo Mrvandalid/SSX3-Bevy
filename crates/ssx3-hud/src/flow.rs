@@ -51,12 +51,28 @@ pub enum Event {
     /// and the Mission interface's `+0x10`, 1) and its motion reset
     /// (`rider_reset_motion`), in free ride (the race reset just before).
     Teleport,
-    /// State 14 going to another event than the one raced (its phase 2:
-    /// the transport's cinematic on channel 1, `0x27A588`, then the event's
-    /// sections streamed in, `section_stream_event(…, 7)`, and free ride
-    /// there): the port leaves for free ride on that event's course and
-    /// arrives as state 15 does ([`Flow::arrive`]; `docs/deviations.md`).
-    Transport(u8),
+    /// State 14 going to another event than the one raced, its phase 2 once
+    /// the transport's flight plays: the section manager's relocation
+    /// (`+0x1C8`) set and the event's sections streamed in
+    /// (`section_stream_event(…, event, 7)`), which begins the event change
+    /// ([`Flow::event_ready`] next).
+    StreamEvent(u8),
+    /// `section_event_ready` (`0x22DF40`): the race setup's event the one
+    /// streaming (`+0x1BC`), committed; the start sequence's begin loads its
+    /// cinematics (`scriptengine_load_event_files`, `0x2788C0`).
+    EventReady(u8),
+    /// State 11's phase 0, the event's sections in: the stream asked for
+    /// the player's spawn point (`rider_spawn_point`, `0x123F38`) in the
+    /// view slot its camera doesn't use, radius 45,000 (gp−0x5170; the
+    /// view on, `zones_view_set`).
+    StreamArrival,
+    /// State 11's phase 1: the relocation over (`+0x1C8` cleared) and the
+    /// event loaded (`section_load_event(…, event, 7)`: activated).
+    LoadEvent,
+    /// State 10 entered from the event change (`gamestate_start_enter`'s
+    /// `wscriptman_reset` and `scripts_start`: the world's scripts reset
+    /// and started), which the race's load leaves fresh.
+    ScriptsReset,
     /// `section_enter_event` (`0x22D6B8`) took the player into the event
     /// raced, of this kind and type (NewRace's), and asked state 1 with
     /// parameter 1: the port leaves free ride for the event's race
@@ -79,6 +95,15 @@ pub struct Status {
     /// There are AI riders: the set-up's phase 3 sets the AI on (`+0x8C`,
     /// `+0x14`).
     pub ai: bool,
+    /// The section manager's relocation (`+0x1C8`): the transport's.
+    pub relocating: bool,
+    /// The event loaded's sections all in (`section_event_in(+0x1BC)`,
+    /// `0x22D268`).
+    pub event_in: bool,
+    /// The arrival's view streamed in: its loaded radius over every loaded
+    /// location (`zones_view_radius_all`) at least 20,000 (gp−0x516C), and
+    /// the view's camera controller idle.
+    pub arrival_in: bool,
 }
 
 /// The script engine's cinematics as the race's states call on them
@@ -125,6 +150,11 @@ pub trait Cinematics {
     /// `nis_queue_transport` (`0x27A588`): the transport's departure and
     /// flight on channel 1 (the helicopter's, or `gondola`'s), started.
     fn queue_transport(&mut self, _gondola: bool, _departure: bool) {}
+    /// `nis_transport_arrive` (`0x27A718`): channel 1 on past the flight
+    /// (its end transition first); whether it was flying.
+    fn transport_arrive(&mut self) -> bool {
+        false
+    }
 }
 
 /// No cinematics: every channel idle.
@@ -187,9 +217,15 @@ pub struct Flow {
     /// gp−0x1F34: the event the transport map chose (state 14 with
     /// parameter 1 takes it).
     transport_event: i32,
-    /// Arrived by the port's transport ([`Event::Transport`]): state 10
+    /// Arrived by the port's reload of an event (the transport from a race
+    /// the port can't put away in place, [`Event::StreamEvent`]): state 10
     /// goes on to state 15 (`docs/deviations.md`).
     pub arrive: bool,
+    /// The side state (`+0x204`): state 10's start sequence beside the
+    /// current state (`gamestate_start_side_begin` `0x234E18`, its tick
+    /// `0x234F58`), and one requested (`+0x208`).
+    side: Option<Side>,
+    side_requested: bool,
     /// What the flow asked of the game since last taken.
     pub events: Vec<Event>,
 }
@@ -203,18 +239,64 @@ impl Default for Flow {
 /// State 14's `+0x18` when it goes nowhere.
 const NO_EVENT: i32 = 23;
 
+/// State 10's start sequence as the side state: its phase (`+0x10`), its
+/// ticks (`+0x18`) and whether the back country's player event plays its
+/// intro (`+0x14`).
+#[derive(Debug, Clone, Copy, Default)]
+struct Side {
+    phase: u8,
+    ticks: i32,
+    intro: bool,
+}
+
+/// The back country's events (14–16).
+fn back_country(event: i32) -> bool {
+    (14..=16).contains(&event)
+}
+
 impl Flow {
     /// The race's states as the load leaves them: its start sequence run
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, events: Vec::new() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, events: Vec::new() }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
     /// −1 none).
     fn current_event(&self) -> i32 {
         self.overlays.info.event_id
+    }
+
+    /// `section_event_ready` (`0x22DF40`, from `section_tick`'s event
+    /// change): state 11 at once, the race setup's event the one loaded
+    /// (`+0x1BC`), committed ([`Event::EventReady`]), and state 10's start
+    /// sequence asked for as the side state
+    /// (`gamemodule_request_side_state`).
+    pub fn event_ready(&mut self, event: u8, race: &Status, nis: &mut dyn Cinematics) {
+        self.set_state(11, 0, true, race, nis);
+        self.overlays.info.event_id = i32::from(event);
+        self.events.push(Event::EventReady(event));
+        self.side_requested = true;
+    }
+
+    /// `section_change_restart` (`0x22DFE0`): the event change over, state
+    /// 10 (not at once). (The riders' manager's `+0x2C`(3) only with the
+    /// section manager's `+0x1CC`, which only `0x22E108`, uncalled, sets.)
+    pub fn section_restart(&mut self) {
+        self.request = Some((10, 0));
+    }
+
+    /// `gamemodule_side_state_done` (`0x22DFC0`): no side state, or its
+    /// sequence at its end (phase 5).
+    pub fn side_done(&self) -> bool {
+        self.side.is_none_or(|s| s.phase >= 5)
+    }
+
+    /// The state step alone, as the GameModule runs it while a blocking load
+    /// holds the race (`0x2306A8`).
+    pub fn step_held(&mut self, race: &Status, nis: &mut dyn Cinematics) {
+        self.step(race, nis);
     }
 
     /// Native 68's game states (`native_stream_zone`, `0x301F38`, a
@@ -395,10 +477,74 @@ impl Flow {
         if !(self.state == 3 && self.request.is_some()) {
             self.state_tick(race, nis);
         }
+        // A requested side state begins, and a side state ticks each step.
+        if std::mem::take(&mut self.side_requested) {
+            self.side_begin(nis);
+        }
+        if self.side.is_some() {
+            self.side_tick(race, nis);
+        }
         if let Some((state, param)) = self.request.take() {
             self.leave(nis);
+            // The side state that becomes the current state is no longer
+            // the side state.
+            if state == 10 {
+                self.side = None;
+            }
+            let from = self.state;
             self.enter(state, param, nis);
+            if state == 10 && from == 11 {
+                self.events.push(Event::ScriptsReset);
+            }
         }
+    }
+
+    /// `gamestate_start_side_begin` (`0x234E18`): the ticks 0, channel 0
+    /// stopped, the cinematics' lists reset and the event's files loaded
+    /// (the game's, with [`Event::EventReady`]), the riders' placement
+    /// begun; in World Circuit the back country's player event's intro
+    /// (`player_event_new`, unread: taken as none), else Quick Play's intro
+    /// queued (`0x27A820(0)`); phase 0.
+    fn side_begin(&mut self, nis: &mut dyn Cinematics) {
+        nis.stop(0);
+        if self.overlays.info.mode != 0 {
+            nis.queue_intro(0);
+        }
+        self.side = Some(Side::default());
+    }
+
+    /// `gamestate_start_side_tick` (`0x234F58`), by its phase: 0 once the
+    /// files are in (the port's at once), channel 0 readied; without the
+    /// intro, a relocation into the back country queues the arrival (0x10,
+    /// 0x11, flags 3) on channel 1; 1 once neither channel loads; 2 the
+    /// riders placed (World Circuit's free ride and an event without AI
+    /// riders on at once; the AI's placement is the race's, which the port
+    /// sets up at its load); 3 the riders ready; 4 the intro's 180 ticks;
+    /// 5 done.
+    fn side_tick(&mut self, race: &Status, nis: &mut dyn Cinematics) {
+        let Some(mut side) = self.side else { return };
+        side.ticks += 1;
+        let event = self.current_event();
+        match side.phase {
+            0 => {
+                nis.prepare(0);
+                if !side.intro && race.relocating && back_country(event) {
+                    nis.queue(1, 0x10, 3);
+                    nis.queue(1, 0x11, 3);
+                }
+                side.phase = 1;
+            }
+            1 => {
+                if nis.load_state(0) != 1 && nis.load_state(1) != 1 {
+                    side.phase = 2;
+                }
+            }
+            2 => side.phase = 3,
+            3 => side.phase = 4,
+            4 if !side.intro || side.ticks >= 180 => side.phase = 5,
+            _ => {}
+        }
+        self.side = Some(side);
     }
 
     fn enter(&mut self, state: u8, param: u32, nis: &mut dyn Cinematics) {
@@ -445,6 +591,7 @@ impl Flow {
             7 => 14,
             12 => 7,
             13 => 1,
+            11 => 10,
             14 => 4,
             15 => 10,
             _ => 0,
@@ -566,6 +713,10 @@ impl Flow {
                     _ => {}
                 }
             }
+            // `gamestate_freeride_enter` (`0x236778`): the back end's mode 0,
+            // the replay reset, World Circuit's rider slot flags cleared
+            // (none the port keeps); phase 0.
+            11 => self.phase = 0,
             // `gamestate_teleport_enter` (`0x235F30`): the mission stopped,
             // free ride's game mode (`gamemode_select(…, 12)`), the race
             // reset (`0x230170`), the player at the event's transport spot,
@@ -693,6 +844,32 @@ impl Flow {
             14 => self.transport_tick(nis),
             // `gamestate_teleport_tick` (`0x236070`): state 1, parameter 0.
             15 => self.request = Some((1, 0)),
+            11 => self.freeride_tick(race, nis),
+            _ => {}
+        }
+    }
+
+    /// `gamestate_freeride_tick` (`0x236838`), with the transport's
+    /// relocation (`+0x1C8`): phase 0 once the event's sections are in
+    /// (`0x22D268`), the stream asked for the arrival
+    /// ([`Event::StreamArrival`]); phase 1 once that is in and the
+    /// cinematic doesn't wait on its start transition (`0x278FC0`): the
+    /// transport on past its flight (`0x27A718`), the relocation over and
+    /// the event loaded ([`Event::LoadEvent`]), phase 2.
+    fn freeride_tick(&mut self, race: &Status, nis: &mut dyn Cinematics) {
+        if !race.relocating {
+            return;
+        }
+        match self.phase {
+            0 if race.event_in => {
+                self.events.push(Event::StreamArrival);
+                self.phase = 1;
+            }
+            1 if race.arrival_in && !nis.waiting() => {
+                nis.transport_arrive();
+                self.events.push(Event::LoadEvent);
+                self.phase = 2;
+            }
             _ => {}
         }
     }
@@ -700,7 +877,6 @@ impl Flow {
     /// `gamestate_transport_tick` (`0x2362F0`), by its phase (`+0x10`).
     fn transport_tick(&mut self, nis: &mut dyn Cinematics) {
         let (event_id, kind, mode) = (self.overlays.info.event_id, self.overlays.info.kind, self.overlays.info.mode);
-        let back_country = |e: i32| (14..=16).contains(&e);
         match self.phase {
             // Once channel 1 is idle or at its end: parameter 0 the lodge
             // (31, `98enterlodge`), 2 the transport map (0x21; its mode 3
@@ -757,20 +933,39 @@ impl Flow {
                 if back_country(self.target) && mode == 0 {
                     self.done = false;
                 }
+                // `nis_queue_transport`: the gondola between the peaks, the
+                // helicopter to or from the back country.
+                nis.queue_transport(!back_country(event_id) && !back_country(self.target), true);
                 self.phase = 2;
             }
-            // Parameter 0 goes on (state 4). Else the game waits on the
-            // transport's cinematic and streams the event in
-            // (`section_stream_event(…, 7)`, the section manager's
-            // `+0x1C8`); the port goes there instead.
+            // Parameter 0 goes on (state 4). Else on channel 1's first
+            // entry: the transition (0xD, 0x13) sets the loading text's bit
+            // 0 (not drawn by the port) and waits; the flight (0xE, 0x14)
+            // with `+0x08` set streams the event in (`+0x1C` cleared,
+            // [`Event::StreamEvent`]) and goes to phase 3, else sets
+            // `+0x08` and `+0x1C` and streams on the next tick.
             2 => {
-                self.phase = 3;
                 if self.param == 0 {
+                    self.phase = 3;
                     self.request = Some((self.next, self.next_param));
-                } else if let Ok(e) = u8::try_from(self.target) {
-                    self.events.push(Event::Transport(e));
+                    return;
                 }
+                if !matches!(nis.situation(1, 0), 0xE | 0x14) {
+                    return;
+                }
+                if !self.done {
+                    self.done = true;
+                    self.wait = true;
+                    return;
+                }
+                self.wait = false;
+                if let Ok(e) = u8::try_from(self.target) {
+                    self.events.push(Event::StreamEvent(e));
+                }
+                self.phase = 3;
             }
+            // Phase 3 does nothing: the stream's event change moves the game
+            // on (`section_tick`, [`Flow::event_ready`]).
             _ => {}
         }
     }
@@ -1024,6 +1219,103 @@ mod tests {
         }
     }
 
+    /// The transport's cinematics as far as the flow asks: the flight on
+    /// channel 1 from `queue_transport` until `transport_arrive`.
+    #[derive(Default)]
+    struct Flights {
+        queued: Option<bool>,
+        flying: bool,
+    }
+
+    impl Cinematics for Flights {
+        fn queue_intro(&mut self, _: u32) {}
+        fn prepare(&mut self, _: usize) {}
+        fn start(&mut self, _: usize, _: bool, _: bool) -> u8 {
+            0
+        }
+        fn stop(&mut self, _: usize) {}
+        fn status(&self, ch: usize) -> u8 {
+            u8::from(ch == 1 && self.flying)
+        }
+        fn situation(&self, ch: usize, _: usize) -> u32 {
+            if ch == 1 && self.flying { 0xE } else { 28 }
+        }
+        fn load_state(&self, _: usize) -> u8 {
+            0
+        }
+        fn waiting(&self) -> bool {
+            false
+        }
+        fn playing(&self) -> bool {
+            self.flying
+        }
+        fn pause(&mut self, _: usize, _: bool) {}
+        fn count(&self, _: usize) -> usize {
+            0
+        }
+        fn letterbox_off(&mut self) {}
+        fn skip_debounce(&mut self, _: i32) {}
+        fn queue_transport(&mut self, gondola: bool, _: bool) {
+            self.queued = Some(gondola);
+            self.flying = true;
+        }
+        fn transport_arrive(&mut self) -> bool {
+            std::mem::take(&mut self.flying)
+        }
+    }
+
+    #[test]
+    fn the_transport_streams_the_next_event_in_place() {
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, kind: 4, event_type: 12, event_id: 14, ..info() };
+        let mut nis = Flights::default();
+        let mut race = Status::default();
+        f.state = 4;
+        // From the back country's Happiness (14) to Snow Jam (0): the map's
+        // choice, state 14 with parameter 1.
+        f.transport_event = 0;
+        f.request = Some((14, 1));
+        for _ in 0..3 {
+            f.step(&race, &mut nis);
+        }
+        // Phase 1 queued the helicopter's flight (to or from the back
+        // country); phase 2 streams once it flies.
+        assert_eq!(nis.queued, Some(false));
+        f.step(&race, &mut nis);
+        assert_eq!(f.events, [Event::StreamEvent(0)]);
+        f.events.clear();
+        race.relocating = true;
+        // The section tick's event change: state 11, the start sequence
+        // beside it.
+        f.event_ready(0, &race, &mut nis);
+        assert_eq!((f.state, f.overlays.info.event_id), (11, 0));
+        assert_eq!(f.events, [Event::EventReady(0)]);
+        f.events.clear();
+        f.step(&race, &mut nis);
+        assert!(f.events.is_empty() && !f.side_done());
+        race.event_in = true;
+        f.step(&race, &mut nis);
+        assert_eq!(f.events, [Event::StreamArrival]);
+        f.events.clear();
+        race.arrival_in = true;
+        f.step(&race, &mut nis);
+        assert_eq!(f.events, [Event::LoadEvent]);
+        assert!(!nis.flying);
+        race.relocating = false;
+        for _ in 0..4 {
+            f.step(&race, &mut nis);
+        }
+        assert!(f.side_done());
+        // The change's restart: state 10, its scripts reset, then free ride
+        // on Snow Jam (state 4) once channel 1 is idle.
+        f.events.clear();
+        f.section_restart();
+        f.step(&race, &mut nis);
+        assert_eq!((f.state, f.events.as_slice()), (10, &[Event::ScriptsReset][..]));
+        f.step(&race, &mut nis);
+        assert_eq!(f.state, 4);
+    }
+
     fn drawn(f: &mut Flow, ctx: &Ctx) -> usize {
         let mut out = ui::Output::default();
         f.overlays.draw(ctx, &mut out);
@@ -1216,8 +1508,10 @@ mod tests {
         f.events.clear();
         f.tick(&ctx, &NEXT, false, &idle);
         run(&mut f, &ctx, 5, &idle);
-        assert_eq!(f.events, [Event::Transport(0)]);
-        assert_eq!((f.state, f.param), (14, 1));
+        // State 14 waits for the transport's flight (none without the
+        // cinematics) to stream Snow Jam in.
+        assert!(f.events.is_empty());
+        assert_eq!((f.state, f.param, f.phase, f.target), (14, 1, 2, 0));
         assert!(!f.overlays.paused() && !f.overlays.showing(0x21) && !f.overlays.showing(3));
     }
 
@@ -1248,7 +1542,7 @@ mod tests {
         f.events.clear();
         f.tick(&ctx, &NEXT, false, &idle);
         run(&mut f, &ctx, 5, &idle);
-        assert_eq!(f.events, [Event::Transport(15)]);
+        assert_eq!((f.state, f.phase, f.target), (14, 2, 15));
         // Started there once: no popup, on to the modes.
         let mut f = Flow::new(Overlays::default());
         f.overlays.info = RaceInfo { mode: 0, kind: 4, event_type: 12, event_id: 14, ..info() };

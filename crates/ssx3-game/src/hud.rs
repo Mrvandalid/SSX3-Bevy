@@ -452,9 +452,33 @@ pub fn tick(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
+    mut stream: Option<ResMut<crate::stream::WorldStream>>,
 ) {
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
+    let mut setup = setup;
+    // Held by a blocking load (the event change's), the GameModule runs its
+    // state step alone (`0x2306A8`): nothing else of the race or the HUD.
+    if stream.as_ref().is_some_and(|s| s.held) {
+        let Some(stream) = stream.as_deref_mut() else { return };
+        let status = change_status(stream, ssx3_hud::flow::Status::default());
+        let r = &mut *ride;
+        let starts = crate::nis::starts(&r.race);
+        let players = r.race.racers.iter().filter(|x| matches!(x.control, ssx3_ride::race::Control::Player)).count();
+        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, finish: None, players };
+        for c in std::mem::take(&mut stream.streaming.changes) {
+            section_change(&mut hud.flow, c, &status, &mut calls);
+        }
+        hud.flow.step_held(&status, &mut calls);
+        stream.streaming.side_done = hud.flow.side_done();
+        for e in std::mem::take(&mut hud.flow.events) {
+            if !in_place(&e, &mut ride, hud, Some(&mut *stream), scripts.as_deref_mut(), setup.as_deref_mut(), &args, &mut commands) {
+                debug!("held: {e:?} left for the next tick");
+                hud.flow.events.push(e);
+            }
+        }
+        return;
+    }
     hud.ticks += 1;
     // The UI input: the directions repeat while held (the first tick, 24
     // on, then every 12), the buttons on a press.
@@ -532,7 +556,11 @@ pub fn tick(
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai };
+    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, ..Default::default() };
+    let status = match stream.as_deref_mut() {
+        Some(s) => change_status(s, status),
+        None => status,
+    };
     // The riders past the line this step (`rider_finish`, `0x125108`, and
     // its `0x238230`): each submitted (`score_submit`), unless the event's id
     // is above 0x10, which enters a human player's run in the records; the
@@ -633,7 +661,17 @@ pub fn tick(
         // chosen, one view.
         let o = &mut hud.flow.overlays;
         (o.options, o.cameras, o.views) = (career.options, choices.0.0, 1);
+        // The section tick's event change, before the state step
+        // (`gamemodule_tick`: the world's tick, `section_tick`, the game).
+        if let Some(s) = stream.as_deref_mut() {
+            for c in std::mem::take(&mut s.streaming.changes) {
+                section_change(&mut hud.flow, c, &status, &mut calls);
+            }
+        }
         hud.flow.tick_with(&ctx, &input, pressed[0], &status, &mut calls);
+        if let Some(s) = stream.as_deref_mut() {
+            s.streaming.side_done = hud.flow.side_done();
+        }
         // A tool's (`SSX3_NIS=situation[:a,b,c]`): that situation played on
         // channel 0 as the race starts (state 4), its roles 0–2 cast with
         // racers a, b, c (default 0, 1, 2), to look at a cinematic the race
@@ -685,8 +723,10 @@ pub fn tick(
             None => warn!("the map: no picture {}", file.display()),
         }
     }
-    let mut setup = setup;
     for e in std::mem::take(&mut hud.flow.events) {
+        if in_place(&e, &mut ride, hud, stream.as_deref_mut(), scripts.as_deref_mut(), setup.as_deref_mut(), &args, &mut commands) {
+            continue;
+        }
         match e {
             // The race set up again (`0x230170`): the HUD's message 7 (the
             // big message off), the player's trick messages gone with its
@@ -750,12 +790,17 @@ pub fn tick(
                     leave_for(&args, &mut setup, &mut commands, &mut next, true, |fe| (fe.kind, fe.event_type) = (4, 12));
                 }
             }
-            // The transport to another event (state 14's stream, the port's
-            // load): free ride on its course, arriving at its spot.
-            ssx3_hud::flow::Event::Transport(event) => {
+            // The transport to another event from a race the port can't
+            // put away in place (its AI riders, its heats, a trick event's
+            // handler): the event loaded afresh, free ride on its course,
+            // arriving at its spot (`docs/deviations.md`).
+            ssx3_hud::flow::Event::StreamEvent(event) => {
                 let (kind, ty) = (hud.flow.overlays.info.kind, hud.flow.overlays.info.event_type);
                 leave_for(&args, &mut setup, &mut commands, &mut next, true, |fe| (fe.event, fe.kind, fe.event_type) = (event, kind, ty));
             }
+            // The event change's others (`in_place`); none without a ride
+            // to change.
+            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset => {}
             // Into the event raced from its start volume
             // (`section_enter_event`): its race loaded (state 10, then 1
             // with parameter 1, as a World Circuit event's load goes).
@@ -780,7 +825,8 @@ pub fn tick(
             let starts = crate::nis::starts(&r.race);
             let marks = r.cine.marks.clone();
             let rows = r.cine.rows.clone();
-            let places = ssx3_ride::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts };
+            let transp = r.cine.transp.clone();
+            let places = ssx3_ride::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp };
             r.cine.nis.tick(&r.cine.lib, &r.cine.roles, &mut clock.0, pressed[1], &places);
             // The cast riders' side of the step (their objects' begin and
             // tick).
@@ -880,19 +926,148 @@ pub fn tick(
     hud.hud.update_song(&hud.assets, &r);
 }
 
+/// The race's setup as the front end's (NewRace and NewPlayer): the front
+/// end's, else the command line's: its mode (`--circuit`) and event
+/// (`--event`), with its rider's character.
+fn front_setup(args: &crate::Args, setup: Option<&crate::mode::RaceSetup>) -> ssx3_hud::frontend::Setup {
+    setup.and_then(|s| s.frontend.clone()).unwrap_or_else(|| {
+        let character = setup.and_then(|s| s.rider.as_deref()).and_then(|r| crate::frontend::RIDERS.iter().position(|&x| x == r)).unwrap_or(4) as u8;
+        let (event, kind, event_type) = setup.and_then(|s| s.event(args)).unwrap_or((0, 0, 0));
+        let mode = setup.map_or(1, |s| s.mode(args));
+        ssx3_hud::frontend::Setup { mode, characters: [character, 4], event, kind, event_type, ..Default::default() }
+    })
+}
+
+/// What the flow reads of the section manager's event change: the
+/// relocation (`+0x1C8`), the event loaded's sections in (`0x22D268`), and
+/// the arrival's view (slot 1, the one the player's camera doesn't use)
+/// streamed in to 20,000 (gp−0x516C) over every loaded location.
+fn change_status(stream: &mut crate::stream::WorldStream, status: ssx3_hud::flow::Status) -> ssx3_hud::flow::Status {
+    let s = &mut stream.streaming;
+    let relocating = s.sections.relocating;
+    let event_in = s.sections.event.is_some_and(|e| s.sections.event_in(e));
+    let arrival_in = relocating && s.cache.views[ARRIVAL_VIEW].on && s.cache.view_radius_all(ARRIVAL_VIEW).is_some_and(|r| r >= ARRIVAL_STREAMED);
+    ssx3_hud::flow::Status { relocating, event_in, arrival_in, ..status }
+}
+
+/// The view slot state 11 streams the arrival in (`(+0xB0 == 0)` of the
+/// player's camera: the other one), its radius (gp−0x5170) and how far
+/// round it must be in (gp−0x516C).
+const ARRIVAL_VIEW: usize = 1;
+const ARRIVAL_RADIUS: f32 = 45_000.0;
+const ARRIVAL_STREAMED: f32 = 20_000.0;
+
+/// `section_tick`'s calls on the GameModule (`ssx3_fx::stream::Change`).
+fn section_change(flow: &mut ssx3_hud::flow::Flow, change: ssx3_fx::stream::Change, status: &ssx3_hud::flow::Status, nis: &mut dyn ssx3_hud::flow::Cinematics) {
+    match change {
+        ssx3_fx::stream::Change::Ready(event) => flow.event_ready(event as u8, status, nis),
+        ssx3_fx::stream::Change::Restart => flow.section_restart(),
+    }
+}
+
+/// The free ride's riders alone (the player, no heats, no trick event's
+/// handler): what the port moves to another event in place.
+fn alone(ride: &crate::ride::Ride) -> bool {
+    ride.race.racers.len() == 1 && ride.heats.is_none() && ride.trick.is_none()
+}
+
+/// The flow's calls for the event change in place, where the port can make
+/// it (the stream there, [`alone`]): whether `e` was one and was taken.
+#[allow(clippy::too_many_arguments)]
+fn in_place(
+    e: &ssx3_hud::flow::Event,
+    ride: &mut crate::ride::Ride,
+    hud: &mut GameHud,
+    stream: Option<&mut crate::stream::WorldStream>,
+    scripts: Option<&mut crate::world::WorldScripts>,
+    setup: Option<&mut crate::mode::RaceSetup>,
+    args: &crate::Args,
+    commands: &mut Commands,
+) -> bool {
+    use ssx3_hud::flow::Event;
+    let Some(stream) = stream else { return false };
+    match *e {
+        // State 14's phase 2: the relocation and the event's sections
+        // streamed (`section_stream_event(…, 7)`).
+        Event::StreamEvent(event) => {
+            if !alone(ride) {
+                return false;
+            }
+            info!("transport: streaming event {event} in");
+            stream.streaming.sections.relocating = true;
+            stream.streaming.sections.stream_event(usize::from(event), 7);
+            true
+        }
+        // `section_event_ready`: the race setup's event the one streamed,
+        // its cinematics' files (the start sequence's begin), the race on
+        // its location with the player at its spawn point.
+        Event::EventReady(event) => {
+            let Some(&(name, code, _)) = ssx3_hud::eventselect::EVENTS.get(usize::from(event)) else { return true };
+            let Some(location) = ride.events.locations.iter().position(|n| n.eq_ignore_ascii_case(code)).and_then(|l| u8::try_from(l).ok()) else { return true };
+            if location != ride.location && crate::ride::switch_event(ride, location, crate::ride::spawn_spot(event)) {
+                info!("transport: event {event} ({code}) ready, location {location}");
+                let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+                ride.cine.load_event_files(extracted, code);
+                ride.cine.set_location(location);
+                if let Some(radar) = ride.radar.clone() {
+                    hud.hud.progress.load(radar);
+                }
+                hud.hud.progress.place(0);
+                hud.flow.overlays.info.event = name.to_string();
+                // NewRace's event, for a later load (`race_leave(…, 1)`).
+                if let Some(s) = setup {
+                    let mut fe = front_setup(args, Some(s));
+                    fe.event = event;
+                    (fe.kind, fe.event_type) = (hud.flow.overlays.info.kind, hud.flow.overlays.info.event_type);
+                    s.location = Some(location);
+                    s.frontend = Some(fe);
+                }
+                // The riders' default light set, the event's (`0x22E170`).
+                commands.queue(move |w: &mut World| {
+                    if let Some(mut l) = w.get_resource_mut::<crate::rider_light::Lighting>() {
+                        l.default = l.irr.find(ssx3_fx::light::default_set_name(usize::from(event)));
+                    }
+                });
+            }
+            true
+        }
+        // State 11's phase 0: the arrival's view at the player's spawn
+        // point (`rider_spawn_point`, its position once placed).
+        Event::StreamArrival => {
+            let at = ride.race.racers.first().map_or(Vec3::ZERO, |r| r.board.pos);
+            let cache = &mut stream.streaming.cache;
+            cache.views[ARRIVAL_VIEW].on = true;
+            cache.view_set(ARRIVAL_VIEW, ARRIVAL_RADIUS, at);
+            true
+        }
+        // State 11's phase 1: the relocation over, the event loaded
+        // (`section_load_event(…, 7)`: activated, the change on).
+        Event::LoadEvent => {
+            let s = &mut stream.streaming;
+            s.sections.relocating = false;
+            if let Some(event) = s.sections.event {
+                s.sections.load_event(event, 7, &mut s.cache);
+            }
+            true
+        }
+        // State 10's enter after the change: the world's scripts reset and
+        // started.
+        Event::ScriptsReset => {
+            if let Some(s) = scripts {
+                crate::ride::scripts_reset(ride, s);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The race left for another made from its setup (NewRace and NewPlayer,
 /// changed by `change`), as `race_leave(…, 1)` leaves it: PreGameLoad,
 /// cGameLoadScreen and the GameModule again (`crate::loadscreen`); with
 /// `arrive`, placed as the transport's state 15 places the player.
 fn leave_for(args: &crate::Args, setup: &mut Option<ResMut<crate::mode::RaceSetup>>, commands: &mut Commands, next: &mut NextState<crate::mode::AppState>, arrive: bool, change: impl FnOnce(&mut ssx3_hud::frontend::Setup)) {
-    let mut fe = setup.as_ref().and_then(|s| s.frontend.clone()).unwrap_or_else(|| {
-        // A race from the command line: its mode (`--circuit`) and event
-        // (`--event`), with its rider's character.
-        let character = setup.as_ref().and_then(|s| s.rider.as_deref()).and_then(|r| crate::frontend::RIDERS.iter().position(|&x| x == r)).unwrap_or(4) as u8;
-        let (event, kind, event_type) = setup.as_ref().and_then(|s| s.event(args)).unwrap_or((0, 0, 0));
-        let mode = setup.as_ref().map_or(1, |s| s.mode(args));
-        ssx3_hud::frontend::Setup { mode, characters: [character, 4], event, kind, event_type, ..Default::default() }
-    });
+    let mut fe = front_setup(args, setup.as_deref());
     change(&mut fe);
     let mut race = crate::frontend::race_setup(args, &fe);
     race.arrive = arrive;
