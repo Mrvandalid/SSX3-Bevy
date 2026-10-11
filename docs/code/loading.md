@@ -208,6 +208,8 @@ Every file in a BIG goes to `scriptengine_file_loaded` (`0x2795E8`) by its name'
 
 ## The replay (what lies in this area)
 
+Read in full 2026-10-11 and ported: [replays.md](replays.md), which supersedes this section and the table's replay rows.
+
 The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input area, not read here); its methods run on into this area. Fields seen: `+0x00` the state (8 after loading a saved replay), `+0x3CC` the last tick, `+0x3D0` a key frame stepped over (the list's head?), `+0x484` the tick, `+0x488` the current key frame, `+0x48C` two per-player channels, `+0x61C` looping, `+0x63C` and `+0x640` the save buffers (`WriteBlock` 16 KB, `WriteTmp` 50 KB: `replay_alloc_write_buffers` `0x270C48`).
 - `replay_step` (`0x270118`, seek): with seek, the key frame for the tick is found (`0x26E170`), the tick set to its own, both channels moved there (`0x26D200`) and `0x26D8B0` run with the key frame. Without, the tick advances; at the end it stops (state 3) or, looping, starts again from the top and restores the camera (`cam_ctrl_replay_restore`).
 - `replay_race_end` (`0x270418`, from `race_leave` and the results screens): `0x26F6A8` when looping, then state 0xD.
@@ -249,7 +251,7 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | Address | Name | Status | What it does |
 |---|---|---|---|
 | `0x26EF50`, `0x26F4E0`, `0x26F778`, `0x26F1C8`, `0x2F7908` | `replay_reset`, `replay_restart`, `replay_finish`, `replay_set_state`, `replay_recording` | read | State 10 with the finish request `+0x60C`, `+0x608` and the rest cleared (nothing in states 14 and 15); 10 to 11; the finish request set (not in 14, 15); the state set; state 0 ([render.md](render.md), *Lightning*). |
-| `0x26F1D0` | `replay_tick` | partly read | From `gamemodule_tick` unless the game-state word's bit 0x01: 11 to 12; 0 and 12 to 0, recording (a key frame every 60 ticks), or, with the finish request and `+0x608` clear, the recording closed and 13; on the request `+0x624` a play-back (2); 9 to the looping play-back (1); 4–8 to 3. The play-back's steps (`0x26FB78`, `0x26F8B0`) not read. |
+| `0x26F1D0` | `replay_tick` | read | ([replays.md](replays.md)) From `gamemodule_tick` unless the game-state word's bit 0x01: 11 to 12; 0 and 12 to 0, recording (a key frame every 60 ticks), or, with the finish request and `+0x608` clear, the recording closed and 13; on the request `+0x624` a play-back (2); 9 to the looping play-back (1); 4–8 to 3. The play-back's steps (`0x26FB78`, `0x26F8B0`) not read. |
 | `0x270020`–`0x2703E0` (10) | — | skim | Replay methods called by the replay's own code (`0x26F1D0`, `0x26F5C8`, `0x26FB78`) and the results screens (`0x2703E0`); `0x270118` read below. |
 | `0x270118` | `replay_step` | read | The replay's tick: seek, advance, stop or loop. |
 | `0x270418` | `replay_race_end` | read | At the race's end: the loop's clean-up, state 0xD. |

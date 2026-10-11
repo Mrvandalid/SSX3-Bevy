@@ -486,6 +486,71 @@ struct Moved {
     radius: f32,
 }
 
+/// What a race changes in the collision world as it runs (the scripts'
+/// hiding, posing, boxes, gates and motions, the rails they move or turn
+/// off, the octree's removals): a replay's snapshot of it
+/// (`crate::game_replay`; the game's own is its objects', `snapshot_save`
+/// `0x26D540`).
+#[derive(Clone)]
+pub struct Dynamics {
+    flags: Vec<u8>,
+    instance_bins: HashMap<(i32, i32), Vec<ObjectId>>,
+    off: std::collections::HashSet<ObjectId>,
+    removals: u32,
+    moving: HashMap<ObjectId, Vec<Moved>>,
+    trees: Vec<Tree>,
+    moved_boxes: std::collections::BTreeSet<u32>,
+    boxes: std::collections::BTreeMap<ObjectId, (Vec3, Vec3)>,
+    rolling: std::collections::HashSet<ObjectId>,
+    static_boxes: HashMap<ObjectId, (Vec3, Vec3)>,
+    gates: HashMap<ObjectId, Gate>,
+    motions: HashMap<ObjectId, ssx3_script::world::ObjectMotion>,
+    rails: Rails,
+    stalls: Rails,
+}
+
+impl CollisionWorld {
+    /// What the race has changed so far ([`Dynamics`]).
+    pub fn dynamics(&self) -> Dynamics {
+        Dynamics {
+            flags: self.tris.iter().map(|t| t.flags).collect(),
+            instance_bins: self.instance_bins.clone(),
+            off: self.off.clone(),
+            removals: self.removals,
+            moving: self.moving.clone(),
+            trees: self.trees.clone(),
+            moved_boxes: self.moved_boxes.clone(),
+            boxes: self.boxes.clone(),
+            rolling: self.rolling.clone(),
+            static_boxes: self.static_boxes.clone(),
+            gates: self.gates.clone(),
+            motions: self.motions.clone(),
+            rails: self.rails.clone(),
+            stalls: self.stalls.clone(),
+        }
+    }
+
+    /// Back as [`Self::dynamics`] took it.
+    pub fn set_dynamics(&mut self, d: &Dynamics) {
+        for (t, &f) in self.tris.iter_mut().zip(&d.flags) {
+            t.flags = f;
+        }
+        self.instance_bins.clone_from(&d.instance_bins);
+        self.off.clone_from(&d.off);
+        self.removals = d.removals;
+        self.moving.clone_from(&d.moving);
+        self.trees.clone_from(&d.trees);
+        self.moved_boxes.clone_from(&d.moved_boxes);
+        self.boxes.clone_from(&d.boxes);
+        self.rolling.clone_from(&d.rolling);
+        self.static_boxes.clone_from(&d.static_boxes);
+        self.gates.clone_from(&d.gates);
+        self.motions.clone_from(&d.motions);
+        self.rails.clone_from(&d.rails);
+        self.stalls.clone_from(&d.stalls);
+    }
+}
+
 impl CollisionWorld {
     /// A source's triangle range.
     fn range(&self, k: usize) -> (u32, u32) {

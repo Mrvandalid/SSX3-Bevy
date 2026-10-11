@@ -55,6 +55,8 @@ For stalls and some triggers. **Compute** (`cam_spoke_compute`, `0x178278`): sta
 
 ## The Bounded camera (id 0x5B, `0x174200`)
 
+Ported 2026-10-11 with the replays ([replays.md](replays.md), *The replay cameras*: the point and line bounds, the box triggers, the debug selector's force; `camera::Bounded`).
+
 A bound action's camera (replays only; a line bound gets the SUPERPIPE camera instead when `[[ctx+0x28]]` is 0 or above 9, ctx = `[gp−0x848] + 0x84`: the first pass called that "a half-pipe event", which the factory doesn't show; below). **Its tick** (`cam_bounded_update`, `0x174270`) copies the action's numbers (the fov `+0x14`, the look-at height `+0x18`, `+0x10`, `+0x1C`, the look ahead `+0x20`); the look-at is the action's fixed point when its flag `+0x24` is 1, else the hips + forward × the look ahead + Z × the height; the bound object's method `+0x34` then places the camera: a **point** bound puts it on the point, a **line** (`0x16FC28`) projects it onto the line through the two transformed points (unclamped); then yaw and pitch toward the look-at. **Reset** (`cam_bounded_reset`, `0x174520`, via `0x173358`) first stands the camera `+0x10` (400) back from the look-at along the forward's heading, pitched by the forward's pitch × `+0x58` and `+0x1C`. So in a replay the point triggers are fixed cameras with long lenses (fov 0.24–0.52) watching the rider go by.
 
 ## The orientation and the pitch lag

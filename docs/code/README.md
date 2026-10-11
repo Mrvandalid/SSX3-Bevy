@@ -24,6 +24,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [presses.md](presses.md): nose and tail presses, pivots, butters.
 - [rivals.md](rivals.md): riders against riders: bumps, punches, knocks, the AI's rivals.
 - [camera.md](camera.md): the chase camera, its algorithms and controller, the ground clearance, the course camera triggers.
+- [replays.md](replays.md): replays: the recording (snapshots of the game and the players' pad words), the play-back by re-simulation, the replay menu, the replay cameras (the triggers' Bounded cameras, the debug selector's force), saved replays.
 - [stalls.md](stalls.md): handplants and handsprings on stall spots: the jump to the spot, the arc, the balance.
 - [rails.md](rails.md): catching rails, the grind state, the rail step.
 - [multiplayer.md](multiplayer.md): two players on one console: handler 8's riders and seating, the view list and its split (two views side by side from the countdown to the finish), the cameras' far planes, the HUD per view (the split layout, the second view mirrored).

@@ -434,7 +434,7 @@ impl Plugin for RidePlugin {
             // The race's tick, held while the camera's view isn't streamed in
             // (`crate::stream`); while a blocking load holds it, the HUD's
             // tick runs the state step alone.
-            .add_systems(FixedUpdate, (crate::hud::pause, step, crate::ride_sound::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks))
+            .add_systems(FixedUpdate, (crate::hud::pause, crate::game_replay::tick, step, crate::ride_sound::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks))
             .add_systems(FixedUpdate, crate::hud::tick.after(crate::ride_sound::tick).in_set(RaceTick).run_if(crate::stream::state_steps))
             // The script engine's video player, after its tick in the HUD's.
             .init_race_resource::<crate::nis::NisMovie>()
@@ -479,9 +479,9 @@ pub struct Ride {
     pub(crate) prev: Vec<Board>,
     /// Each racer's anim inputs at the last step, which the drawn pose
     /// takes between the steps as it does the position.
-    prev_inputs: Vec<ssx3_ride::anim::Inputs>,
+    pub(crate) prev_inputs: Vec<ssx3_ride::anim::Inputs>,
     /// Each racer's drawn spin, flip and flip-axis share at the last step.
-    prev_turns: Vec<[f32; 3]>,
+    pub(crate) prev_turns: Vec<[f32; 3]>,
     /// The last step's events and your input to it (for the sounds,
     /// `crate::ride_sound`).
     pub(crate) last: RaceEvents,
@@ -490,31 +490,31 @@ pub struct Ride {
     pub(crate) shakes: Vec<f32>,
     pub(crate) last_input: Input,
     /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
-    ups: Vec<Vec3>,
+    pub(crate) ups: Vec<Vec3>,
     /// The game's AI drives your rider while on (T, `--auto`).
     pub(crate) auto: bool,
-    pilot: Option<Brain>,
+    pub(crate) pilot: Option<Brain>,
     /// The autopilot's own random numbers: it isn't the game's, so it
     /// doesn't draw from the race's generator.
     pilot_rand: ssx3_ride::rand::Rand,
     /// The screen transition your rider's reset starts (`transition_start`
     /// from `state_reset_enter`): its clock (s), 1/60 a tick, and whether
     /// your rider was resetting last tick.
-    transition: Option<f32>,
-    was_resetting: bool,
+    pub(crate) transition: Option<f32>,
+    pub(crate) was_resetting: bool,
     log: Option<std::io::BufWriter<std::fs::File>>,
     /// The game's camera on you (`ssx3_ride::camera`), stepped with the
     /// race: its view and look-at one step ago and now (game space), your
     /// rider's hips as last drawn, and the course's camera triggers live in
     /// play.
     pub(crate) camera: Option<camera::Camera>,
-    triggers: Option<camera::Triggers>,
+    pub(crate) triggers: Option<camera::Triggers>,
     /// The triggers as the race found them, for its restart
     /// (`cam_triggers_start_clear`).
     triggers_start: Option<camera::Triggers>,
     /// The countdown has begun (`StartlightBegin` sent): state 3's enter,
     /// the riders' first tick.
-    begun: bool,
+    pub(crate) begun: bool,
     /// Each location's WorldPainter, which the camera asks for its far
     /// plane.
     pub(crate) painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
@@ -1148,7 +1148,7 @@ fn respawn(ride: &mut Ride) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>, mut replay: Option<ResMut<crate::game_replay::GameReplay>>) {
     let boost_was = boost_was.get(&race_epoch);
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
@@ -1189,6 +1189,12 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         }
         return;
     }
+    // The replay holding the world (`0x26FFA8`: paused, a seek just done,
+    // its end): nothing of the race runs.
+    if replay.as_ref().is_some_and(|r| r.replay.frozen()) {
+        ride.last = RaceEvents::default();
+        return;
+    }
     // The countdown begins (state 3's enter): the game's random numbers go
     // on from where the scripts' start left them, and the start lights.
     if !ride.begun {
@@ -1198,30 +1204,53 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         }
         fire(&mut scripts, &mut ride.race.rand, "StartlightBegin");
     }
-    if ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
+    // A play-back's words come from its channels: no pad, no autopilot.
+    let playing = replay.as_ref().is_some_and(|r| r.replay.playing());
+    if !playing && ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }
-    let (input, tricks) = match ride.pilot.as_mut() {
-        Some(p) => pilot_input(p, &mut ride.pilot_rand, &mut ride.race, 0),
+    let (pad0, tricks0) = (input.0, input.1);
+    let mut word = match ride.pilot.as_mut() {
+        _ if playing => Default::default(),
+        Some(p) => pilot_input(p, &mut ride.pilot_rand, &ride.race, 0),
         // `WipeoutRecover` is Square pressed: the boost button's edge.
-        None => (Input { recover: input.0.boost && !*boost_was, ..input.0 }, input.1),
+        None => (Input { recover: pad0.boost && !*boost_was, ..pad0 }, tricks0, false),
     };
+    // The replay's channel (`0x26CEA0` from `player_make_input`): recorded
+    // while recording, the recorded word in its place while playing back.
+    if let Some(w) = replay.as_deref_mut().and_then(|r| r.replay.pad(0, &word)) {
+        word = w;
+    }
+    let (input, tricks, reset) = word;
+    if reset {
+        ride.race.reset(0);
+    }
     *boost_was = input.boost;
     // Player 2's, the same way (`--auto` drives both).
     let second = match ride.second.as_deref_mut() {
         Some(s) => {
-            if ride.auto && s.pilot.is_none() && ride.race.clock >= 0.0 {
+            if !playing && ride.auto && s.pilot.is_none() && ride.race.clock >= 0.0 {
                 s.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[1].board, 1));
             }
-            let pad = match s.pilot.as_mut() {
-                Some(p) => pilot_input(p, &mut s.pilot_rand, &mut ride.race, 1),
-                None => (Input { recover: input2.0.boost && !s.boost_was, ..input2.0 }, input2.1),
+            let mut word = match s.pilot.as_mut() {
+                _ if playing => Default::default(),
+                Some(p) => pilot_input(p, &mut s.pilot_rand, &ride.race, 1),
+                None => (Input { recover: input2.0.boost && !s.boost_was, ..input2.0 }, input2.1, false),
             };
-            s.boost_was = pad.0.boost;
-            Some(pad)
+            if let Some(w) = replay.as_deref_mut().and_then(|r| r.replay.pad(1, &word)) {
+                word = w;
+            }
+            s.boost_was = word.0.boost;
+            Some(word)
         }
         None => None,
     };
+    let second = second.map(|(i, t, reset)| {
+        if reset {
+            ride.race.reset(1);
+        }
+        (i, t)
+    });
     ride.race.scripted = scripts.is_some();
     let ev = match second {
         Some(pad) => ride.race.step_players(&ride.world, &[(input, tricks), pad]),
@@ -1316,8 +1345,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
 /// The autopilot's input for racer `k` (T, `--auto`): the game's AI on
 /// the rider's controls, which, like the AI, doesn't tap the recover
 /// button, balances on a rail by its tilt, and resets the rider when its
-/// air tricks ask.
-fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &mut Race, k: usize) -> (Input, TrickInput) {
+/// air tricks ask (the reset returned with the input, as a player's pad
+/// word carries `ResetPath`, so a replay records it).
+fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &Race, k: usize) -> crate::game_replay::Word {
     let you = &race.racers[k];
     let (mut input, tricks) = p.input(&race.course.ai, &you.board, rand);
     input.boost &= you.board.crash.is_none();
@@ -1329,13 +1359,10 @@ fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &mut Race,
         input.tuck = 1.0;
     }
     if you.board.grounded {
-        (input, tricks)
+        (input, tricks, false)
     } else {
         let (tricks, reset) = ssx3_ride::race::ai_air(p, &you.board, &you.tricks, rand);
-        if reset {
-            race.reset(k);
-        }
-        (input, tricks)
+        (input, tricks, reset)
     }
 }
 
@@ -1558,7 +1585,7 @@ fn toggles(
 /// them (`Board::drawn`: what the race poses with, cleared as the air's exit
 /// or a crash puts them into the frame, and turned with a wall turn), not
 /// the tricks' copy, a step behind at those.
-fn turns(b: &Board) -> [f32; 3] {
+pub(crate) fn turns(b: &Board) -> [f32; 3] {
     [-b.drawn[0], b.drawn[1], b.drawn_share]
 }
 

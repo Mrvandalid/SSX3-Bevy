@@ -87,7 +87,7 @@ pub struct RailHit {
     pub dist: f32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Rails {
     pub rails: Vec<Rail>,
     grid: HashMap<(i32, i32), Vec<(u32, u32)>>,

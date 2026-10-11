@@ -68,7 +68,7 @@ pub struct GameHud {
     /// The localised strings the overlays look keys up in.
     strings: ui::Strings,
     /// The race's flow and its overlays.
-    flow: ssx3_hud::flow::Flow,
+    pub(crate) flow: ssx3_hud::flow::Flow,
     /// `OV_1.SSH`'s images by index, the fonts' atlases, `part`.
     overlay: Vec<(Handle<Image>, UVec2)>,
     fonts: [(Handle<Image>, UVec2); 2],
@@ -87,11 +87,14 @@ pub struct GameHud {
     held: [bool; 4],
     repeat: [u32; 4],
     /// `SSX3_UI_KEYS`: (game tick, key) to press.
-    script: Vec<(u32, String)>,
-    ticks: u32,
+    pub(crate) script: Vec<(u32, String)>,
+    pub(crate) ticks: u32,
     /// This tick's buttons and directions ([`pause`] takes them before the
     /// race's step, [`tick`] after it).
     tick_input: Option<([bool; 4], [bool; 4])>,
+    /// The flow's events for the replay (`crate::game_replay`), which its
+    /// tick takes after the HUD's.
+    pub(crate) replay_events: Vec<ssx3_hud::flow::Event>,
 }
 
 impl GameHud {
@@ -302,6 +305,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         tick_input: None,
         script,
         ticks: 0,
+        replay_events: Vec::new(),
     });
 }
 
@@ -579,7 +583,13 @@ pub fn tick(
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
     mut stream: Option<ResMut<crate::stream::WorldStream>>,
     (mut timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::world_sound::WorldSounds>>),
+    replay: Option<Res<crate::game_replay::GameReplay>>,
 ) {
+    // A replay playing back runs the race again: its finishes submit no
+    // results (`rider_result_submit` `0x238230`, the handlers), and what the
+    // scripts report (the collectables, the start volumes, the streaming
+    // zones) is dropped (`docs/code/replays.md`).
+    let replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
     let mut setup = setup;
@@ -629,7 +639,7 @@ pub fn tick(
     let race = &ride.race;
     let over = race.results().is_some();
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let finished = ride.last.finished.clone();
+    let finished = if replaying { Vec::new() } else { ride.last.finished.clone() };
     let riding: Vec<bool> = race.racers.iter().map(|r| r.finished.is_none()).collect();
     let scores: Vec<(u32, bool)> = race.racers.iter().map(|r| (r.tricks.score, r.dnf)).collect();
     // What a rider still on the course would be given in the final
@@ -679,7 +689,7 @@ pub fn tick(
     // is above 0x10, which enters a human player's run in the records; the
     // others have no profile (2). Its result is its finish time in ticks.
     let scored = hud.flow.overlays.info.event_id <= 0x10;
-    for &k in ride.last.finished.iter().filter(|_| scored) {
+    for &k in ride.last.finished.iter().filter(|_| scored && !replaying) {
         let r = &race.racers[k];
         let profile = race.racers[..k].iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count() as u32;
         let profile = if matches!(r.control, ssx3_ride::race::Control::Player) { profile.min(1) } else { 2 };
@@ -745,8 +755,14 @@ pub fn tick(
     }
     // The start volumes the riders' tick touched (native 67): a human
     // rider's goes to `section_enter_event`, before the state step.
+    if replaying && let Some(s) = scripts.as_deref_mut() {
+        s.scripts.ride_states.clear();
+        s.scripts.collects.clear();
+        s.scripts.zones.clear();
+    }
     if let Some(s) = scripts.as_deref_mut() {
         for (k, entry) in std::mem::take(&mut s.scripts.ride_states) {
+
             if ride.race.racers.get(k).is_some_and(|r| matches!(r.control, ssx3_ride::race::Control::Player)) {
                 hud.flow.enter_event(entry);
             }
@@ -959,8 +975,13 @@ pub fn tick(
                     hud.hud.progress.place(k);
                 }
                 sounds.restart();
+                hud.replay_events.push(ssx3_hud::flow::Event::Reset);
             }
-            ssx3_hud::flow::Event::Countdown => {}
+
+            // The replay's: `crate::game_replay` after this tick (the race's
+            // reset and the countdown's enter reset it too).
+            ssx3_hud::flow::Event::Countdown => hud.replay_events.push(e),
+            ssx3_hud::flow::Event::ReplayEnd | ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons => hud.replay_events.push(e),
             ssx3_hud::flow::Event::Decay => ride.race.decay_rivalries(),
             // Leaving the race (`race_leave`): the race taken down and the
             // front end entered again through PreFELoad and FELoad
