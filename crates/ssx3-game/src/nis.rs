@@ -532,6 +532,32 @@ pub fn subject(ride: &crate::ride::Ride, k: usize) -> Option<ssx3_ride::nis::Sub
     })
 }
 
+/// What the scripts' counters have risen by ([`ssx3_ride::nis::Nis::plays`]),
+/// kept from one race to the next: the game's script engine is resident
+/// from the boot, so `scriptengine_script_setup`'s raises (`0x279798`)
+/// stay, where the port's engine is made anew at each race's load.
+#[derive(Resource, Default)]
+pub struct NisPlays(Option<Vec<u32>>);
+
+/// A race just loaded takes the counters' raises kept.
+pub fn restore_plays(ride: Option<ResMut<crate::ride::Ride>>, kept: Res<NisPlays>) {
+    let Some(mut ride) = ride else { return };
+    if ride.is_added()
+        && let Some(p) = &kept.0
+    {
+        ride.cine.nis.plays.clone_from(p);
+    }
+}
+
+/// The counters' raises as this tick left them.
+pub fn keep_plays(ride: Option<Res<crate::ride::Ride>>, mut kept: ResMut<NisPlays>) {
+    if let Some(ride) = ride
+        && kept.0.as_ref() != Some(&ride.cine.nis.plays)
+    {
+        kept.0 = Some(ride.cine.nis.plays.clone());
+    }
+}
+
 /// The script engine's video player in the game (`+0x500`; `docs/code/nis.md`,
 /// *The back country's movies*): the movie its entry opened, played through
 /// `crate::movie` once it plays, and the voices it paused.
