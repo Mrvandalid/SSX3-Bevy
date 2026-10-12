@@ -62,6 +62,48 @@ pub enum Shape {
     FixedSphere { radius: f32 },
 }
 
+impl Volume {
+    /// Its box about the instance (`wtrig_volume_bounds`): the offset ±
+    /// the radius on each axis; an ellipsoid's ± the sum of its axes scaled
+    /// by their radii, signs kept (the side (0, 0, 1) × axis normalised,
+    /// up = axis × side).
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let o = self.offset;
+        let r = match self.shape {
+            Shape::Sphere { radius, .. } | Shape::Cone { radius, .. } | Shape::FixedSphere { radius } => [radius; 3],
+            Shape::Ellipsoid { radii, axis: a, .. } => {
+                let side = [a[2] * 0.0 - a[1] * 1.0, a[0] * 1.0 - a[2] * 0.0, a[1] * 0.0 - a[0] * 0.0];
+                let k = 1.0 / (side[0] * side[0] + side[1] * side[1] + side[2] * side[2]).sqrt();
+                let s = [side[0] * k, side[1] * k, side[2] * k];
+                let up = [a[1] * s[2] - a[2] * s[1], a[2] * s[0] - a[0] * s[2], a[0] * s[1] - a[1] * s[0]];
+                std::array::from_fn(|i| a[i] * radii[0] + s[i] * radii[1] + up[i] * radii[2])
+            }
+        };
+        (std::array::from_fn(|i| o[i] - r[i]), std::array::from_fn(|i| o[i] + r[i]))
+    }
+}
+
+/// An entry's box in the world (`wtrig_bounds`, as `wtrig_insert` files it
+/// in the octree): the union of its volumes' boxes, the low starting at
+/// 10,000 and the high at −10,000 (gp−0x454C, gp−0x4548), so a box lying
+/// past ±100 m on an axis is stretched back to it; then about the
+/// instance's position `at`.
+pub fn bounds_about(volumes: &[Volume], at: Vec3) -> (Vec3, Vec3) {
+    let (mut lo, mut hi): (Vec3, Vec3) = ([10_000.0; 3], [-10_000.0; 3]);
+    for v in volumes {
+        let (a, b) = v.bounds();
+        for i in 0..3 {
+            if a[i] < lo[i] {
+                lo[i] = a[i];
+            }
+            if hi[i] < b[i] {
+                hi[i] = b[i];
+            }
+        }
+    }
+    (std::array::from_fn(|i| lo[i] + at[i]), std::array::from_fn(|i| hi[i] + at[i]))
+}
+
 impl Shape {
     /// Its size in words with the type, id and offset (the game's step).
     fn words(kind: u32) -> Option<usize> {

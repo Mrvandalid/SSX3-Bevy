@@ -138,21 +138,6 @@ pub fn test(v: &Volume, at: V3, view: V3) -> Option<Hit> {
 /// A volume's box about the instance (`wtrig_volume_bounds`, `0x2B6C68`):
 /// centre ± radius, the ellipsoid's ± (axis·r₀ + side·r₁ + up·r₂) with the
 /// signs kept (too small where they differ).
-fn volume_box(v: &Volume) -> (V3, V3) {
-    let o = v.offset;
-    let r = match v.shape {
-        Shape::Sphere { radius, .. } | Shape::Cone { radius, .. } | Shape::FixedSphere { radius } => [radius; 3],
-        Shape::Ellipsoid { radii, axis: a, .. } => {
-            let side = [a[2] * 0.0 - a[1] * 1.0, a[0] * 1.0 - a[2] * 0.0, a[1] * 0.0 - a[0] * 0.0];
-            let k = 1.0 / length(side);
-            let s = [side[0] * k, side[1] * k, side[2] * k];
-            let up = [a[1] * s[2] - a[2] * s[1], a[2] * s[0] - a[0] * s[2], a[0] * s[1] - a[1] * s[0]];
-            std::array::from_fn(|i| a[i] * radii[0] + s[i] * radii[1] + up[i] * radii[2])
-        }
-    };
-    (sub(o, r), add(o, r))
-}
-
 /// 2^level as the game makes it (the exponent's bits).
 fn cell_size(level: i32) -> f32 {
     f32::from_bits(((level + 127) as u32) << 23)
@@ -246,23 +231,8 @@ impl Triggers {
             if e.volumes.is_empty() {
                 continue;
             }
-            // `wtrig_bounds`: the volumes' boxes' union, about the instance,
-            // the low starting at 10,000 and the high at −10,000 (gp−0x454C,
-            // gp−0x4548): a box lying past ±100 m on an axis is stretched
-            // back to it.
-            let (mut lo, mut hi): (V3, V3) = ([10_000.0; 3], [-10_000.0; 3]);
-            for v in &e.volumes {
-                let (a, b) = volume_box(v);
-                for i in 0..3 {
-                    if a[i] < lo[i] {
-                        lo[i] = a[i];
-                    }
-                    if hi[i] < b[i] {
-                        hi[i] = b[i];
-                    }
-                }
-            }
-            let (lo, hi) = (add(lo, e.at), add(hi, e.at));
+            // `wtrig_bounds`: the volumes' boxes' union, about the instance.
+            let (lo, hi) = ssx3_formats::world::sndtrig::bounds_about(&e.volumes, e.at);
             let (level, c) = octree_key(lo, hi);
             let s = cell_size(level);
             let lo_cell = c.map(|c| (c as f32 - CELL_MARGIN) * s);
@@ -900,7 +870,7 @@ mod tests {
         assert_eq!(test(&e, [0.0; 3], [0.0, 0.0, 25.0]).unwrap().weight, 0.75);
         assert!(test(&e, [0.0; 3], [0.0, 0.0, 60.0]).is_none());
         // Its box keeps the signs: (1, 0, 0)·200 + (0, 1, 0)·100 + (0, 0, 1)·50.
-        assert_eq!(volume_box(&e), ([-200.0, -100.0, -50.0], [200.0, 100.0, 50.0]));
+        assert_eq!(e.bounds(), ([-200.0, -100.0, -50.0], [200.0, 100.0, 50.0]));
         let f = Volume { info: 2, offset: [0.0; 3], shape: Shape::FixedSphere { radius: 500.0 } };
         assert_eq!(test(&f, [0.0; 3], [0.5, 0.0, 0.0]).map(|h| (h.weight, h.positional)), Some((1.0, false)));
         assert_eq!(test(&f, [0.0; 3], [2.0, 0.0, 0.0]).unwrap().weight, -10.0);
