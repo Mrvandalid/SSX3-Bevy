@@ -30,7 +30,7 @@ impl Plugin for WorldPlugin {
             // The race's load as it runs over frames behind its loading screen.
             .add_systems(Update, step_load.run_if(resource_exists::<WorldLoad>))
             .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
-            .add_systems(Update, (toggle_lines, draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (toggle_lines, draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
             // Counts every frame, the front end's too.
             .add_systems(Update, screenshot);
     }
@@ -1230,6 +1230,110 @@ fn shatter(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInst
                 && let Some(m) = list.get(p.object)
             {
                 *ct = Transform::from_matrix(axes * *m * p.from_model * axes_inv);
+            }
+        }
+    }
+}
+
+/// A piece drawn faded while its instance's MeshAnim fades
+/// ([`fade_pieces`]): the material it had, and whether it was given its
+/// sort point for the fade.
+#[derive(Component)]
+struct Faded {
+    original: Handle<crate::gs::ModelMaterial>,
+    sort_added: bool,
+}
+
+/// A faded piece's depth pre-pass or its blend's part past the source
+/// ([`fade_pieces`]), a child of the piece.
+#[derive(Component)]
+struct FadeHelper;
+
+/// A MeshAnim's fade (`meshanim_draw` `0x3522D8`): while its alpha
+/// ([`ssx3_script::world::MeshAnim::alpha`]) isn't 1, `gfx_draw_model`
+/// draws each mesh with that fade: a depth pre-pass, then sorted with
+/// ALPHA_1 mode 11 at FIX = the fade × 128's low byte
+/// ([`crate::gs::ModelMaterial::faded`]), past 0x80 with the blend's part
+/// past the source added after ([`crate::gs::ModelMaterial::carry`], which
+/// takes over from a texture's own carry). The pieces take their own
+/// materials back when the fade ends.
+#[allow(clippy::type_complexity)]
+fn fade_pieces(
+    mut commands: Commands,
+    scripts: Option<Res<WorldScripts>>,
+    instances: Query<(&ScriptInstance, &Children)>,
+    mut pieces: Query<(Entity, &Piece, &Mesh3d, &mut MeshMaterial3d<crate::gs::ModelMaterial>, Option<&Faded>, Option<&Children>, &mut Visibility, Has<crate::gs_sort::SortPoint>), Without<FadeHelper>>,
+    helpers: Query<&MeshMaterial3d<crate::gs::ModelMaterial>, With<FadeHelper>>,
+    mut materials: ResMut<Assets<crate::gs::ModelMaterial>>,
+    mut fading: Local<bool>,
+) {
+    let Some(scripts) = scripts else { return };
+    let any = scripts.scripts.runtimes.values().any(|rt| rt.mesh_anims.values().any(|m| m.flying() && m.alpha() != 1.0));
+    if !any && !*fading {
+        return;
+    }
+    *fading = any;
+    let axes = axes();
+    for (inst, children) in &instances {
+        let alpha = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.mesh_anims.get(&inst.id)).filter(|m| m.flying()).map(|m| m.alpha()).filter(|&a| a != 1.0);
+        for c in children {
+            let Ok((e, piece, mesh, mut material, faded, helper_children, mut vis, has_sort)) = pieces.get_mut(*c) else { continue };
+            let helper_handles = || helper_children.into_iter().flatten().filter_map(|h| helpers.get(*h).ok().map(|m| m.0.clone()));
+            match (alpha, faded) {
+                (Some(alpha), Some(_)) => {
+                    let fix = crate::gs::fix(alpha);
+                    for h in std::iter::once(material.0.clone()).chain(helper_handles()) {
+                        if materials.get(&h).is_some_and(|m| m.params.fix.x != fix)
+                            && let Some(mut m) = materials.get_mut(&h)
+                        {
+                            m.params.fix.x = fix;
+                        }
+                    }
+                }
+                (Some(alpha), None) => {
+                    let Some(own) = materials.get(&material.0).cloned() else { continue };
+                    if own.layer7 || own.prepass {
+                        continue;
+                    }
+                    let original = material.0.clone();
+                    if own.carry {
+                        // The texture's own carry gives way to the fade's.
+                        *vis = Visibility::Hidden;
+                        commands.entity(e).insert(Faded { original, sort_added: false });
+                        continue;
+                    }
+                    material.0 = materials.add(own.faded(alpha, false));
+                    let point = crate::gs_sort::SortPoint::Object((axes * piece.from_model.inverse()).w_axis.truncate());
+                    commands.entity(e).insert(Faded { original, sort_added: !has_sort });
+                    if !has_sort {
+                        commands.entity(e).insert(point);
+                    }
+                    if !own.failing {
+                        let prepass = materials.add(own.faded(alpha, true));
+                        let carry = own.faded(alpha, false).carry().map(|m| materials.add(m));
+                        commands.entity(e).with_children(|c| {
+                            c.spawn((mesh.clone(), MeshMaterial3d(prepass), FadeHelper));
+                            if let Some(carry) = carry {
+                                c.spawn((mesh.clone(), MeshMaterial3d(carry), FadeHelper, point));
+                            }
+                        });
+                    }
+                }
+                (None, Some(f)) => {
+                    material.0 = f.original.clone();
+                    if *vis == Visibility::Hidden {
+                        *vis = Visibility::Inherited;
+                    }
+                    let mut piece = commands.entity(e);
+                    piece.remove::<Faded>();
+                    if f.sort_added {
+                        piece.remove::<crate::gs_sort::SortPoint>();
+                    }
+                    for h in helper_children.into_iter().flatten().filter(|h| helpers.contains(**h)) {
+                        commands.entity(*h).despawn();
+                    }
+                }
+                (None, None) => {}
             }
         }
     }
