@@ -57,6 +57,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [worldpainter-2.md](worldpainter-2.md): the area `0x2B4000`–`0x2C8000` read in full (2026-10-12): the setting classes, the music player's tail, EA's threads, the PS2 memory card device, a LOCT table.
 - [ui.md](ui.md): the UI engine, its states and screens; the HUD (its 169 layout records, flags, update and draw, trick messages); the in-race overlays (pause menus, dialogs, what pausing allows).
 - [ui-2.md](ui-2.md): the UI engine, the second screens area and slides read (2026-10-12): overlays, elements, the collectibles counter.
+- [remainder-2.md](remainder-2.md): the last skimmed functions read (2026-10-12): slides' statics, scattered stragglers, the tables they fill.
 - [system.md](system.md): input (the pad, the input maps and their bytecode), the paths and their queries, random numbers (`rand` exactly), memory, MD5, the splines.
 - [world.md](world.md): world objects (their types, modifier blocks).
 - [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots; the audio system's tick, volume categories and the duck, music (the playlist, PATH cues, big air), speech (the DJ, rider lines, the announcer) and the crowd.
