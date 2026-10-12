@@ -294,6 +294,12 @@ pub struct Dj {
     pub banter_mark: i32,
     /// `+0x5798`: the topic the next banter takes (−1 none).
     pub next_topic: i32,
+    /// `+0x578C`: World Circuit's back-country intro (set by
+    /// `gamestate_start_side_begin` with the marks above; cleared by the
+    /// first banter, `music_request_new_song` and the return to the
+    /// mountain), which `music_game_event(19, 1)` reads as a cinematic
+    /// ends.
+    pub bc_intro: bool,
     /// `+0x579C`: per event kind, the first time in the event this race
     /// (from the career at the race's enter).
     pub first_time: [bool; 23],
@@ -305,7 +311,7 @@ pub struct Dj {
 impl Default for Dj {
     /// As the sound object's constructor (`0x284990`) leaves it.
     fn default() -> Self {
-        Dj { race: DjRace::default(), welcome: false, back_country_intro: false, first_spoke: false, text_message: false, free_ride_intro: false, rival_line: false, song: None, banter: false, zone_banter: false, short_banter: false, zone_line: None, zone_20e6: false, result: DjResult::default(), text_arg: 1, topics_used: 0, banter_mark: 1, next_topic: -1, first_time: [false; 23], hold: false }
+        Dj { race: DjRace::default(), welcome: false, back_country_intro: false, first_spoke: false, text_message: false, free_ride_intro: false, rival_line: false, song: None, banter: false, zone_banter: false, short_banter: false, zone_line: None, zone_20e6: false, result: DjResult::default(), text_arg: 1, topics_used: 0, banter_mark: 1, next_topic: -1, bc_intro: false, first_time: [false; 23], hold: false }
     }
 }
 
@@ -1050,6 +1056,7 @@ impl Speech {
     /// (`0x28EAF4`–`0x28EB14`) the short banter (`+0x5754`).
     pub fn dj_to_mountain(&mut self, event: i32, welcome: bool) {
         self.dj.text_message = false;
+        self.dj.bc_intro = false;
         self.dj.result.mountain_event = event;
         self.dj.result.mountain = true;
         if welcome {
@@ -1114,7 +1121,7 @@ impl Speech {
     /// `+0x6258` clear, which only `music_game_event` and
     /// `music_request_new_song` set) is topic 0, marks topic 7 used and
     /// leaves topic 3 for the next (`+0x5798`; it also zeroes `+0x578C`,
-    /// which only World Circuit's intro reads). Otherwise, unless
+    /// which `music_game_event(19, 1)` reads). Otherwise, unless
     /// `0x2A4498` speaks of a result instead ([`Speech::dj_banter_veto`]):
     /// a topic left waiting, else a draw of the sound object's generator,
     /// (r & 0x7FFF) × n / 0x7FFF + 1 (`divu`), names the n-th unused topic
@@ -1131,6 +1138,7 @@ impl Speech {
             self.dj.banter_mark = 1;
             self.dj.next_topic = 3;
             self.dj.topics_used |= 0x80;
+            self.dj.bc_intro = false;
             0
         } else {
             if self.dj_banter_veto(now, draw) {

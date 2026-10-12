@@ -187,7 +187,7 @@ One reader for `banks.inf`, `mix.inf`, `playlist.inf`, `crowd.inf`, `speech.inf`
 | `0x28BC60` | — | read | Hook `+0x28`: `bank_async_finish` on slot i (not a Ghidra function). |
 | `0x28C158` | `music_play_list_sample` | read | Above (*Music glue*). |
 | `0x28E238` | `music_cue_timer` | read | No references. |
-| `0x28E5B0` | `music_mountain_event_end` | read | Above. |
+| `0x28E5B0` | `music_mountain_event_end` | read, ported | Above (`Music::mountain_event_end`). |
 | `0x28F248` | `music_stop_for_map` | read | Above. |
 | `0x28F428` | `sound_load_loading_bank` | read | Bank 13. |
 | `0x28F458` | `sound_unload_loading` | read | Overlay voice stopped; bank 0 unloaded. |

@@ -163,7 +163,7 @@ The lines, all [language, …] at speaker 10 through the list: `dj_line_212b` (`
 | `0x2A2660`, `0x2A2A18`, `0x2A2AC8`, `0x2A21D8` | `dj_line_2102`, `dj_line_212e`, `dj_line_212f`, `dj_line_20cc_event` | ported | The result lines; `0x20CC` with an event's code (the veto's fallback). |
 | `0x2A2290`, `0x2A2500` | `dj_line_20cc`, `dj_line_20e6` | ported | The zones' lines: `0x20CC` [language, `dj_event_code(the event, the zone)`, 3]; `0x20E6` [language]. |
 | `0x2A3D00` | `event_kind_is_free_ride` | read | Kinds 17–21 (its argument the event; the veto's call passes `+0x5814` in `a1`, which the decompile drops). |
-| `0x28E5B0` | `music_mountain_event_end` | read | With `+0x6254` set: `music_game_event(19, 1)` and the mark cleared. |
+| `0x28E5B0` | `music_mountain_event_end` | read, ported | With `+0x6254` set: `music_game_event(19, 1)` and the mark cleared (`Music::mountain_event_end`, as the port's cinematic stops). |
 | `0x2A3DA0`, `0x2A3E10` | — | read | The current event a race (or game mode `[0x535610]` 0 or 5); a slope style (or game mode 1 or 6). |
 | `0x146008`, `0x145F90`, `0x145D38` | `player_peak_locked`, `career_peak_locked`, `player_event_new` | read | The career's peak 2 or 3 closed (`+0x278` bit 12 or 13); an event not done (`+0xACC`). |
 | `0x287738`, `0x287970`, `0x287C28`, `0x2848C8` | `mix_fade`, `mix_fade_tick`, `mix_duck`, `mix_duck_mask` | read | Above. |

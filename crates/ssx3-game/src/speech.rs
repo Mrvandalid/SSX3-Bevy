@@ -261,6 +261,13 @@ impl RaceSpeech {
         self.speech.as_ref().map(|s| s.dj.banter_mark)
     }
 
+    /// The DJ's marks `music_game_event(19, 1)` reads: back on the
+    /// mountain (`+0x6254`) and World Circuit's back-country intro
+    /// (`+0x578C`); none without the speech's data.
+    pub fn dj_event_marks(&self) -> Option<(bool, bool)> {
+        self.speech.as_ref().map(|s| (s.dj.result.mountain, s.dj.bc_intro))
+    }
+
     /// `pa_rider_line(sound, 0, 1, view)` for a world trigger's id 77
     /// (`wtrig_info_special` `0x2B6278`): the PA on the focused rider
     /// (you, racer 0) and its place in the race; false when channel 0
@@ -780,6 +787,24 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                 rs.heard.clear();
             }
         }
+        // `music_request_new_song`'s marks (`+0x577C`, `+0x578C`), and an
+        // event's end in free ride (`music_game_event(19, 1)`): the
+        // welcome said at once (`dj_line_20e5(0, 1)`, `speech_resolve_now`)
+        // and a banter flagged (`+0x574C`).
+        let (end_welcome, marks_cleared) = m.take_dj_event_asks();
+        if marks_cleared {
+            sp.dj.text_message = false;
+            sp.dj.bc_intro = false;
+        }
+        if end_welcome {
+            sp.dj_welcome_line(false, true, now);
+            sp.resolve_now(now);
+            if std::mem::take(&mut sp.stop_stream) {
+                deck.stop();
+                rs.heard.clear();
+            }
+            sp.dj.banter = true;
+        }
         // `music_session_start`'s DJ part (`0x286FD0`, after its music):
         // with no category-0 entry playing (a restart's marker), in the
         // rival challenges (types 4, 5) the welcome said at once in split
@@ -803,11 +828,16 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         }
         // `gamestate_start_side_begin`'s marks (a World Circuit
         // back-country event never started): the next banter the first
-        // (`+0x5790` = 0), back on the mountain (`+0x6254` = 1); its
-        // `+0x578C` = 1 is read by nothing the port has.
+        // (`+0x5790` = 0), back on the mountain (`+0x6254` = 1), the
+        // intro's mark (`+0x578C` = 1).
         if std::mem::take(&mut m.back_country_marks) {
             sp.dj.banter_mark = 0;
             sp.dj.result.mountain = true;
+            sp.dj.bc_intro = true;
+        }
+        // `music_mountain_event_end` acted: `+0x6254` cleared.
+        if std::mem::take(&mut m.mountain_end) {
+            sp.dj.result.mountain = false;
         }
         // `sound_mission_success`'s announcer: `arcade_level_line(1)` for
         // the sound's first rider.

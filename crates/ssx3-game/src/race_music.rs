@@ -266,6 +266,13 @@ pub struct RaceMusic {
     /// `gamestate_start_side_begin`'s DJ marks for a back-country event
     /// never started, for the speech's next tick.
     pub back_country_marks: bool,
+    /// A cinematic playing at the last tick (the script engine's `+0x550`
+    /// not 2), whose stop (`nis_stop` `0x27BCB8`) calls
+    /// `music_mountain_event_end`.
+    nis_playing: bool,
+    /// `music_mountain_event_end` acted: the speech's `+0x6254` cleared in
+    /// its next tick.
+    pub mountain_end: bool,
 }
 
 /// A call of the game's flow on the music, made in the music's next tick.
@@ -306,6 +313,9 @@ pub enum MusicCall {
     /// `music_cue` (the listener's `+0x24`): the cinematics' movie as it is
     /// dropped (`nis_player_pop`: its record's cue once ended, else 0).
     Cue(i32),
+    /// `music_game_event(kind, 0)` (`0x28E5E8`): a cue list's music event
+    /// (`cues_keys` `0x280610`, all but 0xFF).
+    GameEvent(i32),
 }
 
 /// The music's view of a World Circuit event (`newrace_event_record`'s id,
@@ -381,6 +391,12 @@ impl RaceMusic {
     /// `+0x6258` as it stands.
     pub fn take_dj_asks(&mut self) -> (bool, bool, bool) {
         self.music.as_mut().map_or((false, false, false), |m| (std::mem::take(&mut m.dj_stop_stream), std::mem::take(&mut m.dj_welcome), m.dj_hold))
+    }
+
+    /// `music_game_event(19, 1)`'s welcome in free ride and
+    /// `music_request_new_song`'s DJ marks cleared, since last asked.
+    pub fn take_dj_event_asks(&mut self) -> (bool, bool) {
+        self.music.as_mut().map_or((false, false), |m| (std::mem::take(&mut m.dj_end_welcome), std::mem::take(&mut m.dj_marks_cleared)))
     }
 
     /// The DJ flags the music raised since last taken: the zones' values
@@ -592,6 +608,8 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         session_tick: None,
         mission_line: false,
         back_country_marks: false,
+        nis_playing: false,
+        mountain_end: false,
     });
 }
 
@@ -636,6 +654,10 @@ pub(crate) fn tick(
     // The DJ's first-banter mark (`+0x5790`), as the speech last left it.
     if let Some(mark) = speech.as_ref().and_then(|s| s.dj_banter_mark()) {
         music.dj_banter_mark = mark;
+    }
+    // The speech's `+0x6254` and `+0x578C`, which an event's end reads.
+    if let Some((mountain, bc_intro)) = speech.as_ref().and_then(|s| s.dj_event_marks()) {
+        (music.dj_mountain_mark, music.dj_bc_intro) = (mountain, bc_intro);
     }
     let deck = rm.deck.clone();
     let mut deck = deck.lock().expect("deck");
@@ -723,8 +745,16 @@ pub(crate) fn tick(
             MusicCall::ReplayStart => music.replay_start(&mut timers.table),
             MusicCall::ReplayStop => music.replay_stop(&mut io),
             MusicCall::Cue(n) => music.cue(n),
+            MusicCall::GameEvent(kind) => music.game_event(kind, false, ride.race.racers.len(), &mut timers.table, &mut draw, &mut io),
         }
     }
+    // A cinematic stopped (`nis_stop` `0x27BCB8`, in the race's last
+    // tick): `music_mountain_event_end`, the speech's `+0x6254` cleared.
+    let nis = ride.cine.nis.playing;
+    if rm.nis_playing && !nis && music.mountain_event_end(ride.race.racers.len(), &mut timers.table, &mut draw, &mut io) {
+        rm.mountain_end = true;
+    }
+    rm.nis_playing = nis;
     // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.
     let clock = ride.race.clock;
     let count = match rm.clock {

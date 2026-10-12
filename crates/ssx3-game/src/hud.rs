@@ -1403,9 +1403,15 @@ pub fn tick(
                         r.cam_prev = (c.view, c.look);
                     }
                 }
-                // The cue lists' music, audio and sounds (none in a Quick
+                // A cue list's music event (`music_game_event(kind, 0)`).
+                ssx3_ride::nis::Output::Music(kind) => {
+                    if let Some(m) = music.as_deref_mut() {
+                        m.calls.push(crate::race_music::MusicCall::GameEvent(kind as i32));
+                    }
+                }
+                // The cue lists' audio commands and sounds (none in a Quick
                 // Play race's intro) aren't played.
-                ssx3_ride::nis::Output::Music(_) | ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) => {}
+                ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) => {}
                 // The music's cue as a movie is dropped (`music_cue`).
                 ssx3_ride::nis::Output::MusicCue(n) => {
                     if let Some(m) = music.as_deref_mut() {

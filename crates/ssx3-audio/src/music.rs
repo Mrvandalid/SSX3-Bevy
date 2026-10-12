@@ -396,6 +396,18 @@ pub struct Music {
     /// (`+0x6284` into `+0x5814`) and whether the welcome came with it
     /// (`+0x5754`), for [`crate::speech::Speech::dj_to_mountain`].
     pub dj_mountain: Option<(i32, bool)>,
+    /// The speech's `+0x6254` (back on the mountain) and `+0x578C` (World
+    /// Circuit's back-country intro), as the platform last saw them, for
+    /// `music_game_event(19, 1)` ([`Music::event_end`]).
+    pub dj_mountain_mark: bool,
+    pub dj_bc_intro: bool,
+    /// `music_game_event(19, 1)`'s welcome in free ride (`dj_line_20e5(0,
+    /// 1)`, `speech_resolve_now`, `+0x574C` set), for the platform to pass
+    /// on.
+    pub dj_end_welcome: bool,
+    /// `music_request_new_song`'s DJ marks cleared (`+0x577C`, `+0x578C`),
+    /// for the platform to pass on.
+    pub dj_marks_cleared: bool,
     /// The songs started (`music_play_named`, `0x28F1A0`, which then sends
     /// the HUD its message 5 while the music category is audible), by
     /// index, for the platform to pass on.
@@ -460,6 +472,10 @@ impl Music {
             dj_hold: false,
             dj_zones: Vec::new(),
             dj_mountain: None,
+            dj_mountain_mark: false,
+            dj_bc_intro: false,
+            dj_end_welcome: false,
+            dj_marks_cleared: false,
             started: Vec::new(),
             log: Vec::new(),
         }
@@ -867,12 +883,14 @@ impl Music {
         }
     }
 
-    /// `music_request_new_song` (`0x28ECB8`): the DJ's marks cleared (the
-    /// speech's, `+0x6258`, `+0x577C`, `+0x578C`, not kept here), the zone
+    /// `music_request_new_song` (`0x28ECB8`): the DJ's marks cleared
+    /// (`+0x6258`; the speech's `+0x577C` and `+0x578C` through
+    /// [`Music::dj_marks_cleared`]), the zone
     /// cue forgotten (`music_cue_reset`), a race song picked and, in 10 ms,
     /// a forced request of kind 2.
     fn request_new_song(&mut self, timers: &mut Timers, draw: &mut dyn FnMut() -> u32) {
         self.dj_hold = false;
+        self.dj_marks_cleared = true;
         self.zone_cue = -1;
         self.pick_race_song(draw);
         Self::timer_sound(timers, 10, TimerCall::Change, 2, 1);
@@ -898,6 +916,7 @@ impl Music {
     pub fn to_mountain(&mut self, riders: usize, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         self.dj_hold = false;
         self.dj_mountain = Some((self.next_event, false));
+        (self.dj_mountain_mark, self.dj_bc_intro) = (true, false);
         self.zone_cue = -1;
         timers.cancel(|c| matches!(c, Call::Music(TimerCall::Change | TimerCall::Dj | TimerCall::Retry)));
         if !self.setup.allows_cues() {
@@ -935,6 +954,94 @@ impl Music {
             }
         }
         self.go_cue_zero = true;
+    }
+
+    /// `music_game_event` (`0x28E5E8(sound, kind, flag)`): 19 with the flag
+    /// while Go's cue is 0 (`+0x627C`) an event's end
+    /// ([`Self::event_end`], from `music_mountain_event_end` as a
+    /// cinematic stops); 20 with the flag back to the mountain
+    /// ([`Self::to_mountain`]), without it nothing; 21–25, in the radio
+    /// modes with cues, a race song picked, the song faded out over 1 s
+    /// and in 3 s a forced request of kind 3; any other the cue of that
+    /// number (the listener's `+0x24`). The cue lists' music events
+    /// (`cues_keys` `0x280610`) come with no flag.
+    pub fn game_event(&mut self, kind: i32, flag: bool, riders: usize, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.log.push(format!("game event {kind} ({flag})"));
+        match kind {
+            19 if flag && self.go_cue_zero => self.event_end(timers, draw, out),
+            20 if flag => self.to_mountain(riders, timers, draw, out),
+            20 => {}
+            21..=25 => {
+                if self.setup.allows_cues() {
+                    self.pick_race_song(draw);
+                    self.fade_out(1.0, out);
+                    Self::timer_sound(timers, 3000, TimerCall::Change, 3, 1);
+                }
+            }
+            _ => self.cue(kind),
+        }
+    }
+
+    /// `music_mountain_event_end` (`0x28E5B0`, from `nis_stop` `0x27BCB8`
+    /// as a cinematic stops): with the mark `+0x6254` set (the speech's,
+    /// [`Self::dj_mountain_mark`]), `music_game_event(19, 1)`; the mark is
+    /// then cleared (by the platform). Whether it acted.
+    pub fn mountain_event_end(&mut self, riders: usize, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) -> bool {
+        if !self.dj_mountain_mark {
+            return false;
+        }
+        self.game_event(19, true, riders, timers, draw, out);
+        self.dj_mountain_mark = false;
+        true
+    }
+
+    /// `music_game_event(19, 1)` (`0x28E5E8`–`0x28E8E0`), on NewRace's
+    /// event. Outside the back country (14–16) and without the
+    /// back-country intro's mark (`+0x578C`): in free ride (17–21) with
+    /// `+0x6258` clear the DJ's welcome (`dj_line_20e5(0, 1)`, resolved at
+    /// once) and a banter flagged (`+0x574C`). In the back country without
+    /// the mark: in the radio modes with cues outside game modes 5 and 6,
+    /// the DJ's timer at once, kind 5 with `+0x6258` set else 4, with the
+    /// current song's SEDVALUE, then cue 0. With the mark (either place),
+    /// in the radio modes with cues: the song faded out over 2 s with the
+    /// DJ off (`+0x62B8`); on peak 1, when the zone cue changes to 11
+    /// (`music_cue_changed`), a forced request of kind 0 in 3 s and the
+    /// DJ's timer of kind 0 in 2.5 s; on the other peaks the zone cue
+    /// forgotten, a race song picked, a forced request of kind 1 in 2 s
+    /// and the DJ's timer of kind 7 in 1.5 s. `+0x6258` cleared on every
+    /// way out.
+    fn event_end(&mut self, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        let event = self.setup.event_kind;
+        if !self.dj_bc_intro {
+            if !(14..=16).contains(&event) {
+                if (17..=21).contains(&event) && !self.dj_hold {
+                    self.dj_end_welcome = true;
+                }
+            } else if self.setup.allows_cues() && !(5..=6).contains(&self.setup.game_mode) {
+                let kind = if self.dj_hold { 5 } else { 4 };
+                Self::timer_sound(timers, 0, TimerCall::Dj, kind, self.sed_value());
+                self.cue(0);
+            }
+            self.dj_hold = false;
+            return;
+        }
+        if self.setup.allows_cues() {
+            if !self.setup.dj {
+                self.fade_out(2.0, out);
+            }
+            if crate::speech::event_peak(event) == 1 {
+                if self.zone_cue_changed(11) {
+                    Self::timer_sound(timers, 3000, TimerCall::Change, 0, 1);
+                    Self::timer_sound(timers, 2500, TimerCall::Dj, 0, 0);
+                }
+            } else {
+                self.zone_cue = -1;
+                self.pick_race_song(draw);
+                Self::timer_sound(timers, 2000, TimerCall::Change, 1, 1);
+                Self::timer_sound(timers, 1500, TimerCall::Dj, 7, 0);
+            }
+        }
+        self.dj_hold = false;
     }
 
     /// The back country's first visit at the transport's departure
@@ -1936,6 +2043,58 @@ PATHDATA = \"pktrans.mpf\"
         m.to_mountain(1, &mut timers, &mut || 0, &mut out);
         let s = m.song.as_ref().unwrap();
         assert_eq!((m.songs[s.index].name.as_str(), s.tag, m.dj_welcome, m.dj_stop_stream), ("pktrans", 0x191, false, true));
+    }
+
+    /// The cue lists' events (no flag): 19 and other numbers cue
+    /// themselves, 20 nothing, 21–25 a new song after a 1 s fade (a forced
+    /// kind-3 request in 3 s).
+    #[test]
+    fn the_cue_lists_game_events() {
+        let mut m = music();
+        let mut out = Out::default();
+        let mut timers = Timers::default();
+        m.start_race(0, true, false, &mut || 0, &mut out);
+        m.game_event(19, false, 1, &mut timers, &mut || 0, &mut out);
+        m.game_event(20, false, 1, &mut timers, &mut || 0, &mut out);
+        assert_eq!((m.last_cue, timers.running().count()), (19, 0));
+        m.game_event(5, false, 1, &mut timers, &mut || 0, &mut out);
+        assert_eq!(m.last_cue, 5);
+        m.game_event(22, false, 1, &mut timers, &mut || 0, &mut out);
+        assert_eq!(calls(&timers), vec![(TimerCall::Change, 3000, 3, 1)]);
+        assert!(m.song.as_ref().unwrap().fading);
+    }
+
+    /// An event's end (`music_mountain_event_end` as a cinematic stops):
+    /// only with the mountain's mark, which it clears; in free ride the
+    /// welcome; in the back country the DJ's timer of kind 4 at once and
+    /// cue 0; with the intro's mark on peak 1 the change in 3 s and the
+    /// DJ's kind 0 in 2.5 s, elsewhere a new song's in 2 s and kind 7 in
+    /// 1.5 s.
+    #[test]
+    fn an_events_end() {
+        let mut m = music();
+        let mut out = Out::default();
+        let mut timers = Timers::default();
+        (m.setup.setup_mode, m.setup.game_mode, m.setup.event_kind) = (0, 4, 17);
+        m.start_race(0, true, false, &mut || 0, &mut out);
+        assert!(!m.mountain_event_end(1, &mut timers, &mut || 0, &mut out));
+        m.dj_mountain_mark = true;
+        assert!(m.mountain_event_end(1, &mut timers, &mut || 0, &mut out));
+        assert!(m.dj_end_welcome && !m.dj_mountain_mark && timers.running().count() == 0);
+        m.setup.event_kind = 14;
+        m.dj_mountain_mark = true;
+        m.mountain_event_end(1, &mut timers, &mut || 0, &mut out);
+        assert_eq!(calls(&timers), vec![(TimerCall::Dj, 0, 4, m.sed_value())]);
+        assert_eq!(m.last_cue, 0);
+        timers.clear();
+        (m.dj_mountain_mark, m.dj_bc_intro) = (true, true);
+        m.mountain_event_end(1, &mut timers, &mut || 0, &mut out);
+        assert_eq!(calls(&timers), vec![(TimerCall::Change, 3000, 0, 1), (TimerCall::Dj, 2500, 0, 0)]);
+        timers.clear();
+        m.setup.event_kind = 15;
+        m.dj_mountain_mark = true;
+        m.mountain_event_end(1, &mut timers, &mut || 0, &mut out);
+        assert_eq!(calls(&timers), vec![(TimerCall::Change, 2000, 1, 1), (TimerCall::Dj, 1500, 7, 0)]);
     }
 }
 
