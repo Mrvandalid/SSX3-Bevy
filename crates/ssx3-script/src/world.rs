@@ -580,8 +580,9 @@ impl ObjectKind {
 /// added to cm per tick as the game does (with the default 0.1, about 6 g).
 /// When the time runs out the object ends (vtable `+0x114`, `0x3521D0`):
 /// the instance's event 4 if it has a script for it, else by parameter 1:
-/// 0 a DeadNode in its place (`0x34F8F0`), 2 the object goes (the instance
-/// back as its entry has it), 1 it stays (its pieces long fallen).
+/// 0 a DeadNode in its place (`0x34F8F0`), 2 the object destroyed (the
+/// instance's flags left as the MeshAnim set them: undrawn, not colliding),
+/// else it stays (its pieces long fallen).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshAnim {
     /// Seconds left.
@@ -1177,6 +1178,13 @@ pub struct Runtime {
     /// Instances a Debounce holds where its moved object left them (a
     /// Position modifier, `debounce_wrap` `0x3559D8`), by their matrix.
     pub holds: HashMap<u32, Mat4>,
+    /// Instances whose object was destroyed without its flags put back:
+    /// a Debounce that had cleared the drawing (its parameter 3 = 0) at its
+    /// wrapped end (`debounce_wrapped_end` `0x3428A0`), and a MeshAnim
+    /// ended with parameter 1 = 2 (`meshanim_end` `0x3521D0`, its flags
+    /// 2 and 0x60 cleared: `true`, its collision off too). Undrawn until
+    /// another object's end restores the entry's flags.
+    pub stripped: HashMap<u32, bool>,
     /// The DynamicParticleModifiers' emitters, by instance (native 26).
     pub dynamic_emitters: Vec<(u32, crate::particle::DynamicEmitter)>,
     /// The particle emitters, by instance.
@@ -1394,6 +1402,7 @@ impl Runtime {
             slides: crate::slide::Slides::default(),
             slide_followers: HashMap::new(),
             holds: HashMap::new(),
+            stripped: Default::default(),
             group: None,
             collected: Collected::default(),
             multi: Default::default(),
@@ -1486,38 +1495,148 @@ impl Runtime {
     }
 
     /// Activation (`world_activate`, `0x101B60`, at the end of the riders'
-    /// tick): near `players` (at most every 20 ticks unless one has moved
-    /// 20 m): the octree's nodes whose cells, grown by 0.2 of their side,
-    /// meet a box of ±150 m about a player, a node below level 14 taken
-    /// with everything under it (`octree_collect` `0x101A28`, the walk
-    /// `0x144368`), so an instance is near when its node's cell is, or its
-    /// ancestor's at level 13 ([`Runtime::reach`]); the instances newly
-    /// inside with no world object yet (a Hide,
-    /// a DeadNode, a Debounce count as one) run their event-1 scripts
-    /// (`0x30A0C8`), each time they come back into reach as well. (One
-    /// holding an object has its vtable `+0xAC` called instead, and one
-    /// leaving runs event 3 through its object, `0x30A188`: neither read.)
+    /// tick), this location alone: [`Self::activation_changes`], then
+    /// [`Self::instance_activate`] for each instance newly in, in id order
+    /// (`sort_by_id` `0x13FAD8`), then [`Self::instance_left`] for each
+    /// that left, likewise. With several locations the game sorts them all
+    /// together (`ssx3_ride::scripted::Scripts`).
     pub fn activate(&mut self, players: &[Vec3]) {
+        if let Some((new, left)) = self.activation_changes(players) {
+            for id in new {
+                self.instance_activate(id);
+            }
+            for id in left {
+                self.instance_left(id);
+            }
+        }
+    }
+
+    /// `world_activate`'s query (`0x101B60`), at most every 20 ticks
+    /// unless a player has moved 20 m: the octree's nodes whose cells,
+    /// grown by 0.2 of their side, meet a box of ±150 m about a player, a
+    /// node below level 14 taken with everything under it (`octree_collect`
+    /// `0x101A28`, the walk `0x144368`), so an instance is near when its
+    /// node's cell is, or its ancestor's at level 13 ([`Runtime::reach`]).
+    /// Each instance near that wants activation (`wscript_wants_activation`
+    /// `0x30A038`: it has an object, or an event-1 or event-3 script; every
+    /// location here is loaded) is collected. Returns, when the query ran,
+    /// the instances collected that weren't last time (they take the flag
+    /// 0x100) and those of the last query not collected now (they lose
+    /// it), each in id order.
+    pub fn activation_changes(&mut self, players: &[Vec3]) -> Option<(Vec<u32>, Vec<u32>)> {
         self.tick += 1;
         self.players = players.to_vec();
         let due = match &self.last_query {
             None => true,
             Some((at, tick)) => self.tick - tick >= ACTIVATE_TICKS || at.len() != players.len() || at.iter().zip(players).any(|(a, b)| a.distance(*b) >= ACTIVATE_MOVE),
         };
-        if due {
-            self.last_query = Some((players.to_vec(), self.tick));
-            for k in 0..self.instances.len() {
-                let (lo, hi) = self.reach.get(&self.instances[k].id).copied().unwrap_or(self.instances[k].bounds);
-                let inside = players.iter().any(|p| (0..3).all(|a| lo[a] <= p[a] + ACTIVATE_HALF && hi[a] >= p[a] - ACTIVATE_HALF));
-                let id = self.instances[k].id;
-                if inside && !self.active[k] && !self.objects.contains_key(&id) && !self.debounces.contains_key(&id) {
-                    let script = self.scripts.instance_events.get(id as usize).copied().flatten().and_then(|e| self.scripts.events.get(e as usize)).and_then(|e| e[1]);
-                    if let Some(s) = script {
-                        self.run(s, Some(id));
-                    }
-                }
-                self.active[k] = inside;
+        if !due {
+            return None;
+        }
+        self.last_query = Some((players.to_vec(), self.tick));
+        let (mut new, mut left) = (Vec::new(), Vec::new());
+        for k in 0..self.instances.len() {
+            let id = self.instances[k].id;
+            let (lo, hi) = self.reach.get(&id).copied().unwrap_or(self.instances[k].bounds);
+            let inside = players.iter().any(|p| (0..3).all(|a| lo[a] <= p[a] + ACTIVATE_HALF && hi[a] >= p[a] - ACTIVATE_HALF));
+            let collected = inside && self.wants_activation(id);
+            match (collected, self.active[k]) {
+                (true, false) => new.push(id),
+                (false, true) => left.push(id),
+                _ => {}
             }
+            self.active[k] = collected;
+        }
+        new.sort_unstable();
+        left.sort_unstable();
+        Some((new, left))
+    }
+
+    /// Whether the instance has a world object (a Debounce and a live Boost
+    /// count as one: each is the instance's object in the game).
+    fn has_object(&self, id: u32) -> bool {
+        self.objects.contains_key(&id) || self.debounces.contains_key(&id) || self.boosts.iter().any(|(i, b)| *i == id && !b.done)
+    }
+
+    /// `wscript_wants_activation` (`0x30A038`): an instance with an object,
+    /// or one whose location is loaded (every one here) with an event-1 or
+    /// event-3 script.
+    fn wants_activation(&self, id: u32) -> bool {
+        self.has_object(id) || self.event_script(id, 1).is_some() || self.event_script(id, 3).is_some()
+    }
+
+    /// An instance newly in reach (`instance_activate` `0x30A0C8`): with no
+    /// object yet, its event-1 script if it has one; with one, the object's
+    /// vtable `+0xAC`, which for a wrapper on a MultiSplineModifier raises
+    /// the modifier's hold count (`0x356710` → `0x35A598`, `+0x34`: nothing
+    /// the port runs reads it) and for every other class is a stub
+    /// (`0x360418`).
+    pub fn instance_activate(&mut self, id: u32) {
+        if !self.has_object(id)
+            && let Some(s) = self.event_script(id, 1)
+        {
+            self.run(s, Some(id));
+        }
+    }
+
+    /// An instance out of reach (`wscript_instance_left` `0x30A188`):
+    /// without an object, its event-3 script if it has one. With one: a
+    /// wrapper on a MultiSplineModifier (its `+0xA4`, `0x3566B8`) only
+    /// lowers the hold count (`+0xB4`) and stays; a DeadNode stays;
+    /// otherwise the instance's event-3 script if it has one, else the
+    /// object's wrapped end ([`Self::wrapped_end`]).
+    pub fn instance_left(&mut self, id: u32) {
+        if !self.has_object(id) {
+            if let Some(s) = self.event_script(id, 3) {
+                self.run(s, Some(id));
+            }
+            return;
+        }
+        let kind = self.objects.get(&id).copied();
+        if kind.is_some_and(|k| k.takes_modifiers()) && self.splines_moving.contains_key(&id) && !self.debounces.contains_key(&id) {
+            return;
+        }
+        if kind == Some(ObjectKind::DeadNode) {
+            return;
+        }
+        if let Some(s) = self.event_script(id, 3) {
+            self.run(s, Some(id));
+            return;
+        }
+        self.wrapped_end(id);
+    }
+
+    /// The object's wrapped end (vtable `+0x11C`): a Debounce's
+    /// (`debounce_wrapped_end` `0x3428A0`), with its count not below 0, by
+    /// its parameter 2: 0 destroyed with a DeadNode in its place, else
+    /// destroyed (the drawing flags it cleared stay cleared); a MeshAnim's
+    /// (`0x352248`) by its parameter 1: 0 a DeadNode, else the instance
+    /// restored; a Hide's and a DeadNode's are stubs (`0x360568`,
+    /// `0x360520`); every other class's is `object_wrapped_end`
+    /// (`0x34F858`; the AnimCombo's and DeadFade's own aren't ported): the
+    /// instance's flags back to its entry's and the object destroyed.
+    fn wrapped_end(&mut self, id: u32) {
+        if let Some(d) = self.debounces.get(&id).copied() {
+            if d.ticks >= 0 {
+                self.release(id);
+                if d.end == 0 {
+                    self.put_object(id, ObjectKind::DeadNode);
+                } else if d.hide {
+                    self.stripped.insert(id, false);
+                }
+            }
+            return;
+        }
+        match self.objects.get(&id) {
+            Some(ObjectKind::Hide | ObjectKind::DeadNode) => {}
+            Some(ObjectKind::MeshAnim) => {
+                let die = self.mesh_anims.get(&id).is_some_and(|m| m.end == 0);
+                self.release(id);
+                if die {
+                    self.put_object(id, ObjectKind::DeadNode);
+                }
+            }
+            _ => self.release(id),
         }
     }
 
@@ -1688,7 +1807,13 @@ impl Runtime {
                 self.release(id);
                 self.put_object(id, ObjectKind::RestoreNode);
             }
-            (1, false) => {}
+            // `meshanim_end`: 2 destroys it, its flags left as it set them
+            // (undrawn, not colliding); anything else keeps it.
+            (2, false) => {
+                self.release(id);
+                self.stripped.insert(id, true);
+            }
+            (_, false) => {}
             _ => self.release(id),
         }
     }
@@ -1706,6 +1831,9 @@ impl Runtime {
     /// clear flag 2), shattered (a MeshAnim draws its pieces while they fly)
     /// or under a Debounce that hides it.
     pub fn drawn(&self, id: u32) -> bool {
+        if self.stripped.contains_key(&id) {
+            return false;
+        }
         match self.debounces.get(&id) {
             Some(d) if d.hide => return false,
             Some(d) if d.show => {}
@@ -1992,6 +2120,7 @@ impl Runtime {
         self.rollers.remove(&id);
         self.slide_followers.remove(&id);
         self.holds.remove(&id);
+        self.stripped.remove(&id);
     }
 
     /// The location's table as a save state keeps it (`wscriptman_save`
@@ -2224,7 +2353,8 @@ impl Runtime {
 
     /// The instances whose collision the scripts have turned off.
     pub fn collision_off(&self) -> impl Iterator<Item = u32> + '_ {
-        self.objects.iter().filter(|(_, k)| !k.collides()).map(|(id, _)| *id)
+        let stripped = self.stripped.iter().filter(|(_, off)| **off).map(|(id, _)| *id);
+        self.objects.iter().filter(|(_, k)| !k.collides()).map(|(id, _)| *id).chain(stripped)
     }
 
     /// What the instance's object answers its `+0x154` with
@@ -3752,6 +3882,31 @@ mod tests {
         assert!(rt.slide_followers.is_empty());
         assert_eq!(rt.holds.get(&1), Some(&at));
         assert_eq!(rt.poses(1).unwrap()[0], at);
+    }
+
+    /// Activation collects instances with objects (`0x30A038`); one out of
+    /// reach loses its object by the class's wrapped end (`0x30A188`): an
+    /// Object goes, a Hide and a DeadNode stay, a Debounce with parameter
+    /// 2 = 0 leaves a DeadNode.
+    #[test]
+    fn leaving_activation_ends_the_objects() {
+        let mut rt = runtime(4);
+        rt.native(0, &on(0));
+        rt.native(29, &on(1));
+        rt.put_object(2, ObjectKind::DeadNode);
+        rt.debounces.insert(3, Debounce { ticks: 5, end: 0, hide: false, show: false });
+        let (new, left) = rt.activation_changes(&[Vec3::ZERO]).unwrap();
+        assert_eq!((new, left), (vec![0, 1, 2, 3], vec![]));
+        let (new, left) = rt.activation_changes(&[Vec3::new(1.0e6, 0.0, 0.0)]).unwrap();
+        assert_eq!((new, left.clone()), (vec![], vec![0, 1, 2, 3]));
+        for id in left {
+            rt.instance_left(id);
+        }
+        assert_eq!(rt.objects.get(&0), None);
+        assert_eq!(rt.objects.get(&1), Some(&ObjectKind::Hide));
+        assert_eq!(rt.objects.get(&2), Some(&ObjectKind::DeadNode));
+        assert_eq!(rt.objects.get(&3), Some(&ObjectKind::DeadNode));
+        assert!(!rt.debounces.contains_key(&3));
     }
 
     /// `wscript_gate_test` through native 107: 1 touching (with the sound),

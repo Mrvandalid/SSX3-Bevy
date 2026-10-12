@@ -394,15 +394,33 @@ impl Scripts {
         self.missions.as_mut().map(|ms| std::mem::take(&mut ms.outputs)).unwrap_or_default()
     }
 
-    /// A tick of every location's scripts, in the game's order: each
-    /// location's activation (`world_activate`, at the end of the riders'
-    /// tick) and the manager's events; then group 1, every location's
-    /// objects together, newest first ([`ssx3_script::world::Runtime::ticking`]:
-    /// one list in the game); then the rest of each location's.
+    /// A tick of every location's scripts, in the game's order: the
+    /// activation (`world_activate`, at the end of the riders' tick: one
+    /// query over the world's octree, so the instances newly in, of every
+    /// location, are sorted together by their id word, index << 8 |
+    /// location (`sort_by_id` `0x13FAD8`), and run in that order, then
+    /// those that left, likewise) and the manager's events; then group 1,
+    /// every location's objects together, newest first
+    /// ([`ssx3_script::world::Runtime::ticking`]: one list in the game);
+    /// then the rest of each location's.
     fn tick_all(&mut self, players: &[Vec3]) {
         let locations = self.locations();
+        let (mut new, mut left) = (Vec::new(), Vec::new());
         for &l in &locations {
-            self.lend(l, |rt| rt.activate(players));
+            if let Some((n, g)) = self.runtimes.get_mut(&l).and_then(|rt| rt.activation_changes(players)) {
+                new.extend(n.into_iter().map(|id| (id, l)));
+                left.extend(g.into_iter().map(|id| (id, l)));
+            }
+        }
+        new.sort_unstable();
+        left.sort_unstable();
+        for (id, l) in new {
+            self.lend(l, |rt| rt.instance_activate(id));
+        }
+        for (id, l) in left {
+            self.lend(l, |rt| rt.instance_left(id));
+        }
+        for &l in &locations {
             if let Some(rt) = self.runtimes.get_mut(&l) {
                 self.events.extend(rt.take_events());
             }

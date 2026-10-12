@@ -278,7 +278,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x308988` | `challenges_start` | read | In mode 4 with a challenge chosen, each challenge set up (`0x309290`); then `0x308AE0`. Called as a race starts (`0x234738`) and elsewhere. |
 | `0x308E40` | `challenge_end` | read | By `+0x2AC` (1–6: done, failed, quit…): results (`0x30A590`), `0x308AE0`, sounds. |
 | `0x307030` | — | skim | A challenge completed: the saved game, a reward, then `0x308AE0`. |
-| `0x30A0C8` | `instance_activate` | read | Event 1. |
+| `0x30A0C8` | `instance_activate` | read, ported | Event 1; with an object, its `+0xAC` (`Runtime::instance_activate`). |
 | `0x30A3B0` | — | read | Event 5 with the current instance set. |
 | `0x3A66C8`, `0x3ACC70` | `instance_event_script` | read | An instance's script for an event. |
 | `0x3AC828` | `scripts_block_link` | read | The block's offsets to pointers; the instance links. |
@@ -593,7 +593,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x309A48` | — | skim | A script called with an argument (from `0x2D17A0`). |
 | `0x309F98`, `0x309FC0`, `0x30A010`, `0x30A270`, `0x30A2C0`, `0x30A2E8`, `0x30A338`, `0x30A388` | — | read | Has and run event scripts 1, 3, 4, 0 and 5 (above). |
 | `0x30A038` | — | skim | Activation's question: an instance without an object, loaded, with event 1 or 3. |
-| `0x30A188` | — | skim | An instance leaving activation: event 3 through its object. |
+| `0x30A188` | `wscript_instance_left` | read, ported | An instance leaving activation: event 3, or the object's wrapped end ([scripts-2.md](scripts-2.md); `Runtime::instance_left`). |
 | `0x30A400`, `0x30A428` | — | read | The current process's `0x307BE8`, `0x307C80`. |
 | `0x30A450` | `wscript_process_control` | read | A process by id: end, start, next stage, stop. |
 | `0x30A590` | `wscript_mission_query` | read | Native 40's mission control and questions (above). |
