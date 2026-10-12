@@ -62,6 +62,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [world.md](world.md): world objects (their types, modifier blocks).
 - [sound.md](sound.md): the sound object, starting sounds, the 3D update, the riders' board loops and one-shots; the audio system's tick, volume categories and the duck, music (the playlist, PATH cues, big air), speech (the DJ, rider lines, the announcer) and the crowd.
 - [audio-2.md](audio-2.md): the audio area `0x2848D0`–`0x2B4000` read in full (2026-10-12): the audio system, streams, banks, speech, the crowd, music and the duck.
+- [iop-sound.md](iop-sound.md): the IOP's sound modules (2026-10-13): EA's driver `SNDDRV.IRX` (its threads, the AutoDMA that paces the library's service at 93.75 passes a second, the voices' key-on, key-off and end reports, the output's levels), libsd's exports, and what `SDRDRV.IRX` and `LGAUD.IRX` are.
 - [media-libs-2.md](media-libs-2.md): movies, heaps and video, and EA's sound and platform libraries read or identified (2026-10-12): the movie player, voice stealing, streams, RefPack, the .ssh library.
 - [speech.md](speech.md): EA's speech library (the request queue, rules, lines and their histories, its random numbers) and the game's speech around it: the anti-repeat list, channel 0's stream, the riders' lines, grunts, the announcer, the DJ at Go and its duck, the DJ's timers and banter.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
