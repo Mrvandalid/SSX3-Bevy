@@ -590,6 +590,8 @@ pub struct MeshAnim {
     pub end: i32,
     pub gravity: f32,
     pub scale: f32,
+    /// Parameter 12 (`+0x24`): a fade-out time, −1 none.
+    pub fade: f32,
     pub pieces: Vec<Piece>,
 }
 
@@ -626,6 +628,14 @@ impl MeshAnim {
     /// Whether the pieces still fly.
     pub fn flying(&self) -> bool {
         self.time > 0.0
+    }
+
+    /// The alpha its pieces are drawn with (`meshanim_draw` `0x3522D8`): 1,
+    /// or the seconds left once they have fallen to the fade time
+    /// (parameter 12, when it is 0 or more). Not normalised: a fade of 0.5
+    /// steps the alpha from 1 to 0.5, then down with the time.
+    pub fn alpha(&self) -> f32 {
+        if self.fade >= 0.0 && self.time <= self.fade { self.time } else { 1.0 }
     }
 
     /// Each piece's matrix (column vectors, game space): its place, its
@@ -2525,7 +2535,8 @@ impl Host for Runtime {
             // the drawing?), 2 the gravity (0.1), 3 the wind's share (1; the
             // wind, the manager's `+0x294`, isn't read), 4 the time (2 s),
             // 5–7 the velocity's spread (600, 300, 600 cm/s), 8–10 a
-            // velocity added (0), 11 the spin (360°/s), 12 (−1), 13 and 14
+            // velocity added (0), 11 the spin (360°/s), 12 the fade-out time
+            // (−1 none; [`MeshAnim::alpha`]), 13 and 14
             // another instance's object to start the pieces from (not
             // ported). Not over a DeadNode; one already running goes on.
             13 => {
@@ -2581,7 +2592,7 @@ impl Host for Runtime {
                     }
                     self.release(id);
                     self.put_object(id, ObjectKind::MeshAnim);
-                    self.mesh_anims.insert(id, MeshAnim { time: f(&p, 4), end: i(&p, 1), gravity: f(&p, 2), scale, pieces });
+                    self.mesh_anims.insert(id, MeshAnim { time: f(&p, 4), end: i(&p, 1), gravity: f(&p, 2), scale, fade: f(&p, 12), pieces });
                 }
             }
             // Debounce (`0x2FC4F8`; defaults `0x4FAF28`): 1 the time (1 s),
@@ -3592,5 +3603,17 @@ mod tests {
         rt.native(69, &args);
         assert!(rt.halos.is_empty());
         assert_eq!(rt.uv_offset(0), scroll);
+    }
+
+    #[test]
+    fn a_meshanim_fades_by_the_time_left() {
+        let mut m = MeshAnim { time: 2.0, end: 0, gravity: 0.1, scale: 1.0, fade: 0.5, pieces: Vec::new() };
+        assert_eq!(m.alpha(), 1.0);
+        m.time = 0.5;
+        assert_eq!(m.alpha(), 0.5);
+        m.time = 0.25;
+        assert_eq!(m.alpha(), 0.25);
+        m.fade = -1.0;
+        assert_eq!(m.alpha(), 1.0);
     }
 }

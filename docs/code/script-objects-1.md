@@ -252,7 +252,7 @@ Noted here, not edited there:
 
 - **Native 69**: ported as read (2026-10-12): mode 0 stops the instance's DynamicParticles' emitting, mode 1 destroys its Halos; the UV scroll is no longer ticked.
 - **A Debounce over an existing object** (`debounce_wrap` `0x3559D8`, native 1): the game destroys the object that was there. Its particle modifiers move to the Debounce first. If the object had moved the instance (its matrix isn't the instance's), the instance is held at that matrix by a Position modifier. Otherwise the object simply goes: an AnimObject's animation and a UV scroll stop, and the instance is back at its placement. The port keeps the Debounce beside the object it wraps (`debounces` apart from `objects`), so that object goes on animating and scrolling. Check which of the 232 Debounce sites land on an instance that already has an object.
-- **MeshAnim's parameter 12** (a fade-out time, `meshanim_draw`): the port's `MeshAnim` doesn't keep it, and its pieces never fade. Count the sites that pass it before porting.
+- **MeshAnim's parameter 12**: kept and its alpha computed (`MeshAnim::alpha`, 2026-10-12); 15 of the 593 MeshAnim calls in `bam.ssb` pass one (fourteen 0.5, one 360). The drawing doesn't use it yet ([deviations](../deviations.md), *A MeshAnim's fade*).
 - **MeshAnim's draw waits for its textures** (`meshanim_draw` returns while any material's texture isn't loaded): this is invisible when everything is resident, as in the port.
 - Nothing else in this range acts in a race. Conveyor, Counter, CrowdMan3d, FlexBridge, Fence, Floating, the flex rails, DeadFade and BoostModifier are never made from the world's scripts, and the loads and saves serve only the save states.
 
