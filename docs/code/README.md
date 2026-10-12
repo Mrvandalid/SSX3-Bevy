@@ -25,6 +25,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [gameflow-2.md](gameflow-2.md): game flow `0x22C000`–`0x23C000` read in full (2026-10-12): the race states, the GameModule and the handlers.
 - [luno-2.md](luno-2.md): the Luno VM `0x220000`–`0x22C000` read in full (2026-10-12): its tables, values and natives' plumbing.
 - [main.md](main.md): the program's top: start-up, the 60 Hz tick, the main loop, the modes, the GameModule's tick, the riders' tick.
+- [engine-2.md](engine-2.md): the system, splines, collision, models-anim, input-config and riding areas read (2026-10-12): math (atan, slerp), the sphere trees, the patch grid.
 - [anim.md](anim.md): the animation system (controllers, layers, blending, the anim database).
 - [rider.md](rider.md): the rider object: setup, per-frame update, pose, IK.
 - [tricks.md](tricks.md): tricks, their scoring and the meter; the control map.
