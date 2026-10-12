@@ -1431,16 +1431,57 @@ struct Bounded {
 
 impl Bounded {
     /// Made and reset on the target (`cam_bounded_reset`, `0x174520`): the
-    /// base's reset (`0x173358`) first stands the camera the action's
-    /// distance (`+0x10`) back from the look-at along the forward's
-    /// heading, which a line bound projects from. (`0x173358` also pitches
-    /// it by the forward's pitch, not read: level here.)
+    /// action's numbers copied, the base's reset ([`Self::stand_back`])
+    /// places the camera, which the bound then places (a line bound
+    /// projects from it).
     fn new(bound: camtrig::Bound, t: &Target) -> Self {
         let look = Self::look_at(&bound, t);
-        let heading = Vec3::new(t.forward.x, t.forward.y, 0.0).normalize_or(Vec3::X);
-        let mut b = Bounded { eye: look - heading * bound.distance, look, bound: Box::new(bound) };
+        let mut b = Bounded { eye: Self::stand_back(&bound, t), look, bound: Box::new(bound) };
         b.place();
         b
+    }
+
+    /// The base's reset (`0x173358`, the algorithm's `+0x6C` the height,
+    /// `+0x70` the distance, `+0x74` the look ahead, `+0x78` the action's
+    /// `+0x1C`, `+0x58` 0.8 from the base's constructor `0x173278`): from
+    /// the hips + Z × the height + the forward × the look ahead (whatever
+    /// the action's fixed look-at), back the distance along the forward's
+    /// heading (`atan` of y over x, a quarter turn either way with no x),
+    /// pitched by the forward's rise × −0.8 − the action's `+0x1C` (°),
+    /// each angle wrapped to a turn about 0.
+    fn stand_back(b: &camtrig::Bound, t: &Target) -> Vec3 {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        /// `gp−0x6418`, `gp−0x6414`: 1/2π and 2π.
+        fn wrap(a: f32) -> f32 {
+            a - (a * 0.159_154_94 + 0.5).floor() * 6.283_185_5
+        }
+        /// The quadrants as `0x173358` takes them: `atan(y / x)`, a half
+        /// turn added (y above 0) or taken off for a negative x; with no x
+        /// a quarter turn by y's sign, 0 with no y.
+        fn angle(y: f32, x: f32) -> f32 {
+            if x == 0.0 {
+                return if y == 0.0 {
+                    0.0
+                } else if y < 0.0 {
+                    -FRAC_PI_2
+                } else {
+                    FRAC_PI_2
+                };
+            }
+            let a = crate::fpu::atan(crate::fpu::div(y, x));
+            if x < 0.0 {
+                if 0.0 < y { a + PI } else { a - PI }
+            } else {
+                a
+            }
+        }
+        let f = t.forward;
+        let look = t.hips + Vec3::Z * b.height + f * b.ahead;
+        let yaw = wrap(angle(f.y, f.x));
+        let h = (f.x * f.x + f.y * f.y).sqrt();
+        let rise = angle(f.z, h);
+        let pitch = wrap(rise * -0.8 + -b.pitch * DEG);
+        look - dir_from_angles(yaw, -pitch) * b.distance
     }
 
     fn look_at(b: &camtrig::Bound, t: &Target) -> Vec3 {
@@ -2564,6 +2605,25 @@ mod tests {
         // Released: the chosen, nothing forced.
         c.debug_release(&t);
         assert_eq!((c.stack(), c.forced()), (vec![MID.id], None));
+    }
+
+    #[test]
+    fn a_bounded_camera_stands_back_pitched() {
+        let t = riding(Vec3::new(1000.0, 0.0, 0.0), 1000.0);
+        let bound = camtrig::Bound { time: 0.0, distance: 400.0, fov: 0.3, height: 25.0, pitch: 30.0, ahead: 100.0, fixed_look: false, look: [0.0; 3], shape: camtrig::BoundShape::Ellipse(camtrig::Transform { pos: [0.0; 3], scale: [1.0; 3], rot: [0.0; 3] }) };
+        // Along +X, level: back 400 along the heading, raised by the
+        // action's 30°.
+        let look = t.hips + Vec3::Z * 25.0 + Vec3::X * 100.0;
+        let eye = Bounded::stand_back(&bound, &t);
+        let want = look - Vec3::new(400.0 * 30.0f32.to_radians().cos(), 0.0, -200.0);
+        assert!((eye - want).length() < 0.01, "{eye} {want}");
+        // Riding up a 45° slope the forward's rise × 0.8 raises it more
+        // (riding down, less).
+        let up = Target { forward: Vec3::new(1.0, 0.0, 1.0).normalize(), ..t };
+        let eye = Bounded::stand_back(&bound, &up);
+        let p = 30.0f32.to_radians() + 0.8 * std::f32::consts::FRAC_PI_4;
+        let look = up.hips + Vec3::Z * 25.0 + up.forward * 100.0;
+        assert!((eye - (look - Vec3::new(p.cos(), 0.0, -p.sin()) * 400.0)).length() < 0.01);
     }
 
     #[test]
