@@ -12,7 +12,7 @@ Called by the riding (`state_ride_input`), falling (`state_fall`) and air (`stat
 
 ## The arc (physics mode 5: `phys_arc_setup` `0x138BA0`, `phys_arc_step` `0x1391A8`)
 
-Its object at `machine+0x110`: the start (the root), a launch velocity (`+0x10`, zero until the stall's way off is known: `arc_launch` below), the spot's tangent and point, the direction from the board bone to the spot, the time T/2 (`+0x84`) and time so far (`+0x88`), v · tangent, the spot's flag bit 0 (`+0x90`), and the turn: the rider's rotation is turned upright (its up onto Z), then about Z so that its forward lies along the spot's horizontal tangent, forward or back, whichever is nearer; `+0x94` = facing back, xor the stance flag (`Rider+0x320`). The turn is stored as an axis and a rate (the angle / T/2).
+Its object at `machine+0x110`: the start (the root), a launch velocity (`+0x10`, zero until the stall's way off is known: `arc_launch` below), the spot's tangent and point, the unit direction from the head (bone `Rider+0x8A8`, as the last pose left it) to the spot (`+0x40`), the time T/2 (`+0x84`) and time so far (`+0x88`), v · tangent, the spot's flag bit 0 (`+0x90`), and the turn: the rider's rotation is turned upright (its up onto Z), then about Z so that its forward lies along the spot's horizontal tangent, forward or back, whichever is nearer; `+0x94` = facing back, xor the stance flag (`Rider+0x320`). The turn is stored as an axis and a rate (the angle / T/2).
 
 Each step: the time advances by `Rider+0x300` / 60; until it reaches T/2, with f the fraction, the root = start + (start − spot) × f(f − 2) (eased out: fast first, arriving at rest) and the rotation turns by the rate; then the root sits on the spot with no velocity. While the launch velocity is zero, `arc_launch` (`0x139548`) is asked for one; once it gives one (phases 3–6), the flight predictor is set up from 5 cm above the spot with it (up to 8 searches) for the drop, and from then on, with a landing predicted whose normal points along the launch, the rider turns toward it (`air_orient`). The mode's entry (`arc_enter`, `0x138B48`) sets the velocity to (spot − root) / (T/2), the arc's average.
 
@@ -20,7 +20,7 @@ Each step: the time advances by `Rider+0x300` / 60; until it reaches T/2, with f
 
 | Phase | Launch velocity |
 |---|---|
-| 3, Handspring | t × 0.7 × (v · t at the jump, `+0x8C`) − s × 2 km/h (15 on a flagged spot), s signed toward the board-to-spot direction (`+0x40`); upward 0 (10 km/h flagged) |
+| 3, Handspring | t × 0.7 × (v · t at the jump, `+0x8C`) − s × 2 km/h (15 on a flagged spot), s turned round when s · `+0x40` (head to spot) < 0; its upward part then set (not added) to 0, 10 km/h flagged (re-read 2026-10-12: the port had signed s by root to spot and added the upward part) |
 | 4, off one way | s × 5 km/h (15 flagged), s signed toward that direction; upward 0 (5 km/h flagged) |
 | 5, off the other | the same with s signed away from it |
 | 6, off upright (flagged spot) | t × 833.3 cm/s, its upward part + 416.7 |

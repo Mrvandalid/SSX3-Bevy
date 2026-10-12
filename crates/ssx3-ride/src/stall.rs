@@ -112,6 +112,10 @@ pub struct Stall {
     arc_time: f32,
     axis: Vec3,
     turn: f32,
+    /// The arc's `+0x40`: the unit direction from the head (the bone
+    /// `Rider+0x8A8`, as the last pose left it) to the spot, which signs
+    /// the launch across the spot.
+    toward: Vec3,
     /// Off the spot: physics runs again (mode 1, or 0 on the ground).
     pub off: bool,
     /// The spot's tangent, the way the rider came (the camera's SPOKE
@@ -163,6 +167,7 @@ impl Stall {
             arc_time: 0.0,
             axis,
             turn: angle / target.time,
+            toward: (target.point - board.body.map_or(board.pos, |b| board.pos + b[1])).normalize_or_zero(),
             off: false,
             tangent: target.tangent,
             along: board.vel.dot(target.tangent.normalize_or(Vec3::X)),
@@ -172,7 +177,7 @@ impl Stall {
     /// The launch off the spot by the phase (`arc_launch`, `0x139548`,
     /// given to the rider as its velocity by the mode's leave, `arc_leave`
     /// `0x139178`), with t the spot's tangent and s the horizontal across it
-    /// signed toward the way the board came to the spot (`+0x40`): a
+    /// signed toward the way the head was from the spot (`+0x40`): a
     /// Handspring keeps 0.7 × the velocity along t at the jump and is pushed
     /// back across by 2 km/h; off one way by 5 km/h across toward that side,
     /// off the other away from it; off upright (a flagged spot) t × 833.3
@@ -182,12 +187,19 @@ impl Stall {
         const KMH: f32 = 27.777_779;
         let t = self.tangent.normalize_or(Vec3::X);
         let s = Vec3::Z.cross(t).normalize_or(Vec3::Y);
-        let s = if s.dot(self.to - self.from) >= 0.0 { s } else { -s };
+        let side = s.dot(self.toward);
         let across = if self.flag { 15.0 } else { 5.0 } * KMH;
+        // Off one way s toward the head's side unless behind it, off the
+        // other away from it unless ahead (`arc_launch`'s tests: < 0, > 0).
+        let toward = if side < 0.0 { -s } else { s };
+        let away = if side > 0.0 { -s } else { s };
+        // The upward part is set, not added: a Handspring's 0 or 10 km/h
+        // whatever the tangent's own.
+        let up = |v: Vec3, z: f32| Vec3::new(v.x, v.y, z);
         match self.phase {
-            3 => t * (0.7 * self.along) - s * (if self.flag { 15.0 } else { 2.0 } * KMH) + Vec3::Z * if self.flag { 10.0 * KMH } else { 0.0 },
-            4 => s * across + Vec3::Z * if self.flag { 5.0 * KMH } else { 0.0 },
-            5 => -s * across + Vec3::Z * if self.flag { 5.0 * KMH } else { 0.0 },
+            3 => up(t * (0.7 * self.along) - toward * (if self.flag { 15.0 } else { 2.0 } * KMH), if self.flag { 10.0 } else { 0.0 } * KMH),
+            4 => up(toward * across, if self.flag { 5.0 } else { 0.0 } * KMH),
+            5 => up(away * across, if self.flag { 5.0 } else { 0.0 } * KMH),
             6 => t * 833.3334 + Vec3::Z * 416.6667,
             _ => Vec3::ZERO,
         }
