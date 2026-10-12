@@ -937,13 +937,15 @@ impl ProfileLoad {
         (name, out)
     }
 
-    /// `0x18EEF0`: chosen the sound alone with a card (else the thread);
-    /// Square and back the thread in a load, else by the delete
-    /// (`+0x220`: both, else the thread); else both.
+    /// `fe_profileload_answer` (`0x18EEF0`): chosen both with a card,
+    /// else the thread; Square the thread in a load, else both when a
+    /// delete is allowed (`+0x220`), else the thread; 9 the thread; the
+    /// rest (back included) both.
     pub fn answer(&self, n: u32) -> u32 {
         match n {
-            6 => u32::from(self.base.manager.present()),
-            8 | 9 if self.kind == 2 || !self.base.may_delete => 0x100,
+            6 if self.base.manager.present() => 0x101,
+            6 | 9 => 0x100,
+            8 if self.kind == 2 || !self.base.may_delete => 0x100,
             _ => 0x101,
         }
     }
@@ -983,6 +985,21 @@ mod tests {
         assert_eq!(ProfileLoad::new(3, 2, [1, 0], false).player, 0);
         assert_eq!(ProfileLoad::new(3, 2, [0, 1], true).player, 1);
         assert_eq!(ProfileLoad::new(3, 2, [0, 1], false).player, 0);
+    }
+
+    /// `fe_profileload_answer`: chosen by the card, Square by the kind and
+    /// the delete, 9 the thread, back both.
+    #[test]
+    fn the_profile_answers() {
+        let mut p = ProfileLoad::new(3, 1, [0, 1], false);
+        p.base.may_delete = true;
+        assert_eq!((p.answer(6), p.answer(8), p.answer(9), p.answer(7)), (0x101, 0x101, 0x100, 0x101));
+        p.base.may_delete = false;
+        p.base.manager.port = 1;
+        assert_eq!((p.answer(6), p.answer(8), p.answer(9)), (0x100, 0x100, 0x100));
+        let mut l = ProfileLoad::new(2, 1, [0, 1], false);
+        l.base.may_delete = true;
+        assert_eq!(l.answer(8), 0x100);
     }
 
     #[test]
