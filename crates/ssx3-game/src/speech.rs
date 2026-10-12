@@ -240,6 +240,9 @@ pub struct RaceSpeech {
     /// sounds start (`audio_race_start_sounds`), at Go (`sound_go`) and at
     /// `music_session_start`; the pass lines wait 600 ticks from it.
     go_tick: i64,
+    /// The cue lists' audio commands this tick (`cue_speech`, from the
+    /// cinematics' step) and whether a replay played then.
+    pub(crate) cue_commands: Vec<(u32, bool)>,
 }
 
 impl RaceSpeech {
@@ -338,6 +341,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         grunt_cycle: 0,
         grunt: None,
         go_tick: 0,
+        cue_commands: Vec::new(),
         takeoff_retry: false,
         level_msg: None,
         last_level: None,
@@ -693,6 +697,25 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             still_in: !you.dnf,
             event_kind: setup.event_kind as i32,
         });
+    }
+    // The cue lists' audio commands (`cue_speech`): the riders' manager's
+    // first two and their places, the Reward interface's medal.
+    for (command, blocked) in std::mem::take(&mut rs.cue_commands) {
+        let second = if racers.len() > 1 { 1 } else { 0 };
+        let c = speech::CueSpeech {
+            riders: [speaker(0), speaker(second)],
+            places: [you.place as i32, racers[second].place as i32],
+            setup_mode: setup.setup_mode,
+            event_type: setup.event_type,
+            game_mode_4: setup.game_mode == 4,
+            count: racers.len(),
+            category_0: queue.playing(0, 0),
+            blocked,
+            medal: career.last_reward.map_or(-1, |(_, m)| if m == 0xFF { -1 } else { i32::from(m) }),
+        };
+        if sp.cue_speech(command, &c, now) {
+            timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, 0, 0);
+        }
     }
     // The place-line timers run out (`rider_place_line_timer`): the rider
     // of the timer, else the first.

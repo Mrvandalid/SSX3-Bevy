@@ -982,6 +982,16 @@ impl Music {
         }
     }
 
+    /// `cue_speech(0)`'s music (`0x2A1700`, a cue list's audio command 0,
+    /// after the PA's intro): with no song taking cues (`+0x530`), a race
+    /// song picked and a forced request of kind 3 in 10 ms.
+    pub fn cue_speech_song(&mut self, timers: &mut Timers, draw: &mut dyn FnMut() -> u32) {
+        if !self.cues_on {
+            self.pick_race_song(draw);
+            Self::timer_sound(timers, 10, TimerCall::Change, 3, 1);
+        }
+    }
+
     /// `music_mountain_event_end` (`0x28E5B0`, from `nis_stop` `0x27BCB8`
     /// as a cinematic stops): with the mark `+0x6254` set (the speech's,
     /// [`Self::dj_mountain_mark`]), `music_game_event(19, 1)`; the mark is

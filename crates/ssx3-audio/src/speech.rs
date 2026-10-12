@@ -363,6 +363,27 @@ impl Speaker {
     }
 }
 
+/// What a cue list's speech ([`Speech::cue_speech`]) reads of the race.
+#[derive(Debug, Clone, Copy)]
+pub struct CueSpeech {
+    /// The riders' manager's first two riders (the second the first again
+    /// when there is none) and their places (`[0x536130]`, `[0x536134]`).
+    pub riders: [Speaker; 2],
+    pub places: [i32; 2],
+    /// `[0x535611]` (0 World Circuit, 2 split screen), `[0x535612]`, game
+    /// mode 4, the riders' count, something of category 0 playing
+    /// (`sound_category_playing(0, 0)`), a replay playing
+    /// (`sound_game_blocked`).
+    pub setup_mode: u8,
+    pub event_type: u8,
+    pub game_mode_4: bool,
+    pub count: usize,
+    pub category_0: bool,
+    pub blocked: bool,
+    /// The Reward interface's `+0x14`: the medal (0 platinum, −1 none).
+    pub medal: i32,
+}
+
 /// Whom `pa_rider_line` speaks of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PaRider {
@@ -616,6 +637,61 @@ impl Speech {
             return true;
         }
         self.line(0x20C5, None, speaker::PA, &[ENGLISH, name_code(r.character, r.variant), pa_place_code(place)], now);
+        false
+    }
+
+    /// `cue_speech` (`0x2A1700(sound, command)`, a cue list's audio
+    /// command but 0x10 and 0x11, `cues_keys` `0x280610`), read
+    /// 2026-10-12: 0 `pa_line_20c0` (`0x2A2EE8`: outside game mode 4, in
+    /// World Circuit with one rider and nothing of category 0 playing,
+    /// `0x20C0` [language, 1]; its music part is the platform's); 1 and 2
+    /// `pa_line_20c1`, `pa_line_20c2` (`0x2A2FD8`, `0x2A3080`: `0x20C1`,
+    /// `0x20C2` [language, the first rider's name code]); 3 `pa_go_line`
+    /// (`0x2A3128`: no replay playing, `0x20C3` [language, the event's
+    /// code]); 5 `pa_finish_line` for the first rider (its timer asked:
+    /// true); 7 `pa_line_20c7` (`0x2A3588`: no replay playing; in split
+    /// screen the second player when its place is better, `0x20C7`
+    /// [language, its name code, places 0–2 → 1, 2, 4, else 0; outside
+    /// split screen 8 when the Reward interface's medal, `+0x14`, is
+    /// platinum]); 8 `dj_line_20c8`; 10 `dj_line_20ca`; 12 `dj_line_20cc`
+    /// (`0x2A2290` with −1: `0x20CC` [language, the event's code, 3]); 14
+    /// `dj_line_20ba`; 15 `pa_line_20bb` (`0x2A3708`: `0x20BB` [language,
+    /// the event's code]). Any other nothing. At speaker 11 (the PA) or
+    /// 10 (the DJ).
+    pub fn cue_speech(&mut self, command: u32, c: &CueSpeech, now: u32) -> bool {
+        let first = name_code(c.riders[0].character, c.riders[0].variant);
+        let code = event_code(self.dj.race.event_kind);
+        match command {
+            0 if !c.game_mode_4 && c.setup_mode == 0 && c.count < 2 && !c.category_0 => self.line(0x20C0, None, speaker::PA, &[ENGLISH, 1], now),
+            1 => self.line(0x20C1, None, speaker::PA, &[ENGLISH, first], now),
+            2 => self.line(0x20C2, None, speaker::PA, &[ENGLISH, first], now),
+            3 if !c.blocked => self.line(0x20C3, None, speaker::PA, &[ENGLISH, code], now),
+            5 => return self.pa_finish_line(&c.riders[0], c.places[0], c.event_type, now),
+            7 if !c.blocked => {
+                let k = usize::from(c.setup_mode == 2 && c.places[1] < c.places[0]);
+                let r = c.riders[k];
+                let place = if c.setup_mode == 2 || c.medal != 0 {
+                    match c.places[k] {
+                        0 => 1,
+                        1 => 2,
+                        2 => 4,
+                        _ => 0,
+                    }
+                } else {
+                    8
+                };
+                self.line(0x20C7, None, speaker::PA, &[ENGLISH, name_code(r.character, r.variant), place], now);
+            }
+            8 => self.dj_peak_line(0x20C8, now),
+            10 => {
+                let (r, peak) = (self.dj.race, event_peak(self.dj.race.event_kind));
+                self.line(0x20CA, None, speaker::DJ, &[ENGLISH, name_code(r.player, r.player_variant), peak], now);
+            }
+            12 => self.line(0x20CC, None, speaker::DJ, &[ENGLISH, code, 3], now),
+            14 => self.dj_peak_line(0x20BA, now),
+            15 => self.line(0x20BB, None, speaker::PA, &[ENGLISH, code], now),
+            _ => {}
+        }
         false
     }
 
@@ -1464,6 +1540,30 @@ mod tests {
 
     /// The PA at the finish: `0x20C5` with the name and place codes; the
     /// rider line `0x20C4`; none in another outfit or the rival challenges.
+    /// The cue lists' speech: the PA's intro only alone in World Circuit;
+    /// the winner's line with 8 for a platinum outside split screen, in
+    /// split screen the better placed of the two with its place's code;
+    /// the go line held in a replay.
+    #[test]
+    fn cue_list_speech() {
+        let mut s = bare();
+        s.dj_race_enter(DjRace::default());
+        let r = Speaker { index: 0, character: 7, variant: 0, local: true, focused: true, finished: true, near: true };
+        let other = Speaker { index: 1, character: 3, ..r };
+        let c = CueSpeech { riders: [r, other], places: [1, 0], setup_mode: 0, event_type: 0, game_mode_4: false, count: 1, category_0: false, blocked: false, medal: 0 };
+        s.cue_speech(0, &c, 10);
+        s.cue_speech(0, &CueSpeech { count: 2, ..c }, 10);
+        s.cue_speech(7, &c, 10);
+        s.cue_speech(7, &CueSpeech { setup_mode: 2, ..c }, 10);
+        s.cue_speech(3, &CueSpeech { blocked: true, ..c }, 10);
+        s.cue_speech(15, &c, 10);
+        assert_eq!(said(&mut s), ["0x20c0 [1, 1]", "0x20c7 [1, 80, 8]", "0x20bb [1, 1]"]);
+        // The list refuses a repeat: the split screen's winner line waits.
+        s.entries = Default::default();
+        s.cue_speech(7, &CueSpeech { setup_mode: 2, ..c }, 10);
+        assert_eq!(said(&mut s), [format!("0x20c7 [1, {:x}, 1]", name_code(3, 0))]);
+    }
+
     #[test]
     fn pa_finish_lines() {
         let mut s = bare();

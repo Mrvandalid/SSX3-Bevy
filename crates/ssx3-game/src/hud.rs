@@ -1409,9 +1409,19 @@ pub fn tick(
                         m.calls.push(crate::race_music::MusicCall::GameEvent(kind as i32));
                     }
                 }
-                // The cue lists' audio commands and sounds (none in a Quick
-                // Play race's intro) aren't played.
-                ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) => {}
+                // A cue list's audio command (`cue_speech`, the speech's;
+                // command 0's song the music's).
+                ssx3_ride::nis::Output::Audio(command) => {
+                    if let Some(s) = speech.as_deref_mut() {
+                        s.cue_commands.push((command, replaying));
+                    }
+                    if let (0, Some(m)) = (command, music.as_deref_mut()) {
+                        m.calls.push(crate::race_music::MusicCall::CueSpeechSong);
+                    }
+                }
+                // The cue lists' sounds (none in a Quick Play race's
+                // intro) aren't played.
+                ssx3_ride::nis::Output::Sound(_) => {}
                 // The music's cue as a movie is dropped (`music_cue`).
                 ssx3_ride::nis::Output::MusicCue(n) => {
                     if let Some(m) = music.as_deref_mut() {

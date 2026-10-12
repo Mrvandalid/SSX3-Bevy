@@ -316,6 +316,10 @@ pub enum MusicCall {
     /// `music_game_event(kind, 0)` (`0x28E5E8`): a cue list's music event
     /// (`cues_keys` `0x280610`, all but 0xFF).
     GameEvent(i32),
+    /// `cue_speech(0)`'s music (`0x2A1700`): with no song taking cues
+    /// (`+0x530`), a race song picked and a forced kind-3 request in
+    /// 10 ms.
+    CueSpeechSong,
 }
 
 /// The music's view of a World Circuit event (`newrace_event_record`'s id,
@@ -745,6 +749,7 @@ pub(crate) fn tick(
             MusicCall::ReplayStart => music.replay_start(&mut timers.table),
             MusicCall::ReplayStop => music.replay_stop(&mut io),
             MusicCall::Cue(n) => music.cue(n),
+            MusicCall::CueSpeechSong => music.cue_speech_song(&mut timers.table, &mut draw),
             MusicCall::GameEvent(kind) => music.game_event(kind, false, ride.race.racers.len(), &mut timers.table, &mut draw, &mut io),
         }
     }

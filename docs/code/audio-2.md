@@ -220,7 +220,7 @@ One reader for `banks.inf`, `mix.inf`, `playlist.inf`, `crowd.inf`, `speech.inf`
 | `0x2A1128` | `rider_place_line` | read | Above. |
 | `0x2A13D8` | `fe_rider_line_20bc` | read | Above. |
 | `0x2A14A0` | `fe_rider_line_20bd` | read | Above. |
-| `0x2A1700` | `cue_speech` | read | Above. |
+| `0x2A1700` | `cue_speech` | read, ported | Above (`Speech::cue_speech`; command 0's song `Music::cue_speech_song`). |
 | `0x2A1880` | `rider_script_line_place` | read | Kind 2 → `rider_place_line`. |
 | `0x2A18B0` | `rider_script_line` | read | Kind 0 → `rider_line_20d3`, 1 → `rider_line_20d4`. |
 | `0x2A18F8` | — | read | Returns 1. |
