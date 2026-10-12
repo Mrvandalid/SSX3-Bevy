@@ -599,11 +599,15 @@ pub struct Options {
     /// character), for a trace ridden on a career that bought some; else
     /// a new career's.
     pub stats: Option<[u8; 7]>,
+    /// The AI's difficulty (`newplayer_difficulty`, 0–2, the profile's: a
+    /// trace doesn't record it), for a trace ridden on a career whose
+    /// difficulty drifted; else a new career's ([`crate::ai::DIFFICULTY`]).
+    pub difficulty: Option<u32>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new(), stats: None }
+        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new(), stats: None, difficulty: None }
     }
 }
 
@@ -759,7 +763,10 @@ impl Replay {
         }
         // The AI's stats by the event's peak (`ai_set_be_level`); the
         // player's a new career's (a trace doesn't record `0x534F38`).
-        race.set_ai_stats(crate::rivals::course_code(&world, location).as_deref().map_or(0, crate::stats::event_peak));
+        let code = crate::rivals::course_code(&world, location);
+        race.set_ai_stats(code.as_deref().map_or(0, crate::stats::event_peak));
+        // Their skills by the difficulty and the event (`ai_init`).
+        race.set_ai_skill(opts.difficulty.unwrap_or(crate::ai::DIFFICULTY), code.as_deref().and_then(crate::stats::event_index));
         if let Some(points) = opts.stats {
             race.racers[0].board.stats = crate::stats::Stats::of(points);
         }

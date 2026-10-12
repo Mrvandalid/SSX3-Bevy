@@ -523,6 +523,16 @@ impl Race {
         }
     }
 
+    /// Every AI rider's skills as `ai_init` sets them for a race at
+    /// `difficulty` on the event at `event` ([`crate::ai::Brain::set_skill`]).
+    pub fn set_ai_skill(&mut self, difficulty: u32, event: Option<usize>) {
+        for r in &mut self.racers {
+            if let Control::Ai(brain) = &mut r.control {
+                brain.set_skill(difficulty, event);
+            }
+        }
+    }
+
     /// The race set up again on its grid, as a restart does (`0x230298`,
     /// and the retry, state 13: `race_reset`, the event's handler set up
     /// again, state 1; `docs/code/gameflow.md`), with a countdown of

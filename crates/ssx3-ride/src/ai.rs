@@ -455,9 +455,26 @@ pub struct Brain {
     pub reset_asked: bool,
 }
 
-/// The AI presets by grid slot (`ai_set_skill`, `0x10C4F8`): skill and trick
-/// skill (as a race leaves them in memory).
-const PRESETS: [(f32, f32); 5] = [(100.0, 0.869_154), (80.389_145, 0.795_998), (51.007_576, 0.689_012), (46.601_9, 0.568_431), (14.000_701, 0.424_41)];
+/// The AI presets (`ai_set_skill`, `0x10C4F8`, the words `0x49AC9C`–
+/// `0x49AD48`): by the difficulty `ai_init` reads (`newplayer_difficulty`,
+/// 0–2; any other value takes 1's) and the grid slot 1–5, the skill and
+/// the trick skill in hundredths (stored × 0.01).
+const PRESETS: [[(f32, f32); 5]; 3] = [
+    [(100.0, 83.893_08), (55.804_974, 64.643_68), (40.250_187, 60.004_498), (15.542_302, 52.004_955), (7.954_832, 35.020_264)],
+    [(100.0, 86.915_4), (80.389_145, 79.599_84), (51.007_576, 68.901_24), (46.601_9, 56.843_075), (14.000_701, 42.441_044)],
+    [(100.0, 100.0), (84.998_1, 82.682_49), (74.998_726, 70.822_38), (54.995_834, 59.944_065), (29.981_434, 46.998_77)],
+];
+
+/// The difficulty a race leaves the AI at without a career saying
+/// otherwise (a new career's, `newplayer_difficulty` after a reset).
+pub const DIFFICULTY: u32 = 1;
+
+/// Slot `slot`'s skill and trick skill at `difficulty` (`ai_set_skill`).
+fn preset(slot: u32, difficulty: u32) -> (f32, f32) {
+    let row = if difficulty <= 2 { difficulty as usize } else { 1 };
+    let (skill, tricks) = PRESETS[row][(slot as usize).clamp(1, 5) - 1];
+    (skill, tricks * 0.01)
+}
 
 /// The rubber band (`ai_time_scale`, `0x10DEF0`): with `left` and `player_left`
 /// the distances to the finish (`Rider+0x4D0`), for an AI with the band on
@@ -485,10 +502,34 @@ impl Brain {
     /// allowed (`+0xE04`), the rubber band in mode 2 (`Rider+0xE4`), and
     /// the lane class 2 for slots 1 and 2, else 1. (Its distances, ±100 cm
     /// at `Rider+0xDC`/`+0xE0`, are written over by the rows' upkeep; the
-    /// event type's raise of the trick skill is skipped, as a Quick Play
-    /// race has none.)
+    /// event's raise of the trick skill is skipped, [`Brain::set_skill`].)
     pub fn super_ai(&mut self) {
         (self.skill, self.trick_skill, self.super_ai) = (100.0, 1.0, true);
+    }
+
+    /// Its skills as `ai_init` (`0x10C758`) sets them for a race: its slot's
+    /// preset at `difficulty` (`ai_set_skill`, [`preset`]), then, unless
+    /// with Super AI ([`Brain::super_ai`], which returns before it), the
+    /// trick skill raised by the event (`newrace_event`, the set-up's index
+    /// into the events table, [`crate::stats::event_index`]): by a quarter
+    /// for event 4, a tenth (`0x49AD54`) for 2 and 3, and at most 1.
+    pub fn set_skill(&mut self, difficulty: u32, event: Option<usize>) {
+        (self.skill, self.trick_skill) = preset(self.slot, difficulty);
+        if self.super_ai {
+            self.super_ai();
+            return;
+        }
+        let raise = match event {
+            Some(4) => 0.25,
+            Some(2 | 3) => 0.1,
+            _ => 0.0,
+        };
+        if raise != 0.0 {
+            self.trick_skill += self.trick_skill * raise;
+        }
+        if self.trick_skill > 1.0 {
+            self.trick_skill = 1.0;
+        }
     }
 
     /// Its lane class (`machine+0xE00`): by its slot and the heat
@@ -536,8 +577,8 @@ impl Brain {
             rival: None,
             last_punch: None,
             block: (0.0, false),
-            skill: PRESETS[(seed as usize).clamp(1, 5) - 1].0,
-            trick_skill: PRESETS[(seed as usize).clamp(1, 5) - 1].1,
+            skill: preset(seed, DIFFICULTY).0,
+            trick_skill: preset(seed, DIFFICULTY).1,
             super_ai: false,
             grab: None,
             tweak: false,

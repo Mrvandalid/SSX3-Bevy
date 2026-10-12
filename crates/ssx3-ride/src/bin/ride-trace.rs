@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--show FROM-TO]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--show FROM-TO]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
@@ -68,6 +68,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let points: Vec<u8> = value.split(',').map(str::parse).collect::<Result<_, _>>()?;
                 opts.stats = Some(points.try_into().map_err(|_| usage)?);
             }
+            "--difficulty" => opts.difficulty = Some(value.parse()?),
             "--size" => {
                 let (k, v) = value.split_once('=').ok_or(usage)?;
                 opts.sizes.push((k.parse()?, v.parse()?));
@@ -534,6 +535,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let drawn = ssx3_ride::crash::Axes::drawn(b.rail_model_heading(), b.up, b.drawn[0], b.drawn[1], b.drawn_share).up;
                 println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.3} game fwd {:.3}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd);
                 println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {}", k + 1, b.riding_state, racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.crouch_air, b.press);
+                println!(
+                    "    other {}: lean port {:.4} game {:.4} (aim {:.4}/{:.4} game {:?}) crouch {:.4}/{:.4} brake {:.4}/{:.4} cap {:.2} game {:?}",
+                    k + 1,
+                    b.lean.value,
+                    o.seen.lean,
+                    b.lean.target,
+                    b.lean.rate,
+                    o.seen.hidden.lean,
+                    b.crouch.value,
+                    o.seen.crouch,
+                    b.brake.value,
+                    o.seen.brake,
+                    b.cap,
+                    o.seen.hidden.cap
+                );
                 println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.1} cm ({:.1}, {:.1}, {:.1}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, if p.resynced { "; resynced" } else { "" });
             }
             // Its AI's own fields and its glance timer against the game's.

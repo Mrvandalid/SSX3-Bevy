@@ -447,6 +447,13 @@ pub(crate) fn make_race(
     // career in memory, `crate::save`; a new career's).
     let code = ssx3_ride::rivals::course_code(world, seated.location);
     race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
+    // The AI's skills (`ai_init`): by the profile's difficulty, the race's
+    // in a race (the set-up's kind 0), else the freestyle one; and the
+    // event.
+    let character = race.racers[0].board.character;
+    let race_kind = seated.trick.is_none() && seated.challenge.is_none();
+    let difficulty = if race_kind { career.race_difficulty(character) } else { career.difficulty(character) };
+    race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index));
     if career.card.profile.is_some() {
         // The points only: the rules' level (`+0xB34`) stays.
         race.racers[0].board.stats.points = career.stats(race.racers[0].board.character).points;

@@ -62,6 +62,13 @@ pub fn event_peak(code: &str) -> u32 {
     EVENT_PEAKS.iter().find(|(c, _)| *c == code).map_or(0, |&(_, p)| p)
 }
 
+/// The index of the event whose code is `code` in the events table
+/// (`0x43D550`, [`EVENT_PEAKS`]' order), what `newrace_event` (`0x144BE0`,
+/// `[0x535608]`) returns for its set-up; none for any other.
+pub fn event_index(code: &str) -> Option<usize> {
+    EVENT_PEAKS.iter().position(|(c, _)| *c == code)
+}
+
 /// A rider's stats in a race.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stats {

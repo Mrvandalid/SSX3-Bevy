@@ -278,6 +278,13 @@ impl Career {
         self.card.profile.as_ref().map(|p| i32::from(p.difficulty(character.min(9), 0).0))
     }
 
+    /// The profile's race difficulty for `character` (`newplayer_difficulty(1)`,
+    /// `+0x280`), which a race's AI skills read (`ai_init`); none without a
+    /// profile.
+    pub fn race_difficulty(&self, character: usize) -> Option<i32> {
+        self.card.profile.as_ref().map(|p| i32::from(p.difficulty(character.min(9), 1).0))
+    }
+
     /// Profile 0, made a new career if there's none yet (under the slot's
     /// name).
     fn profile(&mut self, name: &str) -> Option<&mut ssx3_save::Profile> {

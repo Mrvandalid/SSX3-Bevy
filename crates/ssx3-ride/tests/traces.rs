@@ -32,27 +32,30 @@ use ssx3_ride::replay::{self, Options};
 /// (`metrocity-allegra-2.csv` cut to its race, ticks 0–11932). Zoe on a
 /// career with every stat at 25: Peak 1's top race (location 6), solo, and
 /// the Intimidator race on Peak 2 (location 32) against five AI riders.
-/// A trace's file, location, character, model sizes and the player's seven
-/// stats (`0x534F38`'s order; `None`, a new career's).
-type Trace = (&'static str, u8, &'static str, &'static [(usize, f32)], Option<[u8; 7]>);
+/// A trace's file, location, character, model sizes, the player's seven
+/// stats (`0x534F38`'s order; `None`, a new career's) and the AI's
+/// difficulty (`newplayer_difficulty`; `None`, a new career's 1). The
+/// Intimidator career's is 2: at 1 or 0 its slot-5 AI's skill (14.0, 7.95)
+/// is under the 20 the tuck needs, and the game's tucks off the gate.
+type Trace = (&'static str, u8, &'static str, &'static [(usize, f32)], Option<[u8; 7]>, Option<u32>);
 
 /// Every stat bought to 25.
 const ALL_25: Option<[u8; 7]> = Some([25; 7]);
 
 const TRACES: [Trace; 13] = [
-    ("snowjam-zoe-5.csv", 8, "zoe", &[(2, 1.0)], None),
-    ("snowjam-zoe-6.csv", 8, "zoe", &[(2, 1.0)], None),
-    ("snowjam-zoe-7.csv", 8, "zoe", &[], None),
-    ("snowjam-zoe-8.csv", 8, "zoe", &[], None),
-    ("snowjam-zoe-9.csv", 8, "zoe", &[], None),
-    ("snowjam-zoe-10.csv", 8, "zoe", &[], None),
-    ("snowjam-zoe-11.csv", 8, "zoe", &[], None),
-    ("snowjam-zoe-12.csv", 8, "zoe", &[], None),
-    ("snowjam-zoe-13.csv", 8, "zoe", &[], None),
-    ("snowjam-zoe-14.csv", 8, "zoe", &[], None),
-    ("metrocity-allegra-2-race.csv", 16, "allegra", &[], None),
-    ("peak1-race-a.csv", 6, "zoe", &[], ALL_25),
-    ("intimidator-zoe-race.csv", 32, "zoe", &[], ALL_25),
+    ("snowjam-zoe-5.csv", 8, "zoe", &[(2, 1.0)], None, None),
+    ("snowjam-zoe-6.csv", 8, "zoe", &[(2, 1.0)], None, None),
+    ("snowjam-zoe-7.csv", 8, "zoe", &[], None, None),
+    ("snowjam-zoe-8.csv", 8, "zoe", &[], None, None),
+    ("snowjam-zoe-9.csv", 8, "zoe", &[], None, None),
+    ("snowjam-zoe-10.csv", 8, "zoe", &[], None, None),
+    ("snowjam-zoe-11.csv", 8, "zoe", &[], None, None),
+    ("snowjam-zoe-12.csv", 8, "zoe", &[], None, None),
+    ("snowjam-zoe-13.csv", 8, "zoe", &[], None, None),
+    ("snowjam-zoe-14.csv", 8, "zoe", &[], None, None),
+    ("metrocity-allegra-2-race.csv", 16, "allegra", &[], None, None),
+    ("peak1-race-a.csv", 6, "zoe", &[], ALL_25, None),
+    ("intimidator-zoe-race.csv", 32, "zoe", &[], ALL_25, Some(2)),
 ];
 
 #[test]
@@ -73,14 +76,14 @@ fn reference_traces_keep_their_score() {
     let anims = ssx3_ride::anim::Library::load(&root.join("extracted/DATA/CHAR")).map(Arc::new);
     let mut now = String::new();
     let mut present = BTreeSet::new();
-    for (name, location, rider, sizes, stats) in TRACES {
+    for (name, location, rider, sizes, stats, difficulty) in TRACES {
         let Ok(text) = std::fs::read_to_string(traces.join(name)) else {
             eprintln!("{name} missing; not scored");
             continue;
         };
         present.insert(name.to_string());
         let rows = Arc::new(replay::parse(&text).unwrap());
-        let opts = Options { resync: true, rider: rider.to_string(), sizes: sizes.to_vec(), stats, ..Options::default() };
+        let opts = Options { resync: true, rider: rider.to_string(), sizes: sizes.to_vec(), stats, difficulty, ..Options::default() };
         let score = replay::score(&w, &names, location, rows, map.clone(), anims.clone(), &opts).unwrap();
         for (kind, k) in &score.kinds {
             writeln!(now, "{name}\t{kind}\t{}\t{}", k.rows, k.stretches).unwrap();
