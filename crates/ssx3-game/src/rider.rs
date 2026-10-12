@@ -763,6 +763,46 @@ fn rooted(mut pose: Pose, root: ssx3_ride::anim::Root) -> Pose {
     pose
 }
 
+/// What `p` gives the blender (`anim_track_instances`), as
+/// `ssx3_ride::pose::Skeleton::playing_instances` gives it: each sub-clip
+/// its own instance with its share of the motion's weight, rooted.
+fn playing_instances(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Vec<(f32, Pose)> {
+    let mut out = Vec::with_capacity(2);
+    let mut push = |w: f32, pose: Option<Pose>| {
+        if let Some(pose) = pose {
+            out.push((w, rooted(pose, p.root)));
+        }
+    };
+    match p.blend {
+        None => {
+            let a = frame_at(bank, p.clip, p.time, p.looping).and_then(|f| clip_pose(bank, rider, p.clip, f, p.mirror));
+            match p.second {
+                Some((clip, time, w)) => {
+                    push(1.0 - w, a);
+                    push(w, frame_at(bank, clip, time, true).and_then(|f| clip_pose(bank, rider, clip, f, p.mirror)));
+                }
+                None => push(1.0, a),
+            }
+        }
+        Some(blend) => {
+            let (first, second, w) = blend.pair(lean);
+            let phase = (p.time / clip_length(bank, first)).rem_euclid(1.0);
+            push(w, clip_pose(bank, rider, first, phase * clip_length(bank, first) * afl::FPS, p.mirror));
+            push(1.0 - w, clip_pose(bank, rider, second, phase * clip_length(bank, second) * afl::FPS, p.mirror));
+        }
+    }
+    out
+}
+
+/// The layer-2 instances of `clips`' motions, each sub-clip its own.
+fn layer2_instances<'a>(bank: &afl::Bank, rider: &Rider, clips: &ssx3_ride::anim::Clips, lean: &Lean) -> Vec<ssx3_ride::anim::Instance<'a, Pose>> {
+    clips
+        .layer()
+        .filter(|(w, _)| *w >= 0.03)
+        .flat_map(|(w, p)| playing_instances(bank, rider, p, lean).into_iter().map(move |(sub, pose)| ssx3_ride::anim::Instance { layer: 2, weight: w * sub, pose, mask: None }))
+        .collect()
+}
+
 fn unrooted_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Option<Pose> {
     let snap = |w: f32| if w < 0.03 { 0.0 } else if w >= 0.97 { 1.0 } else { w };
     let Some(blend) = p.blend else {
@@ -916,7 +956,7 @@ pub fn animate(
         }
         // Layer 2: the motions, newest first (or the clip being browsed).
         match clips.as_deref() {
-            Some(c) => xs.extend(c.layer().filter(|(w, _)| *w >= 0.03).filter_map(|(w, p)| Some(Instance { layer: 2, weight: w, pose: playing_pose(&bank, rider, p, &lean)?, mask: None }))),
+            Some(c) => xs.extend(layer2_instances(&bank, rider, c, &lean)),
             None => xs.extend(global_frame.and_then(|f| clip_pose(&bank, rider, global, f, lean.mirror)).map(|pose| Instance { layer: 2, weight: 1.0, pose, mask: None })),
         }
         let pose = ssx3_ride::anim::blend(&xs).or_else(|| clips.as_deref().and_then(|c| playing_pose(&bank, rider, &c.current, &lean)));
@@ -946,9 +986,8 @@ pub fn animate(
 /// nothing on the other layers), and gives the board bones' pose; none
 /// when nothing plays.
 pub fn pose_layer2(bank: &afl::Bank, rider: &Rider, clips: &ssx3_ride::anim::Clips, joints: &mut Query<&mut Transform>) -> Option<BoardPose> {
-    use ssx3_ride::anim::Instance;
     let lean = Lean::default();
-    let xs: Vec<_> = clips.layer().filter(|(w, _)| *w >= 0.03).filter_map(|(w, p)| Some(Instance { layer: 2, weight: w, pose: playing_pose(bank, rider, p, &lean)?, mask: None })).collect();
+    let xs = layer2_instances(bank, rider, clips, &lean);
     let pose = ssx3_ride::anim::blend(&xs).or_else(|| playing_pose(bank, rider, &clips.current, &lean))?;
     for (i, &joint) in rider.joints.iter().enumerate() {
         let Ok(mut t) = joints.get_mut(joint) else { continue };

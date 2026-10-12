@@ -473,6 +473,40 @@ impl Skeleton {
         Some(a.blend(&b, w1 / (w0 + w1)))
     }
 
+    /// What `p` gives the blender (`anim_track_instances`): each active
+    /// sub-clip its own instance, with its share of the motion's weight
+    /// (`anim_sub_weight`: the motion's × the sub-clip's), in sub-clip
+    /// order, each through the motion's root transform. A lean blend's
+    /// sub-clip 1 at the same phase of its own length as sub-clip 0.
+    pub fn playing_instances(&self, bank: &afl::Bank, p: &Playing, inputs: &Inputs) -> Vec<(f32, Pose)> {
+        let mut out = Vec::with_capacity(2);
+        let mut push = |w: f32, pose: Option<Pose>| {
+            if let Some(pose) = pose {
+                out.push((w, pose.rooted(p.root)));
+            }
+        };
+        match p.blend {
+            None => {
+                let a = frame_at(bank, p.clip, p.time, p.looping).and_then(|f| self.clip_pose(bank, p.clip, f, p.mirror));
+                match p.second {
+                    // A driven pair (update kind 11): sub-clip 1 its weight.
+                    Some((clip, time, w)) => {
+                        push(1.0 - w, a);
+                        push(w, frame_at(bank, clip, time, true).and_then(|f| self.clip_pose(bank, clip, f, p.mirror)));
+                    }
+                    None => push(1.0, a),
+                }
+            }
+            Some(blend) => {
+                let (first, second, w) = blend.pair(inputs);
+                let phase = (p.time / clip_length(bank, first)).rem_euclid(1.0);
+                push(w, self.clip_pose(bank, first, phase * clip_length(bank, first) * afl::FPS, p.mirror));
+                push(1.0 - w, self.clip_pose(bank, second, phase * clip_length(bank, second) * afl::FPS, p.mirror));
+            }
+        }
+        out
+    }
+
     /// The pose a rider's anims make, as the blender makes it ([`blend`]):
     /// layer 0's hold of a wound-up punch or held block over the spine and
     /// arms; over layer 1's grab overlays, punch or block (and those it was
@@ -508,9 +542,10 @@ impl Skeleton {
                 xs.push(Instance { layer: 1, weight: r.weight(clip_length(bank, r.clip)), pose: pose.rooted(r.root), mask });
             }
         }
+        // Each motion's sub-clips as instances of their own.
         for (w, p) in clips.layer().filter(|(w, _)| *w >= 0.03) {
-            if let Some(pose) = self.playing_pose(bank, p, inputs) {
-                xs.push(Instance { layer: 2, weight: w, pose, mask: None });
+            for (sub, pose) in self.playing_instances(bank, p, inputs) {
+                xs.push(Instance { layer: 2, weight: w * sub, pose, mask: None });
             }
         }
         blend(&xs).or_else(|| (!clips.empty).then(|| self.playing_pose(bank, &clips.current, inputs)).flatten())
