@@ -1988,13 +1988,21 @@ fn transition_alpha(transition: Option<f32>) -> f32 {
     })
 }
 
-fn fade(ride: Option<Res<Ride>>, mut fades: Query<(&mut BackgroundColor, &mut Node), With<Fade>>) {
+#[allow(clippy::type_complexity)]
+fn fade(
+    mut commands: Commands,
+    ride: Option<Res<Ride>>,
+    mut fades: Query<(Entity, &mut BackgroundColor, &mut Node, Option<&Children>), With<Fade>>,
+    mut irises: Query<(&MaterialNode<crate::wipe::IrisMaterial>, &mut Visibility), With<crate::wipe::IrisNode>>,
+    mut iris_materials: ResMut<Assets<crate::wipe::IrisMaterial>>,
+) {
     let Some(ride) = ride else { return };
     // A cinematic's transition in the view's transition object, else the
     // reset's (a plain wipe). The plain wipe (`0x2EB838`) is its colour
     // with the alpha × t; a slide (`wipe_slide_draw` `0x2EB968`) the
     // colour whole, offset by (dx, −dy) × (1 − t) of the screen; an iris
-    // (`0x2EBD88`) is drawn as the plain one (docs/deviations.md).
+    // (`0x2EBD88`) the colour whole outside a circle closing on its centre
+    // (`crate::wipe`).
     let (white, t, wipe) = match ride.cine.nis.fade {
         Some(f) => (f.white, f.alpha(), f.wipe()),
         None => (true, transition_alpha(ride.transition), Some(ssx3_ride::nis::Wipe::Plain)),
@@ -2002,10 +2010,20 @@ fn fade(ride: Option<Res<Ride>>, mut fades: Query<(&mut BackgroundColor, &mut No
     let v = if white { 1.0 } else { 0.0 };
     let (a, offset) = match wipe {
         Some(ssx3_ride::nis::Wipe::Slide { dx, dy }) if t > 0.0 => (1.0, (f32::from(dx) * (1.0 - t), -f32::from(dy) * (1.0 - t))),
+        Some(ssx3_ride::nis::Wipe::Iris { .. }) | None => (0.0, (0.0, 0.0)),
         Some(_) => (t, (0.0, 0.0)),
-        None => (0.0, (0.0, 0.0)),
     };
-    for (mut c, mut node) in &mut fades {
+    let iris = match wipe {
+        Some(ssx3_ride::nis::Wipe::Iris { centre }) if t > 0.0 => Some((crate::wipe::iris(centre, t), Vec4::new(v, v, v, 1.0))),
+        _ => None,
+    };
+    crate::wipe::show(iris, &mut irises, &mut iris_materials);
+    for (e, mut c, mut node, children) in &mut fades {
+        // The iris's node, inside the fade's (made the first time).
+        if children.is_none_or(|c| c.is_empty()) {
+            let child = crate::wipe::spawn(&mut commands, &mut iris_materials);
+            commands.entity(e).add_child(child);
+        }
         c.0 = Color::srgba(v, v, v, a);
         let (left, top) = (Val::Percent(offset.0 * 100.0), Val::Percent(offset.1 * 100.0));
         if node.left != left || node.top != top {
