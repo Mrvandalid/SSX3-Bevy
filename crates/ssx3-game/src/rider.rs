@@ -410,12 +410,7 @@ pub fn spawn_model(
     let files: std::collections::HashMap<String, PathBuf> = std::fs::read_dir(char_dir.join("MDLPS2.BIG"))
         .map(|dir| dir.filter_map(|e| e.ok().map(|e| e.path())).map(|p| (p.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase(), p)).collect())
         .unwrap_or_default();
-    let outfit = &look.parts;
-    for name in outfit {
-        let Some(path) = files.get(name) else { continue };
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        let Some(model) = look.pick(models) else { continue };
+    for model in fixed_parts(&files, &look)? {
         if skeleton.is_none() && model.file_id == 0 && !model.bones.is_empty() {
             skeleton = Some(model.bones.clone());
         }
@@ -486,10 +481,10 @@ pub fn spawn_model(
                 i[k] = skin.get(&(inf.file_id, inf.bone)).and_then(|&(j, _)| u16::try_from(j).ok()).unwrap_or(0);
                 w[k] = inf.weight;
             }
-            let sum: f32 = w.iter().sum();
-            if sum > 0.0 {
-                w.iter_mut().for_each(|x| *x /= sum);
-            } else {
+            // As the palette sums them (`gfx_blend_bone_palette`): no
+            // normalisation. A vertex without a list (none on the disc)
+            // stays on its first joint.
+            if infl.is_empty() {
                 w[0] = 1.0;
             }
             idx.push(i);
@@ -1229,6 +1224,71 @@ pub fn board(
     Ok(out)
 }
 
+/// The drawn parts (`look.parts`, each its picked model carrying its shadow
+/// meshes) with their blend lists fixed up as `model_finish` fixes them
+/// (`ssx3_formats::rider::blend`): the model's slots, every worn item's
+/// four levels (the cutscene parts and the board's among them), sorted by
+/// their ids, each level's lists merged through the history and matched in
+/// the palette. A part the port loads in place of a cutscene part (the
+/// in-game head and hands, [`outfit`]) is a slot of its own at its id, its
+/// first model alone (its shadow meshes as [`Outfit::pick`] gives them,
+/// unmerged).
+fn fixed_parts(files: &std::collections::HashMap<String, PathBuf>, look: &Outfit) -> Result<Vec<mpf::Model>, String> {
+    use ssx3_formats::rider::blend;
+    let mut cache: std::collections::HashMap<&str, Vec<mpf::Model>> = Default::default();
+    for name in look.slots.iter().map(|(f, _)| f).chain(&look.parts) {
+        let Some(path) = files.get(name) else { continue };
+        if cache.contains_key(name.as_str()) {
+            continue;
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        cache.insert(name, mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?);
+    }
+    let named = |models: &[mpf::Model], n: &str| models.iter().find(|m| !n.is_empty() && m.name == n).cloned();
+    // (part file, a substitute's) and the slot.
+    let mut slots: Vec<(String, bool, blend::Slot)> = Vec::new();
+    let mut add = |file: &str, substitute: bool, levels: [Option<mpf::Model>; 4]| {
+        let Some(first) = levels.iter().flatten().next() else { return };
+        let (id, bones) = (first.file_id, levels[0].as_ref().unwrap_or(first).bones.len());
+        slots.push((file.to_string(), substitute, blend::Slot { id, bones, levels }));
+    };
+    for (file, names) in &look.slots {
+        if let Some(models) = cache.get(file.as_str()) {
+            add(file, false, names.clone().map(|n| named(models, &n)));
+        }
+    }
+    for part in &look.parts {
+        if look.slots.iter().any(|(f, _)| f == part) {
+            continue;
+        }
+        if let Some(first) = cache.get(part.as_str()).and_then(|m| m.first()) {
+            let mut first = first.clone();
+            first.shadow.clear();
+            add(part, true, [Some(first), None, None, None]);
+        }
+    }
+    slots.sort_by_key(|(_, _, s)| s.id);
+    let mut fix: Vec<blend::Slot> = slots.iter_mut().map(|(_, _, s)| blend::Slot { id: s.id, bones: s.bones, levels: std::mem::take(&mut s.levels) }).collect();
+    blend::fixup(&mut fix, &mut blend::History::default());
+    let mut out = Vec::new();
+    for part in &look.parts {
+        let Some(k) = slots.iter().position(|(f, _, _)| f == part) else { continue };
+        let (_, substitute, _) = slots[k];
+        let [high, _, _, shadow] = &fix[k].levels;
+        let Some(mut model) = high.clone() else {
+            out.extend(cache.get(part.as_str()).cloned().and_then(|m| look.pick(m)));
+            continue;
+        };
+        model.shadow = if substitute {
+            cache.get(part.as_str()).cloned().and_then(|m| look.pick(m)).map(|m| m.shadow).unwrap_or_default()
+        } else {
+            shadow.as_ref().map(|s| s.shadow.clone()).unwrap_or_default()
+        };
+        out.push(model);
+    }
+    Ok(out)
+}
+
 /// A part file's highest level of detail (its first), carrying the part's
 /// shadow meshes (its `_Shdw` level's).
 fn highest_with_shadow(models: Vec<mpf::Model>) -> Option<mpf::Model> {
@@ -1302,6 +1362,11 @@ struct Outfit {
     /// Texture files: the archive's directory and the file, sorted by name
     /// as the load list is (`qsort` with `0x11B678`).
     textures: Vec<PathBuf>,
+    /// Every worn item's part file (lower case, as written: the cutscene
+    /// parts and the board's too) and its four model names, H, M, L and
+    /// the shadow's (`+0x18`…`+0x24`): the model's slots as the game loads
+    /// them, for the blend lists' fix-up ([`fixed_parts`]).
+    slots: Vec<(String, [String; 4])>,
 }
 
 impl Outfit {
@@ -1380,6 +1445,7 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
     board.sort_by_key(|f| !f.contains("bindings"));
     let high = items.iter().map(|i| i.models[0].clone()).filter(|n| !n.is_empty()).collect();
     let shadow = items.iter().map(|i| i.models[3].clone()).filter(|n| !n.is_empty()).collect();
+    let slots = items.iter().filter_map(|i| Some((i.part_file()?.to_ascii_lowercase(), i.models.clone()))).collect();
     // `data/char/mactxp.big|mac_Suit_A01_A02.ssh`: the extracted archive's
     // directory and the file, by name whatever its case.
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -1397,7 +1463,7 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
     // `stricmp` `0x41A678`, which lowers both), `archive|file` as written.
     files.sort_by_key(|(name, _)| name.to_ascii_lowercase());
     let textures = files.into_iter().map(|(_, p)| p).collect();
-    Ok((Outfit { parts, board, high, shadow, textures }, drawn.to_string()))
+    Ok((Outfit { parts, board, high, shadow, textures, slots }, drawn.to_string()))
 }
 
 /// A part file in `MDLPS2.BIG` by its lower-case name, whatever its case on disc.
@@ -1470,5 +1536,33 @@ mod tests {
         let t = TextureFiles::load(&look.textures);
         assert!(t.slot("suit").is_some() && t.slot("suitcase").is_some() && t.slot("head").is_some());
         assert!(t.slot("SUIT").is_none());
+    }
+
+    /// The blend lists' fix-up (`model_finish`): every list keeps its bones,
+    /// and the weights the merge copies differ from the file's by at most
+    /// the history's tolerances (0.10, 0.20, 0.20); some do change.
+    #[test]
+    fn the_fixup_merges_near_lists() {
+        let Some(dir) = char_dir() else { return };
+        let files: std::collections::HashMap<String, PathBuf> =
+            std::fs::read_dir(dir.join("MDLPS2.BIG")).unwrap().filter_map(|e| e.ok().map(|e| e.path())).map(|p| (p.file_name().unwrap().to_string_lossy().to_ascii_lowercase(), p)).collect();
+        let (mut lists, mut changed) = (0, 0);
+        for rider in ["mac", "zoe", "kaori", "psymon"] {
+            let (look, _) = outfit(&dir, rider, None).unwrap();
+            let fixed = fixed_parts(&files, &look).unwrap();
+            assert_eq!(fixed.len(), look.parts.iter().filter(|p| files.contains_key(*p)).count());
+            for (name, model) in look.parts.iter().filter(|p| files.contains_key(*p)).zip(&fixed) {
+                let raw = look.pick(mpf::parse(&std::fs::read(&files[name]).unwrap()).unwrap()).unwrap();
+                for (a, b) in model.meshes.iter().flat_map(|m| &m.influences).zip(raw.meshes.iter().flat_map(|m| &m.influences)) {
+                    lists += 1;
+                    assert_eq!(a.iter().map(|i| (i.file_id, i.bone)).collect::<Vec<_>>(), b.iter().map(|i| (i.file_id, i.bone)).collect::<Vec<_>>());
+                    let most = a.iter().zip(b).map(|(x, y)| (x.weight - y.weight).abs()).fold(0.0, f32::max);
+                    assert!(most <= 0.2 + 1e-6, "{rider} {name}: {a:?} from {b:?}");
+                    changed += usize::from(most > 0.0);
+                }
+            }
+        }
+        assert!(changed > 0 && changed * 5 < lists, "{changed} of {lists} vertices");
+        eprintln!("{changed} of {lists} vertices take merged weights");
     }
 }

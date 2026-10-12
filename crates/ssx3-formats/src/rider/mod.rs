@@ -3,5 +3,6 @@
 //! Spec: `docs/formats/rider.md`.
 
 pub mod afl;
+pub mod blend;
 pub mod bolt;
 pub mod mpf;

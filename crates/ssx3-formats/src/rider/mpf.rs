@@ -31,6 +31,18 @@ pub struct Model {
     pub shadow: Vec<Mesh>,
     /// The triangle count the header states; meshes match it after dropping degenerate triangles.
     pub stated_triangles: usize,
+    /// The level's data block and its blend lists, for the load's fix-up
+    /// ([`super::blend`]).
+    pub blend: BlendData,
+}
+
+/// A level's decompressed data and its blend lists (the weight records:
+/// `(count, offset)` of `count` pairs of i16 weight in hundredths, u8 bone,
+/// u8 part file), as `charmodel_fixup` (`0x386240`) finds them.
+#[derive(Debug, Clone, Default)]
+pub struct BlendData {
+    pub data: Vec<u8>,
+    pub records: Vec<(usize, usize)>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +85,9 @@ pub struct Mesh {
     pub uvs: Vec<[f32; 2]>,
     /// Per vertex, the bones that move it.
     pub influences: Vec<Vec<Influence>>,
+    /// Per vertex, the weight record its influences come from
+    /// ([`BlendData::records`]; `usize::MAX` for none).
+    pub lists: Vec<usize>,
     /// Triangles, with degenerate strip joins dropped.
     pub indices: Vec<u32>,
 }
@@ -135,16 +150,18 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
 
     // Weight records: (count, offset, unused) → `count` entries of (i16 percent, u8 bone, u8 file).
     let mut weights = Vec::with_capacity(weight_count);
+    let mut records = Vec::with_capacity(weight_count);
     for i in 0..weight_count {
         r.seek(weights_at + 12 * i)?;
         let (n, at) = (r.u32_le()? as usize, r.u32_le()? as usize);
+        records.push((n, at));
         r.seek(at)?;
         let mut list = Vec::with_capacity(n.min(8));
         for _ in 0..n.min(64) {
             let w = r.u16_le()? as i16;
             let bone = r.u8()?;
             let file_id = r.u8()?;
-            list.push(Influence { file_id, bone, weight: f32::from(w) / 100.0 });
+            list.push(Influence { file_id, bone, weight: weight_of(w) });
         }
         weights.push(list);
     }
@@ -204,7 +221,15 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
             if kind == SHADOW { shadow.push(mesh) } else { meshes.push(mesh) }
         }
     }
-    Ok(Model { name, file_id, materials, bones, meshes, shadow, stated_triangles: triangles })
+    let blend = BlendData { data, records };
+    Ok(Model { name, file_id, materials, bones, meshes, shadow, stated_triangles: triangles, blend })
+}
+
+/// A weight in hundredths as the palette takes it (`gfx_blend_bone_palette`
+/// `0x386720`: the integer turned to float, times 0.0099999998, `0x3C23D70A`,
+/// the float nearest 0.01; no normalisation).
+pub fn weight_of(hundredths: i16) -> f32 {
+    f32::from(hundredths) * 0.01
 }
 
 /// The material group type of shadow meshes.
@@ -323,8 +348,9 @@ impl Batch {
             // Weight address: 17 + 4 · index into the entry's weight list (VU1 memory
             // layout; the batch header's second word only sometimes equals 17).
             let slot = usize::try_from((self.weight_addr[i] - WEIGHT_BASE) / 4).unwrap_or(usize::MAX);
-            let infl = weight_list.get(slot).and_then(|&w| weights.get(w)).cloned().unwrap_or_default();
-            out.influences.push(infl);
+            let record = weight_list.get(slot).copied().filter(|&w| w < weights.len());
+            out.influences.push(record.map(|w| weights[w].clone()).unwrap_or_default());
+            out.lists.push(record.unwrap_or(usize::MAX));
         }
         out.positions.extend_from_slice(&self.positions);
         out.normals.extend_from_slice(&self.normals[..n]);
