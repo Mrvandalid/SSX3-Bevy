@@ -34,6 +34,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [rivals.md](rivals.md): riders against riders: bumps, punches, knocks, the AI's rivals.
 - [camera.md](camera.md): the chase camera, its algorithms and controller, the ground clearance, the course camera triggers.
 - [camera-2.md](camera-2.md): the camera `0x15C9A0`–`0x1797C8` read in full (2026-10-12): the controllers, algorithms, script cameras and bounds.
+- [paths-input-2.md](paths-input-2.md): the AI paths and input `0x268030`–`0x270000` read in full (2026-10-12), with the replay channels.
 - [replays.md](replays.md): replays: the recording (snapshots of the game and the players' pad words), the play-back by re-simulation, the replay menu, the replay cameras (the triggers' Bounded cameras, the debug selector's force), saved replays.
 - [stalls.md](stalls.md): handplants and handsprings on stall spots: the jump to the spot, the arc, the balance.
 - [rails.md](rails.md): catching rails, the grind state, the rail step.
