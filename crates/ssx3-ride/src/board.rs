@@ -2284,15 +2284,13 @@ impl Board {
         self.last_wall *= 0.98;
         self.wall_count *= 0.956;
         self.object_count *= 0.978_333_35;
-        // In the air: physics mode 1, or tumbling in the air (the tumble's
-        // own flag, the machine's `+0x30`, whatever the crash state's phase).
-        let stuck = self.stuck_for_checks();
+        // The game's stuck reset follows the state step, each state's path
+        // checking before its physics ([`Board::reset_if_stuck`]).
         let before = self.physics_mode();
         self.speed_cap_step(t, dt);
         let mut ev = self.step_states(input, world, t, dt);
         self.caught_now = false;
         (self.ollie_out, self.press_entered) = (false, false);
-        ev.respawn |= stuck;
         // Leaving physics mode 0 notes the step (`ground_leave`); coming
         // back to it (a landing, a grind's or a tumble's end) costs speed
         // (`ground_enter`, `0x13C7A8`): the velocity × min(1, f), f = 0.7
@@ -2483,7 +2481,7 @@ impl Board {
             let t = match g.respawn.flatten() {
                 Some(t) => t + dt,
                 None if input.tuck > 0.0 => 0.0,
-                None => return Events::default(),
+                None => return self.checked(Events::default()),
             };
             g.respawn = Some(Some(t));
             if !g.out && t / RESPAWN_PUSH_TIME > 0.5 {
@@ -2493,7 +2491,7 @@ impl Board {
             }
             self.gate = (t < RESPAWN_PUSH_TIME).then_some(g);
             if !g.out {
-                return Events::default();
+                return self.checked(Events::default());
             }
             let off = Input { tuck: 1.0, ..Input::default() };
             return self.ride_step(&off, world, tuning, dt);
@@ -2510,13 +2508,13 @@ impl Board {
                 // The crouch aims at 1 from the first step of the rise
                 // (`rider_aim_crouch(1, 0)`); pushed off, the ride does it.
                 self.aim_crouch_and_brake(1.0, 0.0, false);
-                return Events::default();
+                return self.checked(Events::default());
             }
             let off = Input { tuck: 1.0, ..Input::default() };
             return self.ride_step(&off, world, t, dt);
         }
         if self.gate.is_some() {
-            return Events::default();
+            return self.checked(Events::default());
         }
         // A stall (state 0xB): the arc to the spot, the plant, the drop.
         if let Some(mut s) = self.stall.take() {
@@ -2527,6 +2525,11 @@ impl Board {
                 // arc/plant state skips ordinary riding physics.
                 self.lean.coast();
                 self.pitch.step();
+            }
+            // Reset by the checks (after the state step, before the arc
+            // or the flight), the stall is gone.
+            if ev.respawn {
+                return ev;
             }
             if on {
                 self.stall = Some(s);
@@ -2562,6 +2565,10 @@ impl Board {
             // its own, then puts the controller's back to 1.
             self.anim_rate = 1.0;
             self.grounded = false;
+            // The checks in physics mode 5, then the arc's first step.
+            if self.reset_if_stuck_on_arc() {
+                return Events { respawn: true, ..Events::default() };
+            }
             stall.arc_step(self, dt);
             self.stall = Some(stall);
             return Events { stalled: true, ..Events::default() };
@@ -2583,6 +2590,13 @@ impl Board {
             }
             match out {
                 Outcome::Down => {
+                    // The checks after the crash state's step, tumbling
+                    // in the air or not, before the tumble's physics.
+                    self.crash = Some(crash);
+                    if self.reset_if_stuck() {
+                        return Events { respawn: true, recover_bonus: crash.bonus, ..Events::default() };
+                    }
+                    self.crash = None;
                     let mut ev = self.tumble(&mut crash, world, t, dt);
                     ev.recover_bonus = crash.bonus;
                     self.crash = Some(crash);
@@ -2869,14 +2883,37 @@ impl Board {
     }
 
     /// Ordinary riding also checks the air-only object/predictor thresholds.
+    /// In the air: physics mode 1, or tumbling in the air (the tumble's
+    /// own flag, the machine's `+0x30`, whatever the crash state's phase).
     fn stuck_for_checks(&self) -> bool {
-        let airborne = self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some() && !self.grounded;
+        self.stuck_in(self.physics_mode() == crate::camera::Mode::Air || self.crash.is_some() && !self.grounded)
+    }
+
+    fn stuck_in(&self, airborne: bool) -> bool {
         let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
         (self.wall_count > 4.5 || airborne && (self.object_count > 5.0 || far)) && self.reset.is_none()
     }
 
     fn reset_if_stuck(&mut self) -> bool {
-        if !self.stuck_for_checks() {
+        let stuck = self.stuck_for_checks();
+        self.reset_when(stuck)
+    }
+
+    /// The checks in a stall's arc (physics mode 5, not the air's): the
+    /// wall count alone, the stall taken out while it steps.
+    pub(crate) fn reset_if_stuck_on_arc(&mut self) -> bool {
+        let stuck = self.stuck_in(false);
+        self.reset_when(stuck)
+    }
+
+    /// The checks after a state step that returned early (the gate's).
+    fn checked(&mut self, mut ev: Events) -> Events {
+        ev.respawn |= self.reset_if_stuck();
+        ev
+    }
+
+    fn reset_when(&mut self, stuck: bool) -> bool {
+        if !stuck {
             return false;
         }
         self.reset_to_path(2);
@@ -2990,6 +3027,12 @@ impl Board {
             if !stepped {
                 self.pitch.step();
                 self.align.step();
+            }
+            // The checks after the grind state's step, before the rail's
+            // physics.
+            if self.reset_if_stuck() {
+                ev.respawn = true;
+                return ev;
             }
             let caught = std::mem::take(&mut ev.landed);
             let surface = ev.rail_caught;

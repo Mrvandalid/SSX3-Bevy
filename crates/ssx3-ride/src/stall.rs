@@ -262,7 +262,15 @@ impl Stall {
     /// lets go.
     pub fn step(&mut self, board: &mut Board, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> (Events, Event, bool) {
         let out = self.state_step(board, input, world, t, dt);
+        // The tick's checks (`rider_tick_checks`) after the state step, in
+        // physics mode 5 on the spot (off it the ride step makes them).
+        if board.reset.is_some() {
+            return (Events { respawn: true, ..out.0 }, Event::None, false);
+        }
         if !self.off {
+            if board.reset_if_stuck_on_arc() {
+                return (Events { respawn: true, ..out.0 }, Event::None, false);
+            }
             self.arc_step(board, dt);
         }
         out

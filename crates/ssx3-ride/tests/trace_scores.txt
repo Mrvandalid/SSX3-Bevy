@@ -278,25 +278,24 @@ snowjam-zoe-14.csv	value: surface	2	2
 metrocity-allegra-2-race.csv	others: in another physics mode	59	42
 metrocity-allegra-2-race.csv	others: over 10 cm	196	56
 metrocity-allegra-2-race.csv	others: within 10 cm	1525	728
-metrocity-allegra-2-race.csv	player: game mode 1, port 0, in state 0	3	3
+metrocity-allegra-2-race.csv	player: game mode 1, port 0, in state 0	2	2
 metrocity-allegra-2-race.csv	player: game mode 4, port 1, in state 7	1	1
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 3	1	1
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 7	2	2
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 8	9	3
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	77	60
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	80	63
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 12	17	17
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 2	20	20
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 3	10	7
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 4	3	3
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	14	14
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	13	13
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	34	31
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 8	48	27
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 9	1	1
 metrocity-allegra-2-race.csv	random state	259	68
-metrocity-allegra-2-race.csv	value: air normal	53	12
+metrocity-allegra-2-race.csv	value: air normal	52	11
 metrocity-allegra-2-race.csv	value: align	126	6
-metrocity-allegra-2-race.csv	value: board root	321	67
-metrocity-allegra-2-race.csv	value: body	779	165
+metrocity-allegra-2-race.csv	value: board root	320	66
+metrocity-allegra-2-race.csv	value: body	778	164
 metrocity-allegra-2-race.csv	value: crouch	24	3
 metrocity-allegra-2-race.csv	value: height	11	4
 metrocity-allegra-2-race.csv	value: lean	24	4
