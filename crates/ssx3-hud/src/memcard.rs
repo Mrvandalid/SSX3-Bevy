@@ -81,8 +81,10 @@ pub enum Job {
 /// 2026-10-11, `docs/code/gameflow.md`), the device's hops and its own
 /// I/O time apart.
 pub const BUSY_TICKS: u32 = 60;
-/// The console's memory card ports (`+0x424`).
-const PORTS: usize = 2;
+/// The memory card ports the manager scans (`mc_port_count` `0x241998`:
+/// the device's two, cached at `+0x424`, **capped at 1**): only slot 1;
+/// `mc_port_next` and `mc_port_prev` change nothing.
+const PORTS: usize = 1;
 
 /// The stand-in for the memory card manager (`MCManager`): the port in use
 /// (`+0x428`) and the job running.
@@ -94,7 +96,7 @@ pub struct Manager {
 
 impl Manager {
     /// The device's `+0x1B4(port)`: a card in the port (the card file in
-    /// port 1, none in port 2).
+    /// port 1).
     pub fn present(&self) -> bool {
         self.port == 0
     }
