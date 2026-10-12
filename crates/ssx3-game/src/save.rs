@@ -137,7 +137,12 @@ impl FromWorld for Career {
             rewards,
             bolt_names: bolt.as_ref().map(|b| b.items.iter().map(|i| ((i.character, i.id), i.name.clone())).collect()).unwrap_or_default(),
             session: ssx3_save::Session::default(),
-            options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000) | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
+            // The console's screen setting: 4:3, or for a look at the
+            // widescreen modes `SSX3_CONSOLE_SCREEN=1` (full: anamorphic) or
+            // `2` (16:9), as `0x14F4F8` takes them (`crate::screen`).
+            options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000)
+                | ssx3_hud::draw::console_screen_bits(std::env::var("SSX3_CONSOLE_SCREEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+                | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
             controls: Default::default(),
             radio_mode: 0,
             slot_name: None,

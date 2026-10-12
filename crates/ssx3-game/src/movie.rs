@@ -12,7 +12,7 @@
 //! `0x3AE4F0`) pulled toward the audio's played position. The movie ends
 //! when no frame is left. The audio's channels go onto the two speakers as
 //! the game's stream player places them ([`stream_gains`]), and the picture
-//! fills the display the screen mode is for ([`picture_size`]). Where it
+//! fills the frame, the 640 × 480 space (`movie_player_begin`, `0x253090`, and its texture's draw, `0x2543A8`: the screen's width and height over the frame's, whatever the mode), shown as the display shows the frame (`crate::screen`). Where it
 //! differs (the decoder): `docs/deviations.md`, *Movies*.
 //!
 //! Who plays which movie: the front end's boot movies and the title's
@@ -41,42 +41,7 @@ pub struct MoviePlugin;
 
 impl Plugin for MoviePlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<MovieSource>().add_systems(PostUpdate, place);
-    }
-}
-
-/// The picture's size in the 640 × 480 space (`crate::canvas::fit_projection`:
-/// stretched across a window wider than 4:3, else its width fitted) for a
-/// window `w` × `h` and the options word's screen mode (bits 20–21,
-/// `0x228C50`: 0 4:3, 1 16:9, 2 anamorphic, 3 as 0).
-///
-/// The player stretches the frame over the whole screen whatever the mode
-/// (`movie_player_begin`, `0x253090`, and its texture's draw, `0x2543A8`:
-/// the screen's width and height over the frame's, the orthographic view
-/// over the screen), so the movie fills the frame the console sends; the
-/// display shows that frame 4:3 in mode 0 and across 16:9 in the
-/// widescreen modes (mode 1's band zoomed to fill it, taken as the movie
-/// squeezed into the band: `docs/deviations.md`, *Movies*). Here the
-/// display is that shape fitted in the window, the rest black.
-pub fn picture_size(w: f32, h: f32, options: u32) -> Vec2 {
-    let aspect = if matches!((options >> 20) & 3, 1 | 2) { 16.0 / 9.0 } else { 4.0 / 3.0 };
-    let (dw, dh) = if w > h * aspect { (h * aspect, h) } else { (w, w / aspect) };
-    let wide = w * 3.0 >= h * 4.0;
-    if wide { Vec2::new(dw * 640.0 / w, dh * 480.0 / h) } else { Vec2::new(dw * 640.0 / w, dh * 640.0 / w) }
-}
-
-/// Each frame the movie's picture sized to the display ([`picture_size`]).
-fn place(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, career: Option<Res<crate::save::Career>>, mut sprites: Query<(&mut Sprite, &MovieSprite)>) {
-    let Ok(window) = windows.single() else { return };
-    let options = career.map_or(0, |c| c.options);
-    for (mut sprite, held) in &mut sprites {
-        // A screen mode held while it plays (the NIS video player's 0) in
-        // the options word's bits 20–21.
-        let options = held.0.map_or(options, |m| options & !(3 << 20) | (m & 3) << 20);
-        let size = picture_size(window.width(), window.height(), options);
-        if sprite.custom_size != Some(size) {
-            sprite.custom_size = Some(size);
-        }
+        app.add_audio_source::<MovieSource>();
     }
 }
 
@@ -245,10 +210,8 @@ impl Source for MovieDecoder {
 const MOVIE_LAYER: f32 = 31.0;
 
 /// The marker on the movie's picture.
-/// A movie's picture, and the screen mode held while it plays (none: the
-/// options').
 #[derive(Component)]
-struct MovieSprite(Option<u32>);
+struct MovieSprite;
 
 /// A movie playing.
 pub struct Movie {
@@ -279,8 +242,8 @@ impl Movie {
     /// `movie_player_open` (`0x252E70`) and `movie_player_begin`
     /// (`0x253090`): the file opened, the first frame taken, the audio
     /// started (`audible`: not for a screenshot), the picture made full
-    /// screen (the screen's size over the frame's; sized to the display by
-    /// [`picture_size`]). `now_ms` starts the clock.
+    /// screen (the screen's size over the frame's: the whole of
+    /// the 640 × 480 space, `crate::screen`). `now_ms` starts the clock.
     pub fn open(path: &Path, now_ms: i64, audible: bool, commands: &mut Commands, images: &mut Assets<Image>, sources: &mut Assets<MovieSource>) -> Option<Movie> {
         let file = match File::open(path) {
             Ok(f) => f,
@@ -314,7 +277,7 @@ impl Movie {
         m.rgba = vec![0; first.width * first.height * 4];
         let (image, _) = crate::canvas::image(images, first.width as u32, first.height as u32, m.rgba.clone());
         m.image = image.clone();
-        m.sprite = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 50.0), MovieSprite(None))).id();
+        m.sprite = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 50.0), MovieSprite)).id();
         let mut wav = path.as_os_str().to_owned();
         wav.push(".wav");
         if audible && let Some(audio) = std::fs::read(&wav).ok().and_then(|b| MovieAudio::from_wav(&b)) {
@@ -412,12 +375,6 @@ impl Movie {
             self.ended = true;
         }
         !self.ended
-    }
-
-    /// The display's screen mode held at `mode` while it plays
-    /// (`nis_video_play` sets 0 and its close puts the options' back).
-    pub fn hold_screen_mode(&self, commands: &mut Commands, mode: u32) {
-        commands.entity(self.sprite).insert(MovieSprite(Some(mode)));
     }
 
     /// The picture in the UI's draw order, `before` items drawn under it
@@ -556,20 +513,6 @@ mod tests {
         assert_eq!(b.pending, 0);
         b.pending |= 4;
         assert_eq!(b.choose(), Some(("intro.mpc", true)));
-    }
-
-    #[test]
-    fn the_picture_fits_the_display() {
-        // 4:3 in a 16:9 window: pillarboxed, 480 high.
-        let p = picture_size(1600.0, 900.0, 0);
-        assert!((p.y - 480.0).abs() < 1e-3 && (p.x - 1200.0 * 640.0 / 1600.0).abs() < 1e-3);
-        // Anamorphic (bits 20–21 at 2) or 16:9 (1): the whole window.
-        assert_eq!(picture_size(1600.0, 900.0, 0x20_0000), Vec2::new(640.0, 480.0));
-        assert_eq!(picture_size(1600.0, 900.0, 0x10_0000), Vec2::new(640.0, 480.0));
-        // A 4:3 window: the whole of it.
-        assert_eq!(picture_size(1024.0, 768.0, 0), Vec2::new(640.0, 480.0));
-        // A tall window: the width fitted, square units.
-        assert_eq!(picture_size(600.0, 900.0, 0), Vec2::new(640.0, 480.0));
     }
 
     #[test]

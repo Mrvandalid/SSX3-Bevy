@@ -367,6 +367,17 @@ impl Options {
 /// language, here 4:3 and American English (0).
 pub const OPTIONS_START: u32 = 0x1208_0000;
 
+/// The screen mode's bits (20–21) `0x14F4F8` takes from the console's
+/// screen setting (its system configuration's `+0x24`: 0 4:3, 1 full, 2
+/// 16:9): full gives 2 (anamorphic), 16:9 gives 1, any other 0 (4:3).
+pub fn console_screen_bits(setting: u32) -> u32 {
+    match setting {
+        1 => 0x20_0000,
+        2 => 0x10_0000,
+        _ => 0,
+    }
+}
+
 struct Painter<'a> {
     a: &'a Assets,
     /// The layout table's first record ([`Painter::rec`]): 0, or

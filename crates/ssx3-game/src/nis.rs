@@ -452,15 +452,23 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 #[derive(Component)]
 pub struct Bar;
 
+/// The bottom one.
+#[derive(Component)]
+pub struct BottomBar;
+
 /// Each frame: the bars as far in as the letterbox is, drawn in the 3D
 /// view's pass: they are the screen outside the window's viewport, which
 /// the HUD's 2D draws over (the song box, "Press X to skip").
-pub fn bars(ride: Option<Res<crate::ride::Ride>>, mut bars: Query<(Entity, &mut Node, Option<&UiTargetCamera>), With<Bar>>, view: Query<Entity, crate::views::MainView>, mut commands: Commands) {
-    let amount = ride.map_or(0.0, |r| r.cine.nis.letterbox.amount);
-    let h = amount * ssx3_ride::nis::Letterbox::TOP * 100.0;
+#[allow(clippy::type_complexity)]
+pub fn bars(screen: Res<crate::screen::Screen>, mut bars: Query<(Entity, &mut Node, Option<&UiTargetCamera>, Has<BottomBar>), With<Bar>>, view: Query<Entity, crate::views::MainView>, mut commands: Commands) {
+    // The window's picture on the display (`crate::screen`): in mode 0 the
+    // letterbox's band; mode 1's band is the display, and mode 2's
+    // letterbox has none.
+    let (top, height) = screen.display.window(&screen.window);
     let view = view.iter().next();
-    for (e, mut n, target) in &mut bars {
-        n.height = Val::Percent(h);
+    for (e, mut n, target, bottom) in &mut bars {
+        let h = if bottom { 1.0 - top - height } else { top };
+        n.height = Val::Percent(h.max(0.0) * 100.0);
         if let (Some(v), None) = (view, target) {
             commands.entity(e).insert(UiTargetCamera(v));
         }
@@ -473,10 +481,11 @@ pub fn spawn_bars(commands: &mut Commands) {
         let mut node = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(0.0), left: Val::Px(0.0), ..default() };
         if bottom {
             node.bottom = Val::Px(0.0);
+            commands.spawn((node, BackgroundColor(Color::BLACK), Bar, BottomBar));
         } else {
             node.top = Val::Px(0.0);
+            commands.spawn((node, BackgroundColor(Color::BLACK), Bar));
         }
-        commands.spawn((node, BackgroundColor(Color::BLACK), Bar));
     }
 }
 
@@ -650,11 +659,20 @@ pub struct NisMovie {
     voices_paused: bool,
 }
 
+impl NisMovie {
+    /// A movie plays: `nis_video_play` holds the renderer's screen mode at
+    /// 0 till its close (`crate::screen`).
+    pub fn playing(&self) -> bool {
+        self.movie.is_some()
+    }
+}
+
 /// Each race tick after the script engine's (`scriptengine_tick`'s
 /// `0x2837C8`, after the sequences): the video player's calls, then the
 /// movie's `movie_player_tick` while it plays unpaused, its end told to the
-/// engine (what `0x2838E0` reads). Its picture fills the 4:3 display (the
-/// screen mode held at 0 while it plays), drawn by the HUD's camera over a
+/// engine (what `0x2838E0` reads). Its picture fills the frame (the screen
+/// mode held at 0 while it plays, [`NisMovie::playing`]; the display shows
+/// the frame as the options' mode is for), drawn by the HUD's camera over a
 /// black backdrop; every voice is paused while it plays
 /// (`voices_pause_all`; `voices_resume_all` at its close). The back
 /// country's movies have no audio.
@@ -682,7 +700,6 @@ pub fn movie_tick(
                 let movie = state.path.as_deref().and_then(|p| crate::movie::Movie::open(p, 0, args.screenshot.is_none(), &mut commands, &mut images, &mut sources));
                 match movie {
                     Some(m) => {
-                        m.hold_screen_mode(&mut commands, 0);
                         state.backdrop = Some(commands.spawn((Sprite { color: Color::BLACK, custom_size: Some(Vec2::new(8000.0, 8000.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 49.0))).id());
                         state.movie = Some(m);
                     }

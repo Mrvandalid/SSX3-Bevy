@@ -1984,18 +1984,21 @@ fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, spin: f32, flip: f32, share: f3
 
 /// The chase camera between its last two steps: the game's view and
 /// look-at, its field of view (the game's is the horizontal half-angle on a
-/// 4:3 picture: `camera::vertical_fov`) and its near and far planes.
-pub(crate) fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
+/// 4:3 picture: `camera::vertical_fov`) and its near and far planes; the
+/// projection scaled by the renderer's screen window (the screen mode's
+/// and the letterbox's, `render_set_projection`) as the display shows it
+/// (`crate::screen`).
+pub(crate) fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, screen: Res<crate::screen::Screen>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
     let Some(c) = &ride.camera else { return };
     let a = fixed.overstep_fraction();
     let (eye, look) = (ride.cam_prev.0.lerp(c.view, a), ride.cam_prev.1.lerp(c.look, a));
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
+    let scale = screen.scales();
     for (mut t, mut projection) in &mut cams {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
         crate::projection::set(&mut projection, crate::views::vertical_fov(c.fov, crate::views::count(&ride)), c.near / 100.0, c.far / 100.0);
-        // The letterbox's window scales the projection (`render_set_projection`).
-        crate::projection::set_scale(&mut projection, ride.cine.nis.letterbox.scales());
+        crate::projection::set_scale(&mut projection, scale);
     }
 }
 

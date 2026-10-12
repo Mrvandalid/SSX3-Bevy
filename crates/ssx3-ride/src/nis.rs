@@ -642,6 +642,51 @@ struct Cut {
 /// before the end (`gp−0x4784`).
 const WIPE_MARGIN: f32 = 0.01;
 
+/// The renderer's screen window (`gfx+0x6B94`–`+0x6BA4`): its mode, the
+/// picture's top and height as shares of the frame's height (the viewport
+/// is clipped to them, `render_set_viewport` `0x3765B0`), and the scales
+/// `render_set_projection` (`0x376798`) puts on the projection's x and y
+/// while the mode is 0–2.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenWindow {
+    pub mode: u32,
+    pub top: f32,
+    pub height: f32,
+    pub scale: [f32; 2],
+}
+
+impl ScreenWindow {
+    /// The window a screen mode sets (`0x377490`; the mode from the options
+    /// word's bits 20–21 by `game_screen_apply`, `0x228C50`): mode 0 (4:3)
+    /// the whole frame, scales 1; mode 1 (16:9) the band from 0.125 of the
+    /// height, 0.75 of it high, x and y × 0.75; mode 2 (anamorphic) the
+    /// whole frame, x × 0.75. A higher mode leaves the values as they were
+    /// (taken as mode 0's).
+    pub fn of_mode(mode: u32) -> ScreenWindow {
+        match mode {
+            1 => ScreenWindow { mode, top: 0.125, height: 0.75, scale: [0.75, 0.75] },
+            2 => ScreenWindow { mode, top: 0.0, height: 1.0, scale: [0.75, 1.0] },
+            _ => ScreenWindow { mode, top: 0.0, height: 1.0, scale: [1.0, 1.0] },
+        }
+    }
+
+    /// The screen mode the options word asks for (`game_screen_apply`,
+    /// `0x228C50`: bits 20–21, 3 as 0).
+    pub fn mode_of_options(options: u32) -> u32 {
+        match (options >> 20) & 3 {
+            3 => 0,
+            m => m,
+        }
+    }
+
+    /// `t` of the way from this window to `to`, as `cutscene_trans_tick`
+    /// (`0x2EA628`) eases the four floats, the mode kept.
+    pub fn lerp(&self, to: &ScreenWindow, t: f32) -> ScreenWindow {
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        ScreenWindow { mode: self.mode, top: l(self.top, to.top), height: l(self.height, to.height), scale: [l(self.scale[0], to.scale[0]), l(self.scale[1], to.scale[1])] }
+    }
+}
+
 /// The letterbox (`cCutSceneTransitionMan`; effects-2.md, *Its small
 /// methods*): how far in (0 none, 1 the bars' full height); its state
 /// (`+0x10`: 0 off, 1 in, 2 easing back, 3 easing in), progress and
@@ -656,32 +701,32 @@ pub struct Letterbox {
 }
 
 impl Letterbox {
-    /// The screen window the letterbox eases to (`cutscene_trans_targets`,
-    /// `0x2EA750`): the picture's top at 0.125 of the screen and its height
-    /// 0.75 (`0x3765B0` clips the viewport to them).
-    pub const TOP: f32 = 0.125;
-    pub const HEIGHT: f32 = 0.75;
-    /// The window's projection scales there (x 0.75, y `gp−0x39B0`'s
-    /// 0.63), from the renderer's mode 0's 1 and 1 (`gfx+0x6B94`–`+0x6BA4`
-    /// read from PCSX2: 0, 0, 1, 1, 1); `cutscene_trans_tick` (`0x2EA628`)
-    /// eases all four floats by the same fraction, and
-    /// `render_set_projection` (`0x376798`) multiplies its x and y scales
-    /// by the last two.
-    pub const SCALE_X: f32 = 0.75;
-    pub const SCALE_Y: f32 = 0.63;
-
-    /// The projection's x and y scales as far in as it is.
-    pub fn scales(&self) -> [f32; 2] {
-        [1.0 + (Self::SCALE_X - 1.0) * self.amount, 1.0 + (Self::SCALE_Y - 1.0) * self.amount]
+    /// The screen window the letterbox eases to from `from`
+    /// (`cutscene_trans_targets`, `0x2EA750`): from a window in mode 2
+    /// (anamorphic), mode 2's whole frame with x × 0.75 and y × 0.63
+    /// (`gp−0x39B0`); from any other, mode 1's band (its top at 0.125 of the
+    /// screen, 0.75 high: `0x3765B0` clips the viewport to it) with x × 0.75
+    /// and y × 0.63.
+    pub fn target(from: &ScreenWindow) -> ScreenWindow {
+        if from.mode == 2 {
+            ScreenWindow { mode: 2, top: 0.0, height: 1.0, scale: [0.75, 0.63] }
+        } else {
+            ScreenWindow { mode: 1, top: 0.125, height: 0.75, scale: [0.75, 0.63] }
+        }
     }
 
-    /// The picture's height, a share of the screen's, as far in as it is:
-    /// `0x3765B0` clips the viewport to it, and `render_set_projection`'s
-    /// clip matrix maps that viewport's height onto −1 … 1 (its y × the
-    /// viewport's width over its height), so the clip test is the
-    /// picture's while the pixels' scale isn't changed by it.
-    pub fn height(&self) -> f32 {
-        1.0 + (Self::HEIGHT - 1.0) * self.amount
+    /// The renderer's window as far in as the letterbox is, from the screen
+    /// mode `mode`'s ([`ScreenWindow::of_mode`]; outside a cinematic in
+    /// mode 0, (0, 0, 1, 1, 1), read from PCSX2): `cutscene_trans_tick`
+    /// (`0x2EA628`) eases all four floats by the same fraction, keeping the
+    /// start's mode till the end, and `render_set_projection` (`0x376798`)
+    /// multiplies its x and y scales by the last two.
+    pub fn window(&self, mode: u32) -> ScreenWindow {
+        let from = ScreenWindow::of_mode(mode);
+        if self.amount <= 0.0 {
+            return from;
+        }
+        from.lerp(&Self::target(&from), self.amount)
     }
 
     /// Easing in (`cutscene_trans_start_out`, `0x2EA3E0`) for a `target`
@@ -3472,13 +3517,33 @@ mod tests {
     #[test]
     fn letterbox_scales_follow_the_bars() {
         let mut l = Letterbox::default();
-        assert_eq!((l.scales(), l.height()), ([1.0, 1.0], 1.0));
+        assert_eq!(l.window(0), ScreenWindow::of_mode(0));
         l.ease(1.0, 0.5);
         for _ in 0..40 {
             l.tick();
         }
-        assert_eq!((l.scales(), l.height()), ([Letterbox::SCALE_X, Letterbox::SCALE_Y], Letterbox::HEIGHT));
+        let w = l.window(0);
+        assert_eq!((w.top, w.height, w.scale), (0.125, 0.75, [0.75, 0.63]));
         l.amount = 0.5;
-        assert!((l.scales()[1] - (1.0 + Letterbox::SCALE_Y) * 0.5).abs() < 1e-6 && (l.height() - (1.0 + Letterbox::HEIGHT) * 0.5).abs() < 1e-6);
+        let w = l.window(0);
+        assert!((w.scale[1] - (1.0 + 0.63) * 0.5).abs() < 1e-6 && (w.height - (1.0 + 0.75) * 0.5).abs() < 1e-6 && (w.top - 0.0625).abs() < 1e-6);
+    }
+
+    /// The screen modes' windows (`0x377490`), and the letterbox's from
+    /// each: from mode 1 the band stays and only y's scale moves; from
+    /// mode 2 no band.
+    #[test]
+    fn the_letterbox_eases_from_the_screen_mode() {
+        assert_eq!(ScreenWindow::mode_of_options(0x1208_0000), 0);
+        assert_eq!(ScreenWindow::mode_of_options(0x1218_0000), 1);
+        assert_eq!(ScreenWindow::mode_of_options(0x1228_0000), 2);
+        assert_eq!(ScreenWindow::mode_of_options(0x1238_0000), 0);
+        let l = Letterbox { amount: 1.0, ..Default::default() };
+        let w = l.window(1);
+        assert_eq!((w.top, w.height, w.scale), (0.125, 0.75, [0.75, 0.63]));
+        let w = l.window(2);
+        assert_eq!((w.top, w.height, w.scale), (0.0, 1.0, [0.75, 0.63]));
+        let half = Letterbox { amount: 0.5, ..Default::default() }.window(1);
+        assert_eq!((half.top, half.height, half.scale[0]), (0.125, 0.75, 0.75));
     }
 }

@@ -309,11 +309,13 @@ fn leave(mut commands: Commands, fe: Option<ResMut<Fe>>, cameras: Query<Entity, 
     }
 }
 
-/// The 640 × 480 space over the window (`crate::hud`'s fit).
-fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut cameras: Query<&mut Projection, With<FeCamera>>) {
+/// The 640 × 480 space over the display the options' screen mode is for
+/// (`crate::screen::fit_2d`): a change in Options → Game shows at once.
+fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, career: Res<crate::save::Career>, mut cameras: Query<(&mut Camera, &mut Projection), With<FeCamera>>) {
     let Ok(window) = windows.single() else { return };
-    for mut p in &mut cameras {
-        crate::canvas::fit_projection(window, &mut p);
+    let display = crate::screen::Display::of_options(career.options);
+    for (mut c, mut p) in &mut cameras {
+        crate::screen::fit_2d(window, &display, &mut c, &mut p);
     }
 }
 

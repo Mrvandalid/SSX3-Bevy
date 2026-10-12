@@ -21,8 +21,8 @@
 //! [`vertical_fov`].
 //!
 //! Here the second view is a second 3D camera (`SecondView`) drawing into
-//! the right half of the window; the HUD's camera still covers the whole
-//! window, as the game's HUD is drawn over the whole frame.
+//! the right half of the display (`crate::screen`); the HUD's camera still covers the whole
+//! display, as the game's HUD is drawn over the whole frame.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Viewport;
@@ -203,16 +203,18 @@ fn place_views(
     mut main: Query<&mut Camera, (MainView, Without<crate::inspect::InspectCam>)>,
     mut second: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &RenderTarget), (With<SecondView>, Without<crate::inspect::InspectCam>)>,
     mut pictures: Query<(Entity, &mut Visibility, &mut Sprite), With<SecondViewPicture>>,
+    screen: Res<crate::screen::Screen>,
 ) {
     let two = ride.as_ref().and_then(|r| r.second.as_ref()).is_some_and(|s| s.views == 2);
     let size = windows.single().map(|w| w.physical_size()).unwrap_or(UVec2::new(1600, 900));
-    let half = UVec2::new((size.x / 2).max(1), size.y.max(1));
-    // A viewport's place and size, to set it only when it changes.
-    let rect = |v: Option<&Viewport>| v.map(|v| (v.physical_position, v.physical_size));
-    for mut c in &mut main {
-        let want = two.then(|| Viewport { physical_position: UVec2::ZERO, physical_size: half, ..default() });
-        if rect(c.viewport.as_ref()) != rect(want.as_ref()) {
-            c.viewport = want;
+    // The display the screen mode is for, fitted in the window
+    // (`crate::screen`): the views share it.
+    let display = screen.display;
+    let (at, whole) = display.rect(size);
+    let half = UVec2::new((whole.x / 2).max(1), whole.y.max(1));
+    if ride.is_some() {
+        for mut c in &mut main {
+            crate::screen::set_viewport(&mut c, Some(Viewport { physical_position: at, physical_size: if two { half } else { whole }, ..default() }));
         }
     }
     let Some(s) = ride.as_ref().and_then(|r| r.second.as_deref()) else {
@@ -254,13 +256,13 @@ fn place_views(
     if cam.is_active != two {
         cam.is_active = two;
     }
-    // The HUD's space is 640 across and 480 high, or taller in a window
-    // narrower than 4:3 (`crate::hud`'s fit).
-    let high = if size.x * 3 >= size.y * 4 { 480.0 } else { 640.0 * size.y as f32 / size.x.max(1) as f32 };
+    // The right half of the frame's part the display shows, in the HUD's
+    // space (the frame's 640 × 480, `crate::screen::fit_frame`).
+    let size = Vec2::new(320.0, 480.0 * display.height);
     for (_, mut v, mut sprite) in &mut pictures {
         v.set_if_neq(if two { Visibility::Inherited } else { Visibility::Hidden });
-        if sprite.custom_size != Some(Vec2::new(320.0, high)) {
-            sprite.custom_size = Some(Vec2::new(320.0, high));
+        if sprite.custom_size != Some(size) {
+            sprite.custom_size = Some(size);
         }
     }
     let Some(c) = &s.camera else { return };
@@ -269,6 +271,8 @@ fn place_views(
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
     crate::projection::set(&mut projection, vertical_fov(c.fov, s.views), c.near / 100.0, c.far / 100.0);
+    // The renderer's one window scales both views (`render_set_projection`).
+    crate::projection::set_scale(&mut projection, screen.scales());
 }
 
 /// The render layers of the terrain and the sky each view draws: player

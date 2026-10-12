@@ -3,12 +3,11 @@
 //! shapes as meshes by a 2D camera over the 3D view (`docs/code/ui.md`, *The
 //! HUD*, *The overlays*).
 //!
-//! The game draws in a 640 × 480 space over its 4:3 frame. Its widescreen
-//! modes (the screen mode, `0x377490`: 16:9 squeezes the frame into a
-//! letterbox band, anamorphic leaves it whole) both give, on the 16:9
-//! display they are for, that space stretched across the screen; so in a
-//! window wider than 4:3 the space spans it, and in a narrower one it keeps
-//! its shape.
+//! The game draws in a 640 × 480 space over its 4:3 frame, through the
+//! screen window (`ssx3_hud::draw::window_quad`: 16:9 squeezes it into a
+//! band, the letterbox likewise). The HUD's camera shows the frame as the
+//! display the screen mode is for does (`crate::screen`): in mode 1 the
+//! band, which that display zooms to fill.
 //!
 //! The race goes as the game's (`ssx3_hud::flow`): the screen before it
 //! waits for Continue, then the countdown; after the finish, its screen,
@@ -44,19 +43,12 @@ impl Plugin for HudPlugin {
 #[derive(Component)]
 struct HudCamera;
 
-/// The 640 × 480 space over the window: stretched across one wider than
-/// 4:3 (the game's widescreen modes on a 16:9 display), its shape kept in a
-/// narrower one.
-fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, mut cameras: Query<&mut Projection, With<HudCamera>>) {
+/// The frame's 640 × 480 space over the display the screen mode is for
+/// (`crate::screen::fit_frame`).
+fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, screen: Res<crate::screen::Screen>, mut cameras: Query<(&mut Camera, &mut Projection), With<HudCamera>>) {
     let Ok(window) = windows.single() else { return };
-    let wide = window.width() * 3.0 >= window.height() * 4.0;
-    let mode = if wide { ScalingMode::Fixed { width: 640.0, height: 480.0 } } else { ScalingMode::FixedHorizontal { viewport_width: 640.0 } };
-    for mut p in &mut cameras {
-        if let Projection::Orthographic(o) = &mut *p
-            && matches!(o.scaling_mode, ScalingMode::Fixed { .. }) != wide
-        {
-            o.scaling_mode = mode;
-        }
+    for (mut c, mut p) in &mut cameras {
+        crate::screen::fit_frame(window, &screen.display, &mut c, &mut p);
     }
 }
 
@@ -630,7 +622,7 @@ pub fn tick(
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
     mut stream: Option<ResMut<crate::stream::WorldStream>>,
     (mut timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::world_sound::WorldSounds>>),
-    replay: Option<Res<crate::game_replay::GameReplay>>,
+    (replay, nis_movie): (Option<Res<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>),
     mut speech: Option<ResMut<crate::speech::RaceSpeech>>,
 ) {
     // A replay playing back runs the race again: its finishes submit no
@@ -1608,16 +1600,19 @@ pub fn tick(
     }
     // The songs started (message 5), "Press X to skip"'s test (the
     // game-state word's bit 3: no state pushed), and the screen window the
-    // song box's draw reads (the letterbox's; the port plays no movies, the
-    // script engine's `+0x504`).
+    // song box's draw reads (the screen mode's and the letterbox's,
+    // `crate::screen`), and a movie playing (the script engine's `+0x504`,
+    // its video player's playing).
     if let Some(mut m) = music {
         for song in std::mem::take(&mut m.song_starts) {
             hud.hud.song_started(song);
         }
     }
     hud.hud.skippable = hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k)) && ride.cine.nis.skip_prompt();
-    hud.hud.window_height = ride.cine.nis.letterbox.height();
-    hud.hud.window_top = ride.cine.nis.letterbox.amount * ssx3_ride::nis::Letterbox::TOP;
+    let window = crate::screen::window_now(career.options, Some(&*ride), nis_movie.as_deref());
+    hud.hud.window_height = window.height;
+    hud.hud.window_top = window.top;
+    hud.hud.movie = nis_movie.as_ref().is_some_and(|m| m.playing());
     let paused = hud.flow.overlays.paused();
     let race = &ride.race;
     // Split screen: the second player's view (`crate::views`).

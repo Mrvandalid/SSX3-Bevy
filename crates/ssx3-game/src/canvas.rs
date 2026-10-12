@@ -1,6 +1,6 @@
 //! A UI engine's screens on screen (`ui_engine_draw`): the glyphs and
 //! textured quads as sprites, the icons and vectors as meshes, each at its
-//! layer, in the 640 × 480 space over the window (`crate::hud`'s draw). The
+//! layer, in the 640 × 480 space over the display (`crate::screen`). The
 //! front end (`crate::frontend`) and the loading modes
 //! (`crate::loadscreen`) each draw through one.
 
@@ -196,17 +196,4 @@ fn prim_mesh(prim: &ssx3_hud::Prim) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, rgba)
-}
-
-/// The 640 × 480 space over the window (`crate::hud`'s fit): stretched
-/// across a window wider than 4:3, else the width fitted.
-pub fn fit_projection(window: &Window, projection: &mut Projection) {
-    use bevy::camera::ScalingMode;
-    let wide = window.width() * 3.0 >= window.height() * 4.0;
-    let mode = if wide { ScalingMode::Fixed { width: 640.0, height: 480.0 } } else { ScalingMode::FixedHorizontal { viewport_width: 640.0 } };
-    if let Projection::Orthographic(o) = projection
-        && matches!(o.scaling_mode, ScalingMode::Fixed { .. }) != wide
-    {
-        o.scaling_mode = mode;
-    }
 }

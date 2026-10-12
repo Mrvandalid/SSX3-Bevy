@@ -197,6 +197,7 @@ fn decide(
     curtains: Option<Res<Curtains>>,
     stream: Option<Res<crate::stream::WorldStream>>,
     mut occluders: ResMut<ViewOccluders>,
+    screen: Res<crate::screen::Screen>,
 ) {
     let last_race = last_race.get(&race_epoch);
     in_view.0.clear();
@@ -204,12 +205,16 @@ fn decide(
     occluders.1 = None;
     occluders.2 = None;
     let Some((place, chasing, (fov, aspect, near, far), [sx, sy])) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::projection::planes(p)?, crate::projection::scale(p)))) else { return };
-    // The letterbox's window (`ssx3_ride::nis::Letterbox`) scales the
-    // projection, widening the view, and clips the race camera's picture
-    // to its height (`render_set_projection`, `0x3765B0`).
-    let crop = match &ride {
-        Some(ride) if chasing => ride.cine.nis.letterbox.height(),
-        _ => 1.0,
+    // The renderer's screen window (the screen mode's and the letterbox's,
+    // `ssx3_ride::nis::Letterbox::window`) scales the projection and clips
+    // the race camera's picture to its height (`render_set_projection`,
+    // `0x3765B0`), as the display shows it (`crate::screen`); the view's
+    // shape is the display's (a share of it with two views), not the
+    // window's pixels.
+    let (display, window) = (screen.display, screen.window);
+    let (crop, aspect) = match &ride {
+        Some(ride) if chasing => (display.window(&window).1, display.aspect / crate::views::count(ride) as f32),
+        _ => (1.0, aspect),
     };
     let v = view_of(place, (fov, aspect, near, far), [sx, sy], crop);
     if let Some(curtains) = &curtains {
@@ -252,8 +257,8 @@ fn decide(
             let (eye, look) = (ride.cam_prev.0.lerp(c.view, alpha), ride.cam_prev.1.lerp(c.look, alpha));
             let t = Transform::from_translation(crate::world::to_bevy(eye.to_array())).looking_at(crate::world::to_bevy(look.to_array()), Vec3::Y);
             let tan_y = (ssx3_ride::camera::vertical_fov(c.fov) * 0.5).tan();
-            let (l, [sx, sy]) = (&ride.cine.nis.letterbox, ride.cine.nis.letterbox.scales());
-            View { eye, right: game(t.right().into()), up: game(t.up().into()), forward: game(t.forward().into()), tan_x: tan_y * aspect / sx, tan_y: tan_y * l.height() / sy, near: c.near, far: c.far }
+            let ([sx, sy], height) = (display.scales(&window), display.window(&window).1);
+            View { eye, right: game(t.right().into()), up: game(t.up().into()), forward: game(t.forward().into()), tan_x: tan_y * display.aspect / sx, tan_y: tan_y * height / sy, near: c.near, far: c.far }
         });
         if race.is_some() {
             *last_race = race;
