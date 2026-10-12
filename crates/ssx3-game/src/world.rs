@@ -363,7 +363,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     // (`gamemodule_load`'s `race_rng_seed`), which a trick event's set-up
     // draws on (`crate::ride::trick_event`).
     let mut game_rand = setup.rand.unwrap_or_default();
-    let race_rng = ssx3_ride::rand::Rand::seeded(game_rand.draw());
+    let mut race_rng = ssx3_ride::rand::Rand::seeded(game_rand.draw());
     let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(args, setup, &you, race_rng, career));
     // World Circuit's race: handler 1, its riders seated from the race's
     // generator (`crate::ride::race_event`).
@@ -373,12 +373,15 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     let challenge = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::challenge::challenge_event(args, setup, &you, career));
     // Free ride (handler 2, `0x23B048`): the player alone (`+0x10` 0).
     let free_ride = setup.event(args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
+    // Quick Play's race: handler 1's seats (`crate::ride::quick_play_riders`).
+    let quick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::quick_play_riders(args, setup, &you, &mut race_rng));
     let names: Vec<String> = match &trace {
         Some(t) => crate::trace_view::racer_names(&t.rows, &you),
         // Multiplayer's race (handler 8): the two players, then the four AI
         // riders `gmhandler_mp_seat` seats (`crate::views::mp_riders`).
         None if trick.is_none() && heats.is_none() && !free_ride && crate::views::players(args, setup) == 2 => crate::views::mp_riders(&you, &setup.rider2(args), race_rng),
         None if challenge.is_some() => challenge.as_ref().map(|c| c.riders(&you)).unwrap_or_default(),
+        None if quick.is_some() => quick.unwrap_or_default(),
         None => crate::ride::event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();

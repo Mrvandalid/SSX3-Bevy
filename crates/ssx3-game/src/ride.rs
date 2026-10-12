@@ -102,7 +102,8 @@ fn sync_clips(
     }
 }
 
-/// The AI riders, by file-name prefix; you are racer 0.
+/// The AI riders, by file-name prefix, of a race with no event (`--ride`
+/// alone: no handler seats them); you are racer 0.
 pub const AI_RIDERS: [&str; 5] = ["mac", "kaori", "moby", "elise", "psymon"];
 
 /// Seconds of countdown before the start.
@@ -213,16 +214,40 @@ impl Heats {
     /// override (10â€“16) that character's outfit over its base character,
     /// the player's (`crate::rider::dressed`).
     pub(crate) fn riders(&self) -> Vec<String> {
-        (0..=self.event.ai_on_course())
-            .map(|k| {
-                let base = crate::frontend::RIDERS[self.event.characters[k].clamp(0, 9) as usize];
-                match crate::rider::EXTRA_RIDERS.get((self.event.overrides[k] - 10).max(0) as usize).filter(|_| self.event.overrides[k] >= 10) {
-                    Some(over) => crate::rider::dressed(over, base),
-                    None => base.to_string(),
-                }
-            })
-            .collect()
+        seated_riders(&self.event)
     }
+}
+
+/// The riders handler 1's slots draw ([`Heats::riders`]).
+fn seated_riders(event: &ssx3_ride::event::RaceEvent) -> Vec<String> {
+    (0..=event.ai_on_course())
+        .map(|k| {
+            let base = crate::frontend::RIDERS[event.characters[k].clamp(0, 9) as usize];
+            match crate::rider::EXTRA_RIDERS.get((event.overrides[k] - 10).max(0) as usize).filter(|_| event.overrides[k] >= 10) {
+                Some(over) => crate::rider::dressed(over, base),
+                None => base.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// Quick Play's race (the set-up's mode 1, kind 0): handler 1 made and set
+/// up once (`gmhandler_heats_setup`: outside World Circuit always the
+/// final, its seats taken anew, `gmhandler_seat_shuffle` from the race's
+/// generator and the qualifier's seats, `gmhandler_seat_heat`), its five AI
+/// riders seated beside you; the restart and the retry keep them. The
+/// handler's results aren't kept (the race's own results stand for them).
+pub(crate) fn quick_play_riders(args: &Args, setup: &crate::mode::RaceSetup, you: &str, rng: &mut ssx3_ride::rand::Rand) -> Option<Vec<String>> {
+    let (event, kind, _) = setup.event(args)?;
+    if kind != ssx3_ride::event::kind::RACE || setup.mode(args) != 1 {
+        return None;
+    }
+    let character = ssx3_ride::board::character(crate::rider::base_of(you)).unwrap_or(4);
+    let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
+    let seat = ssx3_ride::event::Seat { character: character as i32, character_override: crate::rider::override_of(you), rival: ssx3_ride::rivals::event_rival(code, character) as i32, difficulty: 1 };
+    let mut ev = ssx3_ride::event::RaceEvent::new(1);
+    ev.setup(&seat, rng);
+    Some(std::iter::once(you.to_string()).chain(seated_riders(&ev).into_iter().skip(1)).collect())
 }
 
 /// A rider's character, stance and size from its name: its base
@@ -1948,7 +1973,7 @@ fn results(race: &ssx3_ride::race::Race) -> String {
     let mut s = String::from("
 ");
     for (place, (k, t, projected)) in times.iter().enumerate() {
-        let name = if *k == 0 { "you" } else { AI_RIDERS.get(k - 1).copied().unwrap_or("?") };
+        let name = if *k == 0 { "you" } else { race.racers.get(*k).and_then(|r| crate::frontend::RIDERS.get(r.board.character)).copied().unwrap_or("?") };
         s += &format!("{} {name} {}{}   ", ordinal(place + 1), clock(*t), if *projected { "*" } else { "" });
     }
     s
