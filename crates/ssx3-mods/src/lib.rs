@@ -79,6 +79,47 @@ impl Mod {
     }
 }
 
+/// A pack: a named list of mods, switched on together by its name in
+/// `--mod` (`--mod qol`). A pack is only a shorthand: each of its mods is on
+/// as if named, with its own kind, so a pack holding a gameplay mod is
+/// refused wherever that mod would be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pack {
+    /// Quality of life: conveniences that leave the riding and the rules alone.
+    Qol,
+}
+
+impl Pack {
+    /// Every pack, in the catalogue's order.
+    pub const ALL: [Pack; 1] = [Pack::Qol];
+
+    /// Its name on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Pack::Qol => "qol",
+        }
+    }
+
+    /// One line of what it is for.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Pack::Qol => "quality of life: conveniences that leave the riding and the rules alone",
+        }
+    }
+
+    /// The mods it switches on.
+    pub fn mods(self) -> &'static [Mod] {
+        match self {
+            Pack::Qol => &[Mod::SkipMovies],
+        }
+    }
+
+    /// The pack named `name`, as [`Pack::name`] gives it.
+    pub fn from_name(name: &str) -> Option<Pack> {
+        Pack::ALL.into_iter().find(|p| p.name() == name)
+    }
+}
+
 impl fmt::Display for Mod {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -90,12 +131,16 @@ impl fmt::Display for Mod {
 pub struct ModSet(BTreeSet<Mod>);
 
 impl ModSet {
-    /// A comma-separated list of names (`no-hud,low-gravity`), or an error
-    /// naming the unknown one and the catalogue.
+    /// A comma-separated list of mods' or packs' names (`no-hud,low-gravity`,
+    /// `qol`), or an error naming the unknown one and the catalogue.
     pub fn parse(list: &str) -> Result<ModSet, String> {
         let mut set = ModSet::default();
         for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-            let m = Mod::from_name(name).ok_or_else(|| format!("no mod named {name:?}; there are:\n{}", catalogue()))?;
+            if let Some(pack) = Pack::from_name(name) {
+                set.0.extend(pack.mods());
+                continue;
+            }
+            let m = Mod::from_name(name).ok_or_else(|| format!("no mod or pack named {name:?}; there are:\n{}", catalogue()))?;
             set.0.insert(m);
         }
         Ok(set)
@@ -151,9 +196,18 @@ impl fmt::Display for ModSet {
     }
 }
 
-/// The catalogue, a line a mod: its name, its kind and what it does.
+/// The catalogue, a line a mod (its name, its kind and what it does), then
+/// a line a pack (its name, its mods and what it is for).
 pub fn catalogue() -> String {
-    Mod::ALL
+    let packs: String = Pack::ALL
+        .into_iter()
+        .map(|p| {
+            let mods: Vec<&str> = p.mods().iter().map(|m| m.name()).collect();
+            format!("  {:<14} pack: {:<7} {}
+", p.name(), mods.join(","), p.summary())
+        })
+        .collect();
+    let mods: String = Mod::ALL
         .into_iter()
         .map(|m| {
             let kind = match m.kind() {
@@ -162,12 +216,26 @@ pub fn catalogue() -> String {
             };
             format!("  {:<14} {kind:<13} {}\n", m.name(), m.summary())
         })
-        .collect()
+        .collect();
+    mods + &packs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pack's name is no mod's, and naming a pack turns on its mods.
+    #[test]
+    fn packs_are_their_mods() {
+        for p in Pack::ALL {
+            assert!(Mod::from_name(p.name()).is_none());
+            assert!(!p.mods().is_empty());
+            let set = ModSet::parse(p.name()).unwrap();
+            assert_eq!(set.iter().collect::<Vec<_>>(), p.mods().to_vec());
+        }
+        let set = ModSet::parse("qol,no-hud").unwrap();
+        assert!(set.on(Mod::SkipMovies) && set.on(Mod::NoHud));
+    }
 
     /// The guard: with no `--mod` the port is the game's, every constant
     /// the riding crate's own.

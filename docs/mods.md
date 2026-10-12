@@ -11,7 +11,7 @@ ssx3-game --ride 8 --mod no-hud,low-gravity
 ssx3-game --mod list
 ```
 
-`--mod` takes a comma-separated list and may be given more than once. A modded run says so: in the window's title, at the window's top right, in the log (`mods on: …`), and as the first line of a `--ride-log` CSV (`# mods: …`; a faithful run's log has no such line).
+`--mod` takes a comma-separated list of mods and packs and may be given more than once. A modded run says so: in the window's title, at the window's top right, in the log (`mods on: …`), and as the first line of a `--ride-log` CSV (`# mods: …`; a faithful run's log has no such line).
 
 ## Kinds
 
@@ -31,6 +31,14 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `no-hud` | presentation | The race HUD isn't drawn (the clock, the place, the meter, the trick names); the menus and the screens before and after the race still show. For clean pictures of the riders and their effects. | `ssx3-game` `hud.rs`, `draw` |
 | `skip-movies` | presentation | Start or Cross skips every boot movie, the EA logo and THX as well as the intro (the game lets only the intro be skipped). | `ssx3-game` `frontend.rs`, `tick`: `Boot::skip_any` |
 | `low-gravity` | gameplay | Half the gravity in the air, rising and falling alike: longer, higher jumps. | `ssx3_mods::ModSet::tuning`, used by `ride.rs`'s `setup` |
+
+## Packs
+
+A **pack** is a named list of mods, switched on together by its name (`--mod qol`, mixed freely with mods: `--mod qol,no-hud`). It is only a shorthand: each of its mods is on as if named, with its own kind, so a pack holding a gameplay mod is refused by `--trace` like that mod, and a modded run's label lists the mods, not the pack. Packs live beside the catalogue in `ssx3-mods` (`Pack`: name, summary, mods); `--mod list` lists them after the mods.
+
+| Pack | Mods | What it is for |
+|---|---|---|
+| `qol` | `skip-movies` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
 
 ## Where the code goes
 
