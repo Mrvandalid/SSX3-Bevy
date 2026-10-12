@@ -509,7 +509,7 @@ fn tick(
             fe.fe.set_pad_inputs(pads);
             fe.fe.tick(&ctx, &input, any);
         }
-        fe.fe.take_sounds();
+        // Its UI sounds are taken and played by `crate::audio`.
         upload(fe, &mut images);
         for r in fe.fe.take_requests() {
             match r {

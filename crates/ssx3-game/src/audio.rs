@@ -1272,6 +1272,82 @@ pub fn ov_ui_sound(id: u32) -> Option<usize> {
     }
 }
 
+/// `fe_sound` (`0x294CA0`): a front-end sound's MAIN slot (0 and 9 → 3, 1
+/// and 10 → 4, 2 and 11 → 2, 3 and 12 → 1, 4 and 13 → 13, 7 → 16, 8 → 17,
+/// 14 → 18, 15 → 7; 5, 6 and any other none), played through the sound
+/// object's `+0xC` interface (`sound_play_simple`: bank 0, mix 5).
+pub fn fe_sound_slot(n: u32) -> Option<usize> {
+    match n {
+        0 | 9 => Some(3),
+        1 | 10 => Some(4),
+        2 | 11 => Some(2),
+        3 | 12 => Some(1),
+        4 | 13 => Some(13),
+        7 => Some(16),
+        8 => Some(17),
+        14 => Some(18),
+        15 => Some(7),
+        _ => None,
+    }
+}
+
+/// `FEUISound`'s play (`feuisound_play` `0x1A2E90`): the UI's sound id as
+/// a front-end sound (1 → 2, 2 → 3, 3 → 1, 4 → 4, 5 and 6 → 0; any other
+/// none).
+pub fn fe_ui_sound(id: u32) -> Option<u32> {
+    match id {
+        1 => Some(2),
+        2 => Some(3),
+        3 => Some(1),
+        4 => Some(4),
+        5 | 6 => Some(0),
+        _ => None,
+    }
+}
+
+/// The front end's file for bank 0 (`BANKS.INF`'s `[FE]` `MAIN`).
+const FE_BANK: &str = "SSX3Menu.bnk";
+
+/// `audio_fe_enter` (`0x285CD8`)'s sounds: the front end's trims (set 0)
+/// under the options' levels, and bank 0 from `[FE]` (`SSX3Menu.bnk`).
+/// (Its song, `charsel`, isn't played.)
+fn fe_enter(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mixer>, career: Res<crate::save::Career>) {
+    mixer.0 = Mix::front_end();
+    mixer.0.apply_options(career.options, career.radio_mode);
+    if args.screenshot.is_some() {
+        return;
+    }
+    let path = extracted(&args).join("DATA/AUDIO/AUDIO.BIG/data/audio").join(FE_BANK);
+    if !sounds.load_bank(bank::MAIN, &path) {
+        info!("sound: no {FE_BANK} (run `ssx3-extract audio`): the front end silent");
+    }
+}
+
+/// `audio_fe_leave` (`0x285F28`)'s sounds: every voice stopped and bank 0
+/// unloaded.
+fn fe_leave(mut sounds: ResMut<Sounds>, mut records: ResMut<VoiceRecords>) {
+    for v in records.live() {
+        v.kill();
+    }
+    records.0.clear();
+    sounds.banks.remove(&bank::MAIN);
+}
+
+/// The front end's UI sounds this tick (`ssx3_hud::frontend`'s, taken
+/// after its tick): the UI's ids through `FEUISound` (1–6), and the
+/// transition's own `fe_sound(15)` (`fe_transition_message` `0x1946E0`,
+/// 0xF in the list: no UI id is above 6), each played as `fe_sound` plays
+/// it, drawing from the library's numbers as the game's do.
+fn fe_sounds(fe: Option<ResMut<crate::frontend::Fe>>, mut audio: Audio, mixer: Res<Mixer>) {
+    let Some(mut fe) = fe else { return };
+    for id in fe.fe.take_sounds() {
+        let n = if id == 0xF { Some(0xF) } else { fe_ui_sound(id) };
+        if let Some(slot) = n.and_then(fe_sound_slot) {
+            audio.play(bank::MAIN, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+        }
+    }
+}
+
 /// Plays the overlays' UI sounds this tick asked for.
 pub fn play_ui_sounds(audio: &mut Audio, mixer: &Mixer, ids: impl IntoIterator<Item = u32>) {
     for slot in ids.into_iter().filter_map(ov_ui_sound) {
@@ -1362,6 +1438,9 @@ impl Plugin for SoundPlugin {
             .init_resource::<CategoryQueue>()
             .init_race_resource::<SoundTimers>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load_sounds)
+            .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_enter)
+            .add_systems(OnExit(crate::mode::AppState::FrontEnd), fe_leave)
+            .add_systems(Update, fe_sounds.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))
             .add_systems(FixedUpdate, frame_tick.after(crate::stream::tick).before(crate::ride::RaceTick));
     }
 }

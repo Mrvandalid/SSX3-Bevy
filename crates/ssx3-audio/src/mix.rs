@@ -31,12 +31,17 @@ pub mod cat {
 }
 
 /// The race's trims (`sound_set_trims` `0x288A40`, set 1, from the world
-/// banks' load `0x285FD0`; gp+0x42C…+0x450 as it writes them): category 0
-/// keeps 1.
-pub const RACE_TRIMS: [f32; 11] = [1.0, 1.0, 0.55, 0.43, 0.8, 0.8, 0.75, 0.8, 0.5, 0.75, 0.75];
+/// banks' load `0x285FD0`; gp+0x42C…+0x450 as it writes them, the
+/// executable's words gp−0x4618…gp−0x4600): category 0 keeps 1.
+pub const RACE_TRIMS: [f32; 11] = [1.0, 1.0, 0.55, 0.429_999_98, 0.799_999_95, 0.799_999_95, 0.75, 0.799_999_95, 0.5, 0.75, 0.75];
 
 /// Category 4's ten sub-trims in a race, by character slot (gp+0x454…).
-pub const RACE_CHARACTER_TRIMS: [f32; 10] = [0.9, 0.9, 0.9, 0.9, 0.8, 0.85, 0.9, 1.0, 1.0, 0.95];
+pub const RACE_CHARACTER_TRIMS: [f32; 10] = [0.9, 0.9, 0.9, 0.9, 0.799_999_95, 0.849_999_96, 0.9, 1.0, 1.0, 0.95];
+
+/// The front end's trims (`sound_set_trims` set 0, from `audio_fe_enter`
+/// `0x285CD8`): every category 1 but the characters' (4), 0.599_999_96
+/// (gp−0x4618); category 4's sub-trims all 1.
+pub const FE_TRIMS: [f32; 11] = [1.0, 1.0, 1.0, 1.0, 0.599_999_96, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 
 /// The level every category starts at: the master's (`0x49E408`, set by
 /// the sound object's constructor `0x284990`) and preset 0's, which the
@@ -73,8 +78,10 @@ const MIX_CATEGORIES: [usize; 9] = [1, 2, 3, 4, 6, 7, 8, 9, 10];
 pub struct Mix {
     /// `+0x62BC` + 16 × cat: the level (0–1).
     level: [f32; 11],
-    /// The trims (`+4` is level × trim).
+    /// The trims (`+4` is level × trim), and category 4's by character
+    /// slot.
     trim: [f32; 11],
+    character_trim: [f32; 10],
     /// `+0x6394` the faders.
     fader: [f32; 11],
     /// `+0x63E4` the option ramps, `+0x6440` their targets, `+0x6414`
@@ -127,6 +134,7 @@ impl Default for Mix {
         Mix {
             level: [DEFAULT_LEVEL; 11],
             trim: RACE_TRIMS,
+            character_trim: RACE_CHARACTER_TRIMS,
             fader: [1.0; 11],
             ramp: [1.0; 11],
             target: [1.0; 11],
@@ -154,6 +162,12 @@ impl Mix {
     /// trims, `MIX.INF`'s mixes.
     pub fn race(mix_inf: &[Section]) -> Self {
         Mix { mixes: load_mixes(mix_inf), ..Mix::default() }
+    }
+
+    /// The front end's mix: every level at the options' default, the front
+    /// end's trims ([`FE_TRIMS`]).
+    pub fn front_end() -> Self {
+        Mix { trim: FE_TRIMS, character_trim: [1.0; 10], ..Mix::default() }
     }
 
     /// The options' sound settings applied, as the options overlay's setup

@@ -375,7 +375,8 @@ fn fe_load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<S
 
 /// Each drawn frame of the front end (its audio frame): the lines the
 /// rider views asked for (`fe_rider_line`), then channel 0's tick, its
-/// segments flat at their category's scalar (the options' mix).
+/// segments flat at their category's scalar (the options' mix, the front
+/// end's trims).
 fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSpeech>>, career: Res<crate::save::Career>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let (Some(mut fe), Some(mut fs)) = (fe, fs) else { return };
     let lines = fe.fe.take_lines();
@@ -394,7 +395,8 @@ fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSp
     if std::mem::take(&mut sp.stop_stream) {
         deck.stop();
     }
-    let mut mix = ssx3_audio::mix::Mix::default();
+    // The front end's trims (`sound_set_trims` set 0).
+    let mut mix = ssx3_audio::mix::Mix::front_end();
     mix.apply_options(career.options, career.radio_mode);
     let mixer = Mixer(mix);
     let speakers = ssx3_audio::snd::Speakers::stereo();

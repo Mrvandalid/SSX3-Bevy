@@ -417,7 +417,7 @@ Its vtable: destroy `fe_messenger_destroy` (`0x1A3ED8`: the parent's `+0x104`, t
 | `0x1A2B38` | `fe_anims_load` | read | `fe.afl` from `anm.big` as anim bank 0. |
 | `0x1A2BF8` | `fe_anims_release` | read | The bank released. |
 | `0x1A2E58` | `feuisound_new` | read | `FEUISound`. |
-| `0x1A2E90` | `feuisound_play` | read | UI sound ids to `fe_sound` 0–4. |
+| `0x1A2E90` | `feuisound_play` | read, ported | UI sound ids to `fe_sound` 0–4 (`ssx3-game`'s `audio::fe_ui_sound`). |
 | `0x1A2F70` | `ovuisound_new` | read | `OVUISound`. |
 | `0x1A2FA8` | `ov_ui_sound_play` | read | UI sound ids to `fe_sound` 9–13. |
 | `0x1A3088` | `fe_mpselect_new` | read | `86sel_multi`'s state (id 22); no caller. |
