@@ -370,6 +370,8 @@ enum Kind {
     /// `ov_rival_pre_setup` `0x1FD2B0`, its start `0x1FD368`, events
     /// `0x1FDBD0`, answers `0x1FDBC0`).
     RivalPre,
+    /// Before a Multiplayer trick event (21, `50multifs_pre`).
+    MpFsPre,
     /// Before a trick event (9, `41freestyle_pre`, vtable `0x4723A8`).
     PreTrick,
     /// The finish (12, `finishov`, vtable `0x473A40`; 13 for the trick
@@ -683,6 +685,7 @@ impl Overlays {
             8 => Kind::PreRace,
             9 => Kind::PreTrick,
             0x14 => Kind::RivalPre,
+            0x15 => Kind::MpFsPre,
             0xA => Kind::FsStandings,
             0xB => Kind::Standings(Standings { fill: false }),
             // `+0xA0` = 1; its id the hash of `finishov`.
@@ -840,6 +843,10 @@ impl Overlays {
                     }
                     if let Kind::Pause(p) = &mut s.kind {
                         p.highlight = None;
+                    }
+                    // `ov_mpfspre_end` (`0x1FD160`): `music_session_start`.
+                    if let Kind::MpFsPre = s.kind {
+                        self.requests.push(Request::MusicSession);
                     }
                     // The map's exit (`0x2085D0`: `map_exit`, then
                     // `ov_exit`): its async slot given back, and in modes 1,
@@ -1060,6 +1067,7 @@ impl Overlays {
                 self.hide += 1;
             }
             Kind::PreRace => self.pre_race_setup(ctx, s),
+            Kind::MpFsPre => self.mp_fs_pre_setup(ctx, s),
             Kind::PreTrick => self.pre_trick_setup(ctx, s),
             // `ov_rival_pre_setup` (`0x1FD2B0`): `68rival_pre` with thread 0
             // as the screen, `OV_darkblue` with its thread 0, the HUD
@@ -1791,6 +1799,27 @@ impl Overlays {
             }
             return false;
         }
+        // `ov_mpfspre_transition_in` (`0x1FCF08`), entering anew: big air
+        // and pipe move `screendata` 130 right; a race and a Jam move
+        // `vsGroup` 40 down, `objectives` 67 down and `topScoreGroup` 48 up.
+        // Never done.
+        if let Kind::MpFsPre = s.kind {
+            if s.again
+                && let Some(screen) = s.screens.get_mut(s.main)
+            {
+                let moves: &[(&str, usize, f32)] = match self.info.kind {
+                    2 | 3 => &[("screendata", 0, 130.0)],
+                    5 | 6 => &[("vsGroup", 1, 40.0), ("objectives", 1, 67.0), ("topScoreGroup", 1, -48.0)],
+                    _ => &[],
+                };
+                for &(name, axis, by) in moves {
+                    if let Some(k) = screen.find_name(name) {
+                        screen.elements[k].pos[axis] += by;
+                    }
+                }
+            }
+            return false;
+        }
         if let Kind::Standings(st) = &mut s.kind {
             if std::mem::take(&mut st.fill) {
                 self.standings_fill(ctx, s);
@@ -2123,6 +2152,69 @@ impl Overlays {
             }
         }
         set_raw(s, "topTime", &time_text(self.records.value(info.event_id, info.event_type, 0)));
+    }
+
+    /// Before a Multiplayer trick event (`ov_mpfspre_setup` `0x1FC8C0`):
+    /// `50multifs_pre` and `OV_darkblue`, each from its thread 0; the HUD
+    /// hidden; `title1` `kT_CMNStateMultiPlay`; `title2` the event's name
+    /// and its kind's word ("%s - %s": slope style, big air, pipe, race;
+    /// none for the others) or "%s - Jam" (kind 6); `name` the first
+    /// player's name, `vs` `kT_OVRCMNVs` of the second's (in Multiplayer
+    /// `newplayer_display_name`, else the riders' first names); kinds 1–3
+    /// show `obj2` and `bullet2` with `kT_OVRCMNCollPointAndMulti` (1) or
+    /// `kT_OVRCMNCollPointIcons`, else hide them; `screendata1` hidden for
+    /// big air and pipe, it and `screendata` for a race and a Jam; `obj1`
+    /// `kT_HELPFirstToBottom` (type 4) or `kT_OVRCMNBeatOppMaxTrick`; the
+    /// record: a time (types 0, 4: `kT_OVRCMNRecordTime`) or a score
+    /// (`kT_OVRCMNRecordScore`, "%d"), the run statistics' first.
+    fn mp_fs_pre_setup(&mut self, ctx: &Ctx, s: &mut State) {
+        if !load(ctx, s, "50multifs_pre", true) {
+            return;
+        }
+        load(ctx, s, "OV_darkblue", false);
+        self.hide += 1;
+        let info = self.info.clone();
+        set_key(s, "title1", "kT_CMNStateMultiPlay");
+        let word = match info.kind {
+            1 => Some("kT_cmnSlopeCaps"),
+            2 => Some("kT_cmnBigAirCaps"),
+            3 => Some("kT_cmnPipeCaps"),
+            5 => Some("kT_cmnRaceCaps"),
+            _ => None,
+        }
+        .and_then(|k| ctx.strings.get(name_hash(k)))
+        .unwrap_or("");
+        let title = if info.kind == 6 { format!("{} - Jam", info.event) } else { format!("{} - {word}", info.event) };
+        set_raw(s, "title2", &title);
+        let name = |k: usize| if info.mode == 2 { info.slot_name(ctx.strings, k) } else { info.name(if k == 0 { info.player } else { usize::from(info.player == 0) }).to_string() };
+        set_raw(s, "name", &name(0));
+        if (1..=3).contains(&info.kind) {
+            set_shown(s, "obj2", true);
+            set_shown(s, "bullet2", true);
+            set_key(s, "obj2", if info.kind == 1 { "kT_OVRCMNCollPointAndMulti" } else { "kT_OVRCMNCollPointIcons" });
+        } else {
+            set_shown(s, "obj2", false);
+            set_shown(s, "bullet2", false);
+        }
+        let vs = ctx.strings.get(name_hash("kT_OVRCMNVs")).unwrap_or("%s");
+        set_raw(s, "vs", &crate::eventselect::printf(vs, &[name(1)]));
+        match info.kind {
+            2 | 3 => set_shown(s, "screendata1", false),
+            5 | 6 => {
+                set_shown(s, "screendata", false);
+                set_shown(s, "screendata1", false);
+            }
+            _ => {}
+        }
+        set_key(s, "obj1", if info.event_type == 4 { "kT_HELPFirstToBottom" } else { "kT_OVRCMNBeatOppMaxTrick" });
+        let record = self.records.value(info.event_id, info.event_type, 0);
+        if matches!(info.event_type, 0 | 4) {
+            set_key(s, "topScoreLabel", "kT_OVRCMNRecordTime");
+            set_raw(s, "topScore", &time_text(record));
+        } else {
+            set_key(s, "topScoreLabel", "kT_OVRCMNRecordScore");
+            set_raw(s, "topScore", &record.to_string());
+        }
     }
 
     /// The challenge's screen's start (`0x1FD368`), by the type: `title2`
@@ -2900,7 +2992,7 @@ impl Owner for StateOwner<'_> {
             // The replay menu's events: its input (`0x20DF80`) chooses.
             Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) | Kind::ReplayMenu(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
-            Kind::PreRace | Kind::PreTrick => {
+            Kind::PreRace | Kind::PreTrick | Kind::MpFsPre => {
                 if event == 5 {
                     self.o.after = 1;
                 }
@@ -3052,7 +3144,7 @@ impl Owner for StateOwner<'_> {
             // and sound.
             // (The freestyle standings' `0x1E6678` the same.)
             // (A peak challenge's results', `0x1E8EE0`, the same.)
-            Kind::PreRace | Kind::PreTrick | Kind::RivalPre | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) | Kind::PeakResults | Kind::BcStart(_) | Kind::BcFail(_) => {
+            Kind::PreRace | Kind::PreTrick | Kind::MpFsPre | Kind::RivalPre | Kind::Standings(_) | Kind::FsStandings | Kind::TopTimes(_) | Kind::PeakResults | Kind::BcStart(_) | Kind::BcFail(_) => {
                 if n == 6 {
                     0x101
                 } else {
@@ -3764,6 +3856,45 @@ mod tests {
         o.replay.keys = ReplayKeys { next: true, any: true, ..ReplayKeys::default() };
         o.tick(&ctx, &Input::default());
         assert_eq!((o.requests.as_slice(), o.game_states.as_slice()), ([Request::ReplayStop, Request::ReplayLoop].as_slice(), [].as_slice()));
+    }
+
+    /// Before a Multiplayer big air: the event and its kind's word, the
+    /// two players, `screendata` moved 130 right as it comes in, and the
+    /// event's record score.
+    #[test]
+    fn retail_before_a_multiplayer_trick_event() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let info = RaceInfo { mode: 2, kind: 2, event_type: 2, event: "Fort Wilson".into(), ..RaceInfo::default() };
+        let mut o = Overlays { info, ..Overlays::default() };
+        let start_x = {
+            // Slope style's stays where its file has it.
+            let mut p = Overlays { info: RaceInfo { kind: 1, ..o.info.clone() }, ..Overlays::default() };
+            assert!(p.open(0x15));
+            p.tick(&ctx, &Input::default());
+            let s = &p.stack[0];
+            let screen = &s.screens[s.main];
+            screen.find_name("screendata").map(|k| screen.elements[k].pos[0])
+        };
+        assert!(o.open(0x15));
+        while o.stack[0].phase != 5 && o.stack[0].phase != 4 {
+            o.tick(&ctx, &Input::default());
+        }
+        let s = &o.stack[0];
+        let screen = &s.screens[s.main];
+        let text = |name: &str| {
+            let ui::Data::Text(t) = &screen.elements[screen.find_name(name).unwrap()].data else { panic!("{name}") };
+            t.lines.iter().map(|l| String::from_utf16_lossy(l)).collect::<Vec<_>>().join(" ")
+        };
+        let big_air = strings.get(name_hash("kT_cmnBigAirCaps")).unwrap();
+        assert_eq!(text("title2"), format!("Fort Wilson - {big_air}"));
+        assert!(text("vs").contains('2'), "{}", text("vs"));
+        assert!(start_x.is_some());
+        assert_eq!(screen.find_name("screendata").map(|k| screen.elements[k].pos[0]), start_x.map(|x| x + 130.0));
+        assert_eq!(text("topScore"), "0");
     }
 
     #[test]
