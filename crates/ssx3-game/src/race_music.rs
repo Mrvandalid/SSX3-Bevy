@@ -46,6 +46,15 @@ struct Segment {
     held: bool,
 }
 
+impl Segment {
+    /// Its format as the library's stream compares them (`sstream_service`:
+    /// the codec, the rate and the channels; the converted WAVs keep the
+    /// last two, the codec being the same for every part).
+    fn format(&self) -> (u32, usize) {
+        (self.rate, self.pcm.as_ref().map_or(2, |p| p.channels()))
+    }
+}
+
 /// A loop-bank sample playing.
 struct Shot {
     pcm: Arc<Pcm>,
@@ -65,16 +74,40 @@ pub struct Deck {
     gain: f32,
     fade: f32,
     shots: Vec<Shot>,
+    /// The format the main stream's voice plays in (none after a stop,
+    /// which clears it), and the last output frame mixed on the voices'
+    /// clock (`audio::output_frames`; none before the first).
+    format: Option<(u32, usize)>,
+    frame: Option<u64>,
 }
 
 impl Deck {
     /// Renders stereo frames at [`OUT_RATE`] (`out` interleaved), moving
     /// the queue on.
+    ///
+    /// A part in another format than the voice's (the first after a stop
+    /// too: `sstream_service`, `0x3B6D28`, its state 2) waits for the voice
+    /// to drain, the part before it played out, and starts on the
+    /// library's next service pass (94 a second on the voices' clock,
+    /// `audio::passes_in`), which restarts the voice in its format: the
+    /// main stream silent until then.
     fn render(&mut self, out: &mut [f32]) {
         for frame in out.chunks_exact_mut(2) {
             let (mut l, mut r) = (0.0, 0.0);
+            let now = self.frame.map_or_else(|| audio::output_frames() + 1, |f| f + 1);
+            self.frame = Some(now);
             if !self.paused {
-                if let Some(seg) = self.main.front().filter(|s| !s.held) {
+                let waiting = match self.main.front().filter(|s| !s.held) {
+                    Some(seg) if self.format != Some(seg.format()) => {
+                        let pass = audio::passes_in(now).0;
+                        if pass {
+                            self.format = Some(seg.format());
+                        }
+                        !pass
+                    }
+                    _ => false,
+                };
+                if let Some(seg) = self.main.front().filter(|s| !s.held && !waiting) {
                     let i = self.pos as usize;
                     let f = (self.pos - i as f64) as f32;
                     if let Some(p) = &seg.pcm {
@@ -230,6 +263,9 @@ pub struct RaceMusic {
     /// `sound_mission_success`'s announcer (`arcade_level_line(1)`), for
     /// the speech's next tick.
     pub mission_line: bool,
+    /// `gamestate_start_side_begin`'s DJ marks for a back-country event
+    /// never started, for the speech's next tick.
+    pub back_country_marks: bool,
 }
 
 /// A call of the game's flow on the music, made in the music's next tick.
@@ -256,6 +292,13 @@ pub enum MusicCall {
     ChallengeFail { fe_sound: bool },
     /// `sound_mission_success` (`0x29D608`)'s music.
     MissionSuccess,
+    /// `gamestate_start_side_begin` (`0x234E18`) for a World Circuit
+    /// back-country event the player never started: the sound object's
+    /// `+0x5790` = 0, `+0x6254` and `+0x578C` = 1 (the speech's).
+    BackCountryIntro,
+    /// Its tick's phase 0 for event 14: `music_start_side` (`0x28CA70`),
+    /// then `music_pause`.
+    StartSide,
     /// `music_replay_start` (`0x28EF28`) and its stop (`0x28EFE8`): a
     /// play-back with its cameras began, or ended.
     ReplayStart,
@@ -413,6 +456,7 @@ impl Platform for Io<'_> {
         if slot == 0 {
             self.deck.main.clear();
             self.deck.pos = 0.0;
+            self.deck.format = None;
         }
     }
     fn set_volume(&mut self, slot: usize, v: u8) {
@@ -436,6 +480,7 @@ impl Output for Io<'_> {
     fn start_song(&mut self, song: usize) {
         self.deck.main.clear();
         self.deck.pos = 0.0;
+        self.deck.format = None;
         self.deck.fade = 0.0;
         self.deck.shots.clear();
         *self.volumes = [127, 127];
@@ -447,6 +492,7 @@ impl Output for Io<'_> {
     fn stop_song(&mut self) {
         self.deck.main.clear();
         self.deck.pos = 0.0;
+        self.deck.format = None;
     }
     fn set_main_volume(&mut self, v: u8) {
         if self.deck.fade == 0.0 {
@@ -542,6 +588,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         session_dj: false,
         session_tick: None,
         mission_line: false,
+        back_country_marks: false,
     });
 }
 
@@ -665,6 +712,11 @@ pub(crate) fn tick(
                 }
             }
             MusicCall::MissionSuccess => music.mission_success(),
+            MusicCall::BackCountryIntro => rm.back_country_marks = true,
+            MusicCall::StartSide => {
+                music.start_side(&mut draw, &mut io);
+                music.set_paused(true, &mut io);
+            }
             MusicCall::ReplayStart => music.replay_start(&mut timers.table),
             MusicCall::ReplayStop => music.replay_stop(&mut io),
         }
@@ -855,6 +907,11 @@ mod tests {
         assert!((d.time_queued() - 200.0).abs() < 0.01, "held: nothing moves");
         assert!(out.iter().all(|&s| s == 0.0));
         d.main[0].held = false;
+        // The first part waits for the library's next pass (the voices'
+        // clock stands at 0 here: the first falls at frame 470).
+        let mut wait = vec![0.0; 2 * 28];
+        d.render(&mut wait);
+        assert!((d.time_queued() - 200.0).abs() < 0.01, "before the pass");
         d.render(&mut out);
         assert!((d.time_queued() - 190.0).abs() < 0.1, "{}", d.time_queued());
         // 150 ms more: into the second segment, sounding throughout.

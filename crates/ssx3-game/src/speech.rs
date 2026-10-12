@@ -764,6 +764,14 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             }
             sp.dj.song = Some(m.sed_value());
         }
+        // `gamestate_start_side_begin`'s marks (a World Circuit
+        // back-country event never started): the next banter the first
+        // (`+0x5790` = 0), back on the mountain (`+0x6254` = 1); its
+        // `+0x578C` = 1 is read by nothing the port has.
+        if std::mem::take(&mut m.back_country_marks) {
+            sp.dj.banter_mark = 0;
+            sp.dj.result.mountain = true;
+        }
         // `sound_mission_success`'s announcer: `arcade_level_line(1)` for
         // the sound's first rider.
         if std::mem::take(&mut m.mission_line) {

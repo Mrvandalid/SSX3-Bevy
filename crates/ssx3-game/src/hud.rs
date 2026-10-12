@@ -1263,10 +1263,18 @@ pub fn tick(
                 sounds.race_sound_reset();
                 sound_reset_rest(&mut mixer, world_sounds.as_deref_mut(), speech.as_deref_mut());
             }
-            // The back country's first start: the sound object's DJ marks
-            // and `pktrans` (`music_start_side`) aren't ported
-            // (`docs/deviations.md`, *Movies*).
-            ssx3_hud::flow::Event::BackCountryIntro | ssx3_hud::flow::Event::MusicStartSide => {}
+            // The back country's first start: the sound object's DJ marks,
+            // and `pktrans` (`music_start_side`) then `music_pause`.
+            ssx3_hud::flow::Event::BackCountryIntro => {
+                if let Some(m) = music.as_deref_mut() {
+                    m.calls.push(crate::race_music::MusicCall::BackCountryIntro);
+                }
+            }
+            ssx3_hud::flow::Event::MusicStartSide => {
+                if let Some(m) = music.as_deref_mut() {
+                    m.calls.push(crate::race_music::MusicCall::StartSide);
+                }
+            }
             // The challenge's screen before the run chosen: the music's
             // `music_session_start` (and its DJ part after it).
             // A Big Challenge's overlays chose: the script manager's result

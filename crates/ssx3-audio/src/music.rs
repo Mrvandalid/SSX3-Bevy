@@ -953,6 +953,21 @@ impl Music {
         self.set_paused(true, out);
     }
 
+    /// `music_start_side` (`0x28CA70`, World Circuit's start sequence's
+    /// first phase for event 14 the first time): `pktrans` (`0x4A2FC0`)
+    /// played at the music's scalar with cue 12, tagged 0x191
+    /// (`music_set_tag`), cue 1, intensity 127. (The sequence pauses it
+    /// after, `music_pause`.)
+    pub fn start_side(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.play_named("pktrans", draw, out);
+        if let Some(s) = self.song.as_mut() {
+            s.tag = 0x191;
+        }
+        self.cue(12);
+        self.cue(1);
+        self.set_intensity(127);
+    }
+
     /// `0x2A4710` (native 68's mode 3, a person in a transport zone):
     /// `+0x5818` set and a 30 s timer (record `0x4A3088`) whose call
     /// (`0x2A4790`) clears it.
