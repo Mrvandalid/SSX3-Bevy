@@ -47,20 +47,53 @@ struct Queued {
     speaker: i32,
 }
 
+impl Queued {
+    /// Its format as the stream compares them (`sstream_service`: the
+    /// codec, the rate and the channels; the converted WAVs keep the last
+    /// two, the codec being EA's for every line).
+    fn format(&self) -> (u32, usize) {
+        (self.rate, self.pcm.as_ref().map_or(1, |p| p.channels()))
+    }
+}
+
 /// Channel 0's stream, shared with the mixer thread.
 #[derive(Default)]
 pub struct Deck {
     queue: VecDeque<Queued>,
     /// Frames into the front segment (its own rate).
     pos: f64,
+    /// The format the stream's voice plays in (none after a stop, which
+    /// clears it), and the last output frame mixed on the voices' clock
+    /// (`audio::output_frames`; none before the first).
+    format: Option<(u32, usize)>,
+    frame: Option<u64>,
 }
 
 impl Deck {
     /// Renders stereo frames at [`OUT_RATE`] (`out` interleaved), moving
     /// the queue on.
+    ///
+    /// A segment in another format than the voice's (`sstream_service`,
+    /// `0x3B6D28`: its state 2) waits for the voice to drain, the segment
+    /// before it played out, and is started on the library's next service
+    /// pass (94 a second on the voices' clock, `audio::passes_in`), which
+    /// restarts the voice in its format (`sstream_voice_start`) and queues
+    /// its blocks: silence until then.
     fn render(&mut self, out: &mut [f32]) {
         for frame in out.chunks_exact_mut(2) {
             let (mut l, mut r) = (0.0, 0.0);
+            let now = self.frame.map_or_else(|| audio::output_frames() + 1, |f| f + 1);
+            self.frame = Some(now);
+            if let Some(seg) = self.queue.front()
+                && self.format != Some(seg.format())
+            {
+                if !audio::passes_in(now).0 {
+                    frame[0] = 0.0;
+                    frame[1] = 0.0;
+                    continue;
+                }
+                self.format = Some(seg.format());
+            }
             if let Some(seg) = self.queue.front() {
                 let i = self.pos as usize;
                 if let Some(p) = &seg.pcm {
@@ -100,6 +133,7 @@ impl Deck {
     fn stop(&mut self) {
         self.queue.clear();
         self.pos = 0.0;
+        self.format = None;
     }
 }
 
@@ -837,5 +871,41 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         }
     } else {
         sp.log.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(frames: usize, rate: u32) -> Queued {
+        Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0 }
+    }
+
+    /// A line in another format waits for the next service pass after the
+    /// one before it played out (`sstream_service`'s state 2); one in the
+    /// same format follows at once. The voices' clock stands at 0 here, so
+    /// the passes fall at frames 470, 939, …
+    #[test]
+    fn a_format_change_waits_for_the_next_pass() {
+        let mut d = Deck::default();
+        d.queue.extend([seg(441, OUT_RATE), seg(441, OUT_RATE), seg(100, 22_050)]);
+        let mut out = vec![0.0; 2 * 469];
+        d.render(&mut out);
+        // The first waited for the pass at 470.
+        assert_eq!((d.queue.len(), d.pos), (3, 0.0));
+        let mut one = [0.0; 2];
+        d.render(&mut one);
+        assert_eq!(d.pos, 1.0);
+        // Both 44.1 kHz lines back to back: done at frame 470 + 882 − 1.
+        let mut out = vec![0.0; 2 * 881];
+        d.render(&mut out);
+        assert_eq!((d.queue.len(), d.pos), (1, 0.0));
+        // The 22,050 Hz line waits from 1351 to the pass at 1408.
+        let mut out = vec![0.0; 2 * (1407 - 1351)];
+        d.render(&mut out);
+        assert_eq!(d.pos, 0.0);
+        d.render(&mut one);
+        assert_eq!(d.pos, 0.5);
     }
 }

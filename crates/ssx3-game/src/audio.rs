@@ -73,6 +73,10 @@ impl Pcm {
     }
 
     /// Channel `c` of frame `i` (the last channel for a mono sound's right).
+    pub(crate) fn channels(&self) -> usize {
+        self.channels
+    }
+
     pub(crate) fn at(&self, i: usize, c: usize) -> f32 {
         self.data.get(i * self.channels + c.min(self.channels - 1)).copied().unwrap_or(0.0)
     }
@@ -403,9 +407,14 @@ impl Source for ClockDecoder {
     }
 }
 
+/// The output frames mixed so far on the one clock ([`OUTPUT_FRAMES`]).
+pub(crate) fn output_frames() -> u64 {
+    OUTPUT_FRAMES.load(Ordering::Relaxed)
+}
+
 /// The service passes (94 a second) and SPU samples (48 kHz) that fall
 /// in the output's frame `frame` (counted from 1), on the one clock.
-fn passes_in(frame: u64) -> (bool, u64) {
+pub(crate) fn passes_in(frame: u64) -> (bool, u64) {
     let at = |f: u64, rate: u32| f * u64::from(rate) / u64::from(OUT_RATE);
     (at(frame, snd::PASSES_HZ) > at(frame - 1, snd::PASSES_HZ), at(frame, snd::SPU_RATE) - at(frame - 1, snd::SPU_RATE))
 }
