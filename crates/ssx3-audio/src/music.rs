@@ -245,6 +245,17 @@ struct Song {
 /// else).
 pub const INTENSITY_FRAMES: [i32; 3] = [800, 1000, 1200];
 
+/// `sound_rider_level_class` (`0x289940`): the class of a rider's average
+/// stat level (`stats_average_level` of its character): 0 below 4, 1 below
+/// 8, else 2.
+pub fn level_class(average_level: usize) -> usize {
+    match average_level {
+        0..=3 => 0,
+        4..=7 => 1,
+        _ => 2,
+    }
+}
+
 /// Big air: the predicted air time above which the song dips into the
 /// loops (`0x49E494`), the dip's slope (`0x49E498` × 0.5) and 1/127
 /// (`0x49E49C`).
@@ -1533,6 +1544,11 @@ impl Music {
 mod tests {
     use super::*;
     use crate::path::{Platform, Queue};
+
+    #[test]
+    fn level_classes() {
+        assert_eq!([1, 3, 4, 7, 8, 10].map(level_class), [0, 0, 1, 1, 2, 2]);
+    }
 
     #[derive(Default)]
     struct Out {

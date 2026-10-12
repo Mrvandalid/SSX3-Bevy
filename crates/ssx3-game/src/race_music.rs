@@ -747,6 +747,9 @@ pub(crate) fn tick(
     // The audio frame, if one follows this tick; in it, after the music's
     // part, `audio_resume`'s `music_resume` (`0x2B37C0`).
     let focus = focus(you);
+    // `music_intensity_tick` asks the focused rider's class each frame
+    // (`sound_rider_level_class`: its character's stats in the career).
+    music.level_class = ssx3_audio::music::level_class(career.stats(you.board.character).average_level());
     if frame.take(&mut rm.frame_seen).is_some() {
         music.frame(&focus, &mut mixer.0, &mut draw, &mut io);
         if frame.change() == Some(audio::PauseChange::Resume) {
