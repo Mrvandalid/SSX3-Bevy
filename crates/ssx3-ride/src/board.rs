@@ -720,6 +720,9 @@ pub struct Board {
     /// sets the word to 1), 0 for neither. Each state's entry clears the
     /// word, so a rider seen in another state since has it 0 again.
     jump_latch: u8,
+    /// The last step on a rail was the crouch's (state 2): the jump held
+    /// there, after the step that handed over to it.
+    rail_crouch: bool,
     /// This step the crash state got up on the ground (`crash_phase_get_up`:
     /// state 0 and physics mode 0 set from the crash's own step): the
     /// ground's physics runs, the riding state's step (its aims, the
@@ -1447,6 +1450,7 @@ impl Board {
             snow_last: false,
             ride_first: false,
             jump_latch: 0,
+            rail_crouch: false,
             got_up: false,
             board_normal: Vec3::Z,
             board_normal_set: false,
@@ -2996,9 +3000,26 @@ impl Board {
         // (`rider_smooth_values`): the stick moves it the same tick. Not
         // on the tick a rail is caught, whose catch comes in the step of
         // the state before.
+        // Crouching on the rail (state 2, `state_crouch_input`) it aims at
+        // `RailBalance` (word 1 bits 6–11) within ±0.5, except while the
+        // turn round (anim 0x15) plays; the step that hands over to it
+        // (the grind's or the press's `rider_rail_jump`, before their
+        // balance) and the one letting go (the ollie) aim nothing.
         if self.rail.is_some() && self.finish.is_none() && !self.caught_now {
-            let reach = if self.press != 0 && !std::mem::take(&mut self.press_entered) { 0.5 } else { 1.0 };
-            self.aim_balance(input.stick().clamp(-reach, reach));
+            let crouching = std::mem::take(&mut self.rail_crouch);
+            if self.press != 0 {
+                let reach = if std::mem::take(&mut self.press_entered) { 1.0 } else { 0.5 };
+                self.aim_balance(input.stick().clamp(-reach, reach));
+            } else if crouching {
+                if input.jump && self.turning.is_none() {
+                    self.aim_balance(input.stick().clamp(-0.5, 0.5));
+                }
+            } else if !input.jump {
+                self.aim_balance(input.stick().clamp(-1.0, 1.0));
+            }
+            self.rail_crouch = input.jump;
+        } else {
+            self.rail_crouch = false;
         }
         self.balance.step();
         self.grind_lean.step();
