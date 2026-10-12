@@ -2,8 +2,9 @@
 //! [`ssx3_fx::spray`]): each racer's ten rings stepped every tick after the
 //! trails (phase 11), from the racer's state, its posed bones (as last
 //! drawn) and its ground colour; drawn the way `dynemitter_draw_coloured`
-//! hands them to the GS on the game's layer 7 (after the depth fog, with the
-//! falling snow): sprites facing the screen, at most 128 of the 512 × 512
+//! hands them to the GS on the game's layer 7 (after the depth fog, the
+//! falling snow and the layer-7 strips: at key 0 of the depth-sorted bucket
+//! the draw records' sort puts kind 4 last, `render_sort_key`): sprites facing the screen, at most 128 of the 512 × 512
 //! frame's pixels from their centre (routine 320), MODULATEd by the
 //! particle's colour, blended (Cs − Cd) × As + Cd, depth-tested GREATER
 //! without writing it. The pass draws the riders' other layer-7 sprites
@@ -41,6 +42,10 @@ use crate::rider::{BoardPose, Rider};
 
 pub struct SprayPlugin;
 
+/// The layer-7 sprites' pass in the render schedule.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SprayPass;
+
 impl Plugin for SprayPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "spray.wgsl");
@@ -57,7 +62,7 @@ impl Plugin for SprayPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, spray_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(crate::gs_layer7::Layer7Pass).before(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Spray)));
+            .add_systems(Core3d, spray_pass.in_set(Core3dSystems::PostProcess).in_set(SprayPass).after(FogPass).after(crate::gs_layer7::Layer7Pass).after(crate::snow::SnowPass).after(crate::ribbon::RibbonPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Spray)));
     }
 }
 

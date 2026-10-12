@@ -6,7 +6,11 @@
 //! `data/textures/effects.ssh`, MODULATEd by the vertex colour, depth tested
 //! GREATER without writing Z, blended by the effect's ALPHA_1 mode, on the
 //! game's layers 7 and 8: after the depth fog and the falling snow (layer 7's
-//! kind 5 draws before its kind 3), before the light glow.
+//! kind 5 draws before its kind 3), the layer-7 strips before the sprites'
+//! pass (`crate::spray`: kind 4, which the draw records' sort puts last in
+//! the layer's depth-sorted bucket at key 0, `render_sort_key`, the higher
+//! kind's rank first) and the layer-8 ones (the air ribbon) after it, before
+//! the light glow.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -59,13 +63,23 @@ impl Plugin for RibbonPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, ribbon_pass.in_set(Core3dSystems::PostProcess).in_set(RibbonPass).after(FogPass).after(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Ribbons)));
+            .add_systems(
+                Core3d,
+                (
+                    ribbon_pass::<7>.in_set(Core3dSystems::PostProcess).in_set(RibbonPass).after(FogPass).after(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Ribbons)),
+                    ribbon_pass::<8>.in_set(Core3dSystems::PostProcess).in_set(RibbonPass8).after(RibbonPass).after(crate::spray::SprayPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Ribbons)),
+                ),
+            );
     }
 }
 
-/// The effects' strips' pass in the render schedule.
+/// The effects' layer-7 strips' pass in the render schedule.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RibbonPass;
+
+/// The layer-8 strips' pass (the air ribbon), after layer 7's sprites.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RibbonPass8;
 
 /// Each racer's posed bones as last drawn and its effects (the boost and
 /// air ribbons with what their draws read of the tick).
@@ -255,13 +269,16 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>) {
 /// the colour (the GS's 0–255, 128 as 1.0).
 type RibbonVertex = [f32; 9];
 
+/// A record: texture, blend, triangles, view (none: every view), layer.
+type RibbonRecord = (u8, Blend, Range<u32>, Option<u8>, u8);
+
 /// This frame's ribbons as triangle lists, one range per draw record.
 #[derive(Resource, Default)]
 struct ExtractedRibbons {
     vertices: Vec<RibbonVertex>,
-    /// Each record's texture, blend, triangles and the view it is for
-    /// (none: every view).
-    draws: Vec<(u8, Blend, Range<u32>, Option<u8>)>,
+    /// Each record's texture, blend, triangles, the view it is for (none:
+    /// every view) and its layer.
+    draws: Vec<RibbonRecord>,
     textures: HashMap<u8, AssetId<Image>>,
 }
 
@@ -301,8 +318,8 @@ fn extract(ribbons: Extract<Res<Ribbons>>, more: Extract<Res<EffectDraws>>, art:
         }
         let end = out.vertices.len() as u32;
         match out.draws.last_mut() {
-            Some((t, b, r, v)) if *t == d.texture && *b == d.blend && r.end == start && *v == view => r.end = end,
-            _ => out.draws.push((d.texture, d.blend, start..end, view)),
+            Some((t, b, r, v, l)) if *t == d.texture && *b == d.blend && r.end == start && *v == view && *l == d.layer => r.end = end,
+            _ => out.draws.push((d.texture, d.blend, start..end, view, d.layer)),
         }
     }
 }
@@ -397,8 +414,9 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static RibbonPipelines, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
-fn ribbon_pass(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
-    if ribbons.vertices.is_empty() {
+/// The records of `LAYER` (7 or 8).
+fn ribbon_pass<const LAYER: u8>(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+    if !ribbons.draws.iter().any(|d| d.4 == LAYER) {
         return;
     }
     let (extracted, target, depth, ids, msaa, camera, second) = view.into_inner();
@@ -413,8 +431,8 @@ fn ribbon_pass(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribb
     let groups: Vec<_> = ribbons
         .draws
         .iter()
-        .filter(|(.., view)| view.is_none_or(|v| v == this_view))
-        .map(|(texture, blend, range, _)| {
+        .filter(|(.., view, layer)| *layer == LAYER && view.is_none_or(|v| v == this_view))
+        .map(|(texture, blend, range, ..)| {
             let image = ribbons.textures.get(texture).and_then(|id| images.get(*id));
             let group = image.map(|t| device.create_bind_group(Some("ribbon_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))));
             (group, *blend, range.clone())
