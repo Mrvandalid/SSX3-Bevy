@@ -146,7 +146,7 @@ struct Game<'a> {
 impl Host<Snapshot> for Game<'_> {
     fn save(&mut self) -> Snapshot {
         let r = &*self.ride;
-        Snapshot { race: r.race.clone(), world: r.world.dynamics(), scripts: self.scripts.as_ref().map(|s| s.scripts.clone()), begun: r.begun, transition: r.transition, was_resetting: r.was_resetting, flow: self.flow.as_ref().map(|f| f.states()) }
+        Snapshot { race: r.race.clone(), world: r.world.dynamics(), scripts: self.scripts.as_ref().map(|s| s.scripts.saved()), begun: r.begun, transition: r.transition, was_resetting: r.was_resetting, flow: self.flow.as_ref().map(|f| f.states()) }
     }
 
     fn restore(&mut self, s: &Snapshot) {
@@ -154,7 +154,7 @@ impl Host<Snapshot> for Game<'_> {
         r.race = s.race.clone();
         r.world.set_dynamics(&s.world);
         if let (Some(w), Some(sc)) = (self.scripts.as_deref_mut(), s.scripts.as_ref()) {
-            w.scripts = sc.clone();
+            w.scripts.load(sc);
         }
         (r.begun, r.transition, r.was_resetting) = (s.begun, s.transition, s.was_resetting);
         if let (Some(f), Some(st)) = (self.flow.as_deref_mut(), s.flow.as_ref()) {

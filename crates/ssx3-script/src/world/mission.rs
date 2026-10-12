@@ -337,6 +337,52 @@ impl Missions {
     }
 }
 
+impl Missions {
+    /// The processes' tables copied as a save state writes them
+    /// (`wscript_process_save` `0x307D60`).
+    pub fn copy_tables(&mut self) {
+        for m in &mut self.list {
+            m.local = m.local.as_ref().map(Value::saved_table);
+        }
+    }
+
+    /// `wscriptman_load` (`0x30BA48`) of `saved` over the missions as they
+    /// are now: the manager's first 0x28C bytes (the scripts' rider, the
+    /// requests, the queue at `+0x1C4`) back; every running and waiting
+    /// process put on the idle list with its state 0; then the saved
+    /// running and waiting lists rebuilt in their order, each process
+    /// with its saved state, stage, stages and table
+    /// (`wscript_list_load` `0x30BC10`, `wscript_process_load`
+    /// `0x307E40`). The idle list isn't saved: an idle process keeps what
+    /// it has now. What lies past `+0x28C` (the challenge under way, the
+    /// result and its challenge) isn't saved either and stays; the
+    /// current process and the payload are cleared.
+    pub fn load(&mut self, saved: &Missions) {
+        self.rider = saved.rider;
+        self.requests = saved.requests;
+        self.queue = saved.queue.clone();
+        for k in 0..self.list.len() {
+            if self.lists[k] != List::Idle {
+                self.lists[k] = List::Idle;
+                self.list[k].state = IDLE;
+            }
+        }
+        self.running.clear();
+        for k in 0..self.list.len().min(saved.list.len()) {
+            if saved.lists[k] == List::Idle {
+                continue;
+            }
+            let (m, s) = (&mut self.list[k], &saved.list[k]);
+            (m.state, m.stage, m.stages) = (s.state, s.stage, s.stages.clone());
+            m.local = s.local.as_ref().map(Value::saved_table);
+            self.lists[k] = saved.lists[k];
+        }
+        self.running = saved.running.iter().copied().filter(|&k| k < self.list.len()).collect();
+        self.current = None;
+        self.payload = None;
+    }
+}
+
 /// A script id's index in its location (the id's high 24 bits).
 fn index(id: Option<u32>) -> Option<u32> {
     id
@@ -1001,5 +1047,29 @@ mod tests {
         ms.choose(6, None);
         ms.stop_all();
         assert_eq!(ms.result, 6);
+    }
+
+    /// `wscriptman_load`: the saved running list comes back with its
+    /// states; a process running now but not then goes idle with state 0;
+    /// one idle now keeps its state; the challenge under way isn't saved.
+    #[test]
+    fn a_load_rebuilds_the_running_list_and_keeps_the_idle() {
+        let mut saved = Missions::new(Progress::default(), true);
+        for id in 1..=3 {
+            saved.add(8, challenge(id));
+        }
+        saved.list[0].state = RUNNING;
+        saved.move_running(0);
+        let mut now = saved.clone();
+        now.list[0].state = ENDED;
+        now.move_idle(0);
+        now.list[1].state = RUNNING;
+        now.move_running(1);
+        now.list[2].state = ENDED;
+        now.under_way = 3;
+        now.load(&saved);
+        assert_eq!(now.running(), vec![0]);
+        assert_eq!((now.list[0].state, now.list[1].state, now.list[2].state), (RUNNING, IDLE, ENDED));
+        assert_eq!(now.under_way, 3);
     }
 }

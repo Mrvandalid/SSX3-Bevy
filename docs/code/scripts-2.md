@@ -118,7 +118,7 @@ Every native has the shape `(result, count, args)`, `args` 16 bytes each (`+0x00
 
 - `ssx3_script::world::mission` (`Runtime`'s natives): natives 79 (through native 50's table), 63 (the rail's id while grinding, `MissionRider::rail`), 62 (the task's id, a kind) and 75's default ported (2026-10-12).
 - Natives 56 and 57 (task jumps by id, with or without the end script), 45, 46, 51, 53, 60, 72, 86, 100 and 102–104 aren't ported; none but 53, 56, 57 and the requests has a call site (scripts.md, *Dead code*).
-- `wscript_mission_abort` is ported (`Missions::stop_all`, from the retry's, transport's and teleport's enters: `ssx3_hud::flow::Event::MissionAbort`, 2026-10-12). The manager's save and load (for replays) aren't in the port. The gate test (native 107) is ported (`Runtime::gate_test`, 2026-10-12).
+- `wscript_mission_abort` is ported (`Missions::stop_all`, from the retry's, transport's and teleport's enters: `ssx3_hud::flow::Event::MissionAbort`, 2026-10-12). The manager's save and load for the replays' frames are ported as far as the port's frames go (`ssx3_ride::scripted::Scripts::saved` and `load`: the tables copied as `luno_table_save`/`luno_table_load` make them, entries a head hid back in view; the missions by `Missions::load`, the idle list and what lies past `+0x28C` kept as they are now); the rest of a frame is the port's whole state ([deviations](../deviations.md), *Replays*). The gate test (native 107) is ported (`Runtime::gate_test`, 2026-10-12).
 - The dead natives (4, 5, 8–11, 14, 17, 22–24, 32, 33, 36, 41, 49, 66, 70, 80, 82, 84, 85, 89, 109) need nothing.
 
 ## Functions

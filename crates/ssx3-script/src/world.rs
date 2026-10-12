@@ -1994,6 +1994,13 @@ impl Runtime {
         self.holds.remove(&id);
     }
 
+    /// The location's table as a save state keeps it (`wscriptman_save`
+    /// `0x30B838`, `luno_table_save` of each): a copy, not the table the
+    /// scripts go on writing.
+    pub fn copy_tables(&mut self) {
+        self.env = self.env.saved_table();
+    }
+
     /// An instance of this location by its id word (−1 or another
     /// location's: none).
     fn local_instance(&self, word: i32) -> Option<u32> {

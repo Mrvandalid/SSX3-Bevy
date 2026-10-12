@@ -166,6 +166,36 @@ impl Scripts {
 
     /// Runs `f` on a location's runtime, lending it the random numbers and
     /// the object serial.
+    /// The scripts as a replay's snapshot keeps them (`snapshot_save`
+    /// `0x26D540` → `wscriptman_save` `0x30B838`): everything, its tables
+    /// copied as `luno_table_save` writes them (not shared with the live
+    /// ones).
+    pub fn saved(&self) -> Scripts {
+        let mut s = self.clone();
+        for rt in s.runtimes.values_mut() {
+            rt.copy_tables();
+        }
+        if let Some(ms) = s.missions.as_mut() {
+            ms.copy_tables();
+        }
+        s
+    }
+
+    /// A snapshot's restore (`0x26D918` → `wscriptman_load` `0x30BA48`):
+    /// the saved scripts, their tables copied again, with the missions
+    /// loaded over the ones now as the manager's load does
+    /// ([`ssx3_script::world::mission::Missions::load`]).
+    pub fn load(&mut self, saved: &Scripts) {
+        let now = self.missions.take();
+        *self = saved.saved();
+        if let Some(mut now) = now {
+            if let Some(s) = self.missions.as_ref() {
+                now.load(s);
+            }
+            self.missions = Some(now);
+        }
+    }
+
     fn lend<R>(&mut self, location: u8, f: impl FnOnce(&mut ssx3_script::world::Runtime) -> R) -> Option<R> {
         let rt = self.runtimes.get_mut(&location)?;
         (rt.rand, rt.serial, rt.group, rt.missions) = (self.rand, self.serial, self.group.take(), self.missions.take());

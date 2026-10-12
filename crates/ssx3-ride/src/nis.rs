@@ -2647,7 +2647,7 @@ mod tests {
     #[test]
     fn an_iris_draws_its_centre_from_the_clock() {
         let mut clock = Rand::seeded(5);
-        let mut copy = clock.clone();
+        let mut copy = clock;
         let (x, y) = (copy.draw() % 1000, copy.draw() % 1000);
         let w = Wipe::make(6, &mut clock);
         assert_eq!(w, Some(Wipe::Iris { centre: [x as f32 * 0.640_000_05, y as f32 * 0.480_000_02] }));

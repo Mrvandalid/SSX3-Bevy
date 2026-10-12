@@ -39,6 +39,35 @@ impl Value {
         Value::Table(Arc::new(Mutex::new(Table::with_slots(n))))
     }
 
+    /// The value as a save state writes and reads it back
+    /// (`luno_value_save`, `luno_value_load` `0x225CE8`): a table a new
+    /// one of 32 slots holding its entries' copies ([`Table::reloaded`]),
+    /// so a table referred to twice comes back as two; anything else as
+    /// it is. A table that holds itself (the game would recurse without
+    /// end) comes back nil.
+    pub fn saved_copy(&self) -> Value {
+        self.reloaded(false)
+    }
+
+    /// A table kept at its own size (a location's or a process's table:
+    /// `luno_table_load` keeps the handle's mask), else [`Self::saved_copy`].
+    pub fn saved_table(&self) -> Value {
+        self.reloaded(true)
+    }
+
+    fn reloaded(&self, keep_size: bool) -> Value {
+        match self {
+            Value::Table(t) => match t.try_lock() {
+                Ok(t) => {
+                    let n = if keep_size { t.buckets.len() } else { 32 };
+                    Value::Table(Arc::new(Mutex::new(t.reloaded(n))))
+                }
+                Err(_) => Value::Nil,
+            },
+            v => v.clone(),
+        }
+    }
+
     fn type_id(&self) -> u32 {
         match self {
             Value::Nil => 0,
@@ -164,6 +193,20 @@ impl Table {
         // A table's or a function's payload is a pointer in the game; the
         // port has none and buckets them in slot 0 (no script keys by one).
         (key.raw() % (self.buckets.len() as u32 - 1)) as usize
+    }
+
+    /// `luno_table_save` (`0x225828`) then `luno_table_load` (`0x2259F0`)
+    /// into a table of `n` slots: every entry whose value isn't nil, slot
+    /// by slot and head first, set again in that order. So entries an
+    /// emptied head had hidden come back into view.
+    pub fn reloaded(&self, n: usize) -> Table {
+        let mut t = Table::with_slots(n);
+        for chain in &self.buckets {
+            for (k, v) in chain.iter().filter(|(_, v)| !matches!(v, Value::Nil)) {
+                t.set(k.saved_copy(), v.saved_copy());
+            }
+        }
+        t
     }
 
     /// `luno_table_get` (`0x225290`): an empty head is nil at once, even
@@ -461,6 +504,24 @@ mod tests {
         assert!(!compare(&Value::Float(-2.0), &Value::Float(-1.0), |p, q| p < q, |p, q| p < q));
         assert!(compare(&Value::Float(1.5), &Value::Int(1), |p, q| p > q, |p, q| p > q));
         assert!(!compare(&Value::Int(1), &Value::Float(1.5), |p, q| p < q, |p, q| p < q));
+    }
+
+    #[test]
+    fn a_saved_table_is_a_copy_and_shows_what_its_head_hid() {
+        let v = Value::new_table_slots(8);
+        let Value::Table(t) = &v else { unreachable!() };
+        // 1 and 8 share bucket 1 of 7; the head emptied hides 8.
+        t.lock().unwrap().set(Value::Int(1), Value::Int(10));
+        t.lock().unwrap().set(Value::Int(8), Value::Int(80));
+        t.lock().unwrap().set(Value::Int(1), Value::Nil);
+        assert!(matches!(t.lock().unwrap().get(&Value::Int(8)), Value::Nil));
+        let saved = v.saved_table();
+        let Value::Table(c) = &saved else { unreachable!() };
+        assert!(!Arc::ptr_eq(t, c));
+        assert_eq!(c.lock().unwrap().buckets.len(), 8);
+        assert!(matches!(c.lock().unwrap().get(&Value::Int(8)), Value::Int(80)));
+        t.lock().unwrap().set(Value::Int(2), Value::Int(20));
+        assert!(matches!(c.lock().unwrap().get(&Value::Int(2)), Value::Nil));
     }
 
     #[test]
