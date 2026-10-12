@@ -30,7 +30,7 @@ impl Plugin for WorldPlugin {
             // The race's load as it runs over frames behind its loading screen.
             .add_systems(Update, step_load.run_if(resource_exists::<WorldLoad>))
             .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
-            .add_systems(Update, (toggle_lines, draw_lines, apply_scripts, hide_scripted, shatter, wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (toggle_lines, draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
             // Counts every frame, the front end's too.
             .add_systems(Update, screenshot);
     }
@@ -913,6 +913,9 @@ fn spawn_models(
                 })
                 .collect();
             let root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst))).id();
+            if let Some(s) = Sways::of(inst) {
+                commands.entity(root).insert(s);
+            }
             let mut entities = Vec::with_capacity(model.objects.len());
             for (k, obj) in model.objects.iter().enumerate() {
                 let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
@@ -947,6 +950,9 @@ fn spawn_models(
             continue;
         }
         let mut root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst)));
+        if let Some(s) = Sways::of(inst) {
+            root.insert(s);
+        }
         root.with_children(|c| {
             for (n, (mesh, material)) in pieces.iter().enumerate() {
                 let object = objects_of[n];
@@ -1665,6 +1671,76 @@ fn wave_flags(
     }
 }
 
+/// An instance the plants' sway moves (`+0x92` bit 0: bit 16 of the word at
+/// 0x90, the trees), its matrix at rest (game space) and the sway matrix it
+/// takes (`plants_sway_matrix` `0x38EDF8`: (int)(50 × √(x² + y²)) mod 8 of
+/// its place, cm).
+#[derive(Component)]
+pub(crate) struct Sways {
+    rest: Mat4,
+    k: usize,
+}
+
+impl Sways {
+    fn of(inst: &world::model::Instance) -> Option<Sways> {
+        if inst.flags & 0x1_0000 == 0 {
+            return None;
+        }
+        let [x, y] = [inst.matrix[3][0], inst.matrix[3][1]];
+        let k = ((50.0 * (x * x + y * y).sqrt()) as i32).rem_euclid(8) as usize;
+        Some(Sways { rest: game_matrix(&inst.matrix), k })
+    }
+}
+
+/// `plants_sway_tick` (`0x38E9C8`, the Plants toggle's tick): the eight sway
+/// matrices for frame `t` (game rows, `p' = p × M`), with the Plants Menu's
+/// values from the executable (gp+0x1370…0x1398): for k, φ = k / 8, the lean
+/// s = 0.035 sin(φ + t × 10 / 600), the branch b = 0.1 sin(φ × 5 / 600 +
+/// sin(φ + t × 12 / 600)), the turn θ = 0.12 sin(φ + t × 2.8 / 600) about Z
+/// (Rodrigues' rows); the turn's X and Y rows take b × (sin e, cos e) in z
+/// and the whole is multiplied by the identity with its Z row (s sin d,
+/// s cos d, 1), both directions d and e 0°.
+pub(crate) fn sway_matrices(t: f32) -> [Mat4; 8] {
+    const PER: f32 = 0.001_666_666_7;
+    const DEG: f32 = 0.017_453_294;
+    let (lean_dir, branch_dir) = (0.0f32 * DEG, 0.0f32 * DEG);
+    std::array::from_fn(|k| {
+        let phi = k as f32 * 0.125;
+        let s = 0.035 * (phi + t * 10.0 * PER).sin() + 0.0;
+        let b = 0.1 * (phi * 5.0 * PER + (phi + t * 12.0 * PER).sin()).sin();
+        let (sin, cos) = (0.12 * (phi + t * 2.8 * PER).sin()).sin_cos();
+        // Rodrigues' rows about (0, 0, 1), the branch in their z.
+        let r = Mat4::from_cols(
+            Vec4::new(cos, -sin, b * branch_dir.sin(), 0.0),
+            Vec4::new(sin, cos, b * branch_dir.cos(), 0.0),
+            Vec4::Z,
+            Vec4::W,
+        );
+        let lean = Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::new(s * lean_dir.sin(), s * lean_dir.cos(), 1.0, 0.0), Vec4::W);
+        // Rows: R × S; as columns (the transposes), Sᵀ Rᵀ.
+        lean * r
+    })
+}
+
+/// `gfx_apply_sway` (`0x369D88`, from `gfx_draw_model`): a swaying instance
+/// is drawn through its sway matrix, premultiplied (S × M), only while a
+/// cinematic plays (`gfx+0xA4`, the player's view record, set from
+/// `fx_set_nis_playing`); in play nothing sways. The frame count is the
+/// race's ticks (`docs/deviations.md`).
+fn sway_plants(ride: Option<Res<crate::ride::Ride>>, mut plants: Query<(&Sways, &mut Transform)>, mut swaying: Local<bool>) {
+    let playing = ride.as_ref().is_some_and(|r| r.cine.nis.playing);
+    if !playing && !*swaying {
+        return;
+    }
+    *swaying = playing;
+    let (axes, axes_inv) = (axes(), axes().inverse());
+    let sways = playing.then(|| sway_matrices(ride.as_ref().map_or(0, |r| r.race.tick) as f32));
+    for (p, mut t) in &mut plants {
+        let m = sways.map_or(p.rest, |s| p.rest * s[p.k]);
+        *t = Transform::from_matrix(axes * m * axes_inv);
+    }
+}
+
 /// The scripts' effects drawn: animated objects by their tracks, instances
 /// on their MultiSplineModifiers with their copies.
 #[allow(clippy::type_complexity)]
@@ -1825,5 +1901,25 @@ fn screenshot(mut commands: Commands, args: Res<Args>, windows: Query<&Window, W
             .observe(|_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
                 exit.write(AppExit::Success);
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plants_lean_along_y_by_their_height() {
+        // Frame 0, matrix 0: nothing turned or leaning (φ 0, every sine 0).
+        let m = sway_matrices(0.0);
+        assert!(m[0].abs_diff_eq(Mat4::IDENTITY, 1e-6));
+        // Matrix 2 (φ 1/4): a point 1 m up leans along y by 0.035 sin(1/4);
+        // one 1 m along y is lifted by the branch, 0.1 sin(sin(1/4)) (its
+        // φ × 5 / 600 is tiny), and turned a little about z.
+        let p = m[2].transform_point3(Vec3::new(0.0, 0.0, 100.0));
+        assert!((p.y - 100.0 * 0.035 * 0.25f32.sin()).abs() < 1e-3, "{p}");
+        let q = m[2].transform_point3(Vec3::new(0.0, 100.0, 0.0));
+        let b = 0.1 * (0.25 * 5.0 / 600.0 + 0.25f32.sin()).sin();
+        assert!((q.z - 100.0 * b).abs() < 1e-3, "{q}");
     }
 }
