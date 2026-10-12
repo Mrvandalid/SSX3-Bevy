@@ -791,6 +791,10 @@ pub struct Board {
     /// tricks' air state, the rail's balance aim), and the speed cap, set
     /// at the tick's start, is the air's. Cleared after the step.
     pub caught_now: bool,
+    /// The physics mode a rail caught at this tick's state step's start was
+    /// caught from, the one the tick began in (the speed cap's, set by
+    /// `rider_tick_begin` before the state step). Cleared after the step.
+    pub caught_from: Option<crate::camera::Mode>,
     /// The rail step's root kept at its last body hit and the time it has
     /// stuck there (the machine's `+0x30`, `+0x40`; `rail_mode_enter`
     /// keeps the root and zeroes the time).
@@ -1432,6 +1436,7 @@ impl Board {
             rail_post: None,
             rail_normal: Vec3::Z,
             caught_now: false,
+            caught_from: None,
             rail_stuck: (Vec3::ZERO, 0.0),
             tumble_air: false,
             posed_at: Vec3::ZERO,
@@ -1506,18 +1511,19 @@ impl Board {
     /// without boost × 0.98. (Past trick level 10 with boost it would be at
     /// least `+0x30C`; the level stops at 10.)
     fn speed_cap_step(&mut self, t: &Tuning, dt: f32) {
-        // A rail caught at this state step's start: the tick began in the air.
-        if self.physics_mode() == crate::camera::Mode::Air || self.caught_now {
+        // A rail caught at this state step's start: the tick began in the
+        // mode it was caught from.
+        let mode = self.caught_from.unwrap_or(self.physics_mode());
+        if mode == crate::camera::Mode::Air {
             self.cap = t.speed_cap;
         } else {
-            self.speed_cap_toward(dt);
+            self.speed_cap_toward(mode, dt);
         }
     }
 
     /// [`Board::speed_cap_step`] off the air: the cap toward its target.
-    fn speed_cap_toward(&mut self, dt: f32) {
+    fn speed_cap_toward(&mut self, mode: crate::camera::Mode, dt: f32) {
         use crate::camera::Mode;
-        let mode = self.physics_mode();
         let level = boost_level(self.boost_last);
         let target = if mode == Mode::Ground { surface::cap_target(surface::surface(self.surface), self.crouch.value, level, self.stats.speed()) } else { surface::cap_off_ground(level, self.stats.speed()) };
         let switched = self.switch && self.boost_last <= 0.0;
@@ -1874,7 +1880,7 @@ impl Board {
     /// Waits at the start gate, rocking on the stick (forward positive).
     pub fn gate_wait(&mut self, stick: f32, dt: f32) {
         // The speed cap goes on (physics mode 3).
-        self.speed_cap_toward(dt);
+        self.speed_cap_toward(self.physics_mode(), dt);
         self.gate.get_or_insert_with(Gate::new).wait(stick, dt);
         self.ticks += 1;
     }
@@ -2174,7 +2180,7 @@ impl Board {
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.puffs.clear();
         self.tick_begin(world, i64::from(self.ticks));
-        let caught = self.state_catch(world);
+        let caught = self.state_catch(world, input);
         let mut ev = self.step_physics(input, world, t, dt);
         ev.take_catch(&caught);
         self.air_post_step(world, t, dt, &mut ev);
@@ -2260,21 +2266,40 @@ impl Board {
         }
     }
 
-    /// The air's rail catch (`rider_catch_rail`, which `state_air_input`
-    /// calls first, as the crouch's, wobble's and press's state steps do;
+    /// The rail catch (`rider_catch_rail`, which `state_air_input`,
+    /// `state_ride_input`, `state_crouch_input`, `state_press` and the
+    /// wobble's state step call first, after the finish and the reset;
     /// only state steps call it): at the start of the state step, before
-    /// the tricks' part of it, from the pose and the board the last tick
-    /// left. Caught, the state step goes no further ([`Board::caught_now`])
-    /// and the step's physics is the rail's. (The fall catches in its own
-    /// step, [`Board::ride_step`]; a stall's drop after its anim's marker 1,
-    /// [`crate::stall`].) The port had caught in the air's post-step, a
-    /// tick before the game (trace 7 at 883, 8583, 9983).
-    pub fn state_catch(&mut self, world: &CollisionWorld) -> Events {
+    /// the attack, reaction and glances and the tricks' part of it, from the
+    /// pose and the board the last tick left. Caught, the state step goes
+    /// no further ([`Board::caught_now`]) and the step's physics is the
+    /// rail's. The riding state holding Handplant (`input.plant`, the pad
+    /// word's bit 13) tries the handplant instead and catches nothing.
+    /// (The fall catches in its own step, [`Board::ride_step`]; a stall's
+    /// drop after its anim's marker 1, [`crate::stall`].) The port had
+    /// caught in the air's post-step, a tick before the game (trace 7 at
+    /// 883, 8583, 9983), and on the snow at the ground step's end, a tick
+    /// after it (Peak 1 at 1711).
+    pub fn state_catch(&mut self, world: &CollisionWorld, input: &Input) -> Events {
+        use crate::camera::Mode;
         let mut ev = Events::default();
-        self.caught_now = false;
-        if self.physics_mode() == crate::camera::Mode::Air && !self.falling && self.stall.is_none() && self.finish.is_none() {
+        (self.caught_now, self.caught_from) = (false, None);
+        let mode = self.physics_mode();
+        let air = mode == Mode::Air && !self.falling && self.stall.is_none() && self.finish.is_none();
+        let riding = self.press == 0 && !self.jump_held && self.wobble.is_none();
+        let ground = mode == Mode::Ground && self.gate.is_none() && self.stall.is_none() && self.finish.is_none() && !self.finish_pending() && !(riding && input.plant);
+        if air || ground {
             self.catch_rail(world, &mut ev);
             self.caught_now = self.rail.is_some();
+            self.caught_from = self.caught_now.then_some(mode);
+            // Off the snow on to the rail (`rider_set_physics_mode`): the
+            // ground's leave (`ground_leave`) notes the step and aims the
+            // alignment at 0 at 0.05 a tick, which this tick's smoothing
+            // steps; the pitch it aims is zeroed by the rail's entry after.
+            if self.caught_now && mode == Mode::Ground {
+                self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
+                self.align.aim(0.0, 0.05);
+            }
         }
         ev
     }
@@ -2305,7 +2330,7 @@ impl Board {
         self.checked_airborne = !self.grounded;
         self.speed_cap_step(t, dt);
         let ev = self.step_states(input, world, t, dt);
-        self.caught_now = false;
+        (self.caught_now, self.caught_from) = (false, None);
         (self.ollie_out, self.press_entered) = (false, false);
         // Leaving physics mode 0 notes the step (`ground_leave`); coming
         // back to it (a landing, a grind's or a tumble's end) costs speed
@@ -3432,8 +3457,8 @@ impl Board {
                     if self.probe_lateral < 5.0 {
                         self.align_up();
                     }
-                    // Riding on to a rail.
-                    self.catch_rail(world, &mut ev);
+                    // (A rail ridden on to is caught in the next state
+                    // step: [`Board::state_catch`].)
                 }
             } else {
                 self.pos = target;
@@ -4832,16 +4857,25 @@ impl Board {
         // spin aims it at 0 as it starts and leaves it while it plays. Out
         // of the grind state, pressing (1) or crouching (2) on the rail, it
         // aims at 0 at 1/15 a tick as the state's leave left it (`0x132048`).
-        if self.press != 0 || input.jump {
+        // On the tick the rail is caught the state step went no further
+        // than the catch: none of the grind state's aims, the values moving
+        // on toward the last ones (`rider_smooth_values`).
+        if self.caught_now {
+        } else if self.press != 0 || input.jump {
             self.grind_lean.aim(0.0, 1.0 / 15.0);
         } else if !self.rail_spin {
             let aim = if self.catch_anim.is_some() { 0.0 } else { (1.2 * g.share).clamp(-1.0, 1.0) };
             self.grind_lean.aim(aim, 1.0 / 15.0);
         }
         self.rail = Some(g);
-        self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
-        if input.jump {
-            self.charge += dt;
+        if self.caught_now {
+            self.crouch.step();
+            self.brake.step();
+        } else {
+            self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
+            if input.jump {
+                self.charge += dt;
+            }
         }
         // The ollie off it comes in the state step, before this
         // ([`Board::ride_step_aims`]). The rail's post-step (`0x13BFA8`)

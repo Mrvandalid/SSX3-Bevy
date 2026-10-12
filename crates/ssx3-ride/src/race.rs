@@ -763,6 +763,8 @@ impl Race {
         let mut named_seen = vec![0usize; n];
         let mut crashed: Vec<bool> = self.racers.iter().map(|r| r.board.crash.is_some()).collect();
         let mut inputs = Vec::with_capacity(n);
+        // Each rider's rail catch, first in its state step.
+        let mut catches = Vec::with_capacity(n);
         // The stick at the gate, for a rider held there by a start delay.
         let mut sticks = vec![0.0; n];
         // What the last rider's state step left on the stack where the next
@@ -878,6 +880,16 @@ impl Race {
             // (`0x115D48`), then riding the flourish's coin
             // (`state_ride_input`).
             let quantized = input.pad_fields();
+            // The rail catch (`rider_catch_rail`), first in the riding,
+            // crouch, press, wobble and air states' steps (after the finish
+            // and the reset): caught, the step goes no further, so no
+            // attack, reaction, glance, flourish or boost this tick
+            // (`state_ride_input`, `state_press`, `state_air_input`). The
+            // Uber grind catches with its own stance.
+            r.board.uber_grind = r.tricks.uber_grind.is_some();
+            let caught = r.board.state_catch(world, &quantized);
+            let caught_now = r.board.caught_now;
+            catches.push(caught);
             // Punches and blocks (`rider_attack`): late in the riding
             // state's input step, before its reaction and glances (not once
             // the jump hands over to the crouch or a press starts, which end
@@ -889,7 +901,9 @@ impl Race {
             let (left, right) = trick_input.attack_buttons();
             let b = &mut r.board;
             b.leave_riding(!b.finish_pending() && b.riding(&quantized) && !r.tricks.press_starts(b, &quantized, &trick_input.pad_fields()));
-            b.attacking = if b.riding_state {
+            b.attacking = if caught_now {
+                false
+            } else if b.riding_state {
                 crate::rivals::attack(b, left, right)
             } else if b.falling && b.fall_wait < 2 && !b.grounded {
                 // With the flag down its return is ignored.
@@ -917,7 +931,7 @@ impl Race {
                 r.anim.clips.fade_layer1(crate::rivals::FIGHT_BLEND);
             }
             let before = self.rand;
-            if let Some(kind) = crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand) {
+            if !caught_now && let Some(kind) = crate::anim::react(&mut r.anim, &r.board, &mut r.tricks, &mut self.rand) {
                 // Started on layer 1: a punch or block fading out there
                 // fades on beneath it.
                 crate::rivals::fade_layer1(&mut r.board, crate::reaction::FADE_IN);
@@ -950,7 +964,7 @@ impl Race {
                 0.0
             };
             // The Uber grind (state 12) doesn't look round: `rider_glances`' callers are states 0, 1 and 7.
-            if r.board.glances(&quantized) && r.tricks.uber_grind.is_none() {
+            if !caught_now && r.board.glances(&quantized) && r.tricks.uber_grind.is_none() {
                 let busy = crate::anim::layer1_busy(&r.anim.clips, &r.board);
                 let me = crate::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: crate::glance::style(r.board.character) };
                 let before = self.rand;
@@ -959,7 +973,7 @@ impl Race {
                 }
                 note(&mut self.draws, tick, k, "glance", before, self.rand);
             }
-            if r.board.flourish_toss(&quantized) {
+            if !caught_now && r.board.flourish_toss(&quantized) {
                 let before = self.rand;
                 let heads = self.rand.draw() & 1 == 0;
                 note(&mut self.draws, tick, k, "flourish", before, self.rand);
@@ -972,7 +986,7 @@ impl Race {
             // (`state_crash` calls `rider_boost` with nothing held). The
             // riding state's hand-over to the fall returns before
             // `rider_boost`: the boost stays as it was.
-            if !r.board.finish_pending() && !r.board.handing_to_fall() {
+            if !caught_now && !r.board.finish_pending() && !r.board.handing_to_fall() {
                 r.board.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boost) {
                     (false, _) => 0.0,
                     (true, 0.0) => crate::board::boost_strength(meter),
@@ -999,12 +1013,11 @@ impl Race {
             // The press state, its start and the rail spins, in the state step.
             let (uber, forward) = (r.tricks.uber_grind.is_some(), r.board.model_forward());
             let grind_stance = r.board.rail.map(|g| g.stance);
-            // The air's rail catch, first in its state step, and the jump
-            // landed on to the rail there (`rider_catch_rail` calls
+            // The rail catch made first in its state step (above), and the
+            // jump landed on to the rail there (`rider_catch_rail` calls
             // `rider_land_tricks`; the air state's exit turns the frame
             // before the rail's physics).
-            r.board.uber_grind = r.tricks.uber_grind.is_some();
-            let caught = r.board.state_catch(world);
+            let caught = catches[k];
             if caught.rail_caught.is_some() {
                 let before = self.rand;
                 r.tricks.catch_landing(&mut r.board, &caught, &mut self.rand);
