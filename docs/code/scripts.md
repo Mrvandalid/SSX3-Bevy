@@ -771,7 +771,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x35F1B0` | `uvscroll_new` | read | Mode, offset, speed, run, rest, turn and axis. |
 | `0x35F298` | `uvscroll_tick` | read | Above. |
 | `0x35F6E8` | `uvscroll_matrix` | read | The texture matrix: the turn about the axis, the offset. |
-| `0x35F250`, `0x35F5F8`, `0x35F860`, `0x35F898` | — | skim | UV scroll: load, set property (keys 0xC9, 0xCA, 0xCC), save. |
+| `0x35F250`, `0x35F5F8`, `0x35F860`, `0x35F898` | — | skim | UV scroll: load, set property (keys 200–205, script-objects-2.md; ported in native 28), save. |
 | `0x35F8D8` | — | skim | The modifiers' static initialiser. |
 | `0x3601E8`–`0x3608A0` (114) | — | skim | The object and modifier bases' default methods: returning nothing, 0, 1, −1, a field (e.g. `0x3603E8` the instance's location, `0x360438` its matrix) or a count (`[gp+0xF1C]`, `[gp+0xF24]`); the particle modifiers' kinds 1–3. |
 | `0x303AB0`, `0x303AB8`, `0x303B20`, `0x303B88` | — | read | A stub; the three mode tests behind natives 42, 43, 108 (above). |

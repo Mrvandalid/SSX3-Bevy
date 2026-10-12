@@ -672,6 +672,11 @@ pub struct Teeter {
     pub rest: f32,
     /// Objects whose push is turned round (parameter 7, a bit each).
     pub flip: i32,
+    /// The last tick's step, as the animated base keeps it (A `+0x08`,
+    /// `+0x0C`): the time before it and the time it reached before an end
+    /// held it, for [`Teeter::passed`].
+    pub prev: f32,
+    pub now: f32,
 }
 
 impl Teeter {
@@ -679,6 +684,7 @@ impl Teeter {
         let push = if self.gain < 0.0 { -self.gain * self.force } else { self.gain * self.force };
         self.step = (self.speed * TICK).clamp(-self.max_step, self.max_step);
         let time = self.time + self.step;
+        (self.prev, self.now) = (self.time, time);
         let speed = self.speed + (-self.spring * (self.time - self.rest) + push - self.damping * self.speed) * TICK;
         (self.time, self.speed) = (time, speed);
         if time < self.start {
@@ -697,6 +703,12 @@ impl Teeter {
             }
         }
         self.force = 0.0;
+    }
+
+    /// Whether its last step passed `t` seconds (the animated base's
+    /// `anim_passed` `0x34E6A8`, as [`AnimObject::passed`]).
+    pub fn passed(&self, t: f32) -> bool {
+        AnimObject { prev: self.prev, now: self.now, ..AnimObject::new(0, 0.0, 0.0, 0.0, 0.0) }.passed(t)
     }
 
     /// Its animation's rate (its vtable's `+0x1AC`, `0x341F98`): the last
@@ -3492,6 +3504,8 @@ impl Host for Runtime {
                         spring: f(&p, 4),
                         rest: f(&p, 5) / 30.0,
                         flip: i(&p, 7),
+                        prev: UNSTEPPED,
+                        now: UNSTEPPED,
                     };
                     self.teeters.insert(id, t);
                 }
@@ -3545,30 +3559,62 @@ impl Host for Runtime {
             // time, if within its start and end; 102 the rate; 103 the end
             // and 104 the start, within the animation, the time kept between;
             // 105 the mode to 0 (frames of 1/30 s; 100, a tick count at
-            // `+0xC`, and the other objects' keys aren't ported).
+            // `+0xC`); any other key to the wrapper's (below). The
+            // SplineModifier's (400–402), TexFlip's, BoostModifier's and
+            // particle modifiers' keys and the Debounce's aren't ported.
             28 => {
                 let p = params(&[Value::Int(-1), Value::Int(-1), Value::Float(0.0)], args);
                 if let Some(id) = self.target(args)
                     && let Some(&k) = self.index.get(&id)
                 {
                     let length = self.instances[k].anim_length;
-                    let v = f(&p, 2) / 30.0;
-                    if let Some(a) = self.anims.get_mut(&id) {
-                        match i(&p, 1) {
-                            101 if v >= a.start && v <= a.end => a.time = v,
-                            102 => a.rate = v * TICK,
-                            103 => {
-                                a.end = v.min(length).max(0.0);
-                                a.time = a.time.min(a.end);
+                    let (key, value) = (i(&p, 1), f(&p, 2));
+                    let v = value / 30.0;
+                    let animated = match self.anims.get_mut(&id) {
+                        Some(a) => {
+                            match key {
+                                101 if v >= a.start && v <= a.end => a.time = v,
+                                102 => a.rate = v * TICK,
+                                103 => {
+                                    a.end = v.min(length).max(0.0);
+                                    a.time = a.time.min(a.end);
+                                }
+                                104 => {
+                                    a.start = v.min(length).max(0.0);
+                                    a.time = a.time.max(a.start);
+                                }
+                                100 => a.delay = (value * 60.0) as i32,
+                                105 => a.mode = 0,
+                                _ => {}
                             }
-                            104 => {
-                                a.start = v.min(length).max(0.0);
-                                a.time = a.time.max(a.start);
-                            }
-                            100 => a.delay = (f(&p, 2) * 60.0) as i32,
-                            105 => a.mode = 0,
+                            (100..=105).contains(&key)
+                        }
+                        None => false,
+                    };
+                    // Every other key on a wrapper goes to its modifiers
+                    // (`wrapper_set_property` `0x3565D0` →
+                    // `modblock_set_property` `0x352A08`); of them the UV
+                    // scroll's (`uvscroll_set_property` `0x35F5F8`): 200 and
+                    // 201 the speed's v and u within ±1, 202 and 203 the run
+                    // and the rest within 0–60, 204 and 205 the offset's u and
+                    // v within ±4, a value outside ignored. A Boost's (`0x3414F8`):
+                    // key 1 starts its time again.
+                    if !animated
+                        && self.modifiable(id)
+                        && let Some(u) = self.uv_scrolls.get_mut(&id)
+                    {
+                        match key {
+                            200 | 201 if (-1.0..=1.0).contains(&value) => u.speed[usize::from(key == 200)] = value,
+                            202 | 203 if (0.0..=60.0).contains(&value) => *(if key == 202 { &mut u.on } else { &mut u.off }) = value,
+                            204 | 205 if (-4.0..=4.0).contains(&value) => u.offset[usize::from(key == 205)] = value,
                             _ => {}
                         }
+                    }
+                    if key == 1
+                        && !self.objects.contains_key(&id)
+                        && let Some((_, b)) = self.boosts.iter_mut().find(|(i, b)| *i == id && !b.done)
+                    {
+                        b.age = 0;
                     }
                 }
             }
@@ -3676,7 +3722,7 @@ mod tests {
     /// The teeter's rate is its last step, but 0 at an end it steps past.
     #[test]
     fn a_teeters_rate_stops_at_its_ends() {
-        let mut t = Teeter { time: 0.5, step: 0.01, speed: 0.6, force: 0.0, gain: 0.0, bounce: 0.0, start: 0.0, end: 1.0, max_step: 1.0, damping: 0.0, spring: 0.0, rest: 0.0, flip: 0 };
+        let mut t = Teeter { time: 0.5, step: 0.01, speed: 0.6, force: 0.0, gain: 0.0, bounce: 0.0, start: 0.0, end: 1.0, max_step: 1.0, damping: 0.0, spring: 0.0, rest: 0.0, flip: 0, prev: UNSTEPPED, now: UNSTEPPED };
         assert_eq!(t.rate(), 0.01);
         t.time = 1.0;
         assert_eq!(t.rate(), 0.0);
@@ -3967,6 +4013,26 @@ mod tests {
         rt.followers.insert(2, (0, 0, Vec3::ZERO));
         rt.release(2);
         assert!(rt.boosts.is_empty() && rt.followers.is_empty());
+    }
+
+    /// Native 28 on a wrapper passes its key to the UV scroll
+    /// (`uvscroll_set_property` `0x35F5F8`): 201 the speed's u, 202 the
+    /// run, 204 the offset's u, each within its range.
+    #[test]
+    fn native_28_sets_the_uv_scroll() {
+        use crate::vm::Host;
+        let mut rt = runtime(1);
+        rt.native(0, &on(0));
+        rt.native(21, &on(0));
+        let set = |rt: &mut Runtime, key: i32, value: f32| {
+            rt.native(28, &[Arg { tag: 0, value: Value::Int(8) }, Arg { tag: 1, value: Value::Int(key) }, Arg { tag: 2, value: Value::Float(value) }]);
+        };
+        set(&mut rt, 201, 0.5);
+        set(&mut rt, 202, 3.0);
+        set(&mut rt, 204, 2.0);
+        set(&mut rt, 205, 9.0);
+        let u = &rt.uv_scrolls[&0];
+        assert_eq!((u.speed[0], u.on, u.offset), (0.5, 3.0, [2.0, 0.0]));
     }
 
     /// Native 54: an animated object's time in frames, 0 for another
