@@ -526,7 +526,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x2FEEF0` | `native_rail` | read | Native 48: a RailModifier on an object that takes modifiers. |
 | `0x355900` | — | read | The RailModifier unless the object has one for that spline (`0x352EE0`). |
 | `0x35B1D0` | `railmod_new` | read | The spline's segments into the world octree's spline list (`octree_insert` `0x3286E8`; `0x327F80` is `octree_remove`, not an insert, [world.md](world.md)), with the object's bounds. |
-| `0x3021B8` | `native_modifiers` | read | Native 69: each modifier's `+0x1C` (a reset: the magnet back to its start) for parameter 1 = 0, or a step (`+0x14`, those done destroyed) for 1. |
+| `0x3021B8` | `native_modifiers` | read | Native 69: the object's particle modifiers stopped (parameter 1 = 0) or its Halos destroyed (1) (script-objects-1.md). |
 | `0x34F5C8` | `object_base_new` | read | The object base: its instance, vtable `0x4915F0`; an inactive instance is told (`0x2D1918`). |
 | `0x3051A0` | `native_magnet` | read | Native 90: a MagnetModifier (`0x3554C0` → `0x356DA8`; 1 a reach, 400; 2 a speed, 30 km/h). |
 | `0x356EC0` | `magnet_tick` | read | The magnet's tick: toward its rider (`+0x44`), its speed × the time so far each tick, done within 50 cm. |

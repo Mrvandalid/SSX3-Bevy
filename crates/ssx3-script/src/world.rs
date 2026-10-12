@@ -2729,19 +2729,24 @@ impl Host for Runtime {
                     self.rider_effects.push((r, e));
                 }
             }
-            // An object's modifiers (`native_modifiers` `0x3021B8`; 0 the
-            // instance, 1 the mode): mode 1 ticks each once (`0x352D40`,
-            // dropping those that end); the boost pads' touches use it on
-            // their UV scroll. Mode 0, the reset (`0x352CF0`, vtable
-            // `+0x1C`), isn't ported.
+            // An object's particle modifiers (`native_modifiers` `0x3021B8`;
+            // 0 the instance, 1 the mode; script-objects-1.md, *The
+            // ModifierBlock*): both modes walk only the particle list. Mode 0
+            // (`modifiers_reset` `0x352CF0`) calls each one's stop, which
+            // only a DynamicParticle's does (`dynparticlemod_stop`: it stops
+            // emitting and empties); mode 1 (`modifiers_step` `0x352D40`)
+            // destroys the Halos (kind 3). The motion modifier, the UV
+            // scroll and the BoostModifier are left alone.
             69 => {
                 let p = params(&[Value::Int(-1), Value::Int(-1)], args);
                 if let Some(id) = self.target(args)
                     && self.modifiable(id)
-                    && i(&p, 1) == 1
-                    && let Some(u) = self.uv_scrolls.get_mut(&id)
                 {
-                    u.tick();
+                    match i(&p, 1) {
+                        0 => self.dynamic_emitters.iter_mut().filter(|(i, _)| *i == id).for_each(|(_, e)| e.stopped = true),
+                        1 => self.halos.retain(|(i, _)| *i != id),
+                        _ => {}
+                    }
                 }
             }
             // The sounds (`[gp+0x428]`; defaults `0x4FB508`, `0x4FB518`,
@@ -3571,5 +3576,21 @@ mod tests {
         rt.native(76, &[]);
         let r = &rt.missions.as_ref().unwrap().requests;
         assert_eq!((r.count, r.timer), (Some((0, 0)), Some((0, -1))));
+    }
+
+    #[test]
+    fn native_69_drops_the_halos_and_leaves_the_scroll() {
+        use crate::vm::Host;
+        let mut rt = runtime(1);
+        rt.native(0, &on(0));
+        rt.native(97, &on(0));
+        rt.native(20, &on(0));
+        assert_eq!(rt.halos.len(), 1);
+        let scroll = rt.uv_offset(0);
+        let mut args = on(0);
+        args.push(Arg { tag: 1, value: Value::Int(1) });
+        rt.native(69, &args);
+        assert!(rt.halos.is_empty());
+        assert_eq!(rt.uv_offset(0), scroll);
     }
 }

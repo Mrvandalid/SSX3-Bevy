@@ -250,7 +250,7 @@ Noted here, not edited there:
 
 ## For the port
 
-- **Native 69** (`crates/ssx3-script/src/world.rs`, `69 =>`): mode 1 ticks the instance's UV scroll once in the port. The game's `modifiers_step` never touches the UV scroll. It destroys the object's Halos (particle modifiers of kind 3) and leaves everything else alone. Mode 0 should stop the object's dynamic emitters (`dynparticlemod_stop`), not reset a magnet. The boost pads' touches that use mode 1 would then take their halos away, if they have any, and leave the scroll's speed as it was.
+- **Native 69**: ported as read (2026-10-12): mode 0 stops the instance's DynamicParticles' emitting, mode 1 destroys its Halos; the UV scroll is no longer ticked.
 - **A Debounce over an existing object** (`debounce_wrap` `0x3559D8`, native 1): the game destroys the object that was there. Its particle modifiers move to the Debounce first. If the object had moved the instance (its matrix isn't the instance's), the instance is held at that matrix by a Position modifier. Otherwise the object simply goes: an AnimObject's animation and a UV scroll stop, and the instance is back at its placement. The port keeps the Debounce beside the object it wraps (`debounces` apart from `objects`), so that object goes on animating and scrolling. Check which of the 232 Debounce sites land on an instance that already has an object.
 - **MeshAnim's parameter 12** (a fade-out time, `meshanim_draw`): the port's `MeshAnim` doesn't keep it, and its pieces never fade. Count the sites that pass it before porting.
 - **MeshAnim's draw waits for its textures** (`meshanim_draw` returns while any material's texture isn't loaded): this is invisible when everything is resident, as in the port.
