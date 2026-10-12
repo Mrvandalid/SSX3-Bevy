@@ -1200,8 +1200,9 @@ impl Tricks {
             landing = Some(Landing::Clean(points, name));
         }
         // The combo's timer runs down on the ground, not on a rail or in the
-        // air (`trick_tick`); when it runs out the combo ends.
-        if landing.is_none() && self.combo_timer >= 0.0 && board.grounded && board.rail.is_none() {
+        // air, nor in the press state (`trick_tick` `0x117C28`: physics
+        // mode 0 and state ≠ 1); when it runs out the combo ends.
+        if landing.is_none() && self.combo_timer >= 0.0 && board.grounded && board.rail.is_none() && self.press.is_none() {
             self.combo_timer -= dt;
             if self.combo_timer <= 0.0 {
                 landing = self.combo_end();
@@ -2394,14 +2395,18 @@ impl Tricks {
         }
         let Some(mut p) = self.press else {
             // A piece with no press state (a crouch's touchdown with the
-            // press, `trick_land`): its time stands, and the takeoff pays
-            // it (`trick_takeoff_end`); a crash's reset discards it.
+            // press, `trick_land`): its time runs all the same (`trick_tick`
+            // advances `+0x2C` whatever the state), and the takeoff pays it
+            // (`trick_takeoff_end`); a crash's reset discards it.
             if self.press_piece.is_some() {
                 if events.jumped || events.launched {
                     return self.press_end(board, true);
                 }
                 if board.crash.is_some() {
                     self.press_piece = None;
+                } else if let Some(piece) = &mut self.press_piece {
+                    piece.time += dt;
+                    piece.bonus += milestones(piece.time, &PRESS_MILESTONES, &mut piece.next, &mut self.posts, msg::LONG_PRESS, points_scale(&self.rules));
                 }
             }
             return None;
