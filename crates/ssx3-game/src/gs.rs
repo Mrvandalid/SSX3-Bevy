@@ -92,7 +92,11 @@ pub fn fix(fade: f32) -> f32 {
 /// vertex colour in 8-bit values (T × C >> 7, alpha too, 1.0 being 0x80),
 /// under one of the particles' blends (`0x44B020` → `gs_set_alpha`): 0
 /// ALPHA mode 7, Cs × As + Cd; 1 mode 5, (Cs − Cd) × As + Cd; 2 mode 9,
-/// Cd − Cs × As.
+/// Cd − Cs × As. Under mode 5 the alpha can pass 0x80 (a vertex alpha past
+/// 1.0, or the textures `star`, `nois` and `env0`–`env3`, up to 0xFF), and
+/// the blend carries past the source as a model's does: the blended draw
+/// is premultiplied and its part past the source left to a second draw
+/// ([`UnlitMaterial::carry`], as [`ModelMaterial::carry`]).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(UnlitKey)]
 pub struct UnlitMaterial {
@@ -102,23 +106,37 @@ pub struct UnlitMaterial {
     /// x: the blend (0 added, 1 blended, 2 taken off).
     #[uniform(2)]
     pub blend: UVec4,
+    /// The second draw of a mode-5 blend's part past the source
+    /// ([`UnlitMaterial::carry`]).
+    pub carry: bool,
 }
 
-/// What specialises a sprite's pipeline: its blend.
+/// What specialises a sprite's pipeline: its blend, and whether it is the
+/// carry's draw.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UnlitKey {
     blend: u32,
+    carry: bool,
 }
 
 impl From<&UnlitMaterial> for UnlitKey {
     fn from(m: &UnlitMaterial) -> Self {
-        UnlitKey { blend: m.blend.x }
+        UnlitKey { blend: m.blend.x, carry: m.carry }
     }
 }
 
 impl UnlitMaterial {
     pub fn new(texture: Option<Handle<Image>>, blend: u8) -> Self {
-        UnlitMaterial { texture, blend: UVec4::new(u32::from(blend), 0, 0, 0) }
+        UnlitMaterial { texture, blend: UVec4::new(u32::from(blend), 0, 0, 0), carry: false }
+    }
+
+    /// The second draw of a blended (mode 5) sprite whose alpha passes 0x80:
+    /// Cs × (As − 1) added where the first, premultiplied, handed over Cs
+    /// with alpha As − 1 (Cs + Cd × (2 − As)), so the two make the GS's
+    /// Cs × As − Cd × (As − 1) ([`ModelMaterial::carry`]). `None` for the
+    /// other blends, whose alpha the shader applies itself.
+    pub fn carry(&self) -> Option<Self> {
+        (self.blend.x == 1).then(|| UnlitMaterial { carry: true, ..self.clone() })
     }
 }
 
@@ -131,14 +149,37 @@ impl Material for UnlitMaterial {
         if self.blend.x == 1 { AlphaMode::Blend } else { AlphaMode::Add }
     }
 
+    fn depth_bias(&self) -> f32 {
+        if self.carry { CARRY_BIAS } else { 0.0 }
+    }
+
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
-        let operation = match key.bind_group_data.blend {
+        let key = key.bind_group_data;
+        let Some(fragment) = descriptor.fragment.as_mut() else { return Ok(()) };
+        if key.carry {
+            fragment.shader_defs.push("CARRY".into());
+        }
+        let operation = match key.blend {
             0 => BlendOperation::Add,
             2 => BlendOperation::ReverseSubtract,
-            _ => return Ok(()),
+            _ => {
+                // Mode 5: premultiplied, As − 1 past 1; the carry's part
+                // added, the frame's alpha kept.
+                if let Some(target) = fragment.targets.first_mut().and_then(|t| t.as_mut()) {
+                    target.blend = Some(if key.carry {
+                        BlendState {
+                            color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+                            alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+                        }
+                    } else {
+                        BlendState::PREMULTIPLIED_ALPHA_BLENDING
+                    });
+                }
+                return Ok(());
+            }
         };
-        if let Some(target) = descriptor.fragment.as_mut().and_then(|f| f.targets.first_mut()).and_then(|t| t.as_mut()) {
+        if let Some(target) = fragment.targets.first_mut().and_then(|t| t.as_mut()) {
             // The shader gives Cs × As >> 7: added (mode 7) or taken off
             // the frame (mode 9); the frame's alpha kept.
             target.blend = Some(BlendState {

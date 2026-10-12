@@ -1347,8 +1347,20 @@ fn fade_pieces(
 #[derive(Resource, Default)]
 struct ParticleArt {
     textures: std::collections::HashMap<String, Handle<Image>>,
-    materials: std::collections::HashMap<(u32, u8), Handle<crate::gs::UnlitMaterial>>,
+    /// Each texture's highest alpha (0x80 being 1.0).
+    alphas: std::collections::HashMap<String, u8>,
+    /// Per texture and blend, the material and a mode-5 blend's carry
+    /// (`crate::gs::UnlitMaterial::carry`).
+    materials: std::collections::HashMap<(u32, u8), (SpriteMaterial, Option<SpriteMaterial>)>,
 }
+
+type SpriteMaterial = Handle<crate::gs::UnlitMaterial>;
+
+/// A cloud's second draw, of its blend's part past the source
+/// (`crate::gs::UnlitMaterial::carry`): a child sharing its mesh, shown
+/// while the cloud's alpha can pass 0x80.
+#[derive(Component)]
+struct ParticleCarry(Entity);
 
 /// An emitter's particles, drawn as quads facing the camera.
 #[derive(Component)]
@@ -1367,6 +1379,7 @@ fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
             TextureFormat::Rgba8Unorm,
             RenderAssetUsages::RENDER_WORLD,
         );
+        art.alphas.insert(img.short_name.clone(), img.rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0));
         art.textures.insert(img.short_name.clone(), images.add(image));
     }
     art
@@ -1379,13 +1392,13 @@ fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
 /// `0x44B040`): an eighth of the screen's width and height, so a capped
 /// sprite can stretch. Each takes the emitter's flipbook texture and blend
 /// (`crate::gs::UnlitMaterial`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw_particles(
     mut commands: Commands,
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
     cameras: Query<(&GlobalTransform, &Projection), crate::views::MainView>,
-    mut clouds: Query<(Entity, &mut Mesh3d, &mut MeshMaterial3d<crate::gs::UnlitMaterial>, &ParticleCloudKey), With<ParticleCloud>>,
+    clouds: Query<(Entity, &Mesh3d, &MeshMaterial3d<crate::gs::UnlitMaterial>, &ParticleCloudKey, Option<&ParticleCarry>), With<ParticleCloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -1404,7 +1417,8 @@ fn draw_particles(
     let cap_y = (fov * 0.5).tan() * 64.0 / 256.0;
     let cap_x = cap_y * aspect;
     let axes = axes();
-    let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, Handle<crate::gs::UnlitMaterial>)> = clouds.iter_mut().map(|(e, m, mat, k)| (*k, (e, m.0.clone(), mat.0.clone()))).collect();
+    let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, SpriteMaterial, Option<Entity>)> =
+        clouds.iter().map(|(e, m, mat, k, carry)| (*k, (e, m.0.clone(), mat.0.clone(), carry.map(|c| c.0)))).collect();
     // Each emitter at its own place; a MultiParticle's at each of its
     // instances' places.
     // (a dynamic emitter's particles are already in the world).
@@ -1453,30 +1467,44 @@ fn draw_particles(
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
             mesh.insert_indices(Indices::U32(idx));
             let blend = blend.clamp(0, 2) as u8;
-            let material = art
+            let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("part");
+            let (material, carry) = art
                 .materials
                 .entry((texture, blend))
                 .or_insert_with(|| {
-                    let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("part");
-                    materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), blend))
+                    let m = crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), blend);
+                    let carry = m.carry().map(|c| materials.add(c));
+                    (materials.add(m), carry)
                 })
                 .clone();
+            // T × C >> 7 passes 0x80 only with a texel or a vertex alpha
+            // past it (the shader's C: the colour × 128, truncated).
+            let carries = carry.is_some() && (art.alphas.get(name).is_some_and(|&a| a > 0x80) || ps.iter().any(|p| (p.colour.w * 128.0).floor() > 128.0));
+            let shown = if carries { Visibility::Inherited } else { Visibility::Hidden };
             match have.remove(&key) {
-                Some((entity, h, old)) => {
+                Some((_, h, old, carry_entity)) if old == material => {
                     if let Some(mut m) = meshes.get_mut(&h) {
                         *m = mesh;
                     }
-                    if old != material {
-                        commands.entity(entity).insert(MeshMaterial3d(material));
+                    if let Some(c) = carry_entity {
+                        commands.entity(c).insert(shown);
                     }
                 }
-                None => {
-                    commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key));
+                old => {
+                    if let Some((entity, ..)) = old {
+                        commands.entity(entity).despawn();
+                    }
+                    let mesh = meshes.add(mesh);
+                    let cloud = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key)).id();
+                    if let Some(carry) = carry {
+                        let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(carry), Transform::IDENTITY, shown, ChildOf(cloud))).id();
+                        commands.entity(cloud).insert(ParticleCarry(child));
+                    }
                 }
             }
         }
     }
-    for (_, (e, _, _)) in have {
+    for (_, (e, ..)) in have {
         commands.entity(e).despawn();
     }
 }
@@ -1545,8 +1573,9 @@ fn draw_halos(
             .entry((texture, 0))
             .or_insert_with(|| {
                 let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("halo");
-                materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), 0))
+                (materials.add(crate::gs::UnlitMaterial::new(art.textures.get(name).cloned(), 0)), None)
             })
+            .0
             .clone();
         let h = meshes.add(mesh);
         grids.insert(key, h.clone());
