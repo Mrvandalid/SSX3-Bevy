@@ -276,6 +276,13 @@ pub struct VoiceSource {
 struct SpuFlags {
     freed: AtomicBool,
     stolen: AtomicBool,
+    /// The driver has keyed the channel on and its envelope isn't at 0
+    /// (`SNDIOP_updatevoices` reads ENVX): not before the key-on, not once
+    /// the sample has played to its end or its release is over.
+    sounding: AtomicBool,
+    /// It took a channel still sounding for a voice not yet keyed off (a
+    /// steal), so the driver keys it on a pass later.
+    late: AtomicBool,
 }
 
 /// The library's SPU voice records (`[0x50A4D8]`, the first 48): each
@@ -291,7 +298,10 @@ pub struct SpuVoices {
 
 impl SpuVoices {
     /// `n` records at `priority` for a new region's voice, the stolen ones
-    /// stopped; none when they can't be found.
+    /// stopped; none when they can't be found. A stolen voice's channel
+    /// still sounding is keyed off by the IOP driver at the buffer that
+    /// brings the new address, which it keys on only at the next, once the
+    /// envelope is at 0 (`SNDIOP_updatevoices`): the new voice is late.
     fn alloc(&mut self, n: usize, priority: i8) -> Option<Arc<SpuFlags>> {
         self.records.resize(snd::SPU_VOICES, None);
         let view: Vec<snd::VoiceRecord> = self
@@ -316,6 +326,9 @@ impl SpuVoices {
                     info!("sound: voice {i} (priority {}) stolen at priority {priority}", view[i].priority);
                 }
                 f.stolen.store(true, Ordering::Relaxed);
+                if f.sounding.load(Ordering::Relaxed) {
+                    flags.late.store(true, Ordering::Relaxed);
+                }
             }
             self.records[i] = Some((Arc::downgrade(&flags), priority, self.stamp));
         }
@@ -358,6 +371,8 @@ impl Decodable for VoiceSource {
             pitch,
             freed: ended,
             ended,
+            over: false,
+            waited: false,
         }
     }
 }
@@ -466,6 +481,11 @@ pub struct VoiceDecoder {
     /// game), and the output has ended.
     freed: bool,
     ended: bool,
+    /// The sample has played to its end (the SPU's channel silent), and
+    /// the library lets the voice go at the next pass.
+    over: bool,
+    /// A late key-on ([`SpuFlags::late`]) has waited its pass.
+    waited: bool,
 }
 
 impl VoiceDecoder {
@@ -492,9 +512,18 @@ impl VoiceDecoder {
     }
 
     /// A service pass: the library's ticks it owes, then the driver's look
-    /// at the channels (the key-on at the first); a stop keys it off.
+    /// at the channels (the key-on at the first, or the second for a late
+    /// one); a stop keys it off. A voice whose sample has played out is let
+    /// go: the driver reports its channel's address in the silent block it
+    /// loops on at the end (`SNDIOP_updatevoices`: NAX below 0x5040 sent
+    /// as 0), and the library frees its channels on that report
+    /// (`0x3C0DE8`, in the pass the report wakes).
     fn pass(&mut self) {
         if self.freed {
+            return;
+        }
+        if self.over {
+            self.free();
             return;
         }
         for _ in 0..self.pacer.pass() {
@@ -508,9 +537,12 @@ impl VoiceDecoder {
         if self.keyed {
             self.spu[0].update(l);
             self.spu[1].update(r);
+        } else if self.hold.late.load(Ordering::Relaxed) && !std::mem::replace(&mut self.waited, true) {
+            // The stolen channel keyed off at this buffer; on at the next.
         } else {
             self.spu = [snd::SpuVolume::key_on(l), snd::SpuVolume::key_on(r)];
             self.keyed = true;
+            self.hold.sounding.store(true, Ordering::Relaxed);
         }
     }
 
@@ -572,7 +604,7 @@ impl Iterator for VoiceDecoder {
         if pass {
             self.pass();
         }
-        if !self.keyed {
+        if !self.keyed || self.over {
             if self.freed {
                 return self.end();
             }
@@ -585,6 +617,7 @@ impl Iterator for VoiceDecoder {
             self.env.step();
         }
         if self.env.ended() {
+            self.hold.sounding.store(false, Ordering::Relaxed);
             return self.end();
         }
         let p = self.pcm.clone();
@@ -595,7 +628,13 @@ impl Iterator for VoiceDecoder {
         }
         let i = self.pos as usize;
         if i + 1 >= p.frames() {
-            return self.end();
+            self.hold.sounding.store(false, Ordering::Relaxed);
+            if self.freed {
+                return self.end();
+            }
+            self.over = true;
+            self.right = Some(0.0);
+            return Some(0.0);
         }
         let f = (self.pos - i as f64) as f32;
         let next = match p.looping {
@@ -1617,9 +1656,11 @@ mod tests {
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), None).unwrap(), 10_000, None);
         // Silent until the first service pass keys it on (512 SPU samples,
         // 470 frames), then 1000 frames at 22,050 Hz, mixed at 44,100: about
-        // 2000 stereo frames.
-        assert!(!playing && (4932..=4942).contains(&out.len()), "{}", out.len());
+        // 2000 stereo frames; then silent until the next pass lets it go
+        // (the sixth, at frame 2,823).
+        assert!(!playing && out.len() == 2 * 2822, "{}", out.len());
         assert!(out[..940].iter().all(|&s| s == 0.0) && out[942..960].iter().any(|&s| s != 0.0));
+        assert!(out[2 * 2480..].iter().all(|&s| s == 0.0));
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 10_000, None);
         assert!(playing && out.len() == 10_000);
         // A stop fades out over 25 of the library's ticks (10 ms each), then
@@ -1655,6 +1696,23 @@ mod tests {
         assert!(!voice.playing());
         assert!((55..=62).contains(&tail.len()), "{}", tail.len());
         assert!(tail[0] > tail[30] && tail[30] > 0.0);
+    }
+
+    /// A steal of a channel still sounding keys the new voice on a pass
+    /// late; of one whose sample has played out (or not yet keyed on), at
+    /// once.
+    #[test]
+    fn a_stolen_channel_still_sounding_keys_on_late() {
+        for sounding in [true, false] {
+            let mut spu = SpuVoices::default();
+            let held: Vec<Arc<SpuFlags>> = (0..snd::SPU_VOICES).map(|_| spu.alloc(1, 1).unwrap()).collect();
+            for f in &held {
+                f.sounding.store(sounding, Ordering::Relaxed);
+            }
+            let new = spu.alloc(1, 2).unwrap();
+            assert!(held.iter().any(|f| f.stolen.load(Ordering::Relaxed)));
+            assert_eq!(new.late.load(Ordering::Relaxed), sounding);
+        }
     }
 
     /// A held voice's stereo frames from its decoder.
