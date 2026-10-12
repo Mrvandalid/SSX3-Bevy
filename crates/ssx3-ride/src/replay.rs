@@ -911,7 +911,7 @@ impl Replay {
             if let Some(g) = row.air.filter(|_| row.state == 5 && missed) {
                 race.racers[0].tricks.rotation.take_recorded(&g);
             }
-        } else if apart && self.resync && take_down(&mut race.racers[0], &row.seen(), inst, row.rail.as_ref(), world) {
+        } else if apart && self.resync && take_down(&mut race.racers[0], &row.seen(), inst, row.rail.as_ref(), world, prev.state != 8) {
             out.player.resynced = true;
             if matches!(row.state, 3 | 12) {
                 take_landing(&mut race.racers[0].board, row);
@@ -966,7 +966,7 @@ impl Replay {
                 take_state(&mut r.board, &o.seen);
                 take_meter(r, &o.seen.hidden);
             }
-            let resynced = resynced || apart && self.resync && take_down(r, &o.seen, None, None, world);
+            let resynced = resynced || apart && self.resync && take_down(r, &o.seen, None, None, world, prev.others.get(k).is_none_or(|p| p.seen.state != 8));
             out.others.push(Apart { dp, dv, mode, apart, resynced });
         }
         Some(out)
@@ -1047,7 +1047,7 @@ fn riding(r: &crate::race::Racer, s: &Seen) -> bool {
 /// [`take_uber_grind`]), on the ground, in the air or on a rail (mode 4,
 /// with the trace's rail step `rail`). The game's state taken into the
 /// port's, as far as the trace holds it; false where it can't be.
-fn take_down(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rail: Option<&RailRow>, world: &CollisionWorld) -> bool {
+fn take_down(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rail: Option<&RailRow>, world: &CollisionWorld, begun: bool) -> bool {
     match (s.state, s.mode) {
         (3, 0 | 1 | 4) => return take_wobble(r, s, inst, rail, world),
         (12, 0 | 1 | 4) => return take_uber_grind(r, s, inst, rail, world),
@@ -1060,7 +1060,7 @@ fn take_down(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rail:
     }
     match (s.state, s.mode) {
         (8, 2) => {
-            if !take_crash(b, s, inst) {
+            if !take_crash(b, s, inst, begun) {
                 return false;
             }
         }
@@ -1174,11 +1174,19 @@ fn take_uber_grind(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>,
 /// the trace lacks stays the port's: the tumble's spin (its `+0x30`), and
 /// the root's and board bone's transforms saved in the crash anim
 /// (`+0x10`–`+0x4C`), which the tumble's spin is launched from.
-fn take_crash(b: &mut Board, s: &Seen, inst: Option<Instance>) -> bool {
+fn take_crash(b: &mut Board, s: &Seen, inst: Option<Instance>, begun: bool) -> bool {
     let o = &s.objects;
     let (Some(phase), Some(anim)) = (o.crash, s.anim) else { return false };
     let Some(clip) = crate::crash::clip(anim) else { return false };
-    let time = inst.filter(|i| i.clips[0].0 as usize == clip.clip).map(|i| i.clips[0].1).or_else(|| o.crash_share.filter(|_| phase == 0).map(|share| share * clip.length()));
+    // Without the anim's time in the trace (the AI riders'), a crash the
+    // game began this row (the row before not in state 8, its first phase)
+    // stands at its start: begun in a post-step (a touchdown, a knock, a
+    // wall), its anim first plays on the next tick.
+    let time = inst
+        .filter(|i| i.clips[0].0 as usize == clip.clip)
+        .map(|i| i.clips[0].1)
+        .or_else(|| o.crash_share.filter(|_| phase == 0).map(|share| share * clip.length()))
+        .or_else(|| (begun && phase == 0).then_some(0.0));
     let same = b.crash.is_some_and(|c| c.anim == anim);
     if time.is_none() && !same {
         return false;
