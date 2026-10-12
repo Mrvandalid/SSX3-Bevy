@@ -39,6 +39,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [backend.md](backend.md): the back end: race set-up, player slots, characters and stats, the character save, results and medals, money, the career's paths, milestones and rewards.
 - [backend-2.md](backend-2.md): the back end `0x140680`–`0x15C980` read in full (2026-10-12): every interface, with corrections to backend.md and what the port lacks.
 - [worldpainter.md](worldpainter.md): the world triggers (sound volumes by place, impact sounds) and the WorldPainter (settings painted on the map: music, mix, ambience, camera, fog, sky, weather…).
+- [worldpainter-2.md](worldpainter-2.md): the area `0x2B4000`–`0x2C8000` read in full (2026-10-12): the setting classes, the music player's tail, EA's threads, the PS2 memory card device, a LOCT table.
 - [ui.md](ui.md): the UI engine, its states and screens; the HUD (its 169 layout records, flags, update and draw, trick messages); the in-race overlays (pause menus, dialogs, what pausing allows).
 - [system.md](system.md): input (the pad, the input maps and their bytecode), the paths and their queries, random numbers (`rand` exactly), memory, MD5, the splines.
 - [world.md](world.md): world objects (their types, modifier blocks).
