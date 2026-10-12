@@ -2294,7 +2294,7 @@ impl Board {
         let before = self.physics_mode();
         self.checked_airborne = !self.grounded;
         self.speed_cap_step(t, dt);
-        let mut ev = self.step_states(input, world, t, dt);
+        let ev = self.step_states(input, world, t, dt);
         self.caught_now = false;
         (self.ollie_out, self.press_entered) = (false, false);
         // Leaving physics mode 0 notes the step (`ground_leave`); coming
@@ -6264,7 +6264,7 @@ mod tests {
             let mut tricks = crate::trick::Tricks::default();
             tricks.rail = Some(crate::trick::RailPiece::default());
             tricks.finish();
-            tricks.step(&mut b, &ev, &crate::trick::TrickInput::default(), &crate::trick::TrickTuning::default(), DT, &mut crate::rand::Rand::default());
+            tricks.step(&mut b, &ev, &crate::trick::TrickInput::default(), DT, &mut crate::rand::Rand::default());
             assert!(tricks.rail.is_none());
             assert_eq!(tricks.score, 0);
             let ev = b.step(&Input { jump: true, steer: -1.0, ..Input::default() }, &w, &t, DT);

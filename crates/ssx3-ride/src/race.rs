@@ -1238,7 +1238,7 @@ impl Race {
                 r.tricks.ask(if place < 3 || !r.tricks.player { crate::reaction::CHEER } else { crate::reaction::SHRUG });
             }
             let before = self.rand;
-            let landing = r.tricks.step(&mut r.board, &events, &trick_input, &self.trick_tuning, dt, &mut self.rand);
+            let landing = r.tricks.step(&mut r.board, &events, &trick_input, dt, &mut self.rand);
             note(&mut self.draws, tick, k, "tricks", before, self.rand);
             // The air state's exit stops layer 1.
             for cmd in std::mem::take(&mut r.tricks.layer1) {

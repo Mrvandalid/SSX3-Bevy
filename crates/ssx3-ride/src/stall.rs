@@ -562,8 +562,8 @@ mod tests {
     #[test]
     fn a_handplant_scores_by_the_second_and_is_named() {
         let mut rand = crate::rand::Rand::default();
-        use crate::trick::{Landing, TrickInput, TrickTuning, Tricks};
-        let (w, t, tt) = (world(), Tuning::default(), TrickTuning::default());
+        use crate::trick::{Landing, TrickInput, Tricks};
+        let (w, t) = (world(), Tuning::default());
         let (mut b, mut tricks) = (rider(&w), Tricks::default());
         let held = Input { plant: true, ..Input::default() };
         let mut scored = None;
@@ -571,7 +571,7 @@ mod tests {
             // Held 1.5 s on the spot, then let go.
             let input = if i < 130 { held } else { Input::default() };
             let ev = b.step(&input, &w, &t, 1.0 / 60.0);
-            let l = tricks.step(&mut b, &ev, &TrickInput::default(), &tt, 1.0 / 60.0, &mut rand);
+            let l = tricks.step(&mut b, &ev, &TrickInput::default(), 1.0 / 60.0, &mut rand);
             if ev.stall == Some(Event::Ended) {
                 scored = l;
             }

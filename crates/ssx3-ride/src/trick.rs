@@ -936,7 +936,7 @@ const RAIL_UPSIDE_DOWN: f32 = 2e-4;
 impl Tricks {
     /// Follows the board through a step and returns how a landing went, if it
     /// landed. Call after [`Board::step`] with that step's events.
-    pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, t: &TrickTuning, dt: f32, rand: &mut crate::rand::Rand) -> Option<Landing> {
+    pub fn step(&mut self, board: &mut Board, events: &Events, input: &TrickInput, dt: f32, rand: &mut crate::rand::Rand) -> Option<Landing> {
         if let Some(p) = &mut self.reaction {
             p.age += dt;
         }
@@ -3018,12 +3018,12 @@ mod tests {
         let mut tricks = Tricks { prewind: Prewind { value: [0.5, -0.5], target: [1.0, -1.0], rate: [0.1; 2] }, ..Tricks::default() };
         let mut rand = crate::rand::Rand::default();
         let ev = Events { crouch_switched: true, ..Events::default() };
-        tricks.step(&mut board, &ev, &TrickInput::default(), &TrickTuning::default(), 1.0 / 60.0, &mut rand);
+        tricks.step(&mut board, &ev, &TrickInput::default(), 1.0 / 60.0, &mut rand);
         assert!(tricks.prewind.value[0] > 0.5 && tricks.prewind.value[1] < -0.5);
         assert_eq!(tricks.prewind.target, [1.0, -1.0]);
         assert_eq!(tricks.prewind.rate, [0.1; 2]);
         let before = tricks.prewind.value;
-        tricks.step(&mut board, &Events::default(), &TrickInput::default(), &TrickTuning::default(), 1.0 / 60.0, &mut rand);
+        tricks.step(&mut board, &Events::default(), &TrickInput::default(), 1.0 / 60.0, &mut rand);
         assert_eq!(tricks.prewind.target, [0.0; 2]);
         assert!(tricks.prewind.value[0] < before[0] && tricks.prewind.value[1] > before[1]);
     }
@@ -3066,7 +3066,6 @@ mod tests {
         let mut board = Board::spawn(&w, Vec3::new(-50.0, 0.0, 150.0), Vec3::X);
         (board.grounded, board.pos, board.vel) = (false, Vec3::new(100.0, 0.0, 120.0), Vec3::new(1500.0, 0.0, -200.0));
         let mut tricks = Tricks { level: 1, level_timer: 20.0, ..Tricks::default() };
-        let tt = TrickTuning::default();
         let mut names = Vec::new();
         for k in 0..240 {
             // The state step (the Uber grind's), the board's, then the rest.
@@ -3076,7 +3075,7 @@ mod tests {
                 names.push(name);
             }
             let ev = board.step(&Input::default(), &w, &t, DT);
-            if let Some(Landing::Clean(_, name)) = tricks.step(&mut board, &ev, &input, &tt, DT, &mut rand) {
+            if let Some(Landing::Clean(_, name)) = tricks.step(&mut board, &ev, &input, DT, &mut rand) {
                 names.push(name);
             }
         }
@@ -3095,14 +3094,14 @@ mod tests {
     /// charging, then `air(seconds up)` each step until the landing.
     fn jump(tricks: Tricks, crouch: TrickInput, air: impl Fn(f32) -> TrickInput) -> (Landing, Tricks, Board) {
         let mut rand = crate::rand::Rand::default();
-        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let (w, t) = (flat(), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1500.0;
         let mut tricks = tricks;
         let charge = Input { jump: true, ..Input::default() };
         for _ in 0..60 {
             let ev = b.step(&charge, &w, &t, DT);
-            tricks.step(&mut b, &ev, &crouch, &tt, DT, &mut rand);
+            tricks.step(&mut b, &ev, &crouch, DT, &mut rand);
         }
         fly(&w, b, tricks, air)
     }
@@ -3117,7 +3116,7 @@ mod tests {
 
     fn fly(w: &crate::collide::CollisionWorld, mut b: Board, mut tricks: Tricks, air: impl Fn(f32) -> TrickInput) -> (Landing, Tricks, Board) {
         let mut rand = crate::rand::Rand::default();
-        let (t, tt) = (Tuning::default(), TrickTuning::default());
+        let t = Tuning::default();
         for _ in 0..600 {
             let up = b.air_time;
             // The state step (the air state's), then the physics and the rest.
@@ -3127,7 +3126,7 @@ mod tests {
             }
             let ev = b.step(&Input::default(), w, &t, DT);
             let input = if b.grounded && ev.landed.is_none() { TrickInput::default() } else { air(up + DT) };
-            if let Some(l) = tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand) {
+            if let Some(l) = tricks.step(&mut b, &ev, &input, DT, &mut rand) {
                 return (l, tricks, b);
             }
         }
@@ -3210,7 +3209,7 @@ mod tests {
     #[test]
     fn a_bump_mid_press_ends_it_scored() {
         let mut rand = crate::rand::Rand::default();
-        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let (w, t) = (flat(), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1000.0;
         let mut tricks = Tricks::default();
@@ -3218,13 +3217,13 @@ mod tests {
         for _ in 0..90 {
             tricks.state_input(&mut b, &Input::default(), &press, DT);
             let ev = b.step(&Input::default(), &w, &t, DT);
-            tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
+            tricks.step(&mut b, &ev, &press, DT, &mut rand);
         }
         assert!(tricks.press.is_some() && b.press != 0, "{:?}", tricks.press);
         crate::rivals::bump(&mut b, Vec3::Y, 0.0, &mut rand);
         assert!(b.wobble.is_some());
         let ev = b.step(&Input::default(), &w, &t, DT);
-        let landing = tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
+        let landing = tricks.step(&mut b, &ev, &press, DT, &mut rand);
         assert!(matches!(landing, Some(Landing::Clean(p, _)) if p > 0), "{landing:?}");
         assert!(tricks.press.is_none() && b.press == 0);
     }
@@ -3232,7 +3231,7 @@ mod tests {
     #[test]
     fn the_jump_mid_press_ends_it_into_the_crouch() {
         let mut rand = crate::rand::Rand::default();
-        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let (w, t) = (flat(), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1000.0;
         let mut tricks = Tricks::default();
@@ -3240,7 +3239,7 @@ mod tests {
         for _ in 0..90 {
             tricks.state_input(&mut b, &Input::default(), &press, DT);
             let ev = b.step(&Input::default(), &w, &t, DT);
-            tricks.step(&mut b, &ev, &press, &tt, DT, &mut rand);
+            tricks.step(&mut b, &ev, &press, DT, &mut rand);
         }
         assert!(tricks.press.is_some() && b.press != 0, "{:?}", tricks.press);
         let jump = Input { jump: true, ..Input::default() };
@@ -3254,7 +3253,7 @@ mod tests {
     #[test]
     fn landing_with_the_press_stick_held_lands_into_the_press() {
         let mut rand = crate::rand::Rand::default();
-        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let (w, t) = (flat(), Tuning::default());
         // A grab, then the press stick held up (the nose) to the touchdown.
         let air = |up: f32| TrickInput { grabs: if (0.25..0.6).contains(&up) { R1 } else { 0 }, press: [0.0, if up > 0.7 { 1.0 } else { 0.0 }], ..NONE }.pad_fields();
         let (landing, mut tricks, mut b) = jump(Tricks::default(), NONE, air);
@@ -3276,7 +3275,7 @@ mod tests {
             }
             scored = scored.or(tricks.state_input(&mut b, &Input::default(), &input, DT));
             let ev = b.step(&Input::default(), &w, &t, DT);
-            scored = scored.or(tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand));
+            scored = scored.or(tricks.step(&mut b, &ev, &input, DT, &mut rand));
         }
         assert!(matches!(&scored, Some(Landing::Clean(p, name)) if *p > 0 && name == "Nose Press"), "{scored:?}");
         assert!(tricks.press.is_none() && b.press == 0);
@@ -3285,7 +3284,7 @@ mod tests {
     #[test]
     fn a_pivot_still_settling_at_the_touchdown_goes_on_in_the_press() {
         let mut rand = crate::rand::Rand::default();
-        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let (w, t) = (flat(), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         (b.pos.z, b.grounded, b.vel) = (b.pos.z + 5.0, false, Vec3::new(1000.0, 0.0, -300.0));
         // Off the snow half way round a nose pivot (phase 2).
@@ -3296,7 +3295,7 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(tricks.state_input(&mut b, &Input::default(), &NONE, DT), None);
             let ev = b.step(&Input::default(), &w, &t, DT);
-            let landing = tricks.step(&mut b, &ev, &NONE, &tt, DT, &mut rand);
+            let landing = tricks.step(&mut b, &ev, &NONE, DT, &mut rand);
             if b.grounded {
                 // The touchdown lands into the press it's in: nothing of
                 // the pivot scored, the press piece from now.
@@ -3317,12 +3316,12 @@ mod tests {
     fn across_a_rail_the_press_stick_spins_but_not_crouching() {
         let spun = |jump: bool| {
             let mut rand = crate::rand::Rand::default();
-            let (w, tt) = (flat(), TrickTuning::default());
+            let w = flat();
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
             let grind = crate::board::Grind { rail: 0, s: 0.0, dir: Vec3::X, time: 0.0, tilt: 0.0, share: 0.0, yaw: 0.0, stance: 3, from_air: false };
             (b.rail, b.grounded, b.vel) = (Some(grind), true, Vec3::new(1000.0, 0.0, 0.0));
             let mut tricks = Tricks::default();
-            tricks.step(&mut b, &Events::default(), &NONE, &tt, DT, &mut rand);
+            tricks.step(&mut b, &Events::default(), &NONE, DT, &mut rand);
             let input = Input { jump, ..Input::default() };
             tricks.state_input(&mut b, &input, &TrickInput { press: [0.0, 1.0], ..NONE }, DT);
             (b.rail.map(|g| g.stance), b.rail_spin)
@@ -3337,16 +3336,16 @@ mod tests {
     fn a_rail_ridden_upside_down_earns_its_bonus() {
         let rail = |up: Vec3| {
             let mut rand = crate::rand::Rand::default();
-            let (w, tt) = (flat(), TrickTuning::default());
+            let w = flat();
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
             let grind = crate::board::Grind { rail: 0, s: 0.0, dir: Vec3::X, time: 0.0, tilt: 0.0, share: 0.0, yaw: 0.0, stance: 1, from_air: false };
             (b.rail, b.grounded, b.normal, b.vel) = (Some(grind), true, up, Vec3::new(1000.0, 0.0, 0.0));
             let mut tricks = Tricks::default();
             for _ in 0..60 {
-                tricks.step(&mut b, &Events::default(), &NONE, &tt, DT, &mut rand);
+                tricks.step(&mut b, &Events::default(), &NONE, DT, &mut rand);
             }
             (b.rail, b.grounded) = (None, false);
-            tricks.step(&mut b, &Events::default(), &NONE, &tt, DT, &mut rand)
+            tricks.step(&mut b, &Events::default(), &NONE, DT, &mut rand)
         };
         // 10 m: 50 points a metre, and 200 more upside down.
         assert!(matches!(rail(Vec3::Z), Some(Landing::Clean(500, _))), "{:?}", rail(Vec3::Z));
@@ -3356,7 +3355,7 @@ mod tests {
     #[test]
     fn a_held_grab_lays_its_overlay_over_the_pose() {
         let mut rand = crate::rand::Rand::default();
-        let (w, t, tt) = (flat(), Tuning::default(), TrickTuning::default());
+        let (w, t) = (flat(), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         (b.pos.z, b.grounded, b.vel) = (4000.0, false, Vec3::new(1500.0, 0.0, 500.0));
         let mut tricks = Tricks::default();
@@ -3371,7 +3370,7 @@ mod tests {
             }
             let ev = b.step(&Input::default(), &w, &t, DT);
             clips.overlays.retain_mut(|o| o.step(DT));
-            tricks.step(&mut b, &ev, &input, &tt, DT, &mut rand);
+            tricks.step(&mut b, &ev, &input, DT, &mut rand);
             for cmd in tricks.layer1.drain(..) {
                 clips.layer1(cmd, false);
             }
