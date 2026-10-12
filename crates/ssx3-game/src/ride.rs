@@ -1200,7 +1200,7 @@ fn respawn(ride: &mut Ride) {
 /// ([`ssx3_ride::race::RaceEvents::scripts`]); then what the missions'
 /// natives read of the scripts' rider
 /// ([`ssx3_script::world::mission::MissionRider`]).
-fn mission_events(sc: &mut ssx3_ride::scripted::Scripts, race: &ssx3_ride::race::Race, ev: &ssx3_ride::race::RaceEvents) {
+fn mission_events(sc: &mut ssx3_ride::scripted::Scripts, race: &ssx3_ride::race::Race, world: &CollisionWorld, ev: &ssx3_ride::race::RaceEvents) {
     use ssx3_script::world::mission::MissionRider;
     for &(_, e) in &ev.scripts {
         sc.post(e);
@@ -1208,7 +1208,10 @@ fn mission_events(sc: &mut ssx3_ride::scripted::Scripts, race: &ssx3_ride::race:
     let rider = sc.missions.as_ref().map_or(0, |ms| ms.rider);
     let Some(you) = race.racers.get(rider) else { return };
     let touched = ev.touches.iter().filter(|(k, _, _)| *k == rider).map(|(_, s, _)| s.instance.1 << 8 | u32::from(s.instance.0)).collect();
-    sc.set_mission_rider(&MissionRider { predicates: rider_predicates(you), speed: native_speed(you.board.vel), touched });
+    // The rail mode's object's `+0x24` (native 63): the spline's id,
+    // index << 8 | location.
+    let rail = you.board.rail.and_then(|g| world.rails.rails.get(g.rail)?.spline).map_or(-1, |(l, id)| (id << 8 | u32::from(l)) as i32);
+    sc.set_mission_rider(&MissionRider { predicates: rider_predicates(you), speed: native_speed(you.board.vel), touched, rail });
 }
 
 /// `rider_predicate` (`0x122EE8`, the table at `0x457A30`): its 19 kinds
@@ -1469,7 +1472,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         // The missions' events from the scripts' rider (rider 0) as its
         // step posted them, and what their natives read of it.
         if s.scripts.missions.is_some() {
-            mission_events(&mut s.scripts, &ride.race, &ev);
+            mission_events(&mut s.scripts, &ride.race, &ride.world, &ev);
         }
         let world = &mut ride.world;
         s.scripts.with_rand(&mut ride.race.rand, |sc| {

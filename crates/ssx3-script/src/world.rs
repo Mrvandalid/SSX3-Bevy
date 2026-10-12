@@ -3543,4 +3543,31 @@ mod tests {
         m.stopped = true;
         assert!(m.motion(&spline).is_none());
     }
+
+    #[test]
+    fn the_rider_natives_map_as_the_game() {
+        use crate::vm::Host;
+        let mut rt = runtime(1);
+        rt.missions = Some(mission::Missions::new(mission::Progress::default(), true));
+        rt.mission_rider.predicates[8] = 1234;
+        rt.mission_rider.predicates[9] = 1;
+        // Native 79's 9 is kind 8 (native 50's table), not a nose press.
+        let nine = [Arg { tag: 0, value: Value::Int(9) }];
+        assert!(matches!(rt.native(79, &nine), Value::Int(1234)));
+        assert!(matches!(rt.native(50, &nine), Value::Int(1234)));
+        assert!(matches!(rt.native(79, &[]), Value::Int(0)));
+        // Native 63: the rail's id while grinding, −1 otherwise, whatever
+        // is passed.
+        rt.mission_rider.rail = 5 << 8 | 8;
+        assert!(matches!(rt.native(63, &nine), Value::Int(-1)));
+        rt.mission_rider.predicates[4] = 1;
+        assert!(matches!(rt.native(63, &[]), Value::Int(0x508)));
+        // Native 62 without a process: the kind −1.
+        assert!(matches!(rt.native(62, &[]), Value::Kind(u32::MAX)));
+        // Native 75's second default is 0, 76's −1.
+        rt.native(75, &[]);
+        rt.native(76, &[]);
+        let r = &rt.missions.as_ref().unwrap().requests;
+        assert_eq!((r.count, r.timer), (Some((0, 0)), Some((0, -1))));
+    }
 }

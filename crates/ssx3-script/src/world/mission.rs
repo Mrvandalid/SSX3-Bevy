@@ -808,20 +808,26 @@ impl Runtime {
                 self.process_control(id, 2);
                 Some(Value::Nil)
             }
-            // The current stage (native 62, unused): its index.
-            62 => Some(Value::Int(self.missions.as_ref().and_then(|ms| ms.current.map(|k| ms.list[k].stage as i32)).unwrap_or(-1))),
-            // `native_rider_is` (`0x302C20`; default 0): its parameter
-            // mapped to a kind of `rider_predicate`.
-            50 => {
+            // Native 62 (`0x3031B8` → `wscript_process_task_id` `0x307700`;
+            // unused): an integer kind, the current process's current
+            // task's id while its index is below the count, else −1.
+            62 => {
+                let id = self.missions.as_ref().and_then(|ms| ms.current.map(|k| &ms.list[k])).and_then(|m| m.record.stages.get(m.stage)).map_or(u32::MAX, |s| s.id);
+                Some(Value::Kind(id))
+            }
+            // `native_rider_is` (`0x302C20`; default 0) and native 79
+            // (`0x3034D8`; default −1): the parameter mapped to a kind of
+            // `rider_predicate` (79's jump table `0x489170`), 0 outside
+            // 0–18.
+            50 | 79 => {
                 const KINDS: [usize; 19] = [3, 2, 4, 0, 1, 5, 6, 7, 17, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18];
-                let p = int(0, 0);
+                let p = int(0, if index == 50 { 0 } else { -1 });
                 Some(Value::Int(usize::try_from(p).ok().and_then(|p| KINDS.get(p)).map_or(0, |&k| self.mission_rider.predicates[k])))
             }
-            // Natives 63 and 79 (`0x303220`, `0x3034D8`): the kind given.
-            63 | 79 => {
-                let p = int(0, 0);
-                Some(Value::Int(usize::try_from(p).ok().and_then(|k| self.mission_rider.predicates.get(k)).copied().unwrap_or(0)))
-            }
+            // Native 63 (`0x303220`; no parameter): the rail's id while the
+            // scripts' rider grinds (`rider_predicate` kind 4: the rail
+            // mode's object's `+0x24`), else −1.
+            63 => Some(Value::Int(if self.mission_rider.predicates[4] != 0 { self.mission_rider.rail } else { -1 })),
             // Native 59 (`0x302FE8`): the rider's speed.
             59 => Some(Value::Float(self.mission_rider.speed)),
             // `native_respawn_at` (`0x300670`): the scripts' rider put at
@@ -842,9 +848,9 @@ impl Runtime {
                 Some(Value::Int(i32::from(id.is_some_and(|id| self.mission_rider.touched.contains(&id)))))
             }
             // Natives 98, 75, 76 (`0x303D18`, `0x303E28`, `0x303F38`;
-            // defaults 0, −1): the HUD's requests.
+            // defaults 0, −1, but 75's 0, 0): the HUD's requests.
             98 | 75 | 76 => {
-                let p = params(&[Value::Int(0), Value::Int(-1)], args);
+                let p = params(&[Value::Int(0), Value::Int(if index == 75 { 0 } else { -1 })], args);
                 let v = (i(&p, 0), i(&p, 1));
                 if let Some(ms) = self.ms() {
                     match index {
@@ -934,11 +940,20 @@ pub fn challenge_money(index: i16) -> i32 {
 /// never, 15–17 the trick object's `+0x138`, `+0x13C`, `+0x19C`, 18 a
 /// punch hitting), its speed (native 59, cm a tick), and the instances its
 /// last query hit (`Rider+0x5B8`, native 65; id words).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct MissionRider {
     pub predicates: [i32; 19],
     pub speed: f32,
     pub touched: Vec<u32>,
+    /// The rail's id while on one (the rail mode's object's `+0x24`: the
+    /// spline's, index << 8 | location; native 63), −1 otherwise.
+    pub rail: i32,
+}
+
+impl Default for MissionRider {
+    fn default() -> Self {
+        MissionRider { predicates: [0; 19], speed: 0.0, touched: Vec::new(), rail: -1 }
+    }
 }
 
 /// An event with no payload's second word.

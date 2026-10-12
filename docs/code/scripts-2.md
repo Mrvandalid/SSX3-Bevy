@@ -116,7 +116,7 @@ Every native has the shape `(result, count, args)`, `args` 16 bytes each (`+0x00
 
 ## For the port
 
-- `ssx3_script::world::mission` (`Runtime`'s natives): **native 79 must map its parameter through native 50's table** (the port passes it as the kind); on location 8's challenges parameter 9 then asks the trick object's `+0x198`, not a nose press. **Native 63** must return the rail's id while grinding (−1 otherwise), not a predicate. **Native 62** should return the task's id (the port returns the stage index; the same only while ids follow the order). Native 75's default second value is 0 (the port uses −1).
+- `ssx3_script::world::mission` (`Runtime`'s natives): natives 79 (through native 50's table), 63 (the rail's id while grinding, `MissionRider::rail`), 62 (the task's id, a kind) and 75's default ported (2026-10-12).
 - Natives 56 and 57 (task jumps by id, with or without the end script), 45, 46, 51, 53, 60, 72, 86, 100 and 102–104 aren't ported; none but 53, 56, 57 and the requests has a call site (scripts.md, *Dead code*).
 - The manager's save and load (for replays) and `wscript_mission_abort`'s move of every running process to idle aren't in the port; neither is the gate test (`native_gate_sound`'s sounds).
 - The dead natives (4, 5, 8–11, 14, 17, 22–24, 32, 33, 36, 41, 49, 66, 70, 80, 82, 84, 85, 89, 109) need nothing.
