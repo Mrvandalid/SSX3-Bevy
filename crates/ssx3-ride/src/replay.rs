@@ -189,6 +189,12 @@ pub struct Other {
     /// them.
     pub glance: Option<f32>,
     pub ai: Option<[f32; 13]>,
+    /// Its posed board root, hips and sphere tree's spheres in the world
+    /// (`r{slot}_board`, `_hips`, `_tree0_`…), when the trace has them
+    /// (October 2026 on), as the player's ([`Row::board`], [`Row::tree`]).
+    pub board: Option<Vec3>,
+    pub hips: Option<Vec3>,
+    pub tree: Option<[Vec3; 10]>,
 }
 
 /// A tick of the trace.
@@ -571,6 +577,9 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                             ])
                         })()
                         .ok(),
+                        board: v3(&n("board")).ok(),
+                        hips: v3(&n("hips")).ok(),
+                        tree: (0..10).map(|i| v3(&n(&format!("tree{i}_"))).ok()).collect::<Option<Vec<_>>>().and_then(|t| t.try_into().ok()),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -664,6 +673,9 @@ pub struct Compared {
     /// The player's values parted from the game's beyond their thresholds
     /// ([`Score`]), before any resync.
     pub fields: Vec<&'static str>,
+    /// Each other rider's pose parted from the game's, before any resync
+    /// ([`other_fields`]).
+    pub others_fields: Vec<Vec<&'static str>>,
     /// Layer 1's reaction or glance taken from the game's, as (the game's
     /// clip, the port's before), when they differed ([`take_layer1`]).
     pub layer1: Option<(Option<usize>, Option<usize>)>,
@@ -976,6 +988,7 @@ impl Replay {
         // The other riders, each taking the game's state where it parts.
         for (k, o) in row.others.iter().take(self.others).enumerate() {
             let b = &race.racers[k + 1].board;
+            out.others_fields.push(other_fields(b, o));
             let mode = b.physics_mode() as u32;
             let (dp, dv) = (b.pos.distance(o.seen.pos), b.vel.distance(o.seen.vel));
             let apart = dp > 1.0 || dv > 5.0 || mode != o.seen.mode;
@@ -1279,6 +1292,20 @@ fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
     .collect()
 }
 
+/// Another rider's pose parted from the game's: its posed board root by
+/// 2 cm (the lost board while it flies), and its body (any of its sphere
+/// tree's spheres over 5 cm from the game's, both from the rider's place),
+/// each when the trace has it.
+fn other_fields(b: &Board, o: &Other) -> Vec<&'static str> {
+    [
+        ("board root", o.board.zip(b.drawn_board_place()).map(|(g, p)| g.distance(p) > 2.0)),
+        ("body", b.body.zip(o.tree).map(|(body, tree)| tree.iter().zip(body).any(|(g, p)| (*g - o.seen.pos).distance(p) > 5.0))),
+    ]
+    .into_iter()
+    .filter_map(|(name, apart)| apart.filter(|&a| a).map(|_| name))
+    .collect()
+}
+
 /// A replay's partings by kind, the scoreboard (`ride-trace`, the trace
 /// test): the player apart (in another physics mode, else over 10 cm, else
 /// within, by the game's state), each of its values apart
@@ -1313,6 +1340,9 @@ impl Score {
         now.extend(c.fields.iter().map(|f| format!("value: {f}")));
         if c.rand.is_some() {
             now.insert("random state".into());
+        }
+        for fields in &c.others_fields {
+            now.extend(fields.iter().map(|f| format!("others: value: {f}")));
         }
         for (o, g) in c.others.iter().zip(&row.others) {
             if o.mode != g.seen.mode {

@@ -128,6 +128,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The body's spheres against the game's sphere tree, by state: each
     // sphere's summed distance (cm, from each rider's place) and the rows.
     let mut spheres: std::collections::BTreeMap<u32, ([f32; 10], usize)> = std::collections::BTreeMap::new();
+    // The other riders' spheres and posed board roots against the game's
+    // (from a trace with their pose columns), by the game's state: the
+    // spheres' and the board root's summed distances (cm, from each
+    // rider's place; the board root's in the world) and the rows.
+    let mut others_pose: std::collections::BTreeMap<u32, ([f32; 10], f32, glam::Vec3, usize)> = std::collections::BTreeMap::new();
     // Riding, the drawn matrix's place off the game's in the board's frame
     // (side, forward, up), by the game's lean in eighths and the stance
     // flag: summed, and the rows.
@@ -229,6 +234,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let Some(c) = replay.compare(&mut race, &world) else { continue };
         compared += 1;
         score.add(row, &c);
+        for (k, o) in row.others.iter().enumerate() {
+            let Some(r) = race.racers.get(k + 1) else { continue };
+            let (Some(tree), Some(body), Some(gb), Some(pb)) = (o.tree, r.board.body, o.board, r.board.drawn_board_place()) else { continue };
+            let e = others_pose.entry(o.seen.state).or_insert(([0.0; 10], 0.0, glam::Vec3::ZERO, 0));
+            for ((sum, g), p) in e.0.iter_mut().zip(tree).zip(body) {
+                *sum += (g - o.seen.pos).distance(p);
+            }
+            // The port's board root off the game's, each from its rider's
+            // place, in the game's frame (side, forward, up).
+            let miss = (pb - r.board.pos) - (gb - o.seen.pos);
+            let side = o.seen.fwd.cross(o.seen.up).normalize_or_zero();
+            (e.1, e.2, e.3) = (e.1 + gb.distance(pb), e.2 + glam::Vec3::new(miss.dot(side), miss.dot(o.seen.fwd), miss.dot(o.seen.up)), e.3 + 1);
+        }
         // After the resync: the frame, lean and pitch are the game's, the
         // anims' pose the port's.
         if let Some(port) = race.anims.as_ref().and_then(|lib| lib.bones(&race.racers[0].anim, &race.racers[0].board)).filter(|p| row.bones.len() >= p.len()) {
@@ -507,7 +525,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let at = format!("tick {}: since the last row the port drew {}, the game {}", row.tick, r.port.map_or("?".into(), |n| n.to_string()), r.game.map_or("?".into(), |n| n.to_string()));
             if resync {
                 rand_partings += 1;
-                if rand_partings <= 40 {
+                if rand_partings <= 40 || show.as_ref().is_some_and(|s| s.contains(&row.tick)) {
                     let drawn: Vec<String> = r.draws.iter().map(|&(t, k, site, n)| if k == usize::MAX { format!("{t} {site} {n}") } else { format!("{t} rider {k} {site} {n}") }).collect();
                     // The riders whose physics mode isn't the game's.
                     let off: Vec<String> = r.off.iter().map(|(k, state, mode, port)| format!("rider {k} state {state} mode {mode} port {port}")).collect();
@@ -550,6 +568,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     b.cap,
                     o.seen.hidden.cap
                 );
+                println!("    other {}: board root port {:.1?} game {:.1?} (from the place: port {:.1?} game {:.1?})", k + 1, b.drawn_board_place(), o.board, b.drawn_board_place().map(|p| p - b.pos), o.board.map(|g| g - o.seen.pos));
                 println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.1} cm ({:.1}, {:.1}, {:.1}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, if p.resynced { "; resynced" } else { "" });
             }
             // Its AI's own fields and its glance timer against the game's.
@@ -649,6 +668,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for (state, (sums, rows)) in &spheres {
             let means: Vec<String> = sums.iter().map(|s| format!("{:.1}", s / *rows as f32)).collect();
             println!("  state {state:>2}, {rows:>5} rows: {}", means.join(" "));
+        }
+    }
+    if !others_pose.is_empty() {
+        println!("the other riders' spheres against the game's sphere trees (mean cm from the rider's place: lower spine, head, arms, legs) and posed board roots (mean cm), by the game's state:");
+        for (state, (sums, board, miss, rows)) in &others_pose {
+            let means: Vec<String> = sums.iter().map(|s| format!("{:.1}", s / *rows as f32)).collect();
+            let m = *miss / *rows as f32;
+            println!("  state {state:>2}, {rows:>5} rows: {}   board root {:.1} (from the place, off by side {:.1} forward {:.1} up {:.1})", means.join(" "), board / *rows as f32, m.x, m.y, m.z);
         }
     }
     print!("partings by kind (`replay::Score`):

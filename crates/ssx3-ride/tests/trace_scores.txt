@@ -318,6 +318,8 @@ peak1-race-a.csv	value: spring	4	2
 peak1-race-a.csv	value: surface	29	2
 intimidator-zoe-race.csv	others: in another physics mode	669	95
 intimidator-zoe-race.csv	others: over 10 cm	971	89
+intimidator-zoe-race.csv	others: value: board root	11777	203
+intimidator-zoe-race.csv	others: value: body	11710	188
 intimidator-zoe-race.csv	others: within 10 cm	8955	1846
 intimidator-zoe-race.csv	player: game mode 0, port 1, in state 0	2	2
 intimidator-zoe-race.csv	player: game mode 0, port 2, in state 0	2	2
