@@ -96,25 +96,36 @@ pub fn audio_stream(data: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The frame rates by the MPEG frame-rate code, as the game's header parser
+/// holds them (`0x44BF88`, the MPEG Software Simulation Group's table as
+/// floats; its code 1 is the reference code's 22.977 slip for 23.976).
+pub const FRAME_RATES: [f32; 9] = [0.0, 22.977_022, 24.0, 25.0, 29.970_03, 30.0, 50.0, 59.940_06, 60.0];
+
 /// The video's sequence header (`00 00 01 B3`): its size and its frame
-/// rate (frames a second, from the MPEG frame-rate code), when `es` starts
-/// one.
+/// rate, when `es` starts one. The rate is the codec's (`rcmp_mpeg_open`'s
+/// headers, the codec's vtable `+0x2C`): `mpeg2_sequence_extension`
+/// (`0x3B1600`) sets it to [`FRAME_RATES`]\[code\] × ((n + 1) / (d + 1)) in
+/// floats, n and d the extension's frame-rate fields. Without an extension
+/// (MPEG-1; none on the disc) the table's rate.
 pub fn sequence_header(es: &[u8]) -> Option<(u16, u16, f32)> {
     let at = es.windows(4).position(|w| w == [0, 0, 1, 0xB3])?;
     let h = es.get(at + 4..at + 8)?;
     let width = (u16::from(h[0]) << 4) | u16::from(h[1] >> 4);
     let height = (u16::from(h[1] & 0xF) << 8) | u16::from(h[2]);
-    let rate = match h[3] & 0xF {
-        1 => 24000.0 / 1001.0,
-        2 => 24.0,
-        3 => 25.0,
-        4 => 30000.0 / 1001.0,
-        5 => 30.0,
-        6 => 50.0,
-        7 => 60000.0 / 1001.0,
-        8 => 60.0,
-        _ => return None,
-    };
+    let code = usize::from(h[3] & 0xF);
+    if !(1..=8).contains(&code) {
+        return None;
+    }
+    let mut rate = FRAME_RATES[code];
+    // The sequence extension (`00 00 01 B5`, identifier 1): 41 bits in, n
+    // (2 bits) and d (5 bits).
+    let ext = es[at + 8..].windows(5).position(|w| w[..4] == [0, 0, 1, 0xB5] && w[4] >> 4 == 1);
+    if let Some(e) = ext.and_then(|e| es.get(at + 8 + e + 4..at + 8 + e + 10)) {
+        let bits = e.iter().fold(0u64, |a, &b| a << 8 | u64::from(b));
+        let n = (bits >> (48 - 43)) & 3;
+        let d = (bits >> (48 - 48)) & 0x1F;
+        rate *= (n + 1) as f32 / (d + 1) as f32;
+    }
     Some((width, height, rate))
 }
 
@@ -134,6 +145,10 @@ mod tests {
         let first = c.next_chunk().unwrap().unwrap();
         assert_eq!(first.kind(), Kind::Video);
         assert_eq!(sequence_header(&first.body), Some((512, 448, 25.0)));
+        // An extension's n and d: 30 × (1 + 1) / (1 + 1), 25 × 2 / 3.
+        let ext = |n: u8, d: u8| [0, 0, 1, 0xB3, 0x20, 0x01, 0xC0, 0x13, 0, 0, 1, 0xB5, 0x14, 0, 0, 0, 0, n << 5 | d].to_vec();
+        assert_eq!(sequence_header(&ext(0, 0)).map(|s| s.2), Some(25.0));
+        assert_eq!(sequence_header(&ext(1, 2)).map(|s| s.2), Some(25.0 * (2.0 / 3.0)));
         assert_eq!(c.next_chunk().unwrap().unwrap().kind(), Kind::Audio);
         let audio = audio_stream(&data).unwrap();
         assert_eq!(audio, [chunk(b"SCHl", b"GSTR"), chunk(b"SCDl", &[3]), chunk(b"SCEl", &[])].concat());
@@ -158,7 +173,7 @@ mod tests {
             let name = p.file_stem().unwrap().to_string_lossy().to_ascii_uppercase();
             // EA's logo alone runs at 29.97 a second (75 frames over its
             // 2.5 s of audio); every other movie at 25.
-            let rate = if name == "EABIG" { 30000.0 / 1001.0 } else { 25.0 };
+            let rate = if name == "EABIG" { 29.970_03 } else { 25.0 };
             assert_eq!(sequence_header(&first.body), Some((512, 448, rate)), "{name}");
             let mut audio = false;
             while let Some(ch) = c.next_chunk().unwrap() {

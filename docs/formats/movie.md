@@ -15,7 +15,7 @@ No other tags occur. The first chunk is video and starts with the sequence heade
 
 ## The video
 
-MPEG-2 Main profile, progressive, 4:2:0, **512 × 448**, 1:1 pixels (aspect code 1). The frame rate code is 3 (**25 fps**) in every movie but `EABIG`, whose is 4 (**29.97**): its 75 frames last 2.5 s, as its audio does. FFmpeg's `ea` demuxer reports 25 for all of them.
+MPEG-2 Main profile, progressive, 4:2:0, **512 × 448**, 1:1 pixels (aspect code 1). The frame rate code is 3 (**25 fps**) in every movie but `EABIG`, whose is 4 (**29.97**): its 75 frames last 2.5 s, as its audio does. FFmpeg's `ea` demuxer reports 25 for all of them. The game's codec takes the rate from the sequence extension (`mpeg2_sequence_extension`, `0x3B1600`): its table at `0x44BF88` (floats; 29.97003 for code 4) × ((n + 1) / (d + 1)), n and d 0 in every movie.
 
 **The picture on the screen** (read 2026-10-11): the player stretches the frame over the whole screen (`movie_player_begin`, `0x253090`: the screen's width and height, the graphics object's `+0x54` and `+0x5C`, over the frame's, as the video texture's scale at (0, 0); its draw, `0x2543A8`, sets the orthographic view over the screen's size, then draws the texture's 16-pixel-wide strips with colour 0x80), and nothing there reads the screen mode. So a movie fills the frame the console sends: 4:3 on the display mode 0 is for, across the 16:9 display in the widescreen modes (anamorphic stretched; mode 1's band zoomed, if the movie is squeezed into the band, which isn't read). The Big Challenges' movies come in two cuts for that ([loading.md](../code/loading.md), *Movies*).
 
