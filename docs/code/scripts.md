@@ -311,7 +311,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x2FFA80` | `native_unhide` | read | Native 58: a Hide destroyed. |
 | `0x304B60` | `native_touch_delay` | read | Native 87: the object's `+0x14C` (`0x355350`) with parameter 1. |
 | `0x303158` | `native_current_id` | read | Native 61: the current instance's id. |
-| `0x3013A8` | `native_object_frame` | read | Native 54: the object's `+0xF4` (an AnimObject's frame). |
+| `0x3013A8` | `native_object_frame` | read, ported | Native 54: the object's `+0xF4` (the animated classes' `0x360B30`: the animated base's time A `+0x00` × 30; others 0.0), −1 without one. |
 | `0x3016F0` | `native_object_at` | read | Native 55: the object's `+0x104` with parameter 1 / 30. |
 | `0x3032C0` | `native_random` | read | Native 77: a random number in a range. |
 | `0x305ED8` | `native_option` | read | Native 99: an option bit's test: parameter 0 (default 0) = 0, 1 or 2 tests the rules' `0x5302D0` bit 6, 8 or 7 (Multipliers, Power-ups, No Point Icons), giving 0 when set, else 1; any other parameter 1. Ported (`Runtime::options`). |
@@ -633,7 +633,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x303E28`, `0x303F38`, `0x304048`, `0x3042E0`, `0x303D18` | — | skim | Natives 75, 76, 81, 83, 98: the one-tick requests. |
 | `0x304978`, `0x306028` | — | skim | Natives 86 (two floats from the object's `+0x2C`) and 100 (the back end, the front end). |
 | `0x3023A8`, `0x3024A0`, `0x302598` | — | skim | Natives 42, 43, 108: the mode tests (`0x303AB8`, `0x303B20`, `0x303B88`). |
-| `0x2FF6D0`, `0x300498`, `0x301D70`, `0x303CA8`, `0x305388`, `0x2FDBF8` | `native_set_property`, `native_beam`, —, —, —, — | read | Natives 28, 34, 67, 74, 92 and 19, described above. |
+| `0x2FF6D0`, `0x300498`, `0x301D70`, `0x303CA8`, `0x305388`, `0x2FDBF8` | `native_set_property`, `native_beam`, `native_ride_state`, —, —, — | read | Natives 28, 34, 67, 74, 92 and 19, described above. |
 | `0x2FAD88` | — | skim | Native 4: an AnimDelta (unused). |
 | `0x2FAF98` | — | skim | Native 5: an AnimCombo (unused). |
 | `0x2FB3E0` | — | skim | Native 8: a Conveyor (unused). |

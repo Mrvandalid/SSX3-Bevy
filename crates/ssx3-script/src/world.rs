@@ -2905,8 +2905,25 @@ impl Host for Runtime {
             // Whether the instance (parameter 0, else the current one) has
             // an object (`0x302E58`).
             52 => {
-                let has = self.target(args).is_some_and(|id| self.objects.contains_key(&id) || self.debounces.contains_key(&id));
+                let has = self.target(args).is_some_and(|id| self.has_object(id));
                 return Value::Int(i32::from(has));
+            }
+            // The instance's object's frame (`native_object_frame`
+            // `0x3013A8`; parameter 0 the instance, −1 the current one):
+            // its vtable `+0xF4` as a float, −1 without an instance or an
+            // object. The animated classes' (`0x360B30`) give the
+            // animated base's time (A `+0x00`) × 30; every other class's
+            // 0.0 (`0x360478`).
+            54 => {
+                let frame = match self.target(args) {
+                    Some(id) if self.has_object(id) => match (self.anims.get(&id), self.teeters.get(&id)) {
+                        (Some(a), _) => a.time * 30.0,
+                        (None, Some(t)) => t.time * 30.0,
+                        _ => 0.0,
+                    },
+                    _ => -1.0,
+                };
+                return Value::Float(frame);
             }
             // A free-ride test (`0x306D48` → `0x1E35B8`): 1 outside a race
             // (mode byte `0x535611` clear) unless the third mode byte is 6
@@ -3036,15 +3053,22 @@ impl Host for Runtime {
             }
             // The ride state (`native_ride_state`, `0x301D70`; defaults
             // `0x4FB610`: −1, −1): parameter 0 the state, 1 a flag; for the
-            // scripts' rider (none: nothing), with the flag 0, its entry
-            // in `0x445A40` (unless 1, the mission stopped first, `0x30B520`,
-            // which the port hasn't) to `section_enter_event`.
+            // scripts' rider when a person rides it (its interface's `+0x4C`
+            // xor 1; none: nothing), with the flag 0, its entry in
+            // `0x445A40` (0 past 7, unsigned) to `section_enter_event`,
+            // the mission under way stopped first unless the entry is 1
+            // (`wscript_mission_abort` `0x30B520`). Nil.
             67 => {
                 let p = params(&[Value::Int(-1), Value::Int(-1)], args);
-                if let Some(rider) = self.toucher
+                if let Some(rider) = self.toucher.filter(|_| self.toucher_player)
                     && i(&p, 1) == 0
                 {
                     let entry = usize::try_from(i(&p, 0)).ok().and_then(|s| RIDE_STATES.get(s)).copied().unwrap_or(0);
+                    if entry != 1
+                        && let Some(ms) = self.missions.as_mut()
+                    {
+                        ms.stop_all();
+                    }
                     self.rider_effects.push((rider, RiderEffect::RideState(entry)));
                 }
             }
@@ -3943,6 +3967,20 @@ mod tests {
         rt.followers.insert(2, (0, 0, Vec3::ZERO));
         rt.release(2);
         assert!(rt.boosts.is_empty() && rt.followers.is_empty());
+    }
+
+    /// Native 54: an animated object's time in frames, 0 for another
+    /// class, −1 without an object.
+    #[test]
+    fn native_54_gives_the_animations_frame() {
+        use crate::vm::Host;
+        let mut rt = runtime(3);
+        rt.put_object(0, ObjectKind::AnimObject);
+        rt.anims.insert(0, AnimObject::new(0, 0.0, 10.0, 0.5, 1.0));
+        rt.native(29, &on(1));
+        assert_eq!(rt.native(54, &on(0)).as_float(), Some(15.0));
+        assert_eq!(rt.native(54, &on(1)).as_float(), Some(0.0));
+        assert_eq!(rt.native(54, &on(2)).as_float(), Some(-1.0));
     }
 
     /// `wscript_gate_test` through native 107: 1 touching (with the sound),
