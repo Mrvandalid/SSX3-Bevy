@@ -231,6 +231,13 @@ pub struct Race {
     /// (`crate::event::finishes_at_line`, `rider_track_event` `0x10E5D8`):
     /// a race's always; World Circuit's free ride only on some events.
     pub finish_line: bool,
+    /// The event's type (the set-up's `+0x4A`, `0x535612`;
+    /// `crate::event::event_type`): a slope style's timed checkpoints add
+    /// to its time limit.
+    pub event_type: u8,
+    /// Multiplayer's handler 9: each player's checkpoints (`+0x04`, two
+    /// halfwords), cleared by its set-up.
+    pub checkpoint_counts: [u16; 2],
 }
 
 /// Notes in the log, if kept, the draws a site made between two states.
@@ -438,7 +445,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = crate::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2] }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -532,6 +539,7 @@ impl Race {
         race.rules = self.rules;
         race.time_limit = self.time_limit;
         race.finish_line = self.finish_line;
+        race.event_type = self.event_type;
         for (r, old) in race.racers.iter_mut().zip(&self.racers) {
             (r.board.character, r.board.goofy, r.board.outfit_size, r.board.stats) = (old.board.character, old.board.goofy, old.board.outfit_size, old.board.stats);
             r.control = old.control.clone();
@@ -1189,6 +1197,7 @@ impl Race {
         // riders after it in the order as they stood before this tick.
         let before: Vec<(Option<f32>, f32)> = if self.taken.is_none() { self.racers.iter().map(|r| (r.finished, r.tracking.left)).collect() } else { Vec::new() };
         let mut take_at = None;
+        let players = self.racers.iter().filter(|r| matches!(r.control, Control::Player)).count();
         for (k, r) in self.racers.iter_mut().enumerate() {
             let (_, trick_input, dt) = inputs[k];
             let (events, touch, phase) = stepped[k];
@@ -1226,7 +1235,48 @@ impl Race {
             post_ollies(&mut ev, k, &mut r.board);
             post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
             r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
-            let at_finish = r.tracking.update(&self.course.pieces, r.board.pos, r.board.vel, tick);
+            let at_finish = r.tracking.update(&self.course.pieces, &self.course.checkpoint_times, r.board.pos, r.board.vel, tick);
+            // `rider_checkpoint` (`0x10E558`) for each timed checkpoint
+            // passed: unless race rule 9 (No Checkpoints), in a slope style
+            // (`0x535612` 1) `trick_checkpoint` (`0x1194C0`) for a human
+            // player, asking the handler's `+0x34`. Handler 0's
+            // (`0x2397C0`) adds the seconds × 60 to the time limit and says
+            // no when it is still below the riders' tick (unsigned).
+            // Multiplayer's, handler 9's (`0x239F48`, two players): the
+            // slot's count of checkpoints + 1; no unless it is now strictly
+            // above the other player's; then no when the limit is already
+            // below the tick, else the limit + the seconds × 60. A yes
+            // posts message 0x29 for 2.5 s with the seconds. (`Rider+0xE8`,
+            // the place at the checkpoint, has no reader in the port; the
+            // announcer's `arcade_checkpoint_line` isn't here.)
+            if self.event_type == crate::event::event_type::SLOPE_STYLE && !self.rules.no_checkpoints() && matches!(r.control, Control::Player) {
+                for &seconds in &r.tracking.passed {
+                    let pass = if players > 1 {
+                        let n = &mut self.checkpoint_counts;
+                        n[k.min(1)] = n[k.min(1)].wrapping_add(1);
+                        (n[1 - k.min(1)] as i16) < (n[k.min(1)] as i16)
+                            && match &mut self.time_limit {
+                                Some(limit) if *limit < tick as u32 => false,
+                                Some(limit) => {
+                                    *limit = limit.wrapping_add(seconds.wrapping_mul(60));
+                                    true
+                                }
+                                None => true,
+                            }
+                    } else {
+                        match &mut self.time_limit {
+                            Some(limit) => {
+                                *limit = limit.wrapping_add(seconds.wrapping_mul(60));
+                                *limit >= tick as u32
+                            }
+                            None => true,
+                        }
+                    };
+                    if pass {
+                        r.tricks.checkpoint(seconds);
+                    }
+                }
+            }
             if at_finish && self.finish_line && r.finished.is_none() {
                 r.finished = Some(self.clock);
                 // `Rider+0x470`: the finish state comes at the next riding tick.

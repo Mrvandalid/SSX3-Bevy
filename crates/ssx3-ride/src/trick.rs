@@ -393,6 +393,8 @@ pub mod msg {
     pub const POP: u8 = 0x18;
     /// The combo under way (held while it lasts).
     pub const COMBO_RUN: u8 = 3;
+    /// A timed checkpoint passed (`trick_checkpoint`, `0x1194C0`).
+    pub const CHECKPOINT: u8 = 0x29;
     /// Another rider punched into a crash (`0x119400`, the puncher's).
     pub const KNOCKDOWN: u8 = 0x2C;
     /// "Wrong Way!" (`0x11A088`): sent back to the path off the course
@@ -2450,6 +2452,13 @@ impl Tricks {
     /// with kind 1 or 4: off the course).
     pub fn wrong_way(&mut self) {
         self.show(msg::WRONG_WAY, 1.5, 0, 0);
+    }
+
+    /// A timed checkpoint the back end let through (`trick_checkpoint`,
+    /// `0x1194C0`, after `gamemode_checkpoint` said yes): message 0x29 for
+    /// 2.5 s with the seconds it added. Its return to the meter is 0.
+    pub fn checkpoint(&mut self, seconds: u32) {
+        self.show(msg::CHECKPOINT, 2.5, seconds as i32, 0);
     }
 
     /// Another rider punched into a crash (`0x119400`, from

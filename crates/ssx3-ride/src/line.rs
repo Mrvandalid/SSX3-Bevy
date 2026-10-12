@@ -160,6 +160,12 @@ pub struct Course {
     /// each start slot's piece (the start record's `+0x20`), in slot order.
     pub pieces: Vec<crate::track::Piece>,
     pub start_pieces: Vec<usize>,
+    /// The timed checkpoints: the path manager's (int, float) pairs
+    /// (`+0x18`, six fit; `0x26B500` from the block's third table, each
+    /// record a float then a word): the seconds a slope style's
+    /// checkpoint adds to the time limit and its distance to the finish
+    /// (cm), which `track_project` (`0x112FB0`) watches the riders pass.
+    pub checkpoint_times: Vec<(u32, f32)>,
 }
 
 impl Course {
@@ -178,7 +184,7 @@ impl Course {
         let mut path = crate::ai::AiPath::of_line(line.clone());
         path.events.push(crate::ai::Event { kind: crate::track::FINISH, value: 0, start: finish, end: line.length() });
         let pieces = vec![crate::track::Piece { path, to_finish: finish }];
-        Course { line, finish, finish_line: true, starts: Vec::new(), checkpoints: Vec::new(), spots: Vec::new(), ai, pieces, start_pieces: Vec::new() }
+        Course { line, finish, finish_line: true, starts: Vec::new(), checkpoints: Vec::new(), spots: Vec::new(), ai, pieces, start_pieces: Vec::new(), checkpoint_times: Vec::new() }
     }
 }
 
@@ -236,7 +242,13 @@ pub fn race_line(paths: &aip::Paths) -> Option<Course> {
     }
     let start_pieces = starts.iter().map(|m| index.get(m.piece as usize).copied().unwrap_or(0).min(track.len().saturating_sub(1))).collect();
     let spots = paths.checkpoints.iter().map(|m| (m.index, Vec3::from(m.position), Vec3::from(m.direction))).collect();
-    Some(Course { line, finish, finish_line, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), spots, ai, pieces: track, start_pieces })
+    let checkpoint_times = paths
+        .table8
+        .iter()
+        .take(6)
+        .map(|r| (u32::from_le_bytes([r[4], r[5], r[6], r[7]]), f32::from_le_bytes([r[0], r[1], r[2], r[3]])))
+        .collect();
+    Some(Course { line, finish, finish_line, starts: starts.iter().map(marker).collect(), checkpoints: paths.checkpoints.iter().map(marker).collect(), spots, ai, pieces: track, start_pieces, checkpoint_times })
 }
 
 /// The race of `location` (its path block with id 0), if it has one.

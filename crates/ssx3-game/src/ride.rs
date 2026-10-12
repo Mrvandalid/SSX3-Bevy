@@ -385,6 +385,8 @@ pub(crate) fn make_race(
     let mut race = Race::new_players(world, course, args.mods.tuning(), players + ai, players, if seated.countdown { COUNTDOWN } else { 0.0 });
     // A trick event's or a challenge's time limit (`+0x78` while `+0x88`).
     race.time_limit = seated.trick.and_then(|t| t.event.timed.then_some(t.event.limit)).or_else(|| seated.challenge.and_then(|c| c.event.timed.then_some(c.event.limit as u32)));
+    // The event's type (`0x535612`): a slope style's checkpoints add time.
+    race.event_type = seated.trick.map_or(ssx3_ride::event::event_type::RACE, |t| t.event.event_type);
     // The race's rules (`ssx3_ride::rules`), which the riders' set-up
     // reads.
     race.set_rules(rules);

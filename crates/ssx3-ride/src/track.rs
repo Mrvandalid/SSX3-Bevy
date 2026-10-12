@@ -50,6 +50,9 @@ pub struct Tracking {
     /// The piece's events in range at the last update (`+0x4DC`, count
     /// `+0x59C`).
     pub events: Vec<Event>,
+    /// The timed checkpoints passed in the last update, their seconds
+    /// (each a `rider_checkpoint`, `0x10E558`, with its pair).
+    pub passed: Vec<u32>,
 }
 
 impl Tracking {
@@ -69,16 +72,34 @@ impl Tracking {
     /// `track_project` (`0x112FB0`): onto the piece (flat, from the cache),
     /// the distance to the finish now; with no progress the events at the
     /// least distance, else those passed since it, which then falls to the
-    /// new distance. Returns the distance along and the distance off (x
-    /// and y). (The checkpoints between, `rider_checkpoint`, aren't ported:
-    /// they set `Rider+0xE8` and a back-end message.)
-    fn project(&mut self, pieces: &[Piece], pos: Vec3) -> (f32, f32) {
+    /// new distance. With progress, the path manager's timed checkpoints
+    /// (`checkpoints`: seconds, distance to the finish) are walked from the
+    /// first while it has a distance and the rider is at or past it (at
+    /// most six, stopping at a zero distance or one still ahead), and each
+    /// whose distance lies below the old least distance is passed
+    /// (`rider_checkpoint`, into [`Self::passed`]). Returns the distance
+    /// along and the distance off (x and y).
+    fn project(&mut self, pieces: &[Piece], checkpoints: &[(u32, f32)], pos: Vec3) -> (f32, f32) {
         let p = &pieces[self.piece];
         let (s, _, off) = p.path.line.project_flat(pos, &mut self.cache);
         self.left = p.to_finish - s;
         if self.least <= self.left {
             self.events = p.events_from_finish(self.least, self.least);
         } else {
+            let at = |i: usize| checkpoints.get(i).copied().unwrap_or((0, 0.0));
+            if at(0).1 != 0.0 && at(0).1 >= self.left {
+                let mut i = 0;
+                loop {
+                    let (seconds, distance) = at(i);
+                    if distance < self.least {
+                        self.passed.push(seconds);
+                    }
+                    i += 1;
+                    if i > 5 || at(i).1 == 0.0 || at(i).1 < self.left {
+                        break;
+                    }
+                }
+            }
             self.events = p.events_from_finish(self.least, self.left);
             self.least = self.left;
         }
@@ -92,13 +113,15 @@ impl Tracking {
     /// junction in range, one; a new piece is projected onto afresh.
     /// Returns whether a finish event is in range: `rider_track_event`
     /// (`0x10E5D8`) takes each event in range and each one just left, and a
-    /// finish event (type 1) finishes a rider not yet finished.
-    pub fn update(&mut self, pieces: &[Piece], pos: Vec3, vel: Vec3, tick: i64) -> bool {
+    /// finish event (type 1) finishes a rider not yet finished. The timed
+    /// checkpoints passed are left in [`Self::passed`].
+    pub fn update(&mut self, pieces: &[Piece], checkpoints: &[(u32, f32)], pos: Vec3, vel: Vec3, tick: i64) -> bool {
+        self.passed.clear();
         if pieces.is_empty() {
             return false;
         }
         let was = std::mem::take(&mut self.events);
-        let (s, off) = self.project(pieces, pos);
+        let (s, off) = self.project(pieces, checkpoints, pos);
         if 0.0 < self.least {
             let before = self.piece;
             let p = &pieces[self.piece];
@@ -111,7 +134,7 @@ impl Tracking {
             }
             if self.piece != before {
                 self.cache = None;
-                self.project(pieces, pos);
+                self.project(pieces, checkpoints, pos);
             }
         }
         self.events.iter().chain(&was).any(|e| e.kind == FINISH)
@@ -144,5 +167,27 @@ impl Tracking {
             }
         }
         self.piece = best.1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The timed checkpoints are passed once each, as the least distance
+    /// to the finish falls past them (`track_project`, `0x112FB0`).
+    #[test]
+    fn timed_checkpoints_pass_once() {
+        let line = crate::line::Line::new(vec![Vec3::ZERO, Vec3::new(10_000.0, 0.0, 0.0)]);
+        let course = crate::line::Course::from_line(line, 10_000.0);
+        let cps = [(60, 7000.0), (90, 3000.0)];
+        let mut t = Tracking::start(&course.pieces, 0, Vec3::ZERO);
+        let at = |x: f32| Vec3::new(x, 0.0, 0.0);
+        let mut passed = Vec::new();
+        for x in [1000.0, 4000.0, 2000.0, 5000.0, 6999.0, 7000.0, 9000.0] {
+            t.update(&course.pieces, &cps, at(x), Vec3::X, 1);
+            passed.extend(t.passed.iter().copied());
+        }
+        assert_eq!(passed, [60, 90]);
     }
 }

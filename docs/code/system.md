@@ -107,12 +107,12 @@ Four areas of the executable read together (PLAN.md Phase A, 2026-10-06): `0x317
 | `+0x00`, `+0x04` | the start records' count and records (in the block's data) |
 | `+0x08`, `+0x0C` | the AI paths' count and paths (0x40 each, vtable `0x480DE8`) |
 | `+0x10`, `+0x14` | the race pieces' count and pieces (0x3C each, "TrackPaths", vtable `0x480DB8`) |
-| `+0x18`… | (int, float) pairs from the block's third table (at most six fit) |
+| `+0x18`… | the timed checkpoints: (seconds, distance to the finish) pairs from the block's third table (at most six fit; `track_project` walks them, [gameflow-2.md](gameflow-2.md)) |
 | `+0x48`, `+0x4C` | the block's data; loaded (and owned) |
 
 **Which block** (`0x12A340`, the streaming callback for a location's path blocks, ids 0–2): on locations 17–21, id 1 is taken when the byte `0x535610` is 5 or `0x535612` is 11, and id 2 when `0x535610` is 6; everywhere else id 0; nothing past location 21. The manager is freed (`pathman_free`, `0x26AC28`) and parsed in place from the block (`0x26AA98` → `pathman_parse`, `0x26AB18`), and each rider's paths restart (`rider_paths_start`). This answers which of the three blocks ([world.md](../formats/world.md) §7) a race uses.
 
-**Parsing** (`pathman_parse`): the magic word, then the AI paths (`paths_read`, [ai.md](ai.md)), the race pieces (`track_paths_read`, `0x26B038`: each a path whose header item 0 is its distance to the finish, `+0x38`), the pairs (`0x26B500`), and the start records (`pathman_read_starts`, `0x26B5A8`: records of 0x28 bytes used in place: `+0x00` an id, `+0x04` a kind (file −1, 0, 1 → 0, 1, 2), `+0x08` a position, `+0x14` a vector, `+0x20` and `+0x24` a race piece and an AI path, their indices replaced by pointers). The AI path's own header items: type 100 into `+0x38` (default 46), type 101 into `+0x3C` (default 1).
+**Parsing** (`pathman_parse`): the magic word, then the AI paths (`paths_read`, [ai.md](ai.md)), the race pieces (`track_paths_read`, `0x26B038`: each a path whose header item 0 is its distance to the finish, `+0x38`), the checkpoint pairs (`pathman_read_checkpoints`, `0x26B500`: each record a float then a word), and the start records (`pathman_read_starts`, `0x26B5A8`: records of 0x28 bytes used in place: `+0x00` an id, `+0x04` a kind (file −1, 0, 1 → 0, 1, 2), `+0x08` a position, `+0x14` a vector, `+0x20` and `+0x24` a race piece and an AI path, their indices replaced by pointers). The AI path's own header items: type 100 into `+0x38` (default 46), type 101 into `+0x3C` (default 1).
 
 **Queries** (all on a path's steps, each a direction unit in x and y, its z the rise per unit run, and a length in the ground plane, so distances along a path are horizontal):
 - **`path_project(path, point, out, off, flat)`** (`0x26A150`): over every segment, the point's projection clamped to the segment; the nearest (strictly) wins, in 3D or, with `flat`, in x and y. It returns the distance along the path and gives the point; **the distance off the path is always measured in x and y**, even in 3D.
@@ -259,7 +259,7 @@ The cubic splines are read ([camera.md](camera.md): `spline_init`, `spline_init_
 | `0x26B230`, `0x26B278`, `0x26B2C0` | — | read | A race piece's index, an AI path's (−1 if not found); whether a start record exists. |
 | `0x26B308` | `pathman_find_start` | read | A start record by kind and id, else the first. |
 | `0x26B3A8` | `pathman_nearest_open_start` | read | The nearest available kind-2 start's id. |
-| `0x26B500` | — | read | The (int, float) pairs into the manager. |
+| `0x26B500` | `pathman_read_checkpoints` | read, ported | The timed checkpoints (seconds, distance) into the manager (`Course::checkpoint_times`). |
 | `0x26B5A8` | `pathman_read_starts` | read | The start records, in place (above). |
 | `0x26B770`, `0x26B790`, `0x26B7B0`, `0x26B7D0` | — | read | Copy 12, 4, 4 bytes unless the same address; an empty variadic stub (a removed debug print). |
 | `0x26B810`, `0x26C138`, `0x26C140`, `0x26C160` | — | skim | The unit's static constructor (debug colours at `0x4D29C8` on); the third path class's empty methods (and getters for `+0x38`/`+0x3C`). |
