@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--show FROM-TO]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--show FROM-TO]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
@@ -69,6 +69,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 opts.stats = Some(points.try_into().map_err(|_| usage)?);
             }
             "--difficulty" => opts.difficulty = Some(value.parse()?),
+            "--world-circuit" => {
+                let v: Vec<i32> = value.split(',').map(str::parse).collect::<Result<_, _>>()?;
+                let [kind, event_type, event] = v[..] else { return Err(usage.into()) };
+                opts.world_circuit = Some(ssx3_ride::replay::WorldCircuit { kind: kind as u8, event_type: event_type as u8, event });
+            }
             "--size" => {
                 let (k, v) = value.split_once('=').ok_or(usage)?;
                 opts.sizes.push((k.parse()?, v.parse()?));
@@ -87,6 +92,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (start, others, resync) = (replay.start, replay.others, replay.resync);
     let s = &rows[start];
     println!("from tick {} (state {}, mode {}) at {:.0?}, {others} other riders", s.tick, s.state, s.mode, s.pos);
+    let code = ssx3_ride::rivals::course_code(&world, location);
+    println!("the course's event {code:?} (index {:?})", code.as_deref().and_then(ssx3_ride::stats::event_index));
 
     let mut out = match &csv {
         Some(p) => {

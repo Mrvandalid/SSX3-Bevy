@@ -612,11 +612,27 @@ pub struct Options {
     /// trace doesn't record it), for a trace ridden on a career whose
     /// difficulty drifted; else a new career's ([`crate::ai::DIFFICULTY`]).
     pub difficulty: Option<u32>,
+    /// The set-up a World Circuit trace was ridden in, which a trace
+    /// doesn't record: its kind (`0x535610`) and event type (`0x535612`),
+    /// the mode bytes the scripts read (the set-up's mode `0x535611` 0;
+    /// World Circuit keeps the challenge group's collectables, native 38),
+    /// and its event's index, which says whether the track's finish event
+    /// finishes the rider ([`crate::event::finishes_at_line`]). Without
+    /// it, a Quick Play race (0, 1, 0), which finishes at the line.
+    pub world_circuit: Option<WorldCircuit>,
+}
+
+/// A World Circuit set-up ([`Options::world_circuit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldCircuit {
+    pub kind: u8,
+    pub event_type: u8,
+    pub event: i32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new(), stats: None, difficulty: None }
+        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new(), stats: None, difficulty: None, world_circuit: None }
     }
 }
 
@@ -716,7 +732,8 @@ impl Replay {
             }
         };
         let mut world = collide::from_world(w, names);
-        let mut scripts = crate::scripted::Scripts::new(w, |l| l == location);
+        let modes = opts.world_circuit.map_or([0, 1, 0], |wc| [i32::from(wc.kind), 0, i32::from(wc.event_type)]);
+        let mut scripts = crate::scripted::Scripts::new_in(w, |l| l == location, modes);
         let course = line::course(w, location).ok_or("this location has no race line")?;
         // The player, and the other riders unless alone, placed as the game
         // had them.
@@ -785,6 +802,10 @@ impl Replay {
         // A new career's rivalries as the set-up's leave decays them, on the
         // riders as the trace has them.
         race.decay_rivalries();
+        // A World Circuit set-up's finish line (`rider_track_event`).
+        if let Some(wc) = opts.world_circuit {
+            race.finish_line = crate::event::finishes_at_line(wc.kind, 0, wc.event, false);
+        }
         // Sizes the trace doesn't hold (a rider in an outfit).
         for &(k, v) in &opts.sizes {
             if let Some(r) = race.racers.get_mut(k) {

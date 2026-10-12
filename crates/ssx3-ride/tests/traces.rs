@@ -17,45 +17,71 @@ use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::pad;
 use ssx3_ride::replay::{self, Options};
 
-/// The traces, each with its location, the player's character (for a trace
-/// without the style mask) and the model sizes it doesn't hold (`--size`).
-/// Snow Jam (location 8) as Zoe: Trace 7 (from the gate, with grinding, crashes, a
-/// reset and riding switch) holds what the replay took then; trace 8
-/// adds the trick level and its timer, and an Uber grind; traces 9 and 10
-/// the bones and crash fields through air crashes into trees, and an Uber
-/// grind started during a rail spin (10, at 5396); trace 11 the drawn
-/// rider's whole matrix and the last wall's normal, through carves, wall
-/// hits and crashes; trace 12 the sphere tree and the anim layers, with an
-/// Uber grind and a long boosted spin; trace 13 the layers' instances and
-/// the absorption; trace 14 punches, rider contact and crashes. Metro City
-/// (location 16) as Allegra: trace 2, a whole race against five AI riders
-/// (`metrocity-allegra-2.csv` cut to its race, ticks 0–11932). Zoe on a
-/// career with every stat at 25: Peak 1's top race (location 6), solo, and
-/// the Intimidator race on Peak 2 (location 32) against five AI riders.
-/// A trace's file, location, character, model sizes, the player's seven
-/// stats (`0x534F38`'s order; `None`, a new career's) and the AI's
-/// difficulty (`newplayer_difficulty`; `None`, a new career's 1). The
-/// Intimidator career's is 2: at 1 or 0 its slot-5 AI's skill (14.0, 7.95)
-/// is under the 20 the tuck needs, and the game's tucks off the gate.
-type Trace = (&'static str, u8, &'static str, &'static [(usize, f32)], Option<[u8; 7]>, Option<u32>);
+/// The traces. Snow Jam (location 8) as Zoe: Trace 7 (from the gate, with
+/// grinding, crashes, a reset and riding switch) holds what the replay
+/// took then; trace 8 adds the trick level and its timer, and an Uber
+/// grind; traces 9 and 10 the bones and crash fields through air crashes
+/// into trees, and an Uber grind started during a rail spin (10, at 5396);
+/// trace 11 the drawn rider's whole matrix and the last wall's normal,
+/// through carves, wall hits and crashes; trace 12 the sphere tree and the
+/// anim layers, with an Uber grind and a long boosted spin; trace 13 the
+/// layers' instances and the absorption; trace 14 punches, rider contact
+/// and crashes. Metro City (location 16) as Allegra: trace 2, a whole race
+/// against five AI riders (`metrocity-allegra-2.csv` cut to its race, ticks
+/// 0–11932). Zoe on a World Circuit career with every stat at 25: Peak 1's
+/// back country (location 6, the course `ABC1`, event 14) in free ride,
+/// solo; and the Intimidator race on Peak 2 (location 32, `DRA4`, event 3)
+/// against five AI riders.
+struct Trace {
+    file: &'static str,
+    location: u8,
+    /// The player's character, for a trace without the style mask.
+    rider: &'static str,
+    /// The model sizes the trace doesn't hold (`--size`).
+    sizes: &'static [(usize, f32)],
+    /// The career it was ridden on, which a trace doesn't record; `None`, a
+    /// new career's Quick Play race.
+    career: Option<Career>,
+}
 
-/// Every stat bought to 25.
-const ALL_25: Option<[u8; 7]> = Some([25; 7]);
+/// A career's part in a replay ([`Options`]): the player's seven stats
+/// (`0x534F38`'s order), the AI's difficulty (`newplayer_difficulty`) and
+/// the World Circuit set-up (kind, event type, event).
+struct Career {
+    stats: [u8; 7],
+    difficulty: u32,
+    world_circuit: replay::WorldCircuit,
+}
+
+/// A trace on a new career, in Quick Play.
+const fn new(file: &'static str, location: u8, rider: &'static str, sizes: &'static [(usize, f32)]) -> Trace {
+    Trace { file, location, rider, sizes, career: None }
+}
+
+/// The Zoe career of 2026-10-12: every stat bought to 25, its race
+/// difficulty 2 (at 1 or 0 Intimidator's slot-5 AI, skill 14.0 or 7.95, is
+/// under the 20 the tuck needs, and the game's tucks off the gate).
+const fn zoe_25(file: &'static str, location: u8, kind: u8, event_type: u8, event: i32) -> Trace {
+    let world_circuit = replay::WorldCircuit { kind, event_type, event };
+    Trace { file, location, rider: "zoe", sizes: &[], career: Some(Career { stats: [25; 7], difficulty: 2, world_circuit }) }
+}
 
 const TRACES: [Trace; 13] = [
-    ("snowjam-zoe-5.csv", 8, "zoe", &[(2, 1.0)], None, None),
-    ("snowjam-zoe-6.csv", 8, "zoe", &[(2, 1.0)], None, None),
-    ("snowjam-zoe-7.csv", 8, "zoe", &[], None, None),
-    ("snowjam-zoe-8.csv", 8, "zoe", &[], None, None),
-    ("snowjam-zoe-9.csv", 8, "zoe", &[], None, None),
-    ("snowjam-zoe-10.csv", 8, "zoe", &[], None, None),
-    ("snowjam-zoe-11.csv", 8, "zoe", &[], None, None),
-    ("snowjam-zoe-12.csv", 8, "zoe", &[], None, None),
-    ("snowjam-zoe-13.csv", 8, "zoe", &[], None, None),
-    ("snowjam-zoe-14.csv", 8, "zoe", &[], None, None),
-    ("metrocity-allegra-2-race.csv", 16, "allegra", &[], None, None),
-    ("peak1-race-a.csv", 6, "zoe", &[], ALL_25, None),
-    ("intimidator-zoe-race.csv", 32, "zoe", &[], ALL_25, Some(2)),
+    new("snowjam-zoe-5.csv", 8, "zoe", &[(2, 1.0)]),
+    new("snowjam-zoe-6.csv", 8, "zoe", &[(2, 1.0)]),
+    new("snowjam-zoe-7.csv", 8, "zoe", &[]),
+    new("snowjam-zoe-8.csv", 8, "zoe", &[]),
+    new("snowjam-zoe-9.csv", 8, "zoe", &[]),
+    new("snowjam-zoe-10.csv", 8, "zoe", &[]),
+    new("snowjam-zoe-11.csv", 8, "zoe", &[]),
+    new("snowjam-zoe-12.csv", 8, "zoe", &[]),
+    new("snowjam-zoe-13.csv", 8, "zoe", &[]),
+    new("snowjam-zoe-14.csv", 8, "zoe", &[]),
+    new("metrocity-allegra-2-race.csv", 16, "allegra", &[]),
+    // Free ride (kind 4, type 12) on the back country's event 14.
+    zoe_25("peak1-race-a.csv", 6, 4, 12, 14),
+    // A race (kind 0, type 0), event 3.
+    zoe_25("intimidator-zoe-race.csv", 32, 0, 0, 3),
 ];
 
 #[test]
@@ -76,14 +102,22 @@ fn reference_traces_keep_their_score() {
     let anims = ssx3_ride::anim::Library::load(&root.join("extracted/DATA/CHAR")).map(Arc::new);
     let mut now = String::new();
     let mut present = BTreeSet::new();
-    for (name, location, rider, sizes, stats, difficulty) in TRACES {
+    for Trace { file: name, location, rider, sizes, career } in TRACES {
         let Ok(text) = std::fs::read_to_string(traces.join(name)) else {
             eprintln!("{name} missing; not scored");
             continue;
         };
         present.insert(name.to_string());
         let rows = Arc::new(replay::parse(&text).unwrap());
-        let opts = Options { resync: true, rider: rider.to_string(), sizes: sizes.to_vec(), stats, difficulty, ..Options::default() };
+        let opts = Options {
+            resync: true,
+            rider: rider.to_string(),
+            sizes: sizes.to_vec(),
+            stats: career.as_ref().map(|c| c.stats),
+            difficulty: career.as_ref().map(|c| c.difficulty),
+            world_circuit: career.as_ref().map(|c| c.world_circuit),
+            ..Options::default()
+        };
         let score = replay::score(&w, &names, location, rows, map.clone(), anims.clone(), &opts).unwrap();
         for (kind, k) in &score.kinds {
             writeln!(now, "{name}\t{kind}\t{}\t{}", k.rows, k.stretches).unwrap();
