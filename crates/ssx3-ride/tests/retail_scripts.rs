@@ -369,15 +369,11 @@ fn one_way_volumes_push_back() {
     let &(id, boost) = rt.boosts.first().expect("a one-way volume");
     assert!(rt.boosts.iter().all(|(_, b)| b.mode == 2 && (b.speed + 2778.0).abs() < 1.0 && b.active()));
     let d = boost.direction.unwrap();
-    // A point inside it: the rider's contact sphere hits its instance.
+    // A person's rider whose instance contact hit it (`Rider+0x5B8`).
     let o = rt.instance_place(id).unwrap();
-    let inside = (-6..=6)
-        .flat_map(|x| (-6..=6).flat_map(move |y| (-6..=6).map(move |z| o + glam::Vec3::new(x as f32, y as f32, z as f32) * 500.0)))
-        .find(|p| world.instances_hit(*p, 50.0).contains(&(3, id)))
-        .expect("a point in the volume");
-    let mut board = ssx3_ride::board::Board::spawn(&world, inside, glam::Vec3::X);
-    board.normal = glam::Vec3::Z;
-    board.pos = inside - board.normal * 90.0;
+    let mut board = ssx3_ride::board::Board::spawn(&world, o, glam::Vec3::X);
+    board.human = true;
+    board.hit_instances = vec![(3, id)];
     // Against the way: pushed back along the given direction (−d).
     board.vel = d * 1000.0;
     scripts.apply_boosts(&world, std::iter::once(&mut board));
@@ -387,6 +383,11 @@ fn one_way_volumes_push_back() {
     board.vel = -d * 1000.0;
     scripts.apply_boosts(&world, std::iter::once(&mut board));
     assert_eq!(board.vel, -d * 1000.0);
+    // An AI rider: a mode-2 boost passes over it (its interface's `+0x4C`).
+    board.human = false;
+    board.vel = d * 1000.0;
+    scripts.apply_boosts(&world, std::iter::once(&mut board));
+    assert_eq!(board.vel, d * 1000.0);
 }
 
 /// ParentModifiers (native 18): on location 23 the blimp's ad (instance

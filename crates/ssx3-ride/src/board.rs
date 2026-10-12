@@ -711,6 +711,11 @@ pub struct Board {
     /// scripts to take ([`crate::scripted::Scripts::push_objects`]); the
     /// race clears them each tick.
     pub pushes: Vec<crate::object::ObjectPush>,
+    /// The instances the last instance contact's query hit (`Rider+0x5B8`,
+    /// written by `rider_instance_contact` `0x105398`): what the rider's
+    /// interface `+0x1C` answers "touching" for (a Boost's riders, native
+    /// 65).
+    pub hit_instances: Vec<ssx3_formats::world::model::ObjectId>,
     /// The anim controller's rate (`+0x1C`), which every anim started
     /// takes as its own (`anim_start_clip`, `0x311C28`: into the
     /// instance's `+0x90`): 1 from `anim_controller_reset` (`0x311778`:
@@ -1372,6 +1377,7 @@ impl Board {
             puffs: Vec::new(),
             lost_board: None,
             pushes: Vec::new(),
+            hit_instances: Vec::new(),
             anim_rate: 1.0,
             rail_post: None,
             rail_normal: Vec3::Z,

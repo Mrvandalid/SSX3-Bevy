@@ -157,6 +157,10 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
     }
     let mut hits = Vec::new();
     world.near_instance_hits(&board.near, &spheres, bound, &mut hits);
+    // The instances hit, kept for the rider's interface (`Rider+0x5B8`).
+    board.hit_instances = hits.iter().filter_map(|c| world.source(c.tri).map(|s| s.instance)).collect();
+    board.hit_instances.sort_unstable();
+    board.hit_instances.dedup();
     let Some((source, mut c)) = pick(world, &hits, bound.0) else { return (None, Push::None) };
     if board.on_ground() {
         let g = board.normal;

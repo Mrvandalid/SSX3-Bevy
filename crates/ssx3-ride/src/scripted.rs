@@ -701,20 +701,23 @@ impl Scripts {
         }
     }
 
-    /// The Boosts' tick (native 7, `0x341098`): each rider whose query
-    /// (the contact sphere, 90 cm up the normal, 50 cm) hits a boost's
-    /// instance is pushed ([`ssx3_script::world::Boost::push`]); a mode-1
-    /// boost past its time with no rider in it ends.
-    pub fn apply_boosts<'a>(&mut self, world: &CollisionWorld, boards: impl Iterator<Item = &'a mut crate::board::Board>) {
+    /// The Boosts' tick (native 7, `boost_tick` `0x341098`): each rider
+    /// touching a boost's instance (its interface's `+0x1C`: the instances
+    /// its last instance contact hit, `Rider+0x5B8`,
+    /// [`crate::board::Board::hit_instances`]) is pushed
+    /// ([`ssx3_script::world::Boost::push`]), but a mode-2 boost passes
+    /// over riders whose interface's `+0x4C` says so (the AI's: native 72
+    /// reads a person from it); a mode-1 boost past its time with no rider
+    /// in it ends.
+    pub fn apply_boosts<'a>(&mut self, _world: &CollisionWorld, boards: impl Iterator<Item = &'a mut crate::board::Board>) {
         let mut inside: HashSet<ObjectId> = HashSet::new();
         for b in boards {
-            let hits = world.instances_hit(b.pos + b.normal * 90.0, 50.0);
-            for id in hits {
+            for id in b.hit_instances.clone() {
                 let Some(rt) = self.runtimes.get(&id.0) else { continue };
-                for (_, boost) in rt.boosts.iter().filter(|(i, k)| *i == id.1 && k.active()) {
+                for (_, boost) in rt.boosts.iter().filter(|(i, k)| *i == id.1 && k.active() && (k.mode != 2 || b.human)) {
                     b.vel = boost.push(b.vel, crate::sim::DT);
+                    inside.insert(id);
                 }
-                inside.insert(id);
             }
         }
         for (l, rt) in &mut self.runtimes {
