@@ -651,6 +651,10 @@ pub struct Board {
     /// `rider_hit_wall`, `docs/code/crash.md`).
     pub last_wall: Vec3,
     pub wall_count: f32,
+    /// Off the ground as the tick's checks found the rider (after the
+    /// state step, before the physics), for the meter's tick in them
+    /// ([`crate::trick::Tricks::meter_tick`]).
+    pub checked_airborne: bool,
     /// The object count (`Rider+0x3F4`, fading by 0.97833 a tick): pushed
     /// out of an object in the air below 833.3 cm/s adds (2.5 − up · n) ×
     /// max(n.z, 0.2) (`rider_instance_push`, [`crate::object`]); past 5 in
@@ -1355,6 +1359,7 @@ impl Board {
             outfit_size: None,
             last_wall: Vec3::ZERO,
             wall_count: 0.0,
+            checked_airborne: false,
             object_count: 0.0,
             ticks: 0,
             // `ground_new`: `+0x14` 0.
@@ -2287,6 +2292,7 @@ impl Board {
         // The game's stuck reset follows the state step, each state's path
         // checking before its physics ([`Board::reset_if_stuck`]).
         let before = self.physics_mode();
+        self.checked_airborne = !self.grounded;
         self.speed_cap_step(t, dt);
         let mut ev = self.step_states(input, world, t, dt);
         self.caught_now = false;
@@ -2873,6 +2879,7 @@ impl Board {
 
     /// `rider_tick_checks` (`0x1210B0`), using the mode the state step left.
     fn restart_reset_for_walls(&mut self) -> bool {
+        self.checked_airborne = !self.grounded;
         if self.wall_count > 4.5 {
             self.reset_to_path(2);
             self.ground_post = false;
@@ -2913,6 +2920,7 @@ impl Board {
     }
 
     fn reset_when(&mut self, stuck: bool) -> bool {
+        self.checked_airborne = !self.grounded;
         if !stuck {
             return false;
         }

@@ -947,7 +947,6 @@ impl Tricks {
             self.air_state = false;
             self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
         }
-        self.meter_tick(!board.grounded, board.gate.is_some(), t, dt);
         // Getting up (or sent back) recovered (by the button or past the
         // finish), as it starts:
         // the meter gains 0.1 (`rider_recover_bonus`, `0x10F280`).
@@ -2860,8 +2859,10 @@ impl Tricks {
     /// the minute is up, the level drops to 5 with 20 s more. Otherwise by
     /// the drain mode: a race's (1) drains slowly, Leak Adrenaline's (2)
     /// faster, neither at the gate (state 6, `at_gate`); Unlimited Boost's
-    /// (0) keeps the meter full, No Boost's (3) leaves it.
-    fn meter_tick(&mut self, airborne: bool, at_gate: bool, t: &TrickTuning, dt: f32) {
+    /// (0) keeps the meter full, No Boost's (3) leaves it. In the tick's
+    /// checks (`rider_tick_checks`), after the state step and before the
+    /// physics.
+    pub fn meter_tick(&mut self, airborne: bool, at_gate: bool, t: &TrickTuning, dt: f32) {
         if self.level_timer > 0.0 {
             self.level_timer = if airborne && self.level_timer <= dt { dt } else { (self.level_timer - dt).max(0.0) };
             if self.level_timer == 0.0 {

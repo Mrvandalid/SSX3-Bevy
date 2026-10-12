@@ -1021,6 +1021,10 @@ impl Race {
                 r.board.gate_hold(sticks[k], dt);
             }
             let mut events = r.board.step_physics(&input, world, &self.tuning, dt);
+            // The meter's tick in the checks between the state step and the
+            // physics (`rider_tick_checks` → `rider_meter_tick`): before the
+            // post-step's touchdown gains.
+            r.tricks.meter_tick(r.board.checked_airborne, r.board.gate.is_some(), &self.trick_tuning, dt);
             events.take_catch(&caught);
             post_ollies(&mut ev, k, &mut r.board);
             if held && race_go(-to_start, r.tricks.rules.start_delay) {
