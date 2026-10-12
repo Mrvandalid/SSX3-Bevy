@@ -251,7 +251,7 @@ pub struct RaceMusic {
     wind: Option<Voice>,
     /// The songs started since the HUD last took them (its message 5).
     pub song_starts: Vec<ssx3_hud::song::Song>,
-    /// What the game's flow asked of the music since its last tick (the
+    /// What the game's flow asked of the music this tick ([`flow_tick`]; the
     /// transport's calls), in order.
     pub calls: Vec<MusicCall>,
     /// `music_session_start`'s music done in a challenge: its DJ part
@@ -275,7 +275,8 @@ pub struct RaceMusic {
     pub mountain_end: bool,
 }
 
-/// A call of the game's flow on the music, made in the music's next tick.
+/// A call of the game's flow on the music, made after the HUD's tick in
+/// the same tick ([`flow_tick`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MusicCall {
     /// `music_set_next_event` (`0x28F280`, the transport map's Yes): the
@@ -547,7 +548,7 @@ pub struct RaceMusicPlugin;
 
 impl Plugin for RaceMusicPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<MusicSource>().add_systems(OnEnter(crate::mode::AppState::Race), load).add_systems(FixedUpdate, tick.after(crate::ride_sound::tick).before(crate::hud::tick));
+        app.add_audio_source::<MusicSource>().add_systems(OnEnter(crate::mode::AppState::Race), load).add_systems(FixedUpdate, (tick.after(crate::ride_sound::tick).before(crate::hud::tick), flow_tick.after(crate::hud::tick)));
     }
 }
 
@@ -617,8 +618,9 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
     });
 }
 
-/// Each race tick, after the sounds: the race's music events, the music
-/// zones, PATH's service, the timers, and the audio frames due.
+/// Each race tick, after the sounds: the race's enter, its music events,
+/// the music zones, PATH's service and the timers ([`flow_tick`] makes the
+/// flow's calls and the audio frame after the HUD's tick).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tick(
     ride: Option<Res<Ride>>,
@@ -630,7 +632,6 @@ pub(crate) fn tick(
     mut timers: ResMut<audio::SoundTimers>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
     (career, setup, args): (Res<crate::save::Career>, Option<Res<crate::mode::RaceSetup>>, Res<Args>),
-    mut sounds: ResMut<crate::ride_sound::RideSounds>,
 ) {
     let Some(ride) = ride else { return };
     let timers = &mut *timers;
@@ -709,57 +710,6 @@ pub(crate) fn tick(
         rm.entered = true;
         music.race_enter(&mut draw, &mut io);
     }
-    // The flow's calls (the transport's).
-    for c in std::mem::take(&mut rm.calls) {
-        match c {
-            MusicCall::NextEvent { event, current } => music.set_next_event(i32::from(event), i32::from(current), &mut timers.table, &mut draw),
-            MusicCall::ToMountain { riders } => music.to_mountain(riders, &mut timers.table, &mut draw, &mut io),
-            MusicCall::Event { event, kind, event_type } => circuit_setup(&mut music.setup, event, kind, event_type),
-            MusicCall::SessionStart => {
-                // First the riders' tick kept (`+0x582C`).
-                rm.session_tick = Some(ride.race.tick);
-                if music.session_start(&mut draw, &mut io) {
-                    rm.session_dj = true;
-                }
-            }
-            // The challenge's end stops the sound's first rider's tumble
-            // loops and the trick loop (`sound_tumble_slide_stop`,
-            // `sound_tumble_roll_stop`, `sound_trick_loop_stop`) before
-            // its music; the failure, when it acts, plays `fe_sound(14)`
-            // (MAIN 18, mix 5) for its 0 and stops them too.
-            MusicCall::ChallengeBegin => music.challenge_begin(),
-            MusicCall::ChallengeEnd { kind } => {
-                sounds.departure_stops();
-                music.challenge_end(kind, &mut timers.table, &mut draw, &mut io);
-            }
-            MusicCall::ChallengeFail { fe_sound } => {
-                if music.challenge_fail() {
-                    if fe_sound {
-                        audio.play(audio::bank::MAIN, 18, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
-                    }
-                    sounds.departure_stops();
-                }
-            }
-            MusicCall::MissionSuccess => music.mission_success(),
-            MusicCall::BackCountryIntro => rm.back_country_marks = true,
-            MusicCall::StartSide => {
-                music.start_side(&mut draw, &mut io);
-                music.set_paused(true, &mut io);
-            }
-            MusicCall::ReplayStart => music.replay_start(&mut timers.table),
-            MusicCall::ReplayStop => music.replay_stop(&mut io),
-            MusicCall::Cue(n) => music.cue(n),
-            MusicCall::CueSpeechSong => music.cue_speech_song(&mut timers.table, &mut draw),
-            MusicCall::GameEvent(kind) => music.game_event(kind, false, ride.race.racers.len(), &mut timers.table, &mut draw, &mut io),
-        }
-    }
-    // A cinematic stopped (`nis_stop` `0x27BCB8`, in the race's last
-    // tick): `music_mountain_event_end`, the speech's `+0x6254` cleared.
-    let nis = ride.cine.nis.playing;
-    if rm.nis_playing && !nis && music.mountain_event_end(ride.race.racers.len(), &mut timers.table, &mut draw, &mut io) {
-        rm.mountain_end = true;
-    }
-    rm.nis_playing = nis;
     // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.
     let clock = ride.race.clock;
     let count = match rm.clock {
@@ -841,6 +791,92 @@ pub(crate) fn tick(
         });
     }
     play_due(&mut audio, &mixer, due);
+    if !rm.audible {
+        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
+        io.deck.render(&mut scratch);
+    }
+}
+
+/// After the HUD's tick (the state step and the script engine, whose
+/// calls on the music these are): the flow's calls made in the tick that
+/// makes them, as the game's are in its state step; a cinematic's stop
+/// (`nis_stop`, in the engine's tick); then the audio frame, if the draw
+/// runs one after this tick, and what it leaves (the big air's wind, the
+/// songs started).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn flow_tick(
+    ride: Option<Res<Ride>>,
+    rm: Option<ResMut<RaceMusic>>,
+    mut mixer: ResMut<Mixer>,
+    mut audio: Audio,
+    frame: Res<audio::AudioFrame>,
+    mut timers: ResMut<audio::SoundTimers>,
+    mut clock: ResMut<crate::rand_clock::RandClock>,
+    career: Res<crate::save::Career>,
+    mut sounds: ResMut<crate::ride_sound::RideSounds>,
+) {
+    let (Some(ride), Some(mut rm)) = (ride, rm.filter(|rm| rm.music.is_some())) else { return };
+    let rm = &mut *rm;
+    let Some(music) = rm.music.as_mut() else { return };
+    let Some(you) = ride.race.racers.first() else { return };
+    let timers = &mut *timers;
+    let deck = rm.deck.clone();
+    let mut deck = deck.lock().expect("deck");
+    let now = (rm.ticks * 1000 / 60) as u32 + 1000;
+    let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
+    let mut io = Io { deck: &mut deck, files: &mut rm.files, volumes: &mut rm.volumes, shot_end: &mut rm.shot_end, now, master, folders: &rm.folders, songs: &rm.songs, audible: rm.audible };
+    let mut draw = || clock.draw();
+    // The flow's calls (the transport's).
+    for c in std::mem::take(&mut rm.calls) {
+        match c {
+            MusicCall::NextEvent { event, current } => music.set_next_event(i32::from(event), i32::from(current), &mut timers.table, &mut draw),
+            MusicCall::ToMountain { riders } => music.to_mountain(riders, &mut timers.table, &mut draw, &mut io),
+            MusicCall::Event { event, kind, event_type } => circuit_setup(&mut music.setup, event, kind, event_type),
+            MusicCall::SessionStart => {
+                // First the riders' tick kept (`+0x582C`).
+                rm.session_tick = Some(ride.race.tick);
+                if music.session_start(&mut draw, &mut io) {
+                    rm.session_dj = true;
+                }
+            }
+            // The challenge's end stops the sound's first rider's tumble
+            // loops and the trick loop (`sound_tumble_slide_stop`,
+            // `sound_tumble_roll_stop`, `sound_trick_loop_stop`) before
+            // its music; the failure, when it acts, plays `fe_sound(14)`
+            // (MAIN 18, mix 5) for its 0 and stops them too.
+            MusicCall::ChallengeBegin => music.challenge_begin(),
+            MusicCall::ChallengeEnd { kind } => {
+                sounds.departure_stops();
+                music.challenge_end(kind, &mut timers.table, &mut draw, &mut io);
+            }
+            MusicCall::ChallengeFail { fe_sound } => {
+                if music.challenge_fail() {
+                    if fe_sound {
+                        audio.play(audio::bank::MAIN, 18, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+                    }
+                    sounds.departure_stops();
+                }
+            }
+            MusicCall::MissionSuccess => music.mission_success(),
+            MusicCall::BackCountryIntro => rm.back_country_marks = true,
+            MusicCall::StartSide => {
+                music.start_side(&mut draw, &mut io);
+                music.set_paused(true, &mut io);
+            }
+            MusicCall::ReplayStart => music.replay_start(&mut timers.table),
+            MusicCall::ReplayStop => music.replay_stop(&mut io),
+            MusicCall::Cue(n) => music.cue(n),
+            MusicCall::CueSpeechSong => music.cue_speech_song(&mut timers.table, &mut draw),
+            MusicCall::GameEvent(kind) => music.game_event(kind, false, ride.race.racers.len(), &mut timers.table, &mut draw, &mut io),
+        }
+    }
+    // A cinematic stopped (`nis_stop` `0x27BCB8`, in the race's last
+    // tick): `music_mountain_event_end`, the speech's `+0x6254` cleared.
+    let nis = ride.cine.nis.playing;
+    if rm.nis_playing && !nis && music.mountain_event_end(ride.race.racers.len(), &mut timers.table, &mut draw, &mut io) {
+        rm.mountain_end = true;
+    }
+    rm.nis_playing = nis;
     // The audio frame, if one follows this tick; in it, after the music's
     // part, `audio_resume`'s `music_resume` (`0x2B37C0`).
     let focus = focus(you);
@@ -853,10 +889,6 @@ pub(crate) fn tick(
             music.set_paused(false, &mut io);
             music.set_audio_paused(false);
         }
-    }
-    if !rm.audible {
-        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
-        io.deck.render(&mut scratch);
     }
     // The wind of big air (`sound_wind_start`: MAIN 32, its own scalar).
     // Its level the scalar × 127, sent as the sound object sends one.

@@ -309,7 +309,7 @@ impl Plugin for SpeechPlugin {
             .add_systems(Update, fe_tick.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))
             // After the race's results (`crate::hud::tick`): `audio_rider_finish`
             // runs after `rider_result_submit` in `rider_finish`.
-            .add_systems(FixedUpdate, (load_grunts, tick, keep_dj).chain().after(crate::ride_sound::tick).after(crate::race_music::tick).after(crate::world_sound::tick).after(crate::hud::tick));
+            .add_systems(FixedUpdate, (load_grunts, tick, keep_dj).chain().after(crate::ride_sound::tick).after(crate::race_music::tick).after(crate::race_music::flow_tick).after(crate::world_sound::tick).after(crate::hud::tick));
     }
 }
 
