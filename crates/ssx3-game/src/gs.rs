@@ -39,6 +39,7 @@ impl Plugin for GsPlugin {
             MaterialPlugin::<UnlitMaterial>::default(),
             crate::gs_layer7::Layer7Plugin,
             crate::gs_sort::GsSortPlugin,
+            crate::gs_layers::GsLayersPlugin,
         ));
     }
 }
@@ -830,11 +831,12 @@ pub struct RiderMaterial {
 pub struct RiderKey {
     failing: bool,
     additive: bool,
+    opaque: bool,
 }
 
 impl From<&RiderMaterial> for RiderKey {
     fn from(m: &RiderMaterial) -> Self {
-        RiderKey { failing: m.failing, additive: m.additive }
+        RiderKey { failing: m.failing, additive: m.additive, opaque: m.opaque() }
     }
 }
 
@@ -878,6 +880,11 @@ impl RiderMaterial {
         (self.params.aref >= 0.0).then(|| RiderMaterial { failing: true, ..self.clone() })
     }
 
+    /// Written as it is (mode 1), in the opaque bucket.
+    pub fn opaque(&self) -> bool {
+        !self.blend && !self.additive
+    }
+
     /// Lit by `set`.
     pub fn set_light(&mut self, set: &LightSet) {
         self.params.light = set.0.map(Vec4::from_array);
@@ -899,18 +906,34 @@ impl Material for RiderMaterial {
         "embedded://ssx3_game/gs_rider.wgsl".into()
     }
 
+    /// The blended phase for every part, the opaque ones too: the riders
+    /// are on layer 4, after the board trails (`crate::gs_layers`), which
+    /// Bevy's opaque phase comes before.
     fn alpha_mode(&self) -> AlphaMode {
-        if self.blend || self.additive { AlphaMode::Blend } else { AlphaMode::Opaque }
+        AlphaMode::Blend
     }
 
+    /// An opaque part first of layer 4 ([`crate::gs_layers::RIDER_OPAQUE`]).
     fn depth_bias(&self) -> f32 {
-        if self.failing { FB_ONLY_BIAS } else { 0.0 }
+        if self.opaque() {
+            crate::gs_layers::RIDER_OPAQUE
+        } else if self.failing {
+            FB_ONLY_BIAS
+        } else {
+            0.0
+        }
     }
 
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
         if key.bind_group_data.failing {
             fb_only_pipeline(descriptor);
+        }
+        if key.bind_group_data.opaque {
+            // Mode 1: written as it is.
+            for target in descriptor.fragment.iter_mut().flat_map(|f| f.targets.iter_mut()).flatten() {
+                target.blend = None;
+            }
         }
         if key.bind_group_data.additive
             && let Some(target) = descriptor.fragment.as_mut().and_then(|f| f.targets.first_mut()).and_then(|t| t.as_mut())
@@ -1057,9 +1080,9 @@ mod tests {
         // back to its own state after, a blended part to mode 5.
         let mut board = RiderMaterial::new(None, "bord");
         assert!(board.set_additive(true) && !board.set_additive(true));
-        assert_eq!((board.params.blend, board.alpha_mode()), (2, AlphaMode::Blend));
+        assert_eq!((board.params.blend, board.opaque()), (2, false));
         assert!(board.set_additive(false));
-        assert_eq!((board.params.blend, board.alpha_mode()), (0, AlphaMode::Opaque));
+        assert_eq!((board.params.blend, board.opaque()), (0, true));
         let mut hair = RiderMaterial::new(None, "alph");
         hair.set_additive(true);
         assert_eq!(hair.params.aref, -1.0);

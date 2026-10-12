@@ -42,7 +42,7 @@ impl Plugin for SparklePlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, sparkle_pass.after(crate::trail::TrailPass).in_set(Core3dSystems::MainPass).run_if(crate::passes::on(crate::passes::Pass::Sparkles)));
+            .add_systems(Core3d, sparkle_pass.after(crate::trail::TrailPass).after(bevy::core_pipeline::core_3d::main_transparent_pass_3d).in_set(Core3dSystems::MainPass).run_if(crate::passes::on(crate::passes::Pass::Sparkles)));
     }
 }
 

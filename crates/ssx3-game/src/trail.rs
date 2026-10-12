@@ -1,7 +1,8 @@
 //! The board trails (`docs/code/effects.md`, *The board's track*;
-//! [`ssx3_fx::trail`]): each racer's track stepped every tick, drawn after
-//! the 3D draws the way the renderer's trail draw (`0x3869C8`) sends it to
-//! the GS:
+//! [`ssx3_fx::trail`]): each racer's track stepped every tick, drawn on the
+//! game's layer 3, after the sky and the terrain and before the riders
+//! (`crate::gs_layers`), the way the renderer's trail draw (`0x3869C8`) sends
+//! it to the GS:
 //!
 //! 1. the footprint between the crests marked in the frame's alpha, cleared
 //!    everywhere (ZTST ALWAYS) then set where it passes the depth test
@@ -17,7 +18,7 @@
 //!    and it passes GEQUAL, writing its depth.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
-use bevy::core_pipeline::core_3d::{CORE_3D_DEPTH_FORMAT, main_transparent_pass_3d};
+use bevy::core_pipeline::core_3d::{CORE_3D_DEPTH_FORMAT, main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
@@ -51,11 +52,13 @@ impl Plugin for TrailPlugin {
             .add_systems(ExtractSchedule, extract_trails)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, trail_pass.after(main_transparent_pass_3d).in_set(Core3dSystems::MainPass).in_set(TrailPass).run_if(crate::passes::on(crate::passes::Pass::Trails)));
+            .add_systems(Core3d, trail_pass.after(main_opaque_pass_3d).before(main_transparent_pass_3d).in_set(Core3dSystems::MainPass).in_set(TrailPass).run_if(crate::passes::on(crate::passes::Pass::Trails)));
     }
 }
 
-/// The trails' passes in the render schedule (the sparkles, layer 4, come after).
+/// The trails' passes in the render schedule: layer 3, after the opaque
+/// phase and the blended draws under it (the sky, the terrain's shadows),
+/// before the rest of the blended phase (the riders: `crate::gs_layers`).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TrailPass;
 
