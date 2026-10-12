@@ -168,6 +168,27 @@ impl Mirror {
     }
 }
 
+/// The game's slerp (`quat_slerp`, `0x31B778`, `rider_leg_ik`'s): b turned
+/// round when a · b < 0; when 1 − a · b > 0.001 the angle θ = π/2 −
+/// asin(a · b) and the weights sin((1 − t)θ) / sin θ and sin(tθ) / sin θ,
+/// else 1 − t and t, a lerp left unnormalised. The game's sin and asin, in
+/// the EE's arithmetic.
+pub fn slerp(t: f32, a: Quat, b: Quat) -> Quat {
+    use crate::fpu::{add, div, mul, sub};
+    let d = add(add(add(mul(a.x, b.x), mul(a.y, b.y)), mul(a.z, b.z)), mul(a.w, b.w));
+    let (b, d) = if d < 0.0 { (-b, -d) } else { (b, d) };
+    // gp−0x2ED0, gp−0x2ECC.
+    let (wa, wb) = if 0.001 < sub(1.0, d) {
+        let theta = sub(std::f32::consts::FRAC_PI_2, crate::fpu::asin(d));
+        let s = crate::fpu::sin(theta);
+        (div(crate::fpu::sin(mul(sub(1.0, t), theta)), s), div(crate::fpu::sin(mul(t, theta)), s))
+    } else {
+        (sub(1.0, t), t)
+    };
+    let c = |x: f32, y: f32| add(mul(wa, x), mul(wb, y));
+    Quat::from_xyzw(c(a.x, b.x), c(a.y, b.y), c(a.z, b.z), c(a.w, b.w))
+}
+
 /// A bone's bind transform relative to its parent: translation then rotation
 /// (`x, y, z, w`). The bone's fourth vector is not part of it: drawn over the
 /// mesh, the skeleton only fits without it.
@@ -501,7 +522,7 @@ impl Skeleton {
             // Under weight 1 the foot goes only part way from the anim's
             // (`rider_leg_ik`, its rotation by `0x31B778`'s slerp).
             let (target, rot) = (cp + cq * op, cq * oq);
-            let (target, rot) = if weight < 1.0 { (model[foot].0.lerp(target, weight), model[foot].1.slerp(rot, weight)) } else { (target, rot) };
+            let (target, rot) = if weight < 1.0 { (model[foot].0.lerp(target, weight), slerp(weight, model[foot].1, rot)) } else { (target, rot) };
             if let Some((thigh, [t, s, f])) = self.leg_ik(&model, foot, target, rot) {
                 let shin = self.parents[foot].unwrap_or(foot);
                 (pose.rotations[thigh], pose.rotations[shin], pose.rotations[foot]) = (t, s, f);

@@ -83,6 +83,56 @@ pub fn atan(x: f32) -> f32 {
     }
 }
 
+/// The game's asin (`math_asin`, `0x31BBF0`), the same series as
+/// [`atan`]'s: within ±0.70710677 x + x · u p′(u) with u = x² (p′ the
+/// series less its 1); beyond, ±π/2 ∓ √u p(u) with u = 1 − x². In the EE's
+/// arithmetic, in the routine's order.
+pub fn asin(x: f32) -> f32 {
+    use std::f32::consts::FRAC_PI_2;
+    // gp+0xE08 … +0xE14, as `math_atan`'s.
+    const C: [f32; 4] = [0.167_702_27, 0.067_658_51, 0.052_005_03, 0.054_984_73];
+    let tail = |u: f32| {
+        let p = add(C[2], mul(u, C[3]));
+        let p = add(C[1], mul(u, p));
+        mul(u, add(C[0], mul(u, p)))
+    };
+    // gp−0x2E68 and gp−0x2E60.
+    let outer = |x: f32| {
+        let u = sub(1.0, mul(x, x));
+        mul(sqrt(u), add(tail(u), 1.0))
+    };
+    if x < -0.707_106_77 {
+        add(outer(x), -FRAC_PI_2)
+    } else if 0.707_106_77 < x {
+        sub(FRAC_PI_2, outer(x))
+    } else {
+        add(mul(tail(mul(x, x)), x), x)
+    }
+}
+
+/// The game's sin (`math_sin`, `0x31BA28`): x brought within π/4 of n·π/2
+/// (n = x × 2/π ± 0.5, truncated), then on even n the odd polynomial and on
+/// odd n the even one (the cosine's), negated when n has bit 1 (gp−0x2EB0
+/// … −0x2E90). In the EE's arithmetic, in the routine's order.
+pub fn sin(x: f32) -> f32 {
+    let k = mul(x, 0.636_619_75);
+    let n = (if x < 0.0 { sub(k, 0.5) } else { add(k, 0.5) }) as i32;
+    let r = sub(x, mul(n as f32, 1.570_796_4));
+    let r2 = mul(r, r);
+    let v = if n & 1 != 0 {
+        let p = add(mul(r2, 2.480_159_1e-5), -1.388_889e-3);
+        let p = add(mul(p, r2), 4.166_666_8e-2);
+        let p = add(mul(p, r2), -0.5);
+        add(mul(p, r2), 1.0)
+    } else {
+        let p = add(mul(r2, 2.755_732_3e-6), -1.984_127_3e-4);
+        let p = add(mul(p, r2), 8.333_334e-3);
+        let p = add(mul(p, r2), -0.166_666_67);
+        add(mul(mul(p, r2), r), r)
+    };
+    if n & 2 != 0 { -v } else { v }
+}
+
 /// atan2(y, x) as the game writes it inline around `math_atan` at every
 /// call (`rider_heading` `0x140968`, `ai_steer`, `rider_place`, the input
 /// machine's op 19 …): x = 0 gives y itself when y is 0, else ±π/2 (+ for
@@ -115,6 +165,11 @@ mod tests {
         for i in -400..=400 {
             let x = i as f32 * 0.05;
             assert!((super::atan(x) - x.atan()).abs() < 1.3e-5, "{x}");
+        }
+        for i in -100..=100 {
+            let x = i as f32 * 0.01;
+            assert!((super::asin(x) - x.asin()).abs() < 1.3e-5, "{x}");
+            assert!((super::sin(x * 7.0) - (x * 7.0).sin()).abs() < 1e-6, "{x}");
         }
         assert_eq!(super::atan(0.0), 0.0);
         assert_eq!(super::atan2(0.0, -1.0), -std::f32::consts::PI);
