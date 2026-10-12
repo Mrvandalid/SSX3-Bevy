@@ -203,7 +203,7 @@ Ported (`ssx3_script::world::ObjectMotion`, `Runtime::object_motion`, `anim_moti
 | Fence | 9 | | `0x48F370` | native 10 (`0x2FC948`) | 0 | makes 0x10C-byte `Fence` pieces (`0x34C748`); not read |
 | Flag | 10 | 1 | `0x48F580` | native 12 | 47 | above |
 | MeshAnim | 11 | 1 | `0x48F048` | native 13 | 593 | above |
-| Particle | 13 | 1 | `0x48E7D0` | native 16, 25 | 939 | ends when its emitters have (`0x357418`) |
+| Particle | 13 | 1 | `0x48E7D0` | native 16, 25 | 939 | ends when its particle list empties (`0x357418`; spent emitters stay in it, so in practice only under a Debounce) |
 | Floating | 14 | | `0x48F1C8` | native 14 (`0x2FB7D8` → `0x34E720`) | 0 | its own matrices (`FloatingMats`, `FloatingBoundBox`), tick `0x34F3F8`; not read |
 | Conveyor | 15 | | `0x48FEE0` | native 8 (`0x2FB3E0` → `0x342AD8`) | 0 | tick `0x342FB0`, a rail's motion `0x342BF8`; not read |
 | Hide | 16 | 1 | `0x491170` | native 29 | 2,194 | `hide_new` `0x350958` |
@@ -754,7 +754,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x356E20`, `0x356FF0`, `0x357198` | — | skim | Magnet: load, reset, save. |
 | `0x357260`, `0x357310` | — | skim | AvaSplineModifier: load, save. |
 | `0x3573E0`, `0x357470` | — | skim | Particle: load, save. |
-| `0x357418` | `particle_object_tick` | read | The wrapper's tick; destroyed when its particle modifiers are gone. |
+| `0x357418` | `particle_object_tick` | read | The wrapper's tick; destroyed when its particle list is empty. A spent ParticleModifier stays in the list (`particlemod_update` `0x345608` only sets its done flag `+0x1E4`), and natives 16 and 25 make the object with one, so it ends only when a Debounce takes its modifiers: the port's Particle never ends on its own, as the game's. |
 | `0x357490`, `0x3574C8`, `0x3576C0`, `0x357718`, `0x357770`, `0x3577F0`, `0x357A68`, `0x357CB8`, `0x357E48` | — | skim | `MultiParticleMan`: new, delete, tick, draw, save, load; a MultiParticle's free, clear, save. |
 | `0x357F30`, `0x357F80`, `0x357FB8`, `0x358050`, `0x358130`, `0x3581C8`, `0x3586F8` | — | skim | RailMan: its member, new (type 0x12), load, destructor, every rail back on, save. |
 | `0x358748`–`0x358C08` (10) | — | skim | AnimCombo (unused). |
