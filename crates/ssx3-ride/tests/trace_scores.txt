@@ -303,3 +303,76 @@ metrocity-allegra-2-race.csv	value: speed cap	60	4
 metrocity-allegra-2-race.csv	value: spring	1	1
 metrocity-allegra-2-race.csv	value: stance	1	1
 metrocity-allegra-2-race.csv	value: surface	5	5
+peak1-race-a.csv	player: game mode 0, port 2, in state 0	2	1
+peak1-race-a.csv	player: game mode 1, port 0, in state 12	21	1
+peak1-race-a.csv	player: game mode 1, port 0, in state 4	7	3
+peak1-race-a.csv	player: game mode 1, port 0, in state 5	3	2
+peak1-race-a.csv	player: game mode 4, port 1, in state 12	6	1
+peak1-race-a.csv	player: over 10 cm, in state 0	15	3
+peak1-race-a.csv	player: over 10 cm, in state 12	60	2
+peak1-race-a.csv	player: over 10 cm, in state 7	6	6
+peak1-race-a.csv	player: over 10 cm, in state 8	3	2
+peak1-race-a.csv	player: within 10 cm, in state 0	424	62
+peak1-race-a.csv	player: within 10 cm, in state 12	12	1
+peak1-race-a.csv	player: within 10 cm, in state 2	12	12
+peak1-race-a.csv	player: within 10 cm, in state 3	1	1
+peak1-race-a.csv	player: within 10 cm, in state 4	4	4
+peak1-race-a.csv	player: within 10 cm, in state 5	11	11
+peak1-race-a.csv	player: within 10 cm, in state 7	8	5
+peak1-race-a.csv	player: within 10 cm, in state 8	2	2
+peak1-race-a.csv	random state	174	36
+peak1-race-a.csv	value: air normal	193	24
+peak1-race-a.csv	value: align	34	13
+peak1-race-a.csv	value: board root	843	53
+peak1-race-a.csv	value: body	1075	103
+peak1-race-a.csv	value: brake	202	12
+peak1-race-a.csv	value: crouch	285	11
+peak1-race-a.csv	value: height	39	15
+peak1-race-a.csv	value: lean	453	22
+peak1-race-a.csv	value: meter	43	2
+peak1-race-a.csv	value: speed cap	170	9
+peak1-race-a.csv	value: spring	4	2
+peak1-race-a.csv	value: surface	34	7
+intimidator-zoe-race.csv	others: in another physics mode	837	110
+intimidator-zoe-race.csv	others: over 10 cm	1078	90
+intimidator-zoe-race.csv	others: within 10 cm	9236	1843
+intimidator-zoe-race.csv	player: game mode 0, port 1, in state 0	2	2
+intimidator-zoe-race.csv	player: game mode 0, port 2, in state 0	2	2
+intimidator-zoe-race.csv	player: game mode 1, port 0, in state 5	1	1
+intimidator-zoe-race.csv	player: game mode 1, port 4, in state 4	3	1
+intimidator-zoe-race.csv	player: game mode 2, port 0, in state 8	1	1
+intimidator-zoe-race.csv	player: game mode 2, port 1, in state 8	3	3
+intimidator-zoe-race.csv	player: game mode 2, port 4, in state 8	45	1
+intimidator-zoe-race.csv	player: game mode 4, port 1, in state 12	1	1
+intimidator-zoe-race.csv	player: game mode 4, port 1, in state 7	1	1
+intimidator-zoe-race.csv	player: over 10 cm, in state 0	2	2
+intimidator-zoe-race.csv	player: over 10 cm, in state 12	3	1
+intimidator-zoe-race.csv	player: over 10 cm, in state 5	8	8
+intimidator-zoe-race.csv	player: over 10 cm, in state 7	2	2
+intimidator-zoe-race.csv	player: over 10 cm, in state 8	24	12
+intimidator-zoe-race.csv	player: over 10 cm, in state 9	1	1
+intimidator-zoe-race.csv	player: within 10 cm, in state 0	921	797
+intimidator-zoe-race.csv	player: within 10 cm, in state 10	15	12
+intimidator-zoe-race.csv	player: within 10 cm, in state 12	11	6
+intimidator-zoe-race.csv	player: within 10 cm, in state 2	62	55
+intimidator-zoe-race.csv	player: within 10 cm, in state 3	26	19
+intimidator-zoe-race.csv	player: within 10 cm, in state 4	12	12
+intimidator-zoe-race.csv	player: within 10 cm, in state 5	11	11
+intimidator-zoe-race.csv	player: within 10 cm, in state 7	4	4
+intimidator-zoe-race.csv	player: within 10 cm, in state 8	69	25
+intimidator-zoe-race.csv	player: within 10 cm, in state 9	1	1
+intimidator-zoe-race.csv	random state	1024	172
+intimidator-zoe-race.csv	value: air normal	1755	34
+intimidator-zoe-race.csv	value: align	63	9
+intimidator-zoe-race.csv	value: board root	2691	77
+intimidator-zoe-race.csv	value: body	2977	221
+intimidator-zoe-race.csv	value: brake	14	1
+intimidator-zoe-race.csv	value: crouch	106	9
+intimidator-zoe-race.csv	value: height	108	23
+intimidator-zoe-race.csv	value: lean	63	9
+intimidator-zoe-race.csv	value: meter	151	11
+intimidator-zoe-race.csv	value: pitch	20	2
+intimidator-zoe-race.csv	value: speed cap	7578	64
+intimidator-zoe-race.csv	value: spring	139	5
+intimidator-zoe-race.csv	value: stance	8	8
+intimidator-zoe-race.csv	value: surface	159	8
