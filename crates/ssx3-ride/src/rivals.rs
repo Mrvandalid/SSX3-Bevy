@@ -211,6 +211,11 @@ pub struct Fight {
     /// block to `rider_attack` and the layer's tests ([`Fight::on_layer`]);
     /// it plays on beneath, its end marker gone, held at its end.
     pub out: Option<(f32, f32)>,
+    /// Played mirrored: the controller's flag (the stance) when it
+    /// started, which `anim_start_clip` copies into the instance (`+0x80`)
+    /// and it keeps. (Its root transform it keeps too, but over the spine
+    /// and arms it moves no root bone.)
+    pub mirror: bool,
 }
 
 /// A punch or block another was started over (`anim_start_clip`): it plays
@@ -226,6 +231,8 @@ pub struct Faded {
     pub rate: f32,
     pub weight: f32,
     pub left: f32,
+    /// Its mirror flag as it started ([`Fight::mirror`]).
+    pub mirror: bool,
 }
 
 impl Faded {
@@ -257,6 +264,8 @@ pub struct Hold {
     pub time: f32,
     pub weight: f32,
     pub out: Option<f32>,
+    /// Its mirror flag as it started ([`Fight::mirror`]).
+    pub mirror: bool,
 }
 
 /// The blend time of the anims' records 0x142–0x147, and the punches' and
@@ -272,18 +281,19 @@ impl Fight {
     /// Started over `old`, if one plays (`anim_play_id(−1, …, 1)`): it
     /// fades in from 0 over the 0.23 s blend while what was on layer 1
     /// fades out over it ([`Faded`]); a wind-up still stopping fades on on
-    /// its own layer. At the anim controller's rate `rate`.
-    fn new(anim: u16, left: bool, old: Option<Fight>, rate: f32) -> Self {
+    /// its own layer. At the anim controller's rate `rate`, mirrored by its
+    /// flag `mirror`.
+    fn new(anim: u16, left: bool, old: Option<Fight>, rate: f32, mirror: bool) -> Self {
         let mut faded = [None; 2];
         if let Some(o) = old {
             // The older ones keep the shorter time left; past two the
             // oldest goes (two punches or blocks restart within 0.23 s at
             // most: a block after its marker 1, 5/30 s in).
             let left = o.out.map_or(FIGHT_BLEND, |(_, left)| left.min(FIGHT_BLEND));
-            faded[0] = Some(Faded { anim: o.anim, time: o.time, rate: if o.frozen { 0.0 } else { o.rate }, weight: o.fade_weight(), left });
+            faded[0] = Some(Faded { anim: o.anim, time: o.time, rate: if o.frozen { 0.0 } else { o.rate }, weight: o.fade_weight(), left, mirror: o.mirror });
             faded[1] = o.faded[0].map(|f| Faded { left: f.left.min(FIGHT_BLEND), ..f });
         }
-        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, direction: old.map_or(Vec3::ZERO, |o| o.direction), faded, out: None }
+        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, direction: old.map_or(Vec3::ZERO, |o| o.direction), faded, out: None, mirror }
     }
 
     /// Layer 1's punch or block (its category 0xD or 3): not fading out.
@@ -386,7 +396,7 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
                 f.let_go();
             } else if f.just_passed(2) {
                 f.frozen = true;
-                f.hold = Some(Hold { anim: 0x145, time: 0.0, weight: (f.age / FIGHT_BLEND).min(1.0), out: None });
+                f.hold = Some(Hold { anim: 0x145, time: 0.0, weight: (f.age / FIGHT_BLEND).min(1.0), out: None, mirror: flag });
             }
         } else {
             let punch_left = f.anim == if flag { 0x143 } else { 0x144 };
@@ -395,7 +405,7 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
                 f.direction = if punch_left { -side } else { side };
                 if f.just_passed(2) {
                     f.frozen = true;
-                    f.hold = Some(Hold { anim: if f.anim == 0x143 { 0x146 } else { 0x147 }, time: 0.0, weight: 0.0, out: None });
+                    f.hold = Some(Hold { anim: if f.anim == 0x143 { 0x146 } else { 0x147 }, time: 0.0, weight: 0.0, out: None, mirror: flag });
                 }
                 // While the wind-up is layer 0's anim (category 0xD) the
                 // power rises (`+0x300` × 0.0111 a step) and is its weight.
@@ -419,14 +429,14 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
         // The right button punches right (0x143), the left left (0x144),
         // swapped with the stance flag.
         let anim = if right != flag { 0x143 } else { 0x144 };
-        let mut punch = Fight::new(anim, left, old, board.anim_rate);
+        let mut punch = Fight::new(anim, left, old, board.anim_rate, flag);
         punch.direction = if left { -side } else { side };
         board.fight = Some(punch);
     } else if left && right {
         if f.is_some_and(|f| f.hitting() || f.anim == 0x142 && !f.passed(1)) {
             return true;
         }
-        board.fight = Some(Fight::new(0x142, false, old, board.anim_rate));
+        board.fight = Some(Fight::new(0x142, false, old, board.anim_rate, flag));
     }
     board.fight.is_some_and(|f| f.on_layer())
 }
@@ -503,6 +513,12 @@ pub fn fight_layers(fight: Option<Fight>) -> ([Option<(usize, f32, f32)>; 2], [O
     let Some(f) = fight else { return ([None, None], [None, None]) };
     let faded = f.faded.map(|o| o.map(|o| (Fight::clip(o.anim), o.time, o.weight())));
     ([Some((Fight::clip(f.anim), f.time, f.weight())), f.hold.map(|h| (Fight::clip(h.anim), h.time, h.weight))], faded)
+}
+
+/// The mirror flags of [`fight_layers`]' anims, each as it started.
+pub fn fight_mirrors(fight: Option<Fight>) -> ([bool; 2], [bool; 2]) {
+    let Some(f) = fight else { return ([false; 2], [false; 2]) };
+    ([f.mirror, f.hold.is_some_and(|h| h.mirror)], f.faded.map(|o| o.is_some_and(|o| o.mirror)))
 }
 
 /// The wobble's anims (state 3): (anim, clip, frames). 0x37 knocked from
@@ -871,7 +887,7 @@ mod tests {
         };
         let dt = 1.0 / 60.0;
         // A right punch past its marker 1 (frame 11), faded in.
-        let mut f = Some(Fight::new(0x143, false, None, 1.0));
+        let mut f = Some(Fight::new(0x143, false, None, 1.0, false));
         for _ in 0..23 {
             tick(&mut f, dt);
         }
@@ -879,7 +895,7 @@ mod tests {
         assert!(old.passed(1) && old.faded == [None, None]);
         // A left punch started over it: the new one from 0, the old one on
         // beneath it from where it stood, fading out over 0.23 s.
-        f = Some(Fight::new(0x144, true, f, 1.0));
+        f = Some(Fight::new(0x144, true, f, 1.0, false));
         let o = f.and_then(|f| f.faded[0]).expect("fading");
         assert!(o.anim == 0x143 && o.time == old.time && o.weight == 1.0 && o.left == FIGHT_BLEND);
         let layers = fight_layers(f);
@@ -895,7 +911,7 @@ mod tests {
         }
         assert!(f.is_some_and(|f| f.faded == [None, None]), "{f:?}");
         // At the controller's rate it started at, until let go (then 1).
-        let mut slow = Fight::new(0x143, false, None, 0.5);
+        let mut slow = Fight::new(0x143, false, None, 0.5, false);
         slow.advance(dt);
         assert_eq!(slow.time, crate::fpu::mul(0.5, dt));
         slow.let_go();

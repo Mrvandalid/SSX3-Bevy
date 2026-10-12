@@ -1454,6 +1454,7 @@ impl Race {
                 r.anim.clips.set_driven_time(0x9_0020, crate::anim::gate_rock_time(g.rock));
             }
             (r.anim.inputs.fight, r.anim.inputs.fight_faded) = crate::rivals::fight_layers(r.board.fight);
+            (r.anim.inputs.fight_mirror, r.anim.inputs.fight_faded_mirror) = crate::rivals::fight_mirrors(r.board.fight);
             r.tricks.pose_step(&mut r.board);
             pose_racer(r, self.anims.as_deref(), dt);
         }

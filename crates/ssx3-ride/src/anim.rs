@@ -35,6 +35,9 @@ pub struct Inputs {
     /// The punches and blocks it started over, fading out on layer 1
     /// beneath it (newest first), likewise.
     pub fight_faded: [Option<(usize, f32, f32)>; 2],
+    /// Each one's mirror flag as it started ([`crate::rivals::fight_mirrors`]).
+    pub fight_mirror: [bool; 2],
+    pub fight_faded_mirror: [bool; 2],
     /// The grind anim's blend (`Rider+0x238`), and a press hold's
     /// (clamp(2 × `+0x274` − 1, ±1)).
     pub grind: f32,
@@ -1718,6 +1721,8 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // A punch or block (`rider_attack`) and its hold.
                 fight: crate::rivals::fight_layers(b.fight).0,
                 fight_faded: crate::rivals::fight_layers(b.fight).1,
+                fight_mirror: crate::rivals::fight_mirrors(b.fight).0,
+                fight_faded_mirror: crate::rivals::fight_mirrors(b.fight).1,
                 grind: b.grind_lean.value,
                 press: match tricks.press.map(|p| p.clip()) {
                     Some(crate::press::PressClip::Blend(_, v)) => v,

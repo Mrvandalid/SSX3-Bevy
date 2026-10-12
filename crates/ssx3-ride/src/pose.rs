@@ -479,11 +479,13 @@ impl Skeleton {
     /// started over, fading out), and reactions or glances (over the bones
     /// of their masks); over layer 2's motions.
     pub fn anim_pose(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs) -> Option<Pose> {
-        let clip_pose = |clip: usize, time: f32, looping: bool| frame_at(bank, clip, time, looping).and_then(|f| self.clip_pose(bank, clip, f, inputs.mirror));
+        // A punch's or block's own mirror flag, as it started (over the
+        // spine and arms its root transform moves no root bone).
+        let clip_pose = |clip: usize, time: f32, looping: bool, mirror: bool| frame_at(bank, clip, time, looping).and_then(|f| self.clip_pose(bank, clip, f, mirror));
         let spine = &self.masks[BoneMask::Spine.index().unwrap_or(0)][..];
         let mut xs = Vec::new();
         if let Some((clip, time, w)) = inputs.fight[1]
-            && let Some(pose) = clip_pose(clip, time, true)
+            && let Some(pose) = clip_pose(clip, time, true, inputs.fight_mirror[1])
         {
             xs.push(Instance { layer: 0, weight: w, pose, mask: Some(spine) });
         }
@@ -493,8 +495,9 @@ impl Skeleton {
                 xs.push(Instance { layer: 1, weight: o.weight, pose: pose.rooted(o.root), mask: None });
             }
         }
-        for &(clip, time, w) in inputs.fight[..1].iter().chain(&inputs.fight_faded).flatten() {
-            if let Some(pose) = clip_pose(clip, time, false) {
+        let mirrors = [inputs.fight_mirror[0], inputs.fight_faded_mirror[0], inputs.fight_faded_mirror[1]];
+        for (&(clip, time, w), &mirror) in inputs.fight[..1].iter().chain(&inputs.fight_faded).zip(&mirrors).filter_map(|(x, m)| x.as_ref().map(|x| (x, m))) {
+            if let Some(pose) = clip_pose(clip, time, false, mirror) {
                 xs.push(Instance { layer: 1, weight: w, pose, mask: Some(spine) });
             }
         }
