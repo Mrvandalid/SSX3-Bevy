@@ -46,6 +46,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [speech.md](speech.md): EA's speech library (the request queue, rules, lines and their histories, its random numbers) and the game's speech around it: the anti-repeat list, channel 0's stream, the riders' lines, grunts, the announcer, the DJ at Go and its duck, the DJ's timers and banter.
 - [scripts.md](scripts.md): the world scripts (Luno VM, the kind-16 blocks, events and activation, the natives) and model object animation.
 - [script-objects-1.md](script-objects-1.md): the script objects `0x340E30`–`0x357F30` read in full (2026-10-12), class by class, with what the port does differently.
+- [script-objects-2.md](script-objects-2.md): the script objects `0x357F30`–`0x3618D8` read in full (2026-10-12): the rest of the classes, moving rails, with what the port does differently.
 
 **Progress:** see each file's table. Functions read so far: listed there with status (*read* = understood, *skim* = purpose known, details not). Coverage below.
 
