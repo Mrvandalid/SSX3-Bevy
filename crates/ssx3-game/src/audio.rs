@@ -913,9 +913,13 @@ impl Spatial {
     }
 }
 
-/// The voices' level at the game's volume 127 (the port's: the library's
-/// volume scale and the SPU's output aren't read; linear below it).
-pub const LEVEL: f32 = 0.7;
+/// The output's level for the SPU's full scale: a voice's byte 127
+/// (0x3FFF, full) and a stream's full-scale sample reach the console's
+/// output at full scale (both cores' masters 0x3FFF, core 1's input of
+/// core 0 at 0x7FFF, the AutoDMA's input at 0x7FFF: `SNDDRV.IRX`'s
+/// `SNDIOP_init` and libsd's start-up, `docs/code/iop-sound.md`, *The
+/// output's levels*), as the movies' streams already do here.
+pub const LEVEL: f32 = 1.0;
 
 /// The sound object's mix (`ssx3_audio::mix`): the categories' scalars, from
 /// `MIX.INF` and the race's trims.
