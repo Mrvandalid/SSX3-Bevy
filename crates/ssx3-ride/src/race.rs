@@ -1159,6 +1159,13 @@ impl Race {
             // `air_touchdown`: the tricks named, then its landing's post
             // at its end on the clean way (a crash's way leaves before it).
             let landed = events.landed.is_some() && r.board.crash.is_none();
+            // The touchdown into the riding state (from the air or the fall;
+            // the crouch state stays) enters it there (`state_ride_enter`):
+            // the glances' timer cleared this tick, not at the next state
+            // step.
+            if landed && !r.board.crouch_air && r.board.riding(&Input::default()) {
+                r.glance.ride(true);
+            }
             post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
             if landed {
                 ev.scripts.push((k, ssx3_script::world::mission::event(2)));

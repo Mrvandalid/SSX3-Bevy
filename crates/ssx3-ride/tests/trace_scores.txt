@@ -43,7 +43,7 @@ snowjam-zoe-6.csv	player: within 10 cm, in state 4	4	4
 snowjam-zoe-6.csv	player: within 10 cm, in state 5	18	17
 snowjam-zoe-6.csv	player: within 10 cm, in state 7	169	5
 snowjam-zoe-6.csv	player: within 10 cm, in state 8	145	3
-snowjam-zoe-6.csv	random state	392	46
+snowjam-zoe-6.csv	random state	395	45
 snowjam-zoe-6.csv	value: air normal	74	9
 snowjam-zoe-6.csv	value: board root	808	83
 snowjam-zoe-6.csv	value: crouch	35	2
@@ -131,7 +131,7 @@ snowjam-zoe-9.csv	player: within 10 cm, in state 4	3	2
 snowjam-zoe-9.csv	player: within 10 cm, in state 5	18	15
 snowjam-zoe-9.csv	player: within 10 cm, in state 7	3	3
 snowjam-zoe-9.csv	player: within 10 cm, in state 8	15	11
-snowjam-zoe-9.csv	random state	40	30
+snowjam-zoe-9.csv	random state	41	30
 snowjam-zoe-9.csv	value: air normal	93	10
 snowjam-zoe-9.csv	value: align	19	1
 snowjam-zoe-9.csv	value: board root	315	32
@@ -343,7 +343,7 @@ intimidator-zoe-race.csv	player: within 10 cm, in state 5	11	11
 intimidator-zoe-race.csv	player: within 10 cm, in state 7	5	5
 intimidator-zoe-race.csv	player: within 10 cm, in state 8	69	25
 intimidator-zoe-race.csv	player: within 10 cm, in state 9	1	1
-intimidator-zoe-race.csv	random state	949	152
+intimidator-zoe-race.csv	random state	953	152
 intimidator-zoe-race.csv	value: air normal	1757	34
 intimidator-zoe-race.csv	value: align	62	8
 intimidator-zoe-race.csv	value: board root	2688	74
