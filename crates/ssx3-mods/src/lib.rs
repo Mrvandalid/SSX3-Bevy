@@ -79,14 +79,21 @@ impl Mod {
     }
 }
 
-/// A pack: a named list of mods, switched on together by its name in
-/// `--mod` (`--mod qol`). A pack is only a shorthand: each of its mods is on
-/// as if named, with its own kind, so a pack holding a gameplay mod is
-/// refused wherever that mod would be.
+/// A pack: a named list of mods and other packs, switched on together by
+/// its name in `--mod` (`--mod qol`). A pack is only a shorthand: each mod
+/// it reaches is on as if named, with its own kind, so a pack holding a
+/// gameplay mod is refused wherever that mod would be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pack {
     /// Quality of life: conveniences that leave the riding and the rules alone.
     Qol,
+}
+
+/// What a pack holds: a mod, or another pack (all of its mods).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Member {
+    Mod(Mod),
+    Pack(Pack),
 }
 
 impl Pack {
@@ -107,10 +114,31 @@ impl Pack {
         }
     }
 
-    /// The mods it switches on.
-    pub fn mods(self) -> &'static [Mod] {
+    /// What it holds, as written: mods and packs.
+    pub fn members(self) -> &'static [Member] {
         match self {
-            Pack::Qol => &[Mod::SkipMovies],
+            Pack::Qol => &[Member::Mod(Mod::SkipMovies)],
+        }
+    }
+
+    /// Every mod it switches on, through the packs it holds.
+    pub fn mods(self) -> BTreeSet<Mod> {
+        let mut out = BTreeSet::new();
+        self.collect(&mut out, 0);
+        out
+    }
+
+    fn collect(self, out: &mut BTreeSet<Mod>, depth: usize) {
+        // A pack holding itself, through others, would never end; the test
+        // `packs_are_their_mods` keeps the catalogue free of such loops.
+        assert!(depth < Pack::ALL.len(), "pack {} holds itself", self.name());
+        for m in self.members() {
+            match *m {
+                Member::Mod(m) => {
+                    out.insert(m);
+                }
+                Member::Pack(p) => p.collect(out, depth + 1),
+            }
         }
     }
 
@@ -202,9 +230,16 @@ pub fn catalogue() -> String {
     let packs: String = Pack::ALL
         .into_iter()
         .map(|p| {
-            let mods: Vec<&str> = p.mods().iter().map(|m| m.name()).collect();
-            format!("  {:<14} pack: {:<7} {}
-", p.name(), mods.join(","), p.summary())
+            let members: Vec<&str> = p
+                .members()
+                .iter()
+                .map(|m| match *m {
+                    Member::Mod(m) => m.name(),
+                    Member::Pack(p) => p.name(),
+                })
+                .collect();
+            format!("  {:<14} pack: {:<12} {}
+", p.name(), members.join(","), p.summary())
         })
         .collect();
     let mods: String = Mod::ALL
@@ -224,14 +259,16 @@ pub fn catalogue() -> String {
 mod tests {
     use super::*;
 
-    /// A pack's name is no mod's, and naming a pack turns on its mods.
+    /// A pack's name is no mod's, no pack holds itself (through others),
+    /// and naming a pack turns on every mod it reaches.
     #[test]
     fn packs_are_their_mods() {
         for p in Pack::ALL {
             assert!(Mod::from_name(p.name()).is_none());
-            assert!(!p.mods().is_empty());
+            let mods = p.mods(); // panics on a loop
+            assert!(!mods.is_empty());
             let set = ModSet::parse(p.name()).unwrap();
-            assert_eq!(set.iter().collect::<Vec<_>>(), p.mods().to_vec());
+            assert_eq!(set.iter().collect::<BTreeSet<_>>(), mods);
         }
         let set = ModSet::parse("qol,no-hud").unwrap();
         assert!(set.on(Mod::SkipMovies) && set.on(Mod::NoHud));

@@ -34,9 +34,9 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 
 ## Packs
 
-A **pack** is a named list of mods, switched on together by its name (`--mod qol`, mixed freely with mods: `--mod qol,no-hud`). It is only a shorthand: each of its mods is on as if named, with its own kind, so a pack holding a gameplay mod is refused by `--trace` like that mod, and a modded run's label lists the mods, not the pack. Packs live beside the catalogue in `ssx3-mods` (`Pack`: name, summary, mods); `--mod list` lists them after the mods.
+A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack`), switched on together by its name (`--mod qol`, mixed freely with mods: `--mod qol,no-hud`). It is only a shorthand: each of its mods is on as if named, with its own kind, so a pack holding a gameplay mod is refused by `--trace` like that mod, and a modded run's label lists the mods, not the pack. Packs live beside the catalogue in `ssx3-mods` (`Pack`: name, summary, members; `Pack::mods` follows the packs it holds, and a test keeps any pack from holding itself); `--mod list` lists them after the mods.
 
-| Pack | Mods | What it is for |
+| Pack | Members | What it is for |
 |---|---|---|
 | `qol` | `skip-movies` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
 
