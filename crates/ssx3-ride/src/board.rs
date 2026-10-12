@@ -468,6 +468,9 @@ pub struct Board {
     /// state's start takes it over, a crash or `rider_place` clears it. A
     /// touchdown or a rail caught with it lands into the press.
     pub air_press: u8,
+    /// The tumble's ground post-step ran this tick: its stop under 50 cm/s
+    /// waits for the contacts ([`Board::post_step`]).
+    tumble_stop: bool,
     /// In an Uber grind (state 0xC, `crate::trick`): a rail caught takes
     /// grind stance 3 and the rider keeps facing as it did
     /// (`rider_catch_rail` faces the rider only from states 0, 4, 5, 0xB).
@@ -1344,6 +1347,7 @@ impl Board {
             rail_block: false,
             press: 0,
             air_press: 0,
+            tumble_stop: false,
             uber_grind: false,
             press_lean: 0.5,
             ollie_out: false,
@@ -1773,6 +1777,7 @@ impl Board {
     /// after the step and the contacts with objects and riders: the speed
     /// held to the cap again (the step's own hold comes before its forces).
     pub fn post_step(&mut self) {
+        self.tumble_stop();
         if self.rail_post.is_some() {
             // The rail's post-step ends (`0x13BFA8`): off the rail, and
             // still in mode 4 (no crash in its contacts), mode 1, whose
@@ -1787,6 +1792,14 @@ impl Board {
         let speed = self.vel.length();
         if self.ground_post && speed > self.cap {
             self.vel *= self.cap / speed;
+        }
+    }
+
+    /// The tumble on the ground stops below 50 cm/s once its contacts are
+    /// done (`tumble_ground_post`, `0x138640`).
+    fn tumble_stop(&mut self) {
+        if std::mem::take(&mut self.tumble_stop) && self.vel.length() < 50.0 {
+            self.vel = Vec3::ZERO;
         }
     }
 
@@ -2130,6 +2143,7 @@ impl Board {
             }
             self.post_step();
         }
+        self.tumble_stop();
         ev
     }
 
@@ -4085,7 +4099,9 @@ impl Board {
     /// normal left out, the deepest hit; a hit pointing into the ground is
     /// taken square to it (straight down, nothing); out by 1.1 × the depth,
     /// and coming in (or still) the velocity gains n × (the speed in +
-    /// clamp(half of it, 27.8, 555.6)). Below 50 cm/s the velocity stops.
+    /// clamp(half of it, 27.8, 555.6)). Below 50 cm/s the velocity stops,
+    /// after the contacts that follow (`rider_bounds`,
+    /// `rider_instance_contact`, `rider_contact`: [`Board::post_step`]).
     fn tumble_ground_post(&mut self, world: &CollisionWorld, t: &Tuning) {
         let (spheres, bound) = crate::object::spheres(self, t);
         if let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, self.normal, true) {
@@ -4101,9 +4117,7 @@ impl Board {
                 }
             }
         }
-        if self.vel.length() < 50.0 {
-            self.vel = Vec3::ZERO;
-        }
+        self.tumble_stop = true;
     }
 
     /// `tumble_probe` (`0x138960`), the tumble's ground probe on the ground
