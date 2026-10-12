@@ -78,60 +78,105 @@ pub fn list_of(lod: Lod) -> usize {
     }
 }
 
-/// The frame's lists for `view` (the eye the counts are taken from too),
-/// over the patch octree `tree` (each node's patch list, `+0x24`), with
-/// `patch` the patches by index and `drawn` the draw tests' streaming half
-/// (the patch's location active, its leaf page loaded).
-pub fn file<'a>(tree: &Octree<u32>, patch: impl Fn(u32) -> Option<&'a Patch>, drawn: impl Fn(&Patch) -> bool, view: &View, occluders: &Occluders) -> Lists {
+/// An object as the draw test takes it: its box and its sphere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub lo: Vec3,
+    pub hi: Vec3,
+    pub centre: Vec3,
+    pub radius: f32,
+}
+
+/// A view's draw list of one kind of object (the context's two halves, as
+/// `docs/code/render.md`'s table files them): the unclipped, then the
+/// clipped, each in the order filed; and those the occluders dropped (in a
+/// cell inside one, or by their own sphere).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawList<T> {
+    pub unclipped: Vec<T>,
+    pub clipped: Vec<T>,
+    pub occluded: Vec<T>,
+}
+
+impl<T> Default for DrawList<T> {
+    fn default() -> Self {
+        DrawList { unclipped: Vec::new(), clipped: Vec::new(), occluded: Vec::new() }
+    }
+}
+
+impl<T: Copy> DrawList<T> {
+    /// The order they are drawn in: the unclipped, then the clipped (each
+    /// with whether it is clipped).
+    pub fn drawn(&self) -> impl Iterator<Item = (T, bool)> + '_ {
+        self.unclipped.iter().map(|&k| (k, false)).chain(self.clipped.iter().map(|&k| (k, true)))
+    }
+}
+
+/// The draw list of the objects in `tree` (its nodes' lists) for `view`,
+/// `bounds` giving each object's box and sphere, or none when the draw
+/// test's streaming half fails it. The patches' (`world_take_patches_inside`
+/// `0x22A688`, then `world_cull_patch_lists` `0x22A3F8` with
+/// `world_patch_cull` `0x22A118`) and the instances' (the same walk with the
+/// instance draw test `0x229FB8`) are filed alike: first every node inside
+/// the view in the walk's order, each object of its list (newest first)
+/// taken unless an occluder still on for the node holds its sphere (VU0
+/// routine 0xEF0); then every node crossing it, each object through VU0 pair
+/// 439 (`0xDB8`): its box outside the view, dropped (1); its sphere inside an
+/// occluder still on, dropped (2); the box inside the view (0), or across it
+/// but inside the guard band (3), unclipped; across the guard band (4),
+/// clipped.
+pub fn draw_list<T: Copy>(tree: &Octree<T>, bounds: impl Fn(T) -> Option<Bounds>, view: &View, occluders: &Occluders) -> DrawList<T> {
     let nodes = tree.view_walk(view, occluders);
     let guard = View { tan_x: view.tan_x * GUARD_BAND, tan_y: view.tan_y * GUARD_BAND, ..*view };
-    let mut out = Lists::default();
-    let occluded = |p: &Patch, mask: u8| {
-        let (centre, radius) = (Vec3::new(p.sphere[0], p.sphere[1], p.sphere[2]), p.sphere[3]);
-        occluders.volumes.iter().enumerate().any(|(k, v)| mask & 1 << k != 0 && sphere_inside(v, centre, radius))
-    };
-    let (mut unclipped, mut clipped) = (Vec::new(), Vec::new());
-    // `world_take_patches_inside`: the streaming test, then (with an
-    // occluder still on) VU0 routine 0xEF0, the patch's sphere (`+0x140`)
-    // against the occluders.
+    let mut out = DrawList::default();
+    let occluded = |b: &Bounds, mask: u8| occluders.volumes.iter().enumerate().any(|(k, v)| mask & 1 << k != 0 && sphere_inside(v, b.centre, b.radius));
     for &(node, mask) in &nodes.inside {
         for &k in tree.list(node) {
-            let Some(p) = patch(k).filter(|p| drawn(p)) else { continue };
-            if mask != 0 && occluded(p, mask) {
+            let Some(b) = bounds(k) else { continue };
+            if mask != 0 && occluded(&b, mask) {
                 out.occluded.push(k);
             } else {
-                unclipped.push(k);
+                out.unclipped.push(k);
             }
         }
     }
-    // `world_patch_cull` with VU0 routine 0xDB8 (pair 439): the patch's box
-    // (`+0x158`, `+0x164`) outside the view, dropped (1); its sphere inside
-    // an occluder still on, dropped (2); the box inside the view (0), or
-    // across it but inside the guard band (3), unclipped; across the guard
-    // band (4), clipped.
     for &(node, mask) in &nodes.crossing {
         for &k in tree.list(node) {
-            let Some(p) = patch(k).filter(|p| drawn(p)) else { continue };
-            let (lo, hi) = (Vec3::from(p.bounds_min), Vec3::from(p.bounds_max));
-            let test = box_test(view, lo, hi);
+            let Some(b) = bounds(k) else { continue };
+            let test = box_test(view, b.lo, b.hi);
             if test == BoxTest::Outside {
                 continue;
             }
-            if mask != 0 && occluded(p, mask) {
+            if mask != 0 && occluded(&b, mask) {
                 out.occluded.push(k);
-            } else if test == BoxTest::Inside || box_test(&guard, lo, hi) == BoxTest::Inside {
-                unclipped.push(k);
+            } else if test == BoxTest::Inside || box_test(&guard, b.lo, b.hi) == BoxTest::Inside {
+                out.unclipped.push(k);
             } else {
-                clipped.push(k);
+                out.clipped.push(k);
             }
         }
     }
     for &node in &nodes.occluded {
         out.occluded.extend(tree.subtree(node).into_iter().copied());
     }
+    out
+}
+
+/// The frame's lists for `view` (the eye the counts are taken from too),
+/// over the patch octree `tree` (each node's patch list, `+0x24`), with
+/// `patch` the patches by index and `drawn` the draw tests' streaming half
+/// (the patch's location active, its leaf page loaded), filed by
+/// [`draw_list`] (the patch's box `+0x158`, `+0x164` and sphere `+0x140`).
+pub fn file<'a>(tree: &Octree<u32>, patch: impl Fn(u32) -> Option<&'a Patch>, drawn: impl Fn(&Patch) -> bool, view: &View, occluders: &Occluders) -> Lists {
+    let bounds = |k: u32| {
+        let p = patch(k).filter(|p| drawn(p))?;
+        Some(Bounds { lo: Vec3::from(p.bounds_min), hi: Vec3::from(p.bounds_max), centre: Vec3::new(p.sphere[0], p.sphere[1], p.sphere[2]), radius: p.sphere[3] })
+    };
+    let filed = draw_list(tree, bounds, view, occluders);
+    let mut out = Lists { occluded: filed.occluded.clone(), ..Lists::default() };
     // `world_draw_patch_list`: the unclipped, then the clipped.
     let eye = view.eye.to_array();
-    for (k, clipped) in unclipped.into_iter().map(|k| (k, false)).chain(clipped.into_iter().map(|k| (k, true))) {
+    for (k, clipped) in filed.drawn() {
         let Some(p) = patch(k) else { continue };
         let lod = Lod::of(p, eye);
         let l = list_of(lod);

@@ -886,13 +886,25 @@ fn spawn_models(
         crate::in_view::Occludable { root: tree.root_of(cell).unwrap_or(cell), cell, sphere: Vec4::from_array(inst.sphere) }
     };
     let (mut spawned, mut parts) = (0, 0);
-    for (location, inst) in &w.instances {
+    for (order, (location, inst)) in w.instances.iter().enumerate() {
         if skies.contains(location) {
             continue;
         }
         let Some(model) = w.models.get(&inst.model) else { continue };
         let entry_flag = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).copied().unwrap_or(0);
         let lit = entry_flag & 0x4000 != 0;
+        // A lit instance's place in the octree's lists (load order) and its
+        // box and sphere from the disc, for the order it asks for its set.
+        let listed = || crate::instance_light::Listed {
+            order: order as u32,
+            bounds: ssx3_fx::patch_lists::Bounds {
+                lo: Vec3::from(inst.bounds.0),
+                hi: Vec3::from(inst.bounds.1),
+                centre: Vec3::new(inst.sphere[0], inst.sphere[1], inst.sphere[2]),
+                radius: inst.sphere[3],
+            },
+            placed: Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]),
+        };
         let shade = match irr {
             Some(irr) if lit => Shade::Lit(lit_set(w.painter(inst.id.0), irr, inst.matrix[3][0], inst.matrix[3][1], default_set)),
             _ if lit => Shade::Lit(usize::MAX),
@@ -962,7 +974,7 @@ fn spawn_models(
             }
             if own_set {
                 let object0 = entities.first().map_or(crate::instance_light::Object0::Placed(Vec3::ZERO), |&e| crate::instance_light::Object0::Entity(e));
-                commands.entity(root).insert(crate::instance_light::LitInstance::new(inst.id, follows, object0));
+                commands.entity(root).insert(crate::instance_light::LitInstance::new(inst.id, follows, object0, listed()));
             }
             spawned += 1;
             parts += objects.iter().map(Vec::len).sum::<usize>();
@@ -990,7 +1002,7 @@ fn spawn_models(
         if own_set {
             // Object 0's origin in the instance's space (Bevy axes).
             let object0 = (axes * object_to_model(model, 0)).w_axis.truncate();
-            root.insert(crate::instance_light::LitInstance::new(inst.id, follows, crate::instance_light::Object0::Placed(object0)));
+            root.insert(crate::instance_light::LitInstance::new(inst.id, follows, crate::instance_light::Object0::Placed(object0), listed()));
         }
         spawned += 1;
         parts += pieces.len();
