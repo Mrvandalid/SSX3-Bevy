@@ -262,7 +262,61 @@ impl Voice {
 pub struct VoiceSource {
     pcm: Arc<Pcm>,
     ctrl: Arc<VoiceCtrl>,
+    spu: Arc<SpuFlags>,
     snd: Mutex<Option<snd::Voice>>,
+}
+
+/// A region's hold on its SPU voice records ([`SpuVoices`]): freed by the
+/// library, or stolen by a later play (`snd_voice_stop`, at once).
+#[derive(Default)]
+struct SpuFlags {
+    freed: AtomicBool,
+    stolen: AtomicBool,
+}
+
+/// The library's SPU voice records (`[0x50A4D8]`, the first 48): each
+/// region of a bank sound takes as many as its sample has channels
+/// (`voice_alloc` `0x3B9C00`, [`snd::voice_alloc`]), stealing older ones
+/// of lower priority when none are free, or doesn't play.
+#[derive(Resource, Default)]
+pub struct SpuVoices {
+    records: Vec<Option<(Weak<SpuFlags>, i8, u32)>>,
+    /// The library's time stamp (`0x50A468`).
+    stamp: u32,
+}
+
+impl SpuVoices {
+    /// `n` records at `priority` for a new region's voice, the stolen ones
+    /// stopped; none when they can't be found.
+    fn alloc(&mut self, n: usize, priority: i8) -> Option<Arc<SpuFlags>> {
+        self.records.resize(snd::SPU_VOICES, None);
+        let view: Vec<snd::VoiceRecord> = self
+            .records
+            .iter()
+            .map(|r| match r {
+                Some((w, priority, stamp)) => {
+                    let busy = w.upgrade().is_some_and(|f| !f.freed.load(Ordering::Relaxed));
+                    snd::VoiceRecord { busy, priority: *priority, stamp: *stamp }
+                }
+                None => snd::VoiceRecord { busy: false, priority: 0, stamp: 0 },
+            })
+            .collect();
+        let taken = snd::voice_alloc(&view, n, priority)?;
+        let flags = Arc::new(SpuFlags::default());
+        self.stamp = self.stamp.wrapping_add(1);
+        for i in taken {
+            if view[i].busy
+                && let Some(f) = self.records[i].as_ref().and_then(|(w, ..)| w.upgrade())
+            {
+                if log_on() {
+                    info!("sound: voice {i} (priority {}) stolen at priority {priority}", view[i].priority);
+                }
+                f.stolen.store(true, Ordering::Relaxed);
+            }
+            self.records[i] = Some((Arc::downgrade(&flags), priority, self.stamp));
+        }
+        Some(flags)
+    }
 }
 
 impl Decodable for VoiceSource {
@@ -276,9 +330,13 @@ impl Decodable for VoiceSource {
         let ended = snd.is_none();
         let region = snd.as_ref().map_or(0, snd::Voice::azimuth);
         let bent = self.ctrl.bend.load(Ordering::Relaxed);
+        if ended {
+            self.spu.freed.store(true, Ordering::Relaxed);
+        }
         VoiceDecoder {
             pcm: self.pcm.clone(),
             ctrl: self.ctrl.clone(),
+            hold: self.spu.clone(),
             snd,
             region,
             pos: 0.0,
@@ -366,6 +424,7 @@ fn passes_in(frame: u64) -> (bool, u64) {
 pub struct VoiceDecoder {
     pcm: Arc<Pcm>,
     ctrl: Arc<VoiceCtrl>,
+    hold: Arc<SpuFlags>,
     snd: Option<snd::Voice>,
     /// The region's own azimuth (`+0x4C`).
     region: u16,
@@ -396,6 +455,7 @@ impl VoiceDecoder {
     fn free(&mut self) {
         if !std::mem::replace(&mut self.freed, true) {
             self.ctrl.alive.fetch_sub(1, Ordering::Relaxed);
+            self.hold.freed.store(true, Ordering::Relaxed);
         }
     }
 
@@ -441,7 +501,7 @@ impl VoiceDecoder {
     /// stepped; false once the library has stopped it.
     fn tick(&mut self) -> bool {
         let Some(v) = self.snd.as_mut() else { return false };
-        if self.ctrl.kill.load(Ordering::Relaxed) {
+        if self.ctrl.kill.load(Ordering::Relaxed) || self.hold.stolen.load(Ordering::Relaxed) {
             return false;
         }
         if !self.released && self.ctrl.release.load(Ordering::Relaxed) {
@@ -560,7 +620,7 @@ impl Slot {
     /// A play request on it (`0x3BB0D8`): a voice for each region whose
     /// ranges take the velocity and key, sharing one control.
     #[allow(clippy::too_many_arguments)]
-    fn start(&self, rand: &mut snd::Rand, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32) -> (Voice, Vec<VoiceSource>) {
+    fn start(&self, rand: &mut snd::Rand, spu: &mut SpuVoices, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32) -> (Voice, Vec<VoiceSource>) {
         let voice = Voice(Arc::new(VoiceCtrl::default()));
         voice.0.master.store(i32::from(master), Ordering::Relaxed);
         voice.0.level.store(level, Ordering::Relaxed);
@@ -571,10 +631,13 @@ impl Slot {
             .regions
             .iter()
             .filter(|(r, _)| r.plays(velocity, key))
-            .map(|(r, pcm)| {
+            .filter_map(|(r, pcm)| {
+                // The voice start (`0x3BAC90`) takes its records before any
+                // draw; a region that finds none doesn't start (−9).
+                let spu = spu.alloc(pcm.channels, r.priority)?;
                 let v = snd::Voice::start_bent(r, rand, velocity, key, level, bend);
                 voice.0.alive.fetch_add(1, Ordering::Relaxed);
-                VoiceSource { pcm: pcm.clone(), ctrl: voice.0.clone(), snd: Mutex::new(Some(v)) }
+                Some(VoiceSource { pcm: pcm.clone(), ctrl: voice.0.clone(), spu, snd: Mutex::new(Some(v)) })
             })
             .collect();
         (voice, sources)
@@ -862,6 +925,7 @@ pub struct Audio<'w, 's> {
     sounds: Res<'w, Sounds>,
     rand: ResMut<'w, SndRand>,
     records: ResMut<'w, VoiceRecords>,
+    spu: ResMut<'w, SpuVoices>,
 }
 
 impl Audio<'_, '_> {
@@ -916,9 +980,12 @@ impl Audio<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn start_spawned(&mut self, bank: u8, slot: usize, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32, spawn: bool) -> Option<Voice> {
         let sound = self.sounds.get(bank, slot)?;
-        let (voice, sources) = sound.start(&mut self.rand.0, master, level, velocity, key, bend, azimuth, pitch);
+        let (voice, sources) = sound.start(&mut self.rand.0, &mut self.spu, master, level, velocity, key, bend, azimuth, pitch);
         if !spawn {
             voice.0.alive.store(0, Ordering::Relaxed);
+            for s in &sources {
+                s.spu.freed.store(true, Ordering::Relaxed);
+            }
             return None;
         }
         for source in sources {
@@ -1183,6 +1250,7 @@ impl Plugin for SoundPlugin {
             .init_race_resource::<Sounds>()
             .init_race_resource::<Mixer>()
             .init_race_resource::<VoiceRecords>()
+            .init_race_resource::<SpuVoices>()
             .init_race_resource::<AudioFrame>()
             .init_race_resource::<SoundTimers>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load_sounds)
@@ -1334,7 +1402,7 @@ mod tests {
         voice.set_pitch(1.0);
         ctrl.alive.store(1, Ordering::Relaxed);
         let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
-        let mut d = VoiceSource { pcm: Arc::new(pcm), ctrl, snd: Mutex::new(Some(snd)) }.decoder();
+        let mut d = VoiceSource { pcm: Arc::new(pcm), ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
         let mut out = Vec::new();
         for k in 0..n {
             if stop_after == Some(k) {
@@ -1376,7 +1444,7 @@ mod tests {
         voice.send(127, 0.0);
         ctrl.alive.store(1, Ordering::Relaxed);
         let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
-        let mut d = VoiceSource { pcm, ctrl, snd: Mutex::new(Some(snd)) }.decoder();
+        let mut d = VoiceSource { pcm, ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
         let held = frames(&mut d, 1000);
         assert!(held[..469].iter().all(|&(l, r)| l == 0.0 && r == 0.0) && held[999].0 > 0.0);
         voice.kill();
@@ -1411,7 +1479,7 @@ mod tests {
             voice.send(127, azimuth);
             ctrl.alive.store(1, Ordering::Relaxed);
             let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
-            let mut d = VoiceSource { pcm: pcm.clone(), ctrl, snd: Mutex::new(Some(snd)) }.decoder();
+            let mut d = VoiceSource { pcm: pcm.clone(), ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
             // Keyed on at the first pass (frame 470), the envelope full
             // three SPU samples on.
             frames(&mut d, 473);
@@ -1473,7 +1541,7 @@ mod tests {
                     ctrl.master.store(115, Ordering::Relaxed);
                     ctrl.alive.store(1, Ordering::Relaxed);
                     let v = snd::Voice::start(r, &mut rand, snd::VELOCITY, snd::KEY, 127);
-                    let d = VoiceSource { pcm: pcm.clone(), ctrl, snd: Mutex::new(Some(v)) }.decoder();
+                    let d = VoiceSource { pcm: pcm.clone(), ctrl, spu: Arc::default(), snd: Mutex::new(Some(v)) }.decoder();
                     let peak = d.take(OUT_RATE as usize * 2).fold(0f32, |m, x| m.max(x.abs()));
                     assert!(peak <= 1.0, "peak {peak}");
                 }
@@ -1508,7 +1576,7 @@ mod tests {
         impl seq::Notes for Offline<'_> {
             fn play(&mut self, bank: u16, patch: i32, r: &Request) -> Option<u32> {
                 let slot = self.sounds.get(bank as u8, usize::try_from(patch).ok()?)?;
-                let (voice, sources) = slot.start(&mut self.rand, 127, r.level, r.velocity, r.key, r.bend, r.azimuth, f32::from(r.pitch) / 4096.0);
+                let (voice, sources) = slot.start(&mut self.rand, &mut SpuVoices::default(), 127, r.level, r.velocity, r.key, r.bend, r.azimuth, f32::from(r.pitch) / 4096.0);
                 voice.set_level(r.level);
                 self.voices.push((voice, sources.iter().map(Decodable::decoder).collect()));
                 Some(self.voices.len() as u32 - 1)

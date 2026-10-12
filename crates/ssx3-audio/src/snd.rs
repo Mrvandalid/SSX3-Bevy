@@ -715,9 +715,63 @@ pub fn azimuth_moves(last: Option<i32>, azimuth: i32) -> bool {
     last.is_none_or(|l| (azimuth.wrapping_sub(l).wrapping_add(0x1FF) as u32) > 0x3FE)
 }
 
+/// The SPU voices the library's default config gives (`0x3C07E0` →
+/// `0x50A318`): the range a bank sound's regions take their voices from.
+pub const SPU_VOICES: usize = 48;
+
+/// The highest priority a voice can be stolen at (`voice_alloc`).
+pub const STEALABLE_PRIORITY: i8 = 100;
+
+/// One of the library's voice records as `voice_alloc` sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceRecord {
+    pub busy: bool,
+    /// The priority it was taken at (the region's, `+0x2A`).
+    pub priority: i8,
+    /// When it was last taken or freed (`+0x2C`, from `0x50A468`).
+    pub stamp: u32,
+}
+
+/// `voice_alloc` (`0x3B9C00`): `n` records for a region of `priority`.
+/// The free ones first, the least recently freed first; when too few are
+/// free, the busy ones of priority at most 100 and below the new one's
+/// (the config byte `0x50A324` that allows equal is 0), the lowest
+/// priority first, the oldest stamp breaking ties. None (−9) when `n`
+/// can't be found, and then nothing is taken. The caller stops each busy
+/// record it gets back (`snd_voice_stop`) and marks them all busy.
+pub fn voice_alloc(records: &[VoiceRecord], n: usize, priority: i8) -> Option<Vec<usize>> {
+    let mut free: Vec<usize> = (0..records.len()).filter(|&i| !records[i].busy).collect();
+    free.sort_by_key(|&i| records[i].stamp);
+    free.truncate(n);
+    if free.len() < n {
+        let mut stealable: Vec<usize> =
+            (0..records.len()).filter(|&i| records[i].busy && records[i].priority <= STEALABLE_PRIORITY && records[i].priority < priority).collect();
+        stealable.sort_by_key(|&i| (records[i].priority, records[i].stamp));
+        free.extend(stealable.into_iter().take(n - free.len()));
+    }
+    (free.len() == n).then(|| {
+        free.sort_unstable();
+        free
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_alloc_steals_the_lowest_older_voice() {
+        let rec = |busy, priority, stamp| VoiceRecord { busy, priority, stamp };
+        let mut t = vec![rec(true, 50, 1), rec(true, 20, 5), rec(true, 20, 3), rec(true, 101, 0)];
+        // None free: the lowest priority below 60, the older of the two.
+        assert_eq!(voice_alloc(&t, 1, 60), Some(vec![2]));
+        assert_eq!(voice_alloc(&t, 2, 60), Some(vec![1, 2]));
+        // Equal priority isn't taken, nor above 100.
+        assert_eq!(voice_alloc(&t, 1, 20), None);
+        assert_eq!(voice_alloc(&t, 4, 127), None);
+        t[0].busy = false;
+        assert_eq!(voice_alloc(&t, 1, 0), Some(vec![0]));
+    }
 
     #[test]
     fn game_pitch_uses_last_sent_and_strict_threshold() {
