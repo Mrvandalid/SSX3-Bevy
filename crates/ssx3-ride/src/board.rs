@@ -1952,6 +1952,11 @@ impl Board {
         let speed = self.speed();
         let mut b = Board::placed(world, point, dir, 0.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
+        // What isn't the rider's riding state goes on too: its stats (the
+        // profile's, which the getters read each time), its outfit's size,
+        // the rules' and cheats' (No Knockdowns, the recover difficulty
+        // `+0xB20`) and the course's section.
+        (b.stats, b.outfit_size, b.no_knockdowns, b.recover_difficulty, b.section) = (self.stats, self.outfit_size, self.no_knockdowns, self.recover_difficulty, self.section);
         // The step count and the ground object's leave and touch ticks
         // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
         // (`0x111890`) leave them.
@@ -1971,6 +1976,11 @@ impl Board {
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let mut b = Board::placed(world, point, dir, 200.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
+        // What isn't the rider's riding state goes on too: its stats (the
+        // profile's, which the getters read each time), its outfit's size,
+        // the rules' and cheats' (No Knockdowns, the recover difficulty
+        // `+0xB20`) and the course's section.
+        (b.stats, b.outfit_size, b.no_knockdowns, b.recover_difficulty, b.section) = (self.stats, self.outfit_size, self.no_knockdowns, self.recover_difficulty, self.section);
         // The step count and the ground object's leave and touch ticks
         // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
         // (`0x111890`) leave them.
