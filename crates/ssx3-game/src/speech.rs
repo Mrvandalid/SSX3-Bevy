@@ -236,6 +236,12 @@ pub struct RaceSpeech {
 }
 
 impl RaceSpeech {
+    /// `takeoff_cue_clear` (`0x2945C8`, from `audio_race_sound_reset`): the
+    /// takeoff's retry flag dropped.
+    pub(crate) fn takeoff_cue_clear(&mut self) {
+        self.takeoff_retry = false;
+    }
+
     /// Channel 0's segment is the DJ's (`speech_is_riders(10)` `0x2A0DE8`:
     /// its voice's `+0x80`), as the deck plays it.
     pub fn dj_speaking(&self) -> bool {

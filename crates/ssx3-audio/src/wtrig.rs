@@ -662,6 +662,12 @@ impl Manager {
         self.enabled.clear();
     }
 
+    /// `wtrig_reset_enabled` (`0x2B6628`): the enabled list emptied alone
+    /// (from `audio_race_sound_reset`).
+    pub fn reset_enabled(&mut self) {
+        self.enabled.clear();
+    }
+
     /// The live records: instance, volume, info, weight (for a debug view
     /// and the tests).
     pub fn live(&self) -> impl Iterator<Item = (ObjectId, usize, u32, f32)> + '_ {

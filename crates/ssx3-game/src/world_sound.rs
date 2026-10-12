@@ -180,6 +180,15 @@ struct Queued {
     deadline: u64,
 }
 
+impl WorldSounds {
+    /// `audio_race_sound_reset`'s part here: `takeoff_cue_clear` (`0x2945C8`,
+    /// the players' retry flags) and `wtrig_reset_enabled` (`0x2B6628`).
+    pub(crate) fn race_sound_reset(&mut self) {
+        self.takeoff_retry = [false; 2];
+        self.manager.reset_enabled();
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct WorldSounds {
     manager: Manager,

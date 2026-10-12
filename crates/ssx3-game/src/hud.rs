@@ -587,6 +587,21 @@ pub fn pause(
 /// engine's tick, `ui_engine_tick`; the state step; none of the last two on
 /// the tick [`pause`] opened the menu, before the step), what
 /// it asked of the race (a reset, the rivalries' decay, leaving), then the
+/// The rest of `audio_race_sound_reset` (`0x286ED8`) beside the riding
+/// sounds' part (`RideSounds::race_sound_reset`, `RideSounds::restart`):
+/// `takeoff_cue_clear`, the mix's duck released (`mix_duck(0.5, 1.0, 3)`)
+/// and `wtrig_reset_enabled`. (Its clearing of the views' anticipation
+/// values, `+0x6074`/`+0x6078`, the port recomputes each tick.)
+fn sound_reset_rest(mixer: &mut crate::audio::Mixer, world: Option<&mut crate::world_sound::WorldSounds>, speech: Option<&mut crate::speech::RaceSpeech>) {
+    mixer.0.duck(0.5, 1.0, 3);
+    if let Some(w) = world {
+        w.race_sound_reset();
+    }
+    if let Some(s) = speech {
+        s.takeoff_cue_clear();
+    }
+}
+
 /// HUD's update (the UI engine's residents, after the overlays).
 #[allow(clippy::too_many_arguments)]
 pub fn tick(
@@ -605,6 +620,7 @@ pub fn tick(
     mut stream: Option<ResMut<crate::stream::WorldStream>>,
     (mut timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::world_sound::WorldSounds>>),
     replay: Option<Res<crate::game_replay::GameReplay>>,
+    mut speech: Option<ResMut<crate::speech::RaceSpeech>>,
 ) {
     // A replay playing back runs the race again: its finishes submit no
     // results (`rider_result_submit` `0x238230`, the handlers), and what the
@@ -1118,6 +1134,7 @@ pub fn tick(
                     hud.hud.progress.place(k);
                 }
                 sounds.restart();
+                sound_reset_rest(&mut mixer, world_sounds.as_deref_mut(), speech.as_deref_mut());
                 hud.replay_events.push(ssx3_hud::flow::Event::Reset);
             }
 
@@ -1229,7 +1246,10 @@ pub fn tick(
                     c.recreate(&target);
                 }
             }
-            ssx3_hud::flow::Event::SoundReset => sounds.race_sound_reset(),
+            ssx3_hud::flow::Event::SoundReset => {
+                sounds.race_sound_reset();
+                sound_reset_rest(&mut mixer, world_sounds.as_deref_mut(), speech.as_deref_mut());
+            }
             // The back country's first start: the sound object's DJ marks
             // and `pktrans` (`music_start_side`) aren't ported
             // (`docs/deviations.md`, *Movies*).
