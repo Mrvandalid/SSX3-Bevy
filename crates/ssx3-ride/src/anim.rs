@@ -1040,6 +1040,12 @@ pub fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
 /// the lean, keeping its phase (`0x103E28`).
 pub fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Inputs) {
     if p.driven.is_some() {
+        // Its owner keeps its time, but a grab's start let go plays on
+        // backwards by itself (rate −1, `grab_state`), held at 0 as
+        // `anim_track_advance` holds a clip that isn't looping.
+        if p.rate < 0.0 {
+            p.time = crate::fpu::add(p.time, dt).max(0.0);
+        }
         return;
     }
     if let Some(blend) = p.blend {
@@ -1484,6 +1490,12 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
     // and at the controller's rate.
     c.mirror = b.stance();
     c.rate = b.anim_rate;
+    // A grab's start let go before its marker 0 (`grab_state`): its
+    // instance's rate is −1, so it plays backwards, held at 0
+    // (`anim_track_advance`), as the air idle fades it out.
+    if std::mem::take(&mut tricks.grab_let_go) && !c.empty && c.current.driven.is_some_and(|k| k >> 16 == 1) {
+        c.current.rate = -1.0;
+    }
     {
         let state = RideState {
             air: !b.grounded && !b.crouch_air,

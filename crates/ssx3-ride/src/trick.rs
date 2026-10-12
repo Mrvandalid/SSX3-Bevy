@@ -599,6 +599,10 @@ pub struct Tricks {
     /// takeoff, a spin's start, loop and finish, a tilt, the landing
     /// ([`Rotation::choose`]).
     pub air_anim: Option<AirPlay>,
+    /// A grab's start anim let go before its marker 0 this step
+    /// (`grab_state`: its instance's rate `+0x90` set to −1), for the
+    /// anim pick to play it backwards as the air idle fades it out.
+    pub grab_let_go: bool,
     /// The landing the touchdown made in the post-step ([`Tricks::touchdown`]),
     /// or the crash a surface or a wall started there, for this step to take.
     touched_down: Option<Landing>,
@@ -1427,10 +1431,11 @@ impl Tricks {
             match grab {
                 None => {
                     if self.grab.take().is_some() {
-                        // The game plays the start anim backwards under the
-                        // air idle (0x11F, at the controller's rate); the
-                        // port drops it for the idle.
+                        // The start anim's rate goes to −1 (it plays
+                        // backwards as it fades out) and the air idle
+                        // (0x11F, at the controller's rate) starts over it.
                         self.anim = None;
+                        self.grab_let_go = true;
                         self.air_anim = Some(AirPlay::new(air::anim::IDLE, controller));
                     }
                 }
