@@ -63,7 +63,9 @@ Non-air driven owners (grab, crash, rail catch/spin, press, wobble and
 other tagged motions) retain their previous owner-time/frozen-fade
 behaviour. Their temporal adoption and independent updates remain open.
 Subclip blender snapping/floor, layer-1 instance order and part masks
-are outside this change.
+are outside this change. (Since ported, 2026-10-12: each sub-clip its own blender instance,
+`Skeleton::playing_instances`; layer 1 by its place on the track,
+`Clips::next_layer1`; a clip without the board's part leaving its bones.)
 
 Five new regressions cover oldest eligible revival, fresh rates, idle
 loop identity, tilt second time, independent fading without end follow-ups,
