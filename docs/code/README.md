@@ -18,6 +18,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [fe-screens-4.md](fe-screens-4.md): the front end `0x1DE0C8`–`0x200000` read in full (2026-10-12): the states' spare copies and methods, Multiplayer mode, and the in-game overlays 18–21, 35, 39.
 - [loading.md](loading.md): the world's streaming (locations on request, texture pages by distance, the paced reader, block memory), the script data and the NIS cinematics, the movies.
 - [streaming-2.md](streaming-2.md): streaming `0x3A42F8`–`0x3B0000` read in full (2026-10-12): the section manager, blocks and pages.
+- [saves-2.md](saves-2.md): the saves area `0x23C1B0`–`0x248000` read in full (2026-10-12): the memory card manager, save names, match set-up.
 - [data-2.md](data-2.md): the data area `0x270000`–`0x2848D0` read in full (2026-10-12): blocks, script anim banks, data sources, the NIS library, replay frames.
 - [nis.md](nis.md): the cinematics as they play: the players and their queues, the sequences and their tracks, the objects that bind to them, the script cameras and their places, the director, the cue lists; the race's intro.
 - [gameflow.md](gameflow.md): game flow, saves and the Luno VM's set-up: the race's sixteen states, the start and the finish, pausing, the memory card and the saves' layout, the native table.
