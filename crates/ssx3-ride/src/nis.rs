@@ -527,6 +527,48 @@ pub struct Fade {
     /// `+0x40`: the pause count (`transition_pause` `0x2E4360`); the clock
     /// holds while it isn't 0.
     pub pauses: i32,
+    /// `+0x4C`, `+0x50`: the wipes in and out (none: nothing drawn that
+    /// way).
+    pub wipes: [Option<Wipe>; 2],
+}
+
+/// A transition's wipe (`nis_wipe_make` `0x27A1C8`; effects-2.md, *The
+/// wipes*): kinds 1 and 7 a plain colour (its alpha × the transition's
+/// t), 2–5 a slide of the cover in from a side by (dx, dy), 6 an iris
+/// closing on a centre on the 640 × 480 screen; 0 and 8 none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wipe {
+    Plain,
+    Slide { dx: i8, dy: i8 },
+    Iris { centre: [f32; 2] },
+}
+
+impl Wipe {
+    /// Made by kind: an iris draws its centre at random
+    /// (`wipe_iris_new_random` `0x2EBB48`: x then y, each `rand_clock`
+    /// % 1000, unsigned, × 0.64000005 and × 0.48000002).
+    pub fn make(kind: u8, clock: &mut Rand) -> Option<Wipe> {
+        Some(match kind {
+            1 | 7 => Wipe::Plain,
+            2 => Wipe::Slide { dx: -1, dy: 0 },
+            3 => Wipe::Slide { dx: 1, dy: 0 },
+            4 => Wipe::Slide { dx: 0, dy: -1 },
+            5 => Wipe::Slide { dx: 0, dy: 1 },
+            6 => {
+                let x = (clock.draw() % 1000) as f32 * 0.640_000_05;
+                let y = (clock.draw() % 1000) as f32 * 0.480_000_02;
+                Wipe::Iris { centre: [x, y] }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The transition's in wipe and, when there is one, its out wipe, made
+    /// in that order (`nis_player_start`, `nis_player_end_transition`).
+    fn pair(kind: u8, clock: &mut Rand) -> Option<[Option<Wipe>; 2]> {
+        let w_in = Wipe::make(kind, clock)?;
+        Some([Some(w_in), Wipe::make(kind, clock)])
+    }
 }
 
 impl Fade {
@@ -547,6 +589,12 @@ impl Fade {
 
     pub fn done(&self) -> bool {
         self.t >= self.fade_in + self.hold + self.fade_out
+    }
+
+    /// The wipe drawn now: the in wipe through the fade in, the out wipe
+    /// after it.
+    pub fn wipe(&self) -> Option<Wipe> {
+        self.wipes[usize::from(self.t >= self.fade_in)]
     }
 }
 
@@ -1237,7 +1285,7 @@ impl Nis {
             self.queue(1, if alone { 0x14 } else { 0x15 }, flags::LOOP, none, false, lib, roles, clock);
         }
         self.prepare(1, lib, roles, clock);
-        self.start(1, false, true, lib, places)
+        self.start(1, false, true, lib, clock, places)
     }
 
     /// The racer in `role` for the script playing (`nis_cast_rider`,
@@ -1324,10 +1372,10 @@ impl Nis {
 
     /// `0x278C90`: the player started (`0x2760B0`), the engine's playing
     /// one unless it doesn't (gp+0xA84 meanwhile).
-    pub fn start(&mut self, ch: usize, with_transition: bool, now: bool, lib: &Library, places: &dyn Places) -> u8 {
+    pub fn start(&mut self, ch: usize, with_transition: bool, now: bool, lib: &Library, clock: &mut Rand, places: &dyn Places) -> u8 {
         self.active = Some(ch);
         self.playing = true;
-        let state = self.start_player(ch, with_transition, now, lib, places);
+        let state = self.start_player(ch, with_transition, now, lib, clock, places);
         if state != 3 {
             self.active = None;
             self.playing = false;
@@ -1340,7 +1388,7 @@ impl Nis {
     /// transition (the header's `+0x08`), which holds the script for its
     /// fade in and hold; the letterbox in over the fade in (0.5 s with
     /// none); with `now` the script started.
-    fn start_player(&mut self, ch: usize, with_transition: bool, now: bool, lib: &Library, places: &dyn Places) -> u8 {
+    fn start_player(&mut self, ch: usize, with_transition: bool, now: bool, lib: &Library, clock: &mut Rand, places: &dyn Places) -> u8 {
         let p = &mut self.players[ch];
         if p.state != 2 {
             return p.state;
@@ -1368,9 +1416,17 @@ impl Nis {
         let mut fade_in = 0.0;
         let mut now = now;
         p.start_frames = 0;
-        if tr.lasts() && tr.kind != 7 && tr.kind != 0 && tr.kind <= 6 {
+        // Kind 7 (the script's own fade from a captured frame, not drawn)
+        // still sets the letterbox's ease by its fade in.
+        if tr.lasts() && tr.kind == 7 {
             fade_in = f32::from(tr.fade_in) * FRAME;
-            self.fade = Some(Fade { t: 0.0, fade_in, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1, pauses: 0 });
+        }
+        if tr.lasts()
+            && tr.kind != 7
+            && let Some(wipes) = Wipe::pair(tr.kind, clock)
+        {
+            fade_in = f32::from(tr.fade_in) * FRAME;
+            self.fade = Some(Fade { t: 0.0, fade_in, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1, pauses: 0, wipes });
             p.start_frames = i32::from(tr.fade_in) + i32::from(tr.hold);
             if p.start_frames > 0 {
                 now = false;
@@ -1565,7 +1621,7 @@ impl Nis {
             if self.players[ch].frozen {
                 return 3;
             }
-            if with_end && self.end_transition(ch) {
+            if with_end && self.end_transition(ch, clock) {
                 return self.players[ch].state;
             }
             if self.players[ch].next.is_some() {
@@ -1593,13 +1649,13 @@ impl Nis {
     }
 
     /// `nis_player_end_transition` (`0x2776A8`): unless one runs already,
-    /// the playing script's end transition (its header's): kinds 1–6 the
-    /// view's transition (the port's plain fade, as the start's), the
-    /// player waiting in + hold frames without holding its script (kind 7,
-    /// the script's own fade, isn't drawn and doesn't wait); whether the
-    /// player waits. One running: still waiting unless it holds the script
-    /// (then stopped, and not).
-    fn end_transition(&mut self, ch: usize) -> bool {
+    /// the view's transition stopped and the playing script's end
+    /// transition (its header's) started: kinds 1–6 the view's transition
+    /// with its wipes, the player waiting in + hold frames without holding
+    /// its script (kind 7, the script's own fade, isn't drawn and doesn't
+    /// wait); whether the player waits. One running: still waiting unless
+    /// it holds the script (then stopped, and not).
+    fn end_transition(&mut self, ch: usize, clock: &mut Rand) -> bool {
         let p = &mut self.players[ch];
         if p.start_wait {
             if !p.start_held {
@@ -1608,12 +1664,15 @@ impl Nis {
             self.fade = None;
             return false;
         }
+        // The view's transition stopped first, whatever follows.
+        self.fade = None;
         // A movie's from its record: a fade out alone of its length
-        // (`0x2E4218`: `transition_start(0, 0, length)`, the view's
-        // transition stopped first), which the player doesn't wait on.
+        // (`0x2E4218`: `transition_start(0, 0, length)` with its one wipe),
+        // which the player doesn't wait on.
         if let Some(e) = p.queue.first().filter(|e| is_movie(e.situation)) {
             if let Some(r) = movie_record(e.situation, self.anamorphic).filter(|r| r.end_secs > 0.0 && r.end_kind != 7) {
-                self.fade = Some(Fade { t: 0.0, fade_in: 0.0, hold: 0.0, fade_out: r.end_secs, white: r.end_white, pauses: 0 });
+                let wipe = Wipe::make(r.end_kind, clock);
+                self.fade = Some(Fade { t: 0.0, fade_in: 0.0, hold: 0.0, fade_out: r.end_secs, white: r.end_white, pauses: 0, wipes: [None, wipe] });
                 self.players[ch].start_frames = 0;
             }
             return self.players[ch].start_wait;
@@ -1622,10 +1681,8 @@ impl Nis {
         if !tr.lasts() || tr.kind == 7 {
             return false;
         }
-        if tr.kind == 0 || tr.kind > 6 {
-            return false;
-        }
-        self.fade = Some(Fade { t: 0.0, fade_in: f32::from(tr.fade_in) * FRAME, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1, pauses: 0 });
+        let Some(wipes) = Wipe::pair(tr.kind, clock) else { return false };
+        self.fade = Some(Fade { t: 0.0, fade_in: f32::from(tr.fade_in) * FRAME, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1, pauses: 0, wipes });
         let p = &mut self.players[ch];
         p.start_frames = i32::from(tr.fade_in) + i32::from(tr.hold);
         if p.start_frames > 0 {
@@ -1854,7 +1911,7 @@ impl Nis {
         if p.state == 2 && p.autostart != 0 {
             let with = p.autostart == 1;
             p.autostart = 0;
-            self.start_player(ch, with, false, lib, places);
+            self.start_player(ch, with, false, lib, clock, places);
         }
         let p = &mut self.players[ch];
         if p.state != 3 || p.pause != 0 {
@@ -1913,7 +1970,7 @@ impl Nis {
         // A movie ended: its end transition, then on (`0x2838E0`).
         if p.queue.first().is_some_and(|e| is_movie(e.situation)) {
             if self.video_ended() {
-                self.end_transition(ch);
+                self.end_transition(ch, clock);
                 self.advance_or_freeze(ch, lib, roles, clock, places);
             }
             return;
@@ -2506,7 +2563,7 @@ mod tests {
         assert_eq!(nis.players[0].queue[0].situation, 7);
         assert_eq!(nis.players[0].queue[0].cast, [1, 0, 2]);
         nis.prepare(0, &lib, &roles, &mut clock);
-        nis.start(0, false, true, &lib, &Podium);
+        nis.start(0, false, true, &lib, &mut clock, &Podium);
         assert_eq!((nis.cast(0), nis.cast(1), nis.cast(2)), (Some(1), Some(0), Some(2)));
         // You won: your own, chosen for your character in role 0.
         let won = FinishCast { places: vec![0, 1, 2], order: vec![0, 1, 2], ..f.clone() };
@@ -2583,6 +2640,26 @@ mod tests {
         l.pause(false);
         l.tick();
         assert!(l.amount > 0.0);
+    }
+
+    /// `nis_wipe_make`: an iris draws its centre (x, then y) from the
+    /// clock; a pair makes the in wipe, then the out; none for kind 0.
+    #[test]
+    fn an_iris_draws_its_centre_from_the_clock() {
+        let mut clock = Rand::seeded(5);
+        let mut copy = clock.clone();
+        let (x, y) = (copy.draw() % 1000, copy.draw() % 1000);
+        let w = Wipe::make(6, &mut clock);
+        assert_eq!(w, Some(Wipe::Iris { centre: [x as f32 * 0.640_000_05, y as f32 * 0.480_000_02] }));
+        let pair = Wipe::pair(6, &mut clock).unwrap();
+        assert!(pair.iter().all(|w| matches!(w, Some(Wipe::Iris { .. }))));
+        assert_eq!(Wipe::make(3, &mut clock), Some(Wipe::Slide { dx: 1, dy: 0 }));
+        assert!(Wipe::pair(0, &mut clock).is_none() && Wipe::pair(8, &mut clock).is_none());
+        let mut rest = Rand::seeded(5);
+        for _ in 0..6 {
+            rest.draw();
+        }
+        assert_eq!(clock.draw(), rest.draw());
     }
 
     #[test]
@@ -2700,7 +2777,7 @@ mod tests {
         nis.queue_intro(0, 1, &lib, &roles, &mut clock);
         assert_eq!(nis.count(0), 2);
         assert_eq!(nis.prepare(0, &lib, &roles, &mut clock), 2);
-        assert_eq!(nis.start(0, true, true, &lib, &Flat), 3);
+        assert_eq!(nis.start(0, true, true, &lib, &mut clock, &Flat), 3);
         // Started: the HUD hidden, a fade from black over 1 s, the camera
         // cut in at once, placed by mark 1 on the ground below it.
         assert!(nis.out.contains(&Output::Hud(false)));
@@ -2744,7 +2821,7 @@ mod tests {
         // mode), the script after it chosen.
         assert_eq!(nis.prepare(1, &lib, &roles, &mut clock), 2);
         assert!(nis.out.contains(&Output::Movie(MovieCall::Open("data/movies/ABC1ws.mpc"))));
-        assert_eq!(nis.start(1, true, false, &lib, &Flat), 3);
+        assert_eq!(nis.start(1, true, false, &lib, &mut clock, &Flat), 3);
         assert!(nis.out.contains(&Output::Movie(MovieCall::Play)) && nis.video_ticks());
         assert_eq!(nis.letterbox.amount, 0.0);
         nis.out.clear();
@@ -2772,7 +2849,7 @@ mod tests {
         nis.queue(1, 4, 3, [-1; 3], false, &lib, &roles, &mut clock);
         nis.prepare(1, &lib, &roles, &mut clock);
         assert!(nis.out.contains(&Output::Movie(MovieCall::Open("data/movies/DBC2.mpc"))));
-        nis.start(1, true, false, &lib, &Flat);
+        nis.start(1, true, false, &lib, &mut clock, &Flat);
         assert!(nis.skip_prompt());
         nis.out.clear();
         // Cross: the next passed over is let go, then the player stops a
@@ -2792,7 +2869,7 @@ mod tests {
         let mut nis = Nis::default();
         nis.queue_intro(0, 1, &lib, &roles, &mut clock);
         nis.prepare(0, &lib, &roles, &mut clock);
-        nis.start(0, true, true, &lib, &Flat);
+        nis.start(0, true, true, &lib, &mut clock, &Flat);
         nis.tick(&lib, &roles, &mut clock, true, &Flat);
         assert_eq!(nis.situation(0, 0), 5);
         assert_eq!(nis.views(&|_| None).len(), 1);
@@ -2840,7 +2917,7 @@ mod tests {
         let mut nis = Nis::default();
         nis.queue_intro(0, 1, &lib, &roles, &mut clock);
         nis.prepare(0, &lib, &roles, &mut clock);
-        nis.start(0, false, true, &lib, &Flat);
+        nis.start(0, false, true, &lib, &mut clock, &Flat);
         // Its start raised its script's counter (`scriptengine_script_setup`).
         let started = nis.players[0].seq.as_ref().unwrap().id;
         assert_eq!((nis.plays[started], nis.plays.iter().sum::<u32>()), (1, 1));

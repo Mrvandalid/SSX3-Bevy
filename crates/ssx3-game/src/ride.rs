@@ -1986,17 +1986,30 @@ fn transition_alpha(transition: Option<f32>) -> f32 {
     })
 }
 
-fn fade(ride: Option<Res<Ride>>, mut fades: Query<&mut BackgroundColor, With<Fade>>) {
+fn fade(ride: Option<Res<Ride>>, mut fades: Query<(&mut BackgroundColor, &mut Node), With<Fade>>) {
     let Some(ride) = ride else { return };
-    // A cinematic's transition (its plain wipe, black or white, `0x2EB838`)
-    // in the view's transition object, else the reset's.
-    let (white, a) = match ride.cine.nis.fade {
-        Some(f) => (f.white, f.alpha()),
-        None => (true, transition_alpha(ride.transition)),
+    // A cinematic's transition in the view's transition object, else the
+    // reset's (a plain wipe). The plain wipe (`0x2EB838`) is its colour
+    // with the alpha × t; a slide (`wipe_slide_draw` `0x2EB968`) the
+    // colour whole, offset by (dx, −dy) × (1 − t) of the screen; an iris
+    // (`0x2EBD88`) is drawn as the plain one (docs/deviations.md).
+    let (white, t, wipe) = match ride.cine.nis.fade {
+        Some(f) => (f.white, f.alpha(), f.wipe()),
+        None => (true, transition_alpha(ride.transition), Some(ssx3_ride::nis::Wipe::Plain)),
     };
     let v = if white { 1.0 } else { 0.0 };
-    for mut c in &mut fades {
+    let (a, offset) = match wipe {
+        Some(ssx3_ride::nis::Wipe::Slide { dx, dy }) if t > 0.0 => (1.0, (f32::from(dx) * (1.0 - t), -f32::from(dy) * (1.0 - t))),
+        Some(_) => (t, (0.0, 0.0)),
+        None => (0.0, (0.0, 0.0)),
+    };
+    for (mut c, mut node) in &mut fades {
         c.0 = Color::srgba(v, v, v, a);
+        let (left, top) = (Val::Percent(offset.0 * 100.0), Val::Percent(offset.1 * 100.0));
+        if node.left != left || node.top != top {
+            node.left = left;
+            node.top = top;
+        }
     }
 }
 

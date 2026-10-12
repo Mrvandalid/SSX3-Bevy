@@ -327,7 +327,7 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
     fn start(&mut self, ch: usize, with_transition: bool, now: bool) -> u8 {
         let c = &mut *self.cine;
         let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp };
-        c.nis.start(ch, with_transition, now, &c.lib, &places)
+        c.nis.start(ch, with_transition, now, &c.lib, self.clock, &places)
     }
 
     fn stop(&mut self, ch: usize) {
@@ -513,7 +513,7 @@ pub fn tool_play(calls: &mut Calls) {
     cine.nis.queue(0, s, ssx3_ride::nis::flags::SKIPPABLE, c, false, &cine.lib, &cine.roles, calls.clock);
     cine.nis.prepare(0, &cine.lib, &cine.roles, calls.clock);
     let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts, transp: &cine.transp };
-    let state = cine.nis.start(0, true, true, &cine.lib, &places);
+    let state = cine.nis.start(0, true, true, &cine.lib, calls.clock, &places);
     info!("SSX3_NIS: situation {s} cast {c:?}: state {state}");
 }
 

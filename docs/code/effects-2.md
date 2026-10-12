@@ -95,7 +95,7 @@ State `+0x10`: 0 off, 1 at the target window, 2 easing back, 3 easing in; `+0x14
 ## For the port
 
 - The light points (`fx_points_draw`): the type-7 objects' sprites aren't drawn by the port; that belongs with render.md's type-7 list (`0x2DBEB8`, unread, in the slides area).
-- The transition: `ssx3-game`'s `ride.rs` draws the plain wipe only (the reset's white fade and a cinematic's black or white). The slide and iris wipes (kinds 2–6) and the capture (kind 7's frozen frame) aren't ported; `transition_pause`'s count and `transition_start_capture`'s progress pointer neither. The iris draws two `rand_clock` values when made, which a port that makes one must draw too.
+- The transition: the wipes are made as the game's (`ssx3_ride::nis::Wipe`, the iris's two `rand_clock` draws included, 2026-10-12) and `transition_pause`'s count is kept (`Fade::pauses`); `ssx3-game`'s `ride.rs` draws the plain and slide wipes, the iris as the plain one; the capture (kind 7's frozen frame) and `transition_start_capture`'s progress pointer aren't ported ([deviations](../deviations.md), *The cinematics*).
 - `cCutSceneTransitionMan`: ported (2026-10-12, `ssx3_ride::nis::Letterbox`): its four states, the turn-round and rescale of the progress, and the pause rule; a presenting player's pause pauses it and the view's transition (`Fade::pauses`).
 - Nothing else here changes what the port draws: the rest are constructors, destructors and code nothing calls.
 
