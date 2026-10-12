@@ -1114,11 +1114,11 @@ impl Race {
             }
             let (drawn_up, category) = (r.tricks.drawn_up(&r.board), r.tricks.body_category());
             let before = self.rand;
-            let wall = (events.wall, events.wall_normal);
             let rail_mask = crate::object::rail_contact_mask(r.tricks.uber_grind.as_ref().map(|u| u.which));
             let (touch, push) = crate::object::contact(&mut r.board, world, &self.tuning, drawn_up, category, rail_mask, &mut events, &mut self.rand);
-            if (events.wall, events.wall_normal) != wall {
-                r.tricks.object_wall(&mut r.board, &events, &mut self.rand);
+            // Each `rider_hit_wall` of the contact on its own hit, in order.
+            for hit in std::mem::take(&mut events.wall_hits).into_iter().flatten() {
+                r.tricks.object_wall(&mut r.board, &hit.events(), &mut self.rand);
             }
             note(&mut self.draws, tick, k, "object", before, self.rand);
             // The rail's post-step: the body after the instances

@@ -260,12 +260,10 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     board.record_tumble_hit();
     // Zero closing speed still reaches the air's floor crash rules
     // (`rider_instance_push`, `0x1057B8`). Their fallback bumps afterward.
+    let height = board.hit_height(c.point, board.pos);
+    ev.wall_hits[1] = Some(crate::board::WallHit { into: closing, normal: n, point: c.point, height });
     if closing >= ev.wall.unwrap_or(0.0) {
-        ev.wall = Some(closing);
-        ev.wall_normal = n;
-        ev.wall_point = c.point;
-        ev.wall_height = board.hit_height(c.point, board.pos);
-        ev.wall_landable = false;
+        (ev.wall, ev.wall_normal, ev.wall_point, ev.wall_height, ev.wall_landable) = (Some(closing), n, c.point, height, false);
     }
     // In the air, and in the tumble's air (the machine's `+0x30`), the
     // landing's search starts again.

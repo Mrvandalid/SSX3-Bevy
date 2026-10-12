@@ -214,6 +214,23 @@ pub struct PuffAsk {
     pub normal: Vec3,
 }
 
+/// A hit `rider_hit_wall` judges: the speed into it, its normal, its point
+/// and its height on the rider ([`Events::wall`] and the rest).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WallHit {
+    pub into: f32,
+    pub normal: Vec3,
+    pub point: Vec3,
+    pub height: f32,
+}
+
+impl WallHit {
+    /// As the step's events for the crash rules.
+    pub fn events(&self) -> Events {
+        Events { wall: Some(self.into), wall_normal: self.normal, wall_point: self.point, wall_height: self.height, ..Events::default() }
+    }
+}
+
 /// What happened during a step.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Events {
@@ -242,6 +259,11 @@ pub struct Events {
     /// The hardest hit was on ground the board could land on (the game
     /// touches down on such a bank before the body meets it).
     pub wall_landable: bool,
+    /// The contact's own `rider_hit_wall` calls, in their order: a rail
+    /// it can't catch (`rider_rail_obstacle`) and a solid object's push
+    /// (`rider_instance_push`), each judged on its own hit whatever the
+    /// step's hardest (`wall`) is ([`crate::trick::Tricks::object_wall`]).
+    pub wall_hits: [Option<WallHit>; 2],
     /// Come down on an object in the air and bounced off its top
     /// ([`crate::object::Push::Landed`]), at this speed (cm/s): the jump
     /// lands and a new one starts.
@@ -4392,12 +4414,12 @@ impl Board {
         self.last_wall = p;
         if along <= 0.0 {
             crate::rivals::bump(self, p, 0.0, rand);
-        } else if along >= ev.wall.unwrap_or(0.0) {
-            ev.wall = Some(along);
-            ev.wall_normal = p;
-            ev.wall_point = hit.point;
-            ev.wall_height = self.hit_height(hit.point, self.pos);
-            ev.wall_landable = false;
+        } else {
+            let height = self.hit_height(hit.point, self.pos);
+            ev.wall_hits[0] = Some(WallHit { into: along, normal: p, point: hit.point, height });
+            if along >= ev.wall.unwrap_or(0.0) {
+                (ev.wall, ev.wall_normal, ev.wall_point, ev.wall_height, ev.wall_landable) = (Some(along), p, hit.point, height, false);
+            }
         }
         true
     }
