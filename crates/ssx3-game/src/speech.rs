@@ -257,6 +257,25 @@ impl RaceSpeech {
     pub fn dj_banter_mark(&self) -> Option<i32> {
         self.speech.as_ref().map(|s| s.dj.banter_mark)
     }
+
+    /// `pa_rider_line(sound, 0, 1, view)` for a world trigger's id 77
+    /// (`wtrig_info_special` `0x2B6278`): the PA on the focused rider
+    /// (you, racer 0) and its place in the race; false when channel 0
+    /// speaks. Without the speech's data, taken.
+    pub fn pa_trigger_line(&mut self, ride: &Ride) -> bool {
+        let Some(sp) = self.speech.as_mut() else { return true };
+        let Some(you) = ride.race.racers.first() else { return true };
+        let setup = ride.audio_setup();
+        let rider = Speaker { index: 0, character: you.board.character, variant: 0, local: true, focused: true, finished: you.board.finished, near: true };
+        let who = speech::PaRider::Focus {
+            rider,
+            place: you.place as i32,
+            race_like: matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5),
+            game_mode_4: setup.game_mode == 4,
+        };
+        let stream = self.deck.lock().map(|d| d.state()).unwrap_or_default();
+        sp.pa_rider_line(who, true, setup.event_type, &stream, self.ticks as u32) != speech::PaTook::Refused
+    }
 }
 
 pub struct SpeechPlugin;
@@ -268,7 +287,7 @@ impl Plugin for SpeechPlugin {
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_load)
             .add_systems(Update, fe_tick.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))
-            .add_systems(FixedUpdate, (load_grunts, tick).chain().after(crate::ride_sound::tick).after(crate::race_music::tick));
+            .add_systems(FixedUpdate, (load_grunts, tick).chain().after(crate::ride_sound::tick).after(crate::race_music::tick).after(crate::world_sound::tick));
     }
 }
 
@@ -615,8 +634,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             if sp.pa_finish_line(&speaker(0), place, setup.event_type, now) {
                 timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, 0, 0);
             }
-        } else {
-            sp.pa_rider_line(&speaker(0), place, setup.event_type, now);
+        } else if let speech::PaTook::PlaceTimer(k) = sp.pa_rider_line(speech::PaRider::Given { rider: speaker(0), place }, false, setup.event_type, &stream, now) {
+            timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, k as i32, 0);
         }
     }
     // The place-line timers run out (`rider_place_line_timer`): the rider

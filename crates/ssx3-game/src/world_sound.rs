@@ -270,6 +270,9 @@ struct Out<'a, 'w, 's> {
     anticipation: [usize; 2],
     /// The sound object's generator (`rand_clock`).
     clock: &'a mut ssx3_script::rand::Rand,
+    /// The speech's half of the sound object and the race, for id 77's
+    /// PA line.
+    pa: Option<(&'a mut crate::speech::RaceSpeech, &'a Ride)>,
 }
 
 impl<'w, 's> Out<'_, 'w, 's> {
@@ -346,9 +349,9 @@ impl Player for Out<'_, '_, '_> {
     }
 
     fn pa_line(&mut self, _view: usize) -> bool {
-        // The PA's rider line isn't ported (`docs/deviations.md`): taken as
-        // said.
-        true
+        // `pa_rider_line(sound, 0, 1, view)`: the focused rider (the view
+        // only picks it, and the port's focus is you).
+        self.pa.as_mut().is_none_or(|(s, ride)| s.pa_trigger_line(ride))
     }
 
     fn focus_view(&self) -> usize {
@@ -452,7 +455,7 @@ fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, mut ws: ResMut<
 
 /// Run after the race's sounds (`crate::ride_sound::tick`).
 #[allow(clippy::too_many_arguments)]
-fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, mut scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, timers: Res<crate::audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, mut scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, timers: Res<crate::audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>, mut speech: Option<ResMut<crate::speech::RaceSpeech>>) {
     let (Some(ride), Some(triggers)) = (ride, triggers) else { return };
     let Some(infos) = triggers.infos.as_ref() else { return };
     let Some(cam) = ride.camera.as_ref() else { return };
@@ -552,6 +555,7 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         sequences: &mut ws.sequences,
         anticipation,
         clock: &mut clock.0,
+        pa: speech.as_deref_mut().map(|s| (s, &*ride)),
     };
     // A race begun (the GameModule's enter, `wtrig_reset`).
     if ride.is_added() {

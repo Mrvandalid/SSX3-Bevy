@@ -355,6 +355,29 @@ impl Speaker {
     }
 }
 
+/// Whom `pa_rider_line` speaks of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PaRider {
+    /// A rider given, with its result's place (`[0x536130]`).
+    Given { rider: Speaker, place: i32 },
+    /// None given (id 77): the focused rider and its place in the race
+    /// (`Rider+0xEC`); whether the event is race-like (`0x2A3DA0`) and
+    /// game mode 4 (`0x2A3D68`).
+    Focus { rider: Speaker, place: i32, race_like: bool, game_mode_4: bool },
+}
+
+/// What `pa_rider_line` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaTook {
+    /// Channel 0 was busy and the caller asked to check (0).
+    Refused,
+    /// Said, or nothing to say (1).
+    Taken,
+    /// The rider's place-line timer (1000 ms, record `0x4A3080`) for this
+    /// rider (1).
+    PlaceTimer(usize),
+}
+
 /// One entry of the anti-repeat list (`speech_queue` `0x2B1180`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Entry {
@@ -618,19 +641,38 @@ impl Speech {
         self.line(0x20B9, Some(r.index), r.character as i32, &[speaker_code(r.character, r.variant), second], now);
     }
 
-    /// `pa_rider_line` (`0x2A31F8(sound, rider, check, view)`) for a rider
-    /// given (the finish's, `check` 0): outside the rival challenges' timer
-    /// (as [`Speech::pa_finish_line`]) and event types 6–11, in the normal
-    /// outfit: `0x20C4` [language, the name code, [`pa_place_code`]] at
-    /// speaker 11. (Without a rider, a world trigger's id 77, it would
-    /// take the focused rider in a race-like event outside game mode 4,
-    /// with its own place's code, and refuse when `check` finds channel 0
-    /// busy; not ported, [`crate::wtrig`]'s `pa_line`.)
-    pub fn pa_rider_line(&mut self, r: &Speaker, place: i32, event_type: u8, now: u32) {
-        if matches!(event_type, 4..=11) || r.variant != 0 {
-            return;
+    /// `pa_rider_line` (`0x2A31F8(sound, rider, check, view)`): a rider
+    /// given (the finish's) in the rival challenges (event types 4, 5,
+    /// `0x2A3F70`) asks for a 1000 ms timer (record `0x4A3080`) that has
+    /// the rider say [`Speech::rider_place_line`]. Otherwise, outside event
+    /// types 6–11: refused when `check` finds channel 0 busy; with no
+    /// rider (a world trigger's id 77) nothing outside a race-like event or
+    /// in game mode 4, else the focused rider with its place in the race
+    /// (`Rider+0xEC`, 0 first: 0–5 → 1, 2, 4, 8, 0x10, 0x200, else 0) for
+    /// the place code; a rider given has [`pa_place_code`] of its result.
+    /// In the normal outfit (`0x123168`): `0x20C4` [language, the name
+    /// code, the place code] at speaker 11.
+    pub fn pa_rider_line(&mut self, who: PaRider, check: bool, event_type: u8, stream: &StreamState, now: u32) -> PaTook {
+        if let PaRider::Given { rider, .. } = who
+            && matches!(event_type, 4 | 5)
+        {
+            return PaTook::PlaceTimer(rider.index);
         }
-        self.line(0x20C4, None, speaker::PA, &[ENGLISH, name_code(r.character, r.variant), pa_place_code(place)], now);
+        if (6..=11).contains(&event_type) {
+            return PaTook::Taken;
+        }
+        if check && !stream.idle() {
+            return PaTook::Refused;
+        }
+        let (r, code) = match who {
+            PaRider::Given { rider, place } => (rider, pa_place_code(place)),
+            PaRider::Focus { race_like, game_mode_4, .. } if !race_like || game_mode_4 => return PaTook::Taken,
+            PaRider::Focus { rider, place, .. } => (rider, if (0..6).contains(&place) { pa_place_code(place) } else { 0 }),
+        };
+        if r.variant == 0 {
+            self.line(0x20C4, None, speaker::PA, &[ENGLISH, name_code(r.character, r.variant), code], now);
+        }
+        PaTook::Taken
     }
 
     /// `speech_takeoff_line` (`0x29F9F0`, from `takeoff_cue` once the
@@ -1419,9 +1461,22 @@ mod tests {
         s.pa_finish_line(&r, 5, 0, 10);
         s.pa_finish_line(&Speaker { variant: 14, ..r }, 0, 0, 10);
         s.pa_finish_line(&r, 0, 4, 10);
-        s.pa_rider_line(&r, 2, 0, 10);
-        s.pa_rider_line(&r, 2, 7, 10);
+        let idle = StreamState::default();
+        assert_eq!(s.pa_rider_line(PaRider::Given { rider: r, place: 2 }, false, 0, &idle, 10), PaTook::Taken);
+        assert_eq!(s.pa_rider_line(PaRider::Given { rider: r, place: 2 }, false, 7, &idle, 10), PaTook::Taken);
+        assert_eq!(s.pa_rider_line(PaRider::Given { rider: r, place: 2 }, false, 5, &idle, 10), PaTook::PlaceTimer(0));
         assert_eq!(said(&mut s), ["0x20c5 [1, 80, 200]", "0x20c4 [1, 80, 4]"]);
+        // Id 77: the focus with its place in the race (7th: code 0), only
+        // in a race-like event outside game mode 4, refused while channel
+        // 0 speaks when checking.
+        let focus = |place, race_like, game_mode_4| PaRider::Focus { rider: r, place, race_like, game_mode_4 };
+        let busy = StreamState { queued: true, ..idle };
+        let mut s = bare();
+        assert_eq!(s.pa_rider_line(focus(1, true, false), true, 0, &busy, 10), PaTook::Refused);
+        assert_eq!(s.pa_rider_line(focus(1, false, false), true, 0, &idle, 10), PaTook::Taken);
+        assert_eq!(s.pa_rider_line(focus(1, true, true), true, 0, &idle, 10), PaTook::Taken);
+        assert_eq!(s.pa_rider_line(focus(6, true, false), true, 5, &idle, 10), PaTook::Taken);
+        assert_eq!(said(&mut s), ["0x20c4 [1, 80, 0]"]);
         assert_eq!((pa_place_code(0), pa_place_code(9), pa_place_code(10), pa_place_code(-1)), (1, 0x200, 0, 0));
     }
 
