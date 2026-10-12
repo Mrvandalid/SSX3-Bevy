@@ -23,6 +23,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [nis.md](nis.md): the cinematics as they play: the players and their queues, the sequences and their tracks, the objects that bind to them, the script cameras and their places, the director, the cue lists; the race's intro.
 - [gameflow.md](gameflow.md): game flow, saves and the Luno VM's set-up: the race's sixteen states, the start and the finish, pausing, the memory card and the saves' layout, the native table.
 - [gameflow-2.md](gameflow-2.md): game flow `0x22C000`–`0x23C000` read in full (2026-10-12): the race states, the GameModule and the handlers.
+- [luno-2.md](luno-2.md): the Luno VM `0x220000`–`0x22C000` read in full (2026-10-12): its tables, values and natives' plumbing.
 - [main.md](main.md): the program's top: start-up, the 60 Hz tick, the main loop, the modes, the GameModule's tick, the riders' tick.
 - [anim.md](anim.md): the animation system (controllers, layers, blending, the anim database).
 - [rider.md](rider.md): the rider object: setup, per-frame update, pose, IK.
