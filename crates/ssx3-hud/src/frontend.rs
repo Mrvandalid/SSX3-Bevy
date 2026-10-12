@@ -1436,6 +1436,10 @@ impl Frontend {
             // option (`0x441714`, option 7) shut; the music's screen 1 (not
             // ported); no question asked.
             Kind::Lodge { .. } => {
+                // `fe_lodge_new` (`0x1F3748`, as the state is made): player
+                // 0's pads, and the lodge's own, slot 0's pad alone
+                // (`newplayer_pad`, `fe_custom_set_pads(…, 0, 1 << pad)`).
+                self.core.player_pads[0] = 1 << (self.core.setup.pads[0] & 7);
                 s.kind = Kind::Lodge { answered: false, asking: 0x12, yes: false };
                 self.load(ctx, s, "28lodge", true);
             }
@@ -2197,11 +2201,9 @@ impl Frontend {
             return;
         }
         // `uistate_input` (`0x39E060`) for each of pads 0 and 1 in turn: a
-        // button on a pad the state listens to (its `+0x15`, a bit a pad)
-        // goes to the state, with that pad as its `+0x14`, and the first
-        // pad heard ends the input. The character select listens to the
-        // pads no earlier player took (`fe_charselect_new` `0x181100`); the
-        // port's other states hear both pads together.
+        // button on a pad the state listens to (its `+0x15`, a bit a pad,
+        // [`Core::pad_mask`]) goes to the state, with that pad as its
+        // `+0x14`, and the first pad heard ends the input.
         // Before it, the rider views' poses: `fe_charselect_update`
         // (`0x181490`) and `fe_ubertrick_update` (`0x184CD0`).
         match &s.kind {
@@ -2209,10 +2211,8 @@ impl Frontend {
             Kind::UberTricks(u) => self.core.views.uber_update(u.player),
             _ => {}
         }
-        match (&s.kind, self.core.pad_inputs) {
-            (Kind::CharSelect { player }, Some(pads)) => {
-                let taken = self.core.player_pads[..usize::from(*player).min(2)].iter().fold(0, |m, &p| m | p);
-                let listens = !taken;
+        match (self.core.pad_mask(&s.kind), self.core.pad_inputs) {
+            (Some(listens), Some(pads)) => {
                 if let Some(p) = (0..2u8).find(|&p| listens >> p & 1 != 0 && pads[usize::from(p)] != ui::Input::default()) {
                     self.core.input_pad = Some(p);
                     self.input(ctx, s, &pads[usize::from(p)]);
@@ -2579,6 +2579,38 @@ enum Next {
 }
 
 impl Core {
+    /// The pads a state listens to (its `+0x15`: `uistate_new` leaves 0xF,
+    /// every pad, and these constructors set it). The character select
+    /// (`fe_charselect_new` `0x181100`) every pad no earlier player took;
+    /// a player's own states that player's pads (`fe_custom_pads`
+    /// `0x1A1D08` of the slot they're made for): the character setup
+    /// (`0x182930`), the rider details (`0x1832A8`), the uber tricks
+    /// (`0x183B08`), the bio (`0x190890`), the audio options (`0x196028`),
+    /// the radio (`0x196BC8`), the shop (`0x198DF0`), the gallery
+    /// (`0x1CEEE8`), the rooms (`0x1D26C0`, `0x1D37C8`, `0x1D42B0`,
+    /// `0x1D4C10`), the cheat character select (`0x182290`); the rules
+    /// (`0x191398`) and the lodge (`0x1F3748`) player 0's; the profile screen (`0x18ECD8`) the pads it
+    /// is made with. None: every pad (0xF).
+    fn pad_mask(&self, kind: &Kind) -> Option<u8> {
+        let pads = |player: u8| self.player_pads[usize::from(player).min(1)];
+        Some(match kind {
+            Kind::CharSelect { player } => !self.player_pads[..usize::from(*player).min(2)].iter().fold(0, |m, &p| m | p),
+            Kind::CharSetup { player } | Kind::RiderDetail { player, .. } | Kind::RewardsRoom { player } | Kind::Audio { player, .. } => pads(*player),
+            Kind::UberTricks(u) => pads(u.player),
+            Kind::Bio(b) => pads(b.player),
+            Kind::Radio(r) => pads(r.player),
+            Kind::CharEquip(e) => pads(e.player),
+            Kind::Gallery(g) => pads(g.player),
+            Kind::Mountain(m) => pads(m.player),
+            Kind::PeakRoom(p) => pads(p.player),
+            Kind::TrophyRoom(t) => pads(t.player),
+            Kind::CheatChar(c) => pads(c.player),
+            Kind::Rules { .. } | Kind::Lodge { .. } => pads(0),
+            Kind::ProfileLoad(p) => p.pads,
+            _ => return None,
+        })
+    }
+
     /// `fe_flow_next` (`0x1A0868`) on this path: the state to show next by
     /// the state's id and the choice.
     fn flow_next(&mut self, from: &Kind, choice: u32) -> Next {
@@ -5188,7 +5220,12 @@ mod tests {
         }
         run(&mut f, 120, Input::default());
         assert_eq!(f.setup_now().pads, [0, 1]);
+        // Player 2's character setup hears its own pad alone
+        // (`fe_custom_pads`).
         run(&mut f, 120, press(true, None));
+        assert_eq!(f.top(), Some(id::CHAR_SETUP));
+        pad(&mut f, 1, press(true, None));
+        run(&mut f, 90, Input::default());
         assert_eq!(f.top(), Some(id::EVENT_SELECT));
         // Peak 1, Race, Snow Jam (as in Quick Play).
         run(&mut f, 30, press(true, None));
