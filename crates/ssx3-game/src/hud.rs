@@ -1748,6 +1748,10 @@ fn draw(
             items.extend(hud.hud.draw_views(&hud.assets, &r, &views, ssx3_hud::draw::Options::from_word(career.options)).into_iter().map(Item::Quad));
         }
         items.extend(out.items);
+        // The loading text over it all (`loadtext_draw`, after the UI
+        // engine's draw, through its own viewport over the whole frame).
+        let loading = hud.strings.get(ssx3_formats::lui::name_hash("kT_ovrcmnloading")).unwrap_or_default();
+        items.extend(hud.flow.loadtext.draw(&hud.assets.fefont, loading).into_iter().map(Item::Quad));
     }
     let mut quads = Vec::new();
     let mut prims = Vec::new();

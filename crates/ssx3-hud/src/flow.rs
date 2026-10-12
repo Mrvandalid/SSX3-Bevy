@@ -319,6 +319,9 @@ pub struct Flow {
     pub watching: bool,
     /// A replay plays, as the race's status last said ([`Status::replay`]).
     replay: bool,
+    /// The loading text (the GameModule's `+0x94`), which the states want
+    /// by their bits ([`crate::loadtext`]).
+    pub loadtext: crate::loadtext::LoadText,
 }
 
 impl Default for Flow {
@@ -371,7 +374,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new(), watching: false, replay: false }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new(), watching: false, replay: false, loadtext: Default::default() }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
@@ -568,6 +571,8 @@ impl Flow {
             return;
         }
         self.overlays.tick(ctx, input);
+        // `ov_pulse_tick` (`0x1F31D0`), beside the overlays'.
+        self.loadtext.tick();
         // The front end's async loader, which `gamemodule_tick` runs near
         // its end too (`fe_async_tick` at `0x230E50`): the map's picture.
         self.overlays.textures.tick();
@@ -845,6 +850,7 @@ impl Flow {
             // without the start transition's fade in (`0x278C90` with 0, 1).
             10 => {
                 self.start_flight = nis.in_flight();
+                self.loadtext.hide(0);
                 // World Circuit: with the back country's intro (`+0x14`)
                 // channel 1 started with its start transition
                 // (`nis_play(1, 1, 0)`).
@@ -864,6 +870,7 @@ impl Flow {
             // the gate's alone (`0x278DC8`, `0x27A820`, `0x278C60`).
             1 => {
                 self.phase = 0;
+                self.loadtext.hide(0);
                 let intro = match param {
                     1 if self.overlays.info.kind != 4 => Some(0),
                     2 => Some(1),
@@ -916,6 +923,7 @@ impl Flow {
                 nis.stop(0);
                 self.phase = 0;
                 self.timer = FINISH_WAIT;
+                self.loadtext.show(4);
             }
             // `gamestate_results_enter` (`0x236C78`): the cinematic stopped,
             // the event's results screen.
@@ -1008,6 +1016,7 @@ impl Flow {
     /// 17).
     pub fn watch_replay(&mut self) {
         self.watching = true;
+        self.loadtext.hide(0);
         self.overlays.open(0x11);
     }
 
@@ -1066,6 +1075,11 @@ impl Flow {
             // gate (situation 5). Before phase 3 a cinematic at its end
             // waits (paused), after it goes on.
             1 => {
+                if self.phase < 3 {
+                    self.loadtext.show(2);
+                } else {
+                    self.loadtext.hide(2);
+                }
                 if self.phase < 3 {
                     if nis.status(0) == 4 {
                         nis.pause(0, true);
@@ -1231,7 +1245,7 @@ impl Flow {
             }
             // Parameter 0 goes on (state 4). Else on channel 1's first
             // entry: the transition (0xD, 0x13) sets the loading text's bit
-            // 0 (not drawn by the port) and waits; the flight (0xE, 0x14)
+            // 0 and waits; the flight (0xE, 0x14)
             // with `+0x08` set streams the event in (`+0x1C` cleared,
             // [`Event::StreamEvent`]) and goes to phase 3, else sets
             // `+0x08` and `+0x1C` and streams on the next tick.
@@ -1241,7 +1255,11 @@ impl Flow {
                     self.request = Some((self.next, self.next_param));
                     return;
                 }
-                if !matches!(nis.situation(1, 0), 0xE | 0x14) {
+                let situation = nis.situation(1, 0);
+                if matches!(situation, 0xD | 0x13) {
+                    self.loadtext.show(0);
+                }
+                if !matches!(situation, 0xE | 0x14) {
                     return;
                 }
                 if !self.done {
@@ -1318,6 +1336,7 @@ impl Flow {
             1 => {
                 if nis.load_state(0) != 1 {
                     self.overlays.finish_message(1);
+                    self.loadtext.hide(4);
                     self.phase = 2;
                 }
             }
