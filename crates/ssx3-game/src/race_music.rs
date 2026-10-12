@@ -548,7 +548,12 @@ pub struct RaceMusicPlugin;
 
 impl Plugin for RaceMusicPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<MusicSource>().add_systems(OnEnter(crate::mode::AppState::Race), load).add_systems(FixedUpdate, (tick.after(crate::ride_sound::tick).before(crate::hud::tick), flow_tick.after(crate::hud::tick)));
+        app.add_audio_source::<MusicSource>()
+            .add_systems(OnEnter(crate::mode::AppState::Race), load)
+            .add_systems(FixedUpdate, (tick.after(crate::ride_sound::tick).before(crate::hud::tick), flow_tick.after(crate::hud::tick)))
+            .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_enter.after(crate::audio::fe_enter))
+            .add_systems(OnExit(crate::mode::AppState::FrontEnd), fe_leave)
+            .add_systems(Update, fe_tick.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)));
     }
 }
 
@@ -564,24 +569,7 @@ pub fn front_end_songs(args: &Args) -> Vec<ssx3_hud::radio::Song> {
 /// Reads `MUSIC.INF`, `PLAYLIST.INF` and every song's map, and starts the
 /// deck's stream.
 fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>) {
-    let extracted = audio::extracted(&args).to_path_buf();
-    let music_inf = audio::config(&args, "MUSIC.INF");
-    let playlist_inf = audio::config(&args, "PLAYLIST.INF");
-    let dirs = ["DATA/AUDIO/MUSIC.BIG/data/audio", "DATA/AUDIO/MUSIC2.BIG/data/audio"].map(|d| extracted.join(d));
-    let songs = ssx3_audio::music::load_songs(&music_inf);
-    let mut maps = HashMap::new();
-    let mut folders = HashMap::new();
-    for (i, s) in songs.iter().enumerate() {
-        let Some(path) = dirs.iter().find_map(|d| find(d, &s.path_data)) else { continue };
-        let Some(map) = std::fs::read(&path).ok().and_then(|d| path_map::parse(&d).ok()) else { continue };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        folders.insert(i, (path.parent().map(Path::to_path_buf).unwrap_or_default(), name));
-        maps.insert(i, map);
-    }
-    let audible = args.screenshot.is_none() && folders.values().any(|(d, m)| d.join(format!("{m}.1.wav")).is_file());
-    let music = (!songs.is_empty()).then(|| Music::new(&music_inf, &playlist_inf, maps, Setup::default()));
-    let songs = music.as_ref().map(|m| m.songs.clone()).unwrap_or_default();
-    info!("music: {} songs, {} maps{}", songs.len(), folders.len(), if audible { "" } else { " (silent: no converted music or no output)" });
+    let (music, songs, folders, audible) = open(&args);
     let deck = Arc::new(Mutex::new(Deck::default()));
     if audible {
         let handle = sources.add(MusicSource(deck.clone()));
@@ -616,6 +604,167 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         nis_playing: false,
         mountain_end: false,
     });
+}
+
+/// The music (`MUSIC.INF`, `PLAYLIST.INF` and every song's map), its songs,
+/// each song's folder and map name, and whether converted audio is there.
+#[allow(clippy::type_complexity)]
+fn open(args: &Args) -> (Option<Music>, Vec<ssx3_audio::music::SongConfig>, HashMap<usize, (PathBuf, String)>, bool) {
+    let extracted = audio::extracted(args).to_path_buf();
+    let music_inf = audio::config(args, "MUSIC.INF");
+    let playlist_inf = audio::config(args, "PLAYLIST.INF");
+    let dirs = ["DATA/AUDIO/MUSIC.BIG/data/audio", "DATA/AUDIO/MUSIC2.BIG/data/audio"].map(|d| extracted.join(d));
+    let songs = ssx3_audio::music::load_songs(&music_inf);
+    let mut maps = HashMap::new();
+    let mut folders = HashMap::new();
+    for (i, s) in songs.iter().enumerate() {
+        let Some(path) = dirs.iter().find_map(|d| find(d, &s.path_data)) else { continue };
+        let Some(map) = std::fs::read(&path).ok().and_then(|d| path_map::parse(&d).ok()) else { continue };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        folders.insert(i, (path.parent().map(Path::to_path_buf).unwrap_or_default(), name));
+        maps.insert(i, map);
+    }
+    let audible = args.screenshot.is_none() && folders.values().any(|(d, m)| d.join(format!("{m}.1.wav")).is_file());
+    let music = (!songs.is_empty()).then(|| Music::new(&music_inf, &playlist_inf, maps, Setup::default()));
+    let songs = music.as_ref().map(|m| m.songs.clone()).unwrap_or_default();
+    info!("music: {} songs, {} maps{}", songs.len(), folders.len(), if audible { "" } else { " (silent: no converted music or no output)" });
+    (music, songs, folders, audible)
+}
+
+/// The front end's music (`audio_fe_enter` `0x285CD8` to `audio_fe_leave`
+/// `0x285F28`): the sound object's player with `charsel`, cued by the
+/// states' screens, on a deck of its own.
+#[derive(Resource)]
+pub struct FeMusic {
+    music: Option<Music>,
+    songs: Vec<ssx3_audio::music::SongConfig>,
+    deck: Arc<Mutex<Deck>>,
+    player: Option<Entity>,
+    files: SongFiles,
+    folders: HashMap<usize, (PathBuf, String)>,
+    volumes: [u8; 2],
+    shot_end: u32,
+    audible: bool,
+    /// PATH's clock: the front end's ticks since its enter, and the last
+    /// of them run.
+    ticks: u64,
+    seen: u32,
+    /// The music paused for a movie (`femodule_tick`'s, or the movie
+    /// player's: `fe_movie_play` `0x1D2630` to `fe_movie_finish`
+    /// `0x1D2680`).
+    paused: bool,
+    pub video: bool,
+    /// The radio mode as the front end entered (`+0x6090`).
+    radio_at_enter: u32,
+}
+
+/// `audio_fe_enter`'s music: `charsel` started, its tag 0x12D, the last
+/// screen 10. (The last enter's deck, faded out as it left, let go.)
+fn fe_enter(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>, old: Option<Res<FeMusic>>, mut clock: ResMut<crate::rand_clock::RandClock>, mixer: Res<Mixer>, career: Res<crate::save::Career>) {
+    if let Some(e) = old.and_then(|o| o.player) {
+        commands.entity(e).despawn();
+    }
+    let (music, songs, folders, audible) = open(&args);
+    let Some(mut music) = music else {
+        commands.remove_resource::<FeMusic>();
+        return;
+    };
+    let deck = Arc::new(Mutex::new(Deck::default()));
+    let player = audible.then(|| commands.spawn((AudioPlayer(sources.add(MusicSource(deck.clone()))), PlaybackSettings::ONCE)).id());
+    let mut fe = FeMusic { music: None, songs, deck, player, files: SongFiles::default(), folders, volumes: [127, 127], shot_end: 0, audible, ticks: 0, seen: 0, paused: false, video: false, radio_at_enter: career.radio_mode };
+    {
+        let deck = fe.deck.clone();
+        let mut deck = deck.lock().expect("deck");
+        let mut io = fe.io(&mut deck, LEVEL * f32::from(mixer.0.master()) / 127.0);
+        music.fe_enter(&mut || clock.draw(), &mut io);
+    }
+    fe.music = Some(music);
+    commands.insert_resource(fe);
+}
+
+/// `audio_fe_leave`'s music: stopped with the radio off (mode 2, now or as
+/// the front end entered), else
+/// faded out over 1 s (the deck plays the fade out as the race loads).
+fn fe_leave(fe: Option<ResMut<FeMusic>>, career: Res<crate::save::Career>, mixer: Res<Mixer>) {
+    let Some(mut fe) = fe else { return };
+    let fe = &mut *fe;
+    let deck = fe.deck.clone();
+    let mut deck = deck.lock().expect("deck");
+    let Some(mut music) = fe.music.take() else { return };
+    let off = career.radio_mode == 2 || fe.radio_at_enter == 2;
+    let mut io = fe.io(&mut deck, LEVEL * f32::from(mixer.0.master()) / 127.0);
+    music.fe_leave(off, &mut io);
+    fe.music = Some(music);
+}
+
+impl FeMusic {
+    /// `music_preview` (`0x2B46A0`) on the song.
+    pub fn preview(&mut self, song: usize) {
+        if let Some(m) = self.music.as_mut() {
+            m.preview(song);
+        }
+    }
+
+    /// `music_event` (the listener's `+0x1C`, `0x28F050`).
+    pub fn event(&mut self, n: i32) {
+        if let Some(m) = self.music.as_mut() {
+            m.event(n);
+        }
+    }
+
+    fn io<'a>(&'a mut self, deck: &'a mut Deck, master: f32) -> Io<'a> {
+        let now = (self.ticks * 1000 / 60) as u32 + 1000;
+        Io { deck, files: &mut self.files, volumes: &mut self.volumes, shot_end: &mut self.shot_end, now, master, folders: &self.folders, songs: &self.songs, audible: self.audible }
+    }
+}
+
+/// The front end's music each frame, after its tick: the movies' pause
+/// (`femodule_tick`: paused as a movie starts, resumed once none is
+/// pending), the screens' cues (`fe_music_screen`), PATH's service on the
+/// front end's ticks, then the audio frame (the front end's draw calls
+/// `audio_tick` once a drawn frame: the song's tick and the mix's ramps).
+fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, music: Option<ResMut<FeMusic>>, mut mixer: ResMut<Mixer>) {
+    let (Some(mut fe), Some(mut m)) = (fe, music) else { return };
+    let m = &mut *m;
+    let deck = m.deck.clone();
+    let mut deck = deck.lock().expect("deck");
+    let Some(mut music) = m.music.take() else { return };
+    let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
+    let paused = fe.movie_covers() || m.video;
+    if paused != m.paused {
+        m.paused = paused;
+        let mut io = m.io(&mut deck, master);
+        music.set_paused(paused, &mut io);
+    }
+    for screen in fe.fe.take_music_screens() {
+        music.fe_screen(screen);
+    }
+    let ticks = fe.ticks;
+    while m.seen < ticks {
+        m.seen += 1;
+        m.ticks += 1;
+        let main = m.ticks % 5 == 0;
+        let mut io = m.io(&mut deck, master);
+        if main {
+            music.service(io.now, Pass::Main, &mut io);
+        }
+        music.service(io.now, Pass::Driver, &mut io);
+    }
+    let mut io = m.io(&mut deck, master);
+    music.fe_frame(&mut mixer.0, &mut io);
+    if !m.audible {
+        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
+        deck.render(&mut scratch);
+    }
+    music.started.clear();
+    if audio::log_on() {
+        for l in music.log.drain(..) {
+            info!("front end music: {l}");
+        }
+    } else {
+        music.log.clear();
+    }
+    m.music = Some(music);
 }
 
 /// Each race tick, after the sounds: the race's enter, its music events,

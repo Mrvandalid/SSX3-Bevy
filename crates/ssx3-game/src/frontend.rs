@@ -96,6 +96,14 @@ pub(crate) struct Fe {
     video: Option<crate::movie::Movie>,
 }
 
+impl Fe {
+    /// A movie of the FEModule's plays or is pending (`crate::movie::Boot`),
+    /// which holds the front end's music paused.
+    pub(crate) fn movie_covers(&self) -> bool {
+        self.boot.covers()
+    }
+}
+
 #[derive(Component)]
 struct FeCamera;
 
@@ -397,6 +405,7 @@ fn tick(
     mut sources: ResMut<Assets<crate::movie::MovieSource>>,
     mut next: ResMut<NextState<crate::mode::AppState>>,
     mut career: ResMut<crate::save::Career>,
+    mut fe_music: Option<ResMut<crate::race_music::FeMusic>>,
 ) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
@@ -539,7 +548,8 @@ fn tick(
                 // `docs/deviations.md`).
                 Request::Cheat { player: 0, id } => career.cheat_character = id,
                 // The audio options' mode for the character, and the sound
-                // object's (its music isn't playing in the front end).
+                // object's (`music_set_radio_mode` outside a race only keeps
+                // it; `charsel` plays on).
                 Request::RadioMode { player: 0, mode } => {
                     let name = career.slot_name(&fe.strings, 0);
                     let c = usize::from(fe.fe.setup_now().characters[0]);
@@ -575,9 +585,11 @@ fn tick(
                 }
                 // The movie player's setup (`fe_movie_play`): a gallery's
                 // video (`data/movies/intro.mpc`, `mtnalive.mpc`) or a bonus
-                // trailer, with no separate audio (the front end has no
-                // music to pause).
+                // trailer, with no separate audio; the music paused.
                 Request::Video(file) => {
+                    if let Some(m) = fe_music.as_deref_mut() {
+                        m.video = true;
+                    }
                     if let Some(v) = fe.video.take() {
                         v.stop(&mut commands);
                     }
@@ -585,8 +597,12 @@ fn tick(
                     let now_ms = i64::from(fe.ticks) * 1000 / 60;
                     fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &mut sources);
                 }
-                // `fe_movie_finish` and the exit: the player stopped.
+                // `fe_movie_finish` and the exit: the player stopped, the
+                // music resumed.
                 Request::VideoEnd => {
+                    if let Some(m) = fe_music.as_deref_mut() {
+                        m.video = false;
+                    }
                     if let Some(v) = fe.video.take() {
                         v.stop(&mut commands);
                     }
@@ -598,7 +614,18 @@ fn tick(
                     career.set_tricks(&name, usize::from(character), &records);
                     career.set_purchase(&name, usize::from(character), money, None);
                 }
-                Request::SongPreview(song) => info!("the front end: song {song}'s preview asked for (the front end's music isn't ported)"),
+                // The radio's preview (`music_preview`) and its Back's
+                // event, on the front end's music.
+                Request::SongPreview(song) => {
+                    if let Some(m) = fe_music.as_deref_mut() {
+                        m.preview(song);
+                    }
+                }
+                Request::MusicEvent(n) => {
+                    if let Some(m) = fe_music.as_deref_mut() {
+                        m.event(n);
+                    }
+                }
                 // The memory card screens' work on the card file, and the
                 // front end's view of the career after it.
                 Request::Card(job) => {

@@ -134,7 +134,7 @@ impl CareerStats {
     /// `fe_careerstats_setup` (`0x1F5550`, after `35car_stat` is loaded
     /// with its thread 0): every field cleared (the page, the scrolls, the
     /// counts), the counts made (`0x1F6F78`), the page's groups shown
-    /// (`0x1F5A80`); the music's screen 8 (`fe_music_screen`, not ported).
+    /// (`0x1F5A80`); the music's screen 8 (`fe_music_screen`, the front end's setup).
     pub fn setup(&mut self, screen: &mut Screen) {
         let (stats, combos) = (std::mem::take(&mut self.stats), std::mem::take(&mut self.combos));
         *self = CareerStats::new(self.player, self.character, stats, combos);

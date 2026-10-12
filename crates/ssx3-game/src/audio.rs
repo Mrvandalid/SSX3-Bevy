@@ -1310,8 +1310,8 @@ const FE_BANK: &str = "SSX3Menu.bnk";
 
 /// `audio_fe_enter` (`0x285CD8`)'s sounds: the front end's trims (set 0)
 /// under the options' levels, and bank 0 from `[FE]` (`SSX3Menu.bnk`).
-/// (Its song, `charsel`, isn't played.)
-fn fe_enter(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mixer>, career: Res<crate::save::Career>) {
+/// (Its song, `charsel`, is `crate::race_music`'s, after this.)
+pub(crate) fn fe_enter(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mixer>, career: Res<crate::save::Career>) {
     mixer.0 = Mix::front_end();
     mixer.0.apply_options(career.options, career.radio_mode);
     if args.screenshot.is_some() {

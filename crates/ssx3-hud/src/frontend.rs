@@ -313,6 +313,9 @@ pub enum Request {
     /// The radio's preview of a song (`music_preview`, `0x2B46A0`; the
     /// front end's music isn't ported).
     SongPreview(usize),
+    /// A music event (`music_event`, the sound object's listener `+0x1C`):
+    /// the radio's Back after buying sends 10.
+    MusicEvent(i32),
     /// A slot's cheat character chosen (the cheat character select:
     /// `0x1474A8` and NewPlayer's commit; 0 the character's own).
     Cheat { player: u8, id: u32 },
@@ -567,6 +570,9 @@ struct Core {
     ops: Vec<Op>,
     requests: Vec<Request>,
     sounds: Vec<u32>,
+    /// The music's screens the states' setups asked for
+    /// (`fe_music_screen`, `0x28EE68`), since last taken.
+    music_screens: Vec<i32>,
     /// A button this tick on either pad (the title's attract loop).
     any_button: bool,
     /// The map's globals (gp−0xB5C…gp−0xB4C).
@@ -675,6 +681,7 @@ impl Frontend {
             ops: Vec::new(),
             requests: Vec::new(),
             sounds: Vec::new(),
+            music_screens: Vec::new(),
             any_button: false,
             map: eventselect::Globals::default(),
             careers: [eventselect::Career::default(); 10],
@@ -903,6 +910,11 @@ impl Frontend {
     /// The UI sounds played (`FEUISound`), since last taken.
     pub fn take_sounds(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.core.sounds)
+    }
+
+    /// The music's screens asked for (`fe_music_screen`), since last taken.
+    pub fn take_music_screens(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.core.music_screens)
     }
 
     /// The riders' front-end lines asked for since last taken
@@ -1364,10 +1376,11 @@ impl Frontend {
                 self.load(ctx, s, "whitefade", false);
             }
             // `fe_title_setup` (`0x1947B0`): the counter cleared, `06title`
-            // with its thread, the music's screen 0 (not ported).
+            // with its thread, the music's screen 0.
             Kind::Title { .. } => {
                 s.kind = Kind::Title { ticks: 0 };
                 self.load(ctx, s, "06title", true);
+                self.core.music_screens.push(0);
             }
             // `fe_bonus_setup` (`0x195510`): `146Bonusmat` with its thread 0.
             Kind::Bonus => self.load(ctx, s, "146Bonusmat", true),
@@ -1382,6 +1395,7 @@ impl Frontend {
             Kind::MainMenu { .. } => {
                 s.kind = Kind::MainMenu { chosen: false, misc: 0, pads: self.core.pads };
                 self.core.setup.rules = Rules::default();
+                self.core.music_screens.push(1);
                 self.load(ctx, s, "07main_men", true);
             }
             // `fe_rules_setup` (`0x191970`): `11my_rules` with its thread;
@@ -1464,17 +1478,17 @@ impl Frontend {
                 self.core.views.select_setup(player, true);
             }
             // `0x199278`: `12equ_char` with its thread 0; the rider view's
-            // layer, anim and pose, the camera (the music's screen 2 not
-            // ported).
+            // layer, anim and pose, the camera, the music's screen 2.
             Kind::CharEquip(e) => {
                 let player = e.player;
                 self.load(ctx, s, "12equ_char", true);
                 self.core.views.equip_setup(player);
+                self.core.music_screens.push(2);
             }
             // `fe_lodge_setup` (`0x1F37D8`): `28lodge` with its thread 0;
             // the slot's cheat character (`+0x48`); Return to Game's next
-            // option (`0x441714`, option 7) shut; the music's screen 1 (not
-            // ported); no question asked.
+            // option (`0x441714`, option 7) shut; the music's screen 1; no
+            // question asked.
             Kind::Lodge { .. } => {
                 // `fe_lodge_new` (`0x1F3748`, as the state is made): player
                 // 0's pads, and the lodge's own, slot 0's pad alone
@@ -1482,12 +1496,14 @@ impl Frontend {
                 self.core.player_pads[0] = 1 << (self.core.setup.pads[0] & 7);
                 s.kind = Kind::Lodge { answered: false, asking: 0x12, yes: false };
                 self.load(ctx, s, "28lodge", true);
+                self.core.music_screens.push(1);
             }
             // `fe_buyattrib_setup` (`0x1F4878`): `33buyattribs` with its
             // thread 0, the cost, the money and the stats shown; the music's
-            // screen 3 (not ported).
+            // screen 3.
             Kind::BuyAttrib(_) => {
                 self.load(ctx, s, "33buyattribs", true);
+                self.core.music_screens.push(3);
                 if let (Kind::BuyAttrib(b), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
                     b.money = self.core.wardrobe.money_of(b.character);
                     b.setup(screen);
@@ -1508,18 +1524,25 @@ impl Frontend {
                     screen.set_text_raw(k, &name);
                 }
                 // `0x183318`: the rider view as the setup's
-                // (`fe_charsetup_show_rider`); the lodge's shows none.
+                // (`fe_charsetup_show_rider`) and the music's screen 1; the
+                // lodge's (`0x1F4098`) neither.
                 if !lodge {
                     let c = self.core.setup.characters[usize::from(player)];
                     self.core.views.setup_show(player, i32::from(c));
+                    self.core.music_screens.push(1);
                 }
             }
             // The rooms' setups (`0x1D4CA8`, `0x1D29D8`, `0x1D38D8`,
-            // `0x1D43B0`): their screens with their threads 0 (the music's
-            // screens 6 and 7 not ported); the mountain room's numbers.
-            Kind::RewardsRoom { .. } => self.load(ctx, s, "128rewardsroom", true),
+            // `0x1D43B0`): their screens with their threads 0 (the rewards
+            // room's then the music's screen 6, the mountain room's 7); the
+            // mountain room's numbers.
+            Kind::RewardsRoom { .. } => {
+                self.load(ctx, s, "128rewardsroom", true);
+                self.core.music_screens.push(6);
+            }
             Kind::Mountain(_) => {
                 self.load(ctx, s, "125mountainroom", true);
+                self.core.music_screens.push(7);
                 if let (Kind::Mountain(m), Some(screen)) = (&s.kind, s.screens.first_mut()) {
                     m.setup(screen);
                 }
@@ -1529,10 +1552,11 @@ impl Frontend {
             // `0x1CB1E8`: `Fullkeyboard` with its thread 0.
             Kind::Keyboard(..) => self.load(ctx, s, "Fullkeyboard", true),
             // `fe_audioopt_setup` (`0x196180`) in the front end: `140audio`
-            // with its thread 0 (the music's screen 4 not ported); the boxes
-            // and values as the objects are made.
+            // with its thread 0, the music's screen 4; the boxes and values
+            // as the objects are made.
             Kind::Audio { player, may_edit, .. } => {
                 self.load(ctx, s, "140audio", true);
+                self.core.music_screens.push(4);
                 let c = self.core.setup.characters[usize::from(player).min(1)].min(9);
                 let r = &self.core.records[usize::from(c)];
                 if let Some(screen) = s.screens.first_mut() {
@@ -1617,9 +1641,10 @@ impl Frontend {
             // thread 0.
             Kind::Gallery(_) => self.load(ctx, s, "129 rewardgallery", true),
             // `0x184A20`: `66ut_btnmap` with its thread 0; the costs and the
-            // buttons' help hidden.
+            // buttons' help hidden; the music's screen 5.
             Kind::UberTricks(u) => {
                 self.load(ctx, s, "66ut_btnmap", true);
+                self.core.music_screens.push(5);
                 if let (Kind::UberTricks(u), Some(screen)) = (&s.kind, s.screens.first_mut()) {
                     u.setup(screen);
                 }
@@ -1636,9 +1661,11 @@ impl Frontend {
                 }
             }
             // `fe_careerstats_setup` (`0x1F5550`): `35car_stat` with its
-            // thread 0, the counts and the page's groups.
+            // thread 0, the counts and the page's groups; the music's screen
+            // 8.
             Kind::CareerStats(_) => {
                 self.load(ctx, s, "35car_stat", true);
+                self.core.music_screens.push(8);
                 if let (Kind::CareerStats(c), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
                     c.setup(screen);
                 }
@@ -1709,9 +1736,10 @@ impl Frontend {
             // `fe_charsetup_setup` (`0x182998`): `09set_char`; the rider's
             // name (`fe_charsetup_show_rider`, `0x182E28`); the title in
             // Multiplayer; the four options with their values; the GBA
-            // option hidden and passed over.
+            // option hidden and passed over; the music's screen 1.
             Kind::CharSetup { player } => {
                 self.load(ctx, s, "09set_char", true);
+                self.core.music_screens.push(1);
                 // The rider view (`fe_charsetup_show_rider`, then hidden and
                 // asked for the slot's character).
                 let c = self.core.setup.characters[usize::from(player)];
@@ -3868,8 +3896,9 @@ impl FeOwner<'_> {
                 }
             }
             // `fe_radio_event` (`0x197538`): back stores both masks, gives
-            // the sound object the playlist and puts the audio options in
-            // its place (`fe_audioopt_new(…, player, may_buy)`).
+            // the sound object the playlist, with buying sends the music
+            // event 10, and puts the audio options in its place
+            // (`fe_audioopt_new(…, player, may_buy)`).
             Kind::Radio(r) => match r.event(ctx, screen, element, event) {
                 RadioOut::Buy(desc) => {
                     let pads = self.core.custom_pads(r.player);
@@ -3881,6 +3910,9 @@ impl FeOwner<'_> {
                     (rec.songs_owned, rec.songs, rec.playlist) = (r.owned, r.playlist, r.playlist != 0);
                     self.core.wardrobe.money[c] = r.money;
                     self.core.requests.push(Request::Songs { player: r.player, character: r.character, owned: r.owned, playlist: r.playlist, money: r.money });
+                    if r.may_buy {
+                        self.core.requests.push(Request::MusicEvent(10));
+                    }
                     let (player, may_edit) = (r.player, r.may_buy);
                     self.core.ops.push(Op::Replace(Kind::Audio { opts: Box::default(), player, may_edit }));
                 }

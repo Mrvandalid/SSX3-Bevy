@@ -489,8 +489,8 @@ impl Boot {
     }
 
     /// `femodule_tick`'s movie half, after the mode base's tick: with none
-    /// playing and one pending, it starts (the music paused: the front end's
-    /// isn't played); one playing steps, and is stopped at its end or, when
+    /// playing and one pending, it starts (the music paused,
+    /// `race_music::FeMusic`); one playing steps, and is stopped at its end or, when
     /// skippable, by `UIStart` or `UINext` on either pad (`skip`); then the
     /// next tick is skipped (`+0xB5ADC`) and, with none pending, the music
     /// resumes.

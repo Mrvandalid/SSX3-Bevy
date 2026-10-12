@@ -38,6 +38,9 @@ pub struct SongConfig {
     pub lowpass: i32,
     /// ADDTOFE: one of the playlist's.
     pub add_to_fe: bool,
+    /// PREVIEW (−1 by default, `song_config_construct` `0x2B17C0`): the
+    /// event `charsel`'s map plays the song's preview on.
+    pub preview: i32,
     /// The five CATEGORY flags: race, slopestyle, big air, superpipe,
     /// backcountry.
     pub categories: [bool; 5],
@@ -74,6 +77,7 @@ pub fn load_songs(sections: &[Section]) -> Vec<SongConfig> {
                 sed_value: s.int("SEDVALUE").unwrap_or(-1),
                 lowpass: s.int("LOWPASS").unwrap_or(0),
                 add_to_fe: s.int("ADDTOFE").unwrap_or(0) != 0,
+                preview: s.int("PREVIEW").unwrap_or(-1),
                 categories,
                 song_big: s.int("SONGBIG").unwrap_or(1),
                 title: s.get("TITLE").unwrap_or_default().to_string(),
@@ -414,6 +418,8 @@ pub struct Music {
     pub started: Vec<usize>,
     /// What the frame's code asked for, for the log.
     pub log: Vec<String>,
+    /// The front end's last music screen (`fe_music_screen`'s `+0x6290`).
+    pub fe_screen: i32,
 }
 
 impl Music {
@@ -478,6 +484,7 @@ impl Music {
             dj_marks_cleared: false,
             started: Vec::new(),
             log: Vec::new(),
+            fe_screen: 10,
         }
     }
 
@@ -627,6 +634,65 @@ impl Music {
         self.last_cue = -1;
         out.start_song(index);
         self.started.push(index);
+    }
+
+    /// `audio_fe_enter` (`0x285CD8`)'s music: `charsel` played
+    /// (`music_play_named(…, "charsel", 0xC, cat 1's scalar, 1)`), its tag
+    /// 0x12D (`music_set_tag`), the last screen 10 (`+0x6290`).
+    pub fn fe_enter(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.play_named("charsel", draw, out);
+        if let Some(s) = self.song.as_mut() {
+            s.tag = 0x12D;
+        }
+        self.fe_screen = 10;
+    }
+
+    /// `fe_music_screen` (`0x28EE68`), from a front-end state's setup: a
+    /// screen other than the last sends its cue (`music_cue`, the listener's
+    /// `+0x24`): 0 the title's, 0 while no cue has been sent (`+0x534`, the
+    /// player's last cue, −1) and 9 after; 2 and 9 cue 2; 1 and 3–8 their
+    /// own number; another none.
+    pub fn fe_screen(&mut self, screen: i32) {
+        if screen == self.fe_screen {
+            return;
+        }
+        self.fe_screen = screen;
+        let cue = match screen {
+            0 if self.last_cue == -1 => 0,
+            0 => 9,
+            2 | 9 => 2,
+            1..=8 => screen,
+            _ => return,
+        };
+        self.cue(cue);
+    }
+
+    /// `music_preview` (`0x2B46A0`, the radio's Square in the front end):
+    /// a song with a PREVIEW sends it as an event (`music_event`, the
+    /// listener's `+0x1C`).
+    pub fn preview(&mut self, song: usize) {
+        if let Some(p) = self.songs.get(song).map(|s| s.preview).filter(|&p| p >= 0) {
+            self.event(p);
+        }
+    }
+
+    /// `audio_fe_leave` (`0x285F28`)'s music: with the radio off (mode 2,
+    /// `+0x608C` or the mode kept at the enter, `+0x6090`) the song stopped
+    /// (`music_stop`), else faded out over 1 s (`music_fade_out`).
+    pub fn fe_leave(&mut self, radio_off: bool, out: &mut dyn Output) {
+        if radio_off {
+            self.stop(out);
+        } else {
+            self.fade_out(1.0, out);
+        }
+    }
+
+    /// One audio frame in the front end (`audio_tick` with no GameModule,
+    /// audio state 1): the song's tick (in `audio_tick_systems`), then the
+    /// mix's fades and ramps.
+    pub fn fe_frame(&mut self, mix: &mut Mix, out: &mut dyn Output) {
+        self.song_tick(mix, out);
+        mix.tick();
     }
 
     /// `audio_race_leave` (`0x2867A8`)'s music: the song stopped (every
@@ -1782,6 +1848,35 @@ mod tests {
         assert_eq!((m.last_cue, m.cues_on), (10, false));
         m.cue(9);
         assert_eq!(m.last_cue, 10);
+    }
+
+    /// The front end: `charsel` (tag 0x12D); the title's screen 0 cues 0
+    /// while nothing was sent, 9 after; a screen again sends nothing; 2
+    /// and 9 cue 2; leaving fades the song unless the radio is off.
+    #[test]
+    fn the_front_ends_screens() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.fe_enter(&mut || 0, &mut out);
+        assert_eq!((out.started.clone(), m.song.as_ref().map(|s| s.tag)), (vec![4], Some(0x12D)));
+        m.fe_screen(0);
+        assert_eq!(m.last_cue, 0);
+        m.fe_screen(1);
+        m.fe_screen(1);
+        assert_eq!(m.last_cue, 1);
+        m.fe_screen(9);
+        assert_eq!(m.last_cue, 2);
+        m.fe_screen(0);
+        assert_eq!(m.last_cue, 9);
+        m.fe_screen(12);
+        assert_eq!((m.last_cue, m.fe_screen), (9, 12));
+        // A song without a PREVIEW sends nothing.
+        m.preview(0);
+        assert!(m.log.iter().all(|l| l != "event -1"));
+        m.fe_leave(false, &mut out);
+        assert!(m.song.as_ref().is_some_and(|s| s.fading));
+        m.fe_leave(true, &mut out);
+        assert!(m.song.is_none());
     }
 
     /// The ramp: 800 frames to 127 at level class 0, restarted by a crash.
