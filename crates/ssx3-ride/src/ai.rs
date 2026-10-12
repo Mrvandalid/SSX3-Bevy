@@ -117,7 +117,8 @@ fn lane_class(slot: u32, heat: u32) -> u32 {
 
 /// The lane weight (`ai_path_weight`, `0x10D870`): class 0 needs the
 /// path's lane flag b3, 1 b2, 2 b1, others (b3 = b2) = b1; then
-/// (4 − b3 − b2 − b1) × 33.3, and 0 for a path failing its lane.
+/// (4 − b3 − b2 − b1) × 33.3 (`gp−0x7CE8`, 33.3 itself, not a third of
+/// 100), and 0 for a path failing its lane.
 fn lane_weight(class: u32, flags: u32) -> f32 {
     let (b3, b2, b1) = ((flags >> 3) & 1, (flags >> 2) & 1, (flags >> 1) & 1);
     let ok = match class {
@@ -126,7 +127,7 @@ fn lane_weight(class: u32, flags: u32) -> f32 {
         2 => b1 != 0,
         _ => (b3 == b2) == (b1 != 0),
     };
-    if ok { (4 - b3 - b2 - b1) as f32 * 33.333_333 } else { 0.0 }
+    if ok { (4 - b3 - b2 - b1) as f32 * 33.3 } else { 0.0 }
 }
 
 /// What an AI rider's preference reads besides the path: its lane class,
@@ -186,7 +187,8 @@ fn path_score(path: &AiPath, p: &Preference) -> f32 {
         _ => 0.0,
     };
     let special = if flags & 1 != 0 { 22.727_272 } else { 0.0 };
-    (100.0 - d * d * 1.6e-5).max(0.0) * 0.227_272_73 + k as f32 / 66.0 + crowd * 0.227_272_73 + w / 22.0 + special
+    // The kind's term as the game has it: k × ⅓ × 1/22.
+    (100.0 - d * d * 1.6e-5).max(0.0) * 0.227_272_73 + k as f32 * 0.333_333_34 * 0.045_454_547 + crowd * 0.227_272_73 + w / 22.0 + special
 }
 
 /// The grind state (7) for [`Around::grind`]: on a rail neither pressing
