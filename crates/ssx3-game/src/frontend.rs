@@ -471,19 +471,12 @@ fn tick(
         if fe.boot.tick(&movies, now_ms, audible, pressed.iter().any(|b| b[0] || b[2]), &mut commands, &mut images, &mut sources) == crate::movie::BootTick::Hold {
             continue;
         }
-        // A gallery's video or a trailer on top of the stack
-        // (`cFEStateVideoPlayer`, `fe_movie_update`): it
-        // steps, and ends when it runs out or on Cross or Triangle
-        // (`fe_movie_input`; `+0x270` is always 1), closing itself
-        // (`fe_movie_finish`).
-        if let Some(v) = fe.video.as_mut() {
-            if v.tick(now_ms, &mut images) && !pressed.iter().any(|b| b[0] || b[1]) {
-                continue;
-            }
-            if let Some(v) = fe.video.take() {
-                v.stop(&mut commands);
-            }
-            continue;
+        // The movie player's step (`fe_movie_update`'s `movie_player_tick`,
+        // `cFEStateVideoPlayer` on the stack, `ssx3_hud::frontend::Video`),
+        // its end status given the state, whose update then closes it.
+        if fe.fe.video_playing() {
+            let ended = fe.video.as_mut().is_none_or(|v| !v.tick(now_ms, &mut images));
+            fe.fe.set_video_ended(ended);
         }
         // Each pad's directions repeat (25 ticks, then every 12).
         let mut pads = [ui::Input::default(); 2];
@@ -580,22 +573,23 @@ fn tick(
                     career.grant_reward(&name, usize::from(character), kind, index);
                     career.set_purchase(&name, usize::from(character), money, None);
                 }
-                // A video (`fe_gallery_view`, kind 6): the movie player with
-                // the record's file (`data/movies/intro.mpc`,
-                // `mtnalive.mpc`) and no separate audio.
-                Request::ViewReward { kind: 6, index } => {
-                    let names = std::fs::read(fe.root.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d));
-                    let file = names.as_ref().and_then(|n| n.records[6].get(index)).map(|r| r.0.clone()).unwrap_or_default();
+                // The movie player's setup (`fe_movie_play`): a gallery's
+                // video (`data/movies/intro.mpc`, `mtnalive.mpc`) or a bonus
+                // trailer, with no separate audio (the front end has no
+                // music to pause).
+                Request::Video(file) => {
+                    if let Some(v) = fe.video.take() {
+                        v.stop(&mut commands);
+                    }
                     let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
                     let now_ms = i64::from(fe.ticks) * 1000 / 60;
                     fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &mut sources);
                 }
-                // The bonus material's trailers (`fe_bonus_event`): the
-                // movie player with the file and no separate audio.
-                Request::Video(file) => {
-                    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
-                    let now_ms = i64::from(fe.ticks) * 1000 / 60;
-                    fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &mut sources);
+                // `fe_movie_finish` and the exit: the player stopped.
+                Request::VideoEnd => {
+                    if let Some(v) = fe.video.take() {
+                        v.stop(&mut commands);
+                    }
                 }
                 Request::ViewReward { kind, index } => info!("the front end: reward {index} of kind {kind} viewed (no viewer for this kind)"),
                 // The uber tricks' assignments and purchases.
@@ -737,11 +731,12 @@ fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mu
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     let mut out = ui::Output::default();
-    // `femodule_draw`: the frame after a movie counted down; while a movie
-    // plays, its picture alone (`crate::movie`), black while one is
-    // pending.
+    // `femodule_draw`: the frame after a movie counted down; while a boot
+    // movie plays, its picture alone (`crate::movie`), black while one is
+    // pending. The movie player's picture (`0x1D24B0`) is drawn over the
+    // states under it, which stay drawn.
     fe.boot.after = false;
-    fe.ui_drawn = !fe.mode.black() && !fe.boot.covers() && fe.video.is_none();
+    fe.ui_drawn = !fe.mode.black() && !fe.boot.covers();
     if fe.ui_drawn {
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
         fe.fe.draw(&ctx, &mut out);

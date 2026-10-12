@@ -84,6 +84,8 @@ pub mod id {
     pub const THX: u32 = 27;
     /// The reward viewer (`fe_preview_new`).
     pub const PREVIEW: u32 = 0x30;
+    /// The movie player (`fe_movie_new`).
+    pub const VIDEO: u32 = 6;
     /// `cFEPopupOptionReset`'s (its own id the hash of `111resetopts`).
     pub const RESET_OPTS: u32 = 0x104;
     pub const GALLERY: u32 = 0x2F;
@@ -264,10 +266,14 @@ pub enum Request {
     Movie(u8),
     /// A state or mode the port hasn't: nothing is pushed.
     Unported(&'static str),
-    /// A movie in the video player (`cFEStateVideoPlayer`, a child:
-    /// `fe_movie_new`, `fe_movie_set_file(…, file, 0)`, no separate audio):
-    /// the bonus material's trailers, by their path in the executable.
-    Video(&'static str),
+    /// The video player's setup (`0x1D2428`: the player made, then
+    /// `fe_movie_play` `0x1D2630`: the music paused, the movie opened and
+    /// started) with its file (`fe_movie_set_file(…, file, 0)`, no separate
+    /// audio): a gallery's video or a bonus trailer, as the disc names it.
+    Video(String),
+    /// `fe_movie_finish` (`0x1D2680`): the music resumed; with the exit
+    /// (`0x1D2478`) the player stopped and its picture taken down.
+    VideoEnd,
     /// The outfit shop changed a character's record in the player's
     /// profile (`outfit_equip`, `outfit_commit`, `bolt_unlock`): its states
     /// (item id, flags) and its money to be written.
@@ -379,6 +385,9 @@ enum Kind {
     Options(crate::options::Options),
     /// `cFEStateUberTrick` (id 18, vtable `0x46C900`).
     UberTricks(Box<crate::ubertricks::UberTricks>),
+    /// `cFEStateVideoPlayer` (`fe_movie_new` `0x1D2338`, vtable
+    /// `0x469568`, id 6; a child of the gallery or the bonus material).
+    Video(Box<Video>),
     /// The reward viewer (`fe_preview_new`, id 0x30; a child of the
     /// gallery).
     /// `+0x15`: `fe_custom_pads` of the gallery's player.
@@ -472,6 +481,7 @@ impl Kind {
             Kind::UberTricks(_) => id::UBER_TRICKS,
             Kind::CareerStats(_) => id::CAREER_STATS,
             Kind::Preview(..) => id::PREVIEW,
+            Kind::Video(_) => id::VIDEO,
             Kind::OptGame => id::OPT_GAME,
             Kind::OptSound => id::OPT_SOUND,
             Kind::OptHud => id::OPT_HUD,
@@ -614,6 +624,9 @@ struct Core {
     /// apart (the bragging rights' columns); taken by the tick, the merged
     /// input on pad 0 when none were given.
     pad_inputs: Option<[ui::Input; 2]>,
+    /// The movie player's end status (`*player`, `movie_player_tick`'s),
+    /// as the game's player last stepped gives it.
+    video_ended: bool,
     /// The engine's `+0x00` object's `+0x08`: each player's pads, a mask
     /// (`fe_custom_set_pads` `0x1A1CF0`, set by the character select's
     /// choice; read by `fe_custom_pads` `0x1A1D08`).
@@ -685,6 +698,7 @@ impl Frontend {
             full_names: Vec::new(),
             pad_inputs: None,
             player_pads: [0; 2],
+            video_ended: false,
             input_pad: None,
             flow_from: 0,
             card: memcard::CardView::default(),
@@ -895,6 +909,19 @@ impl Frontend {
     /// (`rider_view_speak`): the character and whether Equip Gear's.
     pub fn take_lines(&mut self) -> Vec<(i32, bool)> {
         std::mem::take(&mut self.core.views.lines)
+    }
+
+    /// Whether the movie player's update runs this tick (an active
+    /// `cFEStateVideoPlayer` started, phase 5): the game steps its player
+    /// first (`movie_player_tick`) and gives its end status
+    /// ([`Frontend::set_video_ended`]).
+    pub fn video_playing(&self) -> bool {
+        self.stack.iter().any(|s| s.active && s.phase == 5 && matches!(s.kind, Kind::Video(_)))
+    }
+
+    /// The movie player's end status after its step.
+    pub fn set_video_ended(&mut self, ended: bool) {
+        self.core.video_ended = ended;
     }
 
     /// The id of the first active state on the stack.
@@ -1184,7 +1211,7 @@ impl Frontend {
                     // done at once.
                     // The screen position's, the video calibration's and the
                     // popup's (`0x1DF3C0`, `0x1DEBD0`, `0x1C5E18`) too.
-                    if matches!(s.kind, Kind::Keyboard(..) | Kind::ScreenPos { .. } | Kind::Thx { .. } | Kind::Popup { .. }) {
+                    if matches!(s.kind, Kind::Keyboard(..) | Kind::ScreenPos { .. } | Kind::Thx { .. } | Kind::Popup { .. } | Kind::Video(_)) {
                         s.phase = 7;
                     }
                     // The memory card base's (`0x1D9420`): done once its
@@ -1339,6 +1366,11 @@ impl Frontend {
             }
             // `fe_bonus_setup` (`0x195510`): `146Bonusmat` with its thread 0.
             Kind::Bonus => self.load(ctx, s, "146Bonusmat", true),
+            // `0x1D2428`: no screen; the player made and `fe_movie_play`.
+            Kind::Video(v) => {
+                self.core.video_ended = false;
+                self.core.requests.push(Request::Video(v.file.clone()));
+            }
             // `fe_mainmenu_setup` (`0x194AE0`): `07main_men`; the rules
             // cleared; the online subsystems shut (none here); the music's
             // screen 1; the pads present counted.
@@ -1861,6 +1893,10 @@ impl Frontend {
             let d = popup_desc(ctx, desc, *buttons);
             return open.transition_in(ctx, screen, &d, s.again);
         }
+        // The movie player's (`0x1E0068`): done.
+        if matches!(s.kind, Kind::Video(_)) {
+            return true;
+        }
         // `fe_keyboard_trans_in` (`0x1CD390`): set up the first time; done.
         if let (Kind::Keyboard(kb, ..), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
             if s.again {
@@ -2189,6 +2225,21 @@ impl Frontend {
             }
             return;
         }
+        // `fe_movie_update` (`0x1D24F0`): the player stepped
+        // (`movie_player_tick`, the game's, while [`Frontend::video_playing`]),
+        // then with a stop asked (`+0x27C`; `+0x278`, which would hold it, is
+        // never set) or the movie ended (the player's end status),
+        // `fe_movie_finish` (`0x1D2680`): the music resumed, `+0x27C`
+        // cleared and the top closed (`uistack_close_top(…, 1)`); the input
+        // after it either way.
+        if let Kind::Video(v) = &mut s.kind
+            && (v.stop || self.core.video_ended)
+        {
+            v.stop = false;
+            self.core.requests.push(Request::VideoEnd);
+            s.destroy = true;
+            self.core.ops.push(Op::CloseTop);
+        }
         // `0x186428`: the credits' scroll moved before the input.
         if let Kind::Credits(c) = &mut s.kind {
             c.update();
@@ -2359,6 +2410,16 @@ impl Frontend {
         // `0x1814C0`, `fe_charequip_input` `0x199A70`): the rider view's
         // turn, zoom and height; when one was given the screens don't hear
         // the input (their `+0x4C` is the base's, which does nothing).
+        // The movie player's `+0x44` (`fe_movie_input`, `0x1D2560`): with
+        // the skip allowed (`+0x270`, which `fe_movie_new` sets 1 for every
+        // movie), Cross or Triangle (`UINext`, `UIPrevious`) asks it to stop
+        // (`+0x27C`), which its next update honours.
+        if let Kind::Video(v) = &mut s.kind {
+            if input.next || input.previous {
+                v.stop = true;
+            }
+            return;
+        }
         let took = match &s.kind {
             Kind::CharSelect { player } => self.core.views.select_input(*player, &input.cam),
             Kind::CharEquip(e) => self.core.views.equip_input(e.player, e.buy, &input.cam),
@@ -2401,10 +2462,12 @@ impl Frontend {
             let pads = self.core.custom_pads(g.player);
             match out {
                 crate::gallery::GalleryOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false, pads })),
-                // `fe_gallery_view` (`0x1D0440`): the videos to the movie
-                // player (not ported here); the others the reward viewer as
-                // a child.
+                // `fe_gallery_view` (`0x1D0440`): a video (kind 6) the movie
+                // player as a child with the record's file (`+0x04`) and no
+                // separate audio (`fe_movie_set_file(…, file, 0)`); kinds
+                // 3–5 and 7 the reward viewer as a child.
                 crate::gallery::GalleryOut::View(index) => match g.list.get(index) {
+                    Some(r) if kind == 6 => self.core.ops.push(Op::Child(Kind::Video(Box::new(Video::new(&r.file))))),
                     Some(r) if kind != 6 && (3..=7).contains(&kind) => {
                         let p = crate::gallery::Preview::new(kind, r.clone());
                         self.core.ops.push(Op::Child(Kind::Preview(Box::new(p), pads)));
@@ -2575,6 +2638,23 @@ fn grey_out(screen: &mut Screen, k: usize) {
 
 /// The bonus material's trailers (`0x440D28`, by the item's value).
 pub const BONUS_TRAILERS: [&str; 3] = [r"data\movies\nfsxsell.mpc", r"data\movies\nflxsell.mpc", r"data\movies\st3xsell.mpc"];
+
+/// `cFEStateVideoPlayer` (0x280 bytes, `fe_movie_new` `0x1D2338`): `+0x48`
+/// the file (`fe_movie_set_file`), `+0x27C` a stop asked. Its pads are
+/// every pad (`+0x15` left 0xF), its skip (`+0x270`) always allowed and its
+/// hold (`+0x278`) never set; its draw (`0x1D24B0`) the picture, then its
+/// screens (none: the setup loads no screen).
+#[derive(Debug, Clone)]
+pub struct Video {
+    pub file: String,
+    stop: bool,
+}
+
+impl Video {
+    fn new(file: &str) -> Video {
+        Video { file: file.to_string(), stop: false }
+    }
+}
 
 /// Where the flow goes (`fe_flow_next`, `fe_flow_back`).
 enum Next {
@@ -3318,7 +3398,7 @@ impl Owner for FeOwner<'_> {
             Kind::Bonus => match event {
                 5 => {
                     if let Some(&file) = BONUS_TRAILERS.get(value as usize) {
-                        core.requests.push(Request::Video(file));
+                        core.ops.push(Op::Child(Kind::Video(Box::new(Video::new(file)))));
                     }
                 }
                 6 => {
@@ -5159,10 +5239,20 @@ mod tests {
         assert_eq!(f.top(), Some(id::BONUS));
         f.take_requests();
         run(&mut f, 30, press(true, None));
-        assert!(f.take_requests().contains(&Request::Video(BONUS_TRAILERS[0])));
+        assert!(f.take_requests().contains(&Request::Video(BONUS_TRAILERS[0].to_string())));
+        // The player on the stack until skipped (Triangle) or ended.
+        assert_eq!(f.top(), Some(id::VIDEO));
+        assert!(f.video_playing());
+        run(&mut f, 30, Input { previous: true, ..Input::default() });
+        assert!(f.take_requests().contains(&Request::VideoEnd));
+        assert_eq!(f.top(), Some(id::BONUS));
         run(&mut f, 30, press(false, Some(1)));
         run(&mut f, 30, press(true, None));
-        assert!(f.take_requests().contains(&Request::Video(BONUS_TRAILERS[1])));
+        assert!(f.take_requests().contains(&Request::Video(BONUS_TRAILERS[1].to_string())));
+        f.set_video_ended(true);
+        run(&mut f, 30, Input::default());
+        assert!(f.take_requests().contains(&Request::VideoEnd));
+        assert_eq!(f.top(), Some(id::BONUS));
         run(&mut f, 120, Input { previous: true, ..Input::default() });
         assert_eq!(f.top(), Some(id::MAIN_MENU));
     }
