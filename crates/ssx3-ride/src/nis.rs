@@ -1816,16 +1816,9 @@ impl Nis {
     /// (`0x2769F0`), the sequences (`0x281DD8`), the camera block
     /// (`0x280E28`), then the skip: while one plays and may be skipped, a
     /// press of `NISSkip` (control 0x6F, Cross) skips it (`0x276C70`)
-    /// unless the debounce runs; and the screen's transition and the
-    /// letterbox (their own groups' ticks).
+    /// unless the debounce runs. The screen's transition and the letterbox
+    /// are not the engine's: they tick in object group 3 (`screen_tick`).
     pub fn tick(&mut self, lib: &Library, roles: &[u32; 21], clock: &mut Rand, skip: bool, places: &dyn Places) {
-        if let Some(f) = self.fade.as_mut().filter(|f| f.pauses == 0) {
-            f.t += FRAME;
-            if f.done() {
-                self.fade = None;
-            }
-        }
-        self.letterbox.tick();
         for ch in 0..2 {
             self.player_tick(ch, lib, roles, clock, places);
         }
@@ -1851,6 +1844,23 @@ impl Nis {
         if self.debounce > 0 {
             self.debounce -= 1;
         }
+    }
+
+    /// The view's transition (`transition_tick`, `0x2E43F0`) and the
+    /// letterbox (`cutscene_trans_tick`, `0x2EA628`): both objects of group
+    /// 3, which `gamemodule_tick` runs in the world's step unless the
+    /// game-state word has flag 4, whether or not the script engine runs
+    /// (flag 8). So under the screen before the race (kind 1, `0xFFFFFFDB`)
+    /// they go on while the cinematic stands still, and under the pause
+    /// (kind 2) or a movie (kind 10, `0xFFFFFFD7`) they stop.
+    pub fn screen_tick(&mut self) {
+        if let Some(f) = self.fade.as_mut().filter(|f| f.pauses == 0) {
+            f.t += FRAME;
+            if f.done() {
+                self.fade = None;
+            }
+        }
+        self.letterbox.tick();
     }
 
     /// Whether the HUD shows "Press X to skip" (`hud_update`'s test of
@@ -2448,6 +2458,13 @@ impl Interface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game tick as the race runs it with no game state pushed: the
+    /// screen's group 3, then the engine.
+    fn step(nis: &mut Nis, lib: &Library, roles: &[u32; 21], clock: &mut Rand, skip: bool, places: &dyn Places) {
+        nis.screen_tick();
+        nis.tick(lib, roles, clock, skip, places);
+    }
     use ssx3_formats::nis::{Candidate, CurveKey, Header, IntervalKey, Object};
 
     #[test]
@@ -2711,11 +2728,11 @@ mod tests {
         assert_eq!(nis.queue_transport(false, true, 1, &lib, &roles, &mut clock, &Flat), 3);
         assert_eq!((nis.situation(1, 0), nis.count(1)), (0xD, 2));
         for _ in 0..121 {
-            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         assert_eq!((nis.situation(1, 0), nis.status(1)), (0xE, 1));
         for _ in 0..1500 {
-            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         assert_eq!(nis.situation(1, 0), 0xE, "the flight loops");
         // The event in: the flight's end transition, 30 frames, then the
@@ -2724,27 +2741,27 @@ mod tests {
         assert_eq!(nis.fade.map(|f| (f.fade_in, f.fade_out)), Some((0.5, 0.5)));
         assert_eq!(nis.status(1), 2);
         for _ in 0..29 {
-            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         assert_eq!(nis.status(1), 5);
-        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         assert_eq!(nis.status(1), 0);
         // With the arrival queued (the back country's, 0x10), the fade's end
         // goes on to it instead.
         let mut nis = Nis::default();
         nis.queue_transport(false, true, 1, &lib, &roles, &mut clock, &Flat);
         for _ in 0..121 {
-            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         nis.queue(1, 0x10, flags::SKIPPABLE | flags::PASSED_OVER, [-1; 3], false, &lib, &roles, &mut clock);
         assert!(nis.transport_arrive(&lib, &roles, &mut clock, &Flat));
         for _ in 0..30 {
-            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         assert_eq!(nis.situation(1, 0), 0x10);
         // Under the fade's second half the wait stays (status 5), then plays.
         for _ in 0..31 {
-            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         assert_eq!((nis.situation(1, 0), nis.status(1)), (0x10, 1));
     }
@@ -2792,17 +2809,17 @@ mod tests {
         assert_eq!(nis.situation(0, 0), 4);
         // Ten frames: at its end the tick after; then the gate's script.
         for _ in 0..9 {
-            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         assert_eq!(nis.status(0), 4);
-        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         assert_eq!((nis.situation(0, 0), nis.status(0)), (5, 1));
         assert_eq!(nis.views(&|_| None).len(), 1);
         // The gate can't be skipped; four frames on it stops: the letterbox
         // out, the HUD shown, the chase camera back.
         nis.out.clear();
         for _ in 0..6 {
-            nis.tick(&lib, &roles, &mut clock, true, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, true, &Flat);
         }
         assert_eq!((nis.status(0), nis.load_state(0), nis.views(&|_| None).len()), (0, 0, 0));
         assert!(nis.out.contains(&Output::Hud(true)) && nis.out.contains(&Output::ChaseBack));
@@ -2826,13 +2843,13 @@ mod tests {
         assert_eq!(nis.letterbox.amount, 0.0);
         nis.out.clear();
         for _ in 0..5 {
-            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         assert_eq!(nis.status(1), 1);
         // Its end: a white fade out of 2 s, the player closed (nothing for
         // the music), the letterbox back on, the next script playing.
         nis.video.ended = true;
-        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         assert_eq!(nis.fade.map(|f| (f.fade_in, f.fade_out, f.white)), Some((0.0, 2.0, true)));
         assert_eq!(nis.out, vec![Output::Movie(MovieCall::Close { played: true })]);
         assert_eq!(nis.letterbox.amount, 1.0);
@@ -2854,8 +2871,8 @@ mod tests {
         nis.out.clear();
         // Cross: the next passed over is let go, then the player stops a
         // tick on, the movie dropped while it played (music cue 0).
-        nis.tick(&lib, &roles, &mut clock, true, &Flat);
-        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, true, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         assert_eq!((nis.load_state(1), nis.video.open), (0, None));
         assert!(nis.out.contains(&Output::MusicCue(0)) && nis.out.contains(&Output::Movie(MovieCall::Close { played: true })));
         assert!(!nis.playing);
@@ -2870,7 +2887,7 @@ mod tests {
         nis.queue_intro(0, 1, &lib, &roles, &mut clock);
         nis.prepare(0, &lib, &roles, &mut clock);
         nis.start(0, true, true, &lib, &mut clock, &Flat);
-        nis.tick(&lib, &roles, &mut clock, true, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, true, &Flat);
         assert_eq!(nis.situation(0, 0), 5);
         assert_eq!(nis.views(&|_| None).len(), 1);
     }
@@ -2926,8 +2943,8 @@ mod tests {
         assert_eq!((a[0].ext.role, a[0].ext.reference, a[0].ext.flags[3]), (16, 13, 1));
         assert_eq!(a[0].clip.as_ref().map(|c| (c.value, c.time)), Some((2, 0.0)));
         assert_eq!(a[0].values[2], 30.0);
-        nis.tick(&lib, &roles, &mut clock, false, &Flat);
-        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         assert_eq!(nis.actors()[0].clip.as_ref().map(|c| c.time), Some(2.0));
         assert_eq!(nis.plays.iter().sum::<u32>(), 1);
         // Its reference: the start of the rider in role 15.

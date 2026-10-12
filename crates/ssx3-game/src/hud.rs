@@ -541,8 +541,18 @@ pub const MOVIE_STATE: u8 = 10;
 /// kind but 0, 6, 8, 9, 10 and 11. Kind 10, a movie's, holds the rest
 /// but lets the engine (and so the movie) tick.
 pub fn holds_scripts(kind: u8) -> bool {
-    const WORDS: [u32; 14] = [0, 0xFFFF_FFDB, 0xFFFF_FFDF, 0xFFFF_FFDF, 9, 0xFFFF_FFDF, 0, 9, 0, 1, 0xFFFF_FFD7, 0, 0xFFFF_FFDF, 0xFFFF_FFFF];
-    WORDS.get(usize::from(kind)).is_some_and(|w| w & 8 != 0)
+    STATE_WORDS.get(usize::from(kind)).is_some_and(|w| w & 8 != 0)
+}
+
+/// The game-state word by kind (`0x4424F0`).
+const STATE_WORDS: [u32; 14] = [0, 0xFFFF_FFDB, 0xFFFF_FFDF, 0xFFFF_FFDF, 9, 0xFFFF_FFDF, 0, 9, 0, 1, 0xFFFF_FFD7, 0, 0xFFFF_FFDF, 0xFFFF_FFFF];
+
+/// Whether a pushed game state of `kind` freezes object group 3 (flag 4),
+/// the view's transition and the letterbox among it: the pause and the
+/// other overlays and a movie do; the screen before the race (kind 1) and
+/// kinds 4, 6–9 and 11 don't.
+pub fn holds_group3(kind: u8) -> bool {
+    STATE_WORDS.get(usize::from(kind)).is_some_and(|w| w & 4 != 0)
 }
 
 /// The GameModule's pause (`0x230A24`), step 4 of `gamemodule_tick`, before
@@ -1357,6 +1367,11 @@ pub fn tick(
     // them); `NISSkip` is Cross pressed.
     {
         let r = &mut *ride;
+        // The view's transition and the letterbox, group 3 of the world's
+        // step, held only by flag 4.
+        if hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_group3(k)) {
+            r.cine.nis.screen_tick();
+        }
         if hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k)) {
             let starts = crate::nis::starts(&r.race);
             let marks = r.cine.marks.clone();
