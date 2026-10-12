@@ -949,6 +949,14 @@ impl Clips {
             let step = crate::fpu::mul(f.playing.rate, dt * rate);
             if let Some((clip, time, second)) = f.playing.driven.and_then(|key| crate::air::AirPlay::advance_fading(key, f.playing.clip, f.playing.time, f.playing.second, step, lean.air_tilt)) {
                 (f.playing.clip, f.playing.time, f.playing.second) = (clip, time, second);
+            } else if let Some(looping) = f.playing.driven.and_then(plain_driven) {
+                // Fading, its owner gone: the instance plays on by its
+                // own update kind, one clip by the step.
+                f.playing.time = crate::fpu::add(f.playing.time, step);
+                let length = clip_length(bank, f.playing.clip);
+                if looping && length > 0.0 && f.playing.time >= length {
+                    f.playing.time = crate::fpu::add(f.playing.time, -length);
+                }
             } else {
                 advance(bank, &mut f.playing, step, lean);
             }
@@ -1062,6 +1070,23 @@ pub const FRAME_TIME: f32 = 0.033_333_335;
 /// feels.
 pub fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
     bank.clips.get(clip).map_or(1.0, |c| crate::fpu::mul(f32::from(c.frames.max(2) - 1), FRAME_TIME))
+}
+
+/// A driven motion whose anim plays one clip by the step (update kinds
+/// 0–2: `0x1048C0`, `0x104940`, `0x1049C0`), and whether it loops (kind 2):
+/// the crashes (`crate::crash::clip`, by their anim id) and the riding
+/// turn round and stop (anims 0x15 and 4, kind 0). Its owner sets its time
+/// while it is the track's newest; fading out under a newer one, the
+/// game's instance goes on by its kind, from the step (`anim_track_advance`
+/// at its own rate). The other driven owners' kinds read the rider (the
+/// press's blends, the prewind's hold, the gate's rock, the grabs' starts
+/// and holds) and stay as they were left.
+fn plain_driven(key: u32) -> Option<bool> {
+    match key >> 16 {
+        0x3 => crate::crash::clip(key as u16).map(|c| c.looping),
+        0xB if matches!(key & 0xFFFF, 0x15 | 0x4) => Some(false),
+        _ => None,
+    }
 }
 
 /// Advances `p` by `dt` seconds. For a lean blend, sub-clip 0 changes with

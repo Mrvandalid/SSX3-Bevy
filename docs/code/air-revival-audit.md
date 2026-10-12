@@ -80,3 +80,5 @@ prewound takeoff's explicit instance-rate write from `state_air_enter`
 independent. A regression uses controller rate one and air rate two.
 All 215 library tests pass with the main extraction enabled; ride
 all-target clippy and `git diff --check` pass.
+
+Since 2026-10-12 the fading crash anims (by their anim id, kinds 0 and 2) and the riding turn round and stop (anims 0x15 and 4, kind 0; records at `0x446590`) advance by the step at their instance's rate (`anim::plain_driven`); the other non-air owners' kinds read the rider and stay frozen when fading.
