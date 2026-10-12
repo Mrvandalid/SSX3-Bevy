@@ -934,26 +934,31 @@ pub fn animate(
         // Layer 1, newest first: the grabs' overlays; a punch or block and
         // those it was started over, fading out (the spine and arms);
         // reactions or glances over the bones of their masks.
+        // In their places on the layer's track, newest first
+        // (`ssx3_ride::anim::Clips::next_layer1`).
+        let mut layer1 = Vec::new();
         for o in clips.as_deref().map_or(&[][..], |c| &c.overlays[..]) {
             // Its own mirror flag and root transform.
             if let Some(pose) = frame_at(&bank, o.clip, o.time, true).and_then(|f| clip_pose(&bank, rider, o.clip, f, o.mirror)) {
-                xs.push(Instance { layer: 1, weight: o.weight, pose: rooted(pose, o.root), mask: None });
+                layer1.push((o.seq, Instance { layer: 1, weight: o.weight, pose: rooted(pose, o.root), mask: None }));
             }
         }
         // Each with the mirror flag it started with (`anim_start_clip`).
         let mirrors = [lean.fight_mirror[0], lean.fight_faded_mirror[0], lean.fight_faded_mirror[1]];
-        for (&(clip, time, w), &mirror) in lean.fight[..1].iter().chain(&lean.fight_faded).zip(&mirrors).filter_map(|(x, m)| x.as_ref().map(|x| (x, m))) {
+        for ((&(clip, time, w), &mirror), &seq) in lean.fight[..1].iter().chain(&lean.fight_faded).zip(&mirrors).zip(&lean.fight_seq).filter_map(|((x, m), s)| x.as_ref().map(|x| ((x, m), s))) {
             if let Some(pose) = at(clip, time, false, mirror) {
-                xs.push(Instance { layer: 1, weight: w, pose, mask: Some(spine) });
+                layer1.push((seq, Instance { layer: 1, weight: w, pose, mask: Some(spine) }));
             }
         }
         for r in clips.as_deref().into_iter().flat_map(|c| c.reaction.iter().chain(&c.reaction_faded)) {
             // Its own mirror flag and root transform, as an overlay's.
             if let Some(pose) = frame_at(&bank, r.clip, r.time, false).and_then(|f| clip_pose(&bank, rider, r.clip, f, r.mirror)) {
                 let mask = r.mask.index().map(|m| &rider.masks[m][..]);
-                xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: rooted(pose, r.root), mask });
+                layer1.push((r.seq, Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: rooted(pose, r.root), mask }));
             }
         }
+        layer1.sort_by_key(|&(seq, _)| std::cmp::Reverse(seq));
+        xs.extend(layer1.into_iter().map(|(_, x)| x));
         // Layer 2: the motions, newest first (or the clip being browsed).
         match clips.as_deref() {
             Some(c) => xs.extend(layer2_instances(&bank, rider, c, &lean)),

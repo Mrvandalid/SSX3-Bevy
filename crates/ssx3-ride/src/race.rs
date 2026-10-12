@@ -895,6 +895,10 @@ impl Race {
             // A punch or block just started on layer 1 (`anim_start_clip`):
             // a reaction, glance or overlay there fades out beneath it over
             // its blend.
+            if let Some(f) = r.board.fight.as_mut().filter(|f| f.age == 0.0 && f.seq == 0) {
+                // At the front of layer 1's track.
+                f.seq = r.anim.clips.next_layer1();
+            }
             if !r.board.finish_pending() && r.board.fight.is_some_and(|f| f.age == 0.0) {
                 r.anim.clips.fade_layer1(crate::rivals::FIGHT_BLEND);
             }
@@ -1460,6 +1464,12 @@ impl Race {
             }
             (r.anim.inputs.fight, r.anim.inputs.fight_faded) = crate::rivals::fight_layers(r.board.fight);
             (r.anim.inputs.fight_mirror, r.anim.inputs.fight_faded_mirror) = crate::rivals::fight_mirrors(r.board.fight);
+            // A punch or block started past the attack's check (in the
+            // physics step) takes its place on the track now.
+            if let Some(f) = r.board.fight.as_mut().filter(|f| f.seq == 0) {
+                f.seq = r.anim.clips.next_layer1();
+            }
+            r.anim.inputs.fight_seq = crate::rivals::fight_seqs(r.board.fight);
             r.tricks.pose_step(&mut r.board);
             pose_racer(r, self.anims.as_deref(), dt);
         }

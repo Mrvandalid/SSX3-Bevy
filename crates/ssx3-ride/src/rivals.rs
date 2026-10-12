@@ -216,6 +216,9 @@ pub struct Fight {
     /// and it keeps. (Its root transform it keeps too, but over the spine
     /// and arms it moves no root bone.)
     pub mirror: bool,
+    /// Where it started on layer 1's track ([`crate::anim::Clips::next_layer1`],
+    /// stamped by the race as it starts).
+    pub seq: u32,
 }
 
 /// A punch or block another was started over (`anim_start_clip`): it plays
@@ -233,6 +236,8 @@ pub struct Faded {
     pub left: f32,
     /// Its mirror flag as it started ([`Fight::mirror`]).
     pub mirror: bool,
+    /// Where it started on layer 1's track ([`Fight::seq`]).
+    pub seq: u32,
 }
 
 impl Faded {
@@ -290,10 +295,10 @@ impl Fight {
             // oldest goes (two punches or blocks restart within 0.23 s at
             // most: a block after its marker 1, 5/30 s in).
             let left = o.out.map_or(FIGHT_BLEND, |(_, left)| left.min(FIGHT_BLEND));
-            faded[0] = Some(Faded { anim: o.anim, time: o.time, rate: if o.frozen { 0.0 } else { o.rate }, weight: o.fade_weight(), left, mirror: o.mirror });
+            faded[0] = Some(Faded { anim: o.anim, time: o.time, rate: if o.frozen { 0.0 } else { o.rate }, weight: o.fade_weight(), left, mirror: o.mirror, seq: o.seq });
             faded[1] = o.faded[0].map(|f| Faded { left: f.left.min(FIGHT_BLEND), ..f });
         }
-        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, direction: old.map_or(Vec3::ZERO, |o| o.direction), faded, out: None, mirror }
+        Fight { anim, time: 0.0, frozen: false, rate, prev: 0.0, age: 0.0, hold: old.and_then(|o| o.hold).filter(|h| h.out.is_some()), power: 0.0, left, direction: old.map_or(Vec3::ZERO, |o| o.direction), faded, out: None, mirror, seq: 0 }
     }
 
     /// Layer 1's punch or block (its category 0xD or 3): not fading out.
@@ -513,6 +518,13 @@ pub fn fight_layers(fight: Option<Fight>) -> ([Option<(usize, f32, f32)>; 2], [O
     let Some(f) = fight else { return ([None, None], [None, None]) };
     let faded = f.faded.map(|o| o.map(|o| (Fight::clip(o.anim), o.time, o.weight())));
     ([Some((Fight::clip(f.anim), f.time, f.weight())), f.hold.map(|h| (Fight::clip(h.anim), h.time, h.weight))], faded)
+}
+
+/// Where [`fight_layers`]' layer-1 anims started on the track: the punch
+/// or block, then those fading out beneath it.
+pub fn fight_seqs(fight: Option<Fight>) -> [u32; 3] {
+    let Some(f) = fight else { return [0; 3] };
+    [f.seq, f.faded[0].map_or(0, |o| o.seq), f.faded[1].map_or(0, |o| o.seq)]
 }
 
 /// The mirror flags of [`fight_layers`]' anims, each as it started.

@@ -38,6 +38,9 @@ pub struct Inputs {
     /// Each one's mirror flag as it started ([`crate::rivals::fight_mirrors`]).
     pub fight_mirror: [bool; 2],
     pub fight_faded_mirror: [bool; 2],
+    /// Where each started on layer 1's track ([`Clips::next_layer1`]):
+    /// the punch or block, then those fading out beneath it.
+    pub fight_seq: [u32; 3],
     /// The grind anim's blend (`Rider+0x238`), and a press hold's
     /// (clamp(2 × `+0x274` − 1, ±1)).
     pub grind: f32,
@@ -304,11 +307,15 @@ pub struct Clips {
     /// shorter one a fade under way has left, beneath the motion started
     /// next ([`Clips::switch`]).
     pub stop: Option<f32>,
+    /// The count of instances put at the front of layer 1's track (the
+    /// newest: started, or an old one come back in its place), which
+    /// orders the layer's instances for the blend, newest first.
+    pub layer1_seq: u32,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None }
+        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0 }
     }
 }
 
@@ -368,13 +375,15 @@ pub struct Overlay {
     /// turn of the frame while it fades out), as [`Playing`]'s.
     pub mirror: bool,
     pub root: Root,
+    /// Where it was put at the front of layer 1's track ([`Clips::next_layer1`]).
+    pub seq: u32,
 }
 
 impl Overlay {
     /// Started over others (`anim_start_clip`): at 0, fading in from 0 over
     /// its blend.
     pub fn new(clip: usize, frames: u16, rate: f32) -> Self {
-        Overlay { clip, frames, time: 0.0, rate, weight: 0.0, left: OVERLAY_BLEND, out: false, mirror: false, root: Root::IDENTITY }
+        Overlay { clip, frames, time: 0.0, rate, weight: 0.0, left: OVERLAY_BLEND, out: false, mirror: false, root: Root::IDENTITY, seq: 0 }
     }
 
     /// Fades out over `over` s, or over what a fade-out under way has
@@ -401,6 +410,12 @@ impl Overlay {
 impl Clips {
     /// `anim_controller_reset` (0x311778): remove all represented tracks,
     /// pending fades and IDs, with identity root, no mirror and rate one.
+    /// The next instance at the front of layer 1's track.
+    pub fn next_layer1(&mut self) -> u32 {
+        self.layer1_seq = self.layer1_seq.wrapping_add(1);
+        self.layer1_seq
+    }
+
     pub fn reset(&mut self) {
         *self = Clips { empty: true, weight: 0.0, ..Clips::default() };
     }
@@ -451,6 +466,7 @@ impl Clips {
                     (new.time, new.weight) = (old.time, old.weight);
                     new.left = if old.weight < 1.0 { OVERLAY_BLEND * (1.0 - old.weight) } else { 0.0 };
                 }
+                new.seq = self.next_layer1();
                 self.overlays.insert(0, new);
                 self.overlays.truncate(MAX_OVERLAYS);
             }
@@ -476,6 +492,7 @@ impl Clips {
             (r.time, r.age) = (old.time, old.fade_weight() * FADE_IN);
         }
         self.reaction_faded = olds[1].or(olds[0]);
+        r.seq = self.next_layer1();
         self.reaction = Some(r);
     }
 }
@@ -643,11 +660,13 @@ pub struct Reaction {
     pub root: Root,
     /// The time its markers were last looked at, as [`Playing::marked`].
     pub marked: Option<f32>,
+    /// Where it was put at the front of layer 1's track ([`Clips::next_layer1`]).
+    pub seq: u32,
 }
 
 impl Reaction {
     pub fn new(clip: usize, rate: f32, mask: crate::pose::BoneMask) -> Self {
-        Reaction { clip, time: 0.0, rate, age: 0.0, mask, out: None, mirror: false, root: Root::IDENTITY, marked: None }
+        Reaction { clip, time: 0.0, rate, age: 0.0, mask, out: None, mirror: false, root: Root::IDENTITY, marked: None, seq: 0 }
     }
 
     /// Its weight (`anim_sub_weight`, `0x313A98`): the instance's `+0x94`,
@@ -1737,6 +1756,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 fight_faded: crate::rivals::fight_layers(b.fight).1,
                 fight_mirror: crate::rivals::fight_mirrors(b.fight).0,
                 fight_faded_mirror: crate::rivals::fight_mirrors(b.fight).1,
+                fight_seq: crate::rivals::fight_seqs(b.fight),
                 grind: b.grind_lean.value,
                 press: match tricks.press.map(|p| p.clip()) {
                     Some(crate::press::PressClip::Blend(_, v)) => v,

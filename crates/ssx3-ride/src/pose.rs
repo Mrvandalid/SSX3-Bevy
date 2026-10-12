@@ -523,25 +523,31 @@ impl Skeleton {
         {
             xs.push(Instance { layer: 0, weight: w, pose, mask: Some(spine) });
         }
+        // Layer 1, newest first on its track (each instance's place in it,
+        // [`Clips::next_layer1`]): the grabs' overlays, punches and blocks,
+        // reactions and glances.
+        let mut layer1 = Vec::new();
         for o in &clips.overlays {
             // Its own mirror flag and root transform, as a motion's.
             if let Some(pose) = frame_at(bank, o.clip, o.time, true).and_then(|f| self.clip_pose(bank, o.clip, f, o.mirror)) {
-                xs.push(Instance { layer: 1, weight: o.weight, pose: pose.rooted(o.root), mask: None });
+                layer1.push((o.seq, Instance { layer: 1, weight: o.weight, pose: pose.rooted(o.root), mask: None }));
             }
         }
         let mirrors = [inputs.fight_mirror[0], inputs.fight_faded_mirror[0], inputs.fight_faded_mirror[1]];
-        for (&(clip, time, w), &mirror) in inputs.fight[..1].iter().chain(&inputs.fight_faded).zip(&mirrors).filter_map(|(x, m)| x.as_ref().map(|x| (x, m))) {
+        for ((&(clip, time, w), &mirror), &seq) in inputs.fight[..1].iter().chain(&inputs.fight_faded).zip(&mirrors).zip(&inputs.fight_seq).filter_map(|((x, m), s)| x.as_ref().map(|x| ((x, m), s))) {
             if let Some(pose) = clip_pose(clip, time, false, mirror) {
-                xs.push(Instance { layer: 1, weight: w, pose, mask: Some(spine) });
+                layer1.push((seq, Instance { layer: 1, weight: w, pose, mask: Some(spine) }));
             }
         }
         for r in clips.reaction.iter().chain(&clips.reaction_faded) {
             // Its own mirror flag and root transform, as an overlay's.
             if let Some(pose) = frame_at(bank, r.clip, r.time, false).and_then(|f| self.clip_pose(bank, r.clip, f, r.mirror)) {
                 let mask = r.mask.index().map(|m| &self.masks[m][..]);
-                xs.push(Instance { layer: 1, weight: r.weight(clip_length(bank, r.clip)), pose: pose.rooted(r.root), mask });
+                layer1.push((r.seq, Instance { layer: 1, weight: r.weight(clip_length(bank, r.clip)), pose: pose.rooted(r.root), mask }));
             }
         }
+        layer1.sort_by_key(|&(seq, _)| std::cmp::Reverse(seq));
+        xs.extend(layer1.into_iter().map(|(_, x)| x));
         // Each motion's sub-clips as instances of their own.
         for (w, p) in clips.layer().filter(|(w, _)| *w >= 0.03) {
             for (sub, pose) in self.playing_instances(bank, p, inputs) {
