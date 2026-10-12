@@ -209,6 +209,12 @@ impl BoardPose {
     /// From a clip's part-1 channel (translation and rotation for each bone),
     /// or the rest pose without one; mirrored with `mirror`'s rules.
     pub fn from_values(values: Option<&[f32]>, bind: &[(Vec3, Quat); 2], mirror: Option<&[Mirror; 2]>) -> Self {
+        Self::from_part(values, mirror).unwrap_or(BoardPose { root: bind[0], child: bind[1] })
+    }
+
+    /// From a clip's part-1 channel, mirrored with `mirror`'s rules; none
+    /// without one (the clip doesn't write the board's bones).
+    pub fn from_part(values: Option<&[f32]>, mirror: Option<&[Mirror; 2]>) -> Option<Self> {
         let bone = |i: usize, v: &[f32]| {
             let m = mirror.map_or(Mirror::none(i), |m| m[i]);
             let s = &v[6 * m.partner.min(1)..];
@@ -216,8 +222,8 @@ impl BoardPose {
             (Vec3::new(s[0], s[1], s[2]) * m.scale, Quat::from_xyzw(x, y, z, w))
         };
         match values {
-            Some(v) if v.len() >= 12 => BoardPose { root: bone(0, v), child: bone(1, v) },
-            _ => BoardPose { root: bind[0], child: bind[1] },
+            Some(v) if v.len() >= 12 => Some(BoardPose { root: bone(0, v), child: bone(1, v) }),
+            _ => None,
         }
     }
 
@@ -264,12 +270,21 @@ impl BoardPose {
 }
 
 /// A pose of the skeleton: the hips' translation, every bone's local
-/// rotation, and the board bones.
+/// rotation, and the board bones (none from a clip without the board's
+/// part, which doesn't write them: the model keeps what it had).
 #[derive(Clone, Debug)]
 pub struct Pose {
     pub hips: Vec3,
     pub rotations: Vec<Quat>,
-    pub board: BoardPose,
+    pub board: Option<BoardPose>,
+}
+
+/// Two board poses blended; one missing leaves the other's.
+fn blend_board(a: Option<BoardPose>, b: Option<BoardPose>, w: f32) -> Option<BoardPose> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.blend(&b, w)),
+        (a, b) => b.or(a),
+    }
 }
 
 impl Pose {
@@ -279,7 +294,7 @@ impl Pose {
         Pose {
             hips: self.hips.lerp(other.hips, w),
             rotations: self.rotations.iter().zip(&other.rotations).map(|(a, b)| a.lerp(*b, w)).collect(),
-            board: self.board.blend(&other.board, w),
+            board: blend_board(self.board, other.board, w),
         }
     }
 
@@ -294,7 +309,7 @@ impl Pose {
         if let Some(r) = rotations.first_mut() {
             *r = r0;
         }
-        let board = BoardPose { root: root.apply(self.board.root.0, self.board.root.1), child: self.board.child };
+        let board = self.board.map(|b| BoardPose { root: root.apply(b.root.0, b.root.1), child: b.child });
         Pose { hips, rotations, board }
     }
 
@@ -318,7 +333,7 @@ impl Slots for Pose {
         match i.cmp(&n) {
             std::cmp::Ordering::Less => self.rotations[i] = self.rotations[i].lerp(to.rotations.get(i).copied().unwrap_or(Quat::IDENTITY), f),
             std::cmp::Ordering::Equal => self.hips = self.hips.lerp(to.hips, f),
-            std::cmp::Ordering::Greater => self.board = self.board.blend(&to.board, f),
+            std::cmp::Ordering::Greater => self.board = blend_board(self.board, to.board, f),
         }
     }
 
@@ -327,8 +342,12 @@ impl Slots for Pose {
         match i.cmp(&n) {
             std::cmp::Ordering::Less => self.rotations[i] = from.rotations.get(i).copied().unwrap_or(Quat::IDENTITY),
             std::cmp::Ordering::Equal => self.hips = from.hips,
-            std::cmp::Ordering::Greater => self.board = from.board,
+            std::cmp::Ordering::Greater => self.board = from.board.or(self.board),
         }
+    }
+
+    fn writes(&self, i: usize) -> bool {
+        i <= self.rotations.len() || self.board.is_some()
     }
 }
 
@@ -384,7 +403,7 @@ impl Skeleton {
             && let Some(pose) = s.clip_pose(bank, SETUP_CLIP, 0.0, false)
         {
             let model = s.model(&pose);
-            let (cp, cq) = pose.board.child_model();
+            let (cp, cq) = pose.board.unwrap_or(BoardPose { root: s.board_bind[0], child: s.board_bind[1] }).child_model();
             let offset = |j: usize| {
                 let (p, q) = model[j];
                 (cq.inverse() * (p - cp), (cq.inverse() * q).normalize())
@@ -412,7 +431,7 @@ impl Skeleton {
                 Quat::from_xyzw(x, y, z, w)
             })
             .collect();
-        let board = BoardPose::from_values(bank.sample_part(clip, 1, frame).as_deref(), &self.board_bind, mirror.then_some(&self.board_mirror));
+        let board = BoardPose::from_part(bank.sample_part(clip, 1, frame).as_deref(), mirror.then_some(&self.board_mirror));
         Some(Pose { hips: Vec3::new(v[0], v[1], v[2]) * rule(0).scale, rotations, board })
     }
 
@@ -568,7 +587,7 @@ impl Skeleton {
     pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<Body> {
         let bones = self.spheres?;
         let p = self.posed(bank, clips, inputs, f)?;
-        Some(Body { spheres: bones.map(|b| p.places[b]), hips: (p.places[0], p.hips_y), pivot: p.pivot, board: p.board, model: p.model, at: p.at, frame: p.frame })
+        Some(Body { spheres: bones.map(|b| p.places[b]), hips: (p.places[0], p.hips_y), pivot: p.pivot, board: p.board, model: p.model, at: p.at, frame: p.frame, board_local: p.board_local })
     }
 
     /// Every bone of the model posed as [`Skeleton::body`] poses it (cm,
@@ -578,7 +597,11 @@ impl Skeleton {
     /// board, Y its up).
     pub fn posed(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<Posed> {
         let mut pose = self.anim_pose(bank, clips, inputs)?;
-        let mut board = pose.board;
+        // With no instance writing the board's bones the model keeps them
+        // as the last pose left them (`Model+0x24`), at first the rest.
+        let local = pose.board.or(f.board_kept).unwrap_or(BoardPose { root: self.board_bind[0], child: self.board_bind[1] });
+        pose.board = Some(local);
+        let mut board = local;
         // The drawn rotation about the hips' local place
         // (`air_apply_rotation`), then `rider_lean` (`0x11FA10`) about the
         // board root's, in that order ([`leaned_root`]).
@@ -603,7 +626,7 @@ impl Skeleton {
         // drawn matrix: turned back.
         let model_rot = (q * Quat::from_rotation_z(-f.root_turn)).normalize();
         let frame = Frame { at: root, rot: q, lift, scale: f.scale, hips: model[0], axes: Quat::from_mat3(&axes).normalize() };
-        Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: root, frame })
+        Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: root, frame, board_local: local })
     }
 }
 
@@ -626,6 +649,9 @@ pub struct Body {
     pub at: Vec3,
     /// The model's frame as posed.
     pub frame: Frame,
+    /// The board bones' locals as the blender left them (`Model+0x24`),
+    /// for the next pose to keep where no instance writes them.
+    pub board_local: BoardPose,
 }
 
 /// The model posed ([`Skeleton::posed`]).
@@ -644,6 +670,8 @@ pub struct Posed {
     pub at: Vec3,
     /// The model's frame as posed ([`Frame`]).
     pub frame: Frame,
+    /// The board bones' locals ([`Body::board_local`]).
+    pub board_local: BoardPose,
 }
 
 /// The model's frame as posed: a bone's world place (from the board's
@@ -695,4 +723,27 @@ pub struct BodyFrame {
     /// stance flag's half turn, a rail's quarter): the turn the game makes
     /// in the model's roots instead (rad).
     pub root_turn: f32,
+    /// The board bones' locals the last pose left in the model
+    /// ([`Body::board_local`]), which a pose with no instance writing them
+    /// keeps.
+    pub board_kept: Option<BoardPose>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anim::{Instance, blend};
+
+    #[test]
+    fn a_clip_without_the_board_part_leaves_the_board_to_the_others() {
+        let board = |x: f32| Some(BoardPose { root: (Vec3::new(x, 0.0, 0.0), Quat::IDENTITY), child: (Vec3::ZERO, Quat::IDENTITY) });
+        let pose = |board| Pose { hips: Vec3::ZERO, rotations: vec![Quat::IDENTITY], board };
+        // Over a motion with the part, one without it at half weight: the
+        // board is the lower one's alone, not halfway to anything.
+        let xs = [Instance { layer: 1, weight: 0.5, pose: pose(None), mask: None }, Instance { layer: 2, weight: 1.0, pose: pose(board(4.0)), mask: None }];
+        assert_eq!(blend(&xs).and_then(|p| p.board), board(4.0));
+        // None writing it: none, for the model to keep what it had.
+        let xs = [Instance { layer: 2, weight: 1.0, pose: pose(None), mask: None }];
+        assert_eq!(blend(&xs).map(|p| p.board), Some(None));
+    }
 }

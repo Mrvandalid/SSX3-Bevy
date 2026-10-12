@@ -542,6 +542,11 @@ pub trait Slots: Clone {
     fn lerp_slot(&mut self, i: usize, to: &Self, f: f32);
     /// Value `i` set to `from`'s.
     fn copy_slot(&mut self, i: usize, from: &Self);
+    /// Whether this pose has value `i` at all: a clip without a part's
+    /// channels doesn't write its bones (`anim_blend`), as if masked off.
+    fn writes(&self, _i: usize) -> bool {
+        true
+    }
 }
 
 /// One of the blender's instances: its track's layer (layer 0's lie over
@@ -562,8 +567,9 @@ pub struct Instance<'a, P> {
 /// outright); after a layer, c grows by (1 − c) × the layer's weight, at
 /// most 1. So a layer's instances average by weight and cover what lies
 /// beneath by their sum. A value no instance covers keeps the bottom
-/// instance's (the game's is the bone's rest; layer 2's motions cover
-/// every one). None without an instance of any weight.
+/// instance's (the game's is the model's value, from the last pose; layer
+/// 2's motions cover every one, but for a part their clips lack: see
+/// [`Slots::writes`]). None without an instance of any weight.
 pub fn blend<P: Slots>(instances: &[Instance<'_, P>]) -> Option<P> {
     let mut out = instances.iter().rev().find(|x| x.weight >= 0.03)?.pose.clone();
     for i in 0..out.slots() {
@@ -574,7 +580,7 @@ pub fn blend<P: Slots>(instances: &[Instance<'_, P>]) -> Option<P> {
             let mut sum = 0.0;
             while let Some(x) = instances.get(k).filter(|x| x.layer == layer) {
                 k += 1;
-                if x.weight < 0.03 || x.mask.is_some_and(|m| !out.in_mask(i, m)) {
+                if x.weight < 0.03 || x.mask.is_some_and(|m| !out.in_mask(i, m)) || !x.pose.writes(i) {
                     continue;
                 }
                 sum += x.weight;
@@ -1144,6 +1150,10 @@ pub struct Anim {
     /// The sound markers its instances passed in the last step, by id
     /// (`anim_marker_sounds`, [`Anim::advance`]).
     pub sounds: Vec<u16>,
+    /// The board bones' locals the last pose left in the model
+    /// (`Model+0x24`), which a pose whose instances lack the board's part
+    /// keeps ([`crate::pose::Body::board_local`]).
+    pub board_kept: Option<crate::pose::BoardPose>,
 }
 
 /// The blender's weight snap: below 0.03 counts as 0, from 0.97 as 1.
@@ -1370,6 +1380,7 @@ impl Library {
             align: b.align.value,
             ik: b.ik_weight,
             root_turn: p.root_turn,
+            board_kept: anim.board_kept,
         }
     }
 

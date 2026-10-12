@@ -1568,6 +1568,9 @@ fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32) {
     (r.board.body, r.board.hips, r.board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
     (r.board.model_rot, r.board.model_at) = (body.map(|b| b.model), body.map(|b| r.board.pos + b.at));
     r.board.last_frame = body.map(|b| b.frame);
+    if let Some(b) = body {
+        r.anim.board_kept = Some(b.board_local);
+    }
     r.board.hips_pivot = body.map_or(Vec3::ZERO, |b| b.pivot);
     r.board.pose_bone(bone);
 }

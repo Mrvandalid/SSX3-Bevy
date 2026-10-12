@@ -222,6 +222,9 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             (board.body, board.hips, board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
             (board.model_rot, board.model_at) = (body.map(|b| b.model), body.map(|b| board.pos + b.at));
             board.hips_pivot = body.map_or(glam::Vec3::ZERO, |b| b.pivot);
+            if let Some(b) = body {
+                anim.board_kept = Some(b.board_local);
+            }
             let bone = anim.board_root(lib).map_or_else(|| board.bone.unwrap_or(lib.rest() * board.size()), |v| v * board.size());
             board.pose_bone(Some(bone));
         }
