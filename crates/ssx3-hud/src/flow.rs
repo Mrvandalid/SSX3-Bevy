@@ -1714,7 +1714,9 @@ mod tests {
         // country); phase 2 streams once it flies.
         assert_eq!(nis.queued, Some(false));
         // Its last call: the music back to the mountain.
-        assert_eq!(f.events, [Event::MusicToMountain]);
+        // The transport stops any mission (03da1a6), then the music goes back
+        // to the mountain.
+        assert_eq!(f.events, [Event::MissionAbort, Event::MusicToMountain]);
         f.events.clear();
         f.step(&race, &mut nis);
         assert_eq!(f.events, [Event::StreamEvent(0)]);
@@ -1803,7 +1805,8 @@ mod tests {
         assert!(f.overlays.showing(0x17) && f.state == 7);
         f.tick(&ctx, &BACK, false, &stopped);
         f.tick(&ctx, &NEXT, false, &stopped);
-        assert_eq!(f.events, [Event::ReplayEnd, Event::Reset]);
+        // The retry stops any mission (03da1a6) before the reset.
+        assert_eq!(f.events, [Event::ReplayEnd, Event::MissionAbort, Event::Reset]);
         run(&mut f, &ctx, 60, &idle);
         assert_eq!((f.state, f.overlays.hide), (2, 1));
         assert!(f.overlays.showing(8) && !f.overlays.showing(0xB) && !f.overlays.showing(0x17));
@@ -1947,7 +1950,7 @@ mod tests {
         // cinematics) to stream Snow Jam in; the map's choice tells the
         // music the next event (Snow Jam, 0) and the departure leaves the
         // event's music for the mountain's.
-        assert_eq!(f.events, [Event::MusicNextEvent(0), Event::MusicToMountain]);
+        assert_eq!(f.events, [Event::MusicNextEvent(0), Event::MissionAbort, Event::MusicToMountain]);
         assert_eq!((f.state, f.param, f.phase, f.target), (14, 1, 2, 0));
         assert!(!f.overlays.paused() && !f.overlays.showing(0x21) && !f.overlays.showing(3));
     }
