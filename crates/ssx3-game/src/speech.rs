@@ -602,6 +602,9 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         match *post {
             Post::Sound(TrickSound::Ubers { jump, before }) if before < 4 && (4..=8).contains(&(before + jump)) => sp.trick_line(&speaker(0), 1, now),
             Post::Sound(TrickSound::NamedCombo) => sp.trick_line(&speaker(0), 8, now),
+            // A checkpoint taken (`trick_checkpoint` → `arcade_checkpoint_line`
+            // with 1).
+            Post::Sound(TrickSound::Checkpoint) => sp.checkpoint_line(&speaker(0), 1, now),
             // `sound_rider_effect` kind 2: the announcer at multipliers 2,
             // 3, 5 and 10 (`arcade_effect_line`, 1, 2, 4, 8).
             Post::Sound(TrickSound::Effect { kind: 2, amount }) => {
