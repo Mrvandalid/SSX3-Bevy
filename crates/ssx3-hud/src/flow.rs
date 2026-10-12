@@ -20,6 +20,9 @@ pub enum Event {
     /// event's handler set up again, `gamemode_init_handler`; every rider
     /// placed anew by state 1).
     Reset,
+    /// The script manager's mission stopped (`wscript_mission_abort`
+    /// `0x30B520`: the retry's, the transport's and the teleport's enters).
+    MissionAbort,
     /// The countdown begins (state 3's enter, `0x2349A8`: the riders'
     /// Countdown phase, the location's `StartlightBegin`).
     Countdown,
@@ -922,11 +925,12 @@ impl Flow {
             // `gamestate_retry_enter` (`0x235978`): the race reset; Quick
             // Play goes straight to phase 3.
             13 => {
+                self.events.push(Event::MissionAbort);
                 self.events.push(Event::Reset);
                 self.phase = 3;
             }
-            // `gamestate_transport_enter` (`0x236128`): the mission stopped
-            // (none in the port), the riders' PreRace phase, the player's
+            // `gamestate_transport_enter` (`0x236128`): the mission stopped,
+            // the riders' PreRace phase, the player's
             // reward value cleared; `+0x18` none, phase 0, `+0x14` the
             // parameter, `+0x08` and `+0x1C` clear; with parameter 1
             // `+0x08` set and `+0x18` the event the map chose (gp−0x1F34).
@@ -938,6 +942,7 @@ impl Flow {
             // stays where it is under the map), played (`nis_play(1, param
             // == 2, 0)`).
             14 => {
+                self.events.push(Event::MissionAbort);
                 self.target = NO_EVENT;
                 self.phase = 0;
                 self.wait = false;
@@ -974,6 +979,7 @@ impl Flow {
             // reset (`0x230170`), the player at the event's transport spot,
             // a fade (the view's transition, not in the port).
             15 => {
+                self.events.push(Event::MissionAbort);
                 self.arrive = false;
                 let info = &mut self.overlays.info;
                 (info.kind, info.event_type) = (4, 12);

@@ -312,19 +312,23 @@ impl Missions {
         }
     }
 
-    /// `0x30B520`: the mission under way stopped (its process, without its
-    /// end script), the result cleared, every mission put back idle, the
-    /// queue emptied.
+    /// `wscript_mission_abort` (`0x30B520`): with a challenge under way,
+    /// its running mission stopped without its end script
+    /// (`wscript_process_stop` `0x307AA0`: state 3, idle, its table
+    /// released), the challenge none, the result 0 and its challenge none;
+    /// then every process still running back on the idle list with its
+    /// state 0; the queue at `+0x1C4` reset (`mstats_reset`).
     pub fn stop_all(&mut self) {
-        if let Ok(id) = u32::try_from(self.under_way)
-            && let Some(k) = self.find(List::Running, id)
-        {
-            self.list[k].local = None;
+        if self.under_way != -1 {
+            if let Some(k) = u32::try_from(self.under_way).ok().and_then(|id| self.find(List::Running, id)) {
+                self.list[k].state = ENDED;
+                self.move_idle(k);
+                self.list[k].local = None;
+            }
+            self.under_way = -1;
+            self.result = 0;
+            self.result_id = -1;
         }
-        self.under_way = -1;
-        self.result = 0;
-        self.result_id = -1;
-        // Every running process back on the idle list, its state 0.
         for k in std::mem::take(&mut self.running) {
             self.lists[k] = List::Idle;
             self.list[k].state = IDLE;
@@ -968,3 +972,34 @@ pub fn trick_event(descriptor: [u32; 2]) -> ScriptEvent {
 
 /// A transform for [`RiderEffect::Respawn`] (re-exported for owners).
 pub type Matrix = Mat4;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn challenge(id: u32) -> Challenge {
+        Challenge { id, scripts: Vec::new(), slots: [None; 16], off: None, stages: Vec::new(), number: 2 }
+    }
+
+    /// `wscript_mission_abort`: the mission under way stopped (state 3),
+    /// the others running put back idle with state 0.
+    #[test]
+    fn the_abort_stops_the_challenge_and_idles_the_rest() {
+        let mut ms = Missions::new(Progress::default(), true);
+        ms.add(8, challenge(1));
+        ms.add(8, challenge(2));
+        for k in 0..2 {
+            ms.list[k].state = RUNNING;
+            ms.move_running(k);
+        }
+        ms.choose(1, Some(2));
+        ms.stop_all();
+        assert_eq!((ms.under_way, ms.result, ms.result_id), (-1, 0, -1));
+        assert_eq!((ms.list[0].state, ms.list[1].state), (IDLE, ENDED));
+        assert!(!ms.any_running());
+        // With none under way the result is left.
+        ms.choose(6, None);
+        ms.stop_all();
+        assert_eq!(ms.result, 6);
+    }
+}

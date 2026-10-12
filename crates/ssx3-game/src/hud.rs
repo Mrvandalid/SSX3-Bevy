@@ -1239,6 +1239,12 @@ pub fn tick(
             // Overlays 29 and 30's start or retry (`ov_bc_start_event`
             // `0x1F75E8`, `ov_bc_fail_event` `0x1F7848`) also begin the
             // challenge's music (`music_challenge_begin` `0x29D3F8`).
+            // `wscript_mission_abort` (`0x30B520`).
+            ssx3_hud::flow::Event::MissionAbort => {
+                if let Some(ms) = scripts.as_deref_mut().and_then(|s| s.scripts.missions.as_mut()) {
+                    ms.stop_all();
+                }
+            }
             ssx3_hud::flow::Event::Mission(result, id) => {
                 if let Some(ms) = scripts.as_deref_mut().and_then(|s| s.scripts.missions.as_mut()) {
                     ms.choose(result, Some(id));
