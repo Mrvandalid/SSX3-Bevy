@@ -144,7 +144,7 @@ Noted here, not edited there:
 
 ## For the port
 
-- **SplineModifier's turn** (`crates/ssx3-script/src/world.rs`, native 19: `f(&p, 5).to_radians()`): Rust's `to_radians` multiplies by `0x3C8EFA35`; the game by 0.017453294 (`0x3C8EFA36`, `gp−0x2A6C`), one ulp more. Write the game's constant.
+- **SplineModifier's turn** (native 19): the game's 0.017453294 (`0x3C8EFA36`, `gp−0x2A6C`), one ulp over Rust's `to_radians`, ported (2026-10-12).
 - **Native 28's other keys** aren't ported (the port takes only the AnimObject's): the UV scroll's 200–205, the SplineModifier's 400–402 (a speed in km/h, go, reverse; each also clears stopped), the TexFlip's 300–302, AnimCombo's 130 and AnimDelta's 140. Count the call sites with those keys before porting.
 - **Moving rails** (`ssx3_ride::scripted`, `Rails::attached`): the port moves the rail's points by `now × rest⁻¹`; the game finds the nearest point on each cubic segment carried by that matrix (`railmod_nearest`: the quarter chords, a bracket from the tables, at most 24 golden-section steps to 0.0005, the last evaluated point and its tangent). The rest matrix's inverse is a rigid one in the game, and model object −1 means the instance's own matrix, not object 0's: check both where an instance has a scale or a root with a local matrix.
 - Nothing else in this range acts in a race: AnimCombo, AnimDelta, TexFlip are never made from the scripts, and the loads and saves serve only the save states.

@@ -2380,7 +2380,9 @@ impl Host for Runtime {
                             spline: rid,
                             end_mode: i(&p, 2),
                             facing: i(&p, 3),
-                            angle: f(&p, 5).to_radians(),
+                            // × 0.017453294 (`gp−0x2A6C`, `0x3C8EFA36`), one
+                            // ulp over `to_radians`'s.
+                            angle: f(&p, 5) * 0.017_453_294,
                             speed,
                             accel: f(&p, 9) * 100.0,
                             accel_time: f(&p, 10),
