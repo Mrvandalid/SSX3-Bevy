@@ -567,13 +567,15 @@ fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: R
         ws.crowds = Default::default();
         ws.takeoff_retry = [false; 2];
     }
-    let eye = cam.view;
-    // The impacts (`0x295DB0`): a rider within 100 m of the view's eye, the
-    // part's last impact over, at the speed's volume, where it is.
+    // The impacts (`0x295DB0`): the rider within 100 m of some view's eye
+    // (`0x288868` on the rider's place), the part's last impact over, at
+    // the speed's volume, where it is.
+    let reach = crate::ride_sound::Listeners::of(&ride);
     for (k, e) in &ride.last.steps {
         let Some(hit) = e.impact else { continue };
         let (instance, part) = (hit.source.instance, hit.source.part);
-        if hit.at.distance_squared(eye) >= 10_000.0 * 10_000.0 {
+        let Some(racer) = ride.race.racers.get(*k) else { continue };
+        if !reach.as_ref().is_some_and(|l| l.within(racer.board.pos, 100.0)) {
             continue;
         }
         // The queue's deadlines in the voice manager's frames (`+0x260`).
