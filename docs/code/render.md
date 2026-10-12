@@ -408,9 +408,9 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x22A498` | `world_cull_object_lists` | read | Crossing cells' type-7 objects through `world_object7_cull`; type 8 straight to its list. |
 | `0x229FB8` | — | read | The instance draw test (above): flags 1 and 2, its location active (6) and its leaf page loaded (3), VU0 box test, filed by result. |
 | `0x22A118` | `world_patch_cull` | read | The patch test: streaming (negative `+0x156` fails), VU0 box test, filed by result. |
-| `0x22A260` | `world_object7_cull` | read | The type-7 object test: VU0 box test only. |
+| `0x22A260` | `world_object7_cull` | read | The type-7 object test: its box `+0x68`, `+0x74` and sphere `+0x50` with the node's occluder mask (`ctc2`) through VU0 pair 439 (`0xDB8`), as the patches' (re-read 2026-10-12: the occluders included), pipelined through `+0x7AB8` and filed by the table `0x47AF90` (0 and 3 the unclipped list, 4 the clipped, 1 and 2 dropped). Ported with the patches' (`ssx3_fx::patch_lists::draw_list`). |
 | `0x22C068` | `world_draw_instance_list` | read | State set-up; each instance to `gfx_draw_instance` with flags 0xC00/0x400, \|0x20 when clipped. |
-| `0x22C6F8` | `world_draw_object7_list` | skim | Both type-7 lists to `GameModule+0x18`'s vtable `+0x14` (0, 2), then `0x2DBCC0`. |
+| `0x22C6F8` | `world_draw_object7_list` | read | Both type-7 lists to `GameModule+0x18`'s vtable `+0x14` (`glowman_add`, 0 then 2), then `glowman_draw` ([ui-2.md](ui-2.md)). Ported: `ssx3_fx::points`. |
 | `0x22C780` | `world_draw_object8_list` | read | Both type-8 lists (unclipped, clipped) to `GameModule+0x1C`: `0x2E2CC0`, `0x2E2D20` each, `lensfx_objects_end`, with `+0x6494` set meanwhile ([effects.md](effects.md), *The sun, glows and lens flares*). |
 | `0x22C610` | `world_draw_patch_list` | read | LOD begin, each patch submitted, the manager's `+0x2C`, LOD end. |
 | `0x22C1A0` | `patch_lod_begin` | read | Camera position, the line through (2 near², 3) and (2 far², 1), the manager's `+0x8C`. |

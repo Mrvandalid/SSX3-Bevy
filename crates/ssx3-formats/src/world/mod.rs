@@ -12,6 +12,7 @@ pub mod model;
 pub mod names;
 pub mod nis;
 pub mod painter;
+pub mod particle;
 pub mod patch;
 pub mod radar;
 pub mod script;
@@ -56,6 +57,10 @@ pub struct World {
     pub lights: Vec<(u8, light::Light)>,
     /// `(location, halo)`: the light glows' points (kind 7).
     pub halos: Vec<(u8, halo::Halo)>,
+    /// `(location, particle instance)`: the light points (kind 5), and
+    /// their models by `(location, index)` (kind 4).
+    pub particle_instances: Vec<(u8, particle::Instance)>,
+    pub particle_models: HashMap<(u8, u32), particle::Model>,
     /// `(location, curtain)`: the occluders (kind 11).
     pub vis_curtains: Vec<(u8, vis::Curtain)>,
     /// Models and material texture ids by `(location, id)`.
@@ -104,6 +109,10 @@ impl World {
                     ssb::kind::RADAR if keep(b.track) => w.radars.push((b.track, radar::parse(b.data)?)),
                     ssb::kind::LIGHTING if keep(b.track) => w.lights.push((b.track, light::parse(b.data)?)),
                     ssb::kind::HALOS if keep(b.track) => w.halos.push((b.track, halo::parse(b.data)?)),
+                    ssb::kind::PARTICLE_INSTANCES if keep(b.track) => w.particle_instances.push((b.track, particle::parse_instance(b.data)?)),
+                    ssb::kind::PARTICLE_MODELS => {
+                        w.particle_models.insert((b.track, b.rid), particle::parse_model(b.data)?);
+                    }
                     ssb::kind::VIS_CURTAINS if keep(b.track) => w.vis_curtains.push((b.track, vis::parse(b.data)?)),
                     ssb::kind::NIS_TABLE if keep(b.track) => w.nis_tables.push((b.track, nis::parse(b.data)?)),
                     // Every location's: the camera and effects ask the one

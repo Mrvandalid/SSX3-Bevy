@@ -260,6 +260,8 @@ fn stage_terrain(l: &mut Loader, s: &mut Staged) {
     l.commands.insert_race_resource(crate::fog::Painters(w.painters.iter().cloned().collect()));
     // The light glows sit on the halos (`crate::lens`).
     l.commands.insert_race_resource(crate::lens::Halos(w.halos.iter().map(|(_, h)| *h).collect()));
+    // The light points (`crate::points`): the particle instances.
+    l.commands.insert_race_resource(crate::points::PointObjects::new(w));
     l.commands.insert_race_resource(crate::in_view::Curtains(w.vis_curtains.iter().map(|(l, c)| (*l, c.into())).collect()));
     // The riders' lighting (`crate::rider_light`): the light sets, the
     // default set of the event raced (`0x22E170`; Snow Jam's when none) and

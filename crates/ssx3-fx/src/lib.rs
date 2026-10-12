@@ -23,6 +23,7 @@ pub mod lightning;
 pub mod occluder;
 pub mod octree;
 pub mod patch_lists;
+pub mod points;
 pub mod ground;
 pub mod light;
 pub mod punch;

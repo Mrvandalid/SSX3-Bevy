@@ -176,7 +176,7 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, snow: Option<Res<Snow>>) {
 /// A sprite corner: the flake's centre, the corner (±1, ±1), its (u, v),
 /// its colour (R, G, B, A as the GS's bytes), half its side and whether it
 /// is clipped by its centre.
-type SnowVertex = [f32; 13];
+pub(crate) type SnowVertex = [f32; 13];
 
 #[derive(Resource, Default)]
 struct ExtractedSnow {
@@ -209,7 +209,7 @@ fn bytes(floats: &[f32]) -> Vec<u8> {
 }
 
 #[derive(Resource)]
-struct SnowPipeline {
+pub(crate) struct SnowPipeline {
     view_layout: BindGroupLayoutDescriptor,
     texture_layout: BindGroupLayoutDescriptor,
     texture_layout_msaa: BindGroupLayoutDescriptor,
@@ -227,7 +227,7 @@ fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct SnowKey {
+pub(crate) struct SnowKey {
     format: TextureFormat,
     /// The depth texture's samples (the pass draws into the resolved frame).
     samples: u32,
@@ -279,7 +279,7 @@ impl SpecializedRenderPipeline for SnowPipeline {
 }
 
 #[derive(Component)]
-struct SnowPipelineId(CachedRenderPipelineId);
+pub(crate) struct SnowPipelineId(CachedRenderPipelineId);
 
 fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SnowPipeline>>, pipeline: Res<SnowPipeline>, views: Query<(Entity, &ExtractedView, &Msaa)>) {
     for (entity, view, msaa) in &views {
@@ -289,16 +289,33 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
+pub(crate) type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
-fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
-    let (extracted, target, depth, id, msaa, camera, second) = view.into_inner();
-    let vertices = &snow.vertices[usize::from(second)];
+fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, ctx: RenderContext) {
+    let second = view.into_inner();
+    let vertices = &snow.vertices[usize::from(second.6)];
+    sprites_pass("snowfall", second, vertices, snow.texture, &snow_pipeline, &pipeline_cache, &images, ctx);
+}
+
+/// Draws `vertices` (sprites facing the screen, as the snow's) with
+/// `texture` into a view's frame, testing its depth GREATER and blending
+/// (Cs − Cd) × As + Cd (`crate::points` shares it); nothing to draw, no pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sprites_pass(
+    label: &'static str,
+    (extracted, target, depth, id, msaa, camera, _): (&ExtractedView, &ViewTarget, &ViewDepthTexture, &SnowPipelineId, &Msaa, Option<&bevy::render::camera::ExtractedCamera>, bool),
+    vertices: &[SnowVertex],
+    texture: Option<AssetId<Image>>,
+    snow_pipeline: &SnowPipeline,
+    pipeline_cache: &PipelineCache,
+    images: &RenderAssets<GpuImage>,
+    mut ctx: RenderContext,
+) {
     if vertices.is_empty() {
         return;
     }
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
-    let Some(texture) = snow.texture.and_then(|id| images.get(id)) else { return };
+    let Some(texture) = texture.and_then(|id| images.get(id)) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     // The view's matrix and its projection's x and y scales.
     let p = extracted.clip_from_view;
@@ -310,7 +327,7 @@ fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline:
     let view_group = device.create_bind_group(Some("snow_view"), &pipeline_cache.get_bind_group_layout(&snow_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
     let layout = if msaa.samples() > 1 { &snow_pipeline.texture_layout_msaa } else { &snow_pipeline.texture_layout };
     let texture_group = device.create_bind_group(Some("snow_texture"), &pipeline_cache.get_bind_group_layout(layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler, depth.view())));
-    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("snowfall"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some(label), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
     crate::views::set_viewport(&mut pass, camera);
     pass.set_vertex_buffer(0, buffer.slice(..));
     pass.set_bind_group(0, &view_group, &[]);
