@@ -464,8 +464,10 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // library's pause (`0x2AC7F0` → `0x3B9850`); the resume's pitch 0x1000
     // and the library's resume (`0x2AC858` → `0x3B9918`), every distance
     // forgotten (`0x2AD538`), and the world triggers' records all kept
-    // (`wtrig_keep_all` `0x2B6790`). (The library's pause is taken as
-    // holding the sequences' clock: no sequencer ticks while paused.)
+    // (`wtrig_keep_all` `0x2B6790`). The library's pause (`seq_pause`)
+    // holds the sequence (state 5) and stops its notes; the resume's pitch
+    // comes before `seq_resume`, so the sequence, not yet playing, keeps
+    // the pause's pitch 0 as the game's does.
     if let Some(change) = frame.change() {
         let master = mixer.voice(0).master;
         let mut notes = NoteVoices { audio: &mut audio, notes: &mut ws.notes, next: &mut ws.next, master };
@@ -480,6 +482,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
                         s.sent = 0;
                         ws.seq.set_level(s.handle, 0, &mut notes);
                     }
+                    ws.seq.pause(s.handle, &mut notes);
                 }
                 crate::audio::PauseChange::Pause => {}
                 crate::audio::PauseChange::Resume => {
@@ -487,6 +490,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
                         s.sent_pitch = pitch;
                         ws.seq.set_pitch(s.handle, pitch as u16, &mut notes);
                     }
+                    ws.seq.resume(s.handle);
                     s.spatial.forget();
                 }
             }
@@ -736,9 +740,6 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // The library's ticks this game tick ran (its tick list: the
     // sequencer's tick, as the timers').
     let due = timers.clock.ticks;
-    if frame.paused() {
-        ws.seq_ticks = due;
-    }
     while ws.seq_ticks < due {
         ws.seq_ticks += 1;
         ws.seq.tick(&mut notes);

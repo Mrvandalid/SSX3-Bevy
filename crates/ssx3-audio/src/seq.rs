@@ -64,6 +64,7 @@ pub trait Notes {
 /// A sequence's state (`+0x28`).
 const PLAYING: u8 = 3;
 const STOPPED: u8 = 2;
+const PAUSED: u8 = 5;
 
 /// A channel's word (`+0x30` + 4 × channel) as a play sets it
 /// (`& 0xFF01FC00 | 0x81FC00`, byte 3 0xFF): bits 0–9 its pan's
@@ -229,6 +230,30 @@ impl Sequencer {
         }
         let s = &mut self.seqs[n];
         (s.state, s.handle) = (STOPPED, -1);
+    }
+
+    /// `seq_pause` (`0x3B9850`): a playing sequence paused (state 5), its
+    /// notes' voices stopped at once (their records keep them); its clock,
+    /// fade, level, pitch and azimuth then wait, as every call that wants
+    /// state 3 does nothing.
+    pub fn pause(&mut self, handle: i32, out: &mut impl Notes) {
+        let Some(n) = self.find(handle) else { return };
+        if self.seqs[n].state != PLAYING {
+            return;
+        }
+        self.seqs[n].state = PAUSED;
+        for v in self.notes.iter().filter(|r| r.seq == n as i8).filter_map(|r| r.voice) {
+            out.kill(v);
+        }
+    }
+
+    /// `seq_resume` (`0x3B9918`): a paused sequence playing again.
+    pub fn resume(&mut self, handle: i32) {
+        if let Some(n) = self.find(handle)
+            && self.seqs[n].state == PAUSED
+        {
+            self.seqs[n].state = PLAYING;
+        }
     }
 
     /// The live notes of sequence `n` (their record's voice set).
@@ -599,6 +624,22 @@ mod tests {
         assert!(!s.playing(h) && s.state(h).is_none());
         // The stop clears its records, their voices (over already) stopped.
         assert_eq!(log.killed, [0, 1]);
+    }
+
+    /// The pause stops the notes and holds the sequence (state 5): its
+    /// clock, its pitch wait; the resume plays on from where it was.
+    #[test]
+    fn a_pause_stops_the_notes_and_holds_the_sequence() {
+        let (mut s, mut log) = (Sequencer::default(), Log { life: 2500, ..Log::default() });
+        let h = s.play(cheer(), 5, -1, 100, 0, 0x1000, 0x1000).unwrap();
+        run(&mut s, &mut log, 5);
+        s.pause(h, &mut log);
+        assert_eq!((s.state(h), log.killed.as_slice()), (Some(5), &[0, 1][..]));
+        s.set_pitch(h, 0x800, &mut log);
+        run(&mut s, &mut log, 3000);
+        assert!(s.playing(h) && log.voices.len() == 2 && log.released.is_empty());
+        s.resume(h);
+        assert_eq!(s.state(h), Some(3));
     }
 
     #[test]
