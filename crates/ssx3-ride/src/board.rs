@@ -2841,6 +2841,12 @@ impl Board {
         let ev = self.ride_step_aims(input, world, t, dt, returned);
         if over {
             self.wobble = None;
+            // Ending in the air (physics mode 1), into the fall (state 4,
+            // `state_wobble` `0x12E778`); on the snow riding, on a rail
+            // the grind.
+            if self.physics_mode() == crate::camera::Mode::Air {
+                self.enter_fall();
+            }
         }
         ev
     }

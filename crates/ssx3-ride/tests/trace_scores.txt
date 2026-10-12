@@ -25,9 +25,9 @@ snowjam-zoe-5.csv	value: height	34	12
 snowjam-zoe-5.csv	value: meter	133	4
 snowjam-zoe-5.csv	value: speed cap	46	6
 snowjam-zoe-5.csv	value: surface	41	3
-snowjam-zoe-6.csv	others: in another physics mode	525	36
-snowjam-zoe-6.csv	others: over 10 cm	1495	37
-snowjam-zoe-6.csv	others: within 10 cm	4945	335
+snowjam-zoe-6.csv	others: in another physics mode	524	37
+snowjam-zoe-6.csv	others: over 10 cm	1497	36
+snowjam-zoe-6.csv	others: within 10 cm	5001	314
 snowjam-zoe-6.csv	player: game mode 0, port 1, in state 0	3	1
 snowjam-zoe-6.csv	player: game mode 0, port 2, in state 0	1	1
 snowjam-zoe-6.csv	player: game mode 1, port 3, in state 5	7	1
@@ -48,7 +48,7 @@ snowjam-zoe-6.csv	player: within 10 cm, in state 4	3	3
 snowjam-zoe-6.csv	player: within 10 cm, in state 5	18	17
 snowjam-zoe-6.csv	player: within 10 cm, in state 7	206	4
 snowjam-zoe-6.csv	player: within 10 cm, in state 8	57	2
-snowjam-zoe-6.csv	random state	390	64
+snowjam-zoe-6.csv	random state	436	59
 snowjam-zoe-6.csv	value: air normal	72	9
 snowjam-zoe-6.csv	value: board root	1033	85
 snowjam-zoe-6.csv	value: crouch	35	2
@@ -182,9 +182,9 @@ snowjam-zoe-10.csv	value: lean	14	2
 snowjam-zoe-10.csv	value: meter	24	3
 snowjam-zoe-10.csv	value: speed cap	33	2
 snowjam-zoe-10.csv	value: surface	1	1
-snowjam-zoe-11.csv	others: in another physics mode	262	28
-snowjam-zoe-11.csv	others: over 10 cm	180	28
-snowjam-zoe-11.csv	others: within 10 cm	1215	659
+snowjam-zoe-11.csv	others: in another physics mode	261	28
+snowjam-zoe-11.csv	others: over 10 cm	181	29
+snowjam-zoe-11.csv	others: within 10 cm	1216	660
 snowjam-zoe-11.csv	player: game mode 0, port 1, in state 0	1	1
 snowjam-zoe-11.csv	player: game mode 0, port 2, in state 0	1	1
 snowjam-zoe-11.csv	player: game mode 1, port 2, in state 5	2	2
@@ -300,8 +300,8 @@ metrocity-allegra-2-race.csv	player: within 10 cm, in state 9	1	1
 metrocity-allegra-2-race.csv	random state	409	74
 metrocity-allegra-2-race.csv	value: air normal	53	12
 metrocity-allegra-2-race.csv	value: align	125	5
-metrocity-allegra-2-race.csv	value: board root	405	69
-metrocity-allegra-2-race.csv	value: body	793	164
+metrocity-allegra-2-race.csv	value: board root	380	67
+metrocity-allegra-2-race.csv	value: body	765	163
 metrocity-allegra-2-race.csv	value: crouch	18	4
 metrocity-allegra-2-race.csv	value: height	11	4
 metrocity-allegra-2-race.csv	value: lean	24	4
