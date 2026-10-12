@@ -1292,8 +1292,10 @@ pub struct Runtime {
     /// The show's random numbers (`rand_clock`, `0x317518`, seeded from the
     /// console's clock at boot): the wind's walk (`flags_tick`), the
     /// pieces a mesh breaks into (`meshanim_scatter`), a flag group's
-    /// phases (`flag_group_new`), the emitters' seeds.
-    /// Not the game's: these leave its draws alone. Its seed here is fixed.
+    /// phases (`flag_group_new`), the emitters' seeds. These leave the
+    /// game's own draws alone. One generator for every location, lent for
+    /// each call as [`Runtime::rand`] is (`ssx3_ride::scripted::Scripts`,
+    /// seeded from the clock by the game).
     pub show: crate::rand::Rand,
 }
 
@@ -1355,15 +1357,16 @@ impl Origin {
     /// The runtime keeps the challenge group its scripts made.
     pub fn start_from(&self, rand: &mut crate::rand::Rand, serial: &mut u64) -> Runtime {
         let mut group = None;
-        let mut rt = self.start_with(rand, serial, &mut group);
+        let mut rt = self.start_with(rand, &mut crate::rand::Rand::seeded(1), serial, &mut group);
         rt.group = group;
         rt
     }
 
     /// [`Origin::start_from`] with the challenge group lent too, one for
     /// every location (`scripts_start` clears it once, then runs each
-    /// location's start scripts).
-    pub fn start_with(&self, rand: &mut crate::rand::Rand, serial: &mut u64, group: &mut Option<Group>) -> Runtime {
+    /// location's start scripts), and the show's random numbers
+    /// ([`Runtime::show`]).
+    pub fn start_with(&self, rand: &mut crate::rand::Rand, show: &mut crate::rand::Rand, serial: &mut u64, group: &mut Option<Group>) -> Runtime {
         let mut rt = Runtime::new(self.location, self.scripts.clone(), self.instances.clone(), self.splines.clone());
         rt.slides = crate::slide::Slides::new(self.avalanche.clone());
         rt.anim_models = self.anim_models.clone();
@@ -1371,9 +1374,9 @@ impl Origin {
         rt.options = self.options;
         rt.reach = self.reach.clone();
         rt.collected = self.collected.clone();
-        (rt.rand, rt.serial, rt.group) = (*rand, *serial, group.take());
+        (rt.rand, rt.show, rt.serial, rt.group) = (*rand, *show, *serial, group.take());
         rt.start();
-        (*rand, *serial, *group) = (rt.rand, rt.serial, rt.group.take());
+        (*rand, *show, *serial, *group) = (rt.rand, rt.show, rt.serial, rt.group.take());
         rt
     }
 }

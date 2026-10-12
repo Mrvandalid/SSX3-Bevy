@@ -72,6 +72,7 @@ struct Loader<'w, 's> {
     career: Res<'w, crate::save::Career>,
     buffers: ResMut<'w, Assets<bevy::render::storage::ShaderBuffer>>,
     mode_load: Option<ResMut<'w, crate::mode::ModeLoad>>,
+    clock: ResMut<'w, crate::rand_clock::RandClock>,
 }
 
 /// The world as read off the disc: the part of the load that touches no
@@ -319,7 +320,10 @@ fn stage_models(l: &mut Loader, s: &mut Staged) {
         _ if setup.location.is_some() => ([0, 1, 0], Default::default()),
         _ => ([0, 0, 0], Default::default()),
     };
-    let bounds = spawn_models(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, irr.as_ref(), s.default_set, modes, &collected, setup.rules(args).race, &skies);
+    // The scripts' show draws on its own generator seeded from a draw of
+    // `rand_clock`: as unrepeatable as the game's one stream.
+    let show = ssx3_script::rand::Rand::seeded(l.clock.draw());
+    let bounds = spawn_models(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, irr.as_ref(), s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
     l.commands.insert_race_resource(bounds);
     // The sky of the event riding the location (Snow Jam's when the
     // viewer is given none).
@@ -853,7 +857,7 @@ fn spawn_models(
     textures: &mut TextureCache,
     irr: Option<&ssx3_formats::irradiance::Irradiance>,
     default_set: usize,
-    modes: [i32; 3],
+    (modes, show): ([i32; 3], ssx3_script::rand::Rand),
     collected: &ssx3_script::world::Collected,
     options: u32,
     skies: &[u8],
@@ -996,7 +1000,7 @@ fn spawn_models(
     // under the mode bytes (outside World Circuit the challenge group, the
     // collectables, goes) and the saved game's collectables.
     // Native 99 tests the race's rules (`options`, `0x5302D0`).
-    let scripts = ssx3_ride::scripted::Scripts::new_with_save(w, |_| true, modes, options, collected);
+    let scripts = ssx3_ride::scripted::Scripts::new_with_show(w, |_| true, modes, options, collected, show);
     // The quads a flag can wave (one object, one mesh of four corners), in
     // model space, with their UVs.
     let quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])> = w

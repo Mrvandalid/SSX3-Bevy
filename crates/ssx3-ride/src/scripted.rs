@@ -34,6 +34,11 @@ pub struct Scripts {
     /// The game's random numbers as the scripts draw them, handed to each
     /// runtime for its call ([`Scripts::with_rand`] lends the race's).
     pub rand: crate::rand::Rand,
+    /// The show's random numbers (`rand_clock`: one generator for every
+    /// location, [`ssx3_script::world::Runtime::show`]), handed to each
+    /// runtime for its call likewise; the game seeds it from the clock
+    /// ([`Scripts::new_with_show`]).
+    pub show: crate::rand::Rand,
     /// The object manager's serial, one for every location's objects,
     /// handed to each runtime for its call likewise
     /// ([`ssx3_script::world::Runtime::serial`]).
@@ -128,6 +133,13 @@ impl Scripts {
     /// the challenge group's members read as they join (native 38 in World
     /// Circuit: those found are hidden).
     pub fn new_with_save(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32, collected: &ssx3_script::world::Collected) -> Self {
+        Self::new_with_show(w, keep, modes, options, collected, crate::rand::Rand::seeded(1))
+    }
+
+    /// [`Scripts::new_with_save`] with the show's random numbers where the
+    /// game's `rand_clock` stands (seeded from the console's clock at boot,
+    /// so never the same twice).
+    pub fn new_with_show(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32, collected: &ssx3_script::world::Collected, mut show: crate::rand::Rand) -> Self {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
         let reach = activation_reach(w);
@@ -144,8 +156,8 @@ impl Scripts {
             })
             .collect();
         let (mut serial, mut group) = (0, None);
-        let runtimes = origins.iter().map(|o| (o.location(), o.start_with(&mut rand, &mut serial, &mut group))).collect();
-        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, group, origins, ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new() }
+        let runtimes = origins.iter().map(|o| (o.location(), o.start_with(&mut rand, &mut show, &mut serial, &mut group))).collect();
+        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins, ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new() }
     }
 
     /// The saved game's collectables changed (one found): what a restart's
@@ -189,7 +201,10 @@ impl Scripts {
     /// ([`ssx3_script::world::mission::Missions::load`]).
     pub fn load(&mut self, saved: &Scripts) {
         let now = self.missions.take();
+        // The show's numbers go on (the game's `rand_clock` isn't saved).
+        let show = self.show;
         *self = saved.saved();
+        self.show = show;
         if let Some(mut now) = now {
             if let Some(s) = self.missions.as_ref() {
                 now.load(s);
@@ -200,9 +215,9 @@ impl Scripts {
 
     fn lend<R>(&mut self, location: u8, f: impl FnOnce(&mut ssx3_script::world::Runtime) -> R) -> Option<R> {
         let rt = self.runtimes.get_mut(&location)?;
-        (rt.rand, rt.serial, rt.group, rt.missions) = (self.rand, self.serial, self.group.take(), self.missions.take());
+        (rt.rand, rt.show, rt.serial, rt.group, rt.missions) = (self.rand, self.show, self.serial, self.group.take(), self.missions.take());
         let r = f(rt);
-        (self.rand, self.serial, self.group, self.missions) = (rt.rand, rt.serial, rt.group.take(), rt.missions.take());
+        (self.rand, self.show, self.serial, self.group, self.missions) = (rt.rand, rt.show, rt.serial, rt.group.take(), rt.missions.take());
         // What a mission asked of other locations in the call: the
         // challenges put away, calls on their missions.
         self.after_mission_call();
@@ -231,9 +246,9 @@ impl Scripts {
         let under_way = self.missions.as_ref().map_or(-1, |ms| ms.under_way);
         for l in self.locations() {
             let Some(rt) = self.runtimes.get_mut(&l) else { continue };
-            (rt.rand, rt.serial, rt.group, rt.missions) = (self.rand, self.serial, self.group.take(), self.missions.take());
+            (rt.rand, rt.show, rt.serial, rt.group, rt.missions) = (self.rand, self.show, self.serial, self.group.take(), self.missions.take());
             rt.put_away_challenges(under_way);
-            (self.rand, self.serial, self.group, self.missions) = (rt.rand, rt.serial, rt.group.take(), rt.missions.take());
+            (self.rand, self.show, self.serial, self.group, self.missions) = (rt.rand, rt.show, rt.serial, rt.group.take(), rt.missions.take());
         }
         if let Some(ms) = self.missions.as_mut() {
             ms.put_away = false;
@@ -454,8 +469,9 @@ impl Scripts {
     /// scripts drawing on from `rand` (the game's one generator), then the
     /// collision brought in line, what the old scripts hid or moved put back.
     pub fn restart(&mut self, rand: &mut crate::rand::Rand, world: &mut CollisionWorld) {
-        let (mut serial, mut group) = (0, None);
-        self.runtimes = self.origins.iter().map(|o| (o.location(), o.start_with(rand, &mut serial, &mut group))).collect();
+        let (mut serial, mut group, mut show) = (0, None, self.show);
+        self.runtimes = self.origins.iter().map(|o| (o.location(), o.start_with(rand, &mut show, &mut serial, &mut group))).collect();
+        self.show = show;
         (self.rand, self.serial, self.group) = (*rand, serial, group);
         self.sync(world);
     }

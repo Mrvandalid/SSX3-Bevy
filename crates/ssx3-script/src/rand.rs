@@ -5,8 +5,9 @@
 //! The riding code keeps it in its race and lends it to the scripts
 //! (`Runtime::rand`).
 //! The camera's shake, the crowd and other show draw from a second
-//! generator seeded from the console's clock, which the port doesn't
-//! reproduce.
+//! generator seeded from the console's clock (`rand_clock`, [`clock_seed`]):
+//! `ssx3-game`'s `RandClock`, and the scripts' `Runtime::show` seeded from
+//! a draw of it.
 
 /// The generator: six words, x0 … x5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
