@@ -119,6 +119,55 @@ impl Patch {
         [x + v * w, y + u * h]
     }
 
+    /// An n × n grid (n of 4, 6 or 8) as the Bézier manager's vertex caches
+    /// hold it (`docs/code/render-2.md`, *A patch's grid*), row j (v) by row,
+    /// i (u) along each: the positions, texture and lightmap coordinates.
+    pub fn cache_grid(&self, n: usize) -> CacheGrid {
+        let b = power_table(n);
+        // `bezier_cache_positions` (`0x373CC0`): the coefficient qwords as
+        // four groups of four (qword 4r + c multiplies u^(3−r) v^(3−c)),
+        // each group summed at the row's v, then the four at each u, the
+        // products added in that order (VU0 `MULA`, `MADDA`).
+        let g = |r: usize, c: usize| self.coeffs[4 * (3 - r) + (3 - c)];
+        let dot = |q: [Vec3; 4], t: [f32; 4]| -> Vec3 { std::array::from_fn(|x| ((q[0][x] * t[0] + q[1][x] * t[1]) + q[2][x] * t[2]) + q[3][x] * t[3]) };
+        let mut positions = Vec::with_capacity(n * n);
+        for bj in &b {
+            let a: [Vec3; 4] = std::array::from_fn(|r| dot([g(r, 0), g(r, 1), g(r, 2), g(r, 3)], *bj));
+            positions.extend(b.iter().map(|bi| dot(a, *bi)));
+        }
+        // `bezier_cache_texcoords` (`0x373DD8`): s = 1/(n − 1); each row
+        // from L to R by p += (R − L)·s, then L += (c₂ − c₀)·s and
+        // R += (c₃ − c₁)·s.
+        let s = 1.0 / (n - 1) as f32;
+        let [c0, c1, c2, c3] = self.uvs;
+        let (down_l, down_r) = ([c2[0] - c0[0], c2[1] - c0[1]], [c3[0] - c1[0], c3[1] - c1[1]]);
+        let (mut l, mut r) = (c0, c1);
+        let mut uvs = Vec::with_capacity(n * n);
+        for _ in 0..n {
+            let mut p = l;
+            for _ in 0..n {
+                uvs.push(p);
+                p = [p[0] + (r[0] - l[0]) * s, p[1] + (r[1] - l[1]) * s];
+            }
+            l = [l[0] + down_l[0] * s, l[1] + down_l[1] * s];
+            r = [r[0] + down_r[0] * s, r[1] + down_r[1] * s];
+        }
+        // `bezier_cache_lightmap` (`0x373F80`): x steps by w·s a row, y by
+        // h·s along it.
+        let [x, y, w, h] = self.lightmap_rect;
+        let mut lightmap_uvs = Vec::with_capacity(n * n);
+        let mut lx = x;
+        for _ in 0..n {
+            let mut ly = y;
+            for _ in 0..n {
+                lightmap_uvs.push([lx, ly]);
+                ly += h * s;
+            }
+            lx += w * s;
+        }
+        CacheGrid { positions, uvs, lightmap_uvs }
+    }
+
     fn sum(&self, weight: impl Fn(usize, usize) -> f32) -> Vec3 {
         let mut p = [0.0f32; 3];
         for i in 0..4 {
@@ -130,6 +179,32 @@ impl Patch {
         }
         p
     }
+}
+
+/// A patch's n × n grid from the vertex caches ([`Patch::cache_grid`]):
+/// vertex (i, j) at `j * n + i`.
+#[derive(Debug, Clone)]
+pub struct CacheGrid {
+    pub positions: Vec<Vec3>,
+    pub uvs: Vec<[f32; 2]>,
+    pub lightmap_uvs: Vec<[f32; 2]>,
+}
+
+/// The power-basis table of an n-vertex line (`bezier_caches_init`
+/// `0x3726B8`): t = k × the level's step (`gp−0x2818`…`−0x2810`: 1/3, 1/5,
+/// 1/7 as floats), then (t·t·t, t·t, t, 1).
+fn power_table(n: usize) -> Vec<[f32; 4]> {
+    let step = match n {
+        4 => 0.333_333_34,
+        6 => 0.2,
+        _ => 0.142_857_15,
+    };
+    (0..n)
+        .map(|k| {
+            let t = k as f32 * step;
+            [t * t * t, t * t, t, 1.0]
+        })
+        .collect()
 }
 
 fn pow(x: f32, n: usize) -> f32 {

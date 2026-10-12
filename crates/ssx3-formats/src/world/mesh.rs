@@ -7,7 +7,7 @@
 //! Positions stay in game space (centimetres, Z up); converting is the
 //! caller's job.
 
-use super::patch::{Patch, Vec3};
+use super::patch::{CacheGrid, Patch, Vec3};
 
 /// Triangles of patches, with each vertex's surface point, unit normal
 /// (`∂P/∂u × ∂P/∂v`, when asked for), texture and lightmap coordinates.
@@ -138,6 +138,20 @@ impl Out<'_> {
         k
     }
 
+    /// Vertex (i, j) of the patch's n × n vertex cache (`grid`), its
+    /// normal at (u, v) = (i, j) / (n − 1).
+    fn cached(&mut self, grid: &CacheGrid, n: usize, i: usize, j: usize) -> u32 {
+        let k = self.m.positions.len() as u32;
+        let c = j * n + i;
+        self.m.positions.push(grid.positions[c]);
+        if self.normals {
+            self.m.normals.push(self.p.normal(at(i, n), at(j, n)));
+        }
+        self.m.uvs.push(grid.uvs[c]);
+        self.m.lightmap_uvs.push(grid.lightmap_uvs[c]);
+        k
+    }
+
     /// A GS triangle strip: each vertex after the second makes a triangle
     /// with the two before it. Every other one is turned round so that all
     /// wind the same way (the GS and the port's materials cull none).
@@ -149,14 +163,16 @@ impl Out<'_> {
     }
 
     /// An n × n grid (the kind-1 program's routine 621): its vertices row
-    /// by row (vertex (i, j) at u = i / (n − 1), v = j / (n − 1)), then a
-    /// strip per row pair, (i, j) and (i, j + 1) alternating, so each quad
-    /// is cut from (i, j + 1) to (i + 1, j).
+    /// by row (vertex (i, j) at u = i / (n − 1), v = j / (n − 1)) as the
+    /// vertex caches hold them ([`Patch::cache_grid`]), then a strip per row
+    /// pair, (i, j) and (i, j + 1) alternating, so each quad is cut from
+    /// (i, j + 1) to (i + 1, j).
     fn grid(&mut self, n: usize) {
         let base = self.m.positions.len() as u32;
+        let grid = self.p.cache_grid(n);
         for j in 0..n {
             for i in 0..n {
-                self.vertex(at(i, n), at(j, n));
+                self.cached(&grid, n, i, j);
             }
         }
         let n32 = n as u32;
@@ -176,13 +192,23 @@ impl Out<'_> {
     fn mixed(&mut self, lod: Lod) {
         const N: usize = 8;
         let inside_base = self.m.positions.len() as u32;
+        // The inside from the 8 × 8 vertex cache.
+        let grid = self.p.cache_grid(N);
         for j in 1..N - 1 {
             for i in 1..N - 1 {
-                self.vertex(at(i, N), at(j, N));
+                self.cached(&grid, N, i, j);
             }
         }
         let inside = |i: usize, j: usize| inside_base + ((j - 1) * (N - 2) + i - 1) as u32;
-        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| self.vertex(u, v));
+        // The corners are the cache's, but for a far corner an edge of
+        // fewer than 8 writes over (routine 1127, each edge from its first
+        // corner): 1 by edge 0–1, 2 by 0–2, 3 by 2–3 or 1–3.
+        let [x, y, z, w] = lod.0.map(|n| n < 8);
+        let evaluated = [false, x, z, y || w];
+        let corners: [u32; 4] = std::array::from_fn(|c| {
+            let (i, j) = (c % 2 * (N - 1), c / 2 * (N - 1));
+            if evaluated[c] { self.vertex(at(i, N), at(j, N)) } else { self.cached(&grid, N, i, j) }
+        });
         // The edges in the order of `Lod`.
         let edges = [
             Edge { from: 0, to: 1, place: |t| (t, 0.0), inside: std::array::from_fn(|k| inside(k + 1, 1)) },
@@ -196,7 +222,10 @@ impl Out<'_> {
             outer[e].push(corners[edge.from]);
             for k in 1..n - 1 {
                 let (u, v) = (edge.place)(at(k, n));
-                outer[e].push(self.vertex(u, v));
+                // An edge of 8 keeps the cache's vertices.
+                let cell = [(k, 0), (k, N - 1), (0, k), (N - 1, k)][e];
+                let v = if n == N { self.cached(&grid, N, cell.0, cell.1) } else { self.vertex(u, v) };
+                outer[e].push(v);
             }
             outer[e].push(corners[edge.to]);
         }
