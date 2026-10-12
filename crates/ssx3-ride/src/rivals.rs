@@ -585,13 +585,15 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
     if !board.grounded || !riding || board.wobble.is_some() {
         return;
     }
-    let fwd = board.heading;
+    // The physics frame's forward and side (`+0x1B0`, `+0x1A0`), which
+    // pitch with its up, not the heading in the ground's plane.
+    let fwd = board.frame_forward();
     let anim = if n.dot(fwd) > std::f32::consts::FRAC_1_SQRT_2 {
         0x37
     } else if n.dot(fwd) < -std::f32::consts::FRAC_1_SQRT_2 {
         0x38
     } else {
-        let side = fwd.cross(board.normal);
+        let side = fwd.cross(board.up);
         let s = if board.stance() { -n.dot(side) } else { n.dot(side) };
         if into < 1111.1111 && board.speed() > 1388.8889 && board.rail.is_none() {
             let spin = board.ground_spin;
