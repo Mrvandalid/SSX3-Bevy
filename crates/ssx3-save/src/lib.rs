@@ -1048,6 +1048,17 @@ mod tests {
     /// A collectable found sets its bit and the record's count; the
     /// explore goal moves on to the next tier as the count reaches it.
     #[test]
+    fn the_earnings_pass_messages() {
+        let mut p = Profile::new_career("A", &tables());
+        let mut draw = || 0;
+        p.mail_earnings_pass(2, [100, 200], 150, &mut draw);
+        p.mail_earnings_pass(2, [100, 200], 150, &mut draw);
+        assert_eq!(p.mailbox(2).entries.iter().map(|e| e.0).collect::<Vec<_>>(), [0xF7]);
+        p.mail_earnings_pass(2, [100, 200], 200, &mut draw);
+        assert_eq!(p.mailbox(2).entries.len(), 2);
+    }
+
+    #[test]
     fn collectables_and_their_goals() {
         let mut p = Profile::new_career("A", &tables());
         p.collect(4, 3, 40);

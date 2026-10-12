@@ -279,6 +279,25 @@ impl Profile {
         });
     }
 
+    /// `msg_earnings_pass` (`0x1E37A8`, from `trick_reward` before its pay,
+    /// for player 0): with peak 2 shut (the flags' bit 12) and the lifetime
+    /// earnings plus `amount` at or past peak 1's earnings goal
+    /// (`reward_earnings_goal`, unsigned), 0xF7 (flag 0x34); with peak 3
+    /// shut (bit 13) and past peak 2's goal, 0xF8 (0x35).
+    pub fn mail_earnings_pass(&mut self, c: usize, goals: [u32; 2], amount: u32, draw: &mut dyn FnMut() -> u32) {
+        let f = self.flags(c);
+        let earned = self.money(c).1 as u32;
+        self.with_mail(c, |_, m| {
+            for (k, goal) in goals.into_iter().enumerate() {
+                let flag = 0x34 + k as u32;
+                if f >> (12 + k) & 1 != 0 && goal <= earned.wrapping_add(amount) && !m.flag(flag) {
+                    m.set_flag(flag, true);
+                    m.add(0xF7 + k as u32, 0, draw);
+                }
+            }
+        });
+    }
+
     /// `0x1E3900` (milestones 11 and 12, before their pass; profile 0):
     /// with peak 2 still shut (the flags' bit 12) and peak 1's explore
     /// path done, 0xF9 (flag 0x36); with peak 3 shut (bit 13) and peak 2's

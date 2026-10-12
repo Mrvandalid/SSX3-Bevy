@@ -529,8 +529,8 @@ impl Career {
     /// (`0x10F338`) credits the rider: `trick_reward(3, amount)`'s
     /// `reward_pay_rider` (`0x159820`: `reward_pay_prize` of the money,
     /// `econ_collectible_value`) and `reward_collectible_found` with the
-    /// race's current peak. (The trick object's messages are the caller's;
-    /// `msg_earnings_pass`, `0x1E37A8`, isn't sent.)
+    /// race's current peak, after `trick_reward`'s `msg_earnings_pass`
+    /// (`0x1E37A8`). (The trick object's messages are the caller's.)
     #[allow(clippy::too_many_arguments)]
     pub fn collectible_found(&mut self, name: &str, character: usize, record: i32, bit: u32, peak: usize, amount: u32, draw: &mut dyn FnMut() -> u32) {
         let c = character.min(9);
@@ -542,6 +542,7 @@ impl Career {
             }
             let slot = |e: i32, t: u8| slots.slot(e, t);
             if amount != 0 {
+                p.mail_earnings_pass(c, [rewards.earnings[0], rewards.earnings[1]], amount, draw);
                 p.pay_prize(c, &rewards, &slot, amount, &mut session, draw);
             }
             p.collectible_found(c, &rewards, &slot, peak, &mut session, draw);
@@ -598,7 +599,7 @@ impl Career {
     }
 
     /// A big challenge completed (`0x10F2D8`): its money paid
-    /// (`trick_reward(4, …)` → `reward_pay_rider`) and
+    /// (`trick_reward(4, …)` → `msg_earnings_pass`, `reward_pay_rider`) and
     /// `reward_challenge_done` for the race's peak.
     pub fn challenge_completed(&mut self, name: &str, character: usize, peak: usize, amount: u32, draw: &mut dyn FnMut() -> u32) {
         let c = character.min(9);
@@ -607,6 +608,7 @@ impl Career {
         if let Some(p) = self.profile(name) {
             let slot = |e: i32, t: u8| slots.slot(e, t);
             if amount != 0 {
+                p.mail_earnings_pass(c, [rewards.earnings[0], rewards.earnings[1]], amount, draw);
                 p.pay_prize(c, &rewards, &slot, amount, &mut session, draw);
             }
             p.challenge_done(c, &rewards, &slot, peak, &mut session, draw);
