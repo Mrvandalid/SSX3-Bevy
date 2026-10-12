@@ -230,9 +230,11 @@ pub struct DjRace {
     /// 1)` → `0x145F90`: bit 12 of the record's `+0x278`, which a new
     /// career sets and `econ_set_flag` clears when the peak opens).
     pub peak2_closed: bool,
-    /// The first player's character holds a medal in both of this peak's
-    /// back-country events (`reward_medal` (`0x158980`) of types 4 and 5,
-    /// event 14, 15 or 16 by the peak, not −1).
+    /// The first player's character holds a medal of both types 4 and 5
+    /// in its peak's back-country event (`dj_banter` `0x2A2B78`:
+    /// `reward_medal` (`0x158980`, signed: none −1) of profile 0 and the
+    /// first used slot's character, event 14 on NewRace's event's peak 1,
+    /// 15 on peak 2, else 16; read 2026-10-12).
     pub back_country_medals: bool,
     /// The events the first player's career has done (the record's
     /// `+0xACC`, a bit per event; `0x145D38` tests one).

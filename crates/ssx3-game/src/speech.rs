@@ -298,7 +298,9 @@ impl Plugin for SpeechPlugin {
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_load)
             .add_systems(Update, fe_tick.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))
-            .add_systems(FixedUpdate, (load_grunts, tick, keep_dj).chain().after(crate::ride_sound::tick).after(crate::race_music::tick).after(crate::world_sound::tick));
+            // After the race's results (`crate::hud::tick`): `audio_rider_finish`
+            // runs after `rider_result_submit` in `rider_finish`.
+            .add_systems(FixedUpdate, (load_grunts, tick, keep_dj).chain().after(crate::ride_sound::tick).after(crate::race_music::tick).after(crate::world_sound::tick).after(crate::hud::tick));
     }
 }
 
@@ -494,7 +496,17 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         rs.go_tick = ride.race.tick;
         sp.dj_flags_clear();
         let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_ride::rivals::event_rival("", you.board.character));
-        sp.dj_race_enter(speech::DjRace { event_kind: setup.event_kind, event_type_6_11: (6..=11).contains(&setup.event_type), player: you.board.character, rival, events_done: career.events_done(you.board.character), peak2_closed: career.map_career(you.board.character).is_none_or(|m| m.peak_locked[0]), ..speech::DjRace::default() });
+        // `dj_banter`'s medals (`reward_medal` of profile 0, the first
+        // slot's character): types 4 and 5 in the back-country event of
+        // NewRace's event's peak (14 on peak 1, 15 on peak 2, else 16).
+        let back_country = match speech::event_peak(setup.event_kind) {
+            1 => 14,
+            2 => 15,
+            _ => 16,
+        };
+        let medal = |ty| career.best_medal(you.board.character, back_country, ty) != 0xFF;
+        let back_country_medals = medal(4) && medal(5);
+        sp.dj_race_enter(speech::DjRace { event_kind: setup.event_kind, event_type_6_11: (6..=11).contains(&setup.event_type), player: you.board.character, rival, events_done: career.events_done(you.board.character), peak2_closed: career.map_career(you.board.character).is_none_or(|m| m.peak_locked[0]), back_country_medals, ..speech::DjRace::default() });
     }
     rs.ticks += 1;
     let now = rs.ticks as u32;
@@ -659,11 +671,14 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     }
     // Then, in World Circuit (`[0x535611]` 0), the DJ's note of the result
     // (`dj_rider_finish` `0x2A42E8`), still in or not: the `GameModeMan`'s
-    // heat, next and `+0x98`, your place, your knockdowns in a race-like
-    // event and your Ubers (the trick object's `+0x128`, `+0x114`).
+    // heat, next and `+0x98` (as the results just left them: a challenge's
+    // heat is 1, its next and `+0x98` its handler's), your place, your
+    // knockdowns in a race-like event and your Ubers (the trick object's
+    // `+0x128`, `+0x114`).
+    let heats = ride.heats_now().or_else(|| ride.challenge.as_ref().map(|c| (1, c.event.next, c.event.heats_on)));
     if ride.last.finished.contains(&0)
         && setup.setup_mode == 0
-        && let Some((heat, next_heat, heats_flag)) = ride.heats_now()
+        && let Some((heat, next_heat, heats_flag)) = heats
     {
         let stats = you.tricks.run_stats();
         sp.dj_rider_finish(&speech::DjFinish {
