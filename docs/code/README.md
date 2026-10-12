@@ -43,6 +43,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [rails.md](rails.md): catching rails, the grind state, the rail step.
 - [multiplayer.md](multiplayer.md): two players on one console: handler 8's riders and seating, the view list and its split (two views side by side from the countdown to the finish), the cameras' far planes, the HUD per view (the split layout, the second view mirrored).
 - [network.md](network.md): online play (lockstep with input delay, the random state shared, checksums, limits), the debug menus and their values, the Huffman codex.
+- [network-2.md](network-2.md): the network area `0x255298`–`0x268030` read in full (2026-10-12): online play's lockstep and latency, lobbies, accounts, ranked races; nothing runs offline.
 - [debug-2.md](debug-2.md): the tools, debug and debug front end areas read in full (2026-10-12): the menu system and the debug menus, none reachable in retail.
 - [physics.md](physics.md): the board physics: the ground and air steps, the speed cap, the surface records, rider stats.
 - [race.md](race.md): the race's end, results and projected times, an event's heats.
