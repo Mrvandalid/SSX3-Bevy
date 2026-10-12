@@ -704,6 +704,15 @@ impl Speech {
         }
     }
 
+    /// `rider_line_20d4` (`0x2A0FA8(sound, speaker, about)`, a cinematic's
+    /// rider line 1): the speaker near a listener: `0x20D4` [its speaker
+    /// code, the other's name code], spoken by the speaker's character.
+    pub fn rider_line_20d4(&mut self, r: &Speaker, about: &Speaker, now: u32) {
+        if r.near {
+            self.line(0x20D4, Some(r.index), r.character as i32, &[speaker_code(r.character, r.variant), name_code(about.character, about.variant)], now);
+        }
+    }
+
     /// `rider_place_line` (`0x2A1128`): the rider near a listener: `0x20B9`
     /// [its speaker code, 1 when its [`pa_place_code`] is 1 (first); else
     /// 2 in the rival challenges (event types 4, 5) or split screen (set-up
@@ -1627,6 +1636,19 @@ mod tests {
         assert!(said(&mut s).is_empty());
         s.fe_rider_line(3, true, 0, &idle, 10);
         assert_eq!(said(&mut s), [format!("0x20bd [{}]", speaker_code(3, 0))]);
+    }
+
+    /// A cinematic's rider line 1 (`rider_line_20d4`): the speaker's code
+    /// and the other's name code; none from a speaker far from the views.
+    #[test]
+    fn a_cinematics_rider_line() {
+        let mut s = bare();
+        let you = Speaker { index: 0, character: 3, local: true, focused: true, near: true, ..Speaker::default() };
+        let other = Speaker { index: 1, character: 8, near: true, ..Speaker::default() };
+        s.rider_line_20d4(&Speaker { near: false, ..other }, &you, 10);
+        assert!(said(&mut s).is_empty());
+        s.rider_line_20d4(&other, &you, 10);
+        assert_eq!(said(&mut s), [format!("0x20d4 [{}, {}]", speaker_code(8, 0), name_code(3, 0))]);
     }
 
     /// The rival line flagged at the session's start is the second rider

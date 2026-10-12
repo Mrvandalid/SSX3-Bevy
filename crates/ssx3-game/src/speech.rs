@@ -243,6 +243,10 @@ pub struct RaceSpeech {
     /// The cue lists' audio commands this tick (`cue_speech`, from the
     /// cinematics' step) and whether a replay played then.
     pub(crate) cue_commands: Vec<(u32, bool)>,
+    /// The cast riders' script lines this tick (`rider_script_sounds`):
+    /// the speaker's racer, the line, the racer it is about, and whether a
+    /// replay played then.
+    pub(crate) script_lines: Vec<(usize, u32, Option<usize>, bool)>,
 }
 
 impl RaceSpeech {
@@ -348,6 +352,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         grunt: None,
         go_tick: 0,
         cue_commands: Vec::new(),
+        script_lines: Vec::new(),
         takeoff_retry: false,
         level_msg: None,
         last_level: None,
@@ -721,6 +726,29 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         };
         if sp.cue_speech(command, &c, now) {
             timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, 0, 0);
+        }
+    }
+    // The cast riders' script lines (`rider_script_sounds`): each needs the
+    // speaker near a listener where the cinematic has it (its root), no
+    // replay; line 100 + n `rider_script_line` n (0 `rider_line_20d3`, 1
+    // `rider_line_20d4`) about the cast rider, 2 `rider_place_line`.
+    for (k, line, about, blocked) in std::mem::take(&mut rs.script_lines) {
+        if blocked || k >= racers.len() {
+            continue;
+        }
+        let at = ride.cine.acting.get(k).and_then(Option::as_ref).map_or(racers[k].board.pos, |a| a.pos);
+        let s = Speaker { near: listeners.within(at, speech::LINE_REACH), ..speaker(k) };
+        match line {
+            100 | 101 => {
+                let Some(a) = about.filter(|&a| a < racers.len()) else { continue };
+                if line == 100 {
+                    sp.rider_line_20d3(&s, &speaker(a), now);
+                } else {
+                    sp.rider_line_20d4(&s, &speaker(a), now);
+                }
+            }
+            2 => sp.rider_place_line(&s, racers[k].place as i32, setup.event_type, setup.setup_mode, now),
+            _ => {}
         }
     }
     // The place-line timers run out (`rider_place_line_timer`): the rider

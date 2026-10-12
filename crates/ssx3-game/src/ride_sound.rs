@@ -118,6 +118,10 @@ pub struct RideSounds {
     /// The anim markers' sounds playing (`rider_anim_sound_play`: each
     /// starts anew).
     marks: Vec<Playing>,
+    /// The cast riders' script sounds (`rider_anim_sounds`): each racer's
+    /// four voices (`Rider+0xB08`), and those let go still playing.
+    actors: Vec<[Option<Playing>; 4]>,
+    actors_let_go: Vec<Playing>,
     /// The race clock last tick (none before the first).
     clock: Option<f32>,
     /// The boost loop while a boost runs (`+0x59E0`; the count of boosts
@@ -182,13 +186,47 @@ impl RideSounds {
         self.restarted = true;
     }
 
+    /// A cast rider's script sound (`rider_anim_sounds` `0x125448`) into
+    /// its voice `voice`: the one there before let go (it plays on).
+    pub(crate) fn actor_sound(&mut self, audio: &mut Audio, racer: usize, voice: usize, bank: u8, slot: u32, volume: i32) {
+        if self.actors.len() <= racer {
+            self.actors.resize_with(racer + 1, Default::default);
+        }
+        let Some(v) = self.actors[racer].get_mut(voice) else { return };
+        if let Some(old) = v.take() {
+            self.actors_let_go.push(old);
+        }
+        *v = Some(Playing::start(audio, bank, slot as u16, racer, Spatial::new(0.0, 0.0), volume, cat::CHARACTER));
+    }
+
+    /// A cast rider's voices stopped (no fade) but those in `keep`.
+    pub(crate) fn actor_keep(&mut self, racer: usize, keep: &[usize]) {
+        let Some(voices) = self.actors.get_mut(racer) else { return };
+        for (k, v) in voices.iter_mut().enumerate() {
+            if !keep.contains(&k)
+                && let Some(mut p) = v.take()
+            {
+                p.stop_over(0.0);
+            }
+        }
+    }
+
+    /// A rider begins acting (`rider_reset_for_run` `0x123640`: its voices
+    /// `+0xB08`–`+0xB14` set to −1): they're let go, not stopped.
+    pub(crate) fn actor_begin(&mut self, racer: usize) {
+        if let Some(voices) = self.actors.get_mut(racer) {
+            self.actors_let_go.extend(voices.iter_mut().filter_map(Option::take));
+        }
+    }
+
     /// Every 3D-placed voice's state.
     fn for_each_spatial(&mut self, mut f: impl FnMut(&mut Spatial)) {
         let rs = self;
         let riders = rs.riders.iter_mut().flat_map(|r| r.loops.iter_mut().flatten().chain(r.tumble.as_mut()));
         let slots = [&mut rs.takeoff, &mut rs.landing].into_iter().flatten().chain(rs.knocks.iter_mut());
         let world = rs.world_once.iter_mut().map(|(_, p)| p).chain(rs.world_held.iter_mut().map(|(_, _, _, p)| p));
-        for p in riders.chain(slots).chain(rs.crashes.iter_mut()).chain(rs.marks.iter_mut()).chain(world) {
+        let actors = rs.actors.iter_mut().flat_map(|a| a.iter_mut().flatten()).chain(rs.actors_let_go.iter_mut());
+        for p in riders.chain(slots).chain(rs.crashes.iter_mut()).chain(rs.marks.iter_mut()).chain(world).chain(actors) {
             f(&mut p.spatial);
         }
     }
@@ -728,6 +766,19 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             p.update(&mut audio, &listener, pos, mixer, dt)
         });
     }
+    // The cast riders' script sounds follow the root (`+0x110`): an
+    // actor's as the cinematic places it.
+    let root = |k: usize| ride.cine.acting.get(k).and_then(Option::as_ref).map(|a| a.pos).or_else(|| racers.get(k).map(|r| r.board.pos)).unwrap_or(Vec3::ZERO);
+    for voices in rs.actors.iter_mut() {
+        for slot in voices.iter_mut() {
+            if let Some(p) = slot.as_mut()
+                && !p.update(&mut audio, &listener, root(p.rider), mixer, dt)
+            {
+                *slot = None;
+            }
+        }
+    }
+    rs.actors_let_go.retain_mut(|p| p.update(&mut audio, &listener, root(p.rider), mixer, dt));
     for slot in [&mut rs.takeoff, &mut rs.landing] {
         if let Some(p) = slot.as_mut() {
             let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);

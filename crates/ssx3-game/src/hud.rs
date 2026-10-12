@@ -1383,7 +1383,15 @@ pub fn tick(
             // The cast riders' side of the step (their objects' begin and
             // tick).
             let characters: Vec<usize> = r.race.racers.iter().map(|x| x.board.character).collect();
+            let before: Vec<_> = r.cine.acting.iter().map(|a| a.as_ref().map(|x| (x.script, x.object))).collect();
             crate::nis::actors_step(&mut r.cine, &characters, &places);
+            // A rider begun acting lets its script voices go.
+            for (k, a) in r.cine.acting.iter().enumerate() {
+                let now = a.as_ref().map(|x| (x.script, x.object));
+                if now.is_some() && before.get(k).copied().flatten() != now {
+                    sounds.actor_begin(k);
+                }
+            }
         }
         // The engine's outputs; then, as its tick goes on past the
         // sequences, the video player and the camera blocks, the cue list's
@@ -1446,7 +1454,29 @@ pub fn tick(
                             *v = started;
                         }
                     }
-                    ssx3_ride::nis::Output::CueStop(voice) => {
+                    // A cast rider's sounds (`rider_anim_sounds`), for the
+                // racer the object drives.
+                ssx3_ride::nis::Output::ActorSound { script, object, voice, slot, volume } => {
+                    let racer = r.cine.acting.iter().position(|a| a.as_ref().is_some_and(|x| (x.script, x.object) == (script, object)));
+                    if let (Some(k), Some(&bank)) = (racer, r.cine.sound_banks.get(&script)) {
+                        sounds.actor_sound(&mut audio, k, voice, bank, slot, volume);
+                    }
+                }
+                // A cast rider's script line (`rider_script_sounds`), the
+                // speech's: about the rider in the key's role.
+                ssx3_ride::nis::Output::ActorLine { script, object, line, role } => {
+                    let racer = r.cine.acting.iter().position(|a| a.as_ref().is_some_and(|x| (x.script, x.object) == (script, object)));
+                    if let (Some(k), Some(s)) = (racer, speech.as_deref_mut()) {
+                        let about = if role == 0 { None } else { r.cine.nis.cast(usize::from(role) - 1) };
+                        s.script_lines.push((k, line, about, replaying));
+                    }
+                }
+                ssx3_ride::nis::Output::ActorKeep { script, object, keep } => {
+                    if let Some(k) = r.cine.acting.iter().position(|a| a.as_ref().is_some_and(|x| (x.script, x.object) == (script, object))) {
+                        sounds.actor_keep(k, &keep);
+                    }
+                }
+                ssx3_ride::nis::Output::CueStop(voice) => {
                         if let Some(v) = r.cine.cue_voices.get_mut(voice).and_then(Option::take) {
                             v.stop_over(0.0);
                         }

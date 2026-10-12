@@ -792,6 +792,24 @@ pub enum Output {
     CueSound { voice: usize, script: usize, slot: u32, volume: i32 },
     /// A cue list's voice stopped (`0x2AD318` with no fade) and forgotten.
     CueStop(usize),
+    /// A cast rider's sound (`rider_anim_sounds` `0x125448`, its object's
+    /// second clip track): slot `slot` of `script`'s sound bank
+    /// (`rider_actor_sound` `0x280270`) into the rider's voice `voice`
+    /// (`Rider+0xB08`, the key's slot; the one there before let go, not
+    /// stopped), at `volume` (its key's first own byte, held to 0–127), the
+    /// mix's category 4, following the rider's root (`+0x110`), never cut.
+    ActorSound { script: usize, object: usize, voice: usize, slot: u32, volume: i32 },
+    /// A cast rider's script line (`rider_script_sounds` `0x123E30`, its
+    /// object's event track): `line` from 100 the line n − 100
+    /// (`rider_script_line` `0x2A18B0`: 0 `rider_line_20d3`, 1
+    /// `rider_line_20d4`) about the rider in the cast `role` (its key's
+    /// first own byte, as an actor's role byte: `nis_cast_rider`), below
+    /// it a place line (`rider_script_line_place` `0x2A1880`: 2
+    /// `rider_place_line`); never 0x66.
+    ActorLine { script: usize, object: usize, line: u32, role: u8 },
+    /// A cast rider's voices stopped (no fade) but those in `keep` (the
+    /// slots the live keys of its second clip track name).
+    ActorKeep { script: usize, object: usize, keep: Vec<usize> },
     /// A script camera's last one gone: the chase controller back
     /// (`cam_script_deactivate`, then `cam_ctrl_restart`).
     ChaseBack,
@@ -2129,6 +2147,14 @@ impl Nis {
                     }
                 }
                 0..=3 => has_camera = true,
+                5 => {
+                    if st.flags & fired::EVENT != 0 {
+                        self.actor_lines(ch, st.object);
+                    }
+                    if st.flags & (fired::CLIP_ON | fired::CLIP_OFF) != 0 {
+                        self.actor_sounds(ch, st.object, st.flags, t);
+                    }
+                }
                 _ => {}
             }
             let _ = st.begun;
@@ -2485,6 +2511,45 @@ impl Nis {
             }
         }
         self.out.extend(out);
+    }
+
+    /// `rider_script_sounds` (`0x123E30`, the actor's key events, flag
+    /// 0x10): each event fired on its event track (track 2) but 0x66.
+    fn actor_lines(&mut self, ch: usize, object: usize) {
+        let Some(seq) = self.players[ch].seq.as_ref() else { return };
+        let Some(Track::Events(keys)) = seq.script.objects[object].tracks.get(2) else { return };
+        let script = seq.id;
+        let lines: Vec<Output> = seq
+            .events(object, 2)
+            .iter()
+            .map(|&k| &keys[k])
+            .filter(|k| k.value != 0x66)
+            .map(|k| Output::ActorLine { script, object, line: k.value, role: k.extra.first().copied().unwrap_or(0) })
+            .collect();
+        self.out.extend(lines);
+    }
+
+    /// `rider_anim_sounds` (`0x125448`, from `rider_actor_tick` after the
+    /// actor's step, for a rider the object drives): with flag 1, each live
+    /// key of the second clip track from the newest while its start is t
+    /// started as a sound; else with flag 2, the voices no live key's slot
+    /// names stopped. (Its first step, forgetting the voices that ended, is
+    /// the game side's.)
+    fn actor_sounds(&mut self, ch: usize, object: usize, fl: u32, t: f32) {
+        let Some(seq) = self.players[ch].seq.as_ref() else { return };
+        let (Some(Track::Clips(keys)), Some(Some(states))) = (seq.script.objects[object].tracks.get(1), seq.objects.get(object)) else { return };
+        let Some(TrackState::Clips { live, .. }) = states.get(1) else { return };
+        let script = seq.id;
+        if fl & fired::CLIP_ON != 0 {
+            for c in live.iter().take_while(|c| f32::from(keys[c.key].start) == t) {
+                let key = &keys[c.key];
+                let volume = key.extra.first().map_or(0, |&b| i32::from(b as i8)).clamp(0, 127);
+                self.out.push(Output::ActorSound { script, object, voice: usize::from(key.slot), slot: key.value, volume });
+            }
+        } else if fl & fired::CLIP_OFF != 0 {
+            let keep = live.iter().map(|c| usize::from(keys[c.key].slot)).collect();
+            self.out.push(Output::ActorKeep { script, object, keep });
+        }
     }
 
     /// `cues_begin` (`0x280458`): the handlers, the marks and the voices
@@ -3104,6 +3169,38 @@ mod tests {
         // A voice that ended by itself is forgotten without a stop.
         assert_eq!(tick(&mut nis, &|_| false, false), []);
         assert_eq!(nis.situation(0, 0), 4);
+    }
+
+    #[test]
+    fn a_cast_riders_sounds_start_on_their_frame_and_stop_with_their_keys() {
+        use ssx3_formats::nis::{ClipKey, EventKey};
+        let sound = |slot, start, end, value| ClipKey { slot, start, end, value, time: 0, rate: 1.0, word: 0, extra: vec![0x50] };
+        let rider = Object { kind: 5, length: 10, ext: vec![0; 0x20], tracks: vec![Track::Clips(Vec::new()), Track::Clips(vec![sound(0, 0, 4, 3), sound(1, 2, 8, 6)]), Track::Events(vec![EventKey { time: 1, value: 0x66, extra: vec![0] }, EventKey { time: 1, value: 101, extra: vec![3, 1, 0x32, 0] }])] };
+        let mut lib = library();
+        let mut with = (*lib.scripts[0].clone().expect("script")).clone();
+        with.objects.push(rider);
+        lib.scripts[0] = Some(Arc::new(with));
+        lib.scripts[1] = lib.scripts[0].clone();
+        let mut clock = Rand::seeded(1);
+        let roles = [0u32; 21];
+        let mut nis = Nis::default();
+        nis.queue_intro(0, 1, &lib, &roles, &mut clock);
+        nis.prepare(0, &lib, &roles, &mut clock);
+        nis.start(0, true, true, &lib, &mut clock, &Flat);
+        let script = nis.players[0].seq.as_ref().map(|s| s.id).expect("playing");
+        let actor = |out: &[Output]| out.iter().filter(|o| matches!(o, Output::ActorSound { .. } | Output::ActorKeep { .. } | Output::ActorLine { .. })).cloned().collect::<Vec<_>>();
+        assert_eq!(actor(&nis.out), [Output::ActorSound { script, object: 2, voice: 0, slot: 3, volume: 0x50 }]);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            nis.out.clear();
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+            seen.push(actor(&nis.out));
+        }
+        // Frame 1 the line (0x66 passed over); frame 2 the second sound
+        // begins; frame 4 the first goes, slot 1 kept.
+        assert_eq!(seen[0], [Output::ActorLine { script, object: 2, line: 101, role: 3 }]);
+        assert_eq!(seen[1], [Output::ActorSound { script, object: 2, voice: 1, slot: 6, volume: 0x50 }]);
+        assert_eq!(seen[3], [Output::ActorKeep { script, object: 2, keep: vec![1] }]);
     }
 
     #[test]
