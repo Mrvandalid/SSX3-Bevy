@@ -123,7 +123,7 @@ Derived from the login type (vtable `0x467C90`, its update, element events and h
 
 ## The help popup (`help_popup`, `cFEStateNetHelpPopup`)
 
-`fe_helppopup_new` (`0x1D9D90`, 0x140 bytes, vtable `0x46A258`, id 0x4C): `+0x4C`, `+0x50` 0, then cleared (`fe_helppopup_clear`): `+0x48` the line count, `+0x54` the title key, `+0x58`–`+0x60` up to three message keys, `+0x64` the bottom note's key, `+0x68`+4n seven line keys, `+0x84`+4n their icons (−1). Its fillers: `fe_helppopup_set_count`, `fe_helppopup_set_message(n, key)`, `fe_helppopup_set_line(n, key, icon)`. Built by `fe_online_help` and by the keyboard's input (`0x1CDDD4`).
+`fe_helppopup_new` (`0x1D9D90`, 0x140 bytes, vtable `0x46A258`, id 0x4C): `+0x4C`, `+0x50` 0, then cleared (`fe_helppopup_clear`): `+0x48` the line count, `+0x54` the title key, `+0x58`–`+0x60` up to three message keys, `+0x64` the bottom note's key, `+0x68`+4n seven line keys, `+0x84`+4n their icons (−1). Its fillers: `fe_helppopup_set_count`, `fe_helppopup_set_message(n, key)`, `fe_helppopup_set_line(n, key, icon)`. Built by `fe_online_help` and by the keyboard's input (`0x1CDDD4`, online only: gp−0x1680).
 
 - **Objects**: `OnlineAccSetup` (title, `+0xA8`), `TopText` (`+0xAC`), `BottomNote` (`+0xB0`), all wrapping; the icons `xselect` 0, `ps2triangle` 1, `ps2circle` 2, `updownarrows` 3, `leftrightarrows` 4, `ps2r1` 5, `ps2l1` 6, `ps2sel` 7, `actrl` 8 (`+0xD0`…); `TextOption0`–`6` (`+0xB4`…).
 - **Transition in** (the first call; always done): the title by key or empty; the message keys' localised strings joined into one buffer and wrapped into `TopText` (`fe_helppopup_message_text`), or empty; the bottom note by key or empty; the nine icons hidden; each line under the count shown with its key, its icon shown and **moved down by 22 px × the line's index** from where it stands (so an icon used twice moves twice); lines past the count hidden.
@@ -181,7 +181,7 @@ Their fill functions: the personas (`LobbyMan+0x6C` the count, `+0x70` the names
 
 ## For the port
 
-- **The keyboard's help popup**: the on-screen keyboard's input (`0x1CDDD4`) opens the same help popup, so the offline nickname keyboard has it too (shown while Square is held, gone when it is let go); `ssx3_hud::keyboard` lists "the online help popup" as not ported, and [deviations.md](../deviations.md) has no entry.
+- **The keyboard's help popup** (corrected 2026-10-12, in the disassembly of `fe_keyboard_input` `0x1CDBE0`): Square opens it (`0x1CDDD4`: six lines, `fe_helppopup_new`) only when the online flag (gp−0x1680, `fe_set_online` `0x1A8720`) is 1 and no GameModule exists; offline Square does nothing, as `ssx3_hud::keyboard` has it. Nothing to port.
 - Everything else here is online play or debug tooling, which the port leaves out.
 
 ## Functions
