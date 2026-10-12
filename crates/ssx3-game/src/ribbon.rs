@@ -416,7 +416,7 @@ type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDep
 
 /// The records of `LAYER` (7 or 8).
 fn ribbon_pass<const LAYER: u8>(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
-    if !ribbons.draws.iter().any(|d| d.4 == LAYER) {
+    if ribbons.vertices.is_empty() || !ribbons.draws.iter().any(|d| d.4 == LAYER) {
         return;
     }
     let (extracted, target, depth, ids, msaa, camera, second) = view.into_inner();
