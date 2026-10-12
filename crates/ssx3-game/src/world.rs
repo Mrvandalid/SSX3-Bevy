@@ -1682,6 +1682,13 @@ fn apply_scripts(
             held_now.insert(key);
             continue;
         }
+        // Held by a Debounce where its moved object left it
+        // (`debounce_wrap`).
+        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.holds.get(&inst.id)) {
+            *t = Transform::from_matrix(axes * *m * axes_inv);
+            held_now.insert(key);
+            continue;
+        }
         // Following its slide piece (native 95): the instance's matrix until
         // the piece moves it, then the piece's.
         if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.slide_followers.get(&inst.id)) {

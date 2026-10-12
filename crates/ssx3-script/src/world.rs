@@ -1174,6 +1174,9 @@ pub struct Runtime {
     /// until its piece moves it).
     pub slides: crate::slide::Slides,
     pub slide_followers: HashMap<u32, Mat4>,
+    /// Instances a Debounce holds where its moved object left them (a
+    /// Position modifier, `debounce_wrap` `0x3559D8`), by their matrix.
+    pub holds: HashMap<u32, Mat4>,
     /// The DynamicParticleModifiers' emitters, by instance (native 26).
     pub dynamic_emitters: Vec<(u32, crate::particle::DynamicEmitter)>,
     /// The particle emitters, by instance.
@@ -1390,6 +1393,7 @@ impl Runtime {
             rollers: HashMap::new(),
             slides: crate::slide::Slides::default(),
             slide_followers: HashMap::new(),
+            holds: HashMap::new(),
             group: None,
             collected: Collected::default(),
             multi: Default::default(),
@@ -1718,7 +1722,7 @@ impl Runtime {
     /// The instances the scripts move: animated, or on a spline, and those
     /// following one (native 18).
     pub fn moving(&self) -> impl Iterator<Item = u32> + '_ {
-        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).chain(self.magnets.keys()).chain(self.rollers.keys()).chain(self.slide_followers.keys()).copied().collect();
+        let mut ids: Vec<u32> = self.anims.keys().chain(self.teeters.keys()).chain(self.spline_movers.keys()).chain(self.splines_moving.keys()).chain(self.magnets.keys()).chain(self.rollers.keys()).chain(self.slide_followers.keys()).chain(self.holds.keys()).copied().collect();
         for _ in 0..FOLLOW_DEPTH {
             let more: Vec<u32> = self.followers.iter().filter(|(f, (p, ..))| ids.contains(p) && !ids.contains(f)).map(|(f, _)| *f).collect();
             if more.is_empty() {
@@ -1776,7 +1780,9 @@ impl Runtime {
     fn base(&self, id: u32) -> Option<Mat4> {
         let info = &self.instances[*self.index.get(&id)?];
         let scale = Mat4::from_scale(Vec3::splat(info.scale));
-        Some(if let Some(r) = self.rollers.get(&id) {
+        Some(if let Some(m) = self.holds.get(&id) {
+            *m
+        } else if let Some(r) = self.rollers.get(&id) {
             r.matrix()
         } else if let Some(m) = self.slide_followers.get(&id) {
             *m
@@ -1805,6 +1811,7 @@ impl Runtime {
             || self.rollers.contains_key(&id)
             || self.followers.contains_key(&id)
             || self.slide_followers.contains_key(&id)
+            || self.holds.contains_key(&id)
     }
 
     /// The boxes a query must cross to meet a moved instance (flag 0x40,
@@ -1976,6 +1983,39 @@ impl Runtime {
         self.halos.retain(|(i, _)| *i != id);
         self.rollers.remove(&id);
         self.slide_followers.remove(&id);
+        self.holds.remove(&id);
+    }
+
+    /// `debounce_wrap` (`0x3559D8`): a Debounce made over the instance's
+    /// object destroys it. Its particle modifiers move to the Debounce
+    /// first, each stopped (`wrapper_take_particles` `0x355AE8`: only a
+    /// DynamicParticle's stop does anything). An object that had moved the
+    /// instance (its matrix not the instance's) leaves it held there by a
+    /// Position modifier; otherwise the instance is back as placed, its
+    /// animation and UV scroll gone with the object.
+    fn debounce_wrap(&mut self, id: u32) {
+        if !self.objects.contains_key(&id) {
+            return;
+        }
+        let moved = if self.has_motion_modifier(id) { self.follower_matrix(id).or_else(|| self.base(id)) } else { None };
+        let moved = moved.filter(|m| Some(*m) != self.instance_matrix(id));
+        let mut emitters = Vec::new();
+        self.emitters.retain(|e| if e.0 == id { emitters.push(e.clone()); false } else { true });
+        let mut dynamic = Vec::new();
+        self.dynamic_emitters.retain(|e| if e.0 == id { dynamic.push(e.clone()); false } else { true });
+        let mut halos = Vec::new();
+        self.halos.retain(|e| if e.0 == id { halos.push(e.clone()); false } else { true });
+        self.release(id);
+        self.followers.remove(&id);
+        for (_, e) in &mut dynamic {
+            e.stopped = true;
+        }
+        self.emitters.extend(emitters);
+        self.dynamic_emitters.extend(dynamic);
+        self.halos.extend(halos);
+        if let Some(m) = moved {
+            self.holds.insert(id, m);
+        }
     }
 
     /// An instance's model.
@@ -2606,6 +2646,7 @@ impl Host for Runtime {
                     && self.objects.get(&id) != Some(&ObjectKind::DeadNode)
                     && !self.debounces.contains_key(&id)
                 {
+                    self.debounce_wrap(id);
                     let ticks = (f(&p, 1) / TICK) as i32;
                     self.debounces.insert(id, Debounce { ticks, end: i(&p, 2), hide: i(&p, 3) == 0, show: i(&p, 3) == 1 });
                     let n = self.next_serial();
@@ -3615,5 +3656,27 @@ mod tests {
         assert_eq!(m.alpha(), 0.25);
         m.fade = -1.0;
         assert_eq!(m.alpha(), 1.0);
+    }
+
+    /// `debounce_wrap`: a Debounce over an object destroys it (its UV
+    /// scroll with it); over one that moved the instance it holds the
+    /// instance where it was.
+    #[test]
+    fn a_debounce_replaces_the_object_it_wraps() {
+        use crate::vm::Host;
+        let mut rt = runtime(2);
+        rt.native(0, &on(0));
+        rt.native(21, &on(0));
+        assert!(rt.uv_offset(0).is_some());
+        rt.native(1, &on(0));
+        assert!(rt.uv_offset(0).is_none() && !rt.objects.contains_key(&0) && rt.debounces.contains_key(&0));
+        assert!(rt.holds.is_empty());
+        rt.native(0, &on(1));
+        let at = Mat4::from_translation(Vec3::new(130.0, 5.0, 0.0));
+        rt.slide_followers.insert(1, at);
+        rt.native(1, &on(1));
+        assert!(rt.slide_followers.is_empty());
+        assert_eq!(rt.holds.get(&1), Some(&at));
+        assert_eq!(rt.poses(1).unwrap()[0], at);
     }
 }
