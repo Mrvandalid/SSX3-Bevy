@@ -980,7 +980,7 @@ fn spawn_models(
     let scripts = ssx3_ride::scripted::Scripts::new_with_save(w, |_| true, modes, options, collected);
     // The quads a flag can wave (one object, one mesh of four corners), in
     // model space, with their UVs.
-    let quads = w
+    let quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])> = w
         .models
         .iter()
         .filter_map(|(id, m)| {
@@ -1004,7 +1004,18 @@ fn spawn_models(
             (p.len() >= 4).then(|| (*id, std::array::from_fn(|k| Vec3::from(p[k]))))
         })
         .collect();
-    WorldScripts { scripts, built, quads, mesh_slots, first_quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
+    // Each four-cornered instance's corner colours (its tail's, RGBA 5551),
+    // which a flag group's grid takes from its first flag.
+    let quad_colours = w
+        .instances
+        .iter()
+        .filter(|(_, i)| quads.contains_key(&i.model))
+        .filter_map(|(_, i)| {
+            let c = i.colours.first().filter(|c| c.len() >= 4)?;
+            Some(((i.id.0, i.id.1), [c[0], c[1], c[2], c[3]]))
+        })
+        .collect();
+    WorldScripts { scripts, built, quads, quad_colours, mesh_slots, first_quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
 }
 
 /// Object to model space: the object's matrix, then each parent's.
@@ -1122,6 +1133,9 @@ pub struct WorldScripts {
     models: std::collections::HashMap<world::model::ObjectId, world::model::Model>,
     /// The four-cornered models (a flag's quad): corners in model space, UVs.
     quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])>,
+    /// The four-cornered instances' corner colours (RGBA 5551), by
+    /// (location, id).
+    quad_colours: std::collections::HashMap<(u8, u32), [u16; 4]>,
     /// Each model's material slot by object and mesh (native 88's meshes).
     mesh_slots: std::collections::HashMap<world::model::ObjectId, Vec<Vec<usize>>>,
     /// Each model's object 0, mesh 0, first four vertices (a crowd's flash
@@ -1604,7 +1618,9 @@ fn wave_flags(
             let Some((q, uv)) = scripts.quads.get(&group.model) else { continue };
             let rows = group.flag.params.rows();
             let base = rest_grid(*q, rows, |a, b, t| a.lerp(b, t));
-            let points: Vec<[f32; 3]> = group.flag.grid(rt.wind.now, &base).iter().map(|p| axes.transform_point3(*p).to_array()).collect();
+            // The grid mesh's positions: i16 of cm × 1.63835, drawn × 20000 /
+            // 32768 (`cPS2GridMesh`, render-2.md, *The grid mesh*).
+            let points: Vec<[f32; 3]> = group.flag.grid(rt.wind.now, &base).iter().map(|p| axes.transform_point3(ssx3_script::flag::grid_position(*p)).to_array()).collect();
             let offset = Vec2::from(group.flag.scroll);
             let uvs: Vec<[f32; 2]> = rest_grid(*uv, rows, |a, b, t| a.lerp(b, t)).iter().map(|t| (*t + offset).to_array()).collect();
             let at = |i: usize, j: usize| Vec3::from(points[j.min(rows - 1) * COLUMNS + i.min(COLUMNS - 1)]);
@@ -1628,6 +1644,13 @@ fn wave_flags(
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, points);
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+            // The colours, from the first flag's corners (`flag_group_new`
+            // `0x34ACF0`), as the grid mesh holds them.
+            if let Some(c) = group.instances.first().and_then(|id| scripts.quad_colours.get(&(*loc, *id))) {
+                let corners = c.map(|v| world::model::unpack_rgba5551(v).map(|x| f32::from(x >> 3) / 31.0));
+                let rgba: Vec<[f32; 4]> = ssx3_script::flag::grid_colours(corners, rows).iter().map(|c| c.map(|x| f32::from(x) / 255.0)).collect();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, rgba);
+            }
             mesh.insert_indices(Indices::U32(indices));
             let handle = match grids.get(&(*loc, g)) {
                 Some(h) => {

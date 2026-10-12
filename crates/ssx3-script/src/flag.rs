@@ -189,9 +189,57 @@ where
     out
 }
 
+/// A grid point as the grid mesh draws it (`cPS2GridMesh`, `0x385588`;
+/// render-2.md, *The grid mesh*): stored as an i16 of the centimetres ×
+/// 1.63835, truncated, and drawn × 20000 / 32768.
+pub fn grid_position(p: Vec3) -> Vec3 {
+    p.map(|v| f32::from((v * 1.638_35) as i32 as i16) / 32768.0 * 20000.0)
+}
+
+/// The grid's vertex colours (RGBA, 0–255 as the VIF unpacks them), from
+/// the first flag's corner colours `q` (R, G, B, A in 0–1: the tail's 5-bit
+/// channels / 31, `instance_read_quad` `0x37FEC0`): `flag_group_new`
+/// (`0x34ACF0`) takes alpha 1 and R, G, B as `rest_grid` places its points
+/// ((q0 (1 − u) + q1 u)(1 − v) + (q2 (1 − u) + q3 u) v); the grid mesh's
+/// colour setter (`0x3855F0`) stores each × 32, truncated and held to 0–31,
+/// the alpha bit set when A × 32 truncates to non-zero (RGBA 5551), which
+/// the `UNPACK V4-5` expands × 8: 31 → 248, the alpha bit → 0x80.
+pub fn grid_colours(q: [[f32; 4]; 4], rows: usize) -> Vec<[u8; 4]> {
+    let five = |x: f32| ((x * 32.0) as i32).clamp(0, 31) as u8 * 8;
+    let mut out = Vec::with_capacity(rows * COLUMNS);
+    for j in 0..rows {
+        let v = j as f32 / (rows - 1).max(1) as f32;
+        for i in 0..COLUMNS {
+            let u = i as f32 / (COLUMNS - 1) as f32;
+            let at = |k: usize| (q[0][k] * (1.0 - u) + q[1][k] * u) * (1.0 - v) + (q[2][k] * (1.0 - u) + q[3][k] * u) * v;
+            // Alpha 1.0: × 32 is not 0, so the bit is set.
+            out.push([five(at(0)), five(at(1)), five(at(2)), 0x80]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The grid mesh's 5551 colours: a 5-bit channel / 31 comes back as
+    /// itself × 8 (31 → 248, × 1.94 under MODULATE), the alpha 0x80.
+    #[test]
+    fn a_grid_keeps_the_corners_five_bit_colours() {
+        let c = |r: u8, g: u8, b: u8| [f32::from(r) / 31.0, f32::from(g) / 31.0, f32::from(b) / 31.0, 1.0];
+        let out = grid_colours([c(31, 16, 0), c(31, 16, 0), c(5, 30, 1), c(5, 30, 1)], 2);
+        assert_eq!(out[0], [248, 128, 0, 0x80]);
+        assert_eq!(out[COLUMNS], [40, 240, 8, 0x80]);
+    }
+
+    /// Positions keep 1/1.63835 cm steps, drawn a hair short of their
+    /// centimetres (20000 / 32768 × 1.63835 ≈ 0.99996).
+    #[test]
+    fn a_grid_point_is_held_to_the_meshs_steps() {
+        let p = grid_position(Vec3::new(100.0, -100.0, 0.3));
+        assert_eq!(p, Vec3::new(163.0 / 32768.0 * 20000.0, -163.0 / 32768.0 * 20000.0, 0.0));
+    }
 
     /// Held at its first column, that column never moves; with no wind
     /// and no waves it droops by `calm` scaled by the distance along.
