@@ -394,6 +394,9 @@ struct ObjectStep {
     object: usize,
     flags: u32,
     begun: bool,
+    /// The frames the step moved the sequence on (0 at its opening): the
+    /// objects' ticks' dt (`+0x24`).
+    dt: f32,
 }
 
 impl Sequence {
@@ -469,14 +472,14 @@ impl Sequence {
                     for (s, track) in states.iter_mut().zip(&o.tracks) {
                         s.advance(track, t, dt, &mut flags);
                     }
-                    steps.push(ObjectStep { object: k, flags, begun: false });
+                    steps.push(ObjectStep { object: k, flags, begun: false, dt });
                 }
             } else {
                 ended = len == 0.0;
                 for (k, o) in self.script.objects.iter().enumerate() {
                     let mut flags = 0;
                     self.objects[k] = Some(o.tracks.iter().map(|t| TrackState::open(t, &mut flags)).collect());
-                    steps.push(ObjectStep { object: k, flags, begun: true });
+                    steps.push(ObjectStep { object: k, flags, begun: true, dt: 0.0 });
                 }
                 self.state = SeqState::Running;
             }
@@ -601,6 +604,43 @@ impl Fade {
 /// The frames a transition's lengths are given in, to seconds
 /// (`gp−0x480C`).
 const FRAME: f32 = 1.0 / 60.0;
+
+/// The view's transition as the director's script object
+/// (`transition_obj_new` `0x2829F8`, data-2.md): `+0x08` its begin count
+/// (`transition_script_start` raises it, `transition_script_stop` lowers
+/// it; the director's blend lasts while it is above 0), `+0x18` the wipe's
+/// kind (none: 9), `+0x28` its colour, `+0x24`, `+0x20`, `+0x1C` the in,
+/// hold and out (s) and `+0x2C` its time (s).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct DirectorWipe {
+    begins: i32,
+    kind: Option<u8>,
+    colour: u8,
+    fade_in: f32,
+    hold: f32,
+    fade_out: f32,
+    time: f32,
+}
+
+/// A director's interval as `director_cut` reads it: the camera number,
+/// the slot, the start and length (frames), and its wipe's bytes: the kind
+/// (0 a blend, 1–7 a wipe, 8 a plain cut), the colour (1 white, else
+/// black), the hold and the in (frames, the i16s at `+0x02` and `+0x04`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cut {
+    number: u32,
+    slot: usize,
+    start: f32,
+    length: u32,
+    kind: u8,
+    colour: u8,
+    hold: f32,
+    fade_in: f32,
+}
+
+/// `transition_obj_tick`'s margin: the object stops its transition 0.01 s
+/// before the end (`gp−0x4784`).
+const WIPE_MARGIN: f32 = 0.01;
 
 /// The letterbox (`cCutSceneTransitionMan`; effects-2.md, *Its small
 /// methods*): how far in (0 none, 1 the bars' full height); its state
@@ -1137,6 +1177,8 @@ pub struct Nis {
     pub cams: [ScriptCam; 2],
     slots: [Option<usize>; 2],
     blending: bool,
+    /// `+0xD8`: the view's transition as the director's script object.
+    wipe: DirectorWipe,
     pub stack: Vec<usize>,
     pub snow_off: bool,
     /// The handlers the cue list's end calls (`+0x1C`…, count `+0xEC`).
@@ -1439,19 +1481,19 @@ impl Nis {
         }
         self.letterbox.ease(1.0, if fade_in > 0.0 { fade_in } else { 0.5 });
         if now {
-            self.run_first_tick(ch, places);
+            self.run_first_tick(ch, clock, places);
         }
         3
     }
 
     /// The engine's start of a sequence (`0x2787F8` → `0x282178`): its
     /// first tick at once.
-    fn run_first_tick(&mut self, ch: usize, places: &dyn Places) {
+    fn run_first_tick(&mut self, ch: usize, clock: &mut Rand, places: &dyn Places) {
         let steps = match self.players[ch].seq.as_mut() {
             Some(s) => seq_tick(s, &mut self.plays),
             None => return,
         };
-        self.apply(ch, &steps, places);
+        self.apply(ch, &steps, clock, places);
     }
 
     /// `0x278DC8` (`0x276590` with 1): a player stopped: its queue emptied,
@@ -1827,7 +1869,7 @@ impl Nis {
                 Some(s) => seq_tick(s, &mut self.plays),
                 None => continue,
             };
-            self.apply(ch, &steps, places);
+            self.apply(ch, &steps, clock, places);
             if self.players[ch].seq.as_ref().is_some_and(|s| s.state == SeqState::None) {
                 self.players[ch].seq = None;
                 self.release_cameras();
@@ -1938,7 +1980,7 @@ impl Nis {
                     if p.queue.first().is_some_and(|e| is_movie(e.situation)) {
                         self.video_play();
                     } else if p.seq.as_ref().is_some_and(|s| s.state == SeqState::Made) {
-                        self.run_first_tick(ch, places);
+                        self.run_first_tick(ch, clock, places);
                     }
                 } else if p.start_frames == 0 {
                     // An end transition's wait over (`0x2776A8` holds no
@@ -2031,7 +2073,7 @@ impl Nis {
             if p.start_wait {
                 p.start_held = true;
             }
-            self.run_first_tick(ch, places);
+            self.run_first_tick(ch, clock, places);
         }
         let p = &mut self.players[ch];
         p.next = Self::find(p, vp!(self), 1, false, lib, roles, clock);
@@ -2039,7 +2081,7 @@ impl Nis {
 
     /// The game's side of a sequence's step: the objects' key events and
     /// ticks, by type (`0x274110`'s calls on the bound objects).
-    fn apply(&mut self, ch: usize, steps: &[ObjectStep], places: &dyn Places) {
+    fn apply(&mut self, ch: usize, steps: &[ObjectStep], clock: &mut Rand, places: &dyn Places) {
         let Some(seq) = self.players[ch].seq.as_ref() else { return };
         let t = seq.time;
         let script = seq.script.clone();
@@ -2051,9 +2093,9 @@ impl Nis {
                 4 => {
                     has_director = true;
                     if st.flags & (fired::INTERVAL_ON | fired::INTERVAL_OFF) != 0 {
-                        self.director_keys(ch, st.object, st.flags, places);
+                        self.director_keys(ch, st.object, st.flags, clock, places);
                     }
-                    self.director_tick(ch, st.object, t);
+                    self.director_tick(ch, st.object, t, st.dt);
                 }
                 7 if st.flags != 0 => self.cues(ch, st.object, st.flags),
                 0..=3 => has_camera = true,
@@ -2070,31 +2112,44 @@ impl Nis {
 
     /// The director's live intervals, newest first: (camera number, slot,
     /// start, length, kind).
-    fn live_cuts(&self, ch: usize, object: usize) -> Vec<(u32, usize, f32, f32, u8)> {
+    fn live_cuts(&self, ch: usize, object: usize) -> Vec<Cut> {
         let Some(seq) = self.players[ch].seq.as_ref() else { return Vec::new() };
         let Some(Track::Intervals(keys)) = seq.script.objects[object].tracks.first() else { return Vec::new() };
         seq.intervals(object, 0).iter().map(|&k| {
             let key = &keys[k];
-            (key.value, usize::from(key.slot).min(1), f32::from(key.start), key.length as f32, key.extra.first().copied().unwrap_or(0))
+            let byte = |i: usize| key.extra.get(i).copied().unwrap_or(0);
+            let half = |i: usize| f32::from(i16::from_le_bytes([byte(i), byte(i + 1)]));
+            Cut {
+                number: key.value,
+                slot: usize::from(key.slot).min(1),
+                start: f32::from(key.start),
+                length: key.length,
+                kind: byte(0),
+                colour: byte(1),
+                hold: half(2),
+                fade_in: half(4),
+            }
         }).collect()
     }
 
     /// The director's key events (`0x281220`): an interval begun cuts to
     /// it (`0x281990`); one ended with none left lets both slots go, else
     /// those no interval holds.
-    fn director_keys(&mut self, ch: usize, object: usize, fl: u32, places: &dyn Places) {
+    fn director_keys(&mut self, ch: usize, object: usize, fl: u32, clock: &mut Rand, places: &dyn Places) {
         let live = self.live_cuts(ch, object);
+        let t = self.players[ch].seq.as_ref().map_or(0.0, |s| s.time);
         if fl & fired::INTERVAL_ON != 0
             && let Some(&head) = live.first()
         {
-            self.cut(ch, head, places);
+            self.cut(ch, head, t, clock, places);
         }
         if fl & fired::INTERVAL_OFF != 0 {
             if live.is_empty() {
+                self.wipe_stop();
                 self.assign(ch, 0, None, places);
                 self.assign(ch, 1, None, places);
             } else {
-                let held: u32 = live.iter().fold(0, |m, c| m | 1 << c.1);
+                let held: u32 = live.iter().fold(0, |m, c| m | 1 << c.slot);
                 for slot in 0..2 {
                     if held & 1 << slot == 0 {
                         self.assign(ch, slot, None, places);
@@ -2104,50 +2159,151 @@ impl Nis {
         }
     }
 
-    /// `0x281990`: the other slot's camera to weight 0 (kinds below 7) or
-    /// let go; the interval's camera into its slot; a blend (kind 0) with a
-    /// length runs in the director's tick. Kinds 1–7 are the screen's wipes
-    /// between them, which the port doesn't draw (a cut).
-    fn cut(&mut self, ch: usize, (number, slot, _start, length, kind): (u32, usize, f32, f32, u8), places: &dyn Places) {
-        let other = 1 - slot;
-        if kind < 7 {
-            if let Some(c) = self.slots[other] {
-                self.cams[c].weight = 0.0;
+    /// `0x281990` (`director_cut`): the other slot's camera to weight 0
+    /// (kinds below 7) or let go; the interval's camera into its slot. Kind
+    /// 8 or no length: done. Else the director blends (`+0xE8`): kind 0 in
+    /// its tick; kinds 1–6 through the view's transition with the wipe's
+    /// bytes (`transition_obj_start`: `t` the frames since the interval
+    /// began, in its i16 `+0x04`, the interval's length, hold its i16
+    /// `+0x02`, the kind and colour its bytes 0 and 1); kind 7 through
+    /// `trans_start` (the length, no hold, the colour the object's last).
+    fn cut(&mut self, ch: usize, c: Cut, t: f32, clock: &mut Rand, places: &dyn Places) {
+        let other = 1 - c.slot;
+        if c.kind < 7 {
+            if let Some(o) = self.slots[other] {
+                self.cams[o].weight = 0.0;
             }
         } else {
             self.assign(ch, other, None, places);
         }
-        self.assign(ch, slot, Some(number), places);
-        self.blending = kind == 0 && length > 0.0;
+        self.assign(ch, c.slot, Some(c.number), places);
+        self.blending = false;
+        if c.kind == 8 || c.length == 0 {
+            return;
+        }
+        self.blending = true;
+        let since = t - c.start;
+        let length = c.length as f32;
+        match c.kind {
+            0 => {}
+            1..=6 => self.wipe_start(since, c.fade_in, length, c.hold, c.kind, c.colour, clock),
+            _ => {
+                let colour = self.wipe.colour;
+                self.wipe_start(since, length, 0.0, 0.0, c.kind, colour, clock);
+            }
+        }
     }
 
-    /// The director's tick (`0x2813C8`): a blend moves the newest interval's
-    /// camera to (t − start) / length and the other to the rest; past its
-    /// end, its camera 1.
-    fn director_tick(&mut self, ch: usize, object: usize, t: f32) {
+    /// `transition_obj_start` (`0x282AF8`): a running wipe stopped
+    /// (`transition_script_stop`); with kind 9, or `t` past `a + b + c`
+    /// (frames, summed b + c + a as the code does), none; else the kind,
+    /// colour and times (a the in, b the out, c the hold, each / 60) kept,
+    /// the time 0, and `transition_script_start` (`0x2E48C0`): the begin
+    /// count up, two wipes of the kind made (in, then out) and the view's
+    /// transition started with them from 0. Kind 7 there starts a capture
+    /// (`transition_start_capture`, the frozen frame), which the port
+    /// doesn't draw (the object's timing kept).
+    #[allow(clippy::too_many_arguments)]
+    fn wipe_start(&mut self, t: f32, a: f32, b: f32, c: f32, kind: u8, colour: u8, clock: &mut Rand) {
+        self.wipe_stop();
+        if kind == 9 || b + c + a <= t {
+            return;
+        }
+        self.wipe = DirectorWipe { begins: self.wipe.begins + 1, kind: Some(kind), colour, fade_in: a * FRAME, hold: c * FRAME, fade_out: b * FRAME, time: 0.0 };
+        if kind == 7 {
+            // One plain wipe (no draw from the clock) and the capture.
+            self.fade = None;
+            return;
+        }
+        let w_in = Wipe::make(kind, clock);
+        let w_out = Wipe::make(kind, clock);
+        let w = self.wipe;
+        self.fade = Some(Fade { t: 0.0, fade_in: w.fade_in, hold: w.hold, fade_out: w.fade_out, white: colour == 1, pauses: 0, wipes: [w_in, w_out] });
+    }
+
+    /// `trans_start` with kind 9 (`0x282AD8` → `0x282AF8`): a running wipe's
+    /// `transition_script_stop` (`0x2E4988`: the begin count down, the
+    /// view's transition stopped), its kind none and its times 0.
+    fn wipe_stop(&mut self) {
+        if self.wipe.kind.is_some() {
+            self.fade = None;
+        }
+        let begins = self.wipe.begins - i32::from(self.wipe.kind.is_some());
+        self.wipe = DirectorWipe { begins, ..DirectorWipe::default() };
+    }
+
+    /// `transition_obj_tick` (`0x282A58`): a running wipe's time on by
+    /// `dt` frames × 1/60 (gp−0x4788); once it reaches in + hold + out
+    /// less 0.01 s, stopped.
+    fn wipe_tick(&mut self, dt: f32) {
+        if self.wipe.kind.is_none() {
+            return;
+        }
+        let w = &mut self.wipe;
+        w.time += dt * FRAME;
+        if w.fade_out + w.hold + w.fade_in - WIPE_MARGIN <= w.time {
+            self.wipe_stop();
+        }
+    }
+
+    /// The director's tick (`0x2813C8`) while it blends, by the newest
+    /// interval's kind: 0 moves its camera to (t − start) / length and the
+    /// other to the rest, past its end its camera 1 and the blend over;
+    /// 1–6 tick the wipe (the blend over once its begin count is 0) and
+    /// show the other slot's camera alone until the interval's end
+    /// (start + length), then the newest alone; 7 ticks the wipe, the
+    /// blend over with it.
+    fn director_tick(&mut self, ch: usize, object: usize, t: f32, dt: f32) {
+        let live = self.live_cuts(ch, object);
+        let Some(&c) = live.first() else { return };
         if !self.blending {
             return;
         }
-        let live = self.live_cuts(ch, object);
-        let Some(&(_, slot, start, length, kind)) = live.first() else { return };
-        if kind != 0 {
-            return;
+        let (a, b) = (self.slots[c.slot], self.slots[1 - c.slot]);
+        let end = (c.length + c.start as u32) as f32;
+        match c.kind {
+            0 => {
+                let Some(b) = b else {
+                    self.blending = false;
+                    return;
+                };
+                let f = if end < t {
+                    self.blending = false;
+                    1.0
+                } else {
+                    (t - c.start) / c.length as f32
+                };
+                if let Some(a) = a {
+                    self.cams[a].weight = f;
+                }
+                self.cams[b].weight = 1.0 - f;
+            }
+            1..=6 => {
+                self.wipe_tick(dt);
+                if self.wipe.begins < 1 {
+                    self.blending = false;
+                }
+                let mut newest = 1.0;
+                if let Some(b) = b {
+                    if self.blending && t < end {
+                        self.cams[b].weight = 1.0;
+                        newest = 0.0;
+                    } else {
+                        self.cams[b].weight = 0.0;
+                    }
+                }
+                if let Some(a) = a {
+                    self.cams[a].weight = newest;
+                }
+            }
+            7 => {
+                self.wipe_tick(dt);
+                if self.wipe.begins < 1 {
+                    self.blending = false;
+                }
+            }
+            _ => {}
         }
-        let (a, b) = (self.slots[slot], self.slots[1 - slot]);
-        let Some(b) = b else {
-            self.blending = false;
-            return;
-        };
-        let f = if start + length < t {
-            self.blending = false;
-            1.0
-        } else {
-            (t - start) / length
-        };
-        if let Some(a) = a {
-            self.cams[a].weight = f;
-        }
-        self.cams[b].weight = 1.0 - f;
     }
 
     /// `0x2817F0`: a slot shows camera `number` (a free script camera taken
@@ -2209,6 +2365,7 @@ impl Nis {
             self.deactivate(c);
         }
         self.slots = [None; 2];
+        self.wipe_stop();
         self.blending = false;
         self.cues_end();
     }
@@ -2824,6 +2981,54 @@ mod tests {
         assert_eq!((nis.status(0), nis.load_state(0), nis.views(&|_| None).len()), (0, 0, 0));
         assert!(nis.out.contains(&Output::Hud(true)) && nis.out.contains(&Output::ChaseBack));
         assert!(!nis.playing);
+    }
+
+    /// A director's kind-1 cut (`director_cut`, `transition_obj_start`):
+    /// the view's transition fades in over the wipe's in, holds, and fades
+    /// out over the interval's length, the old camera shown alone until the
+    /// interval's end; the director's object stops it 0.01 s early.
+    #[test]
+    fn a_kind_one_cut_wipes_between_the_cameras() {
+        let cam = |n| Object { kind: 0, length: 60, ext: camera_ext(n), tracks: [0.0, 100.0, 50.0, 0.0, 0.0, 0.0, 0.0, 40.0, 0.0, 0.0].map(curve).to_vec() };
+        let first = IntervalKey { slot: 0, start: 0, end: 60, value: 2, length: 0, extra: vec![8, 0, 0, 0, 0, 0, 0, 0] };
+        // In 10 frames (`+0x04`), hold 5 (`+0x02`), white, over 20.
+        let wipe = IntervalKey { slot: 1, start: 10, end: 60, value: 3, length: 20, extra: vec![1, 1, 5, 0, 10, 0, 0, 0] };
+        let dir = Object { kind: 4, length: 60, ext: vec![0, 0, 0, 0], tracks: vec![Track::Intervals(vec![first, wipe])] };
+        let script = Arc::new(Script { hash: 0, header: Some(Header::default()), objects: vec![cam(2), cam(3), dir] });
+        let mut filter = Filter { situations: vec![Vec::new(); 5] };
+        filter.situations[4] = vec![Candidate { script: 0, cast: [0; 21] }];
+        let lib = Library { counts: vec![0], filter, scripts: vec![Some(script)] };
+        let mut clock = Rand::seeded(1);
+        let roles = [0u32; 21];
+        let mut nis = Nis::default();
+        nis.queue_intro(0, 1, &lib, &roles, &mut clock);
+        nis.prepare(0, &lib, &roles, &mut clock);
+        nis.start(0, false, true, &lib, &mut clock, &Flat);
+        let shown = |nis: &Nis| -> Vec<(usize, f32)> { nis.cams.iter().filter_map(|c| c.object.map(|o| (o, c.weight))).collect() };
+        assert_eq!(shown(&nis), vec![(0, 1.0)]);
+        while nis.players[0].seq.as_ref().is_some_and(|s| s.time < 10.0) {
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+        }
+        let f = nis.fade.expect("the wipe's transition");
+        assert!(f.white && f.wipes == [Some(Wipe::Plain); 2]);
+        assert_eq!((f.fade_in, f.hold, f.fade_out), (10.0 * FRAME, 5.0 * FRAME, 20.0 * FRAME));
+        let mut w = shown(&nis);
+        w.sort_by_key(|c| c.0);
+        assert_eq!(w, vec![(0, 1.0), (1, 0.0)]);
+        // At the interval's end (frame 30) the new camera alone.
+        while nis.players[0].seq.as_ref().is_some_and(|s| s.time < 30.0) {
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+        }
+        let mut w = shown(&nis);
+        w.sort_by_key(|c| c.0);
+        assert_eq!(w, vec![(0, 0.0), (1, 1.0)]);
+        // Its time, on from the cut's own tick, reaches 35 frames less
+        // 0.01 s at frame 44: the object stops the transition then.
+        while nis.players[0].seq.as_ref().is_some_and(|s| s.time < 44.0) {
+            assert!(nis.fade.is_some());
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+        }
+        assert!(nis.fade.is_none() && !nis.blending);
     }
 
     #[test]
