@@ -1096,11 +1096,6 @@ pub struct AudioFrame {
 }
 
 impl AudioFrame {
-    /// The frames so far.
-    pub fn count(&self) -> u64 {
-        self.count
-    }
-
     /// The frame's time, if one has come since `seen` (which then takes it).
     pub fn take(&self, seen: &mut u64) -> Option<f32> {
         (self.count > *seen).then(|| {
@@ -1150,6 +1145,102 @@ pub struct SoundTimers {
     pub table: ssx3_audio::timer::Timers,
     pub clock: ssx3_audio::timer::Clock,
     pub passes: u32,
+}
+
+/// The sound object's category queue ([`ssx3_audio::queue`]) and the
+/// voices its entries name (by the ids given here; the game's are the
+/// library's handles). Kept from race to race as the game's is; its
+/// deadlines are in [`SoundTimers`]' pass count, which starts again with
+/// each race in the port: the deadlines are moved back by the count last
+/// seen when it does.
+#[derive(Resource)]
+pub struct CategoryQueue {
+    ring: ssx3_audio::queue::Queue,
+    voices: HashMap<i32, Voice>,
+    next: i32,
+    seen: u32,
+}
+
+impl Default for CategoryQueue {
+    fn default() -> Self {
+        CategoryQueue { ring: Default::default(), voices: HashMap::new(), next: 1, seen: 0 }
+    }
+}
+
+impl CategoryQueue {
+    fn plays(voices: &HashMap<i32, Voice>) -> impl Fn(i32) -> bool + '_ {
+        |v| voices.get(&v).is_some_and(Voice::playing)
+    }
+
+    fn stop(voices: &HashMap<i32, Voice>) -> impl FnMut(i32) + '_ {
+        |v| {
+            if let Some(v) = voices.get(&v) {
+                v.stop();
+            }
+        }
+    }
+
+    /// The pass count now; a count gone back (a new race) moves the
+    /// deadlines back by the last seen.
+    fn now(&mut self, now: u32) -> i32 {
+        if now < self.seen {
+            self.ring.rebase(self.seen as i32);
+        }
+        self.seen = now;
+        now as i32
+    }
+
+    /// `sound_category_playing` (`0x294D50`).
+    pub fn playing(&self, cat: i32, sub: i32) -> bool {
+        self.ring.playing(cat, sub, Self::plays(&self.voices))
+    }
+
+    /// `sound_queue` (`0x295350`) of a voice started (none: the start
+    /// failed, the library's negative handle), its deadline `ticks` passes
+    /// from `now`, the stop word 0 (every caller's).
+    pub fn push(&mut self, cat: i32, voice: Option<&Voice>, now: u32, ticks: i32, sub: i32) {
+        let id = match voice {
+            Some(v) => {
+                let id = self.next;
+                self.next = if self.next == i32::MAX { 1 } else { self.next + 1 };
+                self.voices.insert(id, v.clone());
+                id
+            }
+            None => -1,
+        };
+        let deadline = self.now(now).wrapping_add(ticks);
+        self.ring.push(cat, id, deadline, 0, sub, Self::stop(&self.voices));
+    }
+
+    /// `audio_race_restart`'s marker: category 0, voice 0, no deadline,
+    /// unless one is queued.
+    pub fn restart_marker(&mut self) {
+        if !self.playing(ssx3_audio::queue::cat::RESTART, 0) {
+            self.ring.push(ssx3_audio::queue::cat::RESTART, 0, -1, 0, 0, Self::stop(&self.voices));
+        }
+    }
+
+    /// `sound_queue_set_deadline` (`0x295678`), `ticks` passes from `now`.
+    pub fn set_deadline(&mut self, cat: i32, now: u32, ticks: i32, sub: i32) {
+        let deadline = self.now(now).wrapping_add(ticks);
+        self.ring.set_deadline(cat, deadline, sub);
+    }
+
+    /// `sound_queue_tick` (`0x294F30`), then the voices no entry names
+    /// any more let go.
+    pub fn tick(&mut self, now: u32) {
+        let now = self.now(now);
+        self.ring.tick(now, Self::plays(&self.voices), Self::stop(&self.voices));
+        let named: std::collections::HashSet<i32> = self.ring.words().collect();
+        self.voices.retain(|id, v| v.playing() && named.contains(id));
+    }
+}
+
+/// The queue's category for a world instance (the game queues an
+/// instance's impacts and once-sounds under its address, which no small
+/// category meets): its location and id folded, with bit 30 set.
+pub fn instance_category((location, id): ssx3_formats::world::model::ObjectId) -> i32 {
+    ((u32::from(location) << 24 ^ id) & 0x3FFF_FFFF) as i32 | 0x4000_0000
 }
 
 /// `sound_pause_click` (`0x294C70`): MAIN 0 at the default volume, mix 5,
@@ -1261,6 +1352,7 @@ impl Plugin for SoundPlugin {
             .init_race_resource::<VoiceRecords>()
             .init_race_resource::<SpuVoices>()
             .init_race_resource::<AudioFrame>()
+            .init_resource::<CategoryQueue>()
             .init_race_resource::<SoundTimers>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load_sounds)
             .add_systems(FixedUpdate, frame_tick.after(crate::stream::tick).before(crate::ride::RaceTick));

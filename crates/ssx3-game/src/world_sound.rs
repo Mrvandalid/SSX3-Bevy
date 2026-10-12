@@ -170,16 +170,6 @@ impl seq::Notes for NoteVoices<'_, '_, '_> {
     }
 }
 
-/// The game's queue entries for impacts (`sound_queue` with the instance
-/// as the category and the part as the sub-index, a deadline 1000 frames
-/// on): a part's impact doesn't start again while the last still plays.
-struct Queued {
-    instance: ObjectId,
-    part: u8,
-    voice: u32,
-    deadline: u64,
-}
-
 impl WorldSounds {
     /// `audio_race_sound_reset`'s part here: `takeoff_cue_clear` (`0x2945C8`,
     /// the players' retry flags) and `wtrig_reset_enabled` (`0x2B6628`).
@@ -198,7 +188,6 @@ pub struct WorldSounds {
     voices: HashMap<u32, Playing>,
     next: u32,
     zone: Zone,
-    queue: Vec<Queued>,
     /// The last audio frame taken.
     frame_seen: u64,
     /// The location whose banks 8 and 9 are loaded, and which are.
@@ -455,7 +444,7 @@ fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, mut ws: ResMut<
 
 /// Run after the race's sounds (`crate::ride_sound::tick`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, mut scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, timers: Res<crate::audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>, mut speech: Option<ResMut<crate::speech::RaceSpeech>>) {
+pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>, mut ws: ResMut<WorldSounds>, mut audio: Audio, mixer: Res<Mixer>, mut scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, timers: Res<crate::audio::SoundTimers>, mut clock: ResMut<crate::rand_clock::RandClock>, mut speech: Option<ResMut<crate::speech::RaceSpeech>>, mut queue: ResMut<crate::audio::CategoryQueue>) {
     let (Some(ride), Some(triggers)) = (ride, triggers) else { return };
     let Some(infos) = triggers.infos.as_ref() else { return };
     let Some(cam) = ride.camera.as_ref() else { return };
@@ -560,7 +549,6 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // A race begun (the GameModule's enter, `wtrig_reset`).
     if ride.is_added() {
         ws.manager.reset(&mut ws.crowds, &mut out);
-        ws.queue.clear();
         // The last race left (`audio_race_leave`: every voice stopped, the
         // sequences' too; `audio_race_unload`: the crowd cleared, `0x2A6C60`).
         let handles: Vec<i32> = out.sequences.drain().map(|(_, s)| s.handle).collect();
@@ -582,10 +570,11 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
         if !reach.as_ref().is_some_and(|l| l.within(racer.board.pos, 100.0)) {
             continue;
         }
-        // The queue's deadlines in the voice manager's frames (`+0x260`).
-        let now = frame.count();
-        ws.queue.retain(|q| out.playing(q.voice) && now <= q.deadline);
-        if ws.queue.iter().any(|q| q.instance == instance && q.part == part) {
+        // Not while the part's last impact's entry plays (the category
+        // queue: the instance as its category, the part as its
+        // sub-index).
+        let qcat = crate::audio::instance_category(instance);
+        if queue.playing(qcat, i32::from(part)) {
             continue;
         }
         let Some(id) = triggers.triggers.impact_info(instance, usize::from(part)) else { continue };
@@ -593,9 +582,11 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
         if crate::audio::log_on() {
             info!("impact: racer {k} on {instance:?} part {part}, info {id}");
         }
-        if let Some(voice) = ws.manager.impact(&triggers.triggers, infos, instance, id, volume, hit.at.to_array(), 0, &mut out) {
-            ws.queue.push(Queued { instance, part, voice, deadline: now + 1000 });
-        }
+        // Queued for 1000 passes (`+0x260` + 1000), the start's handle
+        // whatever it was.
+        let voice = ws.manager.impact(&triggers.triggers, infos, instance, id, volume, hit.at.to_array(), 0, &mut out);
+        let v = voice.and_then(|v| out.voices.get(&v)).map(|p| p.voice.clone());
+        queue.push(qcat, v.as_ref(), timers.table.count, 1000, i32::from(part));
     }
     // Each view's tick: the instances where the scripts have them now.
     let place = |id: ObjectId| -> Option<V3> { scripts.as_ref()?.scripts.runtimes.get(&id.0)?.instance_place(id.1).map(|p| p.to_array()) };

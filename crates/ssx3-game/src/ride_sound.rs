@@ -13,6 +13,7 @@
 
 use bevy::prelude::*;
 use ssx3_audio::mix::cat;
+use ssx3_audio::queue::cat as qcat;
 use ssx3_audio::timer::{Call, SoundCall};
 use ssx3_ride::camera::Mode;
 use ssx3_ride::crash::Phase;
@@ -100,16 +101,18 @@ struct RiderSounds {
 
 /// The race's sounds in play. The takeoff and the landing each have one
 /// voice for everyone (the sound object's `+0x5FBC` and `+0x5FB8`: a new one
-/// stops the last), the wall hit too (its category's queue).
+/// stops the last); the wall hit, the punch and the bump wait on their
+/// categories in the queue (`crate::audio::CategoryQueue`).
 #[derive(Resource, Default)]
 pub struct RideSounds {
     riders: Vec<RiderSounds>,
     takeoff: Option<Playing>,
     landing: Option<Playing>,
-    wall: Option<Playing>,
-    /// The last punch (category 5) and bump (category 7).
-    punch: Option<Playing>,
-    bump: Option<Playing>,
+    /// The wall hits, punches and bumps playing.
+    knocks: Vec<Playing>,
+    /// `audio_race_restart`'s queue marker, asked for by
+    /// [`RideSounds::restart`] and queued by the next tick.
+    restarted: bool,
     /// The crash impacts playing (each starts anew, none stops another).
     crashes: Vec<Playing>,
     /// The anim markers' sounds playing (`rider_anim_sound_play`: each
@@ -176,13 +179,14 @@ impl RideSounds {
         }
         self.riders.clear();
         self.clock = None;
+        self.restarted = true;
     }
 
     /// Every 3D-placed voice's state.
     fn for_each_spatial(&mut self, mut f: impl FnMut(&mut Spatial)) {
         let rs = self;
         let riders = rs.riders.iter_mut().flat_map(|r| r.loops.iter_mut().flatten().chain(r.tumble.as_mut()));
-        let slots = [&mut rs.takeoff, &mut rs.landing, &mut rs.wall, &mut rs.punch, &mut rs.bump].into_iter().flatten();
+        let slots = [&mut rs.takeoff, &mut rs.landing].into_iter().flatten().chain(rs.knocks.iter_mut());
         let world = rs.world_once.iter_mut().map(|(_, p)| p).chain(rs.world_held.iter_mut().map(|(_, _, _, p)| p));
         for p in riders.chain(slots).chain(rs.crashes.iter_mut()).chain(rs.marks.iter_mut()).chain(world) {
             f(&mut p.spatial);
@@ -298,15 +302,26 @@ impl Listeners {
 
 /// Run right after the race's step (`ride::RidePlugin`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: ResMut<crate::audio::SoundTimers>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>) {
+pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: ResMut<crate::audio::SoundTimers>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>, mut queue: ResMut<crate::audio::CategoryQueue>) {
     let Some(ride) = ride else { return };
     let mixer = &*mixer;
     let gain = |c: usize| mixer.voice(c);
     let Some(listener) = Listeners::of(&ride) else { return };
     let racers = &ride.race.racers;
     let rs = &mut *rs;
-    // The audio frame, if one follows this tick.
+    // The audio frame, if one follows this tick: in a race it runs the
+    // category queue (`sound_queue_tick`), its deadlines in the timer
+    // object's passes (`+0x88`).
     let frame_dt = frame.take(&mut rs.frame_seen);
+    let passes = timers.table.count;
+    if frame_dt.is_some() {
+        queue.tick(passes);
+    }
+    // A restart's marker (`audio_race_restart`: category 0, voice 0, no
+    // deadline, unless one is queued), which Go gives a deadline.
+    if std::mem::take(&mut rs.restarted) {
+        queue.restart_marker();
+    }
     if rs.riders.len() != racers.len() {
         // The same course-code lookup as the HUD's setup, then the record's
         // first word (`newrace_event_record`, 0x144BC0), not its kind byte.
@@ -352,6 +367,9 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
     }
     if ride.last.started {
         flat(&mut audio, sound::go(), gain(cat::ARCADE));
+        // `sound_go` ends with the restart's markers due in 50 passes
+        // (`sound_queue_set_deadline(0, +0x260 + 50, 0)`).
+        queue.set_deadline(qcat::RESTART, passes, 50, 0);
     }
     rs.clock = Some(clock);
     // Your boost (`rider_boost`'s sounds) and trick level.
@@ -396,8 +414,10 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
             flat(&mut audio, reset_sound(), gain(cat::EFFECTS));
         }
         // Taking first place (`rider_places` → `sound_place_change`).
-        if ride.race.racers.len() > 1 && !ride.race.counting && ride.last.places.iter().any(|&(k, _, now)| k == 0 && now == 0) {
-            flat(&mut audio, sound::first_place(), gain(cat::ARCADE));
+        // Not while a category-1 entry plays; queued for 200 passes.
+        if ride.race.racers.len() > 1 && !ride.race.counting && ride.last.places.iter().any(|&(k, _, now)| k == 0 && now == 0) && !queue.playing(qcat::FIRST_PLACE, 0) {
+            let v = flat(&mut audio, sound::first_place(), gain(cat::ARCADE));
+            queue.push(qcat::FIRST_PLACE, v.as_ref(), passes, 200, 0);
         }
         // The trick object's calls: a jump that landed Ubers, a trick
         // button refused on a rail, the meter changed (its pitch reset).
@@ -558,30 +578,29 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
             }
         }
         // A wall met on the snow (the ground's body collision), yours alone,
-        // not while the last still plays.
-        if k == 0 && before.grounded && e.wall.is_some() && !rs.wall.as_ref().is_some_and(|p| p.voice.as_ref().is_some_and(Voice::playing)) {
-            one_shot(&mut rs.wall, &mut audio, sound::wall_hit(), k, cat::EFFECTS);
+        // not while a category-6 entry plays; queued for 50 passes.
+        if k == 0 && before.grounded && e.wall.is_some() && !queue.playing(qcat::WALL, 0) {
+            knock_sound(&mut rs.knocks, &mut queue, &mut audio, sound::wall_hit(), k, qcat::WALL, passes);
         }
     }
     // Riders knocking riders: the bump's thud, the punch's smack, the
     // knockout's chime.
-    let sounding = |p: &Option<Playing>| p.as_ref().is_some_and(|p| p.voice.as_ref().is_some_and(Voice::playing));
     for kn in &ride.last.knocks {
         let (Some(v), Some(h)) = (racers.get(kn.rider), racers.get(kn.by)) else { continue };
         if kn.rider != 0 && kn.by != 0 {
             continue;
         }
         if kn.punch {
-            if !sounding(&rs.punch) {
-                one_shot(&mut rs.punch, &mut audio, sound::punch_hit(), kn.by, cat::EFFECTS);
+            if !queue.playing(qcat::PUNCH, 0) {
+                knock_sound(&mut rs.knocks, &mut queue, &mut audio, sound::punch_hit(), kn.by, qcat::PUNCH, passes);
             }
             if kn.crashed && kn.by == 0 {
                 delay(&mut timers, sound::KNOCKOUT_DELAY, sound::knockout(), 0x1000);
             }
-        } else if listener.within(v.board.pos, 100.0) && listener.near_above(v.board.pos, 100.0) && !sounding(&rs.bump) {
+        } else if listener.within(v.board.pos, 100.0) && listener.near_above(v.board.pos, 100.0) && !queue.playing(qcat::BUMP, 0) {
             // `sound_bump` (`0x2981B0`): within 100 m of a view
             // (`0x288868`), and of one whose eye is above the knocked rider.
-            one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider, cat::EFFECTS);
+            knock_sound(&mut rs.knocks, &mut queue, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider, qcat::BUMP, passes);
         }
     }
     // `audio_rider_finish` (`0x286BC8`), after this tick's rider calls:
@@ -600,10 +619,13 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
             match req {
                 ScriptSound::Once { instance, sound } => {
                     let Some((s, reference)) = sound::world_sound(sound, false, rs.event_id) else { continue };
-                    let busy = rs.world_once.iter().any(|(i, p)| *i == instance && p.voice.as_ref().is_some_and(Voice::playing));
+                    // Not while an entry queued under the instance plays;
+                    // queued so for 50 passes.
+                    let busy = queue.playing(crate::audio::instance_category((ride.location, instance)), 0);
                     if let (false, Some(at)) = (busy, place(rt, instance)) {
                         let mut p = Playing::start(&mut audio, s.bank, s.slot, usize::MAX, Spatial::new(s.falloff, s.cutoff).with_reference(reference), s.volume, cat::EFFECTS);
                         p.at = Some(at);
+                        queue.push(crate::audio::instance_category((ride.location, instance)), p.voice.as_ref(), passes, 50, 0);
                         rs.world_once.push((instance, p));
                     }
                 }
@@ -697,7 +719,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
             p.update(&mut audio, &listener, pos, mixer, dt)
         });
     }
-    for slot in [&mut rs.takeoff, &mut rs.landing, &mut rs.wall, &mut rs.punch, &mut rs.bump] {
+    for slot in [&mut rs.takeoff, &mut rs.landing] {
         if let Some(p) = slot.as_mut() {
             let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
             if !p.update(&mut audio, &listener, pos, mixer, dt) {
@@ -705,6 +727,18 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
             }
         }
     }
+    rs.knocks.retain_mut(|p| {
+        let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
+        p.update(&mut audio, &listener, pos, mixer, dt)
+    });
+}
+
+/// A wall hit, punch or bump at its rider (category 5, its 3D update's),
+/// queued under `qcat` for 50 passes (`sound_queue(…, +0x260 + 50, 0, 0)`).
+fn knock_sound(knocks: &mut Vec<Playing>, queue: &mut crate::audio::CategoryQueue, audio: &mut Audio, s: OneShot, rider: usize, qcat: i32, passes: u32) {
+    let p = Playing::start(audio, s.bank, s.slot, rider, Spatial::new(s.falloff, s.cutoff), s.volume, cat::EFFECTS);
+    queue.push(qcat, p.voice.as_ref(), passes, 50, 0);
+    knocks.push(p);
 }
 
 /// A riding one-shot `delay` ms later (`timer_sound` `0x2AD9C8`), at

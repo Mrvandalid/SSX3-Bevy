@@ -217,16 +217,14 @@ pub struct RaceSpeech {
     deck: Arc<Mutex<Deck>>,
     heard: VecDeque<Heard>,
     audible: bool,
-    /// The library's clock (the 60 Hz timer's count), the last audio frame
-    /// taken and the frames counted.
+    /// The library's clock (the 60 Hz timer's count) and the last audio
+    /// frame taken.
     ticks: u64,
     frame_seen: u64,
-    audio_frame: u64,
-    /// The first player's grunt cycle (`+0x5734`), the last grunt and the
-    /// audio frame its category-3 entry gives way at.
+    /// The first player's grunt cycle (`+0x5734`) and the last grunt (its
+    /// category-3 entry in `audio::CategoryQueue`).
     grunt_cycle: u32,
     grunt: Option<Grunt>,
-    grunt_until: u64,
     /// Your takeoff cue waits for the predictor (`+0x59E8`).
     takeoff_retry: bool,
     /// Message 9 as `trick_hud_tick` keeps it (its progress; `None` idle).
@@ -317,10 +315,8 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         audible,
         ticks: 1000,
         frame_seen: 0,
-        audio_frame: 0,
         grunt_cycle: 0,
         grunt: None,
-        grunt_until: 0,
         go_tick: 0,
         takeoff_retry: false,
         level_msg: None,
@@ -449,7 +445,7 @@ fn wav(path: &Path) -> Option<Arc<Pcm>> {
 /// grunts, the audio frames due (the speech tick, the takeoff retry), the
 /// stream's segments heard where their speakers are.
 #[allow(clippy::too_many_arguments)]
-fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>, mut timers: ResMut<audio::SoundTimers>) {
+fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>, mut timers: ResMut<audio::SoundTimers>, mut queue: ResMut<audio::CategoryQueue>) {
     let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
     let rs = &mut *rs;
     let Some(sp) = rs.speech.as_mut() else { return };
@@ -548,14 +544,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         let s = speaker(k);
         'grunt: {
             // Another rider's grunt waits while channel 0 speaks for its
-            // character (unless forced); none past the finish, nor while
-            // the last grunt's category-3 entry lasts (its voice, 50
-            // frames).
+            // character (unless forced); none past the finish, nor while a
+            // category-3 entry plays (the last grunt's, 50 passes).
             if (!s.local && !force && Speech::is_speaking(&deck.state(), s.character as i32)) || s.finished {
                 break 'grunt;
             }
-            let sounding = rs.grunt.as_ref().is_none_or(|g| g.voice.playing());
-            if sounding && rs.audio_frame < rs.grunt_until {
+            if queue.playing(ssx3_audio::queue::cat::GRUNT, 0) {
                 break 'grunt;
             }
             // A grunt cuts its character's line (`speech_cut_rider`).
@@ -565,8 +559,9 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                 sp.log.push(format!("cut rider {k}'s line"));
             }
             let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || clock.draw(), &mut rs.grunt_cycle);
-            rs.grunt = audio.play(g.bank, usize::from(g.slot), audio::Gain { scalar: 0.0, master: 0 }, 0, 0.0, 1.0).map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32, view: None });
-            rs.grunt_until = rs.audio_frame + 50;
+            let voice = audio.play(g.bank, usize::from(g.slot), audio::Gain { scalar: 0.0, master: 0 }, 0, 0.0, 1.0);
+            queue.push(ssx3_audio::queue::cat::GRUNT, voice.as_ref(), timers.table.count, 50, 0);
+            rs.grunt = voice.map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32, view: None });
             sp.log.push(format!("grunt rider {k} kind {kind}: bank {} slot {} at {}", g.bank, g.slot, g.volume));
         }
         // A punch that wobbled: the knock lines after the knocked rider's
@@ -704,10 +699,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     }
 
     // Go (`sound_go` `0x29C4D8`): in Quick Play the DJ's welcome and the
-    // song's announcement (`dj_go_lines`), unless a category-0 entry
-    // plays (none in the port's race).
+    // song's announcement (`dj_go_lines`), unless a category-0 entry plays
+    // (a restart's marker).
     if ride.last.started {
         rs.go_tick = ride.race.tick;
+    }
+    if ride.last.started && !queue.playing(ssx3_audio::queue::cat::RESTART, 0) {
         sp.dj_go_lines(music.as_ref().map_or(-1, |m| m.sed_value()), now);
         if std::mem::take(&mut sp.stop_stream) {
             deck.stop();
@@ -747,12 +744,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             }
         }
         // `music_session_start`'s DJ part (`0x286FD0`, after its music):
-        // with nothing in the speech's category 0 (the deck idle), in the
+        // with no category-0 entry playing (a restart's marker), in the
         // rival challenges (types 4, 5) the welcome said at once in split
         // screen (`dj_line_20e5(0, 0)`, `speech_resolve_now`), else the
         // rival's line flagged (`+0x5788`: `rider_line_20d3`); the song's
         // announcement flagged with its SEDVALUE (`+0x5774`, `+0x5778`).
-        if std::mem::take(&mut m.session_dj) && !deck.state().queued {
+        if std::mem::take(&mut m.session_dj) && !queue.playing(ssx3_audio::queue::cat::RESTART, 0) {
             if (4..=5).contains(&setup.event_type) {
                 if setup.setup_mode == 2 {
                     sp.dj_welcome_line(false, false, now);
@@ -785,7 +782,6 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // The audio frame, if one follows this tick.
     let frame_dt = frame.take(&mut rs.frame_seen);
     if frame_dt.is_some() {
-        rs.audio_frame += 1;
         // `speech_tick` (in `audio_tick_systems`); the banter draws from
         // the sound object's generator.
         let state = deck.state();

@@ -14,6 +14,7 @@ pub mod frame;
 pub mod mix;
 pub mod music;
 pub mod path;
+pub mod queue;
 pub mod sed;
 pub mod seq;
 pub mod snd;
