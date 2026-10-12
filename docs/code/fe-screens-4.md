@@ -81,7 +81,7 @@ Read already in [ui.md](ui.md) (*The rewards' list*): `ov_rewards_setup` `0x1FF5
 
 ## For the port
 
-- `ssx3_hud` has no loading text (`loadtext_draw`: the dark frame, "Loading" at the right and the turning square while the game flow holds a bit), no `NewMail` pulse in the pause menu, no online error (39), no 21, no 35 (whose fill is empty anyway), and no 18 or 19 (already in `docs/deviations.md`, *The save*). The HUD's `hud_draw_wrapped_text` limit (five lines in the buffer) matters only if the port wraps longer messages.
+- (The `NewMail` pulse in the pause menu is ported, 2026-10-12.) `ssx3_hud` has no loading text (`loadtext_draw`: the dark frame, "Loading" at the right and the turning square while the game flow holds a bit), no online error (39), no 21, no 35 (whose fill is empty anyway), and no 18 or 19 (already in `docs/deviations.md`, *The save*). The HUD's `hud_draw_wrapped_text` limit (five lines in the buffer) matters only if the port wraps longer messages.
 - The rival challenge screen (20) matches the port's `rival_pre_start`, but for the order: the game fills it in the transition in (one tick before the start) and first sets `name` to the player's character name, which the wrapped line then replaces.
 
 | address | name | status | what it does |

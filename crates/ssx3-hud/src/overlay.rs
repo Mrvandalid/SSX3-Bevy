@@ -318,7 +318,16 @@ struct Pause {
     /// The GameModule in state 11 as it was opened, which its setup reads
     /// (Give Up not allowed).
     streaming: bool,
+    /// `+0x110`: the menu (1–6).
+    menu: u32,
+    /// `+0xC8`, `+0xCC`: the `NewMail` pulse and its step (`ov_pause_setup`:
+    /// 0 and 0.05, gp−0x5544).
+    pulse: f32,
+    step: f32,
 }
+
+/// The `NewMail` pulse's step a frame (`0x49D52C`).
+const MAIL_PULSE_STEP: f32 = 0.05;
 
 #[derive(Debug, Clone)]
 struct YesNo {
@@ -670,7 +679,7 @@ impl Overlays {
     /// False for an overlay the port hasn't (nothing pushed).
     pub(crate) fn open(&mut self, id: u32) -> bool {
         let kind = match id {
-            1..=5 => Kind::Pause(Pause { options: menu_options(id).to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None, streaming: false }),
+            1..=5 => Kind::Pause(Pause { options: menu_options(id).to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None, streaming: false, menu: id, pulse: 0.0, step: MAIL_PULSE_STEP }),
             8 => Kind::PreRace,
             9 => Kind::PreTrick,
             0x14 => Kind::RivalPre,
@@ -1936,6 +1945,26 @@ impl Overlays {
             }
             self.replay_update(s);
             return;
+        }
+        // The pause menus' (`ov_pause_update` `0x1F8770`): in menus 1, 2
+        // and 4 with unread mail, the `NewMail` pulse stepped, turning
+        // round at 0 and 1, as that object's alpha.
+        if let Kind::Pause(p) = &mut s.kind
+            && matches!(p.menu, 1 | 2 | 4)
+            && self.mailbox.unread() > 0
+        {
+            p.pulse += p.step;
+            if 1.0 <= p.pulse || p.pulse < 0.0 {
+                p.pulse = if 1.0 <= p.pulse { 1.0 } else { 0.0 };
+                p.step = -p.step;
+            }
+            let pulse = p.pulse;
+            if let Some(screen) = s.screens.get_mut(s.main)
+                && let Some(k) = screen.find_name("NewMail")
+            {
+                let [_, r, g, b] = screen.elements[k].argb;
+                screen.set_colour(k, [pulse, r, g, b]);
+            }
         }
         self.update_input(ctx, s, input);
         // The map's: after any button its `0x2027B8` (`0x2086A0`, which asks
