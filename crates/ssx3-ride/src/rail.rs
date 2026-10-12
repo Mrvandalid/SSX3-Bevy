@@ -43,6 +43,94 @@ pub struct Rail {
     /// The spline's segment each chord samples (empty for a rail made
     /// without a spline): what a near set holds it by.
     pub chord_segments: Vec<u16>,
+    /// The spline's segments as the game searches them
+    /// ([`Cubic::nearest`]); empty for a rail made of points alone.
+    pub cubics: Vec<Cubic>,
+}
+
+/// A spline segment as `spline_segment_nearest` (`0x334BF0`) takes it:
+/// P(t) = A t³ + B t² + C t + D (`+0x10`–`+0x40`) and its box (`+0x6C`,
+/// `+0x78`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cubic {
+    /// A, B, C, D.
+    pub coeffs: [Vec3; 4],
+    pub lo: Vec3,
+    pub hi: Vec3,
+    /// The distance along the rail's points where it starts, and its
+    /// length there: a hit's `s`.
+    pub start: f32,
+    pub length: f32,
+}
+
+/// The golden section's steps (gp−0x2D70, gp−0x2D6C) and the interval it
+/// stops at (gp−0x2D68).
+const GOLD_LO: f32 = 0.381966;
+const GOLD_HI: f32 = 0.618034;
+const GOLD_END: f32 = 0.0005;
+
+impl Cubic {
+    /// P(t), summed as the VU sums it (A t³, then B t², C t, D).
+    pub fn at(&self, t: f32) -> Vec3 {
+        let [a, b, c, d] = self.coeffs;
+        a * (t * t * t) + b * (t * t) + c * t + d
+    }
+
+    /// The unit tangent 3At² + 2Bt + C.
+    pub fn tangent(&self, t: f32) -> Vec3 {
+        let [a, b, c, _] = self.coeffs;
+        (a * (t * t * 3.0) + b * (t + t) + c).normalize_or(Vec3::X)
+    }
+
+    /// `spline_segment_nearest` (`0x334BF0`) for a query box (`lo`, `hi`)
+    /// about `p`: none when the segment's box doesn't cross it; else the
+    /// distance to P(0) and to the four chords P(k/4)–P((k+1)/4) (the
+    /// projection clamped to the chord; the earlier kept on a tie) pick
+    /// the interval ([0, 0.75] for P(0) or the first chord, [0, 1] the
+    /// second, [0.25, 1] the last two: `0x48DED0`, `0x48DEE8`), and a
+    /// golden-section search runs until it is 0.0005 or less, or 24
+    /// steps: the last point it measured, its distance and t.
+    pub fn nearest(&self, p: Vec3, lo: Vec3, hi: Vec3) -> Option<(Vec3, f32, f32)> {
+        if self.lo.cmpgt(hi).any() || lo.cmpgt(self.hi).any() {
+            return None;
+        }
+        let mut prev = self.at(0.0);
+        let (mut best, mut k) = (p.distance(prev), 0);
+        for i in 1..5 {
+            let cur = self.at(i as f32 * 0.25);
+            let chord = cur - prev;
+            let f = (p - prev).dot(chord) / chord.dot(chord);
+            let f = if f >= 0.0 { f.min(1.0) } else { 0.0 };
+            let d = p.distance(prev + chord * f);
+            if d < best {
+                (best, k) = (d, i);
+            }
+            prev = cur;
+        }
+        let (mut a, mut b) = ([0.0, 0.0, 0.0, 0.25, 0.25][k], [0.75, 0.75, 1.0, 1.0, 1.0][k]);
+        let measure = |t: f32| {
+            let q = self.at(t);
+            (q, p.distance(q))
+        };
+        let (mut c, mut d) = (a + (b - a) * GOLD_LO, a + (b - a) * GOLD_HI);
+        let (mut fc, mut fd) = (measure(c).1, measure(d).1);
+        let (mut point, mut dist, mut t) = (self.at(b), fd, d);
+        for _ in 0..24 {
+            if (b - a).abs() <= GOLD_END {
+                break;
+            }
+            if fd < fc {
+                let x = d * GOLD_HI + b * GOLD_LO;
+                (point, dist) = measure(x);
+                (a, c, fc, d, fd, t) = (c, d, fd, x, dist, x);
+            } else {
+                let x = c * GOLD_HI + a * GOLD_LO;
+                (point, dist) = measure(x);
+                (b, d, fd, c, fc, t) = (d, c, fc, x, dist, x);
+            }
+        }
+        Some((point, dist, t))
+    }
 }
 
 impl Rail {
@@ -51,7 +139,7 @@ impl Rail {
         for i in 1..points.len() {
             dist[i] = dist[i - 1] + points[i].distance(points[i - 1]);
         }
-        Rail { name, location, points, dist, spline: None, surface: 0, flags: RAIL, chord_segments: Vec::new() }
+        Rail { name, location, points, dist, spline: None, surface: 0, flags: RAIL, chord_segments: Vec::new(), cubics: Vec::new() }
     }
 
     pub fn length(&self) -> f32 {
@@ -85,12 +173,17 @@ pub struct RailHit {
     pub s: f32,
     pub point: Vec3,
     pub dist: f32,
+    /// The rail's unit tangent there (the hit's normal, `+0x10`): the
+    /// cubic's, or the chord's for a rail of points.
+    pub tangent: Vec3,
 }
 
 #[derive(Default, Clone)]
 pub struct Rails {
     pub rails: Vec<Rail>,
     grid: HashMap<(i32, i32), Vec<(u32, u32)>>,
+    /// The rails' cubics by their boxes, likewise.
+    cubic_grid: HashMap<(i32, i32), Vec<(u32, u32)>>,
     /// Rails a script moves (a RailModifier): left out of the grid, with
     /// their points where the spline put them.
     moving: HashMap<usize, Vec<Vec3>>,
@@ -105,7 +198,19 @@ pub struct Rails {
 impl Rails {
     pub fn new(rails: Vec<Rail>) -> Self {
         let mut grid: HashMap<(i32, i32), Vec<(u32, u32)>> = HashMap::new();
+        let mut cubic_grid: HashMap<(i32, i32), Vec<(u32, u32)>> = HashMap::new();
         for (r, rail) in rails.iter().enumerate() {
+            for (i, c) in rail.cubics.iter().enumerate() {
+                let (lo, hi) = (cell(c.lo.truncate()), cell(c.hi.truncate()));
+                for x in lo.0..=hi.0 {
+                    for y in lo.1..=hi.1 {
+                        cubic_grid.entry((x, y)).or_default().push((r as u32, i as u32));
+                    }
+                }
+            }
+            if !rail.cubics.is_empty() {
+                continue;
+            }
             for i in 0..rail.points.len().saturating_sub(1) {
                 let (a, b) = (rail.points[i].truncate(), rail.points[i + 1].truncate());
                 let (lo, hi) = (cell(a.min(b)), cell(a.max(b)));
@@ -116,7 +221,7 @@ impl Rails {
                 }
             }
         }
-        Rails { rails, grid, moving: HashMap::new(), owners: HashMap::new(), off: Default::default() }
+        Rails { rails, grid, cubic_grid, moving: HashMap::new(), owners: HashMap::new(), off: Default::default() }
     }
 
     /// Makes a spline's rail one a script moves (a RailModifier): the rail
@@ -173,13 +278,40 @@ impl Rails {
         self.moving.keys().copied().find(|&k| self.rails[k].spline == Some(spline))
     }
 
-    /// The nearest rail point within `radius` of `p` (`world_spline_nearest`,
-    /// `0x334148`): with a near set, a spline's rail only along the
-    /// segments on its third list ([`NearSet::has_spline`]); a rail a script
-    /// moves, or one without a spline, wherever it is.
+    /// The nearest rail point to `p` of the segments whose boxes cross
+    /// the box `radius` about it (`world_spline_nearest`, `0x334148`, which
+    /// asks no more of the distance): with a near set, a spline's rail
+    /// only along the segments on its third list ([`NearSet::has_spline`]),
+    /// each searched on its cubic ([`Cubic::nearest`]), the first or a
+    /// nearer one kept. A rail a script moves, or one without a spline,
+    /// wherever it is, on its points within `radius`.
     pub fn nearest(&self, p: Vec3, radius: f32, near: Option<&NearSet>) -> Option<RailHit> {
         let (lo, hi) = (cell(p.truncate() - Vec2::splat(radius)), cell(p.truncate() + Vec2::splat(radius)));
+        let (blo, bhi) = (p - Vec3::splat(radius), p + Vec3::splat(radius));
         let mut best: Option<RailHit> = None;
+        let mut seen = std::collections::HashSet::new();
+        for x in lo.0..=hi.0 {
+            for y in lo.1..=hi.1 {
+                for &(r, i) in self.cubic_grid.get(&(x, y)).into_iter().flatten() {
+                    let (r, i) = (r as usize, i as usize);
+                    let rail = &self.rails[r];
+                    if self.moving.contains_key(&r) || self.off.contains(&r) || !seen.insert((r, i)) {
+                        continue;
+                    }
+                    if let (Some(near), Some(spline)) = (near, rail.spline)
+                        && !near.has_spline(spline, i as u16)
+                    {
+                        continue;
+                    }
+                    let c = &rail.cubics[i];
+                    if let Some((point, d, t)) = c.nearest(p, blo, bhi)
+                        && best.is_none_or(|h| d < h.dist)
+                    {
+                        best = Some(RailHit { rail: r, s: c.start + c.length * t, point, dist: d, tangent: c.tangent(t) });
+                    }
+                }
+            }
+        }
         for x in lo.0..=hi.0 {
             for y in lo.1..=hi.1 {
                 for &(r, i) in self.grid.get(&(x, y)).into_iter().flatten() {
@@ -214,7 +346,7 @@ impl Rails {
         let q = a + ab * t;
         let d = q.distance(p);
         if d <= radius && best.is_none_or(|h| d < h.dist) {
-            *best = Some(RailHit { rail: r, s: rail.dist[i] + ab.length() * t, point: q, dist: d });
+            *best = Some(RailHit { rail: r, s: rail.dist[i] + ab.length() * t, point: q, dist: d, tangent: ab.normalize_or(Vec3::X) });
         }
     }
 }
@@ -242,12 +374,30 @@ pub fn from_world(w: &World, names: &names::Names, mask: u16) -> Rails {
                 let mut r = Rail::new(name, *location, points);
                 r.spline = Some((*location, *rid));
                 r.chord_segments = chords;
+                r.cubics = cubics(s, &r);
                 (r.surface, r.flags) = (f.surface.max(0) as u16, f.flags);
                 r
             })
         })
         .collect();
     Rails::new(rails)
+}
+
+/// A spline's segments as cubics ([`Cubic`]), each starting where its
+/// first chord lies along `rail`.
+fn cubics(s: &ssx3_formats::world::spline::Spline, rail: &Rail) -> Vec<Cubic> {
+    s.segments
+        .iter()
+        .enumerate()
+        .map(|(si, seg)| {
+            let [d, c, b, a] = seg.coeffs.map(Vec3::from);
+            let (lo, hi) = (Vec3::from(seg.bounds.0), Vec3::from(seg.bounds.1));
+            let chords: Vec<usize> = (0..rail.chord_segments.len()).filter(|&j| usize::from(rail.chord_segments[j]) == si).collect();
+            let start = chords.first().map_or(0.0, |&j| rail.dist[j]);
+            let length = chords.last().map_or(0.0, |&j| rail.dist[j + 1]) - start;
+            Cubic { coeffs: [a, b, c, d], lo, hi, start, length }
+        })
+        .collect()
 }
 
 /// A spline as rail points, every [`STEP`] cm along each segment.
@@ -302,6 +452,19 @@ mod tests {
         assert_eq!(world.rail_motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::X * 10.0);
         world.set_motion(id, None);
         assert_eq!(world.rail_motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::ZERO);
+    }
+
+    /// A segment's nearest point by its golden-section search: on a
+    /// straight cubic, the foot of the perpendicular to within the search's
+    /// last step; and nothing where its box misses the query's.
+    #[test]
+    fn a_cubic_is_searched_by_golden_section() {
+        let c = Cubic { coeffs: [Vec3::ZERO, Vec3::ZERO, Vec3::X * 1000.0, Vec3::ZERO], lo: Vec3::ZERO, hi: Vec3::X * 1000.0, start: 0.0, length: 1000.0 };
+        let p = Vec3::new(612.0, 40.0, 30.0);
+        let r = Vec3::splat(300.0);
+        let (point, d, t) = c.nearest(p, p - r, p + r).unwrap();
+        assert!((t - 0.612).abs() < 0.0005 && (point.x - 612.0).abs() < 0.5 && (d - 50.0).abs() < 0.01, "{point} {d} {t}");
+        assert!(c.nearest(p + Vec3::Y * 400.0, p + Vec3::Y * 400.0 - r, p + Vec3::Y * 400.0 + r).is_none());
     }
 
     #[test]

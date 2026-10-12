@@ -36,8 +36,8 @@ pub fn find(world: &CollisionWorld, board: &Board, grabbing: bool) -> Option<Tar
     let dir = if speed > 27.777_779 { board.vel / speed } else { board.heading };
     let probe = board.pos + dir * 300.0;
     let hit = world.stalls.nearest(probe, 300.0, Some(&board.near))?;
-    let tangent = world.stalls.rails[hit.rail].tangent(hit.s);
-    if tangent.z.abs() > 0.9 || board.vel.dot(hit.point - board.pos) < 0.0 {
+    let tangent = hit.tangent;
+    if tangent.z.abs() > 0.9 || hit.point.distance(probe) > 300.0 || board.vel.dot(hit.point - board.pos) < 0.0 {
         return None;
     }
     let time = (1388.8889 / speed.max(277.777_77)).clamp(0.5, 1.5) * 0.5;

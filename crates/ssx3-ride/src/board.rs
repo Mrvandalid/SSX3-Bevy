@@ -4230,7 +4230,7 @@ impl Board {
         if speed > 0.001 && (hit.point - at).dot(self.vel) < -0.2 * speed {
             return None;
         }
-        let tan = world.rails.rails[hit.rail].tangent(hit.s);
+        let tan = hit.tangent;
         self.in_reach(world, &hit, tan).then_some((hit, tan))
     }
 
@@ -4337,7 +4337,7 @@ impl Board {
         if d.length() > 50.0 || (matches!(self.physics_mode(), Mode::Ground | Mode::Air) && self.rail_to_catch(world).is_some()) {
             return false;
         }
-        let mut t = world.rails.rails[hit.rail].tangent(hit.s);
+        let mut t = hit.tangent;
         if self.vel.dot(t) < 0.0 {
             t = -t;
         }
@@ -4522,7 +4522,7 @@ impl Board {
             if g.time < 0.6 {
                 self.reach.value = 2.0;
             }
-            let tan = world.rails.rails[hit.rail].tangent(hit.s);
+            let tan = hit.tangent;
             if self.in_reach(world, &hit, tan) {
                 on = true;
                 g.rail = hit.rail;
