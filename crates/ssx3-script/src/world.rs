@@ -1729,8 +1729,13 @@ impl Runtime {
         {
             self.run(s, Some(id));
         }
+        // A teeter raises its event 5 after every step (`teeter_tick`
+        // `0x341E20` → `anim_raise_event5`).
         if let Some(t) = self.teeters.get_mut(&id) {
             t.tick();
+            if let Some(s) = self.event_script(id, 5) {
+                self.run(s, Some(id));
+            }
         }
         if let Some(m) = self.mesh_anims.get_mut(&id) {
             let was = m.flying();
@@ -2911,7 +2916,12 @@ impl Host for Runtime {
             // frame / 30: an AnimObject's `anim_passed`); 0 without one.
             55 => {
                 let p = params(&[Value::Int(-1), Value::Float(-1.0)], args);
-                let passed = self.target(args).and_then(|id| self.anims.get(&id)).is_some_and(|a| a.passed(f(&p, 1) * 0.033_333_335));
+                let t = f(&p, 1) * 0.033_333_335;
+                let passed = self.target(args).is_some_and(|id| match (self.anims.get(&id), self.teeters.get(&id)) {
+                    (Some(a), _) => a.passed(t),
+                    (None, Some(teeter)) => teeter.passed(t),
+                    _ => false,
+                });
                 return Value::Int(i32::from(passed));
             }
             // Whether the instance (parameter 0, else the current one) has
@@ -4013,6 +4023,16 @@ mod tests {
         rt.followers.insert(2, (0, 0, Vec3::ZERO));
         rt.release(2);
         assert!(rt.boosts.is_empty() && rt.followers.is_empty());
+    }
+
+    /// A teeter's step is kept for native 55 as the animated base keeps
+    /// it: from its time to the time it reached before an end held it.
+    #[test]
+    fn a_teeters_step_is_passed_through() {
+        let mut t = Teeter { time: 0.5, step: 0.0, speed: 6.0, force: 0.0, gain: 0.0, bounce: 0.0, start: 0.0, end: 0.55, max_step: 1.0, damping: 0.0, spring: 0.0, rest: 0.0, flip: 0, prev: UNSTEPPED, now: UNSTEPPED };
+        t.tick();
+        assert_eq!(t.time, 0.55);
+        assert!(t.passed(0.5) && t.passed(0.58) && !t.passed(0.6));
     }
 
     /// Native 28 on a wrapper passes its key to the UV scroll
