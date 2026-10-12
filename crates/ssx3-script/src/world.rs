@@ -1934,15 +1934,17 @@ impl Runtime {
 
     fn poses_at(&self, id: u32, depth: usize) -> Option<Vec<Mat4>> {
         let info = &self.instances[*self.index.get(&id)?];
-        if let Some(base) = self.follower_at(id, depth) {
-            return Some(info.objects.iter().map(|o| base * *o).collect());
-        }
-        let base = self.base(id)?;
-        let objects = match (self.anim_time(id), self.anim_models.get(&info.model)) {
+        // Its objects posed by its own animation (or as placed), on the
+        // parent's frame when it follows one, else on its own base.
+        let objects = || match (self.anim_time(id), self.anim_models.get(&info.model)) {
             (Some(t), Some(m)) => m.poses(t),
             _ => info.objects.clone(),
         };
-        Some(objects.iter().map(|o| base * *o).collect())
+        let base = match self.follower_at(id, depth) {
+            Some(base) => base,
+            None => self.base(id)?,
+        };
+        Some(objects().iter().map(|o| base * *o).collect())
     }
 
     /// The matrix a moved instance's objects stand on (its scale in), as
@@ -2294,10 +2296,9 @@ impl Runtime {
             return Some(m.w_axis.truncate());
         }
         if matches!(self.objects.get(&id), Some(ObjectKind::AnimObject | ObjectKind::AnimTeeter)) {
-            let info = &self.instances[*self.index.get(&id)?];
-            self.anim_models.get(&info.model)?;
-            self.anim_time(id)?;
-            let poses = self.poses(id)?;
+            // The posed matrix (`+0xEC`, `0x360BA8`): a model without
+            // tracks is posed at rest, its objects as placed.
+            let poses = self.poses(id).or_else(|| self.rest_poses(id))?;
             return Some(poses.get(usize::try_from(object).ok()?)?.w_axis.truncate());
         }
         self.instance_place(id)
@@ -3892,11 +3893,12 @@ mod tests {
     }
 
     #[test]
-    fn held_sounds_do_not_invent_an_unavailable_animated_pose() {
+    fn held_sounds_on_a_model_without_tracks_take_its_rest_pose() {
         let mut rt = runtime(1);
         rt.put_object(0, ObjectKind::AnimObject);
         rt.anims.insert(0, AnimObject::new(0, 0.0, 10.0, 0.0, 1.0));
-        assert_eq!(rt.held_sound_place(0, 0), None);
+        let rest = rt.rest_poses(0).unwrap()[0].w_axis.truncate();
+        assert_eq!(rt.held_sound_place(0, 0), Some(rest));
         assert_eq!(rt.held_sound_place(0, -1), Some(Vec3::ZERO));
     }
 

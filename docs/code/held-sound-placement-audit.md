@@ -5,3 +5,5 @@ Native 31 (`0x2FFDD0`) passes instance, sound and object (default −1) to `0x29
 The port uses represented motion/animation transforms, refreshes on audio frames, and stops released objects. Native 30, replacement ordering for resolved poses, event gates and ranges remain unchanged. Unresolved animated models/indices skip attach before replacement and stop on refresh; they never substitute static bones. Animated followers retain `poses_at`’s existing unanimated child matrices; this remains unresolved.
 
 All 25 script unit tests and library clippy pass, including motion, indexed animation, fallback and missing-pose cases. Root checks game integration.
+
+2026-10-12: an AnimObject or AnimTeeter's posed matrix is its model's pose; a model without tracks is posed at rest, so the port now takes its placed objects there instead of skipping the attach (held_sound_place), and a follower's objects are posed by its own animation on the parent's frame (poses_at).

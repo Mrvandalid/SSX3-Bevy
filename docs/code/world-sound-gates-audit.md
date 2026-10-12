@@ -49,3 +49,5 @@ zero sound; ordinary and special distance/reference pairs; and missing
 event identity. All eight pure sound tests and ride-library clippy pass.
 Integrated game checks are run by the coordinating agent.
 No live PCSX2 comparison was performed.
+
+2026-10-12: the selected event is the flow's (ssx3_hud::flow's RaceInfo::event_id, set by the front end, the event change and the load); every record's first word is its index (0–22, checked in the ELF), so ide_sound.rs takes it directly. The course lookup stays only for the viewers without the flow.

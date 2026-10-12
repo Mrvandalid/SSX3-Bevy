@@ -302,7 +302,7 @@ impl Listeners {
 
 /// Run right after the race's step (`ride::RidePlugin`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: ResMut<crate::audio::SoundTimers>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>, mut queue: ResMut<crate::audio::CategoryQueue>) {
+pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<Res<crate::hud::GameHud>>, mut timers: ResMut<crate::audio::SoundTimers>, mut rs: ResMut<RideSounds>, mut audio: Audio, mixer: Res<Mixer>, scripts: Option<ResMut<crate::world::WorldScripts>>, frame: Res<crate::audio::AudioFrame>, mut rand_clock: ResMut<crate::rand_clock::RandClock>, mut queue: ResMut<crate::audio::CategoryQueue>) {
     let Some(ride) = ride else { return };
     let mixer = &*mixer;
     let gain = |c: usize| mixer.voice(c);
@@ -322,16 +322,25 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
     if std::mem::take(&mut rs.restarted) {
         queue.restart_marker();
     }
+    // The selected event (`newrace_event_record`, 0x144BC0: the record's
+    // first word, which is its index, 0–22): the flow's, as the front end,
+    // the event change and the load set it.
+    let selected = hud.as_ref().map(|h| h.flow.overlays.info.event_id).filter(|&id| id >= 0);
+    if selected.is_some() {
+        rs.event_id = selected;
+    }
     if rs.riders.len() != racers.len() {
-        // The same course-code lookup as the HUD's setup, then the record's
-        // first word (`newrace_event_record`, 0x144BC0), not its kind byte.
-        rs.event_id = std::fs::read(crate::audio::extracted(&args).join("SLES_516.97")).ok()
-            .and_then(|data| ssx3_formats::elf::Image::parse(&data).ok())
-            .and_then(|exe| {
-                let code = ssx3_ride::rivals::course_code(&ride.world, ride.location)?;
-                let (index, _) = ssx3_hud::overlay::event_by_code(&exe, &code)?;
-                exe.u32(0x43D550 + 100 * index as u32).map(|id| id as i32)
-            });
+        if selected.is_none() {
+            // Without the flow (the viewers), the same course-code lookup
+            // as the HUD's setup, then the record's first word.
+            rs.event_id = std::fs::read(crate::audio::extracted(&args).join("SLES_516.97")).ok()
+                .and_then(|data| ssx3_formats::elf::Image::parse(&data).ok())
+                .and_then(|exe| {
+                    let code = ssx3_ride::rivals::course_code(&ride.world, ride.location)?;
+                    let (index, _) = ssx3_hud::overlay::event_by_code(&exe, &code)?;
+                    exe.u32(0x43D550 + 100 * index as u32).map(|id| id as i32)
+                });
+        }
         for r in rs.riders.iter_mut() {
             r.loops.iter_mut().flatten().for_each(Playing::stop);
             if let Some(mut p) = r.tumble.take() {
