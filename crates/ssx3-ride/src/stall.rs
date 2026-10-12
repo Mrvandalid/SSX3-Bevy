@@ -244,13 +244,20 @@ impl Stall {
         }
     }
 
-    /// A step: on the spot the arc and the phase (`state_stall_input`); off
-    /// it the board's physics with no input, until the anim lets go.
+    /// A step: the phase (`state_stall_input`), then on the spot the arc
+    /// (`phys_arc_step`, physics mode 5, which the state step comes
+    /// before); off it the board's physics with no input, until the anim
+    /// lets go.
     pub fn step(&mut self, board: &mut Board, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> (Events, Event, bool) {
-        let mut event = Event::None;
+        let out = self.state_step(board, input, world, t, dt);
         if !self.off {
             self.arc_step(board, dt);
         }
+        out
+    }
+
+    fn state_step(&mut self, board: &mut Board, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> (Events, Event, bool) {
+        let mut event = Event::None;
         match self.phase {
             1 => {
                 // The anim's time at its rate, summed as the EE sums it
@@ -496,7 +503,10 @@ mod tests {
         let old_pos = b.pos;
         b.step(&Input::default(), &w, &t, 1.0 / 60.0);
         assert!((b.up - expected_up).length() < 1e-6);
-        assert!((b.pos - old_pos - f.shift).length() < 1e-4);
+        // The fold's shift goes into the root in the state step, and the
+        // arc's step after it puts the root back on the spot
+        // (`phys_arc_step` `0x1391A8`, past T/2).
+        assert!(f.shift.length() > 1e-3 && (b.pos - old_pos).length() < 1e-4);
         assert_eq!((b.lean.value, b.lean.target, b.lean.rate), (0.0, 0.0, 0.0));
         assert_eq!(b.pitch, crate::lean::Smoothed::default());
         assert_eq!((b.lean.anim_target, b.lean.anim_rate), (0.0, 0.050000004));
