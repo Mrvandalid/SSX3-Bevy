@@ -222,6 +222,7 @@ pub mod action {
     pub const SPIN: usize = 14;
     pub const FLIP: usize = 15;
     pub const WIPEOUT_RECOVER: usize = 16;
+    pub const JUMP_PRESSED: usize = 17;
     pub const JUMP_HELD: usize = 18;
     pub const OLLIE_HELD: usize = 22;
     pub const BOOST_HELD: usize = 20;
@@ -286,6 +287,7 @@ impl InputMap {
             tuck: self.value(CRUISE_CROUCH, b),
             brake: self.value(CRUISE_BRAKE, b),
             jump: on(JUMP_HELD),
+            jump_pressed: Some(on(JUMP_PRESSED)),
             boost: on(BOOST_HELD),
             recover: on(WIPEOUT_RECOVER),
             plant: on(HANDPLANT),

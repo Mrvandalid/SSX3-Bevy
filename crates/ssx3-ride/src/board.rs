@@ -127,6 +127,12 @@ pub struct Input {
     pub brake: f32,
     /// Held to crouch, released to ollie.
     pub jump: bool,
+    /// `JumpPressed`, the pad's debounced press (no edge within 3 ticks
+    /// of the last, `inputpad_update`), which the riding state hands over
+    /// to the crouch on ([`Board::rider_rail_jump`]); none where the
+    /// controls give no such edge (the AI writes the press with the jump
+    /// held, `0xC000`, and the tools), which crouch on the jump's own rise.
+    pub jump_pressed: Option<bool>,
     /// The left stick's x without the D-pad: `PrewindTurn`, the lean while
     /// crouching for an ollie (the D-pad prewinds then), and with the same
     /// binding `RailBalance` and `HandplantBalance` (the D-pad spins on a
@@ -3986,6 +3992,19 @@ impl Board {
     /// Whether this step is the riding state's (state 0): on the ground,
     /// not pressing, wobbling, on a rail, nor letting the jump go into a
     /// crouch or crouching for one.
+    /// The riding state's jump (`rider_rail_jump`, `0x1162C8`) for a pad
+    /// with `JumpPressed`: it hands over to the crouch (state 2) on the
+    /// press, or on `JumpHeld` only on the state's first step
+    /// (`Rider+0x360` still 0, which it sets on every step it doesn't).
+    /// A jump held on without either crouches nothing: the riding state
+    /// rides on, and its let-go jumps nothing; so it is taken off.
+    pub fn rider_rail_jump(&self, input: Input) -> Input {
+        let Some(pressed) = input.jump_pressed else { return input };
+        let first = !self.snow_last && !self.crouch_air;
+        let riding = self.riding(&Input { jump: false, ..input }) && !self.crouch_air;
+        if riding && input.jump && !pressed && !first { Input { jump: false, ..input } } else { input }
+    }
+
     pub fn riding(&self, input: &Input) -> bool {
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
         free && self.rail.is_none() && self.grounded && self.press == 0 && self.wobble.is_none() && !input.jump && !self.jump_held
@@ -5050,6 +5069,24 @@ mod tests {
     use crate::surface::KMH;
 
     const DT: f32 = 1.0 / 60.0;
+
+    /// `rider_rail_jump` (`0x1162C8`): riding, the jump held hands over
+    /// to the crouch only on its press or the state's first step; the
+    /// crouch goes on holding it; without `JumpPressed` (the AI) the
+    /// jump's own rise stands in.
+    #[test]
+    fn the_riding_state_crouches_on_the_press_or_its_first_step() {
+        let mut b = Board::fresh(Vec3::ZERO, Vec3::X);
+        (b.grounded, b.snow_last) = (true, true);
+        let held = Input { jump: true, jump_pressed: Some(false), ..Input::default() };
+        assert!(!b.rider_rail_jump(held).jump);
+        assert!(b.rider_rail_jump(Input { jump_pressed: Some(true), ..held }).jump);
+        assert!(b.rider_rail_jump(Input { jump_pressed: None, ..held }).jump);
+        b.snow_last = false;
+        assert!(b.rider_rail_jump(held).jump);
+        (b.snow_last, b.jump_held) = (true, true);
+        assert!(b.rider_rail_jump(held).jump);
+    }
 
     #[test]
     fn the_kept_grind_stance_turns_the_model_off_the_rail() {

@@ -924,7 +924,7 @@ impl WordBytes for (crate::board::Input, crate::trick::TrickInput, bool) {
         for v in [i.steer, i.tuck, i.brake, i.charge_turn.unwrap_or(0.0)] {
             put_f32(out, v);
         }
-        let bits = u8::from(i.jump) | u8::from(i.charge_turn.is_some()) << 1 | u8::from(i.boost) << 2 | u8::from(i.recover) << 3 | u8::from(i.plant) << 4 | u8::from(*reset) << 5;
+        let bits = u8::from(i.jump) | u8::from(i.charge_turn.is_some()) << 1 | u8::from(i.boost) << 2 | u8::from(i.recover) << 3 | u8::from(i.plant) << 4 | u8::from(*reset) << 5 | u8::from(i.jump_pressed.is_some()) << 6 | u8::from(i.jump_pressed == Some(true)) << 7;
         out.push(bits);
         for v in [t.spin, t.flip, t.adjust[0], t.adjust[1], t.press[0], t.press[1]] {
             put_f32(out, v);
@@ -946,6 +946,7 @@ impl WordBytes for (crate::board::Input, crate::trick::TrickInput, bool) {
             boost: bits & 4 != 0,
             recover: bits & 8 != 0,
             plant: bits & 16 != 0,
+            jump_pressed: (bits & 64 != 0).then_some(bits & 128 != 0),
         };
         let reset = bits & 32 != 0;
         let (spin, flip, a0, a1, p0, p1) = (get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?);
