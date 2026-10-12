@@ -35,12 +35,16 @@ pub(crate) const RIDERS: [&str; 10] = ["moby", "kaori", "arielle", "mac", "zoe",
 /// start with `--frontend`, and again whenever a race is left.
 pub struct FrontendPlugin;
 
+/// The front end's tick (its UI and flow), which its speech follows.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FrontendTick;
+
 impl Plugin for FrontendPlugin {
     fn build(&self, app: &mut App) {
         use crate::mode::AppState;
         app.add_systems(OnEnter(AppState::FrontEnd), (load, enter).chain())
             .add_systems(OnExit(AppState::FrontEnd), leave)
-            .add_systems(Update, (read_input, tick, draw, crate::rider_view::update, fit).chain().run_if(in_state(AppState::FrontEnd)).run_if(not(resource_exists::<crate::mode::ModeHeld>)))
+            .add_systems(Update, (read_input, tick.in_set(FrontendTick), draw, crate::rider_view::update, fit).chain().run_if(in_state(AppState::FrontEnd)).run_if(not(resource_exists::<crate::mode::ModeHeld>)))
             .add_systems(OnExit(AppState::FrontEnd), crate::rider_view::leave);
     }
 }
@@ -75,7 +79,7 @@ pub(crate) struct Fe {
     cam: [ui::Cam; 2],
     repeat: [[u32; 4]; 2],
     script: Vec<(u32, String)>,
-    ticks: u32,
+    pub(crate) ticks: u32,
     /// Real time not yet ticked.
     lag: f32,
     started: bool,

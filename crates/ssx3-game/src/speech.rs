@@ -222,6 +222,8 @@ impl Plugin for SpeechPlugin {
         app.add_audio_source::<SpeechSource>()
             .init_race_resource::<GruntBanks>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
+            .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_load)
+            .add_systems(Update, fe_tick.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))
             .add_systems(FixedUpdate, (load_grunts, tick).chain().after(crate::ride_sound::tick).after(crate::race_music::tick));
     }
 }
@@ -260,6 +262,79 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         level_msg: None,
         last_level: None,
     });
+}
+
+/// The front end's channel 0: the same library and a deck of its own,
+/// made once, for the riders' front-end lines (`rider_view_speak`).
+#[derive(Resource)]
+pub(crate) struct FrontEndSpeech {
+    speech: Option<Speech>,
+    deck: Arc<Mutex<Deck>>,
+    audible: bool,
+}
+
+/// The front end's speech, made the first time the front end is entered
+/// (its seed the sound object's draw, as the race's).
+fn fe_load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>, made: Option<Res<FrontEndSpeech>>) {
+    if made.is_some() {
+        return;
+    }
+    let root = audio::extracted(&args).join("DATA/AUDIO");
+    let mut speech = Speech::load(&root, "ENGLISH", clock.draw());
+    if let Some(s) = speech.as_mut() {
+        s.in_race = false;
+    }
+    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(|p| p.is_file())));
+    let deck = Arc::new(Mutex::new(Deck::default()));
+    if audible {
+        let handle = sources.add(SpeechSource(deck.clone()));
+        commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
+    }
+    commands.insert_resource(FrontEndSpeech { speech, deck, audible });
+}
+
+/// Each drawn frame of the front end (its audio frame): the lines the
+/// rider views asked for (`fe_rider_line`), then channel 0's tick, its
+/// segments flat at their category's scalar (the options' mix).
+fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSpeech>>, career: Res<crate::save::Career>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+    let (Some(mut fe), Some(mut fs)) = (fe, fs) else { return };
+    let lines = fe.fe.take_lines();
+    let fs = &mut *fs;
+    let Some(sp) = fs.speech.as_mut() else { return };
+    let now = fe.ticks + 1000;
+    let mode = fe.fe.setup_now().mode;
+    let deck = fs.deck.clone();
+    let mut deck = deck.lock().expect("speech deck");
+    for (character, equip) in lines {
+        if let Ok(c) = usize::try_from(character) {
+            sp.fe_rider_line(c, equip, mode, &deck.state(), now);
+        }
+    }
+    let segs = sp.tick(&deck.state(), now, |_| false, &mut || clock.draw());
+    if std::mem::take(&mut sp.stop_stream) {
+        deck.stop();
+    }
+    let mut mix = ssx3_audio::mix::Mix::default();
+    mix.apply_options(career.options, career.radio_mode);
+    let mixer = Mixer(mix);
+    let speakers = ssx3_audio::snd::Speakers::stereo();
+    for seg in segs {
+        let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
+        let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
+        let g = mixer.gain_for(seg.category, seg.speaker);
+        deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker });
+    }
+    if !fs.audible {
+        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
+        deck.render(&mut scratch);
+    }
+    if audio::log_on() {
+        for l in sp.log.drain(..) {
+            info!("speech (front end): {l}");
+        }
+    } else {
+        sp.log.clear();
+    }
 }
 
 /// The grunt banks' file codes by character slot (`grunt_banks_load`).

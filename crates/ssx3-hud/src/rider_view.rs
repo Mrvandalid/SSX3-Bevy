@@ -108,6 +108,10 @@ pub struct View {
     /// `+0xCD0`: set while a trick is focused on the uber trick screen,
     /// which picks the light set (`rider_view_draw`).
     pub trick_focus: bool,
+    /// `+0xC1C`, `+0xC20`: the rider's front-end line to say at the
+    /// character setup's next pose (Equip Gear left; a character chosen).
+    pub line_equip: bool,
+    pub line_chosen: bool,
     /// `+0xC30`, `+0xC40` the rider's place and quaternion (`0x19F420`),
     /// `+0xC50`, `+0xC60` the board's (`0x19F580`).
     pub rider: Place,
@@ -132,6 +136,8 @@ impl Default for View {
         View {
             character: -1,
             flag: false,
+            line_equip: false,
+            line_chosen: false,
             asked: (-1, false),
             swap_at: -1,
             stages: Stages::default(),
@@ -355,6 +361,10 @@ pub struct Views {
     pub frame: i32,
     pub flags: [ScreenFlags; 2],
     pub equip: [EquipPose; 2],
+    /// The riders' front-end lines asked for (`rider_view_speak`): the
+    /// character and whether Equip Gear's (`0x2A14A0`, else `0x2A13D8`),
+    /// for the sound to take.
+    pub lines: Vec<(i32, bool)>,
 }
 
 impl Default for Views {
@@ -365,6 +375,7 @@ impl Default for Views {
             frame: 0,
             flags: [ScreenFlags::default(); 2],
             equip: [EquipPose::default(); 2],
+            lines: Vec::new(),
         }
     }
 }
@@ -513,6 +524,14 @@ impl Views {
 
     // The character setup and the rider details.
 
+    /// A character chosen (`fe_charselect_event` 5) or Equip Gear left from
+    /// its top (`fe_charequip_event` 6): the view's line to say, the
+    /// other's dropped.
+    pub fn ask_line(&mut self, player: u8, equip: bool) {
+        let v = &mut self.views[usize::from(player.min(1))];
+        (v.line_equip, v.line_chosen) = (equip, !equip);
+    }
+
     /// `fe_charsetup_show_rider` (`0x182E28`), from both setups: the
     /// camera from (0, 200, 0) at the origin, the view on (`0x183240(…,
     /// 1)`), its select anim to play, the pose; then (`fe_charsetup_setup`
@@ -545,6 +564,12 @@ impl Views {
         if std::mem::take(&mut self.flags[p].setup_play) {
             v.restart(SELECT);
             v.preview = false;
+            // `rider_view_speak` (`0x1A0390`): Equip Gear's line first.
+            if std::mem::take(&mut v.line_equip) {
+                self.lines.push((v.character, true));
+            } else if std::mem::take(&mut v.line_chosen) {
+                self.lines.push((v.character, false));
+            }
         }
         v.show(true);
     }

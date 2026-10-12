@@ -785,6 +785,22 @@ impl Speech {
     /// `arcade_effect_line` (`0x2A3BE0`, `0x2145`, the meter's multiplier)
     /// and `arcade_trick_line` (`0x2A3B08`, `0x2133`, tricks): the
     /// announcer for a rider before the finish.
+    /// The rider's front-end lines (`rider_view_speak` `0x1A0390`):
+    /// `fe_rider_line_20bd` (`0x2A14A0`, Equip Gear left) and
+    /// `fe_rider_line_20bc` (`0x2A13D8`, a character chosen; not in World
+    /// Circuit, set-up mode 0): channel 0 free, `0x20BD` or `0x20BC`
+    /// [the character's speaker code] at the character's speaker, its
+    /// anti-repeat entry refreshed.
+    pub fn fe_rider_line(&mut self, character: usize, equip: bool, setup_mode: u8, stream: &StreamState, now: u32) {
+        if !stream.idle() || (!equip && setup_mode == 0) {
+            return;
+        }
+        let event = if equip { 0x20BD } else { 0x20BC };
+        if self.queue(0.0, event, None, character as i32, true) {
+            self.say(event, &[speaker_code(character, 0)], now);
+        }
+    }
+
     /// `arcade_boost_line` (`0x2A3840`, from `rider_speed_boost` with 1 and
     /// `rider_trick_boost` with 2): the announcer's `0x20A7` [n] for the
     /// focused rider before the finish; no position, speaker 12.
@@ -1429,6 +1445,23 @@ mod tests {
         assert!(!s.dj.zone_banter && s.dj.short_banter);
         s.dj_flags_clear();
         assert!(!s.dj.short_banter);
+    }
+
+    /// The front end's lines: a choice's not in World Circuit, Equip
+    /// Gear's anywhere; none while channel 0 is busy.
+    #[test]
+    fn front_end_lines() {
+        let idle = StreamState::default();
+        let mut s = bare();
+        s.fe_rider_line(3, false, 0, &idle, 10);
+        assert!(said(&mut s).is_empty());
+        s.fe_rider_line(3, false, 1, &idle, 10);
+        assert_eq!(said(&mut s), [format!("0x20bc [{}]", speaker_code(3, 0))]);
+        let busy = StreamState { queued: true, playing: true, left_ms: 2000.0, speaker: Some(3) };
+        s.fe_rider_line(3, true, 0, &busy, 10);
+        assert!(said(&mut s).is_empty());
+        s.fe_rider_line(3, true, 0, &idle, 10);
+        assert_eq!(said(&mut s), [format!("0x20bd [{}]", speaker_code(3, 0))]);
     }
 
     /// The rival line flagged at the session's start is the second rider

@@ -888,6 +888,12 @@ impl Frontend {
         std::mem::take(&mut self.core.sounds)
     }
 
+    /// The riders' front-end lines asked for since last taken
+    /// (`rider_view_speak`): the character and whether Equip Gear's.
+    pub fn take_lines(&mut self) -> Vec<(i32, bool)> {
+        std::mem::take(&mut self.core.views.lines)
+    }
+
     /// The id of the first active state on the stack.
     pub fn top(&self) -> Option<u32> {
         self.stack.iter().find(|s| s.active).map(|s| s.kind.id())
@@ -3232,6 +3238,8 @@ impl Owner for FeOwner<'_> {
                     self.core.views.redress(e.player, worn);
                 }
                 charequip::Done::Leave => {
+                    // Back from the top: the view's line (`+0xC1C`).
+                    self.core.views.ask_line(e.player, true);
                     let from = self.kind.clone();
                     let next = self.core.flow_back(&from);
                     self.core.go(next);
@@ -3362,6 +3370,10 @@ impl Owner for FeOwner<'_> {
                     7 => core.push_options(),
                     8 => core.requests.push(Request::Unported("the profile load (cFEStateProfileLoad)")),
                     _ => {}
+                }
+                // Chosen: the view's line asked for (`+0xC20`).
+                if event == 5 {
+                    core.views.ask_line(*player, false);
                 }
                 // After any of the four: the view hidden, `+0x80` off.
                 if (5..=8).contains(&event) {
