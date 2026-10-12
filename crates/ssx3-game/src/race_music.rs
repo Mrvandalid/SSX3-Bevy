@@ -213,6 +213,8 @@ pub struct RaceMusic {
     /// leaves as they are.
     zone: (i32, i32),
     mix_zone: i32,
+    /// The place-line timers run out (`rider_place_line_timer`), by rider.
+    place_lines: Vec<i32>,
     wind: Option<Voice>,
     /// The songs started since the HUD last took them (its message 5).
     pub song_starts: Vec<ssx3_hud::song::Song>,
@@ -317,6 +319,11 @@ impl RaceMusic {
     /// speech's `dj_timer_fired`.
     pub fn take_dj_timers(&mut self) -> Vec<(i32, i32)> {
         self.music.as_mut().map(|m| std::mem::take(&mut m.dj_timers)).unwrap_or_default()
+    }
+
+    /// The riders whose place-line timers ran out since last asked.
+    pub fn take_place_lines(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.place_lines)
     }
 
     /// What the music asked of the speech since last taken: the stream
@@ -525,6 +532,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         finished: false,
         zone: (-1, -1),
         mix_zone: -1,
+        place_lines: Vec::new(),
         wind: None,
         song_starts: Vec::new(),
         calls: Vec::new(),
@@ -727,6 +735,10 @@ pub(crate) fn tick(
             Call::Music(c) => music.timer_call(c, t, table, &mut draw, &mut io),
             Call::Sound(c) => {
                 due.push(c);
+                true
+            }
+            Call::PlaceLine => {
+                rm.place_lines.push(t.a);
                 true
             }
         });

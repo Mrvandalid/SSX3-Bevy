@@ -33,6 +33,10 @@ pub enum Call {
     /// `0x299360`, the knockout `0x298A28`, the time warning): its sound
     /// played when due, then the timer ends.
     Sound(SoundCall),
+    /// `rider_place_line_timer` (`0x2A10B0`, record `0x4A3080`, from
+    /// `pa_finish_line` in the rival challenges): the rider of the timer's
+    /// first argument says `rider_place_line`; then it ends.
+    PlaceLine,
 }
 
 /// A delayed one-shot's arguments: the bank, slot and volume, its pitch

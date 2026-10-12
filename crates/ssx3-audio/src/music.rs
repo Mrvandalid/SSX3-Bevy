@@ -1714,7 +1714,7 @@ mod tests {
         for _ in 0..n {
             timers.pass(|table, t| match t.call {
                 Call::Music(c) => m.timer_call(c, t, table, draw, out),
-                Call::Sound(_) => true,
+                Call::Sound(_) | Call::PlaceLine => true,
             });
         }
     }
@@ -1726,7 +1726,7 @@ mod tests {
     fn calls(timers: &Timers) -> Vec<(TimerCall, i32, i32, i32)> {
         timers.running().filter_map(|t| match t.call {
             Call::Music(c) => Some((c, t.left, t.a, t.b)),
-            Call::Sound(_) => None,
+            Call::Sound(_) | Call::PlaceLine => None,
         }).collect()
     }
 

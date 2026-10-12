@@ -310,7 +310,7 @@ fn wav(path: &Path) -> Option<Arc<Pcm>> {
 /// grunts, the audio frames due (the speech tick, the takeoff retry), the
 /// stream's segments heard where their speakers are.
 #[allow(clippy::too_many_arguments)]
-fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>) {
+fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>, mut timers: ResMut<audio::SoundTimers>) {
     let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
     let rs = &mut *rs;
     let Some(sp) = rs.speech.as_mut() else { return };
@@ -345,6 +345,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         let r = &racers[k];
         Speaker { index: k, character: r.board.character, variant: 0, local: k < players, focused: k == 0, finished: r.board.finished, near: listeners.within(r.board.pos, speech::LINE_REACH) }
     };
+    // The riders' manager's first two, for the DJ's rival line.
+    sp.riders = (racers.len() > 1).then(|| (speaker(0), speaker(1)));
     // `voices_pause_all` on the stream's record (`0x2AC7F0`: kind 3, pitch
     // 0 through `0x2A9C60` → the library's stream pitch `0x3B7B08`, which
     // holds it as `music_pause` holds the song's; level 0).
@@ -485,10 +487,19 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         let race_like = matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5);
         let place = you.place as i32;
         if race_like || !ride.heats_to_go() {
-            sp.pa_finish_line(&speaker(0), place, setup.event_type, now);
+            // In the rival challenges, a timer for the rider's place line.
+            if sp.pa_finish_line(&speaker(0), place, setup.event_type, now) {
+                timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, 0, 0);
+            }
         } else {
             sp.pa_rider_line(&speaker(0), place, setup.event_type, now);
         }
+    }
+    // The place-line timers run out (`rider_place_line_timer`): the rider
+    // of the timer, else the first.
+    for k in music.as_mut().map(|m| m.take_place_lines()).unwrap_or_default() {
+        let k = usize::try_from(k).ok().filter(|&k| k < racers.len()).unwrap_or(0);
+        sp.rider_place_line(&speaker(k), racers[k].place as i32, setup.event_type, setup.setup_mode, now);
     }
     // Out of time (`rider_time_limit`, the only DNF the port has): after
     // `rider_finish`, `arcade_level_line(2)` for the rider.
@@ -531,6 +542,18 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                 }
             }
             _ => {}
+        }
+    }
+
+    // The world's boost pads (native 27: `rider_speed_boost` and
+    // `rider_trick_boost`, `0x10E770`, `0x10E7D0`): the announcer's
+    // `arcade_boost_line` with 1 and 2, for the focused rider.
+    if let Some(before) = ride.prev.first() {
+        if you.board.speed_boost > before.speed_boost {
+            sp.boost_line(&speaker(0), 1, now);
+        }
+        if you.board.trick_boost > before.trick_boost {
+            sp.boost_line(&speaker(0), 2, now);
         }
     }
 
@@ -580,16 +603,19 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         // with nothing in the speech's category 0 (the deck idle), in the
         // rival challenges (types 4, 5) the welcome said at once in split
         // screen (`dj_line_20e5(0, 0)`, `speech_resolve_now`), else the
-        // rival's line flagged (`+0x5788`: `0x20D3`, `0x2A0E60`, not
-        // ported); the song's announcement flagged with its SEDVALUE
-        // (`+0x5774`, `+0x5778`).
+        // rival's line flagged (`+0x5788`: `rider_line_20d3`); the song's
+        // announcement flagged with its SEDVALUE (`+0x5774`, `+0x5778`).
         if std::mem::take(&mut m.session_dj) && !deck.state().queued {
-            if (4..=5).contains(&setup.event_type) && setup.setup_mode == 2 {
-                sp.dj_welcome_line(false, false, now);
-                sp.resolve_now(now);
-                if std::mem::take(&mut sp.stop_stream) {
-                    deck.stop();
-                    rs.heard.clear();
+            if (4..=5).contains(&setup.event_type) {
+                if setup.setup_mode == 2 {
+                    sp.dj_welcome_line(false, false, now);
+                    sp.resolve_now(now);
+                    if std::mem::take(&mut sp.stop_stream) {
+                        deck.stop();
+                        rs.heard.clear();
+                    }
+                } else {
+                    sp.dj.rival_line = true;
                 }
             }
             sp.dj.song = Some(m.sed_value());

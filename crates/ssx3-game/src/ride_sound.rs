@@ -284,6 +284,12 @@ impl Listeners {
     pub(crate) fn within(&self, p: Vec3, m: f32) -> bool {
         self.views.iter().any(|l| l.within(p, m))
     }
+
+    /// `sound_view_near_above` (`0x288930`): some view's camera eye within
+    /// `m` metres of the point and above it (the eye's z the greater).
+    pub(crate) fn near_above(&self, p: Vec3, m: f32) -> bool {
+        self.views.iter().any(|l| l.within(p, m) && l.eye.z > p.z)
+    }
 }
 
 /// Run right after the race's step (`ride::RidePlugin`).
@@ -533,6 +539,12 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
         if e.got_up.is_some() && !e.respawn && heard {
             one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, k < listener.players, rs.shared.rail_surface), k, cat::BOARD);
         }
+        // A stall begun (`state_stall_enter` → `sound_stall_start`
+        // `0x29D970`): a local human's, MAIN 0x61 at the default volume,
+        // mix 9, no position.
+        if k < listener.players && before.stall.is_none() && b.stall.is_some() {
+            flat(&mut audio, stall_start_sound(), gain(cat::ARCADE));
+        }
         // A wall met on the snow (the ground's body collision), yours alone,
         // not while the last still plays.
         if k == 0 && before.grounded && e.wall.is_some() && !rs.wall.as_ref().is_some_and(|p| p.voice.as_ref().is_some_and(Voice::playing)) {
@@ -554,7 +566,9 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
             if kn.crashed && kn.by == 0 {
                 delay(&mut timers, sound::KNOCKOUT_DELAY, sound::knockout(), 0x1000);
             }
-        } else if listener.within(v.board.pos, 100.0) && !sounding(&rs.bump) {
+        } else if listener.within(v.board.pos, 100.0) && listener.near_above(v.board.pos, 100.0) && !sounding(&rs.bump) {
+            // `sound_bump` (`0x2981B0`): within 100 m of a view
+            // (`0x288868`), and of one whose eye is above the knocked rider.
             one_shot(&mut rs.bump, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider, cat::EFFECTS);
         }
     }
@@ -693,5 +707,10 @@ fn delay(timers: &mut crate::audio::SoundTimers, delay: i32, s: OneShot, pitch: 
 /// restarts the music's intensity for the focused rider (`race_music`).
 fn reset_sound() -> OneShot {
     OneShot { bank: crate::audio::bank::MAIN, slot: 123, volume: 127, falloff: 0.0, cutoff: 0.0 }
+}
+
+/// `sound_stall_start` (`0x29D970`).
+fn stall_start_sound() -> OneShot {
+    OneShot { bank: crate::audio::bank::MAIN, slot: 0x61, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 

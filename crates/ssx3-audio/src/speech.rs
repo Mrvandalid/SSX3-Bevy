@@ -249,9 +249,8 @@ impl Default for DjRace {
 
 /// The DJ's part of the sound object (from `+0x573C`): the flags
 /// `dj_next_line` plays, in its order, the banter's topics, and the race's
-/// first-time flags. Flags no code the port runs sets are left out:
-/// `+0x5788` (`0x2A0E60`, from the scripts), `+0x5744` (a rider's line,
-/// `0x2A1128`).
+/// first-time flags. A flag no code the port runs sets is left out:
+/// `+0x5744` (a rider's line, `0x2A1128`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dj {
     /// What the lines ask of the race (set at the race's enter).
@@ -266,6 +265,9 @@ pub struct Dj {
     pub text_message: bool,
     /// `+0x5770`: `0x212D` (`DJ_Free_Ride_Intro`), with the event's code.
     pub free_ride_intro: bool,
+    /// `+0x5788`: the rival's line (`rider_line_20d3(0, 0)`: the riders'
+    /// manager's second rider about the first, [`Speech::riders`]).
+    pub rival_line: bool,
     /// `+0x5774` with `+0x5778`: the song's announcement with its SEDVALUE.
     pub song: Option<i32>,
     /// `+0x574C`: a banter (`dj_banter(0)`).
@@ -303,7 +305,7 @@ pub struct Dj {
 impl Default for Dj {
     /// As the sound object's constructor (`0x284990`) leaves it.
     fn default() -> Self {
-        Dj { race: DjRace::default(), welcome: false, back_country_intro: false, first_spoke: false, text_message: false, free_ride_intro: false, song: None, banter: false, zone_banter: false, short_banter: false, zone_line: None, zone_20e6: false, result: DjResult::default(), text_arg: 1, topics_used: 0, banter_mark: 1, next_topic: -1, first_time: [false; 23], hold: false }
+        Dj { race: DjRace::default(), welcome: false, back_country_intro: false, first_spoke: false, text_message: false, free_ride_intro: false, rival_line: false, song: None, banter: false, zone_banter: false, short_banter: false, zone_line: None, zone_20e6: false, result: DjResult::default(), text_arg: 1, topics_used: 0, banter_mark: 1, next_topic: -1, first_time: [false; 23], hold: false }
     }
 }
 
@@ -399,6 +401,9 @@ pub struct Speech {
     /// A line asked for stopped channel 0's stream (`speech_stop`): the
     /// platform's to act on.
     pub stop_stream: bool,
+    /// The riders' manager's first two riders (`game_riders` `+0x28`,
+    /// `+0x2C`) as the platform last saw them, for the DJ's rival line.
+    pub riders: Option<(Speaker, Speaker)>,
     pub log: Vec<String>,
 }
 
@@ -412,7 +417,7 @@ impl Speech {
     /// (`langhead.big`).
     pub fn new(db: EventDb, banks: Vec<(PathBuf, Header)>, seed: u32) -> Self {
         let (dats, headers): (Vec<_>, Vec<_>) = banks.into_iter().unzip();
-        Speech { lib: Library::new(db, 0, headers, seed), dats, entries: [None; ENTRIES], flag: true, in_race: true, dj: Dj::default(), stop_stream: false, log: Vec::new() }
+        Speech { lib: Library::new(db, 0, headers, seed), dats, entries: [None; ENTRIES], flag: true, in_race: true, dj: Dj::default(), stop_stream: false, riders: None, log: Vec::new() }
     }
 
     /// Loads the event database and the banks from the extracted dump's
@@ -567,14 +572,50 @@ impl Speech {
 
     /// `pa_finish_line` (`0x2A3430`, from `audio_rider_finish` for the
     /// focused rider still in): in the normal outfit (`0x123168`), outside
-    /// the rival challenges (event types 4 and 5, `0x2A3F70`, which start a
-    /// 1 s timer instead, record `0x4A3080`, not ported): `0x20C5`
+    /// the rival challenges (event types 4 and 5, `0x2A3F70`): `0x20C5`
     /// [language, the rider's name code, [`pa_place_code`]] at speaker 11.
-    pub fn pa_finish_line(&mut self, r: &Speaker, place: i32, event_type: u8, now: u32) {
-        if r.variant != 0 || matches!(event_type, 4 | 5) {
-            return;
+    /// In the rival challenges it asks instead for a 1000 ms timer (record
+    /// `0x4A3080`, `rider_place_line_timer` `0x2A10B0`) that has the rider
+    /// say [`Speech::rider_place_line`]: true then.
+    pub fn pa_finish_line(&mut self, r: &Speaker, place: i32, event_type: u8, now: u32) -> bool {
+        if r.variant != 0 {
+            return false;
+        }
+        if matches!(event_type, 4 | 5) {
+            return true;
         }
         self.line(0x20C5, None, speaker::PA, &[ENGLISH, name_code(r.character, r.variant), pa_place_code(place)], now);
+        false
+    }
+
+    /// `rider_line_20d3` (`0x2A0E60(sound, speaker, about)`): the speaker
+    /// near a listener: `0x20D3` [its speaker code, the other's name code,
+    /// 4], spoken by the speaker's character.
+    pub fn rider_line_20d3(&mut self, r: &Speaker, about: &Speaker, now: u32) {
+        if r.near {
+            self.line(0x20D3, Some(r.index), r.character as i32, &[speaker_code(r.character, r.variant), name_code(about.character, about.variant), 4], now);
+        }
+    }
+
+    /// `rider_place_line` (`0x2A1128`): the rider near a listener: `0x20B9`
+    /// [its speaker code, 1 when its [`pa_place_code`] is 1 (first); else
+    /// 2 in the rival challenges (event types 4, 5) or split screen (set-up
+    /// mode 2); else 4 for codes 2 and 4 (second, third), else 2].
+    pub fn rider_place_line(&mut self, r: &Speaker, place: i32, event_type: u8, setup_mode: u8, now: u32) {
+        if !r.near {
+            return;
+        }
+        let code = pa_place_code(place);
+        let second = if code == 1 {
+            1
+        } else if matches!(event_type, 4 | 5) || setup_mode == 2 {
+            2
+        } else if matches!(code, 2 | 4) {
+            4
+        } else {
+            2
+        };
+        self.line(0x20B9, Some(r.index), r.character as i32, &[speaker_code(r.character, r.variant), second], now);
     }
 
     /// `pa_rider_line` (`0x2A31F8(sound, rider, check, view)`) for a rider
@@ -744,6 +785,24 @@ impl Speech {
     /// `arcade_effect_line` (`0x2A3BE0`, `0x2145`, the meter's multiplier)
     /// and `arcade_trick_line` (`0x2A3B08`, `0x2133`, tricks): the
     /// announcer for a rider before the finish.
+    /// `arcade_boost_line` (`0x2A3840`, from `rider_speed_boost` with 1 and
+    /// `rider_trick_boost` with 2): the announcer's `0x20A7` [n] for the
+    /// focused rider before the finish; no position, speaker 12.
+    pub fn boost_line(&mut self, r: &Speaker, arg: u32, now: u32) {
+        if r.focused && !r.finished {
+            self.line(0x20A7, None, speaker::ANNOUNCER, &[arg], now);
+        }
+    }
+
+    /// `arcade_checkpoint_line` (`0x2A3A10`, from `trick_checkpoint` with 1
+    /// for a local human rider): the announcer's `0x20A9` [n] for a rider
+    /// before the finish, the focused one unless n is 1; nothing for 0.
+    pub fn checkpoint_line(&mut self, r: &Speaker, arg: u32, now: u32) {
+        if !r.finished && (arg == 1 || r.focused) && arg != 0 {
+            self.line(0x20A9, None, speaker::ANNOUNCER, &[arg], now);
+        }
+    }
+
     pub fn effect_line(&mut self, r: &Speaker, arg: u32, now: u32) {
         if !r.finished {
             self.line(0x2145, None, speaker::ANNOUNCER, &[arg], now);
@@ -802,6 +861,7 @@ impl Speech {
     pub fn dj_flags_clear(&mut self) {
         let d = &mut self.dj;
         (d.welcome, d.back_country_intro, d.first_spoke, d.text_message, d.free_ride_intro, d.banter) = (false, false, false, false, false, false);
+        d.rival_line = false;
         (d.zone_banter, d.short_banter, d.zone_20e6) = (false, false, false);
         d.zone_line = None;
         d.song = None;
@@ -871,7 +931,7 @@ impl Speech {
     /// `dj_next_line` (`0x2A40E0`, the speech interface's `+0x24`, from
     /// channel 0's tick when it falls idle): the first flagged line in this
     /// order, its flag cleared: the welcome (`dj_line_20e5(0, 0)`),
-    /// `0x212B`, `0x20BA`, `0x212C`, `0x212D`, (`+0x5788`), the song, the
+    /// `0x212B`, `0x20BA`, `0x212C`, `0x212D`, the rival's line, the song, the
     /// banter, a music zone's banter (`+0x5750`), the short one
     /// (`+0x5754`), `dj_line_20cc` with the zone's value (`+0x5758`),
     /// `dj_line_20e6` (`+0x5740`) (then `+0x5744`'s rider line, which
@@ -890,6 +950,10 @@ impl Speech {
             // `dj_line_212d` (`0x2A2958`): the event's code.
             let code = event_code(d.race.event_kind);
             self.line(0x212D, None, speaker::DJ, &[ENGLISH, code], now);
+        } else if std::mem::take(&mut d.rival_line) {
+            if let Some((first, second)) = self.riders {
+                self.rider_line_20d3(&second, &first, now);
+            }
         } else if let Some(v) = d.song.take() {
             self.dj_song_line(v, now);
         } else if std::mem::take(&mut d.banter) || std::mem::take(&mut d.zone_banter) {
@@ -1365,6 +1429,32 @@ mod tests {
         assert!(!s.dj.zone_banter && s.dj.short_banter);
         s.dj_flags_clear();
         assert!(!s.dj.short_banter);
+    }
+
+    /// The rival line flagged at the session's start is the second rider
+    /// about the first; the place line's second argument; the announcer's
+    /// boost line for the focus alone.
+    #[test]
+    fn rival_place_and_boost_lines() {
+        let mut s = bare();
+        let first = Speaker { index: 0, character: 3, local: true, focused: true, near: true, ..Speaker::default() };
+        let second = Speaker { index: 1, character: 8, near: true, ..Speaker::default() };
+        s.riders = Some((first, second));
+        s.dj.rival_line = true;
+        s.dj_next_line(10, &mut || 0);
+        assert!(!s.dj.rival_line);
+        let line = format!("0x20d3 [{}, {}, 4]", speaker_code(8, 0), name_code(3, 0));
+        assert_eq!(said(&mut s), [line]);
+        // (A second place line waits on the anti-repeat list.)
+        s.rider_place_line(&first, 1, 0, 0, 10);
+        assert_eq!(said(&mut s), [format!("0x20b9 [{}, 4]", speaker_code(3, 0))]);
+        let mut t = bare();
+        t.rider_place_line(&second, 1, 4, 0, 10);
+        assert_eq!(said(&mut t), [format!("0x20b9 [{}, 2]", speaker_code(8, 0))]);
+        s.boost_line(&second, 1, 10);
+        s.boost_line(&first, 2, 10);
+        assert_eq!(said(&mut s), ["0x20a7 [2]"]);
+        assert!(s.pa_finish_line(&first, 0, 5, 10));
     }
 
     /// The veto: noted results in heat 3 make candidates, the last said
