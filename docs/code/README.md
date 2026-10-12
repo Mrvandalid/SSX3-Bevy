@@ -36,6 +36,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [challenges.md](challenges.md): the open mountain's goals: the rival and peak challenges (handlers 4–7, their table, the screen before), the Big Challenges' place, the collectibles (the challenge group, native 39, the saved game's bits, the explore goals); the rival time challenge and the collectibles ported.
 - [events.md](events.md): the trick events (slope style, big air, half pipe): handler 0's set-up, seating and drawn AI scores, the time limit, `score_results`, their screens before and after; big air ported.
 - [backend.md](backend.md): the back end: race set-up, player slots, characters and stats, the character save, results and medals, money, the career's paths, milestones and rewards.
+- [backend-2.md](backend-2.md): the back end `0x140680`–`0x15C980` read in full (2026-10-12): every interface, with corrections to backend.md and what the port lacks.
 - [worldpainter.md](worldpainter.md): the world triggers (sound volumes by place, impact sounds) and the WorldPainter (settings painted on the map: music, mix, ambience, camera, fog, sky, weather…).
 - [ui.md](ui.md): the UI engine, its states and screens; the HUD (its 169 layout records, flags, update and draw, trick messages); the in-race overlays (pause menus, dialogs, what pausing allows).
 - [system.md](system.md): input (the pad, the input maps and their bytecode), the paths and their queries, random numbers (`rand` exactly), memory, MD5, the splines.
