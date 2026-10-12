@@ -80,8 +80,11 @@ pub(crate) fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
     parts.sort_by_key(|p| p.0);
     let root = commands.spawn((Transform::from_scale(Vec3::splat(inst.scale)), if shown { Visibility::Inherited } else { Visibility::Hidden }, Sky(location))).id();
     for (order, (_, mesh, texture, flags, mesh_flags)) in parts.into_iter().enumerate() {
+        let lod = textures.lod(texture, w, images);
         let texture = textures.image(texture, w, images);
-        let material = materials.add(SkyMaterial::new(texture, flags, mesh_flags, order as u32));
+        let mut material = SkyMaterial::new(texture, flags, mesh_flags, order as u32);
+        material.params.lod.x = lod;
+        let material = materials.add(material);
         let child = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), NoFrustumCulling)).id();
         commands.entity(root).add_child(child);
     }

@@ -143,6 +143,17 @@ pub fn gs_compositing() -> bevy::camera::CompositingSpace {
     bevy::camera::CompositingSpace::Srgb
 }
 
+/// A texture's TEX1 K as the shaders add it to log₂ of the depth: the
+/// sixteenths of [`ssx3_formats::world::texture::mip_k`] (`tex_register_shape`
+/// `0x37C400`, L 0).
+pub fn mip_k(k: i32) -> f32 {
+    k as f32 / 16.0
+}
+
+/// `tex_register`'s K (`DEFAULT_MIP_K`, −11.5625) for both textures, where
+/// a material has no texture of the world's to take one from.
+pub const DEFAULT_LOD: Vec4 = Vec4::new(-11.5625, -11.5625, 0.0, 0.0);
+
 /// A raw texture as an image: the GS's values, unconverted, with its
 /// mipmap levels, which the shaders pick by depth as the GS does (`gs_lod`).
 /// It keeps the app's default sampler (linear, repeating, trilinear between
@@ -215,6 +226,9 @@ pub struct TerrainParams {
     /// The viewer's switches (`crate::passes`): x the lightmap pass off, y
     /// the environment pass off.
     pub off: UVec4,
+    /// The mipmap's K / 16 ([`mip_k`]): x the texture's, y the environment
+    /// map's.
+    pub lod: Vec4,
 }
 
 impl TerrainParams {
@@ -223,7 +237,7 @@ impl TerrainParams {
     /// environment pass (`docs/code/render.md`).
     pub fn from_header(word3: u32) -> Self {
         let flags = word3 >> 16;
-        TerrainParams { clamp: UVec4::new(flags >> 3 & 1, flags >> 4 & 1, 0, 0), env: UVec4::new(u32::from(flags & 0x60 != 0), flags >> 6 & 1, 0, 0), off: UVec4::ZERO }
+        TerrainParams { clamp: UVec4::new(flags >> 3 & 1, flags >> 4 & 1, 0, 0), env: UVec4::new(u32::from(flags & 0x60 != 0), flags >> 6 & 1, 0, 0), off: UVec4::ZERO, lod: DEFAULT_LOD }
     }
 
     /// Whether the patch with this header word 3 takes the environment pass.
@@ -307,6 +321,8 @@ pub struct TerrainShadowParams {
     pub mask: UVec4,
     /// Each shadow's texture matrix (game axes, cm, on column vectors).
     pub texture: [Mat4; 6],
+    /// The patches' mipmap K ([`TerrainParams::lod`]).
+    pub lod: Vec4,
 }
 
 impl Material for TerrainShadowMaterial {
@@ -438,6 +454,9 @@ pub struct ModelParams {
     /// centre of the instance's box, `+0x60`–`+0x74`) in the mesh's own
     /// space (Bevy axes, metres), so that it moves with it; w 1.
     pub env_centre: Vec4,
+    /// The mipmap's K / 16 ([`mip_k`]): x the texture's, y the environment
+    /// map's.
+    pub lod: Vec4,
 }
 
 /// How the second pass blends the environment map (`gfx_draw_model`'s
@@ -507,6 +526,7 @@ impl ModelMaterial {
             off: UVec4::ZERO,
             env: UVec4::ZERO,
             env_centre: Vec4::W,
+            lod: DEFAULT_LOD,
         };
         ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false }
     }

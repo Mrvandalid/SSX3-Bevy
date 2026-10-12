@@ -23,6 +23,8 @@ struct Vertex {
     @location(1) uv: vec2<f32>,
     @location(2) rgba: vec4<f32>,
     @location(3) clamp: vec2<f32>,
+    // The texture's mipmap K / 16.
+    @location(4) k: f32,
 }
 
 struct Out {
@@ -34,6 +36,7 @@ struct Out {
     @location(2) depth: f32,
     @location(3) @interpolate(flat) clamp: vec2<f32>,
     @location(4) @interpolate(perspective, centroid) past_far: f32,
+    @location(5) @interpolate(flat) k: f32,
 }
 
 @vertex
@@ -46,12 +49,13 @@ fn vertex(v: Vertex) -> Out {
     out.uv = v.uv;
     out.rgba = v.rgba;
     out.clamp = v.clamp;
+    out.k = v.k;
     return out;
 }
 
 // As `gs_model.wgsl`'s: log2(1/Q) + K, held to the texture's levels.
-fn gs_lod(depth: f32, levels: u32) -> f32 {
-    return clamp(log2(max(depth, 1.0)) - 11.5625, 0.0, f32(levels - 1u));
+fn gs_lod(depth: f32, levels: u32, k: f32) -> f32 {
+    return clamp(log2(max(depth, 1.0)) + k, 0.0, f32(levels - 1u));
 }
 
 @fragment
@@ -61,7 +65,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     if (in.position.z < scene || in.past_far > 0.0) {
         discard;
     }
-    let lod = gs_lod(in.depth, textureNumLevels(base_texture));
+    let lod = gs_lod(in.depth, textureNumLevels(base_texture), in.k);
     let half = 0.5 / vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     let uv = select(in.uv, clamp(in.uv, half, 1.0 - half), in.clamp != vec2<f32>(0.0));
     let t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);

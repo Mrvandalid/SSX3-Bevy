@@ -22,6 +22,8 @@ struct TerrainParams {
     // The viewer's switches (`passes.rs`): x the lightmap off, y the
     // environment pass off.
     off: vec4<u32>,
+    // The mipmap's K / 16 (TEX1): x the texture's, y the environment map's.
+    lod: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: TerrainParams;
@@ -42,11 +44,11 @@ fn env_angle(cm: f32) -> f32 {
 }
 
 // The GS's mipmap level for a pixel `depth` cm away (TEX1 as `tex_register`
-// `0x366F08` builds it for a texture with levels: LCM 0, L 0, K -0xB9 / 16,
-// MMIN 5, trilinear): log2(1/Q) + K, Q the perspective divisor 1/w, w the
+// `0x366F08` builds it for a texture with levels: LCM 0, L 0, MMIN 5, trilinear; K
+// the texture's own, `params.lod`, from `tex_register_shape` 0x37C400): log2(1/Q) + K, Q the perspective divisor 1/w, w the
 // depth; held to the texture's levels.
-fn gs_lod(depth: f32, levels: u32) -> f32 {
-    return clamp(log2(max(depth, 1.0)) - 11.5625, 0.0, f32(levels - 1u));
+fn gs_lod(depth: f32, levels: u32, k: f32) -> f32 {
+    return clamp(log2(max(depth, 1.0)) + k, 0.0, f32(levels - 1u));
 }
 
 @fragment
@@ -59,7 +61,7 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
     // The level by the depth (cm), the half texel the coarser of the two
     // blended.
     let depth = -position_world_to_view(in.world_position.xyz).z * 100.0;
-    let lod = gs_lod(depth, textureNumLevels(base_texture));
+    let lod = gs_lod(depth, textureNumLevels(base_texture), params.lod.x);
     let size = vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     let half = 0.5 / size;
     let clamped = clamp(in.uv, half, 1.0 - half);
@@ -91,7 +93,7 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
         let qy = n.y * sin(a) - mz * cos(a);
         let env_uv = vec2<f32>(qx * 0.5 + 0.5, qy * -0.5 + 0.5);
         // CLAMP_2 both ways; MODULATE by 0x80.
-        let env_lod = gs_lod(depth, textureNumLevels(env_texture));
+        let env_lod = gs_lod(depth, textureNumLevels(env_texture), params.lod.y);
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
         let e = round(textureSampleLevel(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         // ALPHA_2 mode 17: Cs * Ad >> 7 + Cd (flag 0x40), or mode 2: Cs + Cd.

@@ -21,6 +21,8 @@ struct ModelParams {
     env: vec4<u32>,
     // The centre of the instance's box in the mesh's own space.
     env_centre: vec4<f32>,
+    // The mipmap's K / 16 (TEX1): x the texture's, y the environment map's.
+    lod: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: ModelParams;
@@ -138,11 +140,11 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
 }
 
 // The GS's mipmap level for a pixel `depth` cm away (TEX1 as `tex_register`
-// `0x366F08` builds it for a texture with levels: LCM 0, L 0, K -0xB9 / 16,
-// MMIN 5, trilinear): log2(1/Q) + K, Q the perspective divisor 1/w, w the
+// `0x366F08` builds it for a texture with levels: LCM 0, L 0, MMIN 5, trilinear; K
+// the texture's own, `params.lod`, from `tex_register_shape` 0x37C400): log2(1/Q) + K, Q the perspective divisor 1/w, w the
 // depth; held to the texture's levels.
-fn gs_lod(depth: f32, levels: u32) -> f32 {
-    return clamp(log2(max(depth, 1.0)) - 11.5625, 0.0, f32(levels - 1u));
+fn gs_lod(depth: f32, levels: u32, k: f32) -> f32 {
+    return clamp(log2(max(depth, 1.0)) + k, 0.0, f32(levels - 1u));
 }
 
 @fragment
@@ -152,7 +154,7 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     }
     var uv = in.uv + params.uv_offset;
     // CLAMP_1: a clamped axis keeps its taps inside the texture.
-    let lod = gs_lod(in.depth, textureNumLevels(base_texture));
+    let lod = gs_lod(in.depth, textureNumLevels(base_texture), params.lod.x);
     let half = 0.5 / vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     uv = select(uv, clamp(uv, half, 1.0 - half), params.clamp.xy != vec2<u32>(0u));
     let t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
@@ -169,7 +171,7 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
 #ifndef SKY
     if params.env.x != 0u && params.off.y == 0u {
         // CLAMP_2 both ways; the level by the depth, as the first's.
-        let env_lod = gs_lod(in.depth, textureNumLevels(env_texture));
+        let env_lod = gs_lod(in.depth, textureNumLevels(env_texture), params.lod.y);
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
         let s = round(textureSampleLevel(env_texture, env_sampler, clamp(in.env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         e = min(floor(s.rgb * c.rgb / 128.0), vec3<f32>(255.0));

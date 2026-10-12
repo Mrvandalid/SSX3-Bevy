@@ -202,7 +202,7 @@ fn cast(
         let m = mesh::tessellate(patches.iter().filter_map(|&i| Some((terrain.0.patch(i)?, tess.lod(i)))), env.is_some());
         let bevy_mesh = crate::tess::terrain_mesh(m, env.is_some());
         let off = UVec4::new(u32::from(!passes.on(crate::passes::Pass::Lightmap)), u32::from(!passes.on(crate::passes::Pass::Env)), 0, 0);
-        let params = TerrainShadowParams { clamp: params.clamp, env: params.env, off, mask: UVec4::new(key.1, 0, 0, 0), texture };
+        let params = TerrainShadowParams { clamp: params.clamp, env: params.env, off, mask: UVec4::new(key.1, 0, 0, 0), texture, lod: params.lod };
         match overlays.entities.get(&key) {
             Some((_, mesh_handle, material)) => {
                 let _ = meshes.insert(mesh_handle, bevy_mesh);

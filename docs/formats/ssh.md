@@ -33,7 +33,7 @@ An image is a chain of blocks. Each starts with a 16-byte header:
 | 1 | u24 | offset to the next block from this one; 0 = last block |
 | 4 | u16 | width (for a palette: entry count) |
 | 6 | u16 | height |
-| 8 | u16 × 2 | centre x, y |
+| 8 | u16 × 2 | centre x, y (in a world texture, x is the mipmap distance: [world.md](world.md) §5) |
 | 12 | u16 | flags; `0x2000` = data is in GS memory order (§4, §5) |
 | 14 | u16 | unused |
 

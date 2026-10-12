@@ -481,16 +481,26 @@ fn stage_riders(l: &mut Loader, s: &mut Staged) {
     }
 }
 
+/// A texture made, and its mipmap K (sixteenths).
+type CachedImage = (Handle<Image>, i32);
+
 /// World textures and lightmaps as Bevy images with the GS's raw values
-/// ([`crate::gs::raw_image`]), each made once.
+/// ([`crate::gs::raw_image`]), each made once, with its mipmap K.
 #[derive(Default)]
 pub(crate) struct TextureCache {
-    images: std::collections::HashMap<(bool, i16), Option<Handle<Image>>>,
+    images: std::collections::HashMap<(bool, i16), Option<CachedImage>>,
 }
 
 impl TextureCache {
     pub(crate) fn image(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
         self.get(false, id, w, images)
+    }
+
+    /// The texture's mipmap K / 16 (`tex_register_shape` `0x37C400`,
+    /// [`crate::gs::mip_k`]), `tex_register`'s where it has none.
+    pub(crate) fn lod(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> f32 {
+        self.get(false, id, w, images);
+        crate::gs::mip_k(self.images.get(&(false, id)).cloned().flatten().map_or(texture::DEFAULT_MIP_K, |(_, k)| k))
     }
 
     fn lightmap(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
@@ -503,9 +513,11 @@ impl TextureCache {
             .or_insert_with(|| {
                 let blocks = if lightmap { &w.lightmaps } else { &w.textures };
                 let t = texture::decode_raw(blocks.get(&u32::try_from(id).ok()?)?).ok()?;
-                Some(images.add(crate::gs::raw_image(t)))
+                let k = t.mip_k;
+                Some((images.add(crate::gs::raw_image(t)), k))
             })
             .clone()
+            .map(|(h, _)| h)
     }
 }
 
@@ -546,6 +558,10 @@ fn spawn_terrain(
         let env = if params.env.x != 0 { textures.image(env_id, w, images) } else { None };
         if env.is_none() {
             params.env = UVec4::ZERO;
+        }
+        params.lod.x = textures.lod(texture_id, w, images);
+        if env.is_some() {
+            params.lod.y = textures.lod(env_id, w, images);
         }
         let with_normals = env.is_some();
         looks.groups.insert((texture_id, lightmap_id, flags, env_id), (texture.clone(), lightmap.clone(), params, env.clone()));
@@ -749,9 +765,11 @@ impl PieceBuilder<'_> {
                 None => {
                     let texture = self.textures.image(tex_id, self.w, self.images);
                     let mut material = crate::gs::ModelMaterial::new(texture, flags, m.flags);
+                    material.params.lod.x = self.textures.lod(tex_id, self.w, self.images);
                     if let Some(e) = env_id {
                         let env = self.textures.image(e, self.w, self.images);
                         material = material.with_env(env, flags, m.flags, facing);
+                        material.params.lod.y = self.textures.lod(e, self.w, self.images);
                     }
                     if let Some((_, s)) = &set {
                         material = material.lit(s);

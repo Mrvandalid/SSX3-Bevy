@@ -93,8 +93,9 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, pieces: Query<(), With<Layer7
 
 /// A vertex: its world position (Bevy metres), texture coordinates (the
 /// material's scroll added), GS colour (0–255 a channel, 128 for 1.0), and
-/// whether the texture is clamped in S and T (material flags 0x08, 0x10).
-type Layer7Vertex = [f32; 11];
+/// whether the texture is clamped in S and T (material flags 0x08, 0x10),
+/// and the texture's mipmap K / 16 ([`crate::gs::ModelParams::lod`]).
+type Layer7Vertex = [f32; 12];
 
 /// This frame's flag-8 meshes as triangles, a run per texture.
 #[derive(Resource, Default)]
@@ -163,7 +164,7 @@ fn extract(
                 (false, _, Some(c)) => c.map(|x| (x * 255.0).round()),
                 _ => [128.0; 4],
             };
-            [w.x, w.y, w.z, uv.x, uv.y, rgba[0], rgba[1], rgba[2], rgba[3], clamp[0], clamp[1]]
+            [w.x, w.y, w.z, uv.x, uv.y, rgba[0], rgba[1], rgba[2], rgba[3], clamp[0], clamp[1], p.lod.x]
         };
         let texture = material.texture.as_ref().map_or(AssetId::default(), Handle::id);
         let run = match by_texture.iter().position(|(t, _)| *t == texture) {
@@ -245,6 +246,7 @@ impl SpecializedRenderPipeline for Layer7Pipeline {
                         VertexAttribute { format: VertexFormat::Float32x2, offset: 12, shader_location: 1 },
                         VertexAttribute { format: VertexFormat::Float32x4, offset: 20, shader_location: 2 },
                         VertexAttribute { format: VertexFormat::Float32x2, offset: 36, shader_location: 3 },
+                        VertexAttribute { format: VertexFormat::Float32, offset: 44, shader_location: 4 },
                     ],
                 }],
                 shader_defs: shader_defs.clone(),
