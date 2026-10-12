@@ -2122,6 +2122,20 @@ impl Runtime {
         self.slide_followers.remove(&id);
         self.holds.remove(&id);
         self.stripped.remove(&id);
+        // A Boost is the instance's object (`boost_destroy` `0x341070`); a
+        // ParentModifier goes with its follower's ModifierBlock; a Flag
+        // leaves its group (`flag_destroy` → `flagman_remove` `0x34C0C8` →
+        // `flag_group_remove` `0x34AC30`: the last member takes its place,
+        // and a group left empty is freed).
+        self.boosts.retain(|(i, _)| *i != id);
+        self.followers.remove(&id);
+        for g in &mut self.flags {
+            if let Some(k) = g.instances.iter().position(|&i| i == id) {
+                g.instances.swap_remove(k);
+                break;
+            }
+        }
+        self.flags.retain(|g| !g.instances.is_empty());
     }
 
     /// The location's table as a save state keeps it (`wscriptman_save`
@@ -2194,7 +2208,6 @@ impl Runtime {
         let mut halos = Vec::new();
         self.halos.retain(|e| if e.0 == id { halos.push(*e); false } else { true });
         self.release(id);
-        self.followers.remove(&id);
         for (_, e) in &mut dynamic {
             e.stopped = true;
         }
@@ -3910,6 +3923,26 @@ mod tests {
         assert_eq!(rt.objects.get(&2), Some(&ObjectKind::DeadNode));
         assert_eq!(rt.objects.get(&3), Some(&ObjectKind::DeadNode));
         assert!(!rt.debounces.contains_key(&3));
+    }
+
+    /// An object destroyed takes its Boost, its follower's modifier and its
+    /// place in a flag group with it; a group left empty is freed
+    /// (`flag_group_remove` `0x34AC30`).
+    #[test]
+    fn a_released_object_leaves_its_flag_group() {
+        let mut rt = runtime(3);
+        rt.native(12, &on(0));
+        rt.native(12, &on(1));
+        assert_eq!(rt.flags.len(), 1);
+        assert_eq!(rt.flags[0].instances, vec![0, 1]);
+        rt.release(0);
+        assert_eq!(rt.flags[0].instances, vec![1]);
+        rt.release(1);
+        assert!(rt.flags.is_empty());
+        rt.boosts.push((2, Boost { mode: 0, time: 0, age: 0, factor: 1.0, speed: 1.0, direction: None, done: false }));
+        rt.followers.insert(2, (0, 0, Vec3::ZERO));
+        rt.release(2);
+        assert!(rt.boosts.is_empty() && rt.followers.is_empty());
     }
 
     /// `wscript_gate_test` through native 107: 1 touching (with the sound),
