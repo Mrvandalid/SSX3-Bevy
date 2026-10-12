@@ -233,6 +233,10 @@ pub struct RaceSpeech {
     level_msg: Option<f32>,
     /// The focused rider's trick level last audio frame (`+0x581C`).
     last_level: Option<u8>,
+    /// The riders' tick the sound object kept (`+0x582C`): as the race's
+    /// sounds start (`audio_race_start_sounds`), at Go (`sound_go`) and at
+    /// `music_session_start`; the pass lines wait 600 ticks from it.
+    go_tick: i64,
 }
 
 impl RaceSpeech {
@@ -298,6 +302,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         grunt_cycle: 0,
         grunt: None,
         grunt_until: 0,
+        go_tick: 0,
         takeoff_retry: false,
         level_msg: None,
         last_level: None,
@@ -446,12 +451,16 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         rs.heard.clear();
         rs.takeoff_retry = false;
         rs.last_level = None;
+        rs.go_tick = ride.race.tick;
         sp.dj_flags_clear();
         let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_ride::rivals::event_rival("", you.board.character));
         sp.dj_race_enter(speech::DjRace { event_kind: setup.event_kind, event_type_6_11: (6..=11).contains(&setup.event_type), player: you.board.character, rival, events_done: career.events_done(you.board.character), ..speech::DjRace::default() });
     }
     rs.ticks += 1;
     let now = rs.ticks as u32;
+    if let Some(t) = music.as_mut().and_then(|m| m.session_tick.take()) {
+        rs.go_tick = t;
+    }
     // The riders as the speech sees them: the human players are the first
     // racers, local (`Rider+0x87C`); you, racer 0, are the focus; near is
     // within 30 m of some view's camera (`0x288868`).
@@ -559,7 +568,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             if let Some((a, b)) = pair {
                 let dir = racers[b].board.line_dir.map_or(Vec3::ZERO, |d| d.with_z(0.0).normalize_or_zero());
                 let closing = (racers[a].board.vel - racers[b].board.vel).dot(dir);
-                let since_go = (ride.race.clock * 60.0).round() as i64;
+                let since_go = ride.race.tick - rs.go_tick;
                 sp.pass_lines(&speaker(a), &speaker(b), closing, since_go, mood(&ride.race, a, b), &deck.state(), now);
             }
         }
@@ -679,6 +688,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // song's announcement (`dj_go_lines`), unless a category-0 entry
     // plays (none in the port's race).
     if ride.last.started {
+        rs.go_tick = ride.race.tick;
         sp.dj_go_lines(music.as_ref().map_or(-1, |m| m.sed_value()), now);
         if std::mem::take(&mut sp.stop_stream) {
             deck.stop();

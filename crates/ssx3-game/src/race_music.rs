@@ -224,6 +224,9 @@ pub struct RaceMusic {
     /// `music_session_start`'s music done in a challenge: its DJ part
     /// waits for the speech's next tick (`crate::speech`).
     pub session_dj: bool,
+    /// The riders' tick `music_session_start` kept (`+0x582C`), for the
+    /// speech's next tick.
+    pub session_tick: Option<i64>,
     /// `sound_mission_success`'s announcer (`arcade_level_line(1)`), for
     /// the speech's next tick.
     pub mission_line: bool,
@@ -537,6 +540,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         song_starts: Vec::new(),
         calls: Vec::new(),
         session_dj: false,
+        session_tick: None,
         mission_line: false,
     });
 }
@@ -636,6 +640,8 @@ pub(crate) fn tick(
             MusicCall::ToMountain { riders } => music.to_mountain(riders, &mut timers.table, &mut draw, &mut io),
             MusicCall::Event { event, kind, event_type } => circuit_setup(&mut music.setup, event, kind, event_type),
             MusicCall::SessionStart => {
+                // First the riders' tick kept (`+0x582C`).
+                rm.session_tick = Some(ride.race.tick);
                 if music.session_start(&mut draw, &mut io) {
                     rm.session_dj = true;
                 }

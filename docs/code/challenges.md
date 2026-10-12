@@ -85,5 +85,5 @@ The missions themselves (processes, stages, their natives and the manager's tick
 ## Open
 
 - The Big Challenges (stand-ins in [deviations.md](../deviations.md)): the events are posted only while the missions run (the manager's plain processes hear none outside a mission; no plain process reads them: not checked); a crash's post is noticed after the phase that began it, not at `state_crash_enter` within it. `tests/retail_missions.rs` runs one through its gates to its end, its words into a new run (done, paid nothing again); the save's round trip is `ssx3-save`'s `a_big_challenge_done_survives_the_save`. Ridden in the port (2026-10-11, `SSX3_MISSION`, `--auto`): Snow Jam's 0x0472BFB2 ("Thread the Needles", air through 2 hoops) fails at its first hoop with the autopilot steered at it (`SSX3_PILOT_TO=8:770,8:210`, a tool), and 0x0472BF43 ("Indy Whip", its HUD asking "360 INDY") leaves the autopilot stuck on the ridge it is put at (the respawn off the AI's paths); no mission has yet been ridden to its end in the game app.
-- `msg_earnings_pass` from `trick_reward`; `0x2A0E60` (the rival's line `+0x5788` flags).
+- `msg_earnings_pass` from `trick_reward`.
 - A run of a peak challenge past the back country to a station and to its finish hasn't been watched in the port (the autopilot stops at a course's end); nothing compared with PCSX2.
