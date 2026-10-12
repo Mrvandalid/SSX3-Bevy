@@ -1747,11 +1747,10 @@ struct FlagGrid;
 
 /// The flags: each group's grid rebuilt every frame from its first flag's
 /// quad (the game every other frame, by a parity it keeps), drawn by its
-/// instances in place of their own meshes, with their materials; a group
-/// with the fixed blend ([`ssx3_script::flag::FlagParams::fixed_blend`])
-/// draws them with ALPHA_1 mode 11 at FIX 0xFF
-/// ([`crate::gs::ModelMaterial::faded`] at 255/128, the blend's part past
-/// the source added after).
+/// instances in place of their own meshes, with their quads' textures
+/// under the flags' state ([`crate::gs::ModelMaterial::flag_grid`]: mode 5,
+/// or with the fixed blend ([`ssx3_script::flag::FlagParams::fixed_blend`])
+/// mode 11 at FIX 0xFF, the blend's part past the source added after).
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
 fn wave_flags(
@@ -1845,18 +1844,23 @@ fn wave_flags(
                 *v = Visibility::Hidden;
             }
         }
-        if *fixed {
-            let own: Vec<_> = materials.iter().filter_map(|h| model_materials.get(h).cloned()).filter(|m| !m.carry).collect();
-            materials.clear();
-            for m in own {
-                let faded = m.faded(255.0 / 128.0, false);
-                if !m.failing
-                    && let Some(carry) = faded.carry()
-                {
-                    materials.push(model_materials.add(carry));
-                }
-                materials.push(model_materials.add(faded));
+        // The grid's draw takes only the quad material's texture, under the
+        // flags' own state (`ModelMaterial::flag_grid`): its passing pixels,
+        // its failing ones (alpha 0: nothing under mode 5) and its blend's
+        // part past the source where the texture's alpha passes 0x80 (the
+        // quad's own carry says so) or FIX 0xFF carries it.
+        let own: Vec<_> = materials.iter().filter_map(|h| model_materials.get(h).cloned()).filter(|m| !m.failing).collect();
+        let past_one = own.iter().any(|m| m.carry);
+        materials.clear();
+        if let Some(m) = own.iter().find(|m| !m.carry) {
+            let grid = m.flag_grid(*fixed);
+            if let Some(failing) = grid.failing().filter(|_| *fixed) {
+                materials.push(model_materials.add(failing));
             }
+            if let Some(carry) = grid.carry().filter(|_| *fixed || past_one) {
+                materials.push(model_materials.add(carry));
+            }
+            materials.push(model_materials.add(grid));
         }
         commands.entity(e).with_children(|c| {
             for material in materials {

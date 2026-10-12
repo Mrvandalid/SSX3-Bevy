@@ -78,6 +78,11 @@ const FB_ONLY_BIAS: f32 = 0.01;
 /// ([`ModelMaterial::carry`]): after the mesh's passing and failing pixels.
 const CARRY_BIAS: f32 = 0.02;
 
+/// How much farther (metres) a blended draw of the opaque bucket sorts
+/// ([`ModelMaterial::unsorted`]): before every depth-sorted draw, after the
+/// sky ([`SkyMaterial`]).
+const UNSORTED_BIAS: f32 = -1.0e5;
+
 /// [`ModelParams::fix`] for a draw with the material's own blend.
 const NO_FIX: Vec4 = Vec4::new(-1.0, 0.0, 0.0, 0.0);
 
@@ -471,6 +476,9 @@ pub struct ModelMaterial {
     pub carry: bool,
     /// The depth pre-pass of a faded draw ([`ModelMaterial::faded`]).
     pub prepass: bool,
+    /// Drawn in the opaque bucket though blended (a flag's grid,
+    /// [`ModelMaterial::flag_grid`]): first among the blended draws.
+    pub unsorted: bool,
 }
 
 /// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
@@ -597,7 +605,7 @@ impl ModelMaterial {
             lod: DEFAULT_LOD,
             fix: NO_FIX,
         };
-        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false, carry: false, prepass: false }
+        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false, carry: false, prepass: false, unsorted: false }
     }
 
     /// For a model with flag 8 ([`world::model::model_flag::NO_Z_WRITE`]):
@@ -679,6 +687,30 @@ impl ModelMaterial {
         m
     }
 
+    /// A flag group's grid drawn with this (the flag's quad's) material:
+    /// `flag_group_draw` (`0x34B478`) pushes a copy of the default state
+    /// (`0x500E20`: the opaque bucket, ATST GREATER 0, Z writes on, ZTST
+    /// GEQUAL, layer 4, both axes repeated) with ALPHA_1 mode 5, or with
+    /// the group's fixed blend mode 11 at FIX 0xFF; the grid mesh's draw
+    /// (`0x385730` → `gridmesh_draw` `0x385760`) takes only the material's
+    /// texture (the i16 its record's second word points at) into that state,
+    /// kind 3 unlit, no second pass. So none of the material's own flags
+    /// count: no clamp, no environment map, its test and blend the state's.
+    /// A pixel failing GREATER 0 has alpha 0, which mode 5 leaves as it was
+    /// (mode 11 at 0xFF doesn't, but then the alpha test has failed only
+    /// the depth write: [`ModelMaterial::failing`] on the result covers it).
+    pub fn flag_grid(&self, fixed: bool) -> Self {
+        let mut m = ModelMaterial::new(self.texture.clone(), 0x01, 0);
+        m.blend = true;
+        m.unsorted = true;
+        m.params.aref = 0.0;
+        m.params.lod = self.params.lod;
+        if fixed {
+            m.params.fix.x = fix(255.0 / 128.0);
+        }
+        m
+    }
+
     /// Lit by `set` (draw flag 1: the kind-3 program's light routine).
     pub fn lit(mut self, set: &LightSet) -> Self {
         self.params.lit = 1;
@@ -706,13 +738,14 @@ impl Material for ModelMaterial {
     }
 
     fn depth_bias(&self) -> f32 {
-        if self.carry {
+        let pass = if self.carry {
             CARRY_BIAS
         } else if self.failing {
             FB_ONLY_BIAS
         } else {
             0.0
-        }
+        };
+        if self.unsorted { UNSORTED_BIAS + pass } else { pass }
     }
 
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
