@@ -35,7 +35,7 @@ impl Plugin for GlowPlugin {
         embedded_asset!(app, "glow.wgsl");
         app.init_race_resource::<CameraGlow>()
             .add_plugins((ExtractComponentPlugin::<LightGlow>::default(), UniformComponentPlugin::<GlowUniform>::default()))
-            .add_systems(FixedUpdate, query_glow)
+            .add_systems(FixedUpdate, query_glow.in_set(crate::fog::PainterQueries))
             .add_systems(PostUpdate, (attach_glow, update_glow).chain().in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app

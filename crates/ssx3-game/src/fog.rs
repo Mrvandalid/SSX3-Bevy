@@ -30,12 +30,20 @@ use ssx3_fx::fog::{Clut, FogQuery, Projection as FogProjection};
 
 pub struct FogPlugin;
 
+/// The camera's WorldPainter queries (the fog, glow, tint, sun and
+/// Surface): one call of `fx_view_step` in the riders' tick (its phase 9,
+/// `docs/code/camera.md`), so they step after the race's step, and not
+/// while the pause menu holds the world or the race waits for its views.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PainterQueries;
+
 impl Plugin for FogPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "fog.wgsl");
         app.init_race_resource::<CameraFog>()
             .add_plugins((ExtractComponentPlugin::<DepthFog>::default(), UniformComponentPlugin::<FogUniform>::default()))
-            .add_systems(FixedUpdate, query_fog)
+            .configure_sets(FixedUpdate, PainterQueries.after(crate::ride::RaceTick).run_if(crate::stream::race_ticks).run_if(crate::ride::riders_tick))
+            .add_systems(FixedUpdate, query_fog.in_set(PainterQueries))
             .add_systems(PostUpdate, (attach_fog, update_fog).chain().in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app

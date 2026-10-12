@@ -44,7 +44,7 @@ pub struct LensPlugin;
 impl Plugin for LensPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "lens.wgsl");
-        app.add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedUpdate, query_sun).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems));
+        app.add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedUpdate, query_sun.in_set(crate::fog::PainterQueries)).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedLens>()

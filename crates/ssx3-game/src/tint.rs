@@ -35,7 +35,7 @@ impl Plugin for TintPlugin {
         embedded_asset!(app, "tint.wgsl");
         app.init_race_resource::<CameraTint>()
             .add_plugins((ExtractComponentPlugin::<ScreenTint>::default(), UniformComponentPlugin::<TintUniform>::default()))
-            .add_systems(FixedUpdate, query_tint)
+            .add_systems(FixedUpdate, query_tint.in_set(crate::fog::PainterQueries))
             .add_systems(PostUpdate, (attach_tint, update_tint).chain().in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
