@@ -1994,6 +1994,49 @@ impl Runtime {
         self.holds.remove(&id);
     }
 
+    /// An instance of this location by its id word (−1 or another
+    /// location's: none).
+    fn local_instance(&self, word: i32) -> Option<u32> {
+        if word == -1 {
+            return None;
+        }
+        let (loc, id) = object_id(word as u32);
+        (loc == self.location && self.index.contains_key(&id)).then_some(id)
+    }
+
+    /// `wscript_gate_test` (`0x30BCE8`; `(previous, gate, next)` id words,
+    /// −1 none): 1 when the scripts' rider touches the gate (its
+    /// interface's `+0x1C`, as native 65's). Otherwise, P its root and the
+    /// gates at their places (`+0x40`): strayed back when |P − previous|
+    /// > 1.1 × |gate − previous| (gp−0x336C), or without a previous gate
+    /// |P − gate| > 1.5 × |next − gate|; strayed, −1 when |P − gate| > 1.1
+    /// × |next − gate| (gp−0x3368), or without a next gate 1.5 ×
+    /// |gate − previous|; else 0.
+    fn gate_test(&self, previous: i32, gate: i32, next: i32) -> i32 {
+        let place = |w: i32| self.local_instance(w).and_then(|id| self.instance_place(id));
+        let gate_word = self.local_instance(gate).map(|id| id << 8 | u32::from(self.location));
+        if gate_word.is_some_and(|w| self.mission_rider.touched.contains(&w)) {
+            return 1;
+        }
+        let rider = self.missions.as_ref().map_or(0, |ms| ms.rider);
+        let (Some(p), Some(g)) = (self.riders.get(rider).copied(), place(gate)) else { return 0 };
+        let (prev, nxt) = (place(previous), place(next));
+        let strayed = match (prev, nxt) {
+            (Some(a), _) => p.distance(a) > g.distance(a) * 1.1,
+            (None, Some(n)) => p.distance(g) > n.distance(g) * 1.5,
+            (None, None) => return 0,
+        };
+        if !strayed {
+            return 0;
+        }
+        let far = match (nxt, prev) {
+            (Some(n), _) => p.distance(g) > n.distance(g) * 1.1,
+            (None, Some(a)) => p.distance(g) > g.distance(a) * 1.5,
+            (None, None) => false,
+        };
+        if far { -1 } else { 0 }
+    }
+
     /// `debounce_wrap` (`0x3559D8`): a Debounce made over the instance's
     /// object destroys it. Its particle modifiers move to the Debounce
     /// first, each stopped (`wrapper_take_particles` `0x355AE8`: only a
@@ -3410,11 +3453,23 @@ impl Host for Runtime {
                     }
                 }
             }
-            // A gate test with a sound (`0x306B90`: 0, 1, 2 instances;
-            // `0x30BCE8` asks the player's movement object and compares
-            // distances; when it gives 1, MOUNTAIN 92 at instance 1, via
-            // `0x2971C8`): not ported.
-            107 => {}
+            // A gate test with a sound (`native_gate_sound` `0x306B90`;
+            // defaults `0x4FBA60`: the previous gate, the gate, the next,
+            // −1 none): `wscript_gate_test`'s answer as an integer, and when
+            // it is 1 MOUNTAIN 92 once at the gate (`sound_world_once`).
+            107 => {
+                let p = params(&[Value::Int(-1), Value::Int(-1), Value::Int(-1)], args);
+                let r = self.gate_test(i(&p, 0), i(&p, 1), i(&p, 2));
+                if r == 1
+                    && let Some(instance) = self.local_instance(i(&p, 1))
+                {
+                    if self.sounds.len() >= 64 {
+                        self.sounds.remove(0);
+                    }
+                    self.sounds.push(ScriptSound::Once { instance, sound: 92 });
+                }
+                return Value::Int(r);
+            }
             _ => *self.unported.entry(index).or_default() += 1,
         }
         Value::Nil
@@ -3686,5 +3741,24 @@ mod tests {
         assert!(rt.slide_followers.is_empty());
         assert_eq!(rt.holds.get(&1), Some(&at));
         assert_eq!(rt.poses(1).unwrap()[0], at);
+    }
+
+    /// `wscript_gate_test` through native 107: 1 touching (with the sound),
+    /// −1 strayed past the next gate's reach, else 0.
+    #[test]
+    fn the_gate_test_by_its_distances() {
+        use crate::vm::Host;
+        let mut rt = runtime(3);
+        let w = |id: u32| Value::Int((id << 8 | 8) as i32);
+        let args = [Arg { tag: 0, value: w(0) }, Arg { tag: 1, value: w(1) }, Arg { tag: 2, value: w(2) }];
+        rt.riders = vec![Vec3::new(150.0, 0.0, 0.0)];
+        assert!(matches!(rt.native(107, &args), Value::Int(0)));
+        // Back past the previous gate by more than 1.1 of the gap, and 1.1
+        // of the next gap from the gate: strayed.
+        rt.riders = vec![Vec3::new(-120.0, 0.0, 0.0)];
+        assert!(matches!(rt.native(107, &args), Value::Int(-1)));
+        rt.mission_rider.touched = vec![1 << 8 | 8];
+        assert!(matches!(rt.native(107, &args), Value::Int(1)));
+        assert!(rt.sounds.contains(&ScriptSound::Once { instance: 1, sound: 92 }));
     }
 }
