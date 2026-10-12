@@ -381,7 +381,8 @@ enum Kind {
     UberTricks(Box<crate::ubertricks::UberTricks>),
     /// The reward viewer (`fe_preview_new`, id 0x30; a child of the
     /// gallery).
-    Preview(Box<crate::gallery::Preview>),
+    /// `+0x15`: `fe_custom_pads` of the gallery's player.
+    Preview(Box<crate::gallery::Preview>, u8),
     /// `cFEStateOptionsGame` (id 28, vtable `0x46C330`).
     OptGame,
     /// `cFEStateOptionsSound` (id 29, vtable `0x46C260`).
@@ -402,10 +403,12 @@ enum Kind {
     /// `cFEStateCheatCharSelect` (id 10; a child).
     CheatChar(Box<rooms::CheatChar>),
     /// `cKeyboardPopup` (its id 0; a child) and the slot it names.
-    Keyboard(Box<Keyboard>, u8),
+    /// `+0x15` its pads (its constructor's last argument).
+    Keyboard(Box<Keyboard>, u8, u8),
     /// `cUIStateBuyPopup` (vtable `0x46C748`, id 7): its description and
     /// `+0x6C` (`yes` chosen).
-    BuyPopup { desc: Box<BuyDesc>, yes: bool },
+    /// `+0x15` (`pads`): `fe_custom_pads` of the player its maker passes.
+    BuyPopup { desc: Box<BuyDesc>, yes: bool, pads: u8 },
     /// `cFEPopupConfirm` (vtable `0x46C4D0`): a question with Yes and No
     /// (or one button, or none) that tells its parent the button chosen
     /// (0x0F + n), its default item (the description's `+0xAC`); its
@@ -468,7 +471,7 @@ impl Kind {
             Kind::Options(_) => id::OPTIONS,
             Kind::UberTricks(_) => id::UBER_TRICKS,
             Kind::CareerStats(_) => id::CAREER_STATS,
-            Kind::Preview(_) => id::PREVIEW,
+            Kind::Preview(..) => id::PREVIEW,
             Kind::OptGame => id::OPT_GAME,
             Kind::OptSound => id::OPT_SOUND,
             Kind::OptHud => id::OPT_HUD,
@@ -1510,8 +1513,8 @@ impl Frontend {
             }
             // `0x1D1C50`: `130rewardposter` with its thread 0; `Menu`'s
             // `+0x90` bit 3 set; its picture asked for.
-            Kind::Preview(_) => {
-                if let Kind::Preview(p) = &mut s.kind {
+            Kind::Preview(..) => {
+                if let Kind::Preview(p, _) = &mut s.kind {
                     self.core.picture_sizes.remove(&crate::gallery::PREVIEW_TEXTURE);
                     self.core.pictures.append(&mut p.pictures);
                 }
@@ -1724,7 +1727,7 @@ impl Frontend {
                 let name = |p: usize| self.core.full_names.get(usize::from(self.core.setup.characters[p])).map_or("", String::as_str);
                 b.object_made(ctx, screen, k, [name(0), name(1)]);
             }
-            Kind::Preview(p) => p.object_made(ctx, screen, k),
+            Kind::Preview(p, _) => p.object_made(ctx, screen, k),
             // `fe_options_object` (`0x1888E0`): the items' values.
             Kind::Options(_) => {
                 if let Some(v) = crate::options::item_value(h) {
@@ -1859,7 +1862,7 @@ impl Frontend {
             return open.transition_in(ctx, screen, &d, s.again);
         }
         // `fe_keyboard_trans_in` (`0x1CD390`): set up the first time; done.
-        if let (Kind::Keyboard(kb, _), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+        if let (Kind::Keyboard(kb, ..), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
             if s.again {
                 kb.transition_in(ctx, screen);
             }
@@ -2013,7 +2016,7 @@ impl Frontend {
                     owner.core.pictures.append(&mut g.pictures);
                 }
                 // `0x1CD338`: the cursor held inside the text, placed.
-                Kind::Keyboard(kb, _) => kb.start(ctx, &mut screen),
+                Kind::Keyboard(kb, ..) => kb.start(ctx, &mut screen),
                 // `0x185C10`: the scroll's strings (its menu memory finds
                 // no `Menu`).
                 Kind::Credits(_) => crate::credits::Credits::start(ctx, &mut screen),
@@ -2138,7 +2141,7 @@ impl Frontend {
                 self.core.pictures.append(&mut t.pictures);
             }
             // `0x1D1FF8`: the picture polled.
-            Kind::Preview(p) => {
+            Kind::Preview(p, _) => {
                 if let Some(screen) = s.screens.first_mut() {
                     let size = self.core.picture_sizes.get(&crate::gallery::PREVIEW_TEXTURE).copied();
                     p.update(screen, size);
@@ -2365,7 +2368,7 @@ impl Frontend {
             return;
         }
         // The keyboard's `+0x44` (`fe_keyboard_input`) takes every button.
-        if let (Kind::Keyboard(kb, _), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
+        if let (Kind::Keyboard(kb, ..), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
             let (sound, done) = kb.input(ctx, screen, input);
             self.core.sounds.extend(sound);
             if let keyboard::Done::Close(_) = done {
@@ -2378,7 +2381,7 @@ impl Frontend {
         }
         // The reward viewer's `+0x44` (`fe_preview_input`, `0x1D2038`):
         // Triangle closes it (sound 3, `uistack_close_top(…, 1)`).
-        if let (Kind::Preview(p), Some(screen)) = (&s.kind, s.screens.first_mut())
+        if let (Kind::Preview(p, _), Some(screen)) = (&s.kind, s.screens.first_mut())
             && p.input(screen, input)
         {
             self.core.sounds.push(3);
@@ -2392,15 +2395,19 @@ impl Frontend {
             self.core.pictures.append(&mut g.pictures);
             self.core.sounds.extend(sound);
             let kind = g.kind;
+            // The buy popup's and the viewer's pads: the gallery's player's
+            // (`fe_buypopup_new` `0x1CABF0`, `fe_preview_new` `0x1D1AE8`:
+            // `fe_custom_pads` of the `+0x44` their maker passes).
+            let pads = self.core.custom_pads(g.player);
             match out {
-                crate::gallery::GalleryOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false })),
+                crate::gallery::GalleryOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false, pads })),
                 // `fe_gallery_view` (`0x1D0440`): the videos to the movie
                 // player (not ported here); the others the reward viewer as
                 // a child.
                 crate::gallery::GalleryOut::View(index) => match g.list.get(index) {
                     Some(r) if kind != 6 && (3..=7).contains(&kind) => {
                         let p = crate::gallery::Preview::new(kind, r.clone());
-                        self.core.ops.push(Op::Child(Kind::Preview(Box::new(p))));
+                        self.core.ops.push(Op::Child(Kind::Preview(Box::new(p), pads)));
                     }
                     _ => self.core.requests.push(Request::ViewReward { kind, index }),
                 },
@@ -2589,8 +2596,13 @@ impl Core {
     /// the radio (`0x196BC8`), the shop (`0x198DF0`), the gallery
     /// (`0x1CEEE8`), the rooms (`0x1D26C0`, `0x1D37C8`, `0x1D42B0`,
     /// `0x1D4C10`), the cheat character select (`0x182290`); the rules
-    /// (`0x191398`) and the lodge (`0x1F3748`) player 0's; the profile screen (`0x18ECD8`) the pads it
-    /// is made with. None: every pad (0xF).
+    /// (`0x191398`), the lodge (`0x1F3748`) and its attributes
+    /// (`fe_buyattrib_new` `0x1F4770`) player 0's; the buy popup
+    /// (`0x1CABF0`) and the reward viewer (`0x1D1AE8`) their maker's
+    /// player's; the profile screen (`0x18ECD8`) and the keyboard
+    /// (`0x1CB078`) the pads they are made with. None: every pad (0xF; the
+    /// main menu's too, whose only `1 << pad` state, the multiplayer mode
+    /// popup, never opens).
     fn pad_mask(&self, kind: &Kind) -> Option<u8> {
         let pads = |player: u8| self.player_pads[usize::from(player).min(1)];
         Some(match kind {
@@ -2605,10 +2617,16 @@ impl Core {
             Kind::PeakRoom(p) => pads(p.player),
             Kind::TrophyRoom(t) => pads(t.player),
             Kind::CheatChar(c) => pads(c.player),
-            Kind::Rules { .. } | Kind::Lodge { .. } => pads(0),
+            Kind::Rules { .. } | Kind::Lodge { .. } | Kind::BuyAttrib(_) => pads(0),
             Kind::ProfileLoad(p) => p.pads,
+            Kind::BuyPopup { pads, .. } | Kind::Keyboard(_, _, pads) | Kind::Preview(_, pads) => *pads,
             _ => return None,
         })
+    }
+
+    /// `fe_custom_pads` (`0x1A1D08`): the pads player `player` chose with.
+    fn custom_pads(&self, player: u8) -> u8 {
+        self.player_pads[usize::from(player).min(1)]
     }
 
     /// `fe_flow_next` (`0x1A0868`) on this path: the state to show next by
@@ -2949,9 +2967,9 @@ impl Core {
                 // with `kT_KEYUserName` its static text), the state's
                 // player's.
                 memcard::Out::Keyboard(name) => {
-                    let player = if let Kind::ProfileLoad(p) = from { p.player } else { 0 };
+                    let (player, pads) = if let Kind::ProfileLoad(p) = from { (p.player, p.pads) } else { (0, 0xF) };
                     let label = ctx.strings.get(name_hash("kT_KEYUserName")).unwrap_or("");
-                    self.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::profile_name(&name, label)), player)));
+                    self.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::profile_name(&name, label)), player, pads)));
                 }
                 memcard::Out::Finish(choice) => match from {
                     // `fe_profileload_finish` (`0x18FB28`) by `+0x27C`: 1
@@ -3255,6 +3273,7 @@ impl Owner for FeOwner<'_> {
             self.core.pictures.append(&mut e.pictures);
             // The boards' folder opened (the view's mode 3) or left (4).
             let after = e.folder();
+            let pads = self.core.custom_pads(e.player);
             if after.1 > before.1 && charequip::Equip::is_boards(after.0) {
                 self.core.views.equip_boards(e.player, true);
             } else if after.1 < before.1 && charequip::Equip::is_boards(before.0) {
@@ -3278,7 +3297,7 @@ impl Owner for FeOwner<'_> {
                 }
                 // `fe_charequip_open_buy` (`0x19C820`): the buy popup as a
                 // child.
-                charequip::Done::Buy { name, price, money } => self.core.ops.push(Op::Child(Kind::BuyPopup { desc: Box::new(BuyDesc::item(&name, price, money)), yes: false })),
+                charequip::Done::Buy { name, price, money } => self.core.ops.push(Op::Child(Kind::BuyPopup { desc: Box::new(BuyDesc::item(&name, price, money)), yes: false, pads })),
                 charequip::Done::Stay => {}
             }
             if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
@@ -3627,7 +3646,7 @@ impl Owner for FeOwner<'_> {
             Kind::OptGame => crate::optscreens::game_answer(n),
             Kind::OptSound | Kind::OptHud => crate::optscreens::sound_answer(n),
             Kind::ResetOpts { .. } => crate::optscreens::reset_answer(n),
-            Kind::Preview(_) => crate::gallery::Preview::answer(n),
+            Kind::Preview(..) => crate::gallery::Preview::answer(n),
             // The career stats' (`0x1F5660`): chosen, 8 and 9 the thread;
             // else both.
             Kind::CareerStats(_) if n == 6 || (8..10).contains(&n) => 0x100,
@@ -3767,7 +3786,10 @@ impl FeOwner<'_> {
             // the sound object the playlist and puts the audio options in
             // its place (`fe_audioopt_new(…, player, may_buy)`).
             Kind::Radio(r) => match r.event(ctx, screen, element, event) {
-                RadioOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false })),
+                RadioOut::Buy(desc) => {
+                    let pads = self.core.custom_pads(r.player);
+                    self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false, pads }));
+                }
                 RadioOut::Close => {
                     let c = usize::from(r.character);
                     let rec = &mut self.core.records[c];
@@ -3832,7 +3854,7 @@ impl FeOwner<'_> {
             Kind::Lodge { .. } => self.lodge_event(screen, value, event),
             // `fe_buyattrib_event` (`0x1F4AD8`).
             Kind::BuyAttrib(b) => match b.event(event) {
-                lodge::Done::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc: Box::new(desc), yes: false })),
+                lodge::Done::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc: Box::new(desc), yes: false, pads: self.core.custom_pads(0) })),
                 lodge::Done::Sound(n) => self.core.sounds.push(n),
                 lodge::Done::Leave => {
                     let from = self.kind.clone();
@@ -3876,7 +3898,7 @@ impl FeOwner<'_> {
                         self.core.records[usize::from(character)].tricks = records;
                         self.core.requests.push(Request::Tricks { player, character, records, money });
                     }
-                    crate::ubertricks::UberOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false })),
+                    crate::ubertricks::UberOut::Buy(desc) => self.core.ops.push(Op::Child(Kind::BuyPopup { desc, yes: false, pads: self.core.custom_pads(player) })),
                     crate::ubertricks::UberOut::Refuse => self.core.sounds.push(4),
                     crate::ubertricks::UberOut::Back => {
                         let from = self.kind.clone();
@@ -3946,7 +3968,7 @@ impl FeOwner<'_> {
             Kind::Options(o) => {
                 let save = o.save;
                 match event {
-                    5 if hash == name_hash("6") => self.core.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::cheat_code()), 0))),
+                    5 if hash == name_hash("6") => self.core.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::cheat_code()), 0, 0xF))),
                     5 if hash == name_hash("8") => {
                         self.options_leave(screen);
                         if save {
@@ -4049,7 +4071,11 @@ impl FeOwner<'_> {
                 // name.
                 (true, 14) | (false, 8) => {
                     let name = self.core.slot_names[usize::from(player).min(1)].clone();
-                    self.core.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::nickname(&name)), player)));
+                    // Its pads (`fe_keyboard_new`'s last argument, `0x1CB078`):
+                    // the lodge's rider details pass their own (`0x1F4448`),
+                    // the character setup's every pad (0xF, `0x183780`).
+                    let pads = if lodge { self.core.custom_pads(player) } else { 0xF };
+                    self.core.ops.push(Op::Child(Kind::Keyboard(Box::new(Keyboard::nickname(&name)), player, pads)));
                 }
                 // The cheat characters, when one is owned: their select as a
                 // child (`fe_cheatchar_new(…, slot, character)`).
@@ -4210,7 +4236,7 @@ impl FeOwner<'_> {
                             outs.push(memcard::Out::Dialog(d));
                         }
                     }
-                    (0x16, Some(Kind::Keyboard(kb, player))) => {
+                    (0x16, Some(Kind::Keyboard(kb, player, _))) => {
                         if let Some(b) = memcard_base(self.kind) {
                             b.keyboard_closed();
                         }
@@ -4274,7 +4300,7 @@ impl FeOwner<'_> {
             Kind::UberTricks(u) => {
                 if code == 0x16 {
                     let (yes, cost) = match child {
-                        Some(Kind::BuyPopup { yes, desc }) => (*yes, desc.cost),
+                        Some(Kind::BuyPopup { yes, desc, .. }) => (*yes, desc.cost),
                         _ => (false, 0),
                     };
                     if u.bought(ctx, screen, yes, cost) {
@@ -4290,7 +4316,7 @@ impl FeOwner<'_> {
             // sound (6) or the refusal (4).
             Kind::Options(_) => {
                 if code == 0x16
-                    && let Some(Kind::Keyboard(kb, _)) = child
+                    && let Some(Kind::Keyboard(kb, ..)) = child
                     && kb.accepted
                 {
                     match crate::options::cheat_code(&kb.text) {
@@ -4344,7 +4370,7 @@ impl FeOwner<'_> {
                     self.core.views.setup_resume(*player);
                 }
                 if code == 0x16
-                    && let Some(Kind::Keyboard(kb, player)) = child
+                    && let Some(Kind::Keyboard(kb, player, _)) = child
                     && kb.accepted
                     && !kb.text.is_empty()
                 {
