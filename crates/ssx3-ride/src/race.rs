@@ -787,7 +787,8 @@ impl Race {
                 Control::Player => {
                     let (player, tricks) = pad(k);
                     sticks[k] = crate::board::pad_field(player.tuck - player.brake);
-                    let mut input = r.board.rider_rail_jump(player);
+                    let uber = r.tricks.uber_grind.is_some();
+                    let mut input = r.board.rider_rail_jump(player, uber);
                     // Boost works in the states that boost (in the air the
                     // button tweaks grabs; the Uber grind boosts each tick,
                     // `state_uber_grind`, off the rail too); down, the

@@ -715,6 +715,11 @@ pub struct Board {
     /// held from before starts the crouch, `rider_rail_jump`).
     snow_last: bool,
     ride_first: bool,
+    /// `Rider+0x360` for the press (1) and grind (7) states: the state
+    /// whose step last called `rider_rail_jump` without handing over (it
+    /// sets the word to 1), 0 for neither. Each state's entry clears the
+    /// word, so a rider seen in another state since has it 0 again.
+    jump_latch: u8,
     /// This step the crash state got up on the ground (`crash_phase_get_up`:
     /// state 0 and physics mode 0 set from the crash's own step): the
     /// ground's physics runs, the riding state's step (its aims, the
@@ -1441,6 +1446,7 @@ impl Board {
             turning: None,
             snow_last: false,
             ride_first: false,
+            jump_latch: 0,
             got_up: false,
             board_normal: Vec3::Z,
             board_normal_set: false,
@@ -4043,14 +4049,35 @@ impl Board {
     /// Whether this step is the riding state's (state 0): on the ground,
     /// not pressing, wobbling, on a rail, nor letting the jump go into a
     /// crouch or crouching for one.
-    /// The riding state's jump (`rider_rail_jump`, `0x1162C8`) for a pad
-    /// with `JumpPressed`: it hands over to the crouch (state 2) on the
-    /// press, or on `JumpHeld` only on the state's first step
-    /// (`Rider+0x360` still 0, which it sets on every step it doesn't).
-    /// A jump held on without either crouches nothing: the riding state
-    /// rides on, and its let-go jumps nothing; so it is taken off.
-    pub fn rider_rail_jump(&self, input: Input) -> Input {
+    /// The jump of the riding, press and grind states (`rider_rail_jump`,
+    /// `0x1162C8`, states 0, 1 and 7) for a pad with `JumpPressed`: it
+    /// hands over to the crouch (state 2) on the press, or on `JumpHeld`
+    /// only while `Rider+0x360` is 0 (each of the three states' entry
+    /// clears it; the call sets it to 1 on every step it doesn't hand
+    /// over). A jump held on without either crouches nothing: the state
+    /// goes on, and its let-go jumps nothing; so it is taken off. The
+    /// Uber grind (`uber`, state 12) doesn't call it.
+    pub fn rider_rail_jump(&mut self, input: Input, uber: bool) -> Input {
         let Some(pressed) = input.jump_pressed else { return input };
+        let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none() && self.wobble.is_none() && !uber;
+        // The state stepping: the press (on the snow or a rail) or the
+        // grind, neither crouching already (the jump held into it).
+        let state = if !free || self.jump_held || self.crouch_air || !self.grounded && self.rail.is_none() {
+            0
+        } else if self.press != 0 {
+            1
+        } else if self.rail.is_some() {
+            7
+        } else {
+            0
+        };
+        if state != 0 {
+            let first = self.jump_latch != state;
+            let hands_over = input.jump && (pressed || first);
+            self.jump_latch = if hands_over { 0 } else { state };
+            return if input.jump && !hands_over { Input { jump: false, ..input } } else { input };
+        }
+        self.jump_latch = 0;
         let first = !self.snow_last && !self.crouch_air;
         let riding = self.riding(&Input { jump: false, ..input }) && !self.crouch_air;
         if riding && input.jump && !pressed && !first { Input { jump: false, ..input } } else { input }
@@ -5130,13 +5157,43 @@ mod tests {
         let mut b = Board::fresh(Vec3::ZERO, Vec3::X);
         (b.grounded, b.snow_last) = (true, true);
         let held = Input { jump: true, jump_pressed: Some(false), ..Input::default() };
-        assert!(!b.rider_rail_jump(held).jump);
-        assert!(b.rider_rail_jump(Input { jump_pressed: Some(true), ..held }).jump);
-        assert!(b.rider_rail_jump(Input { jump_pressed: None, ..held }).jump);
+        assert!(!b.rider_rail_jump(held, false).jump);
+        assert!(b.rider_rail_jump(Input { jump_pressed: Some(true), ..held }, false).jump);
+        assert!(b.rider_rail_jump(Input { jump_pressed: None, ..held }, false).jump);
         b.snow_last = false;
-        assert!(b.rider_rail_jump(held).jump);
+        assert!(b.rider_rail_jump(held, false).jump);
         (b.snow_last, b.jump_held) = (true, true);
-        assert!(b.rider_rail_jump(held).jump);
+        assert!(b.rider_rail_jump(held, false).jump);
+    }
+
+    /// The press and grind states call `rider_rail_jump` too: the jump
+    /// held hands over on their first step (their entry clears
+    /// `Rider+0x360`), later only on a press.
+    #[test]
+    fn the_press_and_grind_crouch_on_the_press_or_their_first_step() {
+        let mut b = Board::fresh(Vec3::ZERO, Vec3::X);
+        b.grounded = true;
+        b.press = 1;
+        let held = Input { jump: true, jump_pressed: Some(false), ..Input::default() };
+        let free = Input { jump: false, jump_pressed: Some(false), ..Input::default() };
+        assert!(b.rider_rail_jump(held, false).jump);
+        assert!(!b.rider_rail_jump(free, false).jump);
+        assert!(!b.rider_rail_jump(held, false).jump);
+        assert!(b.rider_rail_jump(Input { jump_pressed: Some(true), ..held }, false).jump);
+        // The press ends into the riding state, then the rider presses
+        // again: a new entry.
+        b.press = 0;
+        b.snow_last = true;
+        let _ = b.rider_rail_jump(free, false);
+        b.press = 2;
+        assert!(b.rider_rail_jump(held, false).jump);
+        // The Uber grind doesn't call it.
+        b.press = 0;
+        b.rail = Some(Grind { rail: 0, s: 0.0, dir: Vec3::X, time: 0.0, tilt: 0.0, share: 0.0, yaw: 0.0, stance: 1, from_air: false });
+        let _ = b.rider_rail_jump(free, true);
+        assert!(b.rider_rail_jump(held, false).jump);
+        let _ = b.rider_rail_jump(free, false);
+        assert!(!b.rider_rail_jump(held, false).jump);
     }
 
     #[test]
