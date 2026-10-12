@@ -93,6 +93,6 @@ Development only: its files, `data\missions\<name>_<id>.pb`, are not on the disc
 
 ## For the port
 
-- **The replay channel's cap** (`replay_channel_new_run`): a channel holds 4,096 runs; the next new run holds the replay (`+0x610` = 1, the countdown `+0x614` = 180) and nothing more is recorded. `ssx3_ride::game_replay`'s channel grows without bound and nothing sets `held`, so a race of more than 4,096 changes of a player's pad word records on where the game stops. To port: the cap in `Channel::record`'s new run, setting the replay's `held` and countdown.
+- **The replay channel's cap** (`replay_channel_new_run`): a channel holds 4,096 runs; the next new run holds the replay (`+0x610` = 1, the countdown `+0x614` = 180) and nothing more is recorded. Ported 2026-10-12: `Channel::record` refuses a run past `RUNS_MAX` and `Replay::pad` then sets `held` and the countdown (the port's runs are of its own input, not the packed word, so where the cap falls can differ: `docs/deviations.md`, *Replays*).
 - `snapshot_restore`'s order (above) is what a replay's end or a frame's restore puts back; the port's replay restores its own state, so only the order of the `rand` state and the two gp words matters to it ([replays.md](replays.md)).
 - Nothing here touches `ssx3_ride::ai`, `ssx3_ride::pad` or `procon.rs`: the online events, the mission recorder and the trampolines aren't in the port, and need not be.

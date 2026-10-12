@@ -29,6 +29,13 @@ pub const CAMERAS: [u32; 9] = [0x5D, 0x0B, 0x3C, 0x3D, 0x3E, 0x5E, 0x5F, 0x60, 0
 /// A run's longest count: the entry's low 12 bits (`0x26CFD8`).
 const RUN_MAX: u16 = 0xFFF;
 
+/// A channel's most runs (`replay_channel_new_run`, `0x26CF50`): a new run
+/// past them stores nothing and holds the replay for [`HOLD_TICKS`].
+pub const RUNS_MAX: usize = 4096;
+
+/// The countdown a full channel sets (`0x26CF50`: `+0x614` = 180).
+const HOLD_TICKS: i32 = 180;
+
 /// One player's recorded pad words (`0x26CE90`–`0x26D200`): runs of equal
 /// words, each word (8 bytes) with its run's length in its low 12 bits
 /// (`player_make_input` leaves them clear). The port records its own
@@ -52,16 +59,21 @@ impl<T: Clone + PartialEq> Channel<T> {
     }
 
     /// `0x26CFD8`: a tick's word, the last run lengthened when it's the same
-    /// word and not yet 0xFFF long, else a new run (`0x26CF50`).
-    pub fn record(&mut self, word: T) {
+    /// word and not yet 0xFFF long, else a new run (`0x26CF50`), none past
+    /// [`RUNS_MAX`]: false then, and the caller holds the replay.
+    pub fn record(&mut self, word: T) -> bool {
         if let Some((n, last)) = self.runs.last_mut()
             && *last == word
             && *n < RUN_MAX
         {
             *n += 1;
-            return;
+            return true;
+        }
+        if self.runs.len() >= RUNS_MAX {
+            return false;
         }
         self.runs.push((1, word));
+        true
     }
 
     /// `0x26D148`: the next tick's word, none past the end (the caller's
@@ -344,8 +356,11 @@ impl<S, T: Clone + PartialEq + Default> Replay<S, T> {
         let c = self.channels.get_mut(k)?;
         match self.state {
             0 => {
-                if !self.finishing && !self.saved && !self.held {
-                    c.record(word.clone());
+                if !self.finishing && !self.saved && !self.held && !c.record(word.clone()) {
+                    // A full channel holds the replay (`+0x610` = 1, the
+                    // countdown `+0x614` = 180).
+                    self.held = true;
+                    self.countdown = HOLD_TICKS;
                 }
                 None
             }
@@ -1081,6 +1096,27 @@ mod tests {
             long.record(7);
         }
         assert_eq!(long.runs, vec![(0xFFF, 7), (1, 7)]);
+    }
+
+    /// A channel of 4,096 runs takes no new one and holds the replay: the
+    /// ticks counted on, nothing recorded, the countdown at 180.
+    #[test]
+    fn a_full_channel_holds_the_recording() {
+        let mut r = Replay::<i64, i32>::new();
+        let mut g = Count::default();
+        r.restart();
+        r.tick(&mut g, Buttons::default());
+        for t in 0..RUNS_MAX as i32 + 1 {
+            r.tick(&mut g, Buttons::default());
+            assert!(!r.held, "tick {t}");
+            r.pad(0, &(t % 2));
+        }
+        assert!(r.held);
+        assert_eq!((r.countdown, r.channels[0].runs.len()), (HOLD_TICKS, RUNS_MAX));
+        let last = r.last;
+        r.tick(&mut g, Buttons::default());
+        r.pad(0, &0);
+        assert_eq!((r.last, r.channels[0].len()), (last, RUNS_MAX as u32));
     }
 
     /// Recording from reset: 10, 11, 12, then a frame at tick 0 and every
