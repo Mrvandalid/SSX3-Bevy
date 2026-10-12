@@ -3961,8 +3961,13 @@ impl Board {
         self.set_ground_side();
         self.grounded = true;
         self.height = height;
-        // State 10's clean touchdown enters riding (`air_touchdown`).
+        // State 10's clean touchdown enters riding (`air_touchdown`), and
+        // so does the wobble's (state 3 in the air): every state but the
+        // Uber grind (0xC), the crouch (2) and an air press goes to riding
+        // (`0x13A5D0`), whatever its anim (Intimidator's rider 2 at 479,
+        // 30 ticks into the 47 of stumble 0x3A).
         self.finish = None;
+        self.wobble = None;
         ev.landed = Some(-into);
         ev.landing_puff = Some(PuffAsk { strength: speed, place: hit.point, normal: n });
     }
