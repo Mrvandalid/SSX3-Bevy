@@ -648,12 +648,21 @@ pub struct Clips {
 }
 
 /// A pose from the clips: the hips' translation (cm), each joint's rotation,
-/// and the board bones.
+/// and the board bones (none from a clip without the board's part, which
+/// doesn't write them: the model keeps what it had, `anim_blend`).
 #[derive(Clone)]
 struct Pose {
     hips: Vec3,
     rotations: Vec<Quat>,
-    board: BoardPose,
+    board: Option<BoardPose>,
+}
+
+/// Two board poses blended; one missing leaves the other's.
+fn blend_board(a: Option<BoardPose>, b: Option<BoardPose>, w: f32) -> Option<BoardPose> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.blend(&b, w)),
+        (a, b) => b.or(a),
+    }
 }
 
 /// The blender's values (`ssx3_ride::anim::blend`), as
@@ -675,7 +684,7 @@ impl ssx3_ride::anim::Slots for Pose {
         match i.cmp(&n) {
             std::cmp::Ordering::Less => self.rotations[i] = self.rotations[i].lerp(to.rotations.get(i).copied().unwrap_or(Quat::IDENTITY), f),
             std::cmp::Ordering::Equal => self.hips = self.hips.lerp(to.hips, f),
-            std::cmp::Ordering::Greater => self.board = self.board.blend(&to.board, f),
+            std::cmp::Ordering::Greater => self.board = blend_board(self.board, to.board, f),
         }
     }
 
@@ -684,8 +693,12 @@ impl ssx3_ride::anim::Slots for Pose {
         match i.cmp(&n) {
             std::cmp::Ordering::Less => self.rotations[i] = from.rotations.get(i).copied().unwrap_or(Quat::IDENTITY),
             std::cmp::Ordering::Equal => self.hips = from.hips,
-            std::cmp::Ordering::Greater => self.board = from.board,
+            std::cmp::Ordering::Greater => self.board = from.board.or(self.board),
         }
+    }
+
+    fn writes(&self, i: usize) -> bool {
+        i <= self.rotations.len() || self.board.is_some()
     }
 }
 
@@ -696,7 +709,7 @@ impl Pose {
         Pose {
             hips: self.hips.lerp(other.hips, w),
             rotations: self.rotations.iter().zip(&other.rotations).map(|(a, b)| a.lerp(*b, w)).collect(),
-            board: self.board.blend(&other.board, w),
+            board: blend_board(self.board, other.board, w),
         }
     }
 }
@@ -718,7 +731,9 @@ fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32, mirror: b
             Quat::from_xyzw(x, y, z, w)
         })
         .collect();
-    let board = BoardPose::from_values(bank.sample_part(clip, 1, frame).as_deref(), &rider.board_bind, mirror.then_some(&rider.board_mirror));
+    // A clip without the board's part (the gate's, crash 0x169's) leaves
+    // the board's bones as they were.
+    let board = bank.sample_part(clip, 1, frame).filter(|v| v.len() >= 12).map(|v| BoardPose::from_values(Some(&v), &rider.board_bind, mirror.then_some(&rider.board_mirror)));
     Some(Pose { hips: Vec3::new(v[0], v[1], v[2]) * rule(0).scale, rotations, board })
 }
 
@@ -741,7 +756,9 @@ fn rooted(mut pose: Pose, root: ssx3_ride::anim::Root) -> Pose {
         if let Some(r) = pose.rotations.first_mut() {
             *r = r0;
         }
-        pose.board.root = root.apply(pose.board.root.0, pose.board.root.1);
+        if let Some(b) = &mut pose.board {
+            b.root = root.apply(b.root.0, b.root.1);
+        }
     }
     pose
 }
@@ -849,8 +866,10 @@ pub fn animate(
         // the lean and the board's alignment cleared by its begin
         // (`rider_reset_for_run`, `0x123640`; `docs/code/nis.md`).
         if let Some(pose) = acting_pose(riding.as_deref(), index, rider) {
-            if let Some(mut b) = board {
-                *b = pose.board;
+            if let Some(mut b) = board
+                && let Some(p) = pose.board
+            {
+                *b = p;
             }
             for (i, &joint) in rider.joints.iter().enumerate() {
                 let Ok(mut t) = joints.get_mut(joint) else { continue };
@@ -862,13 +881,13 @@ pub fn animate(
             continue;
         }
         use ssx3_ride::anim::Instance;
-        let at = |clip: usize, time: f32, looping: bool| frame_at(&bank, clip, time, looping).and_then(|f| clip_pose(&bank, rider, clip, f, lean.mirror));
+        let at = |clip: usize, time: f32, looping: bool, mirror: bool| frame_at(&bank, clip, time, looping).and_then(|f| clip_pose(&bank, rider, clip, f, mirror));
         let spine = &rider.masks[ssx3_ride::pose::BoneMask::Spine.index().unwrap_or(0)][..];
         let mut xs = Vec::new();
         // Layer 0: a wound-up punch's or held block's hold, over the spine
         // and arms.
         if let Some((clip, time, w)) = lean.fight[1]
-            && let Some(pose) = at(clip, time, true)
+            && let Some(pose) = at(clip, time, true, lean.fight_mirror[1])
         {
             xs.push(Instance { layer: 0, weight: w, pose, mask: Some(spine) });
         }
@@ -881,8 +900,10 @@ pub fn animate(
                 xs.push(Instance { layer: 1, weight: o.weight, pose: rooted(pose, o.root), mask: None });
             }
         }
-        for &(clip, time, w) in lean.fight[..1].iter().chain(&lean.fight_faded).flatten() {
-            if let Some(pose) = at(clip, time, false) {
+        // Each with the mirror flag it started with (`anim_start_clip`).
+        let mirrors = [lean.fight_mirror[0], lean.fight_faded_mirror[0], lean.fight_faded_mirror[1]];
+        for (&(clip, time, w), &mirror) in lean.fight[..1].iter().chain(&lean.fight_faded).zip(&mirrors).filter_map(|(x, m)| x.as_ref().map(|x| (x, m))) {
+            if let Some(pose) = at(clip, time, false, mirror) {
                 xs.push(Instance { layer: 1, weight: w, pose, mask: Some(spine) });
             }
         }
@@ -900,8 +921,10 @@ pub fn animate(
         }
         let pose = ssx3_ride::anim::blend(&xs).or_else(|| clips.as_deref().and_then(|c| playing_pose(&bank, rider, &c.current, &lean)));
         let Some(pose) = pose else { continue };
-        if let Some(mut b) = board {
-            *b = pose.board;
+        if let Some(mut b) = board
+            && let Some(p) = pose.board
+        {
+            *b = p;
         }
         for (i, &joint) in rider.joints.iter().enumerate() {
             let Ok(mut t) = joints.get_mut(joint) else { continue };
@@ -934,7 +957,7 @@ pub fn pose_layer2(bank: &afl::Bank, rider: &Rider, clips: &ssx3_ride::anim::Cli
             t.translation = pose.hips;
         }
     }
-    Some(pose.board)
+    Some(pose.board.unwrap_or(BoardPose { root: rider.board_bind[0], child: rider.board_bind[1] }))
 }
 
 /// The pose of a racer acting in a cinematic with a clip of its script's
