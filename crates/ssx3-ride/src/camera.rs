@@ -1432,12 +1432,13 @@ struct Bounded {
 impl Bounded {
     /// Made and reset on the target (`cam_bounded_reset`, `0x174520`): the
     /// action's numbers copied, the base's reset ([`Self::stand_back`])
-    /// places the camera, which the bound then places (a line bound
-    /// projects from it).
+    /// places the camera and ends with the class's compute (slot `+0x28`
+    /// through the algorithm's vtable at `+0x10`: `0x45C078`'s
+    /// `cam_bounded_update` `0x174270`, read 2026-10-12), the look-at and
+    /// the bound's placing (a line bound projects from the stand-back).
     fn new(bound: camtrig::Bound, t: &Target) -> Self {
-        let look = Self::look_at(&bound, t);
-        let mut b = Bounded { eye: Self::stand_back(&bound, t), look, bound: Box::new(bound) };
-        b.place();
+        let mut b = Bounded { eye: Self::stand_back(&bound, t), look: Vec3::ZERO, bound: Box::new(bound) };
+        b.step(t);
         b
     }
 
