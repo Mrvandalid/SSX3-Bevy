@@ -2377,6 +2377,16 @@ impl Tricks {
         landing
     }
 
+    /// Whether this step's grind state starts an Uber grind
+    /// (`rail_uber_check`, its step 4: grinding, a single trick button with
+    /// the trick level's timer running and Ubers allowed), which hands over
+    /// before the boost, the reaction and the glances (step 5).
+    pub fn uber_starts(&self, board: &Board, input: &Input, tricks: &TrickInput) -> bool {
+        let free = board.crash.is_none() && board.gate.is_none() && board.reset.is_none() && board.stall.is_none() && board.finish.is_none();
+        let grinding = free && board.rail.is_some() && !input.jump && !board.jump_held && self.press.is_none();
+        grinding && self.uber_grind.is_none() && self.level_timer > 0.0 && self.rules.uber & 2 != 0 && grab_index(tricks.grabs).is_some_and(|i| i < 4)
+    }
+
     /// Whether this step's riding or grind state starts a press
     /// (`rider_board_press`): the press stick off centre, not while a rail
     /// spin plays short of its marker 0.

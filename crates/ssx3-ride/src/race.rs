@@ -888,7 +888,9 @@ impl Race {
             // Uber grind catches with its own stance.
             r.board.uber_grind = r.tricks.uber_grind.is_some();
             let caught = r.board.state_catch(world, &quantized);
-            let caught_now = r.board.caught_now;
+            // Likewise the grind state's step that starts an Uber grind
+            // (`rail_uber_check`, before its boost, reaction and glances).
+            let caught_now = r.board.caught_now || r.tricks.uber_starts(&r.board, &quantized, &trick_input.pad_fields());
             catches.push(caught);
             // Punches and blocks (`rider_attack`): late in the riding
             // state's input step, before its reaction and glances (not once

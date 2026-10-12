@@ -4090,7 +4090,9 @@ impl Board {
             return false;
         }
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        let grinding = (self.rail.is_some() || self.grind_waiting()) && !input.jump && self.wobble.is_none();
+        // The crouch's step letting the jump go (the ollie off the rail)
+        // is still the crouch state's: no glances (Peak 1 at 1754).
+        let grinding = (self.rail.is_some() || self.grind_waiting()) && !input.jump && !self.rail_crouch && self.wobble.is_none();
         free && (grinding || (self.rail.is_none() && self.grounded && self.press != 0)) || self.riding(input)
     }
 
