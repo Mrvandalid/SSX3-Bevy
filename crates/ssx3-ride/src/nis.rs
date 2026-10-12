@@ -524,6 +524,9 @@ pub struct Fade {
     pub hold: f32,
     pub fade_out: f32,
     pub white: bool,
+    /// `+0x40`: the pause count (`transition_pause` `0x2E4360`); the clock
+    /// holds while it isn't 0.
+    pub pauses: i32,
 }
 
 impl Fade {
@@ -551,15 +554,17 @@ impl Fade {
 /// (`gp−0x480C`).
 const FRAME: f32 = 1.0 / 60.0;
 
-/// The letterbox (`cCutSceneTransitionMan`): how far in (0 none, 1 the
-/// bars' full height), easing over `duration` seconds toward `target`.
+/// The letterbox (`cCutSceneTransitionMan`; effects-2.md, *Its small
+/// methods*): how far in (0 none, 1 the bars' full height); its state
+/// (`+0x10`: 0 off, 1 in, 2 easing back, 3 easing in), progress and
+/// duration (s, `+0x14`, `+0x18`) and pause count (`+0x1C`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Letterbox {
     pub amount: f32,
-    from: f32,
-    target: f32,
-    t: f32,
+    state: u8,
+    progress: f32,
     duration: f32,
+    pauses: i32,
 }
 
 impl Letterbox {
@@ -591,36 +596,89 @@ impl Letterbox {
         1.0 + (Self::HEIGHT - 1.0) * self.amount
     }
 
-    /// Easing in (`cutscene_trans_start_out`, `0x2EA3E0`) or out
-    /// (`0x2EA4A8`) over `seconds`, from where it is.
+    /// Easing in (`cutscene_trans_start_out`, `0x2EA3E0`) for a `target`
+    /// above 0, else back (`cutscene_trans_start_back`, `0x2EA4A8`), over
+    /// `seconds`.
     fn ease(&mut self, target: f32, seconds: f32) {
-        self.from = self.amount;
-        self.target = target;
-        self.t = 0.0;
+        if target > 0.0 { self.start_out(seconds) } else { self.start_back(seconds) }
+    }
+
+    /// The progress kept at its share of the old duration, or turned round
+    /// ((1 − p / old) × new) when the way changes.
+    fn rescale(&mut self, seconds: f32, turn: bool) {
+        let share = if self.duration != 0.0 { self.progress / self.duration } else { 0.0 };
         self.duration = seconds;
+        self.progress = if turn { (1.0 - share) * seconds } else { share * seconds };
     }
 
-    /// Off at once (`0x2EA548`).
+    /// `cutscene_trans_start_out` (`0x2EA3E0`): from off, from where it is
+    /// (the targets taken) with the progress 0; easing back, turned round;
+    /// easing in, rescaled; in, nothing.
+    fn start_out(&mut self, seconds: f32) {
+        match self.state {
+            1 => return,
+            0 => (self.duration, self.progress) = (seconds, 0.0),
+            2 => self.rescale(seconds, true),
+            _ => self.rescale(seconds, false),
+        }
+        self.state = 3;
+    }
+
+    /// `cutscene_trans_start_back` (`0x2EA4A8`): from in, the progress 0;
+    /// easing back, rescaled; easing in, turned round; off, nothing.
+    fn start_back(&mut self, seconds: f32) {
+        match self.state {
+            0 => return,
+            1 => (self.duration, self.progress) = (seconds, 0.0),
+            3 => self.rescale(seconds, true),
+            _ => self.rescale(seconds, false),
+        }
+        self.state = 2;
+    }
+
+    /// Off at once (`cutscene_trans_off`, `0x2EA548`).
     fn off(&mut self) {
-        *self = Letterbox::default();
+        if self.state != 0 {
+            (self.state, self.amount) = (0, 0.0);
+        }
     }
 
-    /// In at once (`0x2EA588`: the targets set, state 1).
+    /// In at once (`cutscene_trans_on`, `0x2EA588`: the targets set from
+    /// off, state 1).
     fn on(&mut self) {
-        *self = Letterbox { amount: 1.0, target: 1.0, ..Letterbox::default() };
+        (self.state, self.amount) = (1, 1.0);
     }
 
-    /// `cutscene_trans_tick` (`0x2EA628`): linear by 1/60 a tick.
+    /// In or coming in (states 1 and 3) and not none.
+    pub fn is_in(&self) -> bool {
+        self.amount > 0.0 && matches!(self.state, 1 | 3)
+    }
+
+    /// `cutscene_trans_pause` (`0x2EA5E0`): while easing the count is
+    /// cleared; at rest it goes up with `on`, down (not below 0) without.
+    fn pause(&mut self, on: bool) {
+        if matches!(self.state, 2 | 3) {
+            self.pauses = 0;
+        } else if on {
+            self.pauses += 1;
+        } else if self.pauses > 0 {
+            self.pauses -= 1;
+        }
+    }
+
+    /// `cutscene_trans_tick` (`0x2EA628`): unpaused and easing, the progress
+    /// on by 1/60; past the duration in (`cutscene_trans_on`) or off
+    /// (`cutscene_trans_off`), else the window that share of the way.
     fn tick(&mut self) {
-        if self.duration <= 0.0 {
+        if self.pauses != 0 || !matches!(self.state, 2 | 3) {
             return;
         }
-        self.t += FRAME;
-        if self.t > self.duration {
-            self.amount = self.target;
-            self.duration = 0.0;
+        self.progress += FRAME;
+        if self.duration < self.progress {
+            if self.state == 2 { self.off() } else { self.on() }
         } else {
-            self.amount = self.from + (self.target - self.from) * (self.t / self.duration);
+            let f = self.progress / self.duration;
+            self.amount = if self.state == 2 { 1.0 - f } else { f };
         }
     }
 }
@@ -1312,7 +1370,7 @@ impl Nis {
         p.start_frames = 0;
         if tr.lasts() && tr.kind != 7 && tr.kind != 0 && tr.kind <= 6 {
             fade_in = f32::from(tr.fade_in) * FRAME;
-            self.fade = Some(Fade { t: 0.0, fade_in, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1 });
+            self.fade = Some(Fade { t: 0.0, fade_in, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1, pauses: 0 });
             p.start_frames = i32::from(tr.fade_in) + i32::from(tr.hold);
             if p.start_frames > 0 {
                 now = false;
@@ -1409,7 +1467,7 @@ impl Nis {
             return;
         }
         self.video.playing = true;
-        self.video.letterbox_was = self.letterbox.amount > 0.0 && self.letterbox.target > 0.0;
+        self.video.letterbox_was = self.letterbox.is_in();
         self.letterbox.off();
         self.out.push(Output::Movie(MovieCall::Play));
     }
@@ -1555,7 +1613,7 @@ impl Nis {
         // transition stopped first), which the player doesn't wait on.
         if let Some(e) = p.queue.first().filter(|e| is_movie(e.situation)) {
             if let Some(r) = movie_record(e.situation, self.anamorphic).filter(|r| r.end_secs > 0.0 && r.end_kind != 7) {
-                self.fade = Some(Fade { t: 0.0, fade_in: 0.0, hold: 0.0, fade_out: r.end_secs, white: r.end_white });
+                self.fade = Some(Fade { t: 0.0, fade_in: 0.0, hold: 0.0, fade_out: r.end_secs, white: r.end_white, pauses: 0 });
                 self.players[ch].start_frames = 0;
             }
             return self.players[ch].start_wait;
@@ -1567,7 +1625,7 @@ impl Nis {
         if tr.kind == 0 || tr.kind > 6 {
             return false;
         }
-        self.fade = Some(Fade { t: 0.0, fade_in: f32::from(tr.fade_in) * FRAME, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1 });
+        self.fade = Some(Fade { t: 0.0, fade_in: f32::from(tr.fade_in) * FRAME, hold: f32::from(tr.hold) * FRAME, fade_out: f32::from(tr.fade_out) * FRAME, white: tr.colour == 1, pauses: 0 });
         let p = &mut self.players[ch];
         p.start_frames = i32::from(tr.fade_in) + i32::from(tr.hold);
         if p.start_frames > 0 {
@@ -1649,6 +1707,7 @@ impl Nis {
             } else if let Some(s) = p.seq.as_mut() {
                 s.hold += 1;
             }
+            self.present_pause(true);
         } else {
             if was < 1 {
                 return;
@@ -1662,6 +1721,18 @@ impl Nis {
             } else if let Some(s) = p.seq.as_mut() {
                 s.hold = (s.hold - 1).max(0);
             }
+            self.present_pause(false);
+        }
+    }
+
+    /// A presenting player's pause (`nis_player_pause` with `+0x04`): the
+    /// letterbox's (`cutscene_trans_pause`) and the view's running
+    /// transition's (`transition_pause` `0x2E4360`: up with `on`, down not
+    /// below 0).
+    fn present_pause(&mut self, on: bool) {
+        self.letterbox.pause(on);
+        if let Some(f) = self.fade.as_mut() {
+            f.pauses = if on { f.pauses + 1 } else { (f.pauses - 1).max(0) };
         }
     }
 
@@ -1691,7 +1762,7 @@ impl Nis {
     /// unless the debounce runs; and the screen's transition and the
     /// letterbox (their own groups' ticks).
     pub fn tick(&mut self, lib: &Library, roles: &[u32; 21], clock: &mut Rand, skip: bool, places: &dyn Places) {
-        if let Some(f) = self.fade.as_mut() {
+        if let Some(f) = self.fade.as_mut().filter(|f| f.pauses == 0) {
             f.t += FRAME;
             if f.done() {
                 self.fade = None;
@@ -2481,6 +2552,37 @@ mod tests {
         assert_eq!(view.look, Vec3::new(10.0, 40.0, 80.0));
         assert!((view.fov - 35.0 * DEG).abs() < 1e-6);
         assert!(compute(2, &CameraExt::parse(&ext).unwrap(), &cam, &v, None).is_none());
+    }
+
+    /// `cCutSceneTransitionMan`: started back while easing in, the
+    /// progress turns round, so the bars go back from where they were; a
+    /// pause taken at rest holds the next ease, one taken while easing is
+    /// cleared.
+    #[test]
+    fn the_letterbox_turns_round_and_keeps_its_pauses() {
+        let mut l = Letterbox::default();
+        l.start_out(0.5);
+        for _ in 0..15 {
+            l.tick();
+        }
+        assert!((l.amount - 0.5).abs() < 1e-5);
+        l.start_back(1.0);
+        assert!((l.progress - 0.5).abs() < 1e-5);
+        l.tick();
+        assert!((l.amount - (0.5 - FRAME)).abs() < 1e-5);
+        l.pause(true);
+        assert_eq!(l.pauses, 0);
+        for _ in 0..40 {
+            l.tick();
+        }
+        assert_eq!((l.state, l.amount), (0, 0.0));
+        l.pause(true);
+        l.start_out(0.5);
+        l.tick();
+        assert_eq!(l.amount, 0.0);
+        l.pause(false);
+        l.tick();
+        assert!(l.amount > 0.0);
     }
 
     #[test]
