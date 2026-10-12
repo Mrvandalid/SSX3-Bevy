@@ -426,7 +426,7 @@ fn points_now(ride: &crate::ride::Ride, characters: &[String]) -> Option<ssx3_hu
     let you = ride.race.racers.first()?;
     let n = e.slots();
     let bonus = if e.heat == 2 { e.rows[0][0] } else { 0 };
-    Some(ssx3_hud::Points { score: you.tricks.score as i32, bonus, results: e.results[..n].to_vec(), order: e.order[..n].to_vec(), slot: 0, name: characters.get(you.board.character).cloned().unwrap_or_default() })
+    Some(ssx3_hud::Points { score: you.tricks.score, bonus, results: e.results[..n].to_vec(), order: e.order[..n].to_vec(), slot: 0, name: characters.get(you.board.character).cloned().unwrap_or_default() })
 }
 
 /// The `GameModeMan`'s `+0x7C` when its `+0x8C` is set: a points
@@ -460,7 +460,7 @@ fn race_now(race: &ssx3_ride::race::Race, event_type: u8, points: Option<ssx3_hu
 fn player_now(race: &ssx3_ride::race::Race, k: usize, points: Option<ssx3_hud::Points>) -> ssx3_hud::Player {
     let ticks = |s: f32| (s * 60.0).round() as i32;
     let you = &race.racers[k];
-    ssx3_hud::Player { place: you.place, finished: you.finished.map(ticks), time_up: you.dnf, speed: you.board.speed(), switch: you.board.switch, points, score: you.tricks.score as i32 }
+    ssx3_hud::Player { place: you.place, finished: you.finished.map(ticks), time_up: you.dnf, speed: you.board.speed(), switch: you.board.switch, points, score: you.tricks.score }
 }
 
 /// What `trick_hud_tick` (`0x117FE0`) reads of the player's rider: the
@@ -679,11 +679,11 @@ pub fn tick(
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
     let finished = if replaying { Vec::new() } else { ride.last.finished.clone() };
     let riding: Vec<bool> = race.racers.iter().map(|r| r.finished.is_none()).collect();
-    let scores: Vec<(u32, bool)> = race.racers.iter().map(|r| (r.tricks.score, r.dnf)).collect();
+    let scores: Vec<(i32, bool)> = race.racers.iter().map(|r| (r.tricks.score, r.dnf)).collect();
     // What a rider still on the course would be given in the final
     // (`rider_projected_score`): its score, the course's length and its
     // distance left.
-    let projected: Vec<i32> = race.racers.iter().map(|r| ssx3_ride::event::projected_score(r.tricks.score as i32, r.length, r.tracking.left)).collect();
+    let projected: Vec<i32> = race.racers.iter().map(|r| ssx3_ride::event::projected_score(r.tricks.score, r.length, r.tracking.left)).collect();
     let mut trick_results = Vec::new();
     let mut meter = None;
     let you = ride.race.racers.first().map_or(4, |r| r.board.character);
@@ -697,7 +697,7 @@ pub fn tick(
         for &k in &finished {
             let (score, dnf) = scores[k];
             // World Circuit's freestyle difficulty drifts by `k`'s place.
-            let drift = t.event.result(k, score as i32, dnf, over, &riding, |j| projected[j]);
+            let drift = t.event.result(k, score, dnf, over, &riding, |j| projected[j]);
             career.drift(&player_name, you, 0, drift);
             trick_results.push((k, t.event.results[k]));
             // Once the race is over every path of `score_results` ends

@@ -67,10 +67,10 @@ impl Challenge {
         let Some(you) = race.racers.first() else { return false };
         self.taken = true;
         if self.event.handler == 6 {
-            let scores: Vec<(i32, bool)> = race.racers.iter().enumerate().map(|(k, r)| (if r.finished.is_none() { projected.get(k).copied().unwrap_or(0) } else { r.tricks.score as i32 }, r.dnf)).collect();
+            let scores: Vec<(i32, bool)> = race.racers.iter().enumerate().map(|(k, r)| (if r.finished.is_none() { projected.get(k).copied().unwrap_or(0) } else { r.tricks.score }, r.dnf)).collect();
             self.event.rival_results(&scores);
         } else {
-            let value = if self.event.handler == 4 { (you.finished.unwrap_or(0.0) * 60.0).round() as i32 } else { you.tricks.score as i32 };
+            let value = if self.event.handler == 4 { (you.finished.unwrap_or(0.0) * 60.0).round() as i32 } else { you.tricks.score };
             self.event.result(&self.table, value, you.dnf);
         }
         true
@@ -82,7 +82,7 @@ impl Challenge {
     pub(crate) fn checkpoint(&mut self, race: &mut ssx3_ride::race::Race, event: i32) -> Option<Split> {
         let elapsed = (race.clock.max(0.0) * 60.0).round() as i32;
         let you = race.racers.first_mut()?;
-        let split = self.event.checkpoint(&self.table, event, elapsed, you.tricks.score as i32)?;
+        let split = self.event.checkpoint(&self.table, event, elapsed, you.tricks.score)?;
         you.tricks.split(split);
         Some(split)
     }

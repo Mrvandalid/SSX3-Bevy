@@ -689,7 +689,9 @@ pub struct Tricks {
     pub stall: Option<StallPiece>,
     /// The last ten tricks landed, for the repeat penalty.
     history: std::collections::VecDeque<Descriptor>,
-    pub score: u32,
+    /// The run's score (`trick+0x198`), an int as the game keeps it, its
+    /// sums wrapping as `addu`'s do.
+    pub score: i32,
     /// The base the run score follows (`trick+0x1C8`, [`Tricks::set_base`]).
     base: i32,
     /// The points of sequences cut short by a reset (`trick+0x1A4`,
@@ -761,6 +763,14 @@ pub struct PressPiece {
     bonus: u32,
     pub spin: f32,
     on_rail: bool,
+}
+
+impl PressPiece {
+    /// What the press has added to the accumulator (`trick+0x14`): its
+    /// time at 0.01 a second (`0x1199F8`) and its pivots' spin.
+    fn acc(&self) -> f32 {
+        self.time * PRESS_ACC + self.spin.abs() * SPIN_ACC
+    }
 }
 
 /// An Uber grind (state 0xC, `state_uber_grind`, `0x136508`;
@@ -1189,12 +1199,7 @@ impl Tricks {
             if let Some(off) = &mut board.rail_off {
                 off.1 = piece.anim;
             }
-            let acc = piece.acc();
-            let base = points_of(acc);
-            let points = base - base % 10 + piece.bonus + points_of(std::mem::take(&mut self.extra));
-            self.score += points;
-            self.combo_add(base);
-            self.meter_add(acc, gain::TRICK);
+            let (points, _) = self.pay_piece(piece.acc(), piece.bonus);
             self.rail_to = true;
             let name = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched).name();
             landing = Some(Landing::Clean(points, name));
@@ -1617,7 +1622,7 @@ impl Tricks {
     fn combo_end(&mut self) -> Option<Landing> {
         let (tricks, pot) = self.combo;
         let paid = (tricks > 1 && pot > 0).then(|| {
-            self.score += pot;
+            self.score = self.score.wrapping_add(pot as i32);
             // The longest combo paid, for the results (`+0x184`).
             self.stats.best_combo = self.stats.best_combo.max(tricks);
             // Its message, 1.5 s, and the pop.
@@ -1902,11 +1907,13 @@ impl Tricks {
                 self.posts.push(Post::Show { id: msg::NAMED_COMBO, duration: 1.5, points: named as i32, value: 0 });
                 self.posts.push(Post::Sound(TrickSound::NamedCombo));
             }
-            // `trick_repeats` (`0x1190F0`): with a handplant (`trick+0x7C`)
-            // or an Uber grind (`+0x70`) in the sequence none are counted and
-            // the jump goes unrecorded; with the second grab field 1 or the
-            // named rotation 1 none are counted, but it is recorded.
-            if stall.is_some() || self.uber_grind.is_some() {
+            // `trick_repeats` (`0x1190F0`): with a late rotation
+            // (`trick+0x08`, set by `trick_air_start` `0x119C98`), a
+            // handplant (`+0x7C`) or an Uber grind (`+0x70`) in the sequence
+            // none are counted and the jump goes unrecorded; with the second
+            // grab field 1 or the named rotation 1 none are counted, but it
+            // is recorded.
+            if self.late || stall.is_some() || self.uber_grind.is_some() {
                 self.named.push(*d);
             } else {
                 let [w0, w1] = d.0;
@@ -1931,7 +1938,7 @@ impl Tricks {
             self.show(if repeats > 0 { msg::LANDED_REPEAT } else { msg::LANDED }, 2.5, points as i32, rating(base));
             self.show(msg::POP, 0.7, points as i32, 0);
         }
-        self.score += points;
+        self.score = self.score.wrapping_add(points as i32);
         self.combo_add(base / (repeats + 1));
         // The jump's Ubers to the sound object, then into the total.
         if scoring {
@@ -1966,6 +1973,34 @@ impl Tricks {
         let gain = self.acc / (repeats + 1) as f32;
         self.meter_add(gain, gain::TRICK);
         (Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name())), gain)
+    }
+
+    /// `trick_sequence_end` (`0x11A228`) for a sequence that ends in a
+    /// rail, a press or an Uber grind (from `trick_takeoff_end`, the press's
+    /// end, `trick_uber_grind_end`): with the rail kind, the press or the
+    /// Uber grind set in it, `trick_repeats` counts none and records
+    /// nothing, and no named combination matches. The jump's messages
+    /// taken off; the points, round to tens of the accumulator × 10,000 ×
+    /// the multiplier (`+0x18`) × the points scale, plus the bonus
+    /// (`+0x1C`) and the milestones; with points so far, the landing's
+    /// message (0x23, 2.5 s) and the pop, the run's statistics; the score,
+    /// the combo and the meter gain it. The points and the points so far.
+    fn pay_piece(&mut self, acc: f32, milestones: u32) -> (u32, u32) {
+        self.posts.extend([1, 2, 4].into_iter().chain(msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
+        let base = self.points_so_far(acc);
+        let extra = points_of(std::mem::take(&mut self.extra));
+        let points = points_of(self.scale() * self.multiplier.max(1.0) * acc) + milestones + extra;
+        if base > 0 {
+            self.show(msg::LANDED, 2.5, points as i32, rating(base));
+            self.show(msg::POP, 0.7, points as i32, 0);
+            self.stats.grab_time = crate::fpu::add(self.stats.grab_time, self.held_total);
+            self.stats.sequences += 1;
+            self.stats.bonus_points += extra;
+        }
+        self.score = self.score.wrapping_add(points as i32);
+        self.combo_add(base);
+        self.meter_add(acc, gain::TRICK);
+        (points, base)
     }
 
     /// A step of an Uber grind (`state_uber_grind`, `0x136508`): started on a
@@ -2122,11 +2157,7 @@ impl Tricks {
                 piece.paid = piece.dist;
                 piece.spin = 0.0;
             }
-            let base_points = points_of(acc);
-            let points = base_points - base_points % 10 + bonus + points_of(std::mem::take(&mut self.extra));
-            self.score += points;
-            self.combo_add(base_points);
-            self.meter_add(acc, gain::TRICK);
+            let (points, base_points) = self.pay_piece(acc, bonus);
             // `trick_uber_grind_end` (`0x119958`): an Uber and an Uber
             // grind more (`+0x54`, `+0x74`), which its `trick_sequence_end`
             // adds to the run's (`+0x114`, `+0x11C`) when it scores.
@@ -2463,12 +2494,7 @@ impl Tricks {
     /// after which the jump's name starts "Nose/Tail Press To").
     fn press_end(&mut self, board: &Board, takeoff: bool) -> Option<Landing> {
         let piece = self.press_piece.take()?;
-        let acc = piece.time * PRESS_ACC + piece.spin.abs() * SPIN_ACC;
-        let base = points_of(acc);
-        let points = base - base % 10 + piece.bonus;
-        self.score += points;
-        self.combo_add(base);
-        self.meter_add(acc, gain::TRICK);
+        let (points, _) = self.pay_piece(piece.acc(), piece.bonus);
         if takeoff {
             self.press_to = piece.kind;
         }
@@ -2548,7 +2574,15 @@ impl Tricks {
     /// points so far (`0x117948`), its bonus (`trick+0x1C`, `0x117908`) and
     /// milestones (`+0x84`).
     pub fn hud_points(&self) -> (u32, u32, u32) {
-        (self.points_so_far(self.acc), points_of(self.extra), self.bonus)
+        let milestones = self.bonus + self.rail.map_or(0, |r| r.bonus) + self.press_piece.map_or(0, |p| p.bonus) + self.uber_grind.map_or(0, |u| u.carried_bonus);
+        (self.points_so_far(self.sequence_acc()), points_of(self.extra), milestones)
+    }
+
+    /// The accumulator as the game holds it (`trick+0x14`): the port keeps
+    /// a rail's, a press's and an Uber grind's shares in their pieces until
+    /// they're paid, and the jump's in [`Tricks::acc`].
+    pub fn sequence_acc(&self) -> f32 {
+        self.acc + self.rail.map_or(0.0, |r| r.acc()) + self.press_piece.map_or(0.0, |p| p.acc()) + self.uber_grind.map_or(0.0, |u| u.carried + u.held * UBER_GRIND_ACC)
     }
 
     /// The combo (`trick+0x9C`, `+0xA0`, `+0xA4`): tricks, pot and timer.
@@ -2716,7 +2750,7 @@ impl Tricks {
         let points = (value * self.scale() + 0.5) as i32;
         self.show(msg::LANDED, 2.5, points, 0);
         self.show(msg::POP, 0.7, points, 0);
-        self.score = self.score.saturating_add_signed(points);
+        self.score = self.score.wrapping_add(points);
         self.posts.push(Post::Sound(TrickSound::Effect { kind: 3, amount: 1.0 }));
     }
 
@@ -2785,10 +2819,9 @@ impl Tricks {
     /// `trick_set_base` (`0x117520`, the cheats' starting points, the
     /// bragging rights' start in a hole): the run score moves with the new
     /// base (`+0x198` += base − `+0x1C8`); the base kept (`+0x1C8`), which
-    /// `trick_stats_reset` (`0x1175B8`) puts the score back to. The game's
-    /// run score is an int; the port's is held at 0 below it.
+    /// `trick_stats_reset` (`0x1175B8`) puts the score back to.
     pub fn set_base(&mut self, base: i32) {
-        self.score = self.score.saturating_add_signed(base - self.base);
+        self.score = self.score.wrapping_add(base.wrapping_sub(self.base));
         self.base = base;
     }
 

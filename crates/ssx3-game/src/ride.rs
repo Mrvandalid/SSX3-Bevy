@@ -1269,7 +1269,7 @@ fn rider_predicates(r: &ssx3_ride::race::Racer) -> [i32; 19] {
     p[5] = i32::from(grab == Some(GrabKind::Start));
     p[6] = i32::from(grab == Some(GrabKind::Tweak));
     p[7] = i32::from(grab == Some(GrabKind::Uber));
-    p[8] = r.tricks.score as i32;
+    p[8] = r.tricks.score;
     p[9] = i32::from(b.press == 1);
     p[10] = i32::from(b.press == 2);
     p[11] = i32::from(b.boost != 0.0);

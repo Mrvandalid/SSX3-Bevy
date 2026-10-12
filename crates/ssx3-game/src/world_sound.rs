@@ -533,7 +533,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     let level = |k: usize| {
         ride.race.racers.get(k).map_or(3, |r| {
             let p = &r.board.predictor;
-            crowd::anticipation_level(r.board.physics_mode() == Mode::Air, matches!(p.status, 1 | 3), p.time, p.now, r.tricks.acc)
+            crowd::anticipation_level(r.board.physics_mode() == Mode::Air, matches!(p.status, 1 | 3), p.time, p.now, r.tricks.sequence_acc())
         })
     };
     let anticipation = [level(0), if players > 1 { level(1) } else { 3 }];
