@@ -76,7 +76,7 @@ impl Deck {
     /// A segment in another format than the voice's (`sstream_service`,
     /// `0x3B6D28`: its state 2) waits for the voice to drain, the segment
     /// before it played out, and is started on the library's next service
-    /// pass (94 a second on the voices' clock, `audio::passes_in`), which
+    /// pass (93.75 a second on the voices' clock, `audio::passes_in`), which
     /// restarts the voice in its format (`sstream_voice_start`) and queues
     /// its blocks: silence until then.
     fn render(&mut self, out: &mut [f32]) {
@@ -1065,24 +1065,24 @@ mod tests {
     /// A line in another format waits for the next service pass after the
     /// one before it played out (`sstream_service`'s state 2); one in the
     /// same format follows at once. The voices' clock stands at 0 here, so
-    /// the passes fall at frames 470, 939, …
+    /// the passes fall at frames 471, 941, 1412, … (one each 512 SPU samples)
     #[test]
     fn a_format_change_waits_for_the_next_pass() {
         let mut d = Deck::default();
         d.queue.extend([seg(441, OUT_RATE), seg(441, OUT_RATE), seg(100, 22_050)]);
-        let mut out = vec![0.0; 2 * 469];
+        let mut out = vec![0.0; 2 * 470];
         d.render(&mut out);
-        // The first waited for the pass at 470.
+        // The first waited for the pass at 471.
         assert_eq!((d.queue.len(), d.pos), (3, 0.0));
         let mut one = [0.0; 2];
         d.render(&mut one);
         assert_eq!(d.pos, 1.0);
-        // Both 44.1 kHz lines back to back: done at frame 470 + 882 − 1.
+        // Both 44.1 kHz lines back to back: done at frame 471 + 882 − 1.
         let mut out = vec![0.0; 2 * 881];
         d.render(&mut out);
         assert_eq!((d.queue.len(), d.pos), (1, 0.0));
-        // The 22,050 Hz line waits from 1351 to the pass at 1408.
-        let mut out = vec![0.0; 2 * (1407 - 1351)];
+        // The 22,050 Hz line waits from 1352 to the pass at 1412.
+        let mut out = vec![0.0; 2 * (1411 - 1352)];
         d.render(&mut out);
         assert_eq!(d.pos, 0.0);
         d.render(&mut one);

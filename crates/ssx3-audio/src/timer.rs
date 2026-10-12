@@ -137,17 +137,20 @@ impl Timers {
 }
 
 /// The library's clock counted off the port's 60 Hz ticks: its service
-/// (`0x3C14F8`, the driver's thread) wakes 94 times a second, and each
-/// wake runs the library's ticks it owes (`0x3B5090(94)`,
-/// [`crate::snd::Pacer`]: one, or two for 6 wakes in 94); each tick
-/// (`0x3B5140`) runs the tick list (`snd_tick_add` `0x3B5460`: the
-/// timers' `0x2AD6C0`, the sequencer's) before every voice's. So the
-/// timers and the crowd's sequences step on one clock, 100 times a second
-/// in the service's bunches, whether or not the timers are held. The
-/// wakes' phase against the game's ticks isn't known (two timers of their
-/// own); the count starts with the race.
+/// (`0x3C14F8`, the driver's thread) wakes once per AutoDMA half of the
+/// IOP driver's, 512 SPU samples ([`crate::snd::PASS_SAMPLES`]): 93.75
+/// times a second, 25 wakes in 16 game ticks. Each wake runs the
+/// library's ticks it owes (`0x3B5090(94)`, [`crate::snd::Pacer`]: one, or
+/// two for 6 wakes in 94); each tick (`0x3B5140`) runs the tick list
+/// (`snd_tick_add` `0x3B5460`: the timers' `0x2AD6C0`, the sequencer's)
+/// before every voice's. So the timers and the crowd's sequences step on
+/// one clock, 99.73 times a second in the service's bunches, whether or
+/// not the timers are held. The wakes' phase against the game's ticks
+/// isn't known (the SPU's samples count from the driver's start at boot);
+/// the count starts with the race.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Clock {
+    /// The SPU's samples since the last wake.
     owed: u32,
     pacer: crate::snd::Pacer,
     /// The library's ticks so far.
@@ -157,9 +160,9 @@ pub struct Clock {
 impl Clock {
     /// A game tick: the library's ticks the service's wakes in it ran.
     pub fn tick(&mut self) -> u32 {
-        self.owed += crate::snd::PASSES_HZ;
-        let wakes = self.owed / crate::frame::TICKS_HZ;
-        self.owed %= crate::frame::TICKS_HZ;
+        self.owed += crate::snd::SPU_RATE / crate::frame::TICKS_HZ;
+        let wakes = self.owed / crate::snd::PASS_SAMPLES;
+        self.owed %= crate::snd::PASS_SAMPLES;
         let n: u32 = (0..wakes).map(|_| self.pacer.pass()).sum();
         self.ticks += u64::from(n);
         n
@@ -174,14 +177,19 @@ mod tests {
         Call::Sound(SoundCall { bank: 0, slot, volume: 127, pitch: 0x1000, category: 9 })
     }
 
-    /// 100 library ticks in 60 game ticks, from 94 wakes of one or two
-    /// game ticks' worth: one to three a game tick.
+    /// 25 wakes in 16 game ticks (one or two a tick), so 1,500 in 16 s,
+    /// which run 1,595 library ticks (100 for 94 wakes): one to three a
+    /// game tick.
     #[test]
-    fn the_clock_owes_100_passes_a_second() {
+    fn the_clock_wakes_93_75_times_a_second() {
         let mut c = Clock::default();
-        let passes: Vec<u32> = (0..60).map(|_| c.tick()).collect();
-        assert_eq!(passes.iter().sum::<u32>(), 100);
-        assert_eq!(c.ticks, 100);
+        for _ in 0..16 {
+            c.tick();
+        }
+        assert_eq!((c.pacer.passes(), c.owed), (25, 0));
+        let mut c = Clock::default();
+        let passes: Vec<u32> = (0..960).map(|_| c.tick()).collect();
+        assert_eq!(c.ticks, 1595);
         assert!(passes.iter().all(|&p| (1..=3).contains(&p)));
         assert!(passes.contains(&3));
     }

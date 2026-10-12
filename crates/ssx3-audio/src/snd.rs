@@ -11,8 +11,9 @@
 
 use ssx3_formats::ea_audio::Region;
 
-/// The library's ticks a second: `0x3B5090` runs as many ticks as make 100
-/// a second of its caller's 94 calls.
+/// The library's ticks a second as it counts them: `0x3B5090` runs as many
+/// ticks as make 100 for 94 of its caller's passes (which come 93.75 a
+/// second, [`PASS_SAMPLES`]).
 pub const TICK_HZ: u32 = 100;
 
 /// The game's play requests (the template at the voice manager's
@@ -264,11 +265,27 @@ const VOLRAMPLUT: [u8; 128] = [
 /// The SPU2's sample rate, at which a volume sweep steps.
 pub const SPU_RATE: u32 = 48_000;
 
-/// The library's service passes a second (`0x3C14F8`, the driver's
-/// thread; `0x3B5090(94)` takes them as 94): each runs the library's ticks
-/// it owes and sends the IOP a tag buffer, whose voices the driver updates
-/// (`SNDIOP_processtagbuf` → `SNDIOP_updatevoices`).
-pub const PASSES_HZ: u32 = 94;
+/// The passes a second the library's tick count takes (`0x3B5090(94)`
+/// from its service `0x3C14F8`). The service really wakes once per
+/// [`PASS_SAMPLES`] SPU samples, 93.75 times a second, so its ticks come
+/// 100 × 93.75 / 94 (99.73) a second.
+pub const ASSUMED_PASSES: u32 = 94;
+
+/// The SPU samples between the library's service passes: the IOP driver's
+/// AutoDMA half (`SNDDRV.IRX`: `SNDIOP_init` hands libsd's
+/// `sceSdBlockTrans` a 0x1000-byte loop on core 0, which libsd plays as
+/// two halves of 0x800 bytes, 512 stereo 16-bit samples, its transfer
+/// interrupt (`SNDIOP_autodmacb`) at the end of each), each waking the
+/// driver's thread, which processes the last tag buffer and sends the EE
+/// the packet that signals the service (`docs/code/iop-sound.md`). The
+/// EE's software mix agrees: 384 samples a pass at its 36 kHz
+/// (`0x3C16D0`, `[0x50C1B0]`).
+pub const PASS_SAMPLES: u32 = 512;
+
+/// The service passes from the SPU's start to its sample `sample`.
+pub fn passes_at(sample: u64) -> u64 {
+    sample / u64::from(PASS_SAMPLES)
+}
 
 /// `0x3B5090`: how many library ticks a pass runs, so that 94 passes make
 /// 100 ticks (ticks run while their count is at most passes × 100 / 94,
@@ -290,12 +307,17 @@ impl Pacer {
     /// The service's count with `pass` passes run (every voice's, one
     /// clock): the next [`Pacer::pass`] is pass `pass + 1`.
     pub fn after(pass: u32) -> Self {
-        Pacer { passes: pass, ticks: pass.wrapping_mul(TICK_HZ) / PASSES_HZ + 1 }
+        Pacer { passes: pass, ticks: pass.wrapping_mul(TICK_HZ) / ASSUMED_PASSES + 1 }
+    }
+
+    /// The passes counted so far.
+    pub fn passes(&self) -> u32 {
+        self.passes
     }
 
     pub fn pass(&mut self) -> u32 {
         self.passes = self.passes.wrapping_add(1);
-        let due = self.passes.wrapping_mul(TICK_HZ) / PASSES_HZ;
+        let due = self.passes.wrapping_mul(TICK_HZ) / ASSUMED_PASSES;
         let mut n = 0;
         while self.ticks <= due {
             self.ticks += 1;
@@ -863,6 +885,14 @@ mod tests {
         let Ok(data) = std::fs::read(irx) else { return };
         let at = data.windows(8).position(|w| w == &VOLRAMPLUT[..8]).expect("volramplut");
         assert_eq!(&data[at..at + 128], &VOLRAMPLUT[..]);
+    }
+
+    /// The service wakes 93.75 times a second: 375 passes in 4 s of the
+    /// SPU's samples.
+    #[test]
+    fn the_service_wakes_once_an_autodma_half() {
+        assert_eq!(passes_at(4 * u64::from(SPU_RATE)), 375);
+        assert_eq!((passes_at(511), passes_at(512)), (0, 1));
     }
 
     /// 94 passes run 100 ticks, one or two a pass.

@@ -5,8 +5,8 @@
 //! slots that aren't empty); their headers give each sound's slot, loop and
 //! regions. A play starts a voice for each region the game's request takes,
 //! each run by EA's library as the game's is (`ssx3_audio::snd`: the patch's
-//! volume, pitch, envelope and tables, ticked 100 times a second in the
-//! library's 94 passes, and a stop's fade), at the level, azimuth and pitch
+//! volume, pitch, envelope and tables, ticked 100 times for 94 of the
+//! library's passes (93.75 a second), and a stop's fade), at the level, azimuth and pitch
 //! the game's logic sets each audio frame ([`AudioFrame`]); its sides
 //! through the library's speaker tables into the SPU's volumes, which the
 //! IOP driver sets or sweeps (`docs/code/sound.md`, *The output*). The sequencer's notes ([`Audio::play_note`]) are
@@ -412,15 +412,23 @@ pub(crate) fn output_frames() -> u64 {
     OUTPUT_FRAMES.load(Ordering::Relaxed)
 }
 
-/// The service passes (94 a second) and SPU samples (48 kHz) that fall
-/// in the output's frame `frame` (counted from 1), on the one clock.
+/// The SPU's samples (48 kHz) mixed by the end of the output's frame
+/// `frame`, on the one clock.
+fn spu_samples_at(frame: u64) -> u64 {
+    frame * u64::from(snd::SPU_RATE) / u64::from(OUT_RATE)
+}
+
+/// Whether a service pass falls in the output's frame `frame` (counted
+/// from 1; one each 512 SPU samples, the IOP driver's AutoDMA half,
+/// `snd::PASS_SAMPLES`: 93.75 a second), and the SPU samples in it, on the
+/// one clock.
 pub(crate) fn passes_in(frame: u64) -> (bool, u64) {
-    let at = |f: u64, rate: u32| f * u64::from(rate) / u64::from(OUT_RATE);
-    (at(frame, snd::PASSES_HZ) > at(frame - 1, snd::PASSES_HZ), at(frame, snd::SPU_RATE) - at(frame - 1, snd::SPU_RATE))
+    let (was, now) = (spu_samples_at(frame - 1), spu_samples_at(frame));
+    (snd::passes_at(now) > snd::passes_at(was), now - was)
 }
 
 /// Steps through the sound at its rate × the pitches, interpolating, round
-/// its loop if it has one; stereo out. The library's service passes run 94
+/// its loop if it has one; stereo out. The library's service passes run 93.75
 /// a second on one clock for every voice ([`OUTPUT_FRAMES`]), each with
 /// the library's ticks it owes (`snd::Pacer`: the level the game set, a
 /// stop's fade, the envelope and tables) and then the IOP driver's look
@@ -555,7 +563,7 @@ impl Iterator for VoiceDecoder {
         }
         let last = *self.frame.get_or_insert_with(|| {
             let origin = OUTPUT_FRAMES.load(Ordering::Relaxed);
-            self.pacer = snd::Pacer::after((origin * u64::from(snd::PASSES_HZ) / u64::from(OUT_RATE)) as u32);
+            self.pacer = snd::Pacer::after(snd::passes_at(spu_samples_at(origin)) as u32);
             origin
         });
         let frame = last + 1;
@@ -1607,10 +1615,11 @@ mod tests {
     fn one_shots_end_and_loops_go_round() {
         let samples: Vec<i16> = (0..1000).map(|i| (i * 30) as i16).collect();
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), None).unwrap(), 10_000, None);
-        // Silent until the first service pass keys it on (469 frames), then
-        // 1000 frames at 22,050 Hz, mixed at 44,100: about 2000 stereo frames.
-        assert!(!playing && (4930..=4940).contains(&out.len()), "{}", out.len());
-        assert!(out[..938].iter().all(|&s| s == 0.0) && out[940..960].iter().any(|&s| s != 0.0));
+        // Silent until the first service pass keys it on (512 SPU samples,
+        // 470 frames), then 1000 frames at 22,050 Hz, mixed at 44,100: about
+        // 2000 stereo frames.
+        assert!(!playing && (4932..=4942).contains(&out.len()), "{}", out.len());
+        assert!(out[..940].iter().all(|&s| s == 0.0) && out[942..960].iter().any(|&s| s != 0.0));
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 10_000, None);
         assert!(playing && out.len() == 10_000);
         // A stop fades out over 25 of the library's ticks (10 ms each), then
@@ -1633,14 +1642,14 @@ mod tests {
         let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
         let mut d = VoiceSource { pcm, ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
         let held = frames(&mut d, 1000);
-        assert!(held[..469].iter().all(|&(l, r)| l == 0.0 && r == 0.0) && held[999].0 > 0.0);
+        assert!(held[..470].iter().all(|&(l, r)| l == 0.0 && r == 0.0) && held[999].0 > 0.0);
         voice.kill();
         // Killed at the next pass: the game sees it gone, the sound fades.
         let mut waited = 0;
         while voice.playing() {
             frames(&mut d, 1);
             waited += 1;
-            assert!(waited <= 470);
+            assert!(waited <= 471);
         }
         let tail: Vec<f32> = std::iter::from_fn(|| d.next().zip(d.next()).map(|(l, _)| l)).collect();
         assert!(!voice.playing());

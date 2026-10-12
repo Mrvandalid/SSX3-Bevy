@@ -9,7 +9,7 @@
 //! Clocks: PATH's on the race's 60 Hz tick (its main pass every 5 ticks, the
 //! driver's every tick); the sound object's one timer table
 //! (`audio::SoundTimers`: the music's timers and the riding delays) on the
-//! library's ticks, 100 a second in its service's 94 wakes, counted off the
+//! library's ticks, 100 for 94 of its service's wakes (93.75 a second), counted off the
 //! game's (`ssx3_audio::timer::Clock`); the game's audio frame, which runs
 //! per drawn frame, at 50 a second (PAL's display), counted off the same
 //! ticks (`audio::AudioFrame`); the sound object's generator `rand_clock`'s
@@ -88,7 +88,7 @@ impl Deck {
     /// A part in another format than the voice's (the first after a stop
     /// too: `sstream_service`, `0x3B6D28`, its state 2) waits for the voice
     /// to drain, the part before it played out, and starts on the
-    /// library's next service pass (94 a second on the voices' clock,
+    /// library's next service pass (93.75 a second on the voices' clock,
     /// `audio::passes_in`), which restarts the voice in its format: the
     /// main stream silent until then.
     fn render(&mut self, out: &mut [f32]) {
@@ -1128,8 +1128,8 @@ mod tests {
         assert!(out.iter().all(|&s| s == 0.0));
         d.main[0].held = false;
         // The first part waits for the library's next pass (the voices'
-        // clock stands at 0 here: the first falls at frame 470).
-        let mut wait = vec![0.0; 2 * 28];
+        // clock stands at 0 here: the first falls at frame 471).
+        let mut wait = vec![0.0; 2 * 29];
         d.render(&mut wait);
         assert!((d.time_queued() - 200.0).abs() < 0.01, "before the pass");
         d.render(&mut out);
