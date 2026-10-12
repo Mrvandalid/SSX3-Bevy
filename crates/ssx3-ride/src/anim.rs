@@ -1078,7 +1078,7 @@ pub fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Inputs) {
 /// `anim_kind_pose`) one of two clips by the grind blend's sign (`+0x238`,
 /// `grind_lean`), scrubbed by its size.
 pub fn uber_grind_clip(u: &crate::trick::UberGrind, grind_lean: f32) -> (usize, f32) {
-    let crate::trick::UberGrindClips { start, hold, pose, end } = crate::trick::UBER_GRINDS[u.which];
+    let crate::trick::UberGrindClips { start, hold, pose, catch, end } = crate::trick::UBER_GRINDS[u.which];
     let k = usize::from(u.anim - (0xD5 + 8 * u.which as u16));
     match k {
         0..=3 => (start[k].0, u.anim_time),
@@ -1087,6 +1087,7 @@ pub fn uber_grind_clip(u: &crate::trick::UberGrind, grind_lean: f32) -> (usize, 
             let (clip, frames) = pose[usize::from(grind_lean < 0.0)];
             (clip, grind_lean.abs().min(1.0) * f32::from(frames - 1) / 30.0)
         }
+        6 => (catch.0, u.anim_time),
         _ => (end.0, u.anim_time),
     }
 }

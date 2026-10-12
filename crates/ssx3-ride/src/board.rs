@@ -468,6 +468,10 @@ pub struct Board {
     /// state's start takes it over, a crash or `rider_place` clears it. A
     /// touchdown or a rail caught with it lands into the press.
     pub air_press: u8,
+    /// In an Uber grind (state 0xC, `crate::trick`): a rail caught takes
+    /// grind stance 3 and the rider keeps facing as it did
+    /// (`rider_catch_rail` faces the rider only from states 0, 4, 5, 0xB).
+    pub uber_grind: bool,
     pub press_lean: f32,
     /// The press state's step (run before this one, `Tricks::press_input`)
     /// asks for the ollie out (`press_ollie`: `rider_ollie` with a full
@@ -1340,6 +1344,7 @@ impl Board {
             rail_block: false,
             press: 0,
             air_press: 0,
+            uber_grind: false,
             press_lean: 0.5,
             ollie_out: false,
             press_entered: false,
@@ -4410,6 +4415,8 @@ impl Board {
         let theta = crate::fpu::atan2(z.dot(d), x.dot(d));
         let stance = if self.press != 0 {
             if self.stance() { 2 } else { 1 }
+        } else if self.uber_grind {
+            3
         } else if self.air_press != 0 {
             if theta.abs() > 1.570_796_5 { 2 } else { 1 }
         } else if y.z < 0.0 {
@@ -4449,12 +4456,13 @@ impl Board {
         // The grind state's entry (`0x131D08`; a press caught on to the rail
         // goes to the press state instead): the riding anim's lean aimed at
         // 0 at 1/15 a tick (`+0x204`, `+0x200`).
-        if self.press == 0 && self.air_press == 0 {
+        if self.press == 0 && self.air_press == 0 && !self.uber_grind {
             (self.lean.anim_target, self.lean.anim_rate) = (0.0, 1.0 / 15.0);
         }
-        // Facing along the rail (`rail_face`): the stance flag set in 2,
-        // cleared otherwise.
-        if self.stance() != (stance == 2) {
+        // Facing along the rail (`rail_face`, from states 0, 4, 5 and 0xB:
+        // not in an Uber grind, which keeps its facing): the stance flag
+        // set in 2, cleared otherwise.
+        if !self.uber_grind && self.stance() != (stance == 2) {
             self.turn_round();
         }
         // The rail step's yaw: the rider's forward against the rail (`0x13ADC0`).
@@ -4464,8 +4472,9 @@ impl Board {
         let fwd = Quat::from_axis_angle(y, turn) * x;
         let yaw = crate::fpu::atan2(fwd.dot(up.cross(d)), fwd.dot(d)).clamp(-FRAC_PI_4, FRAC_PI_4);
         let caught_in_air = !self.grounded;
-        // From the air its catch anim, at the controller's rate.
-        self.catch_anim = caught_in_air.then_some((0.0, self.anim_rate));
+        // From the air its catch anim, at the controller's rate (the grind
+        // state's entry: an Uber grind plays its own, `crate::trick`).
+        self.catch_anim = (caught_in_air && !self.uber_grind).then_some((0.0, self.anim_rate));
         self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir: d, time: 0.0, tilt: 0.0, share: 0.0, yaw, stance, from_air: caught_in_air });
         // The hit's surface to the sound object, as physics mode 4 is set.
         ev.rail_caught = Some(world.rails.rails[hit.rail].surface);
@@ -4477,6 +4486,7 @@ impl Board {
         // model turned back (+90°, −90°: [`Board::rail_model_heading`]); the
         // rail step then turns the rider on to it.
         match stance {
+            _ if self.uber_grind => {}
             3 => self.heading = Quat::from_axis_angle(self.up, -FRAC_PI_2) * self.heading,
             4 => self.heading = Quat::from_axis_angle(self.up, FRAC_PI_2) * self.heading,
             _ => {}

@@ -792,21 +792,24 @@ pub struct UberGrind {
 
 /// An Uber grind's clips (from `0x459C38`, 9 words each: the anims), as
 /// (clip, frames): the start by grind stance 4, 3, 2, 1, the looping hold,
-/// the held pose for a positive and a negative grind blend, and the end
-/// with its marker 0's frame.
+/// the held pose for a positive and a negative grind blend, the rail
+/// catch's (word 6: anims 0xDB, 0xE3, 0xEB, 0xF3, their clips by the
+/// variant map and clip keys in RAM, `reference/ram/anim/ride.bin`), and
+/// the end with its marker 0's frame.
 #[derive(Clone, Copy, Debug)]
 pub struct UberGrindClips {
     pub start: [(usize, u16); 4],
     pub hold: (usize, u16),
     pub pose: [(usize, u16); 2],
+    pub catch: (usize, u16),
     pub end: (usize, u16, u16),
 }
 
 pub const UBER_GRINDS: [UberGrindClips; 4] = [
-    UberGrindClips { start: [(347, 29), (350, 26), (349, 27), (348, 35)], hold: (351, 72), pose: [(352, 21), (353, 18)], end: (354, 46, 19) },
-    UberGrindClips { start: [(356, 30), (359, 30), (358, 31), (357, 27)], hold: (360, 95), pose: [(361, 16), (362, 16)], end: (363, 30, 19) },
-    UberGrindClips { start: [(365, 37), (368, 30), (367, 31), (366, 32)], hold: (369, 35), pose: [(370, 11), (371, 11)], end: (372, 31, 15) },
-    UberGrindClips { start: [(374, 26), (377, 31), (376, 25), (375, 30)], hold: (378, 54), pose: [(379, 16), (380, 16)], end: (381, 26, 14) },
+    UberGrindClips { start: [(347, 29), (350, 26), (349, 27), (348, 35)], hold: (351, 72), pose: [(352, 21), (353, 18)], catch: (355, 20), end: (354, 46, 19) },
+    UberGrindClips { start: [(356, 30), (359, 30), (358, 31), (357, 27)], hold: (360, 95), pose: [(361, 16), (362, 16)], catch: (364, 25), end: (363, 30, 19) },
+    UberGrindClips { start: [(365, 37), (368, 30), (367, 31), (366, 32)], hold: (369, 35), pose: [(370, 11), (371, 11)], catch: (373, 30), end: (372, 31, 15) },
+    UberGrindClips { start: [(374, 26), (377, 31), (376, 25), (375, 30)], hold: (378, 54), pose: [(379, 16), (380, 16)], catch: (382, 20), end: (381, 26, 14) },
 ];
 
 /// Per second of an Uber grind (`trick+0x6C`): 500 points a second.
@@ -1964,9 +1967,8 @@ impl Tricks {
     /// The game's Uber grind at a resync (`crate::replay`): its phase and
     /// anim from layer 2's anim (`0xD5 + 8 × button + word`: the starts,
     /// the hold, the held pose, the end), with the anim's time (`time`)
-    /// where the port plays another; the port's own must be the same trick. The
-    /// rail catch's anim (word 6), which the port doesn't play, isn't
-    /// taken. False where it can't be.
+    /// where the port plays another; the port's own must be the same trick.
+    /// False where it can't be.
     /// Through a resync on a rail (`crate::replay`) the port had left the
     /// step before: the rail's piece as it left (its distance, spins and
     /// milestones, which the game's rail still holds), and the rail spin's
@@ -2003,7 +2005,7 @@ impl Tricks {
         let (phase, rate) = match word {
             0..=3 => (0, anim_rate),
             4 if u.phase == 0 => (1, 1.0),
-            4 | 5 => (1, anim_rate),
+            4..=6 => (1, anim_rate),
             7 => (2, 1.0),
             _ => return false,
         };
@@ -2064,14 +2066,14 @@ impl Tricks {
         if let Some(g) = board.rail.as_mut() {
             g.yaw = 0.0;
         }
-        let UberGrindClips { start, end, .. } = UBER_GRINDS[u.which];
+        let UberGrindClips { start, catch, end, .. } = UBER_GRINDS[u.which];
         let base = 0xD5 + 8 * u.which as u16;
         // The grind blend (`+0x238`), aimed in the state step after the
         // phase's change: 0 starting and ending, the rail step's offset share
         // holding on a rail (else 0), at 3.5/s. The phases follow on in one
         // tick, as `state_uber_grind` runs them.
         let share = board.rail.map_or(0.0, |g| g.share);
-        let mut aim = 0.0;
+        let mut aim = Some(0.0);
         if u.phase == 0 {
             let frames = start[usize::from(u.anim - base)].1;
             if u.anim_time >= f32::from(frames - 1) / 30.0 {
@@ -2081,8 +2083,11 @@ impl Tricks {
         if u.phase == 1 {
             if button != Some(u.which) || (board.rail.is_none() && board.grounded) {
                 (u.phase, u.anim, u.anim_time, u.rate) = (2, base + 7, 0.0, 1.0);
+            } else if u.anim == base + 6 && u.anim_time < f32::from(catch.1 - 1) / 30.0 {
+                // The rail catch's anim playing on: nothing aimed, no hold.
+                aim = None;
             } else {
-                aim = if board.rail.is_some() { share } else { 0.0 };
+                aim = Some(if board.rail.is_some() { share } else { 0.0 });
                 let high = board.grind_lean.value.abs() >= 0.1;
                 let anim = if high { base + 5 } else { base + 4 };
                 if anim != u.anim {
@@ -2090,7 +2095,9 @@ impl Tricks {
                 }
             }
         }
-        board.grind_lean.aim(aim, 0.058333);
+        if let Some(aim) = aim {
+            board.grind_lean.aim(aim, 0.058333);
+        }
         if u.phase == 2 && u.anim_time >= f32::from(end.2) / 30.0 {
             // Back to the grind (anim 0x13: its end behaviour 8),
             // riding or the air; scored; an Uber more.
@@ -2184,6 +2191,15 @@ impl Tricks {
         if board.caught_now {
             // Out of the air state: its rotation is no longer drawn.
             self.tell_board(board);
+            // In an Uber grind's phase 1 the catch plays word 6's anim
+            // (`state_uber_grind`, which then returns), stepped by this
+            // tick's anim update.
+            if let Some(u) = self.uber_grind.as_mut()
+                && u.phase == 1
+            {
+                (u.anim, u.rate) = (0xD5 + 8 * u.which as u16 + 6, board.anim_rate);
+                u.anim_time = crate::fpu::mul(u.rate, dt);
+            }
             return None;
         }
         // The Uber grind (state 0xC, `state_uber_grind`), and its start from

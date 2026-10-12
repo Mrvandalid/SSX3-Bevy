@@ -970,6 +970,7 @@ impl Race {
             // landed on to the rail there (`rider_catch_rail` calls
             // `rider_land_tricks`; the air state's exit turns the frame
             // before the rail's physics).
+            r.board.uber_grind = r.tricks.uber_grind.is_some();
             let caught = r.board.state_catch(world);
             if caught.rail_caught.is_some() {
                 let before = self.rand;
