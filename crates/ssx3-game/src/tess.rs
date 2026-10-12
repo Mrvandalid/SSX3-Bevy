@@ -98,6 +98,8 @@ pub(crate) struct TerrainTess {
     counts2: Counts,
     /// The patches by the octree's cells (each node's patch list, `+0x24`).
     tree: Octree<u32>,
+    /// The streaming's change count the lists' order was last taken at.
+    ordered: Option<u64>,
     /// This frame's lists.
     pub lists: Lists,
     /// Each patch's list this frame (`u8::MAX`: in none).
@@ -341,6 +343,19 @@ fn file_lists(
         return;
     };
     let started = std::time::Instant::now();
+    // The lists in the order the patch blocks arrived: each page's patches
+    // inserted at the heads as its blocks come in (`chunkresolve_block_loaded`
+    // `0x3AA9B8`), the last page's first, a page's own in file order (so
+    // its last first). A page gone is no longer drawn, so its place in a
+    // list doesn't matter.
+    if let Some(s) = stream.as_ref() {
+        let cache = &s.streaming.cache;
+        if tess.ordered != Some(cache.changes()) {
+            tess.ordered = Some(cache.changes());
+            let patches = &terrain.0;
+            tess.tree.order_lists_by(|&k| (patches.patch(k as usize).map_or(0, |p| cache.arrived(p.stream.1)), k));
+        }
+    }
     let drawn = |p: &Patch| stream.as_ref().is_none_or(|s| s.streaming.cache.patch_drawn(p.stream.0, p.stream.1));
     tess.lists = patch_lists::file(&tess.tree, |k| terrain.0.patch(k as usize), drawn, &v, &view.0);
     // The second view's, filed for its own camera into its copies' buffer.

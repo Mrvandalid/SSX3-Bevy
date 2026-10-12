@@ -91,6 +91,10 @@ struct Slot {
     wanted: i32,
     /// `+0x14`: the renderer's frame when it went to [`Page::Freeing`].
     freed: i32,
+    /// When its blocks last arrived (the cache's count of pages read):
+    /// `chunkresolve_block_loaded` (`0x3AA9B8`) inserts each patch block
+    /// into the octree as it arrives, at the head of its nodes' lists.
+    arrived: u64,
 }
 
 /// A view (zone manager `+0x240` + 0x50·k): an eye pages are wanted around.
@@ -153,6 +157,8 @@ pub struct Cache {
     frames: i32,
     /// Counts the changes to what the draw test passes.
     changes: u64,
+    /// Pages read so far ([`Slot::arrived`]).
+    arrivals: u64,
 }
 
 impl Cache {
@@ -161,10 +167,18 @@ impl Cache {
     pub fn new(index: Index, chunks: Vec<u32>) -> Self {
         let pages = index.pages.len();
         let zones = vec![(Zone::Unloaded, 0.0); index.locations.len()];
-        let slot = Slot { state: Page::Free, pinned: false, priority: 0.0, wanted: 0, freed: 0 };
+        let slot = Slot { state: Page::Free, pinned: false, priority: 0.0, wanted: 0, freed: 0, arrived: 0 };
         let mut reader = Reader { page: None, chunks: 0, paced: true, per_chunk: 0.0, countdown: 0.0, seen: 0 };
         reader.set_rate(100 * 1024);
-        Cache { index, chunks, zones, slots: vec![slot; pages], views: [View::default(); VIEWS], reader, ticks: 0, interrupts: 0, frames: 0, changes: 0 }
+        Cache { index, chunks, zones, slots: vec![slot; pages], views: [View::default(); VIEWS], reader, ticks: 0, interrupts: 0, frames: 0, changes: 0, arrivals: 0 }
+    }
+
+    /// When page `page`'s blocks last arrived, in pages read (0: never):
+    /// the later, the nearer the head of the patch octree's lists its
+    /// patches are (`chunkresolve_block_loaded` `0x3AA9B8`). A page freed
+    /// and wanted again before its blocks went keeps them where they were.
+    pub fn arrived(&self, page: i16) -> u64 {
+        usize::try_from(page).ok().and_then(|p| self.slots.get(p)).map_or(0, |s| s.arrived)
     }
 
     pub fn index(&self) -> &Index {
@@ -532,7 +546,9 @@ impl Cache {
         }
         if r.chunks == 0 {
             r.page = None;
+            self.arrivals += 1;
             self.slots[page].state = Page::Loaded;
+            self.slots[page].arrived = self.arrivals;
             self.changes += 1;
         }
     }
@@ -556,6 +572,8 @@ impl Cache {
         for s in &mut self.slots {
             s.state = Page::Loaded;
             s.pinned = true;
+            s.arrived = self.arrivals + 1;
+            self.arrivals += 1;
         }
         self.changes += 1;
     }

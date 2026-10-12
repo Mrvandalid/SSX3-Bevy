@@ -347,6 +347,14 @@ impl<T> Octree<T> {
         }
     }
 
+    /// Every node's list put in the order the inserts by ascending `key`
+    /// would have left it: the greatest key at the head.
+    pub fn order_lists_by<K: Ord>(&mut self, key: impl Fn(&T) -> K) {
+        for n in &mut self.nodes {
+            n.others.sort_by_key(&key);
+        }
+    }
+
     /// A node's list, newest first (its order linked from the head).
     pub fn list(&self, node: usize) -> impl Iterator<Item = &T> {
         self.nodes[node].others.iter().rev()
