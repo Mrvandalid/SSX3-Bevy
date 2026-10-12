@@ -104,13 +104,25 @@ pub fn sparkle_matrix(eye: Vec3) -> [Vec3; 3] {
 }
 
 /// The direction the sparkles are lit by (the routine's vf18): the view
-/// matrix's row for the world's Z (VU 2, the camera's world-to-clip
-/// matrix: its Z axis as the camera's right, up and forward see it, through
-/// the projection's x and y scales and depth term) turned by the sparkle
+/// matrix's row for the world's Z (VU 2, the guard band's world-to-clip
+/// matrix, [`guard_band`]: its Z axis as the camera's right, up and forward
+/// see it, through the guard band's x and y scales and the depth term) turned by the sparkle
 /// matrix, its third row taken for both the depth and the w terms (the
 /// routine loads row 2 twice).
 pub fn light_direction(m: &[Vec3; 3], clip_z: [f32; 4]) -> Vec3 {
     m[0] * clip_z[0] + m[1] * clip_z[1] + m[2] * clip_z[2] + m[2] * clip_z[3]
+}
+
+/// The guard band's share of the view's x and y scales for one of `views`
+/// views side by side on the 512 × 512 frame (`render_set_projection`
+/// `0x376798`: `gfx+0x57C0` = the view's scale × its extent / (2048 − 2 |its
+/// centre's offset from the frame's|)): the kind-4 program's VU 0–3 are the
+/// guard band's clip matrix (`gfx+0x5800`, the view block's `+0x80`), sent
+/// as the sparkles' state follows the terrain's kind (`0x364798`).
+pub fn guard_band(views: usize) -> (f32, f32) {
+    let width = 512.0 / views.max(1) as f32;
+    // Each view's centre lies 256 − width / 2 off the frame's.
+    (width / (2048.0 - (512.0 - width)), 512.0 / 2048.0)
 }
 
 /// The camera's world-to-clip row for the world's Z, from the Z components
@@ -311,6 +323,12 @@ mod tests {
         let p = flat();
         assert!(finest(&p, Vec3::new(500.0, 500.0, 200.0)));
         assert!(!finest(&p, Vec3::new(500.0, 9000.0, 200.0)));
+    }
+
+    #[test]
+    fn the_guard_band_reaches_2048_pixels() {
+        assert_eq!(guard_band(1), (0.25, 0.25));
+        assert_eq!(guard_band(2), (256.0 / 1792.0, 0.25));
     }
 
     #[test]

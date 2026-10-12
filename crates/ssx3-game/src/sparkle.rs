@@ -104,18 +104,19 @@ fn scatter(
         p.clear();
     }
     let (Some(terrain), Some(tess)) = (terrain, tess) else { return };
+    let views = if second.single().is_ok_and(|(.., c)| c.is_active) { 2 } else { 1 };
     if let Some((camera, projection)) = cameras.iter().next() {
-        sparkles.points[0] = view_sparkles(&terrain, &tess.lists, camera, projection, sparkles.surface[0].value);
+        sparkles.points[0] = view_sparkles(&terrain, &tess.lists, camera, projection, views, sparkles.surface[0].value);
     }
     if let (Ok((camera, projection, c)), Some(lists)) = (second.single(), tess.second.as_ref())
         && c.is_active
     {
-        sparkles.points[1] = view_sparkles(&terrain, &lists.lists, camera, projection, sparkles.surface[1].value);
+        sparkles.points[1] = view_sparkles(&terrain, &lists.lists, camera, projection, views, sparkles.surface[1].value);
     }
 }
 
 /// One view's sparkles ([`scatter`]).
-fn view_sparkles(terrain: &crate::trail::Terrain, lists: &ssx3_fx::patch_lists::Lists, camera: &GlobalTransform, projection: &Projection, surface: f32) -> Vec<(Vec3, u8)> {
+fn view_sparkles(terrain: &crate::trail::Terrain, lists: &ssx3_fx::patch_lists::Lists, camera: &GlobalTransform, projection: &Projection, views: usize, surface: f32) -> Vec<(Vec3, u8)> {
     let Some((fov, _)) = crate::projection::fov_aspect(projection) else { return Vec::new() };
     let (near, far) = match projection {
         Projection::Custom(c) => c.get::<crate::projection::Clipped>().map_or((30.0, 30000.0), |p| (p.near * 100.0, p.far * 100.0)),
@@ -124,9 +125,11 @@ fn view_sparkles(terrain: &crate::trail::Terrain, lists: &ssx3_fx::patch_lists::
     let eye = game(camera.translation()) * 100.0;
     let (right, up, forward) = (game(camera.right().into()), game(camera.up().into()), game(camera.forward().into()));
     // The game's 4:3 picture: y scale 1/tan(the vertical half-angle), x
-    // three quarters of it.
+    // three quarters of it on a view the frame's width (a half-width view's
+    // the same angle across, so twice that); then the guard band's.
     let sy = 1.0 / (fov * 0.5).tan();
-    let clip_z = sparkle::clip_z_row(right.z, up.z, forward.z, 0.75 * sy, sy, near, far);
+    let (gx, gy) = sparkle::guard_band(views);
+    let clip_z = sparkle::clip_z_row(right.z, up.z, forward.z, 0.75 * views as f32 * sy * gx, sy * gy, near, far);
     let light = sparkle::light_direction(&sparkle::sparkle_matrix(eye), clip_z);
     let mut points = Vec::new();
     for patch in lists.finest().filter_map(|f| terrain.0.patch(f.patch as usize)) {
