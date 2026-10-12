@@ -252,6 +252,12 @@ impl RaceSpeech {
         self.takeoff_retry = false;
     }
 
+    /// `speech_channel_free(0)` (`0x2B0B50`): channel 0's stream idle, as
+    /// the deck plays it.
+    pub fn channel_idle(&self) -> bool {
+        self.deck.lock().is_ok_and(|d| d.state().idle())
+    }
+
     /// Channel 0's segment is the DJ's (`speech_is_riders(10)` `0x2A0DE8`:
     /// its voice's `+0x80`), as the deck plays it.
     pub fn dj_speaking(&self) -> bool {

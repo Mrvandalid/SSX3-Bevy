@@ -505,6 +505,8 @@ impl Plugin for RidePlugin {
             // tick runs the state step alone.
             .add_systems(FixedUpdate, (crate::hud::pause, crate::game_replay::tick, step, crate::ride_sound::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks))
             .add_systems(FixedUpdate, crate::hud::tick.after(crate::ride_sound::tick).in_set(RaceTick).run_if(crate::stream::state_steps))
+            // The scripts' sound banks, loaded as their BIGs come in.
+            .add_systems(FixedUpdate, crate::nis::load_sound_banks.before(crate::hud::tick))
             // The script engine's video player, after its tick in the HUD's.
             .init_race_resource::<crate::nis::NisMovie>()
             .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::hud::tick).in_set(RaceTick).run_if(crate::stream::state_steps))

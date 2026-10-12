@@ -782,10 +782,16 @@ pub enum Output {
     Handler(u32),
     /// A music event (`music_game_event`).
     Music(u32),
-    /// An audio command of the cue list (0x10: `+0xF4`; else `0x2A1700`).
+    /// An audio command of the cue list (`cue_speech`, `0x2A1700`; not
+    /// 0x10, which marks `+0xF4`, nor 0x11).
     Audio(u32),
-    /// A cue list's sound (its key's value).
-    Sound(u32),
+    /// A cue list's sound started into its voice `voice` (0–3, the key's
+    /// slot; `cues_keys` `0x280610`): slot `slot` of `script`'s sound bank
+    /// (`cues_sound` `0x280D28`), at `volume` (its key's first own byte,
+    /// held to 0–127), the mix's category 4, with no place.
+    CueSound { voice: usize, script: usize, slot: u32, volume: i32 },
+    /// A cue list's voice stopped (`0x2AD318` with no fade) and forgotten.
+    CueStop(usize),
     /// A script camera's last one gone: the chase controller back
     /// (`cam_script_deactivate`, then `cam_ctrl_restart`).
     ChaseBack,
@@ -794,6 +800,15 @@ pub enum Output {
     /// `music_cue(n)` (the music's listener `+0x24`, `0x28F0F0`): a movie
     /// entry dropped while it played ([`MovieRecord::cue_playing`]).
     MusicCue(i32),
+}
+
+/// One of the cue list's voices (`+0xBC` + 12 k: the voice, −1 none; its
+/// stop asked; the sound it plays).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct CueVoice {
+    held: bool,
+    stop: bool,
+    key: u32,
 }
 
 /// Where the script cameras are set (`0x279E00`): a mark of the event's
@@ -1183,6 +1198,14 @@ pub struct Nis {
     pub snow_off: bool,
     /// The handlers the cue list's end calls (`+0x1C`…, count `+0xEC`).
     cue_ends: Vec<u32>,
+    /// The cue list's four voices (`+0xBC`, 12 bytes each).
+    cue_voices: [CueVoice; 4],
+    /// Audio command 0x10's mark (`+0xF4`): the cinematic moves on once
+    /// speech channel 0 is free ([`Nis::cues_tick`]).
+    cue_wait: bool,
+    /// The script whose sound bank the cue list plays from (`+0xF8`, kept
+    /// by `cues_begin`).
+    cue_script: Option<usize>,
     pub playing: bool,
     pub fade: Option<Fade>,
     pub letterbox: Letterbox,
@@ -2097,7 +2120,14 @@ impl Nis {
                     }
                     self.director_tick(ch, st.object, t, st.dt);
                 }
-                7 if st.flags != 0 => self.cues(ch, st.object, st.flags),
+                7 => {
+                    if st.begun {
+                        self.cues_begin(ch);
+                    }
+                    if st.flags != 0 {
+                        self.cues(ch, st.object, st.flags);
+                    }
+                }
                 0..=3 => has_camera = true,
                 _ => {}
             }
@@ -2381,12 +2411,17 @@ impl Nis {
         let o = &seq.script.objects[object];
         let mut out = Vec::new();
         let mut ends = Vec::new();
+        let mut wait = false;
         if fl & fired::EVENT != 0 {
             for (track, wrap) in [(0usize, Output::Handler as fn(u32) -> Output), (1, Output::Music), (2, Output::Audio)] {
                 if let Some(Track::Events(keys)) = o.tracks.get(track) {
                     for &k in seq.events(object, track) {
                         let v = keys[k].value;
                         if (track == 1 && v == 0xFF) || (track == 2 && v == 0x11) {
+                            continue;
+                        }
+                        if track == 2 && v == 0x10 {
+                            wait = true;
                             continue;
                         }
                         out.push(wrap(v));
@@ -2402,11 +2437,8 @@ impl Nis {
             }
         }
         self.cue_ends.extend(ends);
-        if fl & fired::CLIP_ON != 0
-            && let (Some(Track::Clips(keys)), Some(Some(states))) = (o.tracks.get(3), seq.objects.get(object))
-            && let Some(TrackState::Clips { begun, .. }) = states.get(3)
-        {
-            out.extend(begun.iter().map(|&k| Output::Sound(keys[k].value)));
+        if wait {
+            self.cue_wait = true;
         }
         if fl & fired::INTERVAL_OFF != 0 {
             self.snow_off = false;
@@ -2414,7 +2446,82 @@ impl Nis {
         if fl & fired::INTERVAL_ON != 0 {
             self.snow_off = true;
         }
+        // The sounds (track 3): with flag 2 every voice held is asked to
+        // stop but those a live key's slot names; with flag 1 each key begun
+        // this step (the live list from the newest while its start isn't
+        // before t) starts into its slot's voice, unless that voice still
+        // plays the same sound (one playing another is stopped first).
+        if let (Some(Track::Clips(keys)), Some(Some(states))) = (o.tracks.get(3), seq.objects.get(object))
+            && let Some(TrackState::Clips { live, begun, .. }) = states.get(3)
+        {
+            if fl & fired::CLIP_OFF != 0 {
+                for v in self.cue_voices.iter_mut().filter(|v| v.held) {
+                    v.stop = true;
+                }
+                for c in live {
+                    if let Some(v) = self.cue_voices.get_mut(usize::from(keys[c.key].slot)) {
+                        v.stop = false;
+                    }
+                }
+            }
+            if fl & fired::CLIP_ON != 0 {
+                let script = self.cue_script.unwrap_or(seq.id);
+                for &k in begun {
+                    let key = &keys[k];
+                    let voice = usize::from(key.slot);
+                    let Some(v) = self.cue_voices.get_mut(voice) else { continue };
+                    if v.held {
+                        if v.key == key.value {
+                            continue;
+                        }
+                        out.push(Output::CueStop(voice));
+                    }
+                    // Its first own byte (every sound key on the disc has
+                    // one; the game reads through the pointer regardless).
+                    let volume = key.extra.first().map_or(0, |&b| i32::from(b as i8)).clamp(0, 127);
+                    out.push(Output::CueSound { voice, script, slot: key.value, volume });
+                    *v = CueVoice { held: true, stop: false, key: key.value };
+                }
+            }
+        }
         self.out.extend(out);
+    }
+
+    /// `cues_begin` (`0x280458`): the handlers, the marks and the voices
+    /// forgotten (not stopped), the script's sound bank kept.
+    fn cues_begin(&mut self, ch: usize) {
+        self.cue_ends.clear();
+        self.cue_wait = false;
+        self.cue_voices = Default::default();
+        self.cue_script = self.players[ch].seq.as_ref().map(|s| s.id);
+    }
+
+    /// `cues_tick` (`0x280368`, from `scriptengine_tick` after the
+    /// sequences, the video player and the camera blocks): each voice asked
+    /// to stop is stopped and forgotten, one no longer `playing` forgotten;
+    /// then, with audio command 0x10's mark, the mark cleared and, when
+    /// speech channel 0 is free (`speech_channel_free`), the cinematic
+    /// playing skipped ahead to its next entry with its end transition
+    /// (`nis_skip_ahead(engine, +0x550, 1, 1)`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn cues_tick(&mut self, playing: &dyn Fn(usize) -> bool, speech_free: bool, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
+        for (k, v) in self.cue_voices.iter_mut().enumerate() {
+            if !v.held {
+                continue;
+            }
+            if v.stop {
+                self.out.push(Output::CueStop(k));
+            } else if playing(k) {
+                continue;
+            }
+            *v = CueVoice::default();
+        }
+        if std::mem::take(&mut self.cue_wait)
+            && speech_free
+            && let Some(ch) = self.active
+        {
+            self.skip_ahead(ch, 1, true, lib, roles, clock, places);
+        }
     }
 
     /// The cue list's end (`0x2804D8`): the handlers its handlers named
@@ -2424,6 +2531,14 @@ impl Nis {
         for end in std::mem::take(&mut self.cue_ends) {
             self.out.push(Output::Handler(end));
         }
+        for (k, v) in self.cue_voices.iter_mut().enumerate() {
+            if v.held {
+                self.out.push(Output::CueStop(k));
+            }
+            *v = CueVoice::default();
+        }
+        self.cue_wait = false;
+        self.cue_script = None;
         self.snow_off = false;
     }
 
@@ -2940,6 +3055,84 @@ mod tests {
         assert_eq!(reference(0x1D, true, &Transp).0, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(reference(0x1D, false, &Transp).0, Vec3::ZERO);
         assert_eq!(reference(0x1E, true, &Transp).0, Vec3::ZERO);
+    }
+
+    #[test]
+    fn the_cue_lists_sounds_play_in_their_slots_voices() {
+        use ssx3_formats::nis::{ClipKey, EventKey};
+        // A cue list with two sounds in slot 1 (bank slots 0, then 2 from
+        // frame 3, at 0x40) and one in slot 2 (to frame 2), and audio
+        // command 0x10 at frame 4, beside the camera script's objects.
+        let sound = |slot, start, end, value, volume: u8| ClipKey { slot, start, end, value, time: 0, rate: 1.0, word: 0, extra: vec![volume, 0, 0, 0] };
+        let events = |keys: Vec<EventKey>| Track::Events(keys);
+        let cues = Object {
+            kind: 7,
+            length: 10,
+            ext: Vec::new(),
+            tracks: vec![events(Vec::new()), events(Vec::new()), events(vec![EventKey { time: 4, value: 0x10, extra: Vec::new() }]), Track::Clips(vec![sound(1, 0, 3, 0, 0x7F), sound(2, 0, 2, 5, 0xFF), sound(1, 3, 8, 2, 0x40)]), Track::Intervals(Vec::new())],
+        };
+        let mut lib = library();
+        let mut with_cues = (*lib.scripts[0].clone().expect("script")).clone();
+        with_cues.objects.push(cues);
+        lib.scripts[0] = Some(Arc::new(with_cues));
+        lib.scripts[1] = lib.scripts[0].clone();
+        let mut clock = Rand::seeded(1);
+        let roles = [0u32; 21];
+        let mut nis = Nis::default();
+        nis.queue_intro(0, 1, &lib, &roles, &mut clock);
+        nis.prepare(0, &lib, &roles, &mut clock);
+        nis.start(0, true, true, &lib, &mut clock, &Flat);
+        let script = nis.players[0].seq.as_ref().map(|s| s.id).expect("playing");
+        let sounds = |out: &[Output]| out.iter().filter(|o| matches!(o, Output::CueSound { .. } | Output::CueStop(_))).cloned().collect::<Vec<_>>();
+        // Frame 0: both begin, the negative byte held to 0.
+        assert_eq!(sounds(&nis.out), [Output::CueSound { voice: 1, script, slot: 0, volume: 127 }, Output::CueSound { voice: 2, script, slot: 5, volume: 0 }]);
+        nis.out.clear();
+        let all = |_: usize| true;
+        let mut tick = |nis: &mut Nis, playing: &dyn Fn(usize) -> bool, free: bool| {
+            step(nis, &lib, &roles, &mut clock, false, &Flat);
+            nis.cues_tick(playing, free, &lib, &roles, &mut clock, &Flat);
+            sounds(&std::mem::take(&mut nis.out))
+        };
+        // Frames 1, 2: slot 2's key goes at 2, its voice asked to stop and
+        // stopped in the same tick.
+        assert_eq!(tick(&mut nis, &all, false), []);
+        assert_eq!(tick(&mut nis, &all, false), [Output::CueStop(2)]);
+        // Frame 3: slot 1's first goes as its second begins: stopped, then
+        // the new one.
+        let out = tick(&mut nis, &all, false);
+        assert_eq!(out, [Output::CueStop(1), Output::CueSound { voice: 1, script, slot: 2, volume: 0x40 }]);
+        // A voice that ended by itself is forgotten without a stop.
+        assert_eq!(tick(&mut nis, &|_| false, false), []);
+        assert_eq!(nis.situation(0, 0), 4);
+    }
+
+    #[test]
+    fn a_cue_lists_command_0x10_moves_on_once_channel_0_is_free() {
+        use ssx3_formats::nis::EventKey;
+        let at = |time| Track::Events(vec![EventKey { time, value: 0x10, extra: Vec::new() }]);
+        let none = || Track::Events(Vec::new());
+        let cues = |time| Object { kind: 7, length: 10, ext: Vec::new(), tracks: vec![none(), none(), at(time), Track::Clips(Vec::new()), Track::Intervals(Vec::new())] };
+        for (free, situation) in [(false, 4), (true, 5)] {
+            let mut lib = library();
+            let mut with_cues = (*lib.scripts[0].clone().expect("script")).clone();
+            with_cues.objects.push(cues(2));
+            lib.scripts[0] = Some(Arc::new(with_cues));
+            lib.scripts[1] = lib.scripts[0].clone();
+            let mut clock = Rand::seeded(1);
+            let roles = [0u32; 21];
+            let mut nis = Nis::default();
+            nis.queue_intro(0, 1, &lib, &roles, &mut clock);
+            nis.prepare(0, &lib, &roles, &mut clock);
+            nis.start(0, true, true, &lib, &mut clock, &Flat);
+            for _ in 0..2 {
+                step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+                nis.cues_tick(&|_| true, free, &lib, &roles, &mut clock, &Flat);
+            }
+            // The mark is checked once, in the tick that set it.
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+            nis.cues_tick(&|_| true, true, &lib, &roles, &mut clock, &Flat);
+            assert_eq!(nis.situation(0, 0), situation, "free {free}");
+        }
     }
 
     #[test]

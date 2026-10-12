@@ -1372,7 +1372,8 @@ pub fn tick(
         if hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_group3(k)) {
             r.cine.nis.screen_tick();
         }
-        if hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k)) {
+        let scripts_ran = hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k));
+        if scripts_ran {
             let starts = crate::nis::starts(&r.race);
             let marks = r.cine.marks.clone();
             let rows = r.cine.rows.clone();
@@ -1384,63 +1385,92 @@ pub fn tick(
             let characters: Vec<usize> = r.race.racers.iter().map(|x| x.board.character).collect();
             crate::nis::actors_step(&mut r.cine, &characters, &places);
         }
-        for o in std::mem::take(&mut r.cine.nis.out) {
-            match o {
-                // The HUD's messages 0 and 1.
-                ssx3_ride::nis::Output::Hud(show) => hud.hud.hidden = !show,
-                // A cue list's handler in the race's location's scripts.
-                ssx3_ride::nis::Output::Handler(h) => {
-                    if let Some(s) = scripts.as_deref_mut() {
-                        let location = r.location;
-                        s.scripts.with_rand(&mut r.race.rand, |sc| sc.fire_hash_in(location, h));
-                    }
+        // The engine's outputs; then, as its tick goes on past the
+        // sequences, the video player and the camera blocks, the cue list's
+        // (`cues_tick`) and what that gives.
+        for pass in 0..2 {
+            if pass == 1 {
+                if !scripts_ran {
+                    break;
                 }
-                // The last script camera gone: the chase controller again.
-                ssx3_ride::nis::Output::ChaseBack => {
-                    let target = crate::ride::camera_target(r, 0);
-                    if let Some(c) = r.camera.as_mut() {
-                        c.restart(&target);
-                        r.cam_prev = (c.view, c.look);
-                    }
-                }
-                // A cue list's music event (`music_game_event(kind, 0)`).
-                ssx3_ride::nis::Output::Music(kind) => {
-                    if let Some(m) = music.as_deref_mut() {
-                        m.calls.push(crate::race_music::MusicCall::GameEvent(kind as i32));
-                    }
-                }
-                // A cue list's audio command (`cue_speech`, the speech's;
-                // command 0's song the music's).
-                ssx3_ride::nis::Output::Audio(command) => {
-                    if let Some(s) = speech.as_deref_mut() {
-                        s.cue_commands.push((command, replaying));
-                    }
-                    if let (0, Some(m)) = (command, music.as_deref_mut()) {
-                        m.calls.push(crate::race_music::MusicCall::CueSpeechSong);
-                    }
-                }
-                // The cue lists' sounds (none in a Quick Play race's
-                // intro) aren't played.
-                ssx3_ride::nis::Output::Sound(_) => {}
-                // The music's cue as a movie is dropped (`music_cue`).
-                ssx3_ride::nis::Output::MusicCue(n) => {
-                    if let Some(m) = music.as_deref_mut() {
-                        m.calls.push(crate::race_music::MusicCall::Cue(n));
-                    }
-                }
-                // The video player's: played by `crate::nis::movie_tick`,
-                // its game-state kind 10 pushed while it plays.
-                ssx3_ride::nis::Output::Movie(call) => {
-                    match call {
-                        ssx3_ride::nis::MovieCall::Play => hud.flow.overlays.game_states.push(MOVIE_STATE),
-                        ssx3_ride::nis::MovieCall::Close { played: true } => {
-                            if let Some(k) = hud.flow.overlays.game_states.iter().rposition(|&k| k == MOVIE_STATE) {
-                                hud.flow.overlays.game_states.remove(k);
-                            }
+                let starts = crate::nis::starts(&r.race);
+                let marks = r.cine.marks.clone();
+                let rows = r.cine.rows.clone();
+                let transp = r.cine.transp.clone();
+                let places = ssx3_ride::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp };
+                let voices = &r.cine.cue_voices;
+                let playing = |k: usize| voices.get(k).and_then(Option::as_ref).is_some_and(crate::audio::Voice::playing);
+                let free = speech.as_deref().is_none_or(crate::speech::RaceSpeech::channel_idle);
+                r.cine.nis.cues_tick(&playing, free, &r.cine.lib, &r.cine.roles, &mut clock.0, &places);
+            }
+            for o in std::mem::take(&mut r.cine.nis.out) {
+                match o {
+                    // The HUD's messages 0 and 1.
+                    ssx3_ride::nis::Output::Hud(show) => hud.hud.hidden = !show,
+                    // A cue list's handler in the race's location's scripts.
+                    ssx3_ride::nis::Output::Handler(h) => {
+                        if let Some(s) = scripts.as_deref_mut() {
+                            let location = r.location;
+                            s.scripts.with_rand(&mut r.race.rand, |sc| sc.fire_hash_in(location, h));
                         }
-                        _ => {}
                     }
-                    r.cine.movie_calls.push(call);
+                    // The last script camera gone: the chase controller again.
+                    ssx3_ride::nis::Output::ChaseBack => {
+                        let target = crate::ride::camera_target(r, 0);
+                        if let Some(c) = r.camera.as_mut() {
+                            c.restart(&target);
+                            r.cam_prev = (c.view, c.look);
+                        }
+                    }
+                    // A cue list's music event (`music_game_event(kind, 0)`).
+                    ssx3_ride::nis::Output::Music(kind) => {
+                        if let Some(m) = music.as_deref_mut() {
+                            m.calls.push(crate::race_music::MusicCall::GameEvent(kind as i32));
+                        }
+                    }
+                    // A cue list's audio command (`cue_speech`, the speech's;
+                    // command 0's song the music's).
+                    ssx3_ride::nis::Output::Audio(command) => {
+                        if let Some(s) = speech.as_deref_mut() {
+                            s.cue_commands.push((command, replaying));
+                        }
+                        if let (0, Some(m)) = (command, music.as_deref_mut()) {
+                            m.calls.push(crate::race_music::MusicCall::CueSpeechSong);
+                        }
+                    }
+                    // A cue list's sound on its script's bank (`cues_keys`:
+                    // the mix's category 4, no place).
+                    ssx3_ride::nis::Output::CueSound { voice, script, slot, volume } => {
+                        let started = r.cine.sound_banks.get(&script).and_then(|&bank| audio.play(bank, slot as usize, mixer.voice(ssx3_audio::mix::cat::CHARACTER), volume, 0.0, 1.0));
+                        if let Some(v) = r.cine.cue_voices.get_mut(voice) {
+                            *v = started;
+                        }
+                    }
+                    ssx3_ride::nis::Output::CueStop(voice) => {
+                        if let Some(v) = r.cine.cue_voices.get_mut(voice).and_then(Option::take) {
+                            v.stop_over(0.0);
+                        }
+                    }
+                    // The music's cue as a movie is dropped (`music_cue`).
+                    ssx3_ride::nis::Output::MusicCue(n) => {
+                        if let Some(m) = music.as_deref_mut() {
+                            m.calls.push(crate::race_music::MusicCall::Cue(n));
+                        }
+                    }
+                    // The video player's: played by `crate::nis::movie_tick`,
+                    // its game-state kind 10 pushed while it plays.
+                    ssx3_ride::nis::Output::Movie(call) => {
+                        match call {
+                            ssx3_ride::nis::MovieCall::Play => hud.flow.overlays.game_states.push(MOVIE_STATE),
+                            ssx3_ride::nis::MovieCall::Close { played: true } => {
+                                if let Some(k) = hud.flow.overlays.game_states.iter().rposition(|&k| k == MOVIE_STATE) {
+                                    hud.flow.overlays.game_states.remove(k);
+                                }
+                            }
+                            _ => {}
+                        }
+                        r.cine.movie_calls.push(call);
+                    }
                 }
             }
         }

@@ -43,6 +43,35 @@ pub struct Cine {
     pub acting: Vec<Option<Acting>>,
     /// The video player's calls since [`movie_tick`] last took them.
     pub movie_calls: Vec<ssx3_ride::nis::MovieCall>,
+    /// Each script's sound bank (its BIG's `snd…bnk`), the library's bank
+    /// the port gives it, by its `scmaster.dat` index.
+    pub sound_banks: std::collections::HashMap<usize, u8>,
+    /// The sound banks to load into the library ([`load_sound_banks`]).
+    pub bank_loads: Vec<(u8, std::path::PathBuf)>,
+    /// The scripts registered from the event's BIG (data slot 1).
+    event_scripts: Vec<usize>,
+    /// The cue list's voices (`+0xBC`), as the library started them.
+    pub cue_voices: [Option<crate::audio::Voice>; 4],
+}
+
+/// The library's banks the scripts' sound banks take (the game's ten
+/// records, `scriptsound_banks_new` `0x283178`, banks 0x11 + k, the first
+/// free as each loads): `scdat_main.big`'s and the event's, loaded first,
+/// the first two; a script's own BIG's, the port's 0x13 + its index (the
+/// port loads them at the race's load, the game as each is wanted).
+pub const SOUND_BANK_MAIN: u8 = 0x11;
+pub const SOUND_BANK_EVENT: u8 = 0x12;
+pub const SOUND_BANK_OWN: u8 = 0x13;
+
+/// The scripts' sound banks the race's cinematics asked for, loaded into
+/// the library (before the race's tick that may play them).
+pub fn load_sound_banks(ride: Option<ResMut<crate::ride::Ride>>, mut sounds: ResMut<crate::audio::Sounds>) {
+    let Some(mut ride) = ride else { return };
+    for (bank, path) in std::mem::take(&mut ride.cine.bank_loads) {
+        if !sounds.load_bank(bank, &path) {
+            info!("cinematics: no sound bank {}", path.display());
+        }
+    }
 }
 
 /// A racer as a cinematic's actor (`Rider+0xAC4` set by
@@ -167,8 +196,11 @@ impl Cine {
         let tables: std::collections::HashMap<u8, Marks> = w.nis_tables.iter().map(|(l, t)| (*l, table_marks(w, t))).collect();
         let (marks, rows) = tables.get(&location).cloned().unwrap_or_default();
         let transp = transp.and_then(|l| tables.get(&l)).map(|t| t.0.clone()).unwrap_or_default();
-        let mut cine = Cine { nis: Nis::default(), lib, roles: [0; 21], marks, rows, transp, tables, mode, cuts_seen: 0, banks: Default::default(), acting: Vec::new(), movie_calls: Vec::new() };
+        let mut cine = Cine { nis: Nis::default(), lib, roles: [0; 21], marks, rows, transp, tables, mode, cuts_seen: 0, ..Default::default() };
         cine.set_cast(characters);
+        // `scriptengine_race_setup` (`0x278080`): data slot 0 the shared
+        // scripts' BIG.
+        cine.load_big(&dir.join("scdat_main.big"), SOUND_BANK_MAIN);
         if let Some(code) = code {
             cine.load_event_files(extracted, code);
         }
@@ -176,31 +208,74 @@ impl Cine {
     }
 
     /// `scriptengine_load_event_files` (`0x2788C0`): the event `code`'s
-    /// `scfilter<code>.dat` and every script it names (`%08d.big`'s `.isb`,
-    /// with its anim bank, `anm<index>.afl`). The scripts already in stay
-    /// (the one playing among them: a transport's flight).
+    /// `scfilter<code>.dat` and its scripts' BIG, `scdat_<code>.big` (data
+    /// slot 1: its scripts registered with its anim and sound banks, those
+    /// of the event before let go); then every script the filter names
+    /// that none registered from its own `%08d.big` (which the game loads
+    /// as the script is wanted, `scriptengine_load_nis_big` `0x2794F0`,
+    /// `0x281EC8`: a registered script is taken as it is). The scripts
+    /// already in stay (the one playing among them: a transport's flight).
     pub fn load_event_files(&mut self, extracted: &Path, code: &str) {
         let dir = extracted.join("DATA/SCRIPTS/SCDAT.BIG/data/scripts");
-        let lib = &mut self.lib;
         match std::fs::read(dir.join(format!("scfilter{code}.dat"))).map_err(|e| e.to_string()).and_then(|d| files::parse_filter(&d).map_err(|e| e.to_string())) {
-            Ok(f) => lib.filter = f,
+            Ok(f) => self.lib.filter = f,
             Err(e) => warn!("the cinematics' filter for {code}: {e}"),
         }
-        let wanted: Vec<usize> = lib.filter.situations.iter().flatten().map(|c| c.script as usize).collect();
+        for k in std::mem::take(&mut self.event_scripts) {
+            if let Some(s) = self.lib.scripts.get_mut(k) {
+                *s = None;
+            }
+            self.banks.remove(&k);
+            self.sound_banks.remove(&k);
+        }
+        self.event_scripts = self.load_big(&dir.join(format!("scdat_{code}.big")), SOUND_BANK_EVENT);
+        let wanted: Vec<usize> = self.lib.filter.situations.iter().flatten().map(|c| c.script as usize).collect();
         for k in wanted {
-            if lib.scripts.get(k).is_some_and(Option::is_some) || k >= lib.scripts.len() {
+            if self.lib.scripts.get(k).is_some_and(Option::is_some) || k >= self.lib.scripts.len() {
                 continue;
             }
-            match std::fs::read(dir.join(format!("{k:08}.big/scr{k:08}.isb"))).map_err(|e| e.to_string()).and_then(|d| files::parse_script(&d).map_err(|e| e.to_string())) {
-                Ok(s) => {
-                    lib.scripts[k] = Some(std::sync::Arc::new(s));
-                    if let Ok(bank) = std::fs::read(dir.join(format!("{k:08}.big/anm{k:08}.afl"))) {
-                        self.banks.insert(k, bank);
-                    }
-                }
-                Err(e) => warn!("cinematic {k}: {e}"),
+            let bank = u8::try_from(k).ok().and_then(|k| SOUND_BANK_OWN.checked_add(k)).unwrap_or(u8::MAX);
+            if self.load_big(&dir.join(format!("{k:08}.big")), bank).is_empty() {
+                warn!("cinematic {k}: not in {k:08}.big");
             }
         }
+    }
+
+    /// A BIG of the scripts' (`scriptengine_file_loaded`, `0x2795E8`, by
+    /// each file's first three letters): its scripts (`scr`) registered by
+    /// their header's index, with the BIG's anim bank (`anm`, the slot's
+    /// id in the script's header `+0x1C`) and its sound bank (`snd`,
+    /// `scriptsound_bank_add` `0x2832A8`, into one of the library's banks
+    /// 0x11–0x1A; the port's `bank`). The scripts registered, by index.
+    fn load_big(&mut self, big: &Path, bank: u8) -> Vec<usize> {
+        let Ok(entries) = std::fs::read_dir(big) else { return Vec::new() };
+        let mut names: Vec<(String, std::path::PathBuf)> = entries.flatten().map(|e| (e.file_name().to_string_lossy().to_ascii_lowercase(), e.path())).collect();
+        names.sort();
+        let anim = names.iter().find(|(n, _)| n.starts_with("anm") && n.ends_with(".afl")).and_then(|(_, p)| std::fs::read(p).ok());
+        let sound = names.iter().find(|(n, _)| n.starts_with("snd") && n.ends_with(".bnk")).map(|(_, p)| p.clone());
+        let mut scripts = Vec::new();
+        for (n, p) in names.iter().filter(|(n, _)| n.starts_with("scr") && n.ends_with(".isb")) {
+            match std::fs::read(p).map_err(|e| e.to_string()).and_then(|d| files::parse_script(&d).map_err(|e| e.to_string())) {
+                Ok(s) => {
+                    let Some(k) = s.header.map(|h| h.id as usize).filter(|&k| k < self.lib.scripts.len()) else { continue };
+                    self.lib.scripts[k] = Some(std::sync::Arc::new(s));
+                    match &anim {
+                        Some(a) => self.banks.insert(k, a.clone()),
+                        None => self.banks.remove(&k),
+                    };
+                    match &sound {
+                        Some(_) => self.sound_banks.insert(k, bank),
+                        None => self.sound_banks.remove(&k),
+                    };
+                    scripts.push(k);
+                }
+                Err(e) => warn!("cinematic {n}: {e}"),
+            }
+        }
+        if let (Some(path), false) = (sound, scripts.is_empty()) {
+            self.bank_loads.push((bank, path));
+        }
+        scripts
     }
 
     /// The cast's roles by the riders' characters (you first): you role 3,
