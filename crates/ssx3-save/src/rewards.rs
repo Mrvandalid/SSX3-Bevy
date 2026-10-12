@@ -147,7 +147,10 @@ impl Profile {
     }
 
     /// `mission_big_challenges` (`0x154540`) outside a race: the peak's big
-    /// challenges done (bit 3 of each word).
+    /// challenges done (bit 3 of each word). `mission_peak_challenges_done`
+    /// (`0x154450`) takes each word by its challenge's id
+    /// (`charsave_big_challenge_done` → `challenge_index` `0x1542B0`), which
+    /// is the table's own index: its 88 ids are distinct.
     pub fn peak_big_challenges(&self, c: usize, t: &RewardTables, peak: usize) -> i32 {
         (0..88).filter(|&k| t.challenge_events.get(k).is_some_and(|&e| t.event_peak(e) == peak as i32)).map(|k| (self.big_challenge(c, k) >> 3 & 1) as i32).sum()
     }

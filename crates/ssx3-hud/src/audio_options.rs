@@ -222,7 +222,7 @@ impl AudioOptions {
     }
 }
 
-/// `0x4C60D8`, the colour the unavailable boxes take: in the bss after the
-/// greyed colour (`0x4C60C8`), its value not read; taken as the greyed
-/// colour (`docs/deviations.md`).
-const DISABLED_BOX: [f32; 4] = ui::GREYED;
+/// `0x4C60D8`, the colour the unavailable boxes take: one of the module's
+/// colour records `fe2_static_init` (`0x1DBCE0`) fills, A 1 and R, G, B
+/// 0.6 (gp−0x57D8): a light grey.
+const DISABLED_BOX: [f32; 4] = [1.0, 0.6, 0.6, 0.6];
