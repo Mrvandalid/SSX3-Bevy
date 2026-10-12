@@ -2459,9 +2459,13 @@ impl Tricks {
 
     /// A timed checkpoint the back end let through (`trick_checkpoint`,
     /// `0x1194C0`, after `gamemode_checkpoint` said yes): message 0x29 for
-    /// 2.5 s with the seconds it added. Its return to the meter is 0.
+    /// 2.5 s with the seconds it added, and for a local human
+    /// (`Rider+0x874` and `+0x87C`: every player the port's race has) the
+    /// announcer's line, `arcade_checkpoint_line(…, 1)`
+    /// ([`TrickSound::Checkpoint`]). Its return to the meter is 0.
     pub fn checkpoint(&mut self, seconds: u32) {
         self.show(msg::CHECKPOINT, 2.5, seconds as i32, 0);
+        self.posts.push(Post::Sound(TrickSound::Checkpoint));
     }
 
     /// Another rider punched into a crash (`0x119400`, from
@@ -2692,20 +2696,6 @@ impl Tricks {
         self.reward(4, money);
     }
 
-    /// A checkpoint the game mode took (`trick_checkpoint` `0x1194C0`,
-    /// from `rider_checkpoint` `0x10E558` in Slope Style, type 1, without
-    /// No Checkpoints, for a human player, once `gamemode_checkpoint`
-    /// answered yes): message 0x29 for 2.5 s with the checkpoint's seconds,
-    /// and for a local human the announcer's line
-    /// ([`TrickSound::Checkpoint`]). The caller (the event side's
-    /// `rider_checkpoint`) makes those tests and adds the time.
-    pub fn checkpoint(&mut self, seconds: i32, local: bool) {
-        self.show(0x29, 2.5, seconds, 0);
-        if local {
-            self.posts.push(Post::Sound(TrickSound::Checkpoint));
-        }
-    }
-
     /// A peak challenge's split as the run passes a station: message 0x2A
     /// (`trick_split_time` `0x1195A8`: the seconds over the split) or 0x2B
     /// (`trick_split_points` `0x1195D8`: the points over it), 5 s, as its
@@ -2810,18 +2800,13 @@ impl Tricks {
 #[cfg(test)]
 mod tests {
     /// A checkpoint taken: message 0x29 for 2.5 s with its seconds, and the
-    /// announcer only for a local human (`trick_checkpoint`).
+    /// announcer's line (`trick_checkpoint`).
     #[test]
     fn a_checkpoint_shows_its_seconds() {
         use super::*;
         let mut t = Tricks::default();
-        t.checkpoint(15, true);
-        t.checkpoint(10, false);
-        assert_eq!(t.posts, [
-            Post::Show { id: 0x29, duration: 2.5, points: 15, value: 0 },
-            Post::Sound(TrickSound::Checkpoint),
-            Post::Show { id: 0x29, duration: 2.5, points: 10, value: 0 },
-        ]);
+        t.checkpoint(15);
+        assert_eq!(t.posts, [Post::Show { id: 0x29, duration: 2.5, points: 15, value: 0 }, Post::Sound(TrickSound::Checkpoint)]);
     }
 
     /// The run's statistics: a knockdown counts (`trick_knockdown`), a

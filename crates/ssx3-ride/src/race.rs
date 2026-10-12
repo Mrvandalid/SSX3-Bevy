@@ -1246,9 +1246,9 @@ impl Race {
             // slot's count of checkpoints + 1; no unless it is now strictly
             // above the other player's; then no when the limit is already
             // below the tick, else the limit + the seconds × 60. A yes
-            // posts message 0x29 for 2.5 s with the seconds. (`Rider+0xE8`,
-            // the place at the checkpoint, has no reader in the port; the
-            // announcer's `arcade_checkpoint_line` isn't here.)
+            // posts message 0x29 for 2.5 s with the seconds and the
+            // announcer's line (`Tricks::checkpoint`). (`Rider+0xE8`,
+            // the place at the checkpoint, has no reader in the port.)
             if self.event_type == crate::event::event_type::SLOPE_STYLE && !self.rules.no_checkpoints() && matches!(r.control, Control::Player) {
                 for &seconds in &r.tracking.passed {
                     let pass = if players > 1 {
