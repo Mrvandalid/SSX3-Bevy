@@ -31,6 +31,11 @@ pub struct FlagParams {
     pub steady: f32,
     /// Its texture's scroll (a whole texture a second, u and v; 23, 24).
     pub scroll: [f32; 2],
+    /// Parameter 25 (off by default; the group's byte `+0x03`,
+    /// `flag_params` `0x34A750`): `flag_group_draw` (`0x34B478`) draws the
+    /// group with ALPHA_1 mode 11 at FIX 0xFF, (Cs − Cd) × 1.99 + Cd, where
+    /// it otherwise blends by the alpha (mode 5).
+    pub fixed_blend: bool,
 }
 
 impl Default for FlagParams {
@@ -46,6 +51,7 @@ impl Default for FlagParams {
             windy: Vec3::ZERO,
             steady: 0.0,
             scroll: [0.0; 2],
+            fixed_blend: false,
         }
     }
 }

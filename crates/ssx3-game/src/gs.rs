@@ -14,7 +14,7 @@ use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, ColorWrites, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
 use ssx3_formats::irradiance::LightSet;
 use ssx3_formats::world::model::material_flag;
@@ -73,6 +73,19 @@ fn fb_only_pipeline(descriptor: &mut RenderPipelineDescriptor) {
 /// passing ones' (Bevy sorts the blended draws by distance plus this), so it
 /// comes straight after them.
 const FB_ONLY_BIAS: f32 = 0.01;
+
+/// How much nearer (metres) a blend's part past the source sorts
+/// ([`ModelMaterial::carry`]): after the mesh's passing and failing pixels.
+const CARRY_BIAS: f32 = 0.02;
+
+/// [`ModelParams::fix`] for a draw with the material's own blend.
+const NO_FIX: Vec4 = Vec4::new(-1.0, 0.0, 0.0, 0.0);
+
+/// A fade's FIX / 128 (`gfx_draw_model`, `0x37FCD8`–`0x37FD1C`): the fade ×
+/// 128 truncated (`cvt.w.s`) and its low byte kept.
+pub fn fix(fade: f32) -> f32 {
+    f32::from(((fade * 128.0) as i32 & 0xFF) as u8) / 128.0
+}
 
 /// A sprite of the scripts' (`world.rs`: the particle clouds, halos and the
 /// crowds' flashes) as the GS draws it: its raw texture MODULATEd by the
@@ -412,6 +425,11 @@ pub struct ModelMaterial {
     /// depth fog, added (ALPHA_1 mode 7) without depth writes, by
     /// `crate::gs_layer7` rather than with the other models.
     pub layer7: bool,
+    /// The second draw of a blend's part past the source
+    /// ([`ModelMaterial::carry`]).
+    pub carry: bool,
+    /// The depth pre-pass of a faded draw ([`ModelMaterial::faded`]).
+    pub prepass: bool,
 }
 
 /// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
@@ -422,11 +440,17 @@ pub struct ModelMaterial {
 pub struct ModelKey {
     failing: bool,
     env_after_blend: bool,
+    /// Blended (mode 5 or a faded draw's mode 11), with the blend's part
+    /// past the source left to a second draw ([`ModelMaterial::carry`]).
+    premultiplied: bool,
+    carry: bool,
+    prepass: bool,
 }
 
 impl From<&ModelMaterial> for ModelKey {
     fn from(m: &ModelMaterial) -> Self {
-        ModelKey { failing: m.failing, env_after_blend: m.blend && m.params.env.x != 0 }
+        let blended = m.blend && !m.layer7 && !m.prepass;
+        ModelKey { failing: m.failing, env_after_blend: blended && m.params.env.x != 0, premultiplied: blended, carry: m.carry, prepass: m.prepass }
     }
 }
 
@@ -457,6 +481,9 @@ pub struct ModelParams {
     /// The mipmap's K / 16 ([`mip_k`]): x the texture's, y the environment
     /// map's.
     pub lod: Vec4,
+    /// x: a faded draw's FIX / 128 (ALPHA_1 mode 11, [`ModelMaterial::faded`]);
+    /// negative for the material's own blend.
+    pub fix: Vec4,
 }
 
 /// How the second pass blends the environment map (`gfx_draw_model`'s
@@ -527,8 +554,9 @@ impl ModelMaterial {
             env: UVec4::ZERO,
             env_centre: Vec4::W,
             lod: DEFAULT_LOD,
+            fix: NO_FIX,
         };
-        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false }
+        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false, carry: false, prepass: false }
     }
 
     /// For a model with flag 8 ([`world::model::model_flag::NO_Z_WRITE`]):
@@ -583,6 +611,33 @@ impl ModelMaterial {
         (self.params.aref >= 0.0).then(|| ModelMaterial { failing: true, ..self.clone() })
     }
 
+    /// The second draw of a blended mesh whose alpha can pass 0x80: the GS
+    /// blends (Cs − Cd) × As >> 7 + Cd with As up to 0xFF, so past 0x80 the
+    /// blend carries past the source, Cs × As − Cd × (As − 1) in 1.0s. A
+    /// unorm target holds the shader's output to 1 and the GPU's blend
+    /// factors can't go negative, so the blended draw hands over Cs with
+    /// alpha As − 1 there (Cs + Cd × (2 − As)), and this draw adds
+    /// Cs × (As − 1) where As is past 1 (`CARRY`), drawn just after it
+    /// ([`CARRY_BIAS`]). Both adds are positive, so the frame's clamp after
+    /// each is the GS's clamp (COLCLAMP) at the end; only the frame's 8-bit
+    /// rounding between them differs. `None` for a material not blended.
+    pub fn carry(&self) -> Option<Self> {
+        (self.blend && !self.layer7).then(|| ModelMaterial { carry: true, failing: false, ..self.clone() })
+    }
+
+    /// A draw of a mesh `gfx_draw_model` (`0x37DD78`) is given a fade other
+    /// than 1.0 (a MeshAnim's, `meshanim_draw` `0x3522D8`): each mesh drawn
+    /// twice, first with ALPHA_1 mode 3 (nothing written but the depth: the
+    /// pre-pass, `prepass`), then sorted with mode 11,
+    /// (Cs − Cd) × FIX >> 7 + Cd, FIX = (int)(fade × 128) & 0xFF (`0x37FCC0`–`0x37FD20`, read in
+    /// the disassembly): so a fade of 3.0 draws as 1.0 and 1.5 carries past
+    /// the source ([`ModelMaterial::carry`]). The material's alpha test stays.
+    pub fn faded(&self, fade: f32, prepass: bool) -> Self {
+        let mut m = ModelMaterial { blend: true, prepass, ..self.clone() };
+        m.params.fix.x = fix(fade);
+        m
+    }
+
     /// Lit by `set` (draw flag 1: the kind-3 program's light routine).
     pub fn lit(mut self, set: &LightSet) -> Self {
         self.params.lit = 1;
@@ -610,7 +665,13 @@ impl Material for ModelMaterial {
     }
 
     fn depth_bias(&self) -> f32 {
-        if self.failing { FB_ONLY_BIAS } else { 0.0 }
+        if self.carry {
+            CARRY_BIAS
+        } else if self.failing {
+            FB_ONLY_BIAS
+        } else {
+            0.0
+        }
     }
 
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
@@ -618,17 +679,39 @@ impl Material for ModelMaterial {
         if key.bind_group_data.failing {
             fb_only_pipeline(descriptor);
         }
-        if key.bind_group_data.env_after_blend
-            && let Some(fragment) = descriptor.fragment.as_mut()
-        {
-            // Mode 5's blend with the second pass's map added after it: the
-            // shader hands over T × As + E, premultiplied.
-            fragment.shader_defs.push("ENV_AFTER_BLEND".into());
-            if let Some(target) = fragment.targets.first_mut().and_then(|t| t.as_mut()) {
+        let key = key.bind_group_data;
+        let Some(fragment) = descriptor.fragment.as_mut() else { return Ok(()) };
+        let target = fragment.targets.first_mut().and_then(|t| t.as_mut());
+        if key.prepass {
+            // Mode 3: only the depth.
+            if let Some(target) = target {
+                target.blend = None;
+                target.write_mask = ColorWrites::empty();
+            }
+        } else if key.carry {
+            // The blend's part past the source, added; the frame's alpha
+            // kept, its depth not written.
+            fragment.shader_defs.push("PREMULTIPLIED".into());
+            fragment.shader_defs.push("CARRY".into());
+            if let Some(target) = target {
                 target.blend = Some(BlendState {
-                    color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
-                    alpha: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add },
+                    color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+                    alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
                 });
+            }
+            if let Some(depth) = descriptor.depth_stencil.as_mut() {
+                depth.depth_write_enabled = Some(false);
+            }
+        } else if key.premultiplied {
+            // Mode 5 (or 11), with the second pass's map added after it: the
+            // shader hands over T × As + E and As, premultiplied, As − 1 past
+            // 1 ([`ModelMaterial::carry`]).
+            fragment.shader_defs.push("PREMULTIPLIED".into());
+            if key.env_after_blend {
+                fragment.shader_defs.push("ENV_AFTER_BLEND".into());
+            }
+            if let Some(target) = target {
+                target.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
             }
         }
         Ok(())

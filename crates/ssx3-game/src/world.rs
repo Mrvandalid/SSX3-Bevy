@@ -481,8 +481,8 @@ fn stage_riders(l: &mut Loader, s: &mut Staged) {
     }
 }
 
-/// A texture made, and its mipmap K (sixteenths).
-type CachedImage = (Handle<Image>, i32);
+/// A texture made, its mipmap K (sixteenths) and its greatest alpha.
+type CachedImage = (Handle<Image>, i32, u8);
 
 /// World textures and lightmaps as Bevy images with the GS's raw values
 /// ([`crate::gs::raw_image`]), each made once, with its mipmap K.
@@ -500,7 +500,14 @@ impl TextureCache {
     /// [`crate::gs::mip_k`]), `tex_register`'s where it has none.
     pub(crate) fn lod(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> f32 {
         self.get(false, id, w, images);
-        crate::gs::mip_k(self.images.get(&(false, id)).cloned().flatten().map_or(texture::DEFAULT_MIP_K, |(_, k)| k))
+        crate::gs::mip_k(self.images.get(&(false, id)).cloned().flatten().map_or(texture::DEFAULT_MIP_K, |(_, k, _)| k))
+    }
+
+    /// Whether the texture's alpha anywhere passes 0x80 (1.0), where a blend
+    /// carries past the source ([`crate::gs::ModelMaterial::carry`]).
+    pub(crate) fn alpha_past_one(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> bool {
+        self.get(false, id, w, images);
+        self.images.get(&(false, id)).cloned().flatten().is_some_and(|(_, _, a)| a > 0x80)
     }
 
     fn lightmap(&mut self, id: i16, w: &world::World, images: &mut Assets<Image>) -> Option<Handle<Image>> {
@@ -514,10 +521,11 @@ impl TextureCache {
                 let blocks = if lightmap { &w.lightmaps } else { &w.textures };
                 let t = texture::decode_raw(blocks.get(&u32::try_from(id).ok()?)?).ok()?;
                 let k = t.mip_k;
-                Some((images.add(crate::gs::raw_image(t)), k))
+                let a = t.rgba.chunks_exact(4).chain(t.mips.iter().flat_map(|m| m.chunks_exact(4))).map(|p| p[3]).max().unwrap_or(0);
+                Some((images.add(crate::gs::raw_image(t)), k, a))
             })
             .clone()
-            .map(|(h, _)| h)
+            .map(|(h, _, _)| h)
     }
 }
 
@@ -687,9 +695,11 @@ fn sorted(materials: &Assets<crate::gs::ModelMaterial>, material: &Handle<crate:
     materials.get(material).is_some_and(|m| m.blend && !m.layer7)
 }
 
-/// A mesh's material and, alpha-tested, its failing pixels'
-/// ([`crate::gs::ModelMaterial::failing`]).
-type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>);
+/// A mesh's material, alpha-tested its failing pixels'
+/// ([`crate::gs::ModelMaterial::failing`]), and blended with a texture whose
+/// alpha passes 0x80, the blend's part past the source
+/// ([`crate::gs::ModelMaterial::carry`]).
+type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>, Option<Handle<crate::gs::ModelMaterial>>);
 
 /// What a mesh's materials are shared by: texture, material flags, mesh
 /// flags, light set, the environment map with whether it faces the
@@ -760,7 +770,7 @@ impl PieceBuilder<'_> {
             mesh.insert_indices(Indices::U32(m.indices.clone()));
             let env_id = env_id.filter(|_| !layer7);
             let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k), env_id.map(|e| (e, facing)), layer7);
-            let (material, failing) = match self.cache.get(&key) {
+            let (material, failing, carry) = match self.cache.get(&key) {
                 Some(h) => h.clone(),
                 None => {
                     let texture = self.textures.image(tex_id, self.w, self.images);
@@ -778,18 +788,24 @@ impl PieceBuilder<'_> {
                         material = material.on_layer7();
                     }
                     let failing = material.failing().map(|f| self.materials.add(f));
-                    let h = (self.materials.add(material), failing);
+                    // The vertex colours' alpha is at most 0x80 (RGBA 5551,
+                    // or the light routine's 128), so only the texture's
+                    // takes the blend past the source.
+                    let carry = material.carry().filter(|_| self.textures.alpha_past_one(tex_id, self.w, self.images)).map(|c| self.materials.add(c));
+                    let h = (self.materials.add(material), failing, carry);
                     self.cache.insert(key, h.clone());
                     h
                 }
             };
             let mesh = self.meshes.add(mesh);
-            // An alpha-tested mesh twice: its failing pixels drawn after it.
+            // An alpha-tested mesh twice: its failing pixels drawn after it;
+            // then the blend's part past the source.
+            out.push(((mesh.clone(), material), m.material));
             if let Some(failing) = failing {
-                out.push(((mesh.clone(), material), m.material));
-                out.push(((mesh, failing), m.material));
-            } else {
-                out.push(((mesh, material), m.material));
+                out.push(((mesh.clone(), failing), m.material));
+            }
+            if let Some(carry) = carry {
+                out.push(((mesh, carry), m.material));
             }
         }
         out
@@ -1165,13 +1181,14 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
             let mut unported: Vec<_> = rt.unported.iter().map(|(k, n)| (*k, *n)).collect();
             unported.sort();
             info!(
-                "location {loc} scripts: {} objects, {} animating, {} on splines ({} copied), {} scrolling, {} flag groups, {} emitters ({} particles); natives not ported (index, calls): {unported:?}",
+                "location {loc} scripts: {} objects, {} animating, {} on splines ({} copied), {} scrolling, {} flag groups ({} fixed blend), {} emitters ({} particles); natives not ported (index, calls): {unported:?}",
                 rt.objects.len(),
                 rt.anims.len(),
                 rt.spline_movers.len(),
                 rt.splines_moving.len(),
                 rt.uv_scrolls.len(),
                 rt.flags.len(),
+                rt.flags.iter().filter(|g| g.flag.params.fixed_blend).count(),
                 rt.emitters.len(),
                 rt.emitters.iter().map(|(_, e)| e.particles().len()).sum::<usize>()
             );
@@ -1594,7 +1611,11 @@ struct FlagGrid;
 
 /// The flags: each group's grid rebuilt every frame from its first flag's
 /// quad (the game every other frame, by a parity it keeps), drawn by its
-/// instances in place of their own meshes.
+/// instances in place of their own meshes, with their materials; a group
+/// with the fixed blend ([`ssx3_script::flag::FlagParams::fixed_blend`])
+/// draws them with ALPHA_1 mode 11 at FIX 0xFF
+/// ([`crate::gs::ModelMaterial::faded`] at 255/128, the blend's part past
+/// the source added after).
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
 fn wave_flags(
@@ -1603,6 +1624,7 @@ fn wave_flags(
     instances: Query<(Entity, &ScriptInstance, &Children)>,
     mut pieces: Query<(&MeshMaterial3d<crate::gs::ModelMaterial>, &mut Visibility), (With<Piece>, Without<FlagGrid>)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut model_materials: ResMut<Assets<crate::gs::ModelMaterial>>,
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut grids: Local<crate::mode::Fresh<std::collections::HashMap<(u8, usize), Handle<Mesh>>>>,
     mut drawn: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
@@ -1612,7 +1634,7 @@ fn wave_flags(
     use ssx3_script::flag::{COLUMNS, rest_grid};
     let Some(scripts) = scripts else { return };
     let axes = axes();
-    let mut wanted: std::collections::HashMap<(u8, u32), Handle<Mesh>> = std::collections::HashMap::new();
+    let mut wanted: std::collections::HashMap<(u8, u32), (Handle<Mesh>, bool)> = std::collections::HashMap::new();
     for (loc, rt) in &scripts.scripts.runtimes {
         for (g, group) in rt.flags.iter().enumerate() {
             let Some((q, uv)) = scripts.quads.get(&group.model) else { continue };
@@ -1666,17 +1688,18 @@ fn wave_flags(
                 }
             };
             for id in &group.instances {
-                wanted.insert((*loc, *id), handle.clone());
+                wanted.insert((*loc, *id), (handle.clone(), group.flag.params.fixed_blend));
             }
         }
     }
     for (e, inst, children) in &instances {
         let key = (inst.location, inst.id);
-        let Some(handle) = wanted.get(&key) else { continue };
+        let Some((handle, fixed)) = wanted.get(&key) else { continue };
         if !drawn.insert(key) {
             continue;
         }
-        // The quad's material, and its failing pixels' when alpha-tested.
+        // The quad's material, its failing pixels' when alpha-tested and
+        // its blend's part past the source.
         let mut materials: Vec<Handle<crate::gs::ModelMaterial>> = Vec::new();
         for c in children {
             if let Ok((m, mut v)) = pieces.get_mut(*c) {
@@ -1684,6 +1707,19 @@ fn wave_flags(
                     materials.push(m.0.clone());
                 }
                 *v = Visibility::Hidden;
+            }
+        }
+        if *fixed {
+            let own: Vec<_> = materials.iter().filter_map(|h| model_materials.get(h).cloned()).filter(|m| !m.carry).collect();
+            materials.clear();
+            for m in own {
+                let faded = m.faded(255.0 / 128.0, false);
+                if !m.failing
+                    && let Some(carry) = faded.carry()
+                {
+                    materials.push(model_materials.add(carry));
+                }
+                materials.push(model_materials.add(faded));
             }
         }
         commands.entity(e).with_children(|c| {

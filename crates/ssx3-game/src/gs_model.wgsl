@@ -23,6 +23,9 @@ struct ModelParams {
     env_centre: vec4<f32>,
     // The mipmap's K / 16 (TEX1): x the texture's, y the environment map's.
     lod: vec4<f32>,
+    // x: a faded draw's FIX / 128 (ALPHA_1 mode 11); negative for the
+    // material's own blend (As).
+    fix: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: ModelParams;
@@ -188,20 +191,36 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     // was (mode 5 at As 0 is Cd), so it is skipped unless a map is added.
     // The sky writes no depth, so it draws every pixel.
 #ifdef FB_ONLY
-    if (a > params.aref || (a == 0.0 && all(e == vec3<f32>(0.0)))) {
+    if (a > params.aref || (a == 0.0 && params.fix.x < 0.0 && all(e == vec3<f32>(0.0)))) {
         discard;
     }
 #else
 #ifndef SKY
+#ifndef CARRY
+    // (The carry's draw takes the failing pixels too: they blend alike.)
     if (params.aref >= 0.0 && a <= params.aref) {
         discard;
     }
 #endif
 #endif
-#ifdef ENV_AFTER_BLEND
-    // Mode 5, then the map added: T x As + Cd x (1 - As) + E, in linear
-    // light (premultiplied; blending reads alpha 0x80 as 1.0).
-    return vec4<f32>((rgb / 255.0) * (a / 128.0) + (e / 255.0), a / 128.0);
+#endif
+#ifdef PREMULTIPLIED
+    // Mode 5 (As) or a faded draw's mode 11 (FIX), 0x80 being 1.0: up to
+    // 1, T x f + E over Cd x (1 - f); past it the blend carries past the
+    // source (T x f - Cd x (f - 1)): T + E over Cd x (2 - f) here, and
+    // T x (f - 1) added by the carry's draw (`gs.rs`, `ModelMaterial::carry`).
+    let f = select(a / 128.0, params.fix.x, params.fix.x >= 0.0);
+#ifdef CARRY
+    if (f <= 1.0) {
+        discard;
+    }
+    return vec4<f32>((rgb / 255.0) * (f - 1.0), 0.0);
+#else
+    if (f > 1.0) {
+        return vec4<f32>(rgb / 255.0 + e / 255.0, f - 1.0);
+    }
+    return vec4<f32>((rgb / 255.0) * f + (e / 255.0), f);
+#endif
 #else
     // Blending reads alpha 0x80 as 1.0.
     return vec4<f32>((min(rgb + e, vec3<f32>(255.0)) / 255.0), a / 128.0);

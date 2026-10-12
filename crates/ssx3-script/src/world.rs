@@ -3232,6 +3232,8 @@ impl Host for Runtime {
             12 => {
                 let mut defaults = vec![Value::Int(-1), Value::Int(1), Value::Int(0), Value::Int(0)];
                 defaults.extend([1.0, 25.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(Value::Float));
+                // 25: the group's fixed blend (0 at `native_flag`'s first call).
+                defaults.push(Value::Int(0));
                 let p = params(&defaults, args);
                 let v = |k: usize| Vec3::new(f(&p, k), f(&p, k + 1), f(&p, k + 2));
                 let fp = crate::flag::FlagParams {
@@ -3245,6 +3247,8 @@ impl Host for Runtime {
                     windy: v(19),
                     steady: f(&p, 22),
                     scroll: [f(&p, 23), f(&p, 24)],
+                    // Read as a word: any value but 0 (or 0.0) sets it.
+                    fixed_blend: p.get(25).and_then(Value::as_int).map_or(f(&p, 25) != 0.0, |n| n != 0),
                 };
                 if let Some(id) = self.target(args)
                     && let Some(&k) = self.index.get(&id)
