@@ -112,6 +112,9 @@ pub struct RideSounds {
     bump: Option<Playing>,
     /// The crash impacts playing (each starts anew, none stops another).
     crashes: Vec<Playing>,
+    /// The anim markers' sounds playing (`rider_anim_sound_play`: each
+    /// starts anew).
+    marks: Vec<Playing>,
     /// The race clock last tick (none before the first).
     clock: Option<f32>,
     /// The boost loop while a boost runs (`+0x59E0`; the count of boosts
@@ -181,7 +184,7 @@ impl RideSounds {
         let riders = rs.riders.iter_mut().flat_map(|r| r.loops.iter_mut().flatten().chain(r.tumble.as_mut()));
         let slots = [&mut rs.takeoff, &mut rs.landing, &mut rs.wall, &mut rs.punch, &mut rs.bump].into_iter().flatten();
         let world = rs.world_once.iter_mut().map(|(_, p)| p).chain(rs.world_held.iter_mut().map(|(_, _, _, p)| p));
-        for p in riders.chain(slots).chain(rs.crashes.iter_mut()).chain(world) {
+        for p in riders.chain(slots).chain(rs.crashes.iter_mut()).chain(rs.marks.iter_mut()).chain(world) {
             f(&mut p.spatial);
         }
     }
@@ -545,6 +548,14 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
         if k < listener.players && before.stall.is_none() && b.stall.is_some() {
             flat(&mut audio, stall_start_sound(), gain(cat::ARCADE));
         }
+        // The anim markers its instances passed in the step's pose
+        // (`anim_marker_sounds` → `rider_anim_sound_play`, `0x289840`), a
+        // local human's alone.
+        if k < listener.players {
+            for s in r.anim.sounds.iter().filter_map(|&id| anim_marker_sound(id)) {
+                rs.marks.push(Playing::start(&mut audio, s.bank, s.slot, k, Spatial::new(s.falloff, s.cutoff), s.volume, cat::EFFECTS));
+            }
+        }
         // A wall met on the snow (the ground's body collision), yours alone,
         // not while the last still plays.
         if k == 0 && before.grounded && e.wall.is_some() && !rs.wall.as_ref().is_some_and(|p| p.voice.as_ref().is_some_and(Voice::playing)) {
@@ -679,10 +690,12 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, mut timers: 
             }
         }
     }
-    rs.crashes.retain_mut(|p| {
-        let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
-        p.update(&mut audio, &listener, pos, mixer, dt)
-    });
+    for v in [&mut rs.crashes, &mut rs.marks] {
+        v.retain_mut(|p| {
+            let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
+            p.update(&mut audio, &listener, pos, mixer, dt)
+        });
+    }
     for slot in [&mut rs.takeoff, &mut rs.landing, &mut rs.wall, &mut rs.punch, &mut rs.bump] {
         if let Some(p) = slot.as_mut() {
             let pos = racers.get(p.rider).map_or(Vec3::ZERO, |r| r.board.pos);
@@ -714,3 +727,17 @@ fn stall_start_sound() -> OneShot {
     OneShot { bank: crate::audio::bank::MAIN, slot: 0x61, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
+/// An anim marker's sound (`rider_anim_sound_play`, `0x289840`): markers
+/// 0x50 and 0x51 play MAIN 0x51 and 0x50 (`anim_marker_sound_50`
+/// `0x29BA20`, `_51` `0x29B690`), 0x52 MAIN 0x52 (`0x29BDB0`); volume 127,
+/// falloff and cutoff 0 (30 m, never cut), mix 5, at the rider
+/// (`Rider+0x110`). Other ids play nothing.
+fn anim_marker_sound(id: u16) -> Option<OneShot> {
+    let slot = match id {
+        0x50 => 0x51,
+        0x51 => 0x50,
+        0x52 => 0x52,
+        _ => return None,
+    };
+    Some(OneShot { bank: crate::audio::bank::MAIN, slot, volume: 127, falloff: 0.0, cutoff: 0.0 })
+}

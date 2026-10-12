@@ -632,11 +632,13 @@ pub struct Reaction {
     /// others' (`anim_transform_roots`), as [`Overlay`]'s.
     pub mirror: bool,
     pub root: Root,
+    /// The time its markers were last looked at, as [`Playing::marked`].
+    pub marked: Option<f32>,
 }
 
 impl Reaction {
     pub fn new(clip: usize, rate: f32, mask: crate::pose::BoneMask) -> Self {
-        Reaction { clip, time: 0.0, rate, age: 0.0, mask, out: None, mirror: false, root: Root::IDENTITY }
+        Reaction { clip, time: 0.0, rate, age: 0.0, mask, out: None, mirror: false, root: Root::IDENTITY, marked: None }
     }
 
     /// Its weight (`anim_sub_weight`, `0x313A98`): the instance's `+0x94`,
@@ -759,11 +761,15 @@ pub struct Playing {
     /// same clip (the landings 0x3D and 0x3E both play clip 151), which
     /// `anim_start_clip` doesn't revive for each other.
     pub anim: Option<u16>,
+    /// The time its markers were last looked at ([`Anim::advance`]'s
+    /// [`passed_sounds`]); none while new, when a marker at its start
+    /// counts too (`+0xC4`, `0x313660`).
+    pub marked: Option<f32>,
 }
 
 impl Default for Playing {
     fn default() -> Self {
-        Playing { clip: 0, rate: 1.0, time: 0.0, looping: false, blend: None, driven: None, second: None, mirror: false, root: Root::IDENTITY, anim: None }
+        Playing { clip: 0, rate: 1.0, time: 0.0, looping: false, blend: None, driven: None, second: None, mirror: false, root: Root::IDENTITY, anim: None, marked: None }
     }
 }
 
@@ -953,11 +959,11 @@ impl Clips {
     /// straight on (`anim_swap`): when `key` changes it takes the old one's
     /// place ([`Clips::swap`] over its record's `blend`).
     pub fn drive_swapped(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, blend: f32) {
-        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate, anim: None };
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate, anim: None, marked: None };
         if self.empty || self.current.driven != Some(key) {
             self.swap(next, blend);
         } else {
-            self.current = next;
+            self.current = Playing { marked: self.current.marked, ..next };
         }
     }
 
@@ -966,11 +972,11 @@ impl Clips {
     /// `crate::trick`), crossfading over `fade_time` when `key` (the
     /// anim) changes.
     pub fn drive(&mut self, key: u32, clip: usize, time: f32, second: Option<(usize, f32, f32)>, fade_time: f32) {
-        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate, anim: None };
+        let next = Playing { clip, time, looping: false, blend: None, driven: Some(key), second, mirror: self.current.mirror, root: self.current.root, rate: self.current.rate, anim: None, marked: None };
         if self.empty || self.current.driven != Some(key) {
             self.switch(next, fade_time);
         } else {
-            self.current = next;
+            self.current = Playing { marked: self.current.marked, ..next };
         }
     }
 
@@ -1084,6 +1090,41 @@ pub fn frame_at(bank: &afl::Bank, clip: usize, time: f32, looping: bool) -> Opti
     Some(if looping && last > 0.0 { frame.rem_euclid(last) } else { frame.min(last) })
 }
 
+/// A marker's time: its frame × 1/30 (`anim_start_clip`, `0x311C28`).
+pub fn marker_time(frame: u16) -> f32 {
+    crate::fpu::mul(f32::from(frame), FRAME_TIME)
+}
+
+/// The ids of `clip`'s sound markers (`afl::Marker::sound`) an instance
+/// passed going from `from` to `to` (`anim_track_advance`, `0x3132D8`,
+/// through `anim_markers_between`, `0x313590`): forward those in
+/// (`from`, `to`], backward in [`to`, `from`); a looping clip that wrapped
+/// once, from `from` to its end (or start) and on from the other end
+/// (excluded). A new instance (`from` none) counts from 0 and takes a
+/// marker at 0 too (`+0xC4`'s `0x313660`, set as a sub-clip is started).
+pub fn passed_sounds(bank: &afl::Bank, clip: usize, from: Option<f32>, to: f32, looping: bool, rate: f32, length: f32) -> Vec<u16> {
+    let markers = bank.markers(clip);
+    if markers.iter().all(|m| m.sound().is_none()) {
+        return Vec::new();
+    }
+    let between = |a: f32, b: f32, t: f32| if a < b { a < t && t <= b } else { b <= t && t < a };
+    let start = from.is_none();
+    let t0 = from.unwrap_or(0.0);
+    let wrapped = looping && !start && if rate >= 0.0 { to < t0 } else { to > t0 };
+    markers
+        .iter()
+        .filter_map(|m| {
+            let t = marker_time(m.frame);
+            let hit = if wrapped {
+                if rate >= 0.0 { between(t0, length, t) || between(0.0, to, t) } else { between(t0, 0.0, t) || between(length, to, t) }
+            } else {
+                (start && t == t0) || between(t0, to, t)
+            };
+            hit.then(|| m.sound()).flatten()
+        })
+        .collect()
+}
+
 /// A rider's animation: its clips and what the blends read.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Anim {
@@ -1094,6 +1135,9 @@ pub struct Anim {
     /// with it; and the target it eases to at 100 cm/s (`+0x2D0`).
     pub body: f32,
     body_target: f32,
+    /// The sound markers its instances passed in the last step, by id
+    /// (`anim_marker_sounds`, [`Anim::advance`]).
+    pub sounds: Vec<u16>,
 }
 
 /// The blender's weight snap: below 0.03 counts as 0, from 0.97 as 1.
@@ -1139,13 +1183,32 @@ impl Anim {
     /// sub-clip following the lean) and fades ([`Clips::step`]); on layer 1
     /// the reactions' time and age (each goes at its end or faded out) and
     /// the overlays' ([`Overlay::step`]).
+    ///
+    /// Then, as `rider_anim_update_kind` (`0x1036A0`) follows each
+    /// instance's update with `anim_marker_sounds` (`0x103AA0`): the sound
+    /// markers each passed since it was last looked at, into
+    /// [`Anim::sounds`] (the caller keeps a local human's, as the game
+    /// asks only for those). A reaction that plays out this step has its
+    /// markers looked at first. The grabs' overlays aren't looked at (no
+    /// overlay clip has a sound marker).
     pub fn advance(&mut self, bank: &afl::Bank, dt: f32) {
         let lean = self.inputs;
         let c = &mut self.clips;
         c.step(bank, dt, 1.0, &lean);
+        self.sounds.clear();
+        let length = |clip| clip_length(bank, clip);
+        if !c.empty {
+            for p in std::iter::once(&mut c.current).chain(c.fading.iter_mut().map(|f| &mut f.playing)) {
+                self.sounds.extend(passed_sounds(bank, p.clip, p.marked, p.time, p.looping, p.rate, length(p.clip)));
+                p.marked = Some(p.time);
+            }
+        }
         for slot in [&mut c.reaction, &mut c.reaction_faded] {
             if let Some(mut r) = *slot {
-                *slot = r.step(dt, clip_length(bank, r.clip)).then_some(r);
+                let keep = r.step(dt, length(r.clip));
+                self.sounds.extend(passed_sounds(bank, r.clip, r.marked, r.time, false, r.rate, length(r.clip)));
+                r.marked = Some(r.time);
+                *slot = keep.then_some(r);
             }
         }
         c.overlays.retain_mut(|o| o.step(dt));
@@ -1416,7 +1479,7 @@ pub fn choose_in_state_step(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clo
 }
 
 fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: bool) {
-    let Anim { clips: c, inputs, body, body_target } = anim;
+    let Anim { clips: c, inputs, body, body_target, .. } = anim;
     // What a motion started now plays mirrored by (the controller's flag),
     // and at the controller's rate.
     c.mirror = b.stance();
@@ -1644,6 +1707,37 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
 
 #[cfg(test)]
 mod tests {
+    /// A bank of one 31-frame clip with three markers: a sound 0x51 at frame
+    /// 0, a sound 0x50 at frame 3, a trick marker at 6.
+    fn marker_bank() -> Vec<u8> {
+        let mut d = vec![0u8, 0];
+        d.extend(1u16.to_le_bytes());
+        d.extend([36u32, 36, 36].iter().flat_map(|v| v.to_le_bytes()));
+        d.extend(0u32.to_le_bytes());
+        d.extend(0u32.to_le_bytes());
+        d.extend([0u16, 1, 31, 31, 0, 3].iter().flat_map(|v| v.to_le_bytes()));
+        d.extend([0u16, 0x8051, 3, 0x8050, 6, 1].iter().flat_map(|v| v.to_le_bytes()));
+        d
+    }
+
+    #[test]
+    fn sound_markers_pass_once_each_way_and_on_a_wrap() {
+        let data = marker_bank();
+        let bank = super::afl::parse(&data).unwrap();
+        let len = super::clip_length(&bank, 0);
+        let at = |f: u16| super::marker_time(f);
+        let passed = |from, to, looping, rate| super::passed_sounds(&bank, 0, from, to, looping, rate, len);
+        // New: the marker at its start counts.
+        assert_eq!(passed(None, at(3), false, 1.0), [0x51, 0x50]);
+        assert_eq!(passed(Some(at(3)), at(5), false, 1.0), [] as [u16; 0]);
+        assert_eq!(passed(Some(at(2)), at(3), false, 1.0), [0x50]);
+        // Backward: [to, from).
+        assert_eq!(passed(Some(at(4)), at(3), false, -1.0), [0x50]);
+        // A loop wrapped from near its end past frame 3; frame 0 is its
+        // other end, left out.
+        assert_eq!(passed(Some(at(29)), at(4), true, 1.0), [0x50]);
+    }
+
     #[test]
     fn a_landing_revives_only_its_own_anim_id() {
         // The soft landing (0x3D, clip 151) fading out under the fall: the

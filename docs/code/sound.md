@@ -700,7 +700,7 @@ A sequence at tempo 100 steps once a library tick: a note held 2,000 ticks lasts
 | `0x295DB0` | — | read | A rider's impact on an instance: within 100 m, the part's last impact over, curve table 0 of the speed ([worldpainter.md](worldpainter.md), *Impact sounds*). |
 | `0x297C98`–`0x297DD8` (3) | — | skim | The world sound slots: cleared at the build, stepped each audio frame (ended voices stopped), cleared at the race's leave. |
 | `0x299F48` | `sound_reset_to_path` | ported | `rider_reset_to_path`'s sounds: MAIN 123 for a local human, the tumble loops stopped, the boost's end, the intensity ramp restarted (*One-shots*). |
-| `0x29B690`–`0x29BDB0` (3) | — | skim | The three anim-marker sound players of `rider_anim_sound`. |
+| `0x29B690`–`0x29BDB0` (3) | — | read | The three anim-marker sound players of `rider_anim_sound`. |
 | `0x29D3F8` | `music_challenge_begin` | ported | `+0x5FD8` = 1, from overlays 29 and 30's start and retry (`ov_bc_start_event` `0x1F75E8`, `ov_bc_fail_event` `0x1F7848`); with `+0x5FD4` it holds `music_section_enter` off. |
 | `0x29D608` | `sound_mission_success` | ported | From a mission out of stages (`0x306F68`): with `+0x5FD4`, cue 0x27 and `+0x5FD0`/`+0x5FD4` cleared; MAIN 109 at 127, mix 9 (`sound_mix_scalar(9, 0)`), no position; `arcade_level_line(1)` for the sound's first rider. |
 | `0x29D8D8` | `music_challenge_fail` | ported | `(n)`, from `challenge_end` (1) and `wscript_mission_query`'s kind 5 (0): with `+0x5FD4`, `fe_sound(14)` (MAIN 18) for 0, the first rider's tumble loops and the trick loop stopped, cue 0x27, `+0x5FD4`/`+0x5FD0` cleared. |

@@ -22,11 +22,32 @@ pub struct Clip {
     pub frames: u16,
     /// Frames per segment; consecutive segments share their boundary frame.
     pub segment_frames: u16,
+    /// The clip's first entry in the marker table, and how many it has
+    /// (`anim_start_clip` adds the i-th as bit i of a playing instance).
+    pub first_marker: u16,
+    pub marker_count: u16,
+}
+
+/// An entry of the marker table (4 bytes): a frame, and a word whose bit 15
+/// marks a sound marker, its low 15 bits the sound's id (`anim_marker_sounds`,
+/// `0x103AA0`, plays `rider_anim_sound` with them; `docs/formats/rider.md` §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marker {
+    pub frame: u16,
+    pub word: u16,
+}
+
+impl Marker {
+    /// The sound's id, when the word marks a sound (bit 15).
+    pub fn sound(self) -> Option<u16> {
+        (self.word & 0x8000 != 0).then_some(self.word & 0x7FFF)
+    }
 }
 
 pub struct Bank<'a> {
     data: &'a [u8],
     pointers: usize,
+    markers: usize,
     curves: usize,
     pub clips: Vec<Clip>,
 }
@@ -36,7 +57,7 @@ pub fn parse(data: &[u8]) -> Result<Bank<'_>> {
     r.seek(2)?;
     let count = r.u16_le()? as usize;
     let pointers = r.u32_le()? as usize;
-    r.u32_le()?; // the marker table (`docs/formats/rider.md` §6)
+    let markers = r.u32_le()? as usize;
     let curves = r.u32_le()? as usize;
     if 16 + 20 * count > pointers || pointers > data.len() || curves > data.len() {
         return Err(bad(FORMAT, "header offsets out of range"));
@@ -49,13 +70,27 @@ pub fn parse(data: &[u8]) -> Result<Bank<'_>> {
         let segments = r.u16_le()?.max(1);
         let frames = r.u16_le()?;
         let segment_frames = r.u16_le()?;
-        r.u32_le()?;
-        clips.push(Clip { hash, first_pointer, channels, segments, frames, segment_frames });
+        let first_marker = r.u16_le()?;
+        let marker_count = r.u16_le()?;
+        clips.push(Clip { hash, first_pointer, channels, segments, frames, segment_frames, first_marker, marker_count });
     }
-    Ok(Bank { data, pointers, curves, clips })
+    Ok(Bank { data, pointers, markers, curves, clips })
 }
 
 impl Bank<'_> {
+    /// A clip's markers in order (marker i is the instance's bit i), read from
+    /// the marker table at the header's offset 8. Entries past the data are left out.
+    pub fn markers(&self, clip: usize) -> Vec<Marker> {
+        let Some(c) = self.clips.get(clip) else { return Vec::new() };
+        (0..usize::from(c.marker_count))
+            .map_while(|i| {
+                let at = self.markers + 4 * (usize::from(c.first_marker) + i);
+                let b = self.data.get(at..at + 4)?;
+                Some(Marker { frame: u16::from_le_bytes([b[0], b[1]]), word: u16::from_le_bytes([b[2], b[3]]) })
+            })
+            .collect()
+    }
+
     /// The model part a clip's channel drives: the byte at +4 of its pointer
     /// entries (0 the body, 1 the board bones, 2 the board's flex, 7 morphs,
     /// others accessories), read by the game's blender (`docs/code/anim.md`).
@@ -284,6 +319,14 @@ mod tests {
         let data = crate::big::unpack(big[m.offset as usize..(m.offset + m.size) as usize].to_vec()).unwrap();
         let bank = parse(&data).unwrap();
         assert_eq!(bank.clips.len(), 497);
+        let frames: Vec<u16> = bank.markers(166).iter().map(|m| m.frame).collect();
+        assert_eq!(frames, [7, 14, 20, 21], "Method's start anim");
+        // The sound markers (bit 15): the Ubers' (225–274, markers 4–7), the
+        // Uber grinds' starts and ends (347–381), the meter's reaction (72),
+        // and clip 300's, whose id 0 plays nothing.
+        let sounding: Vec<usize> = (0..bank.clips.len()).filter(|&c| bank.markers(c).iter().any(|m| m.sound().is_some())).collect();
+        assert_eq!(sounding.len(), 72);
+        assert_eq!(bank.markers(243).iter().map(|m| m.sound()).collect::<Vec<_>>(), [None, None, None, None, Some(0x50), Some(0x51), Some(0), Some(0)]);
         let mut sixty_nine = 0;
         for (i, c) in bank.clips.iter().enumerate() {
             for f in [0.0, f32::from(c.frames) / 2.0, f32::from(c.frames.saturating_sub(1))] {
