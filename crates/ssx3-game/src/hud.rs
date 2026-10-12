@@ -831,11 +831,14 @@ pub fn tick(
         s.scripts.collects.clear();
         s.scripts.zones.clear();
     }
+    // The section manager's event loaded (`+0x1BC`), which
+    // `section_enter_event` reads (22 from the reset without a stream).
+    let loaded = stream.as_ref().map_or(ssx3_fx::stream::NO_EVENT, |s| s.streaming.sections.event);
     if let Some(s) = scripts.as_deref_mut() {
         for (k, entry) in std::mem::take(&mut s.scripts.ride_states) {
 
             if ride.race.racers.get(k).is_some_and(|r| matches!(r.control, ssx3_ride::race::Control::Player)) {
-                hud.flow.enter_event(entry);
+                hud.flow.enter_event(entry, loaded);
             }
         }
         // The streaming zones (native 68, `native_stream_zone` `0x301F38`),
@@ -1555,7 +1558,7 @@ fn front_setup(args: &crate::Args, setup: Option<&crate::mode::RaceSetup>) -> ss
 fn change_status(stream: &mut crate::stream::WorldStream, status: ssx3_hud::flow::Status) -> ssx3_hud::flow::Status {
     let s = &mut stream.streaming;
     let relocating = s.sections.relocating;
-    let event_in = s.sections.event.is_some_and(|e| s.sections.event_in(e));
+    let event_in = s.sections.event_in(s.sections.event);
     let arrival_in = relocating && s.cache.views[ARRIVAL_VIEW].on && s.cache.view_radius_all(ARRIVAL_VIEW).is_some_and(|r| r >= ARRIVAL_STREAMED);
     ssx3_hud::flow::Status { relocating, event_in, arrival_in, ..status }
 }
@@ -1658,9 +1661,8 @@ fn in_place(
         Event::LoadEvent => {
             let s = &mut stream.streaming;
             s.sections.relocating = false;
-            if let Some(event) = s.sections.event {
-                s.sections.load_event(event, 7, &mut s.cache);
-            }
+            let event = s.sections.event;
+            s.sections.load_event(event, 7, &mut s.cache);
             true
         }
         // State 10's tick, the flight over: the skies' swap allowed

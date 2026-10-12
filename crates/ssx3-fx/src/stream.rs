@@ -597,8 +597,9 @@ pub struct Sections {
     records: Vec<(Option<usize>, Request, usize)>,
     /// The sections queued for the tick (`0x22E288`), in order.
     queue: Vec<usize>,
-    /// `+0x1BC` the event loaded, `+0x1C0` its load blocks.
-    pub event: Option<usize>,
+    /// `+0x1BC` the event loaded ([`NO_EVENT`] from the reset), `+0x1C0`
+    /// its load blocks.
+    pub event: usize,
     load_blocks: bool,
     /// `+0x1C4` the stream mode, `+0x1D0` nothing blocking.
     pub mode: usize,
@@ -636,6 +637,10 @@ pub enum Change {
     Restart,
 }
 
+/// The event loaded after the section manager's reset (`+0x1BC` 22, one
+/// past the events; `sectionman_reset`, `0x22CD30`): none of them.
+pub const NO_EVENT: usize = 22;
+
 /// Each event's change kind (`0x442420`, 8 bytes an event: its id, then
 /// the kind `section_stream_event` and `section_load_event` take for 7):
 /// the races 2, slope style 3, big air 4, half pipe 5, the back country 6,
@@ -657,9 +662,11 @@ pub enum Request {
 }
 
 impl Sections {
-    /// The 50 sections, located by name among the stream index's
-    /// locations (sections 0–48 as `crate::sky::SECTIONS`; 49, the debug
-    /// track, is location 0); classes 0 but `TRANSP` (1) and the skies (2).
+    /// `sectionman_reset`: the 50 sections, located by name among the
+    /// stream index's locations, the last of a name winning (sections 0–48
+    /// as `crate::sky::SECTIONS`; 49, the debug track, is location 0);
+    /// classes 0 but `TRANSP` (1) and the skies (2); the event loaded 22
+    /// ([`NO_EVENT`]).
     pub fn new(index: &Index) -> Self {
         let mut records: Vec<_> = crate::sky::SECTIONS
             .iter()
@@ -670,14 +677,14 @@ impl Sections {
                     44..=48 => 2,
                     _ => 0,
                 };
-                (index.locations.iter().position(|l| l.name == *name), Request::Idle, class)
+                (index.locations.iter().rposition(|l| l.name == *name), Request::Idle, class)
             })
             .collect();
         records.push((Some(0), Request::Idle, 0));
         Sections {
             records,
             queue: Vec::new(),
-            event: None,
+            event: NO_EVENT,
             load_blocks: false,
             mode: 0,
             unblocked: true,
@@ -778,7 +785,7 @@ impl Sections {
                 self.request_unload(s);
             }
         }
-        self.event = Some(event);
+        self.event = event;
         self.load_blocks = false;
         for &s in sections {
             self.request_load(usize::from(s));
@@ -793,10 +800,11 @@ impl Sections {
         self.records.get(section).map(|r| r.1)
     }
 
+    /// `section_queue_push` (`0x22E288`): any node of the section taken
+    /// out, then the section appended at the end.
     fn queue(&mut self, s: usize) {
-        if !self.queue.contains(&s) {
-            self.queue.push(s);
-        }
+        self.queue.retain(|&q| q != s);
+        self.queue.push(s);
     }
 
     /// `0x22D3C8`: a section asked for: 0 or 7 → 3, 5 → 1.
@@ -848,7 +856,9 @@ impl Sections {
     /// its sky and `TRANSP`; then `section_change_load` with `kind` (the
     /// race's load passes 0, state 11's 7: the event's, [`CHANGE_KINDS`]).
     pub fn load_event(&mut self, event: usize, kind: i32, cache: &mut Cache) {
-        let (sky, sections) = crate::sky::EVENTS[event];
+        // (The game would read past its table for event 22; nothing loads
+        // it before an event is streamed.)
+        let Some(&(sky, sections)) = crate::sky::EVENTS.get(event) else { return };
         let kind = if kind == 7 { CHANGE_KINDS[event] } else { kind };
         for s in 0..self.records.len() {
             if !sections.contains(&(s as u8)) && !Self::kept(s) {
@@ -856,7 +866,7 @@ impl Sections {
             }
         }
         self.load_blocks = true;
-        self.event = Some(event);
+        self.event = event;
         for &s in sections {
             self.request_activate(usize::from(s), cache);
         }
@@ -973,12 +983,12 @@ impl Sections {
         let mut change = None;
         match self.change {
             1 => {
-                change = self.event.map(Change::Ready);
+                change = Some(Change::Ready(self.event));
                 self.change = 2;
             }
             3 => {
                 held = true;
-                change = self.event.map(Change::Ready);
+                change = Some(Change::Ready(self.event));
                 self.change = 4;
             }
             4 => {

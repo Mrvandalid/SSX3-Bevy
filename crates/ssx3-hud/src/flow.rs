@@ -433,8 +433,9 @@ impl Flow {
 
     /// `section_enter_event` (`0x22D6B8`, native 67's: the player's rider
     /// in an event's start volume, `entry` the ride state's in `0x445A40`):
-    /// in World Circuit free ride (NewRace's mode 0, kind 4) outside the
-    /// back country's events (14–16) and with the GameModule racing (state
+    /// in World Circuit free ride (NewRace's mode 0, kind 4) with the
+    /// section manager's event loaded (`+0x1BC`, `loaded`; not NewRace's)
+    /// outside the back country's events (14–16) and with the GameModule racing (state
     /// 4), any entry but 1 sets the event up: the back end's mode 0, the
     /// player's trick statistics and bests (`0x12B180`) and the riders'
     /// manager's `+0x0C` cleared, NewRace's kind and type by the entry (2
@@ -442,9 +443,9 @@ impl Flow {
     /// any other free ride's kept), committed, the game mode selected for
     /// the type, and state 1 with parameter 1 (the port makes the event's
     /// handler and riders on [`Event::EnterEvent`], before the step).
-    pub fn enter_event(&mut self, entry: u8) {
+    pub fn enter_event(&mut self, entry: u8, loaded: usize) {
         let info = &self.overlays.info;
-        if info.mode != 0 || info.kind != 4 || (14..=16).contains(&info.event_id) || entry == 1 || self.state != 4 {
+        if info.mode != 0 || info.kind != 4 || (14..=16).contains(&loaded) || entry == 1 || self.state != 4 {
             return;
         }
         let (kind, event_type) = match entry {
@@ -2034,7 +2035,7 @@ mod tests {
         assert_eq!((f.state, f.overlays.info.kind, f.overlays.paused()), (4, 4, false));
         // Riding into the start volume again: the race.
         f.events.clear();
-        f.enter_event(2);
+        f.enter_event(2, 0);
         assert_eq!(f.events, [Event::EnterEvent { kind: 0, event_type: 0 }]);
     }
 
