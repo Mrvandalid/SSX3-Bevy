@@ -236,7 +236,7 @@ Left: none of the 320. Not followed (other areas): `0x2AD278` (whether a voice s
 
 ## For the port
 
-- **The scripts' counters** (`ssx3_ride::nis::Library::counts`): the game raises a script's counter each time its sequence starts (`scriptengine_script_setup`); the port loads them and never raises them, so its `choose` keeps drawing among all the qualifying scripts where the game works through them, the least played first. Raise `counts[script]` when a script starts (preset ones too).
+- **The scripts' counters**: raised as each sequence starts (`ssx3_ride::nis::Nis::plays`, added to `Library::counts` in `choose`), ported 2026-10-12; they restart from the disc's at each race's load ([deviations](../deviations.md), *The cinematics*).
 - **The transport flights' lighting**: while a script with the extension's byte `+0x00` set plays, the views' light set is overridden with `TRANSP` (`0x2EF0A0`, read by `fx_view_lighting_set*` and `rtl_instance_lights`); check that the port's NIS lighting does this.
 - **The replay's kept frames** (`ssx3_ride::game_replay`): `free_unkept` keeps only `keep`; the game also keeps the frames marked by highlights (`+0x1E`) and by a single player's first pass of track events 0–2 (`+0x1F`), so its frame list (what the replay's back and forward commands land on) holds those too, and the saved file carries them and their scores. Porting the hooks (`replay_hook_*` from the ollie, the landing, the crash, the resets and `rider_track_event`) and the highlight scoring removes the difference. The quiet play-back request stays off, as in the game.
 - The parsers: `ssx3_formats::nis` reads one variant per object; correct for the disc, but the record's second word is a count.

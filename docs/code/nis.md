@@ -130,7 +130,7 @@ The handler (the engine's `+0x2AC`, vtable `0x481A70`) binds (`0x2827A8`): of th
 - The algorithmic cameras' curves, the director's wipes (kinds 1–7, `0x282AF8`, `0x282AD8`, `0x282A58`) and its music beat.
 - `0x2EA588`'s renderer call (`+0x14C` on gp+0x2B10's `+0x10D8`, the window set at once).
 - The quaternion's build (`0x31B210`) and the roll's sign; the jitters as the script cameras apply them.
-- The scripts' counters (`scmaster.dat`): what raises them.
+- The scripts' counters (`scmaster.dat`): what raises them (answered in [data-2.md](data-2.md): `scriptengine_script_setup`, as a sequence starts; ported, `Nis::plays`).
 
 ## Functions
 

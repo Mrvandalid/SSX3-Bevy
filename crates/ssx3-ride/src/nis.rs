@@ -135,12 +135,15 @@ impl Library {
     /// `nis_choose` (`0x27ADE8`): of the situation's candidates whose every
     /// nonzero cast mask meets its role's word, those with the lowest
     /// counter, one at random (`rand_clock` modulo their number, unsigned).
-    pub fn choose(&self, situation: u32, cast: &[u32; 21], clock: &mut Rand) -> Option<usize> {
+    /// The counter is the disc's plus `plays`, the starts since
+    /// ([`Nis::plays`]).
+    pub fn choose(&self, situation: u32, cast: &[u32; 21], plays: &[u32], clock: &mut Rand) -> Option<usize> {
         let list = self.filter.situations.get(situation as usize)?;
         let mut lowest = 0xFFFF;
         let mut picks = Vec::new();
         for c in list {
-            let count = self.counts.get(c.script as usize).copied().unwrap_or(0);
+            let k = c.script as usize;
+            let count = self.counts.get(k).copied().unwrap_or(0) + plays.get(k).copied().unwrap_or(0);
             if count > lowest {
                 continue;
             }
@@ -1043,13 +1046,30 @@ pub struct Nis {
     /// The options' screen mode is anamorphic (bits 20–21 at 2): which cut
     /// of a movie ([`movie_record`]).
     pub anamorphic: bool,
+    /// What each script's counter (`scmaster.dat`, `+0x52C`) has risen by:
+    /// `scriptengine_script_setup` (`0x279798`) raises it by one each time
+    /// a sequence of the script starts (data-2.md, *The play counter*).
+    pub plays: Vec<u32>,
+}
+
+/// A sequence's tick; the one that starts it raises its script's counter
+/// (`handler_seq_started` → `scriptdb_seq_started` →
+/// `scriptengine_script_setup`).
+fn seq_tick(s: &mut Sequence, plays: &mut Vec<u32>) -> Vec<ObjectStep> {
+    if s.state == SeqState::Made && s.hold == 0 {
+        if plays.len() <= s.id {
+            plays.resize(s.id + 1, 0);
+        }
+        plays[s.id] += 1;
+    }
+    s.tick()
 }
 
 /// The video player's side of `self` for [`Nis::find`], borrowed apart
 /// from the players.
 macro_rules! vp {
     ($s:expr) => {
-        Vp { video: &mut $s.video, out: &mut $s.out, anamorphic: $s.anamorphic }
+        Vp { video: &mut $s.video, out: &mut $s.out, anamorphic: $s.anamorphic, plays: &$s.plays }
     };
 }
 
@@ -1059,6 +1079,7 @@ struct Vp<'a> {
     video: &'a mut Video,
     out: &'a mut Vec<Output>,
     anamorphic: bool,
+    plays: &'a [u32],
 }
 
 impl Nis {
@@ -1072,7 +1093,7 @@ impl Nis {
         if p.queue.len() >= QUEUE {
             return;
         }
-        let script = if now { lib.choose(situation, &entry_roles(roles, cast), clock).filter(|&s| lib.script(s).is_some()) } else { None };
+        let script = if now { lib.choose(situation, &entry_roles(roles, cast), &self.plays, clock).filter(|&s| lib.script(s).is_some()) } else { None };
         p.queue.push(Entry { situation, flags, script, cast });
         if p.state != 0 && p.next.is_none() {
             let k = p.queue.len() - 1;
@@ -1213,7 +1234,7 @@ impl Nis {
                 }
                 return Some(k);
             }
-            e.script = lib.choose(e.situation, &entry_roles(roles, e.cast), clock).filter(|&s| lib.script(s).is_some());
+            e.script = lib.choose(e.situation, &entry_roles(roles, e.cast), vp.plays, clock).filter(|&s| lib.script(s).is_some());
             if e.script.is_some() {
                 return Some(k);
             }
@@ -1313,7 +1334,7 @@ impl Nis {
     /// first tick at once.
     fn run_first_tick(&mut self, ch: usize, places: &dyn Places) {
         let steps = match self.players[ch].seq.as_mut() {
-            Some(s) => s.tick(),
+            Some(s) => seq_tick(s, &mut self.plays),
             None => return,
         };
         self.apply(ch, &steps, places);
@@ -1682,7 +1703,7 @@ impl Nis {
         }
         for ch in 0..2 {
             let steps = match self.players[ch].seq.as_mut() {
-                Some(s) => s.tick(),
+                Some(s) => seq_tick(s, &mut self.plays),
                 None => continue,
             };
             self.apply(ch, &steps, places);
@@ -2467,16 +2488,16 @@ mod tests {
         let mut lib = library();
         let mut clock = Rand::seeded(7);
         let roles = [0u32; 21];
-        let picks: Vec<_> = (0..20).map(|_| lib.choose(4, &roles, &mut clock).unwrap()).collect();
+        let picks: Vec<_> = (0..20).map(|_| lib.choose(4, &roles, &[], &mut clock).unwrap()).collect();
         assert!(picks.contains(&0) && picks.contains(&1));
         lib.counts[0] = 1;
-        assert!((0..20).all(|_| lib.choose(4, &roles, &mut clock) == Some(1)));
+        assert!((0..20).all(|_| lib.choose(4, &roles, &[], &mut clock) == Some(1)));
         // A cast mask only plays for its rider.
         lib.filter.situations[5][0].cast[0] = 1 << 3;
-        assert_eq!(lib.choose(5, &roles, &mut clock), None);
+        assert_eq!(lib.choose(5, &roles, &[], &mut clock), None);
         let mut cast = roles;
         cast[0] = 1 << 3;
-        assert_eq!(lib.choose(5, &cast, &mut clock), Some(2));
+        assert_eq!(lib.choose(5, &cast, &[], &mut clock), Some(2));
     }
 
     /// A course's transports (`ARA1`'s filter): no departure (12), the
@@ -2718,6 +2739,9 @@ mod tests {
         nis.queue_intro(0, 1, &lib, &roles, &mut clock);
         nis.prepare(0, &lib, &roles, &mut clock);
         nis.start(0, false, true, &lib, &Flat);
+        // Its start raised its script's counter (`scriptengine_script_setup`).
+        let started = nis.players[0].seq.as_ref().unwrap().id;
+        assert_eq!((nis.plays[started], nis.plays.iter().sum::<u32>()), (1, 1));
         let a = nis.actors();
         assert_eq!(a.len(), 1);
         assert_eq!((a[0].ext.role, a[0].ext.reference, a[0].ext.flags[3]), (16, 13, 1));
@@ -2726,6 +2750,7 @@ mod tests {
         nis.tick(&lib, &roles, &mut clock, false, &Flat);
         nis.tick(&lib, &roles, &mut clock, false, &Flat);
         assert_eq!(nis.actors()[0].clip.as_ref().map(|c| c.time), Some(2.0));
+        assert_eq!(nis.plays.iter().sum::<u32>(), 1);
         // Its reference: the start of the rider in role 15.
         struct Starts;
         impl Places for Starts {
