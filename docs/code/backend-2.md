@@ -306,7 +306,7 @@ The parsed rewards table (`0x4C3898`; [../formats/rewards.md](../formats/rewards
 
 ## For the port
 
-- **The radio's songs are per character save** (`+0xF70` bought, `+0xF78` the playlist, `+0xF80`), a song costs 5,000 (`reward_grant_song`), and `audio_race_enter` reads the playlist and the radio word. `ssx3_save::Profile` has no accessors for them yet.
+- **The radio's songs are per character save** (`+0xF70` bought, `+0xF78` the playlist, `+0xF80`), a song costs 5,000 (`reward_grant_song`), and `audio_race_enter` reads the playlist and the radio word. Ported: `ssx3_save::Profile::songs_owned`, `playlist`, `radio_mode`, `set_songs`, `set_radio_mode` (`messages.rs`), read by `Career::character_radio` and the radio screen, which charges `SONG_PRICE`.
 - **The big challenges' bits** (`+0x118`) are read and written by the scripts on profile 0's record of rider 0's character only (`challenge_available` and the setters), whichever profile rides; the port should do the same when it ports the challenges.
 - `profile_hint_flag` (`0x152458`): peak 3's mask holds event 15 (Ruthless, on peak 2) as well as peak 2's.
 - `danger_level` (`0x1441B8`): an avalanche (the distance `slides_near` answers) under 1200.446 is danger 3, under 2999.697 danger 2. Nothing in the port has the DangerMan; who reads its slots is still open (scripts.md).
