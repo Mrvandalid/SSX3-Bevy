@@ -246,7 +246,7 @@ Every PATH function here is API that the game never calls, apart from the stream
 
 ## For the port
 
-- **`ssx3-game`'s `movie.rs` never drops a frame.** The game decodes up to the frame the clock says is due (`rcmp_decode_to` from `av_stream_next_frame`), releasing the ones passed over, so a late movie catches up with its audio; the port takes one frame per due tick and falls behind after a stall. It should skip to frame ⌊(clock + lead) × rate / 1000⌋.
+- **Dropping late frames**: ported (2026-10-12, `ssx3-game`'s `movie.rs`, `Movie::tick`): after a frame is shown the next is decoded up to frame ⌊(clock + lead) × rate / 1000⌋, those passed dropped, as `rcmp_decode_to` does.
 - **Voice stealing** (`voice_alloc`) isn't in `ssx3_audio::snd` or `ssx3-game`'s `audio.rs`: with all 48 SPU voices busy, a new sound takes the lowest-priority older voice below its own priority (regions' priorities above 100 can't be taken), or doesn't play. Whether a race ever runs out of voices is open; a trace of the voice table (`[0x50A4D8]`, `+0x69` busy) in a busy race would say.
 - **A stream's prebuffer**: a request waits for its lookahead (`sstream_prebuffering`) before its blocks reach the voice, so a speech line or a music part starts that much after it is asked for. `ssx3_audio::path` models PATH's own lookahead (when it queues); whether `ssx3-game`'s playing adds the library's wait isn't checked here.
 - **A format change on a stream** waits for the voice to drain, then restarts it: a PATH part or a speech line in another format has a gap the port doesn't.

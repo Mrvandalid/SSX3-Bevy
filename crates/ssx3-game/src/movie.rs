@@ -6,8 +6,9 @@
 //!
 //! The pacing is the game's AV stream's: a 40 ms lead (`av_stream_start`),
 //! a frame due when the frames taken + 1 reach (clock + lead) / 1000 × the
-//! video's rate (`av_stream_frame_due`, `0x3AE2D0`), one frame a tick
-//! (`movie_player_tick`, `0x253410`), and the clock (`av_stream_clock_ms`,
+//! video's rate (`av_stream_frame_due`, `0x3AE2D0`), one frame shown a tick
+//! (`movie_player_tick`, `0x253410`), the next decoded up to the frame due,
+//! those passed dropped (`rcmp_decode_to`, `0x3B0BA0`), and the clock (`av_stream_clock_ms`,
 //! `0x3AE4F0`) pulled toward the audio's played position. The movie ends
 //! when no frame is left. The audio's channels go onto the two speakers as
 //! the game's stream player places them ([`stream_gains`]), and the picture
@@ -392,7 +393,16 @@ impl Movie {
                     img.data = Some(self.rgba.clone());
                 }
             }
+            // `av_stream_next_frame` asks the codec for the frame due, as an
+            // unsigned number (`rcmp_decode_to`, `0x3B0BA0`): it decodes one
+            // picture and, while its count is below that, releases it and
+            // decodes the next, so a late movie drops the frames it has
+            // passed (`docs/code/media-libs-2.md`, *Movies*).
+            let wanted = due as u32;
             self.next = self.take_frame();
+            while self.next.is_some() && self.taken < wanted {
+                self.next = self.take_frame();
+            }
         }
         if self.next.is_none() {
             self.ended = true;
