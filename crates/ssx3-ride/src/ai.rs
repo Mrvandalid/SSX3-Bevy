@@ -425,6 +425,13 @@ pub struct Brain {
     sloppy: bool,
     first: bool,
     hold: bool,
+    /// The word `ai_grind` finds at its `sp+0x18` when `ai_jump_event`
+    /// finds nothing (the hold flag's output it then leaves unwritten):
+    /// what the rider before it in the tick's order left there in its
+    /// state step, the riding state's lean argument (`state_ride_input`'s
+    /// `$f21`, saved there by `rider_glances`' prologue), else 0 (set by
+    /// [`crate::race`] before the controller runs).
+    pub stack_word: f32,
     /// A rotation planned (`+0xE10`: the jump's event asked for a spin or a
     /// flip, or the fall chose one); without one the air leaves the D-pad's
     /// spin and flip as they are.
@@ -540,6 +547,7 @@ impl Brain {
             sloppy: false,
             first: false,
             hold: false,
+            stack_word: 0.0,
             plan: false,
             used: [[0; 15]; 3],
             side: 0,
@@ -1298,11 +1306,14 @@ impl Brain {
         let (mut input, mut tricks) = (Input::default(), TrickInput::default());
         let path = &paths[self.path];
         let jump = self.jump_event(path);
-        if let Some(e) = jump {
-            // Written whether or not it was found; not found, the word is
-            // what the stack held before ([deviations], *The AI on a rail*).
-            self.hold = e.value >> 2 & 1 == 1;
-            self.desired = (e.value >> 4) as f32 * KMH;
+        // The hold flag is written whether or not an event was found; not
+        // found, from the stack word `ai_jump_event` left unwritten.
+        match jump {
+            Some(e) => {
+                self.hold = e.value >> 2 & 1 == 1;
+                self.desired = (e.value >> 4) as f32 * KMH;
+            }
+            None => self.hold = self.stack_word != 0.0,
         }
         if let Some(e) = jump.filter(|e| e.start <= self.s) {
             input.jump = true;

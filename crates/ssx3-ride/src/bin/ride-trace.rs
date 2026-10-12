@@ -536,7 +536,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let racer = &race.racers[k + 1];
             if let (Some(g), ssx3_ride::race::Control::Ai(brain)) = (o.ai, &racer.control) {
                 for (i, &(name, v)) in brain.recorded().iter().enumerate() {
-                    if a.fields[i].is_none() && (g[i] - v).abs() > 1e-3 * g[i].abs().max(1.0) {
+                    // The flags (plan … tweak) are words the game tests for
+                    // non-zero (the hold flag can hold a stale float).
+                    let apart = if (2..=7).contains(&i) { (g[i] != 0.0) != (v != 0.0) } else { (g[i] - v).abs() > 1e-3 * g[i].abs().max(1.0) };
+                    if a.fields[i].is_none() && apart {
                         a.fields[i] = Some((row.tick, format!("{name} (game {} port {v})", g[i])));
                     }
                 }

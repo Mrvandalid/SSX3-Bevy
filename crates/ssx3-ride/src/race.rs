@@ -755,6 +755,9 @@ impl Race {
         let mut inputs = Vec::with_capacity(n);
         // The stick at the gate, for a rider held there by a start delay.
         let mut sticks = vec![0.0; n];
+        // What the last rider's state step left on the stack where the next
+        // one's `ai_grind` reads its hold flag (`Brain::stack_word`).
+        let mut stack_word = 0.0f32;
         for (k, r) in self.racers.iter_mut().enumerate() {
             // `rider_boost` (`0x114130`) picks the strength from the meter
             // before that step's drain.
@@ -813,7 +816,7 @@ impl Race {
                     let spinning = r.tricks.rail.is_some_and(|p| p.anim.is_some());
                     let grind = ai::grind_state(&r.board, spinning);
                     let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggression: aggression[k], meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0, rows: Some(&self.rows[k]), grind };
-                    (brain.tick, brain.past_finish) = (Some(tick), r.tracking.least <= 0.0);
+                    (brain.tick, brain.past_finish, brain.stack_word) = (Some(tick), r.tracking.least <= 0.0, stack_word);
                     let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
                     note(&mut self.draws, tick, k, "ai", before, self.rand);
@@ -922,6 +925,20 @@ impl Race {
                 f.phase = 3;
             }
             r.glance.ride(!r.board.finish_pending() && r.board.riding(&quantized));
+            // The riding state's lean argument (`$f21`, the stick within ±1,
+            // ±0.5 while attacking) is what `rider_glances` saves at the
+            // slot the next rider's `ai_grind` reads; the other states leave
+            // 0 there (the traces: of 1,700 AI grind ticks with no jump
+            // event, every word non-zero came after a riding rider, and
+            // after one in the air, on a rail, crashed or resetting none).
+            // The crouch's (an outer caller's `$f23`, saved by
+            // `rider_anim_by_prewind`) is mostly 0 too: [deviations].
+            stack_word = if r.board.glances(&quantized) && r.board.riding(&quantized) {
+                let steer = quantized.steer.clamp(-1.0, 1.0);
+                if r.board.attacking { steer.clamp(-0.5, 0.5) } else { steer }
+            } else {
+                0.0
+            };
             if r.board.glances(&quantized) {
                 let busy = crate::anim::layer1_busy(&r.anim.clips, &r.board);
                 let me = crate::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: crate::glance::style(r.board.character) };

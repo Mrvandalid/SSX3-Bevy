@@ -57,7 +57,7 @@ snowjam-zoe-6.csv	value: speed cap	270	6
 snowjam-zoe-6.csv	value: spring	104	2
 snowjam-zoe-6.csv	value: surface	59	5
 snowjam-zoe-7.csv	others: in another physics mode	57	52
-snowjam-zoe-7.csv	others: over 10 cm	286	25
+snowjam-zoe-7.csv	others: over 10 cm	287	26
 snowjam-zoe-7.csv	others: within 10 cm	1323	844
 snowjam-zoe-7.csv	player: game mode 1, port 0, in state 5	1	1
 snowjam-zoe-7.csv	player: over 10 cm, in state 0	1	1
