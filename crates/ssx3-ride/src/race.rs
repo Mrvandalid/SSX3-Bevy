@@ -939,7 +939,8 @@ impl Race {
             } else {
                 0.0
             };
-            if r.board.glances(&quantized) {
+            // The Uber grind (state 12) doesn't look round: `rider_glances`' callers are states 0, 1 and 7.
+            if r.board.glances(&quantized) && r.tricks.uber_grind.is_none() {
                 let busy = crate::anim::layer1_busy(&r.anim.clips, &r.board);
                 let me = crate::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: crate::glance::style(r.board.character) };
                 let before = self.rand;
