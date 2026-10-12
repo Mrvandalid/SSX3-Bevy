@@ -308,14 +308,17 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         }
         slow = if speed < 150.0 { slow + DT } else { 0.0 };
         lost = if board.pos.distance(pilot.line.at(pilot.s)) > 4000.0 { lost + DT } else { 0.0 };
-        let reset = if board.reset.is_some() {
+        // The board's own reset (its wall count, a still crash) starts its
+        // state 9 in the step: where it places is the line's, here, as for
+        // the others (not the last reset's place).
+        let reset = if ev.respawn {
+            Some(Reset::Respawn)
+        } else if board.reset.is_some() {
             None
         } else if std::mem::take(&mut script_reset) {
             Some(Reset::Script)
         } else if ev.reset_ground {
             Some(Reset::Ground)
-        } else if ev.respawn {
-            Some(Reset::Respawn)
         } else if board.air_time > 10.0 {
             Some(Reset::Fell)
         } else if slow > 3.0 {
@@ -339,7 +342,9 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             // stand-in race line can't clear).
             let again = r.resets.iter().rev().skip(1).take_while(|(s, _, _)| (pilot.s - s).abs() < 5000.0).count() as f32;
             reset_at = (pilot.s + 500.0 * (1.0 + again)).min(length);
-            board.reset_to_path(0);
+            if board.reset.is_none() {
+                board.reset_to_path(0);
+            }
         }
     }
     r.mean_speed = speed_sum / steps.max(1) as f32;
