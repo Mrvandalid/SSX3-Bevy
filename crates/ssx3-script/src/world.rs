@@ -1801,6 +1801,14 @@ impl Runtime {
         })
     }
 
+    /// The instance's own matrix now (its scale in): where a follower,
+    /// a motion modifier or a hold puts it, else as placed. A RailModifier
+    /// with no model object follows it (`railmod_rest_inverse` `0x35BBB0`:
+    /// −1 the instance's `+0x10`).
+    pub fn root_matrix(&self, id: u32) -> Option<Mat4> {
+        self.follower_matrix(id).or_else(|| self.base(id)).or_else(|| self.instance_matrix(id))
+    }
+
     /// Whether the instance's object has a motion modifier (the
     /// ModifierBlock's first slot: a Spline, MultiSpline, Position, Parent,
     /// Roller, Magnet or slide-following modifier).
@@ -2004,7 +2012,7 @@ impl Runtime {
         let mut dynamic = Vec::new();
         self.dynamic_emitters.retain(|e| if e.0 == id { dynamic.push(e.clone()); false } else { true });
         let mut halos = Vec::new();
-        self.halos.retain(|e| if e.0 == id { halos.push(e.clone()); false } else { true });
+        self.halos.retain(|e| if e.0 == id { halos.push(*e); false } else { true });
         self.release(id);
         self.followers.remove(&id);
         for (_, e) in &mut dynamic {

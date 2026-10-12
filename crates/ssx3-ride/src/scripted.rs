@@ -527,8 +527,18 @@ impl Scripts {
             for (id, splines) in &rt.rail_mods {
                 let (Some(rest), now) = (rt.rest_poses(*id), rt.poses(*id)) else { continue };
                 for &(rid, named) in splines {
-                    let object = usize::try_from(named).ok().filter(|&k| k < rest.len()).unwrap_or(0);
-                    let to_now = now.as_ref().and_then(|p| p.get(object)).map_or(Mat4::IDENTITY, |m| *m * rest[object].inverse());
+                    // Model object −1 is the instance's own matrix, not its
+                    // object 0's (`railmod_rest_inverse` `0x35BBB0`).
+                    let to_now = match usize::try_from(named) {
+                        Err(_) => match (rt.root_matrix(*id), rt.instance_matrix(*id)) {
+                            (Some(now), Some(rest)) if now != rest => now * rest.inverse(),
+                            _ => Mat4::IDENTITY,
+                        },
+                        Ok(k) => {
+                            let object = if k < rest.len() { k } else { 0 };
+                            now.as_ref().and_then(|p| p.get(object)).map_or(Mat4::IDENTITY, |m| *m * rest[object].inverse())
+                        }
+                    };
                     let f = rt.spline_flags(rid);
                     for (rails, mask) in [(&mut world.rails, crate::rail::RAIL), (&mut world.stalls, crate::rail::STALL_SPOT)] {
                         if f.flags & mask == 0 {
