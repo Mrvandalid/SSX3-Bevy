@@ -1,0 +1,396 @@
+//! The player's settings file (`docs/settings.md`): the display settings
+//! (`crate::display`) and the mods to switch on (`docs/mods.md`). A small
+//! TOML file in the user's config folder ([`default_path`]), or the one
+//! `--settings` names; `--no-settings` ignores it.
+//!
+//! A missing file is the defaults (no mod: the game; the port's display).
+//! An entry that is unknown or bad is warned about and left at its
+//! default; a file that doesn't parse at all, the same for all of it.
+//! [`Settings::save`] writes it atomically (a temporary file renamed over
+//! it), for the settings overlay.
+//!
+//! The faithful checks never read it: `ssx3-ride`'s tools and tests don't
+//! link this crate, and `--trace`, `--screenshot` and `--frames` runs
+//! ignore the file unless `--settings` names one ([`Choice`]), so what
+//! agents render stays reproducible.
+
+use std::path::{Path, PathBuf};
+
+use bevy::prelude::Resource;
+use ssx3_mods::ModSet;
+
+use crate::display::{self, Display, Overrides, RenderScale, WindowKind};
+
+/// The folder in the user's config folder, and the file in it.
+pub const DIR_NAME: &str = "ssx3-port";
+pub const FILE_NAME: &str = "settings.toml";
+
+/// The settings file's usual place: `%APPDATA%\ssx3-port\settings.toml` on
+/// Windows, `$XDG_CONFIG_HOME/ssx3-port/settings.toml` (or `~/.config/…`)
+/// elsewhere, `~/Library/Application Support/ssx3-port/…` on macOS.
+pub fn default_path() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
+    };
+    base.map(|b| b.join(DIR_NAME).join(FILE_NAME))
+}
+
+/// The settings for the run: the file's (what a save writes) and the
+/// command line's display flags over them.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    /// The file these came from and a save writes; `None` when the run
+    /// ignores the file (`--no-settings`, a reproducible run).
+    pub path: Option<PathBuf>,
+    /// The file's display settings.
+    pub display: Display,
+    /// The file's mods and packs, by name (each one known).
+    pub mods: Vec<String>,
+    /// The command line's display flags, over [`Self::display`] for this
+    /// run only. The overlay, setting a value, should clear its override.
+    pub overrides: Overrides,
+}
+
+/// Where a run's settings come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Choice {
+    /// `--settings <path>`: that file, whatever the run.
+    Named(PathBuf),
+    /// The usual file, if there is a usual place.
+    Usual(Option<PathBuf>),
+    /// None: the defaults (`--no-settings`, or a `--trace`, `--screenshot`
+    /// or `--frames` run, which stays reproducible).
+    Ignored,
+}
+
+impl Choice {
+    /// `named` is `--settings`'s path, `none` whether `--no-settings` was
+    /// given, `reproducible` whether the run is one agents compare
+    /// (`--trace`, `--screenshot`, `--frames`).
+    pub fn of(named: Option<PathBuf>, none: bool, reproducible: bool, usual: Option<PathBuf>) -> Result<Choice, String> {
+        match (named, none) {
+            (Some(_), true) => Err("--settings and --no-settings together".into()),
+            (Some(p), false) => Ok(Choice::Named(p)),
+            (None, true) => Ok(Choice::Ignored),
+            (None, false) if reproducible => Ok(Choice::Ignored),
+            (None, false) => Ok(Choice::Usual(usual)),
+        }
+    }
+}
+
+impl Settings {
+    /// Reads the settings `choice` names; warnings go to stderr (the log
+    /// isn't up yet when the command line is read).
+    pub fn choose(choice: Choice) -> Settings {
+        match choice {
+            Choice::Ignored | Choice::Usual(None) => Settings::default(),
+            Choice::Named(p) | Choice::Usual(Some(p)) => {
+                let (s, warnings) = Settings::load(&p);
+                for w in warnings {
+                    eprintln!("warning: settings {}: {w}", p.display());
+                }
+                s
+            }
+        }
+    }
+
+    /// The file at `path` (the defaults if it isn't there), with what was
+    /// wrong in it.
+    pub fn load(path: &Path) -> (Settings, Vec<String>) {
+        let (mut s, warnings) = match std::fs::read_to_string(path) {
+            Ok(text) => Settings::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), Vec::new()),
+            Err(e) => (Settings::default(), vec![format!("can't be read ({e}); using the defaults")]),
+        };
+        s.path = Some(path.to_path_buf());
+        (s, warnings)
+    }
+
+    /// The settings in `text`, and a warning for each entry left at its
+    /// default.
+    pub fn parse(text: &str) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let mut warn = Vec::new();
+        let table: toml::Table = match text.parse() {
+            Ok(t) => t,
+            Err(e) => {
+                warn.push(format!("isn't TOML ({}); using the defaults", e.message()));
+                return (s, warn);
+            }
+        };
+        for (key, value) in &table {
+            match key.as_str() {
+                "mods" => s.mods = parse_mods(value, &mut warn),
+                "display" => match value.as_table() {
+                    Some(t) => parse_display(t, &mut s.display, &mut warn),
+                    None => warn.push("display: expected a table ([display])".into()),
+                },
+                _ => warn.push(format!("unknown key {key:?}, ignored")),
+            }
+        }
+        (s, warn)
+    }
+
+    /// The display settings in force: the file's, the flags over them.
+    pub fn effective(&self) -> Display {
+        self.overrides.apply(self.display)
+    }
+
+    /// The file's mods as a set (its names were checked as it was read).
+    pub fn mod_set(&self) -> ModSet {
+        let mut set = ModSet::default();
+        for n in &self.mods {
+            if let Ok(m) = ModSet::parse(n) {
+                set.extend(m);
+            }
+        }
+        set
+    }
+
+    /// The file's text for these settings (not the flags').
+    #[allow(dead_code, reason = "the settings overlay (to come) saves")]
+    pub fn to_toml(&self) -> String {
+        let d = &self.display;
+        let quote = |s: &str| toml::Value::String(s.to_string()).to_string();
+        let mods: Vec<String> = self.mods.iter().map(|m| quote(m)).collect();
+        let scale = match d.render_scale {
+            RenderScale::Authentic => quote("authentic"),
+            RenderScale::Scale(v) => format!("{v:?}"),
+        };
+        format!(
+            "# The SSX 3 port's settings (docs/settings.md).\n\
+             # Mods and packs to switch on (docs/mods.md; `ssx3-game --mod list`).\n\
+             mods = [{}]\n\
+             \n\
+             [display]\n\
+             # windowed, borderless or fullscreen\n\
+             window = {}\n\
+             # The window's size in windowed mode.\n\
+             width = {}\n\
+             height = {}\n\
+             vsync = {}\n\
+             # Pictures a second at most; 0 for no cap. The logic ticks at 60 Hz whatever.\n\
+             fps_cap = {}\n\
+             # 1.0 = the window's resolution, or \"authentic\" (the game's 512 x 512 frame). Needs a restart.\n\
+             render_scale = {}\n\
+             # The game's picture rate: one picture per 50 Hz frame.\n\
+             authentic_rate = {}\n",
+            mods.join(", "),
+            quote(d.window.name()),
+            d.size.0,
+            d.size.1,
+            d.vsync,
+            d.fps_cap.unwrap_or(0),
+            scale,
+            d.authentic_rate,
+        )
+    }
+
+    /// Writes the file (not the flags') if the run has one: to a temporary
+    /// file beside it, renamed over it, so a crash never leaves half a file.
+    /// `Ok(false)` when the run has no file (`--no-settings`, a
+    /// reproducible run).
+    #[allow(dead_code, reason = "the settings overlay (to come) saves")]
+    pub fn save(&self) -> std::io::Result<bool> {
+        let Some(path) = &self.path else { return Ok(false) };
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, self.to_toml())?;
+        std::fs::rename(&tmp, path)?;
+        Ok(true)
+    }
+}
+
+fn parse_mods(value: &toml::Value, warn: &mut Vec<String>) -> Vec<String> {
+    let names: Vec<&str> = match value {
+        toml::Value::String(s) => s.split(',').collect(),
+        toml::Value::Array(a) => a
+            .iter()
+            .filter_map(|v| {
+                let n = v.as_str();
+                if n.is_none() {
+                    warn.push(format!("mods: {v} isn't a name, ignored"));
+                }
+                n
+            })
+            .collect(),
+        v => {
+            warn.push(format!("mods: expected a list of names, not {v}"));
+            return Vec::new();
+        }
+    };
+    let mut out: Vec<String> = Vec::new();
+    for n in names.into_iter().map(str::trim).filter(|n| !n.is_empty()) {
+        match ModSet::parse(n) {
+            Ok(_) if !out.iter().any(|o| o == n) => out.push(n.to_string()),
+            Ok(_) => {}
+            Err(_) => warn.push(format!("mods: no mod or pack named {n:?}, ignored (`ssx3-game --mod list`)")),
+        }
+    }
+    out
+}
+
+fn parse_display(t: &toml::Table, d: &mut Display, warn: &mut Vec<String>) {
+    for (key, v) in t {
+        let r: Result<(), String> = (|| {
+            match key.as_str() {
+                "window" => {
+                    let s = v.as_str().ok_or("expected a string")?;
+                    d.window = WindowKind::from_name(s).ok_or_else(|| format!("{s:?}: windowed, borderless or fullscreen"))?;
+                }
+                "width" | "height" => {
+                    let n = int(v)?;
+                    let (w, h) = if key == "width" { (n, d.size.1) } else { (d.size.0, n) };
+                    d.size = display::check_size(w, h)?;
+                }
+                "vsync" => d.vsync = v.as_bool().ok_or("expected true or false")?,
+                "fps_cap" => {
+                    d.fps_cap = match v {
+                        toml::Value::String(s) => display::parse_cap(s)?,
+                        v => display::check_cap(int(v)?)?,
+                    }
+                }
+                "render_scale" => {
+                    d.render_scale = match v {
+                        toml::Value::String(s) => RenderScale::parse(s)?,
+                        toml::Value::Float(f) => RenderScale::from_number(*f as f32)?,
+                        toml::Value::Integer(i) => RenderScale::from_number(*i as f32)?,
+                        _ => return Err("expected a number or \"authentic\"".into()),
+                    }
+                }
+                "authentic_rate" => d.authentic_rate = v.as_bool().ok_or("expected true or false")?,
+                _ => return Err("unknown key".into()),
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            warn.push(format!("display.{key}: {e}; left at its default"));
+        }
+    }
+}
+
+fn int(v: &toml::Value) -> Result<u32, String> {
+    v.as_integer().and_then(|i| u32::try_from(i).ok()).ok_or_else(|| format!("{v}: expected a whole number"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ssx3_mods::Mod;
+
+    #[test]
+    fn empty_is_the_defaults() {
+        let (s, w) = Settings::parse("");
+        assert!(w.is_empty());
+        assert_eq!(s, Settings::default());
+        assert!(s.mod_set().is_faithful());
+        assert_eq!(s.effective(), Display::default());
+    }
+
+    #[test]
+    fn a_full_file() {
+        let text = "mods = [\"qol\", \"no-hud\"]\n[display]\nwindow = \"fullscreen\"\nwidth = 1280\nheight = 720\nvsync = false\nfps_cap = 144\nrender_scale = \"authentic\"\nauthentic_rate = true\n";
+        let (s, w) = Settings::parse(text);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.mods, ["qol", "no-hud"]);
+        assert!(s.mod_set().on(Mod::SkipMovies) && s.mod_set().on(Mod::NoHud));
+        let d = s.display;
+        assert_eq!((d.window, d.size, d.vsync, d.fps_cap, d.render_scale, d.authentic_rate), (WindowKind::Fullscreen, (1280, 720), false, Some(144), RenderScale::Authentic, true));
+    }
+
+    #[test]
+    fn bad_entries_fall_back() {
+        let text = "colour = 3\nmods = [\"qol\", \"warp-speed\", 7]\n[display]\nwindow = \"huge\"\nwidth = 10\nheight = 720\nvsync = \"maybe\"\nfps_cap = 3\nrender_scale = 99.0\nshiny = true\n";
+        let (s, w) = Settings::parse(text);
+        assert_eq!(w.len(), 9, "{w:#?}");
+        assert_eq!(s.mods, ["qol"]);
+        let d = Display { size: (1600, 720), ..Display::default() };
+        assert_eq!(s.display, d);
+    }
+
+    #[test]
+    fn not_toml_is_the_defaults() {
+        let (s, w) = Settings::parse("mods = [\n[display");
+        assert_eq!(w.len(), 1);
+        assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn mods_as_a_string_and_numbers_as_floats() {
+        let (s, w) = Settings::parse("mods = \"qol, no-hud\"\n[display]\nrender_scale = 2\nfps_cap = \"none\"\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.mods, ["qol", "no-hud"]);
+        assert_eq!(s.display.render_scale, RenderScale::Scale(2.0));
+    }
+
+    #[test]
+    fn flags_override_the_file() {
+        let (mut s, _) = Settings::parse("[display]\nvsync = false\nfps_cap = 30\n");
+        s.overrides.flag("--fps-cap", "120").unwrap();
+        let d = s.effective();
+        assert!(!d.vsync);
+        assert_eq!(d.fps_cap, Some(120));
+        // A save writes the file's values, not the flags'.
+        let (back, _) = Settings::parse(&s.to_toml());
+        assert_eq!(back.display.fps_cap, Some(30));
+    }
+
+    #[test]
+    fn round_trip() {
+        let s = Settings {
+            path: None,
+            display: Display { window: WindowKind::Borderless, size: (1920, 1080), vsync: false, fps_cap: Some(75), render_scale: RenderScale::Scale(0.5), authentic_rate: true },
+            mods: vec!["qol".into(), "low-gravity".into()],
+            overrides: Overrides::default(),
+        };
+        let (back, w) = Settings::parse(&s.to_toml());
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(back, s);
+        let (def, w) = Settings::parse(&Settings::default().to_toml());
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(def, Settings::default());
+    }
+
+    #[test]
+    fn reproducible_runs_ignore_the_file() {
+        let usual = Some(PathBuf::from("usual.toml"));
+        assert_eq!(Choice::of(None, false, true, usual.clone()), Ok(Choice::Ignored));
+        assert_eq!(Choice::of(None, true, false, usual.clone()), Ok(Choice::Ignored));
+        assert_eq!(Choice::of(None, false, false, usual.clone()), Ok(Choice::Usual(usual.clone())));
+        assert_eq!(Choice::of(Some("x.toml".into()), false, true, usual.clone()), Ok(Choice::Named("x.toml".into())));
+        assert!(Choice::of(Some("x.toml".into()), true, false, usual).is_err());
+        assert_eq!(Settings::choose(Choice::Ignored), Settings::default());
+    }
+
+    #[test]
+    fn save_and_load() {
+        let dir = std::env::temp_dir().join(format!("ssx3-settings-test-{}", std::process::id()));
+        let path = dir.join("sub").join(FILE_NAME);
+        let (missing, w) = Settings::load(&path);
+        assert!(w.is_empty());
+        assert_eq!(missing.display, Display::default());
+        let mut s = missing;
+        s.display.fps_cap = Some(60);
+        s.mods = vec!["no-hud".into()];
+        assert!(s.save().unwrap());
+        assert!(!path.with_extension("toml.tmp").exists());
+        let (back, w) = Settings::load(&path);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(back, s);
+        // Saved again over the old one.
+        s.display.vsync = false;
+        assert!(s.save().unwrap());
+        assert_eq!(Settings::load(&path).0, s);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!Settings::default().save().unwrap());
+    }
+}

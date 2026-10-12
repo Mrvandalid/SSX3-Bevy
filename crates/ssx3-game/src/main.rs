@@ -9,6 +9,9 @@
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //!           [--mod <name,…>] [--mod list] [--save <card file> [--watch <replay 0-3>]] [--frontend [--ride <location>]]
 //!           [--rules super-ai,unlimited-boost,head-start=5,…] [--players 2 [--rider2 mac]]
+//!           [--settings <file> | --no-settings] [--window windowed|borderless|fullscreen]
+//!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
+//!           [--render-scale 1.0|authentic] [--authentic-rate on|off]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -55,11 +58,22 @@
 //! the middle from the countdown to the finish (`views.rs`); player 2 rides
 //! `--rider2` on the second pad (the keyboard and the first pad are player
 //! 1's), and `--auto` drives both.
+//!
+//! The settings file (`docs/settings.md`, `settings.rs`), in the user's
+//! config folder (`%APPDATA%\ssx3-port\settings.toml`) unless `--settings`
+//! names another, holds the display settings (`display.rs`) and mods to
+//! switch on, which join `--mod`'s. `--no-settings` ignores it, and so do
+//! `--trace`, `--screenshot` and `--frames` runs unless `--settings` is
+//! given, so what agents render stays reproducible. The display flags
+//! (`--window`, `--window-size`, `--vsync`, `--fps-cap`, `--render-scale`,
+//! `--authentic-rate`) override the file's for the run; the logic ticks at
+//! 60 Hz whatever the cap.
 
 mod anger;
 mod beam;
 mod anim_viewer;
 mod canvas;
+mod display;
 mod challenge;
 mod audio;
 mod flycam;
@@ -91,6 +105,7 @@ mod rand_clock;
 mod ribbon;
 mod ride;
 mod ride_sound;
+mod settings;
 mod rider;
 mod rider_light;
 mod rider_view;
@@ -200,7 +215,7 @@ pub struct Args {
     pub rider2: Option<String>,
 }
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args() -> Result<(Args, settings::Settings), String> {
     let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, watch: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
@@ -209,9 +224,15 @@ fn parse_args() -> Result<Args, String> {
             _ => Err(format!("{s}: expected x,y,z")),
         }
     };
+    let (mut named_settings, mut no_settings, mut frames_given) = (None, false, false);
+    let mut overrides = display::Overrides::default();
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         match flag.as_str() {
+            "--no-settings" => {
+                no_settings = true;
+                continue;
+            }
             "--plain" => {
                 args.plain = true;
                 continue;
@@ -274,7 +295,12 @@ fn parse_args() -> Result<Args, String> {
             "--anim" => args.anim = Some(value),
             "--off" => args.off = passes::Passes::parse(&value)?,
             "--far" => args.far = Some(value.parse().map_err(|e| format!("--far: {e}"))?),
-            "--frames" => args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?,
+            "--frames" => {
+                args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?;
+                frames_given = true;
+            }
+            "--settings" => named_settings = Some(std::path::PathBuf::from(value)),
+            f if display::Overrides::FLAGS.contains(&f) => overrides.flag(f, &value)?,
             "--trace" => args.trace = Some(value),
             "--save" => args.save = Some(value),
             "--watch" => args.watch = Some(value.parse().map_err(|e| format!("--watch: {e}"))?),
@@ -294,13 +320,19 @@ fn parse_args() -> Result<Args, String> {
             _ => return Err(format!("unknown option {flag}")),
         }
     }
+    // The settings file's mods join `--mod`'s; a reproducible run ignores
+    // the file unless `--settings` names it (`settings.rs`).
+    let reproducible = args.trace.is_some() || args.screenshot.is_some() || frames_given;
+    let mut settings = settings::Settings::choose(settings::Choice::of(named_settings, no_settings, reproducible, settings::default_path())?);
+    settings.overrides = overrides;
+    args.mods.extend(settings.mod_set());
     // A trace's replay is the game's ride: a mod that changes what a tick
-    // does would part it from the trace at once.
+    // does would part it from the trace at once (from `--mod` or the file).
     let gameplay: Vec<String> = args.mods.gameplay().map(|m| m.to_string()).collect();
     if args.trace.is_some() && !gameplay.is_empty() {
         return Err(format!("--trace replays the game's ride; the gameplay mods ({}) would part the port from it", gameplay.join(", ")));
     }
-    Ok(args)
+    Ok((args, settings))
 }
 
 fn repeating_sampler() -> ImageSamplerDescriptor {
@@ -310,7 +342,7 @@ fn repeating_sampler() -> ImageSamplerDescriptor {
 }
 
 fn main() -> AppExit {
-    let args = match parse_args() {
+    let (args, settings) = match parse_args() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("error: {e}");
@@ -329,7 +361,7 @@ fn main() -> AppExit {
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
-                    primary_window: Some(Window { title, resolution: (1600, 900).into(), ..default() }),
+                    primary_window: Some(settings.effective().window(title)),
                     ..default()
                 })
                 // Patch UVs run past 0..1: the terrain textures tile.
@@ -337,6 +369,8 @@ fn main() -> AppExit {
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.7, 0.9)))
         .insert_resource(args)
+        .insert_resource(settings)
+        .add_plugins(display::DisplayPlugin)
         .init_resource::<rand_clock::RandClock>()
         .add_plugins((mode::ModePlugin, frontend::FrontendPlugin, loadscreen::LoadScreenPlugin, movie::MoviePlugin))
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin, save::SavePlugin, wipe::WipePlugin))

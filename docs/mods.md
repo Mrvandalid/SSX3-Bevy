@@ -11,7 +11,7 @@ ssx3-game --ride 8 --mod no-hud,low-gravity
 ssx3-game --mod list
 ```
 
-`--mod` takes a comma-separated list of mods and packs and may be given more than once. A modded run says so: in the window's title, at the window's top right, in the log (`mods on: …`), and as the first line of a `--ride-log` CSV (`# mods: …`; a faithful run's log has no such line).
+`--mod` takes a comma-separated list of mods and packs and may be given more than once. The settings file's `mods` list ([settings.md](settings.md)) joins them: a player's mods kept from run to run (a `--trace`, `--screenshot` or `--frames` run ignores the file unless `--settings` names it). A modded run says so: in the window's title, at the window's top right, in the log (`mods on: …`), and as the first line of a `--ride-log` CSV (`# mods: …`; a faithful run's log has no such line).
 
 ## Kinds
 

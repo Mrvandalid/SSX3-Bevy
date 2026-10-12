@@ -18,3 +18,4 @@ ssx3-save.workspace = true
 ssx3-ride.workspace = true
 ssx3-script.workspace = true
 ssx3-audio.workspace = true
+toml.workspace = true
