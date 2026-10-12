@@ -317,6 +317,22 @@ pub struct Catalogue {
     pub ranges: Vec<(u32, u32, String)>,
 }
 
+/// How far a status has come: ported, read, partly read, skimmed, else.
+fn status_rank(status: &str) -> u8 {
+    let s = status.to_ascii_lowercase();
+    if s.contains("ported") {
+        4
+    } else if s.starts_with("read") || s.contains(", read") {
+        3
+    } else if s.contains("partly") {
+        2
+    } else if s.contains("skim") {
+        1
+    } else {
+        0
+    }
+}
+
 /// The `0x…` hex numbers in `text`.
 fn hex_numbers(text: &str) -> Vec<u32> {
     let mut out = Vec::new();
@@ -358,7 +374,15 @@ impl Catalogue {
                 }
                 for (k, a) in addrs.iter().enumerate() {
                     let name = if names.len() == addrs.len() { names[k].clone() } else { names.first().cloned().flatten() };
-                    cat.rows.entry(*a).or_insert(entry(name));
+                    // Where several docs list a function, the most advanced
+                    // status stands (a later doc's read over an earlier skim).
+                    let new = entry(name);
+                    match cat.rows.get(a) {
+                        Some(old) if status_rank(&old.status) >= status_rank(&new.status) => {}
+                        _ => {
+                            cat.rows.insert(*a, new);
+                        }
+                    }
                 }
             } else {
                 for a in hex_numbers(line) {
