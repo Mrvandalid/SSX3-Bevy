@@ -1698,6 +1698,13 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         // 100 cm/s (`rider_smooth_values`).
         let dt = crate::sim::DT * b.time_scale;
         if !absorb {
+        } else if b.gate.is_some_and(|g| g.respawn.is_none()) {
+            // At the gate, waiting and pushing off (`gate_wait`,
+            // `gate_push_off`), the state step sets the shift, its target
+            // and its rate (`+0x2C8`–`+0x2D0`) to 75 − 90 × the model's
+            // size every tick (`0x115AB0`): the rider leans on the bar.
+            let v = 75.0 - 90.0 * b.size();
+            (*body, *body_target) = (v, v);
         } else if b.grounded && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && b.crash.is_none() {
             let crouch = b.crouch.value;
             let still = landing || flourish || tricks.press.is_some() || b.skate.is_some();
