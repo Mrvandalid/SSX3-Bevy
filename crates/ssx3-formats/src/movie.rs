@@ -122,8 +122,9 @@ pub fn sequence_header(es: &[u8]) -> Option<(u16, u16, f32)> {
     let ext = es[at + 8..].windows(5).position(|w| w[..4] == [0, 0, 1, 0xB5] && w[4] >> 4 == 1);
     if let Some(e) = ext.and_then(|e| es.get(at + 8 + e + 4..at + 8 + e + 10)) {
         let bits = e.iter().fold(0u64, |a, &b| a << 8 | u64::from(b));
-        let n = (bits >> (48 - 43)) & 3;
-        let d = (bits >> (48 - 48)) & 0x1F;
+        // Bits 41–42 and 43–47 of the six bytes.
+        let n = (bits >> 5) & 3;
+        let d = bits & 0x1F;
         rate *= (n + 1) as f32 / (d + 1) as f32;
     }
     Some((width, height, rate))
