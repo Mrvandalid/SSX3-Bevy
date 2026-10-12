@@ -2006,12 +2006,12 @@ impl Runtime {
 
     /// `wscript_gate_test` (`0x30BCE8`; `(previous, gate, next)` id words,
     /// −1 none): 1 when the scripts' rider touches the gate (its
-    /// interface's `+0x1C`, as native 65's). Otherwise, P its root and the
-    /// gates at their places (`+0x40`): strayed back when |P − previous|
-    /// > 1.1 × |gate − previous| (gp−0x336C), or without a previous gate
-    /// |P − gate| > 1.5 × |next − gate|; strayed, −1 when |P − gate| > 1.1
-    /// × |next − gate| (gp−0x3368), or without a next gate 1.5 ×
-    /// |gate − previous|; else 0.
+    /// interface's `+0x1C`, as native 65's). Otherwise, with P its root and
+    /// the gates at their places (`+0x40`), it has strayed back when the
+    /// distance P to previous exceeds 1.1 (gp−0x336C) × gate to previous,
+    /// or, without a previous gate, P to gate exceeds 1.5 × next to gate.
+    /// Strayed, −1 when P to gate exceeds 1.1 (gp−0x3368) × next to gate,
+    /// or, without a next gate, 1.5 × gate to previous; else 0.
     fn gate_test(&self, previous: i32, gate: i32, next: i32) -> i32 {
         let place = |w: i32| self.local_instance(w).and_then(|id| self.instance_place(id));
         let gate_word = self.local_instance(gate).map(|id| id << 8 | u32::from(self.location));
