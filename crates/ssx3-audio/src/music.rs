@@ -34,7 +34,8 @@ pub struct SongConfig {
     pub duck_to_loops: bool,
     /// SEDVALUE (−1 by default): the DJ's name for it.
     pub sed_value: i32,
-    /// LOWPASS (0–65535) on the stream.
+    /// LOWPASS (0–65535, 65535 by default, `song_config_construct`
+    /// `0x2B17C0`) on the stream.
     pub lowpass: i32,
     /// ADDTOFE: one of the playlist's.
     pub add_to_fe: bool,
@@ -75,7 +76,7 @@ pub fn load_songs(sections: &[Section]) -> Vec<SongConfig> {
                 path_level: s.int("Pathlevel").unwrap_or(100),
                 duck_to_loops: s.int("DUCKTOLOOPS").unwrap_or(1) == 1,
                 sed_value: s.int("SEDVALUE").unwrap_or(-1),
-                lowpass: s.int("LOWPASS").unwrap_or(0),
+                lowpass: s.int("LOWPASS").unwrap_or(0xFFFF),
                 add_to_fe: s.int("ADDTOFE").unwrap_or(0) != 0,
                 preview: s.int("PREVIEW").unwrap_or(-1),
                 categories,
