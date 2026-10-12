@@ -1013,6 +1013,8 @@ pub fn tick(
                 _ => {}
             }
         }
+        // What the save screens see of the card.
+        hud.flow.overlays.card = career.card_view(&hud.strings);
         hud.flow.tick_with(&ctx, &input, false, &status, &mut calls);
         if let Some(s) = stream.as_deref_mut() {
             s.streaming.side_done = hud.flow.side_done();
@@ -1147,7 +1149,11 @@ pub fn tick(
             // The replay's: `crate::game_replay` after this tick (the race's
             // reset and the countdown's enter reset it too).
             ssx3_hud::flow::Event::Countdown => hud.replay_events.push(e),
-            ssx3_hud::flow::Event::ReplayEnd | ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons | ssx3_hud::flow::Event::ReplaySave => hud.replay_events.push(e),
+            ssx3_hud::flow::Event::ReplayEnd | ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons => hud.replay_events.push(e),
+            // The race's save screens' work: a replay saved by the replay
+            // (`crate::game_replay`), the rest on the card at once.
+            ssx3_hud::flow::Event::Card(job @ ssx3_hud::memcard::Job::Save { bind: ssx3_hud::memcard::Bind::Replay, .. }) => hud.replay_events.push(ssx3_hud::flow::Event::Card(job)),
+            ssx3_hud::flow::Event::Card(job) => career.card_job(&hud.strings, &job),
             // In World Circuit each record's points told to
             // `msg_aggression`.
             ssx3_hud::flow::Event::Decay => {

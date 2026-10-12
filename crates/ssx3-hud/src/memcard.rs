@@ -64,7 +64,7 @@ impl CardView {
 }
 
 /// The work the caller does on the card file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
     /// `mc_save_profile` (`0x241178`), or the settings' save
     /// (`save_settings_build`).
@@ -339,7 +339,7 @@ impl Base {
         if let Some((job, left)) = &mut self.manager.job {
             *left = left.saturating_sub(1);
             if *left == 0 {
-                let job = job.clone();
+                let job = *job;
                 self.manager.job = None;
                 self.job_done(ctx, job, out);
             }
@@ -486,8 +486,15 @@ impl Base {
     /// rows greyed and passed over.
     #[allow(clippy::too_many_arguments)]
     fn rows(&mut self, ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, card: &CardView, rows: &[(String, Option<String>, Option<String>)], load: bool, arrows: (&str, &str)) {
+        self.rows_into(ctx, screen, owner, card, rows, load, arrows, "Memory card text");
+    }
+
+    /// [`Self::rows`] with the port's line in `info` (the race's save
+    /// screens put it in `Memory card info`).
+    #[allow(clippy::too_many_arguments)]
+    fn rows_into(&mut self, ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, card: &CardView, rows: &[(String, Option<String>, Option<String>)], load: bool, arrows: (&str, &str), info: &str) {
         if self.ready() {
-            if let Some(k) = screen.find_name("Memory card text") {
+            if let Some(k) = screen.find_name(info) {
                 let t = self.port_text(ctx);
                 screen.set_text_wrapped(ctx, k, &t);
             }
@@ -733,8 +740,138 @@ impl Select {
     }
 }
 
+/// The race's save screens (`docs/code/fe-screens-4.md`, *Saving the
+/// replay (18) and the records (19)*): overlay 18 (`ov_savereplay_new`
+/// `0x1FDC38`, vtable `0x472080`) saves the replay into one of the card's
+/// four replay files, 19 (`ov_saverecords_new` `0x1FE9B0`, vtable
+/// `0x471EF8`) the settings and the records into the one settings file;
+/// both on `119Save Replay` over the memory card base.
+#[derive(Debug, Clone)]
+pub struct SaveRace {
+    pub base: Base,
+}
+
+impl SaveRace {
+    /// 18 for the replay (the base bound to kind 1), 19 for the records
+    /// (kind 2).
+    pub fn new(replay: bool) -> SaveRace {
+        SaveRace { base: Base::new(if replay { Bind::Replay } else { Bind::Settings }) }
+    }
+
+    pub fn replay(&self) -> bool {
+        self.base.bind == Bind::Replay
+    }
+
+    /// `ov_savereplay_setup` (`0x1FDC78`), `ov_saverecords_setup`
+    /// (`0x1FE9F0`) after the screen is loaded: `1percentage` and `Memory
+    /// card info` emptied; 18 shows `title_Save Replay` and hides `title_Save
+    /// Records` and `helptext01`, 19 the reverse; the rows take the values
+    /// 0–3, and 19 hides and passes over all but the first, and the numbers
+    /// `2`–`4`.
+    pub fn setup(&self, screen: &mut Screen) {
+        for n in ["1percentage", "Memory card info"] {
+            if let Some(k) = screen.find_name(n) {
+                screen.set_text_raw(k, "");
+            }
+        }
+        let replay = self.replay();
+        drawn(screen, "title_Save Replay", replay);
+        drawn(screen, "title_Save Records", !replay);
+        drawn(screen, "helptext01", !replay);
+        for (i, row) in SELECT_ROWS.iter().enumerate() {
+            let Some(k) = screen.find_name(row) else { continue };
+            screen.elements[k].value = i as u32;
+            if !replay && i > 0 {
+                screen.elements[k].set(flag::SKIP, true);
+                screen.set_drawn(k, false);
+                drawn(screen, &(i + 1).to_string(), false);
+            }
+        }
+    }
+
+    /// The memory card base's start (`0x1D9860`): `text box message`
+    /// hidden.
+    pub fn start(&self, screen: &mut Screen) {
+        drawn(screen, "text box message", false);
+    }
+
+    /// `fe_memcard_update` (`0x1D8E28`) with this state's slots, after the
+    /// input: the manager's tick and the result's work (6, once the
+    /// manager is idle, the finish, `+0x10C`: `0x1FDF48`, `0x1FECA8`); the
+    /// rows (`ov_savereplay_rows` `0x1FDF88`, `ov_saverecords_rows`
+    /// `0x1FECE8`); with no dialog and the card ready, the buttons' help:
+    /// `+0x134` (`ov_savereplay_help_delete` `0x1FE5F8`: `o_delete` and
+    /// `ps2sq` shown for a file in the row, `+0x220`) and `+0x13C`
+    /// (`ov_savereplay_help_save` `0x1FE690`: `ps2x` and `x_save` shown
+    /// with the card ready, `+0x224`).
+    pub fn update(&mut self, ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, card: &CardView) -> Vec<Out> {
+        let mut out = Vec::new();
+        self.base.tick(ctx, screen, owner, &mut out);
+        if self.base.result == 6 && self.base.manager.job.is_none() {
+            if !self.base.finished {
+                out.push(Out::Finish(0));
+            }
+            self.base.finished = true;
+        }
+        let n = if self.replay() { 4 } else { 1 };
+        let rows: Vec<_> = SELECT_ROWS[..n].iter().map(|r| (r.to_string(), None, None)).collect();
+        self.base.rows_into(ctx, screen, owner, card, &rows, false, ("arrw_left", "arrw_right"), "Memory card info");
+        if !self.base.dialog && self.base.ready() {
+            let row = self.base.row(screen);
+            let file = card.file(self.base.bind, row).is_some();
+            drawn(screen, "o_delete", file);
+            drawn(screen, "ps2sq", file);
+            self.base.may_delete = file;
+            drawn(screen, "ps2x", true);
+            drawn(screen, "x_save", true);
+            self.base.may_use = true;
+        }
+        out
+    }
+
+    /// `ov_savereplay_event` (`0x1FE730`), `ov_saverecords_event`
+    /// (`0x1FF3F8`), nothing while busy: chosen (5), unless finished and
+    /// only with the list on, the row saved (the job of the base's kind:
+    /// result 3; over a file the manager asks first); Square (7), unless
+    /// finished, with a card in the port, in result 1 with a file in the
+    /// row, the delete asked (the manager's state 0x18); Back (6), unless
+    /// finished, left by Back (result 6).
+    pub fn event(&mut self, ctx: &Ctx, card: &CardView, value: u32, event: u32) -> Vec<Out> {
+        let mut out = Vec::new();
+        let b = &mut self.base;
+        if b.busy || b.result == 6 {
+            return out;
+        }
+        match event {
+            5 if b.list == 3 => {
+                b.chosen = value as usize;
+                let slot = b.chosen;
+                b.save(ctx, card, slot, &mut out);
+            }
+            7 if b.manager.present() => {
+                b.chosen = value as usize;
+                if b.result == 1 && card.file(b.bind, b.chosen).is_some() {
+                    b.question_delete(ctx, card, &mut out);
+                }
+            }
+            6 => {
+                b.backed = true;
+                b.result = 6;
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// The base's menu answers (`0x1D54A8`): 8 and 9 the thread alone,
+    /// else the thread and the sound.
+    pub fn answer(n: u32) -> u32 {
+        if (8..10).contains(&n) { 0x100 } else { 0x101 }
+    }
+}
+
 impl Base {
-    /// `0x1D6A28` (step 2): `kT_POPUP200CreateEdit`, Yes and No, Yes
+    /// `0x1D6A28` (step 2):`kT_POPUP200CreateEdit`, Yes and No, Yes
     /// highlighted.
     fn question_load(&mut self, ctx: &Ctx, out: &mut Vec<Out>) {
         let m = ctx.strings.get(name_hash("kT_POPUP200CreateEdit")).unwrap_or("").to_string();

@@ -116,8 +116,10 @@ pub enum Event {
     ReplayStop,
     /// `0x26F8B0` with 0: the replay buttons read (the replay menu's input).
     ReplayButtons,
-    /// The replay saved to the memory card (the replay menu's Save replay).
-    ReplaySave,
+    /// The race's save screens' work on the card (overlays 18 and 19): the
+    /// replay saved into a replay file, the settings and records into the
+    /// settings file, or a file deleted.
+    Card(crate::memcard::Job),
     /// `gamestate_start_side_begin` (`0x234E18`) for a World Circuit
     /// back-country event the player never started: the sound object's
     /// `+0x5790` = 0 (the DJ's next banter the first), `+0x6254` and
@@ -614,7 +616,8 @@ impl Flow {
                 Request::ReplayStop => self.events.push(Event::ReplayStop),
                 Request::ReplayLoop => self.events.push(Event::ReplayLoop),
                 Request::ReplayButtons => self.events.push(Event::ReplayButtons),
-                Request::ReplaySave => self.events.push(Event::ReplaySave),
+                Request::Card(j) => self.events.push(Event::Card(j)),
+                Request::ReplayStart => self.events.push(Event::ReplayStart),
                 Request::Session(_) => {
                     self.events.push(Event::NextSong);
                     self.request = Some((15, 0));

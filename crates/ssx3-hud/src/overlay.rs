@@ -22,6 +22,7 @@ use crate::fe_async::AsyncTextures;
 use crate::records::Records;
 use crate::reward_list::{RewardList, RewardLog, RewardNames};
 use crate::mail::Mailbox;
+use crate::memcard;
 use crate::messages::{Center, CenterOut, View, ViewOut};
 use crate::session::{self, Session};
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
@@ -297,10 +298,13 @@ pub enum Request {
     /// The replay's buttons read (`0x26F8B0` with 0): the replay menu's
     /// input with its popup closed.
     ReplayButtons,
-    /// The replay menu's Save replay: the replay saved to the memory card
-    /// (overlays 18 and 19, `119Save Replay`, which the port doesn't show:
-    /// the first free replay file, `docs/deviations.md`).
-    ReplaySave,
+    /// The save screens' work on the card (overlays 18 and 19: the replay
+    /// saved into a replay file, the settings and records into the
+    /// settings file, a file deleted), done by the game on the card file.
+    Card(memcard::Job),
+    /// `game_start_replay(…, 0, 0, 0)` (`0x26F5C8`): the replay played
+    /// again from its start (the replay save's exit).
+    ReplayStart,
 }
 
 #[derive(Debug, Clone)]
@@ -422,6 +426,32 @@ enum Kind {
     /// The replay menu (17, `64replay`: set-up `0x20DCB0`, input
     /// `0x20DF80`, update `0x20E578`).
     ReplayMenu(ReplayMenu),
+    /// Saving the replay (18) or the records (19) on `119Save Replay`
+    /// ([`memcard::SaveRace`]), with its confirm popup.
+    SaveCard(Box<SaveCard>),
+}
+
+/// A race's save screen and the memory card dialog over it.
+#[derive(Debug, Clone)]
+struct SaveCard {
+    state: memcard::SaveRace,
+    /// The dialog (`fe_memcard_show_dialog`'s `cFEPopupConfirm`, a child
+    /// on the `popup` screen), its screen the state's last.
+    popup: Option<CardPopup>,
+    /// What the state's handlers asked, for its update to act on.
+    outs: Vec<memcard::Out>,
+}
+
+#[derive(Debug, Clone)]
+struct CardPopup {
+    dialog: memcard::Dialog,
+    open: crate::popup::Opening,
+    /// Entering (its transition in) until started; then running.
+    running: bool,
+    again: bool,
+    /// Closed after its answer (`uistack_close_top(…, 1)`): gone at the
+    /// state's next update, the parent told 0x16.
+    closing: bool,
 }
 
 /// The replay menu's fields.
@@ -607,6 +637,9 @@ pub struct Overlays {
     pub reward_names: RewardNames,
     /// What the replay menu reads of the replay ([`ReplayView`]).
     pub replay: ReplayView,
+    /// What the card holds, as the save screens (18, 19) see it; the game
+    /// sets it.
+    pub card: memcard::CardView,
     /// GameModule `+0x224`: the human players' pads unplugged, a bit each
     /// (`gamemodule_pause_wanted` `0x231830`, every tick it runs).
     pub unplugged: u32,
@@ -708,6 +741,7 @@ impl Overlays {
             AUDIO_STATE => Kind::Audio(None),
             0x10 => Kind::RewardList(None),
             0x11 => Kind::ReplayMenu(ReplayMenu::default()),
+            0x12 | 0x13 => Kind::SaveCard(Box::new(SaveCard { state: memcard::SaveRace::new(id == 0x12), popup: None, outs: Vec::new() })),
             _ => return false,
         };
         // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
@@ -870,6 +904,16 @@ impl Overlays {
                     {
                         self.audio_menu = sel;
                     }
+                    // `ov_savereplay_exit` (`0x1FDEA8`): the save buffers
+                    // freed, the game-state word popped, the base's exit
+                    // (`0x1D5900`), the replay played again from its start;
+                    // 19's (`0x1FEC88`) the base's.
+                    if let Kind::SaveCard(c) = &s.kind
+                        && c.state.replay()
+                    {
+                        self.game_states.pop();
+                        self.requests.push(Request::ReplayStart);
+                    }
                     // The session's exit (`0x208BC0`): its slot given back.
                     if let Kind::Session(Some(se)) = &mut s.kind {
                         se.textures = std::mem::take(&mut self.textures);
@@ -956,6 +1000,10 @@ impl Overlays {
             s.screens[k] = screen;
             // The message view's threads are its own state's.
             if matches!(s.kind, Kind::Messages(_)) && k > s.main {
+                continue;
+            }
+            // The memory card dialog's are its own state's too.
+            if matches!(&s.kind, Kind::SaveCard(c) if c.popup.is_some()) && k + 1 == s.screens.len() {
                 continue;
             }
             for e in events {
@@ -1138,6 +1186,148 @@ impl Overlays {
                 s.kind = Kind::Messages(Some(Box::new(c)));
             }
             Kind::ReplayMenu(_) => self.replay_setup(ctx, s),
+            // `ov_savereplay_setup` (`0x1FDC78`), `ov_saverecords_setup`
+            // (`0x1FE9F0`): `119Save Replay` with its thread 0 as the
+            // state's, its texts and rows; `OV_darkblue` with its thread 0;
+            // 18 the game-state kind 2 pushed; the HUD hidden.
+            Kind::SaveCard(_) => {
+                if !load(ctx, s, "119Save Replay", true) {
+                    return;
+                }
+                let Kind::SaveCard(c) = &s.kind else { return };
+                c.state.setup(&mut s.screens[s.main]);
+                let replay = c.state.replay();
+                load(ctx, s, "OV_darkblue", false);
+                if replay {
+                    self.game_states.push(2);
+                }
+                self.hide += 1;
+            }
+        }
+    }
+
+    /// The save screens' update (`fe_memcard_update`, `0x1D8E28`, with
+    /// the overlays' input): while the dialog is up it alone takes the
+    /// input, the state ticking under it only when the dialog drives it
+    /// (the busy message, the overwrite question: `0x1CA570`); else the
+    /// input (`ov_update`; left and right the base's `0x1D8C98`), then the
+    /// state's update; what they asked acted on.
+    fn save_card_update(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) {
+        let Kind::SaveCard(c) = &mut s.kind else { return };
+        // The dialog closed after its answer: gone, the parent told 0x16
+        // (`fe_memcard_answer`: the next dialog shown, if any).
+        if c.popup.as_ref().is_some_and(|p| p.closing) {
+            s.screens.pop();
+            c.popup = None;
+            if let Some(d) = c.state.base.dialog_closed() {
+                c.outs.push(memcard::Out::Dialog(d));
+            }
+            self.save_card_outs(ctx, s);
+        }
+        let Kind::SaveCard(c) = &mut s.kind else { return };
+        if let Some(p) = &mut c.popup {
+            let k = s.screens.len() - 1;
+            if !p.running {
+                // `fe_popup_trans_in` (`0x1C5C78`), then its start
+                // (`0x1C5BD0`): the menu on the highlighted button, active.
+                let desc = popup_desc(ctx, &p.dialog);
+                let again = std::mem::take(&mut p.again);
+                if p.open.transition_in(ctx, &mut s.screens[k], &desc, again) {
+                    p.running = true;
+                    let screen = &mut s.screens[k];
+                    crate::popup::start(screen);
+                    if let Some(m) = screen.find_name("Menu0000") {
+                        screen.menu_select(ctx, &mut Quiet, m, p.dialog.highlight.max(1));
+                        screen.activate(ctx, &mut Quiet, m, true);
+                    }
+                }
+                return;
+            }
+            if p.dialog.drive {
+                self.save_card_tick(ctx, s);
+            }
+            if *input != ui::Input::default() {
+                let k = s.screens.len() - 1;
+                let mut screen = std::mem::take(&mut s.screens[k]);
+                let took = {
+                    let mut owner = StateOwner { o: self, kind: &mut s.kind, newest: None };
+                    group_input(ctx, &mut screen, &mut owner, 0, input)
+                };
+                s.screens[k] = screen;
+                if let Some(sound) = took.filter(|&n| n != 0) {
+                    self.sounds.push(sound);
+                }
+            }
+            self.save_card_outs(ctx, s);
+            return;
+        }
+        if c.state.base.input(&mut s.screens[s.main], input.dirs[2], input.dirs[3]) {
+            // Taken by the base: no more input this tick.
+        } else {
+            self.update_input(ctx, s, input);
+        }
+        self.save_card_outs(ctx, s);
+        self.save_card_tick(ctx, s);
+    }
+
+    /// The state's own update ([`memcard::SaveRace::update`]) and what it
+    /// asked.
+    fn save_card_tick(&mut self, ctx: &Ctx, s: &mut State) {
+        let Kind::SaveCard(c) = &mut s.kind else { return };
+        let outs = c.state.update(ctx, &mut s.screens[s.main], &mut Quiet, &self.card);
+        c.outs.extend(outs);
+        self.save_card_outs(ctx, s);
+    }
+
+    /// The save screens' asks: a dialog pushed (the `popup` screen loaded
+    /// with its thread 0, `fe_popup_setup` `0x1C5B40`), described again
+    /// (`0x1C5E20`: laid out again at full size, started again) or closed;
+    /// a job for the card file; the finish (`0x1FDF48`, `0x1FECA8`: the
+    /// state and its dialog closed at once, phase 7).
+    fn save_card_outs(&mut self, ctx: &Ctx, s: &mut State) {
+        let Kind::SaveCard(c) = &mut s.kind else { return };
+        for o in std::mem::take(&mut c.outs) {
+            match o {
+                memcard::Out::Dialog(d) => {
+                    let Some(data) = ctx.lui.screen("popup") else { continue };
+                    if c.popup.take().is_some() {
+                        s.screens.pop();
+                    }
+                    let mut screen = Screen::new(ctx, &data);
+                    screen.play(0, false);
+                    s.screens.push(screen);
+                    c.popup = Some(CardPopup { dialog: d, open: crate::popup::Opening::default(), running: false, again: true, closing: false });
+                }
+                memcard::Out::Redescribe(d) => {
+                    if let Some(p) = &mut c.popup {
+                        let k = s.screens.len() - 1;
+                        p.dialog = d;
+                        if p.running {
+                            let screen = &mut s.screens[k];
+                            p.open.redescribe(ctx, screen, &popup_desc(ctx, &p.dialog));
+                            crate::popup::start(screen);
+                            if let Some(m) = screen.find_name("Menu0000") {
+                                screen.menu_select(ctx, &mut Quiet, m, p.dialog.highlight.max(1));
+                                screen.activate(ctx, &mut Quiet, m, true);
+                            }
+                        }
+                    }
+                }
+                memcard::Out::CloseDialog => {
+                    if let Some(p) = &mut c.popup {
+                        p.closing = true;
+                    }
+                }
+                memcard::Out::Job(j) => self.requests.push(Request::Card(j)),
+                memcard::Out::Finish(_) => {
+                    if c.popup.take().is_some() {
+                        s.screens.pop();
+                    }
+                    s.phase = 7;
+                    s.destroy = true;
+                }
+                memcard::Out::Keyboard(_) => {}
+            }
         }
     }
 
@@ -1250,7 +1440,6 @@ impl Overlays {
                 }
                 Some(0) => {
                     self.requests.push(Request::ReplayStop);
-                    self.requests.push(Request::ReplaySave);
                     self.ops.push(Op::Open(0x12));
                     self.game_states.pop();
                 }
@@ -1895,6 +2084,11 @@ impl Overlays {
             }
             s.screens[0] = screen;
         }
+        // The memory card base's start (`0x1D9860`): `text box message`
+        // hidden.
+        if let (Kind::SaveCard(c), Some(screen)) = (&s.kind, s.screens.get_mut(s.main)) {
+            c.state.start(screen);
+        }
         if reward_fill
             && let (Kind::RewardList(Some(r)), Some(screen)) = (&s.kind, s.screens.get_mut(s.main))
         {
@@ -1973,6 +2167,10 @@ impl Overlays {
                 self.update_input(ctx, s, input);
             }
             self.replay_update(s);
+            return;
+        }
+        if let Kind::SaveCard(_) = s.kind {
+            self.save_card_update(ctx, s, input);
             return;
         }
         // The pause menus' (`ov_pause_update` `0x1F8770`): in menus 1, 2
@@ -2795,6 +2993,18 @@ fn set_key(s: &mut State, name: &str, key: &str) {
 /// selection.
 struct Quiet;
 
+/// A memory card dialog's description (`fe_confirmpopup_describe`
+/// `0x1D9AC8`): its message, and Yes and No, one relabelled Continue, or
+/// none.
+fn popup_desc(_ctx: &Ctx, d: &memcard::Dialog) -> crate::popup::Desc {
+    let labels = match d.buttons {
+        memcard::Buttons::None => Vec::new(),
+        memcard::Buttons::Continue => vec!["kT_CMNContinue"],
+        memcard::Buttons::YesNo => vec!["kT_CMNYes", "kT_CMNNo"],
+    };
+    crate::popup::Desc { message: d.message.clone(), labels }
+}
+
 impl Owner for Quiet {
     fn element_event(&mut self, _: &Ctx, _: &mut Screen, _: usize, _: u32) {}
 
@@ -2903,6 +3113,22 @@ impl Owner for StateOwner<'_> {
     }
 
     fn element_event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) {
+        // The save screens: with the dialog up its button chosen
+        // (`fe_popup_event` `0x1CA2E0`: the parent told 0x0F + n, its
+        // `fe_memcard_answer` `0x1D8748`); else the state's events.
+        if let Kind::SaveCard(c) = &mut *self.kind {
+            let value = screen.elements[element].value;
+            let card = self.o.card.clone();
+            if c.popup.as_ref().is_some_and(|p| p.running && !p.closing) {
+                if event == 5 {
+                    c.state.base.answer(ctx, &card, value, &mut c.outs);
+                }
+            } else {
+                let outs = c.state.event(ctx, &card, value, event);
+                c.outs.extend(outs);
+            }
+            return;
+        }
         // `0x208600`: every event to the map (`map_event`); when it says
         // done the state closes at once (`uistack_close_top`, phase 7).
         if let Kind::Map(_) = self.kind {
@@ -2990,7 +3216,7 @@ impl Owner for StateOwner<'_> {
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Lodge => lodge_event(self.o, screen, element, event),
             // The replay menu's events: its input (`0x20DF80`) chooses.
-            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) | Kind::ReplayMenu(_) => {}
+            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) | Kind::ReplayMenu(_) | Kind::SaveCard(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
             Kind::PreRace | Kind::PreTrick | Kind::MpFsPre => {
                 if event == 5 {
@@ -3114,6 +3340,9 @@ impl Owner for StateOwner<'_> {
             }
             // The replay menu's answers aren't read: the base's.
             Kind::Pda | Kind::ReplayMenu(_) => 0x101,
+            // The memory card base's (`0x1D54A8`) and the popup's
+            // (`0x1CA2E0`'s state, the same).
+            Kind::SaveCard(_) => memcard::SaveRace::answer(n),
             Kind::Session(_) => session::answers(n),
 
             Kind::Messages(Some(c)) => match c.view {
@@ -3983,6 +4212,63 @@ mod tests {
         // No: the menu set up again and running, the HUD hidden once.
         assert_eq!((o.stack.len(), o.stack[0].id, o.stack[0].phase, o.hide), (1, 5, 5, 1));
         assert!(o.requests.is_empty());
+    }
+
+    #[test]
+    fn retail_the_save_screens() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let idle = Input::default();
+        let next = Input { next: true, ..Input::default() };
+        let run = |o: &mut Overlays, n: usize| (0..n).for_each(|_| o.tick(&ctx, &idle));
+        let popup = |o: &Overlays| match &o.stack[0].kind {
+            Kind::SaveCard(c) => c.popup.as_ref().map(|p| (p.dialog.buttons, p.running)),
+            _ => None,
+        };
+
+        // The records (19) over an empty card: the row saved after the busy
+        // message, Continue, and the state closes.
+        let mut o = Overlays::default();
+        assert!(o.open(0x13));
+        run(&mut o, 40);
+        assert_eq!((o.stack[0].id, o.stack[0].phase), (0x13, 5));
+        assert!(!o.paused());
+        o.tick(&ctx, &next);
+        run(&mut o, 30);
+        assert_eq!(popup(&o), Some((memcard::Buttons::None, true)));
+        // (The busy message's 60 ticks counted from its opening's end.)
+        run(&mut o, 60);
+        assert_eq!(o.requests, [Request::Card(memcard::Job::Save { bind: memcard::Bind::Settings, slot: 0 })]);
+        assert_eq!(popup(&o), Some((memcard::Buttons::Continue, true)));
+        o.tick(&ctx, &next);
+        run(&mut o, 5);
+        assert!(o.stack.is_empty() || o.stack[0].phase == 8, "the save screen closes");
+
+        // The replay (18) over a card with replay 0: paused; the first row
+        // asks to overwrite, No goes back to the list.
+        let mut o = Overlays::default();
+        o.card.replays[0] = Some("Replay".into());
+        assert!(o.open(0x12));
+        run(&mut o, 40);
+        assert_eq!((o.stack[0].id, o.stack[0].phase), (0x12, 5));
+        assert!(o.paused());
+        o.tick(&ctx, &next);
+        run(&mut o, 30);
+        assert_eq!(popup(&o), Some((memcard::Buttons::YesNo, true)));
+        o.tick(&ctx, &Input { dirs: [false, true, false, false], ..Input::default() });
+        o.tick(&ctx, &next);
+        run(&mut o, 5);
+        assert_eq!(popup(&o), None);
+        assert!(o.requests.is_empty());
+        // Back: the state closes, the game-state word popped, the replay
+        // played again.
+        o.tick(&ctx, &Input { previous: true, ..Input::default() });
+        run(&mut o, 5);
+        assert!(!o.paused());
+        assert_eq!(o.requests, [Request::ReplayStart]);
     }
 
     #[test]

@@ -357,9 +357,9 @@ fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ri
             Event::ReplayButtons => {
                 r.buttons(&mut game, buttons(&keys));
             }
-            Event::ReplaySave => {
+            Event::Card(ssx3_hud::memcard::Job::Save { slot, .. }) => {
                 if let (Some(career), Some(setup)) = (career.as_deref_mut(), setup.as_deref()) {
-                    save(r, game.ride, setup, career);
+                    save(r, game.ride, setup, career, slot);
                 }
             }
             _ => {}
@@ -409,11 +409,10 @@ fn install(r: &mut Replay<Snapshot, Word>, game: &mut Game, file: &ReplayFile) {
     info!("the saved replay installed: {} ticks", file.last);
 }
 
-/// The replay menu's Save replay (overlays 18 and 19 in the game, which the
-/// port doesn't show): the replay as its save writes it (`0x270DD0`) into
-/// the card's first free replay file (else the first), dated, the card
-/// written.
-fn save(r: &Replay<Snapshot, Word>, ride: &crate::ride::Ride, setup: &crate::mode::RaceSetup, career: &mut crate::save::Career) {
+/// The replay save's job (overlay 18's chosen row, `0x23C9C0(manager, 0,
+/// −1)`): the replay as its save writes it (`0x270DD0`) into the card's
+/// replay file `slot`, dated, the card written.
+fn save(r: &Replay<Snapshot, Word>, ride: &crate::ride::Ride, setup: &crate::mode::RaceSetup, career: &mut crate::save::Career, slot: usize) {
     let players = if r.channels[1].is_empty() { 1 } else { 2 };
     let s = r.saved(players);
     let frames = r.frames().iter().filter(|f| s.frames.contains(&f.tick));
@@ -439,7 +438,7 @@ fn save(r: &Replay<Snapshot, Word>, ride: &crate::ride::Ride, setup: &crate::mod
         warn!("the replay doesn't fit its file");
         return;
     };
-    let slot = career.card.free_replay().unwrap_or(0);
+    let slot = slot.min(ssx3_save::replay::REPLAY_FILES - 1);
     career.card.replays[slot] = Some(bytes);
     career.card.replay_dates[slot] = Some(ssx3_save::CardDate::now());
     career.write_card();
