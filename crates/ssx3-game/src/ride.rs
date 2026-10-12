@@ -1129,6 +1129,8 @@ fn read_input(
             steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
             brake: key(KeyCode::KeyS),
             jump: keys.pressed(KeyCode::Space),
+            // The keys give no debounced press: the jump's rise stands in.
+            jump_pressed: None,
             plant: keys.pressed(KeyCode::KeyF),
             boost: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
             // Set by the step, from the boost button's edge.
