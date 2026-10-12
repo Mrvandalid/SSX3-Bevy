@@ -38,7 +38,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | Chase | `0x100F88` | Races the rider `+0xE70`: well off the line to it, it steers along its path and, slower than the rival, tucks and boosts; nearly lined up behind a slower rival, it switches path (to overtake) and tucks. |
 | Revenge (the fourth) | `0x100B90` | Takes revenge on the rider who last hit it: aims 300 cm ahead of it along its travel ([rivals.md](rivals.md)). |
 
-**Steering** (`ai_steer`, `0x100348`): toward the target pulled a tenth of the way back to the path (`0x100610`), the angle to it in the board's frame (its forward and side), × 6.2897; under 0.02 nothing, at most 0.98. Written to the lean field of the pad.
+**Steering** (`ai_steer`, `0x100348`): toward the target pulled a tenth of the way back to the path (`0x100610`), the angle to it about the frame's up (`+0x1C0`; the Z axis `0x4FEB60` when its z ≤ 0) measured from the **velocity** (the rider interface's `+0x14`, which returns `+0x1E0`), not the heading: the way to the target with its z zeroed and normalized, then made square to the up and normalized again, dotted with the velocity and with velocity × up (`vopmula`/`vopmsub`), the inline atan2 of the two; × 6.2897; under 0.02 nothing, at most 0.98. Written to the lean field of the pad. (Re-read 2026-10-12 with its disassembly: the port had the heading and the ground normal, and kept the way's height, so an AI rider sliding a little off its heading steered where the game's held the stick at 0.)
 
 **Tuck** (`0x10C0A8`): the pad's crouch field at 1 below 833 cm/s (30 km/h), else 0.97; none with skill under 20. **Hurry** (`0x10C140`): the same and the boost button held and pressed.
 

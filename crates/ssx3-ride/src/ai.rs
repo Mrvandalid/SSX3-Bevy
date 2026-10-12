@@ -672,14 +672,18 @@ impl Brain {
         }
     }
 
-    /// `0x100348`: the stick toward `point`, from the angle to it in the
-    /// board's frame: 6.29 per radian, nothing under 0.02, at most 0.98.
+    /// `ai_steer` (`0x100348`): the stick toward `point`, from the angle to
+    /// it about the frame's up (`+0x1C0`; Z when that points down or
+    /// level) from the velocity (the rider interface's `+0x14`, `+0x1E0`):
+    /// the way to the point with its height dropped, then square to the
+    /// up, against the velocity and velocity × up; 6.29 per radian,
+    /// nothing under 0.02, at most 0.98.
     fn steer(board: &Board, point: Vec3) -> f32 {
-        let up = if board.grounded { board.normal } else { Vec3::Z };
-        let Some(d) = flatten(point - board.pos, up) else { return 0.0 };
-        let fwd = board.heading;
-        let right = fwd.cross(up);
-        let angle = crate::fpu::atan2(d.dot(right), d.dot(fwd));
+        let up = if board.up.z > 0.0 { board.up } else { Vec3::Z };
+        let side = board.vel.cross(up);
+        let Some(flat) = (point - board.pos).truncate().try_normalize() else { return 0.0 };
+        let Some(d) = flatten(flat.extend(0.0), up) else { return 0.0 };
+        let angle = crate::fpu::atan2(d.dot(side), d.dot(board.vel));
         let k = angle.abs() * 6.2897024;
         if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() }
     }
@@ -1349,5 +1353,21 @@ mod tests {
         paths[0].events.clear();
         assert!(!brain.input(&paths, &board, &mut rand).0.jump);
         assert!(brain.jump.is_none());
+    }
+
+    /// `ai_steer` (`0x100348`) measures from the velocity, not the heading:
+    /// a board facing +x but sliding along +y holds the stick at 0 toward
+    /// a point ahead along +y (the height dropped), and steers fully
+    /// toward one ahead along +x, which lies to its right (velocity × up
+    /// is +x).
+    #[test]
+    fn the_ai_steers_from_its_velocity() {
+        let mut board = Board::fresh(Vec3::ZERO, Vec3::X);
+        (board.vel, board.up) = (Vec3::Y * 1000.0, Vec3::Z);
+        assert_eq!(Brain::steer(&board, Vec3::new(0.0, 500.0, -300.0)), 0.0);
+        assert_eq!(Brain::steer(&board, Vec3::new(500.0, 0.0, 0.0)), 0.98);
+        // Standing still, no way to measure from: no stick.
+        board.vel = Vec3::ZERO;
+        assert_eq!(Brain::steer(&board, Vec3::new(500.0, 0.0, 0.0)), 0.0);
     }
 }
