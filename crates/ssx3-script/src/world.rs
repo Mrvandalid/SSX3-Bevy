@@ -1260,7 +1260,8 @@ pub struct Runtime {
     pub mission_rider: mission::MissionRider,
     /// The show's random numbers (`rand_clock`, `0x317518`, seeded from the
     /// console's clock at boot): the wind's walk (`flags_tick`), the
-    /// pieces a mesh breaks into (`meshanim_scatter`), the emitters' seeds.
+    /// pieces a mesh breaks into (`meshanim_scatter`), a flag group's
+    /// phases (`flag_group_new`), the emitters' seeds.
     /// Not the game's: these leave its draws alone. Its seed here is fixed.
     pub show: crate::rand::Rand,
 }
@@ -3388,7 +3389,9 @@ impl Host for Runtime {
                     match self.flags.iter().position(|g| g.flag.params == fp) {
                         Some(g) => self.flags[g].instances.push(id),
                         None if self.flags.len() < 15 => {
-                            let phases = [(); 4].map(|_| self.random(0.0, 1.0));
+                            // `flag_group_new` (`0x34ACF0`) draws them from
+                            // `rand_clock`: the show's numbers.
+                            let phases = [(); 4].map(|_| self.show.range(0.0, 1.0));
                             self.flags.push(FlagGroup { flag: crate::flag::Flag { params: fp, phases, scroll: [0.0; 2] }, model, instances: vec![id] });
                         }
                         None => {}
