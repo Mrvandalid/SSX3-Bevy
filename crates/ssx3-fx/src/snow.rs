@@ -78,9 +78,10 @@ pub fn block(w: &[f32; 19], cued: bool) -> [f32; 16] {
 const TICK: f32 = 1.0 / 60.0;
 
 /// The 640-entry sine table (`sine_table_fill` `0x392940`, at `0x5049B8`):
-/// sin(k × 2π/512).
+/// the game's sin of k × 2π/512 (k as a float times `[gp−0x269C]`), in
+/// the EE's arithmetic.
 fn sine(k: usize) -> f32 {
-    (k as f32 * 0.012_271_846).sin()
+    crate::ee::sin(crate::ee::mul(k as f32, 0.012_271_846))
 }
 
 /// A box's wrap of an offset into ±size/2 (`snowbox_update`, `0x2E5158`):

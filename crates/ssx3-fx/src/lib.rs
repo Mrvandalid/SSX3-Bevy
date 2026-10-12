@@ -13,6 +13,7 @@ pub mod anger;
 pub mod beam;
 pub mod attached;
 pub mod boost;
+pub mod ee;
 pub mod fog;
 pub mod ghost;
 pub mod glow;
