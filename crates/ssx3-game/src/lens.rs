@@ -2,8 +2,10 @@
 //! *The sun, glows and lens flares*; [`ssx3_fx::lens`]): each tick the
 //! camera's Sun query at the eye; each frame the sun, its nine flares and
 //! the glows on the world's halos laid out on the game's 512 × 512 frame,
-//! drawn additively (Cs × As + Cd) after the falling snow (the glows are
-//! layer 7's last, the sun layer 8) and before the light glow and the screen
+//! drawn additively (Cs × As + Cd) after layer 7's snow, strips and sprites
+//! (the glows are layer 7's last, the sun layer 8: before the air ribbon and
+//! the splashes, whose order with it in layer 8's opaque bucket, by kind
+//! and texture, isn't traced) and before the light glow and the screen
 //! tint. The sun's and the near glows' alphas take their visibility: the
 //! fraction of their test rectangles where the scene's depth lies no nearer
 //! than them, measured after the frame from the port's depth buffer (as
@@ -51,7 +53,7 @@ impl Plugin for LensPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, (prepare_pipelines, prepare_visibility).in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, lens_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Lens)));
+            .add_systems(Core3d, lens_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(SnowPass).after(crate::spray::SprayPass).before(crate::ribbon::RibbonPass8).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Lens)));
     }
 }
 
