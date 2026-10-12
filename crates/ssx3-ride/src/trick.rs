@@ -614,6 +614,10 @@ pub struct Tricks {
     /// The air state was entered in this tick's state step (off a rail with
     /// `RailSpin` held): its first step is the next tick's.
     air_entered: bool,
+    /// The air state's step ran this tick (its rotation aimed and moved
+    /// the tilt's shares); on any other tick [`Tricks::smooth_shares`] moves
+    /// them, as `rider_smooth_values` does in every state.
+    air_stepped: bool,
     /// The trick being held (its id), and for how long (s): from its start,
     /// on through a tweak, to its end (`trick+0x40`).
     pub held: Option<usize>,
@@ -946,6 +950,8 @@ impl Tricks {
         if self.air_state && !self.in_air_state(board) {
             self.air_state = false;
             self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
+            // It clears the prewind, its aims and rates.
+            self.prewind = Prewind::default();
         }
         // Getting up (or sent back) recovered (by the button or past the
         // finish), as it starts:
@@ -961,7 +967,7 @@ impl Tricks {
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             let layer1 = std::mem::take(&mut self.layer1);
-            *self = Tricks { posts, named: std::mem::take(&mut self.named), layer1, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, base: self.base, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            *self = Tricks { posts, named: std::mem::take(&mut self.named), layer1, rotation: self.rotation.kept(), prewind: self.prewind, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, base: self.base, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -983,6 +989,7 @@ impl Tricks {
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
                             posts,
+                            rotation: self.rotation.kept(),
                             named: std::mem::take(&mut self.named),
                             layer1: std::mem::take(&mut self.layer1),
                             ubers_total: self.ubers_total, stats: self.stats,
@@ -1019,7 +1026,7 @@ impl Tricks {
         if events.got_up.is_some() && !board.grounded {
             // Up in the air (`0x12D848`): the air state with its idle.
             self.switched = board.switch;
-            self.rotation = Rotation::takeoff([0.0; 2]);
+            self.rotation.restart([0.0; 2]);
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, board.anim_rate));
         }
         if board.finish.is_none() && (board.grounded && board.charge > 0.0 || events.crouching) {
@@ -1037,8 +1044,7 @@ impl Tricks {
         // (`press_air`).
         if events.launched {
             self.switched = board.switch;
-            self.prewind.release();
-            self.rotation = Rotation::takeoff([0.0; 2]);
+            self.rotation.restart([0.0; 2]);
             // A pivot under way settles first, its own anim playing.
             self.air_anim = self.press.filter(|p| !p.pivoting()).map(|p| AirPlay::new(p.air_anim(board), board.anim_rate));
         }
@@ -1064,11 +1070,13 @@ impl Tricks {
             if self.air_state {
                 self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
                 board.air_exit();
+                self.prewind = Prewind::default();
             }
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
                 posts,
+                rotation: self.rotation.kept(),
                 named: std::mem::take(&mut self.named),
                 layer1: std::mem::take(&mut self.layer1),
                 ubers_total: self.ubers_total, stats: self.stats,
@@ -1086,7 +1094,7 @@ impl Tricks {
                 ..Tricks::default()
             };
             self.switched = board.switch;
-            self.rotation = Rotation::takeoff([0.0; 2]);
+            self.rotation.restart([0.0; 2]);
             self.air_anim = Some(AirPlay::new(air::anim::TAKEOFF, board.anim_rate));
             self.last = Some(landing.clone());
             (board.drawn, board.drawn_share) = ([0.0; 2], 0.0);
@@ -1097,7 +1105,7 @@ impl Tricks {
         if takeoff {
             self.switched = board.switch;
             let prewind = self.prewind.release();
-            self.rotation = Rotation::takeoff(prewind);
+            self.rotation.restart(prewind);
             self.rotation.stats = board.stats;
             // The takeoff anim by the prewind's direction, at the prewound
             // rotation's pace (`state_air_enter`); out of a press, its own
@@ -1236,6 +1244,7 @@ impl Tricks {
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
                 posts,
+                rotation: self.rotation.kept(),
                 named: std::mem::take(&mut self.named),
                 ubers_total: self.ubers_total, stats: self.stats,
                 rail_button: self.rail_button, rules: self.rules, base: self.base,
@@ -1274,6 +1283,15 @@ impl Tricks {
         // (its axes in the air) and whether a grab forbids a rail.
         self.tell_board(board);
         landing
+    }
+
+    /// After the state step: the air tilt's shares (`+0x28C`, `+0x298`)
+    /// step toward their last aim when the air state's step didn't move
+    /// them this tick (`rider_smooth_values` steps them in every state).
+    pub fn smooth_shares(&mut self) {
+        if !std::mem::take(&mut self.air_stepped) {
+            self.rotation.smooth_shares();
+        }
     }
 
     /// The pose's part of the air's rotation (`rider_pose` in state 5,
@@ -1323,6 +1341,7 @@ impl Tricks {
     /// anim playing on.
     fn air_step(&mut self, input: &TrickInput, board: &mut Board, dt: f32) {
         self.air_state = true;
+        self.air_stepped = true;
         // The landing's time left as the predictor counts it (`+0x98` less
         // `+0xA0`), with a landing found (status 1 or 3).
         let landing_in = matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left());
@@ -2174,7 +2193,7 @@ impl Tricks {
             // Ended in the air: the air state (`state_air_enter`, no
             // prewind: everything cleared, nothing turning).
             if board.rail.is_none() && !board.grounded {
-                self.rotation = Rotation::takeoff([0.0; 2]);
+                self.rotation.restart([0.0; 2]);
                 // `rail_off_stance`'s anim by the grind stance.
                 if let Some(id) = air::rail_off_anim(board.grind_stance()) {
                     self.air_anim = Some(AirPlay::new(id, board.anim_rate));
@@ -2324,7 +2343,7 @@ impl Tricks {
                 let landing = self.press_end(board, false);
                 (board.press, self.press) = (0, None);
                 (self.press_to, self.switched) = (0, false);
-                self.rotation = Rotation::takeoff([0.0; 2]);
+                self.rotation.restart([0.0; 2]);
                 self.air_anim = Some(AirPlay::new(air::anim::IDLE, board.anim_rate));
                 return landing;
             }
@@ -2627,6 +2646,10 @@ impl Tricks {
         self.combo_reset();
         let share = if kind != 0 { -0.1 } else { -0.7 };
         self.meter_add(self.meter * share, gain::TRICK);
+        // The placement (`rider_place`) clears the air tilt's shares and
+        // the prewind, their aims and rates.
+        self.rotation.clear_shares();
+        self.prewind = Prewind::default();
     }
 
     /// A teleport (`rider_teleport`: `trick_reset_to_path(1)`, its meter
@@ -3015,7 +3038,7 @@ mod tests {
         board.grounded = true;
         board.charge = 1.0;
         board.turning = Some(0.0);
-        let mut tricks = Tricks { prewind: Prewind { value: [0.5, -0.5], target: [1.0, -1.0], rate: [0.1; 2] }, ..Tricks::default() };
+        let mut tricks = Tricks { prewind: Prewind { value: [0.5, -0.5], target: [1.0, -1.0], rate: [0.1; 2], stepped: false }, ..Tricks::default() };
         let mut rand = crate::rand::Rand::default();
         let ev = Events { crouch_switched: true, ..Events::default() };
         tricks.step(&mut board, &ev, &TrickInput::default(), 1.0 / 60.0, &mut rand);

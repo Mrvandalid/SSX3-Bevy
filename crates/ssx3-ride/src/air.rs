@@ -243,6 +243,36 @@ impl Rotation {
         r
     }
 
+    /// The rotation at a new air state ([`Rotation::takeoff`]), the tilt's
+    /// shares going on as they were: they are the rider's (`+0x28C`,
+    /// `+0x298`), which `state_air_enter` (`0x133128`) leaves.
+    pub fn restart(&mut self, prewind: [f32; 2]) {
+        let shares = self.shares;
+        *self = Rotation::takeoff(prewind);
+        self.shares = shares;
+    }
+
+    /// A tick without the air state's step: `rider_smooth_values`
+    /// (`0x1211F8`) moves the tilt's shares on toward their last aim in
+    /// every state, so after a landing they settle on the last air's
+    /// adjustment / 100°, and the next air's tilt starts from there.
+    pub fn smooth_shares(&mut self) {
+        for s in &mut self.shares {
+            s.step();
+        }
+    }
+
+    /// No rotation, the tilt's shares kept: what a landing, crash or
+    /// stall's end leaves of it (the rider's `+0x28C`/`+0x298` go on).
+    pub fn kept(&self) -> Rotation {
+        Rotation { shares: self.shares, ..Rotation::default() }
+    }
+
+    /// `rider_place` (`0x11D660`) clears the shares, their aims and rates.
+    pub fn clear_shares(&mut self) {
+        self.shares = [Smoothed::default(); 2];
+    }
+
     /// `air_diagonal_share` (`0x135180`): from the rates, clamp(|(spin,
     /// flip)| / 7 − 0.3, 0, 0.7) / 0.7 × (1 − |atan2(|flip|, |spin|) − 45°| /
     /// 45°): 1 for a fast rotation along the diagonal.
@@ -975,9 +1005,23 @@ pub struct Prewind {
     /// retained when the state sets no new aims (`0x1211F8`).
     pub target: [f32; 2],
     pub rate: [f32; 2],
+    /// Moved this tick by the crouch ([`Prewind::coast`]); on any other
+    /// tick [`Prewind::tick_end`] moves it.
+    pub stepped: bool,
 }
 
 impl Prewind {
+    /// The tick's end: `rider_smooth_values` (`0x1211F8`) moves the prewind
+    /// toward its aims in every state, so one the crouch didn't move this
+    /// tick (the jump's tick, the air, a crash) goes on toward the aims the
+    /// crouch left.
+    pub fn tick_end(&mut self) {
+        if !std::mem::take(&mut self.stepped) {
+            self.coast();
+            self.stepped = false;
+        }
+    }
+
     pub fn crouch(&mut self, spin: f32, flip: f32, on_rail: bool) {
         // 5.00009 × the gap a second on a rail, 5.000027 off it.
         let pace = if on_rail { 5.00009 } else { 5.000027 };
@@ -1009,12 +1053,18 @@ impl Prewind {
         for i in 0..2 {
             self.value[i] = approach(self.value[i], self.target[i], self.rate[i]);
         }
+        self.stepped = true;
     }
 
     /// At the jump: within 0.2 nothing, else snapped to the eight directions
-    /// (`0x1158B8`); the air state's exit clears it.
+    /// in place (`0x1158B8` on `+0x2A4`/`+0x2B0`, `state_crouch_input`), the
+    /// aims and rates kept; `state_air_enter` reads it, and it goes on
+    /// through the air (the crouch's anim fading out under the takeoff
+    /// reads it) until the air state's exit clears it (`state_air_exit`,
+    /// `0x134CB0`: [`Prewind::default`]).
     pub fn release(&mut self) -> [f32; 2] {
-        snap8(std::mem::take(self).value, 0.2)
+        self.value = snap8(self.value, 0.2);
+        self.value
     }
 }
 
@@ -1101,7 +1151,8 @@ mod tests {
             p.crouch(0.0, -1.0, false);
         }
         let mut r = Rotation::takeoff(p.release());
-        assert_eq!(p, Prewind::default());
+        // Snapped in place and kept until the air state's exit.
+        assert!(p.value[0] == 0.0 && p.value[1] < -0.99 && p.target == [0.0, -1.0], "{p:?}");
         assert!(r.rate[1] > 4.6 && r.phase == Phase::Starting, "{:?}", r.rate);
         // Let go at once, it turns back; held through the takeoff (or the
         // stick held its way), it goes on.

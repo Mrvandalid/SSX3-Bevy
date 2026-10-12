@@ -1003,6 +1003,7 @@ impl Race {
             if let Some(landing) = r.tricks.state_input(&mut r.board, &input, &trick_input, dt) {
                 ev.landings.push((k, landing));
             }
+            r.tricks.smooth_shares();
             post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
             // What it did to layer 1 (a grab's overlay, a stop), and to
             // layer 2 (the tweak's stop, before its anim's pick below).
@@ -1263,6 +1264,7 @@ impl Race {
             let before = self.rand;
             let landing = r.tricks.step(&mut r.board, &events, &trick_input, dt, &mut self.rand);
             note(&mut self.draws, tick, k, "tricks", before, self.rand);
+            r.tricks.prewind.tick_end();
             // The air state's exit stops layer 1.
             for cmd in std::mem::take(&mut r.tricks.layer1) {
                 r.layer1(cmd);
