@@ -11,6 +11,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 **Files:**
 - [effects.md](effects.md): visual effects: each rider's eleven (wake, sparks, track, ribbons, glow, spray…), falling snow and weather, the sun, flares and glow, screen fades and lens splashes, and how the WorldPainter feeds them.
 - [effects-2.md](effects-2.md): effects `0x2DC4D8`–`0x2F8000` read in full (2026-10-12): particles, wipes, the letterbox, light points.
+- [scripts-2.md](scripts-2.md): the scripts area `0x2F8000`–`0x30C000` read in full (2026-10-12): natives and the script manager, with the port's mission natives' misreadings.
 - [frontend.md](frontend.md): the front end's first half: the menu flow (`fe_flow_next`, `fe_flow_back`), the title and boot movies, options, profiles, rider select, the shop and outfits, the radio, cheats, the debug front end.
 - [frontend-online.md](frontend-online.md): the front end's second half: online play (its flow only), the online leaderboards, the reward gallery and trophy rooms, the keyboard and popups, the memory-card dialogs, screen position.
 - [fe-screens-1.md](fe-screens-1.md): the front end's screens `0x180578`–`0x1A7880` read in full (2026-10-12), with what the port does differently.
