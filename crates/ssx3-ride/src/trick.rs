@@ -1113,6 +1113,16 @@ impl Tricks {
             landing = events.landed.map(|into| self.land(board, into, events.landing_puff, events.crouching, rand));
             landing = self.post_crash(board, events, landing, rand);
         }
+        // A rail caught off the air's touchdown (from the snow, state 0, or
+        // a stall's flight) with `Rider+0x330` still set lands into the
+        // press as one caught from the air does (`rider_catch_rail`
+        // `0x106CDC`, `trick_land` with the press; state 1 with 0x1A/0x22
+        // from states 0, 4, 5 and 0xB, `0x106D9C`).
+        if events.rail_caught.is_some() && events.landed.is_none() && board.rail.is_some() && board.air_press != 0 && self.press.is_none() && self.uber_grind.is_none() && !board.jump_held {
+            let press = board.air_press;
+            self.press_piece = Some(PressPiece { kind: press, on_rail: true, ..PressPiece::default() });
+            self.press = Some(Press::land(board, press));
+        }
         // A board press (`state_press`; an Uber grind runs in the state
         // step, `Tricks::state_input`).
         if self.uber_grind.is_none()
@@ -1716,10 +1726,12 @@ impl Tricks {
         // state (anim 0x1A/0x22, state 1) unless already in it, where the
         // pivot settling in the air goes on (`air_touchdown` `0x13A5D4`,
         // `rider_catch_rail` `0x106D9C`). Crouching (state 2) it stays
-        // crouching; an Uber grind stays one.
-        if press != 0 && !crouching && self.uber_grind.is_none() {
+        // crouching, the piece started all the same (`trick_land` starts
+        // it whatever the state), and paid at the takeoff; an Uber grind
+        // stays one.
+        if press != 0 && self.uber_grind.is_none() {
             self.press_piece = Some(PressPiece { kind: press, on_rail: board.rail.is_some(), ..PressPiece::default() });
-            if self.press.is_none() {
+            if self.press.is_none() && !crouching {
                 self.press = Some(Press::land(board, press));
             }
         }
@@ -2364,7 +2376,20 @@ impl Tricks {
         if board.finish.is_some() {
             return None;
         }
-        let mut p = self.press?;
+        let Some(mut p) = self.press else {
+            // A piece with no press state (a crouch's touchdown with the
+            // press, `trick_land`): its time stands, and the takeoff pays
+            // it (`trick_takeoff_end`); a crash's reset discards it.
+            if self.press_piece.is_some() {
+                if events.jumped || events.launched {
+                    return self.press_end(board, true);
+                }
+                if board.crash.is_some() {
+                    self.press_piece = None;
+                }
+            }
+            return None;
+        };
         // Settling off the snow: only a crash ends it.
         if p.phase == press::Phase::Air {
             if board.crash.is_some() {
