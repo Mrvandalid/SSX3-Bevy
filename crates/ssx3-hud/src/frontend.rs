@@ -2265,6 +2265,16 @@ impl Frontend {
                     grey_out(screen, k);
                 }
             }
+            // `fe_riderdetail_predraw` (`0x1835C0`): the character setup's
+            // cheat character (`Option_2`) the same (`+0x50`, from
+            // `fe_riderdetail_setup` `0x183318`).
+            Kind::RiderDetail { lodge: false, cheats: false, .. } => {
+                if let Some(screen) = s.screens.first_mut()
+                    && let Some(k) = screen.find_name("Option_2")
+                {
+                    grey_out(screen, k);
+                }
+            }
             _ => {}
         }
         // `0x186A48`: the map's `0x202870`.
