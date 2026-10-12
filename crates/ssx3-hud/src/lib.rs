@@ -119,6 +119,10 @@ pub struct Race {
     /// A Big Challenge under way (the script manager's `+0x2A0` with a
     /// mission running, `0x30B5E8`) and its one-tick requests.
     pub challenge: Option<Challenge>,
+    /// The collectibles count element 0x80 draws (`hud_draw_collectibles`
+    /// `0x21F9F8`): the event's found and in all, none until its sections
+    /// are in (`section_event_loaded` `0x22D380`).
+    pub collectibles: Option<(i32, i32)>,
 }
 
 /// A Big Challenge under way as `hud_update` (`0x1EB370`) and the draw read
@@ -842,7 +846,7 @@ mod tests {
     use super::*;
 
     fn race(phase: Phase, elapsed: i32) -> Race {
-        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None }
+        Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None, collectibles: None }
     }
 
     #[test]

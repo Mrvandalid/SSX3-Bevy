@@ -416,6 +416,16 @@ impl Profile {
         u64::from(word(r, 0x008 + 12 * event)) | u64::from(word(r, 0x00C + 12 * event)) << 32
     }
 
+    /// An event's count of collectibles found (`mission_event_found`
+    /// `0x153590`: the signed count byte at `+0x004` + event × 12), none
+    /// past the 23 records.
+    pub fn collectible_count(&self, c: usize, event: usize) -> i32 {
+        if event >= 23 {
+            return 0;
+        }
+        i32::from(self.record(c)[0x004 + 12 * event] as i8)
+    }
+
     /// A collectable found (`mission_collectible_set`, `0x153B70`, from
     /// `group_member_found`): bit `bit` of event record `record`'s mask
     /// (the record NewRace's event + the group's id), then the record's count

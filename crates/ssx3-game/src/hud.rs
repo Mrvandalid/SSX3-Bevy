@@ -452,7 +452,7 @@ fn race_now(race: &ssx3_ride::race::Race, event_type: u8, points: Option<ssx3_hu
     // The event's type and its limit, but with race rule 9 (No
     // Checkpoints).
     let limit = race.time_limit.filter(|_| !race.rules.no_checkpoints());
-    let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, event_type, limit, racers, goal, challenge: None };
+    let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, event_type, limit, racers, goal, challenge: None, collectibles: None };
     (r, player_now(race, 0, points))
 }
 
@@ -1726,6 +1726,10 @@ fn draw(
     let points = points_now(&ride, &hud.flow.overlays.info.characters);
     let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
     r.challenge.clone_from(&hud.mission_hud);
+    // The collectibles count: the race's event's sections are loaded before
+    // it starts, with a blocking load (`section_event_loaded`).
+    let you = ride.race.racers.first().map_or(0, |r| r.board.character);
+    r.collectibles = Some(career.collectibles_count(you, hud.flow.overlays.info.event_id));
     let mut items: Vec<Item> = Vec::new();
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };

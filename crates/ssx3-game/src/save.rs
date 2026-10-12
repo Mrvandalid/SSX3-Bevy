@@ -506,6 +506,17 @@ impl Career {
     /// (`mission_collectible_found`, `0x153958`: profile 0's record of
     /// `character`, rider 0's), with NewRace's event: a new career's none
     /// without a profile.
+    /// The HUD's collectibles count (`hud_draw_collectibles`): the event's
+    /// found (`mission_event_found` `0x153590`, profile 0's record of the
+    /// view's rider's character) and in all (`event_collectible_total`
+    /// `0x1533C0`, the byte at `0x43F670` + event).
+    pub fn collectibles_count(&self, character: usize, event: i32) -> (i32, i32) {
+        let e = usize::try_from(event).unwrap_or(usize::MAX);
+        let found = self.card.profile.as_ref().map_or(0, |p| p.collectible_count(character.min(9), e));
+        let total = self.rewards.as_ref().and_then(|t| t.collectible_totals.get(e).copied()).unwrap_or(0);
+        (found, total)
+    }
+
     pub fn collected(&self, character: usize, event: i32) -> ssx3_script::world::Collected {
         let masks = self.card.profile.as_ref().map(|p| p.collectible_masks(character.min(9))).unwrap_or_default();
         ssx3_script::world::Collected { event, masks }
