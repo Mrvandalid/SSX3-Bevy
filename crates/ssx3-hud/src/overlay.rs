@@ -1153,6 +1153,14 @@ impl Overlays {
                 screen.menu_select(ctx, &mut Quiet, k, 2);
             }
         }
+        // `ov_replay_object_made` (`0x20DE78`, as each object is made): the
+        // items' values; watching a saved replay, Save replay neither drawn
+        // nor enabled.
+        for (name, v) in [("option_savereplay", 0), ("option_exitreplay", 1), ("option_continue", 2)] {
+            if let Some(k) = screen.find_name(name) {
+                screen.elements[k].value = v;
+            }
+        }
         if saved && let Some(k) = screen.find_name("option_savereplay") {
             screen.set_drawn(k, false);
             screen.elements[k].set(flag::ENABLED, false);
@@ -1203,11 +1211,9 @@ impl Overlays {
         }
         if m.open && k.next {
             let screen = &mut s.screens[s.main];
-            // The focused item's `+0x18`: no code read sets it on these
-            // items (Save replay, Exit replay, Continue), whose places the
-            // choices follow; taken as its place.
+            // The focused item's `+0x18` (`ov_replay_object_made`).
             let chosen = screen.find_name("ReplayMenu").and_then(|i| match &screen.elements[i].data {
-                ui::Data::Menu(menu) => menu.focus.map(|_| menu.selected),
+                ui::Data::Menu(menu) => menu.focus.map(|f| screen.elements[f].value),
                 _ => None,
             });
 

@@ -246,7 +246,7 @@ The GameModule's load (`0x22FA04`) allocates 0x3010 bytes (a count and 256 recor
 
 ## For the port
 
-- **The replay menu's item values** (`ov_replay_object_made`, `0x20DE78`): deviations.md's Replays row says their `+0x18` setter wasn't found and the port picks by place; it is the overlay's `+0x94`: `option_savereplay` 0, `option_exitreplay` 1, `option_continue` 2.
+- **The replay menu's item values** (`ov_replay_object_made`, `0x20DE78`): deviations.md's Replays row says their `+0x18` setter wasn't found and the port picks by place; it is the overlay's `+0x94`: `option_savereplay` 0, `option_exitreplay` 1, `option_continue` 2. Ported (2026-10-12).
 - **HUD element 0x80** (`hud_draw_collectibles`): `ssx3_hud` sets the view's flag 0x80 on message 0x31 (`lib.rs`, `flags::COUNT`) but draws nothing for it; the game draws `collectibles_icon` at layout 57 and "%d/%d" of the event's collectibles found and in all, popping (green) over the first 0.44 of message 0x31, and only once the event's sections are in (`section_event_loaded`).
 - `ui_scrolltext_append_ascii` drops the character before a break when a line has no space; `ui_scrolltext_remove_line` leaks the removed string (no visible effect).
 - Online only (the port has none): the in-race chat (standings, overlay 40) and dialog 24 closing when a pause timer runs out.
