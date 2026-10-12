@@ -233,7 +233,7 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
             let word = if p == 0 { fe.rules.flags } else { fe.rules.second };
             players[p] = loading::MpPlayer { stats: stats.points.map(|v| i32::from(v as i8)), level: stats.average_level() as i32, base: word >> 1 & 1 != 0 };
         }
-        LoadScreen::mp_match(&ctx, &players, pics)
+        LoadScreen::mp_match(&ctx, fe.kind, fe.peak(), fe.event_name(), &players, pics)
     } else if loading.to_race {
         let pic = picture(root.join(format!("DATA/UI/COURSPIC.BIG/{}.ssh", loading::course_picture(fe.event))));
         let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();

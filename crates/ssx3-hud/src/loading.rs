@@ -340,14 +340,19 @@ impl LoadScreen {
     }
 
     /// cGameLoadState's setup in Multiplayer (`0x245128`): `102MPMatch` with
-    /// its thread 0 (its objects get nothing of `0x245EB0`), then
-    /// `gameload_mp_player` (`0x2466C0`) for players 0 and 1; `pictures`
-    /// the players' characters' pictures (`gameloadscreen_load_pics`:
-    /// `charpic.big|<name>_small_flat.ssh`, the load screen's `+0x10` and
-    /// `+0x14`).
-    pub fn mp_match(ctx: &Ctx, players: &[MpPlayer; 2], pictures: [Option<u16>; 2]) -> Option<LoadScreen> {
+    /// its thread 0, each object as it is made filled by
+    /// `gameload_mp_object` (`0x245C40`, [`mp_object`]: the location line
+    /// and the kind's title; `kind` `0x535610`, `peak`
+    /// `newrace_current_peak`), then `gameload_mp_player` (`0x2466C0`) for
+    /// players 0 and 1; `pictures` the players' characters' pictures
+    /// (`gameloadscreen_load_pics`: `charpic.big|<name>_small_flat.ssh`,
+    /// the load screen's `+0x10` and `+0x14`).
+    pub fn mp_match(ctx: &Ctx, kind: u8, peak: u8, event_name: &str, players: &[MpPlayer; 2], pictures: [Option<u16>; 2]) -> Option<LoadScreen> {
         let data = ctx.lui.screen("102MPMatch")?;
         let mut screen = Screen::new(ctx, &data);
+        for k in 1..screen.elements.len() {
+            mp_object(ctx, &mut screen, k, kind, peak, event_name);
+        }
         screen.play(0, false);
         for (p, player) in players.iter().enumerate() {
             mp_player(ctx, &mut screen, p, player, pictures[p]);
@@ -598,6 +603,34 @@ fn mp_stat_player(ctx: &Ctx, s: &mut Screen, p: usize, player: &MpStat, picture:
     }
 }
 
+/// `gameload_mp_object` (`0x245C40`): an object of `102MPMatch` as it is
+/// made, by its name. `Location Text` gets `%s-%S` of the peak's name
+/// (`kT_Peak1name`–`3name`) and the event's, emptied past the third peak;
+/// the kind's title (0 and 4 `Title Multi Race`, 1 `…SS`, 2 `…BA`, 3
+/// `…SP`, 5 and 6 `…BC`) is shown (its `+0x4C` with 1).
+fn mp_object(ctx: &Ctx, s: &mut Screen, k: usize, kind: u8, peak: u8, event_name: &str) {
+    let hash = s.elements[k].hash;
+    if hash == name_hash("Location Text") {
+        let text = match peak {
+            0..=2 => format!("{}-{event_name}", string(ctx, &format!("kT_Peak{}name", peak + 1))),
+            _ => String::new(),
+        };
+        s.set_text_raw(k, &text);
+        return;
+    }
+    let title = match kind {
+        0 | 4 => "Title Multi Race",
+        1 => "Title Multi SS",
+        2 => "Title Multi BA",
+        3 => "Title Multi SP",
+        5 | 6 => "Title Multi BC",
+        _ => return,
+    };
+    if hash == name_hash(title) {
+        s.set_drawn(k, true);
+    }
+}
+
 /// `0x245EB0`: an object of `99QPEvent` as it is made, by its name.
 fn game_object(ctx: &Ctx, s: &mut Screen, k: usize, info: &EventInfo, peak: u8, event_name: &str, loaded: Option<u16>) {
     let hash = s.elements[k].hash;
@@ -822,6 +855,29 @@ mod tests {
         assert_eq!(text("2 time"), "01:59");
         assert_eq!((text("1wipeouts"), text("1tricks")), ("4".to_string(), "9".to_string()));
         assert_eq!((text("2knockdowns"), text("2ubergrinds")), ("2".to_string(), "1".to_string()));
+    }
+
+    /// The retail `GL.LUI`'s `102MPMatch` in a slope style on peak 1
+    /// (`gameload_mp_object`): the location line, and the kind's title the
+    /// only one drawn.
+    #[test]
+    fn retail_mp_match_fills_location_and_title() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/GL.LUI")).unwrap();
+        let strings = ui::Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let l = LoadScreen::mp_match(&ctx, 1, 0, "R&B", &Default::default(), [None; 2]).expect("102MPMatch");
+        let s = &l.screen;
+        let k = s.find_name("Location Text").expect("Location Text");
+        let ui::Data::Text(t) = &s.elements[k].data else { panic!("Location Text isn't a text") };
+        let text = String::from_utf16_lossy(&t.lines.concat());
+        assert!(text.ends_with("-R&B") && text.len() > 4, "{text}");
+        let drawn = |name: &str| s.find_name(name).map(|k| s.elements[k].is(ui::flag::VISIBLE));
+        assert_eq!(drawn("Title Multi SS"), Some(true));
+        assert_eq!(drawn("Title Multi Race"), Some(false));
     }
 
     /// The retail `GL.LUI`'s `110ctrl_load`: the default controller layout
