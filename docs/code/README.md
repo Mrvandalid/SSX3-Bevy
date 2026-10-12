@@ -13,6 +13,7 @@ A catalogue of what the executable does, read in Ghidra (PLAN.md §5): one entry
 - [frontend.md](frontend.md): the front end's first half: the menu flow (`fe_flow_next`, `fe_flow_back`), the title and boot movies, options, profiles, rider select, the shop and outfits, the radio, cheats, the debug front end.
 - [frontend-online.md](frontend-online.md): the front end's second half: online play (its flow only), the online leaderboards, the reward gallery and trophy rooms, the keyboard and popups, the memory-card dialogs, screen position.
 - [fe-screens-1.md](fe-screens-1.md): the front end's screens `0x180578`–`0x1A7880` read in full (2026-10-12), with what the port does differently.
+- [fe-screens-2.md](fe-screens-2.md): the front end `0x1A7880`–`0x1BB318` read in full (2026-10-12): mostly the online screens (accounts, personas, challenges, chat, network setup, DNAS).
 - [loading.md](loading.md): the world's streaming (locations on request, texture pages by distance, the paced reader, block memory), the script data and the NIS cinematics, the movies.
 - [nis.md](nis.md): the cinematics as they play: the players and their queues, the sequences and their tracks, the objects that bind to them, the script cameras and their places, the director, the cue lists; the race's intro.
 - [gameflow.md](gameflow.md): game flow, saves and the Luno VM's set-up: the race's sixteen states, the start and the finish, pausing, the memory card and the saves' layout, the native table.
