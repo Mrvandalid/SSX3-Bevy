@@ -159,7 +159,7 @@ The lines, all [language, …] at speaker 10 through the list: `dj_line_212b` (`
 | `0x2A1900` | `dj_event_code` | ported | An event's code; past kind 16 by the zone value (`event_code_in`). |
 | `0x2A4278` | `dj_flags_clear` | ported | Above (also `+0x5740`, `+0x5750`, `+0x5754`, `+0x5758`). |
 | `0x2A4498` | `dj_banter_veto` | ported | Above (`Speech::dj_banter_veto`). |
-| `0x2A42B8`, `0x2A42E8`, `0x2A4388` | `dj_result_clear`, `dj_rider_finish`, `dj_note_result` | ported (not called: World Circuit only) | The result `dj_banter_veto` speaks of (`Speech::dj_rider_finish`, `DjFinish`). |
+| `0x2A42B8`, `0x2A42E8`, `0x2A4388` | `dj_result_clear`, `dj_rider_finish`, `dj_note_result` | ported (called at your finish in World Circuit, `ssx3-game` `speech.rs`) | The result `dj_banter_veto` speaks of (`Speech::dj_rider_finish`, `DjFinish`). |
 | `0x2A2660`, `0x2A2A18`, `0x2A2AC8`, `0x2A21D8` | `dj_line_2102`, `dj_line_212e`, `dj_line_212f`, `dj_line_20cc_event` | ported | The result lines; `0x20CC` with an event's code (the veto's fallback). |
 | `0x2A2290`, `0x2A2500` | `dj_line_20cc`, `dj_line_20e6` | ported | The zones' lines: `0x20CC` [language, `dj_event_code(the event, the zone)`, 3]; `0x20E6` [language]. |
 | `0x2A3D00` | `event_kind_is_free_ride` | read | Kinds 17–21 (its argument the event; the veto's call passes `+0x5814` in `a1`, which the decompile drops). |

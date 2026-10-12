@@ -131,13 +131,20 @@ impl Trick {
 
 impl Ride {
     /// What the sound code reads of the event (`ssx3_audio::music::Setup`):
-    /// in a trick event its kind (`[0x535610]`), id (the record's first
-    /// word, the event's index) and type (`[0x535612]`); a race as Quick
-    /// Play's default (kind 0, event 0: `docs/deviations.md`, *Speech*).
+    /// the set-up's mode (`[0x535611]`), in a trick event its kind
+    /// (`[0x535610]`), id (the record's first word, the event's index) and
+    /// type (`[0x535612]`); World Circuit's race in heats its event, kind 0
+    /// (5 for the rival time challenge) and type; a Quick Play race as
+    /// Quick Play's default (kind 0, event 0: `docs/deviations.md`,
+    /// *Speech*).
     pub(crate) fn audio_setup(&self) -> ssx3_audio::music::Setup {
         let mut s = ssx3_audio::music::Setup::default();
         if let Some(t) = &self.trick {
-            (s.game_mode, s.event_kind, s.event_type) = (t.event.kind, t.event.event as u32, t.event.event_type);
+            (s.setup_mode, s.game_mode, s.event_kind, s.event_type) = (t.event.mode, t.event.kind, t.event.event as u32, t.event.event_type);
+        }
+        if let Some(h) = &self.heats {
+            let kind = if h.event_type == 4 { 5 } else { 0 };
+            (s.setup_mode, s.game_mode, s.event_kind, s.event_type) = (h.event.mode, kind, u32::from(h.id), h.event_type);
         }
         // A challenge's: World Circuit, its kind (5 time, 6 points), the
         // event it started at and its type.
@@ -149,9 +156,18 @@ impl Ride {
 
     /// The `GameModeMan`'s heat below its next (`+0x00` < `+0x70`), which
     /// `audio_rider_finish` reads after the results (`rider_result_submit`
-    /// runs first in `rider_finish`): heats to go. Never in a race.
+    /// runs first in `rider_finish`): heats to go.
     pub(crate) fn heats_to_go(&self) -> bool {
-        self.trick.as_ref().is_some_and(|t| t.event.heat < t.event.next)
+        self.heats_now().is_some_and(|(heat, next, _)| heat < next)
+    }
+
+    /// The `GameModeMan`'s heat, next heat and `+0x98` (heats continuing),
+    /// from the handler the port runs; none in Quick Play's race.
+    pub(crate) fn heats_now(&self) -> Option<(i32, i32, bool)> {
+        if let Some(t) = &self.trick {
+            return Some((t.event.heat, t.event.next, t.event.heats_on));
+        }
+        self.heats.as_ref().map(|h| (h.event.heat, h.event.next, h.event.heats_on))
     }
 }
 

@@ -210,6 +210,11 @@ struct Grunt {
     view: Option<usize>,
 }
 
+/// The DJ's note of the last result (`+0x57F8`–`+0x5814`), kept from one
+/// race's sound object to the next.
+#[derive(Resource, Default)]
+struct DjKept(speech::DjResult);
+
 /// The speech's half of the sound object, as a resource.
 #[derive(Resource)]
 pub struct RaceSpeech {
@@ -282,22 +287,28 @@ impl Plugin for SpeechPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<SpeechSource>()
             .init_race_resource::<GruntBanks>()
+            .init_resource::<DjKept>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_load)
             .add_systems(Update, fe_tick.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))
-            .add_systems(FixedUpdate, (load_grunts, tick).chain().after(crate::ride_sound::tick).after(crate::race_music::tick).after(crate::world_sound::tick));
+            .add_systems(FixedUpdate, (load_grunts, tick, keep_dj).chain().after(crate::ride_sound::tick).after(crate::race_music::tick).after(crate::world_sound::tick));
     }
 }
 
 /// Reads the event database and the headers (`SPEECH.BIG` and
 /// `ENGLISH.BIG`, the profile's language taken as English), and starts the
 /// deck's stream.
-fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>, kept: Res<DjKept>) {
     let root = audio::extracted(&args).join("DATA/AUDIO");
     // The library is seeded from the sound object's generator
     // (`SPCH_Init` `0x2B0A08`: `sound_rand`, `rand_clock`).
     let seed = clock.draw();
-    let speech = Speech::load(&root, "ENGLISH", seed);
+    let mut speech = Speech::load(&root, "ENGLISH", seed);
+    // The sound object lives through the boot; the port's is made anew a
+    // race, so the DJ's note of the last result comes over.
+    if let Some(s) = speech.as_mut() {
+        s.dj.result = kept.0;
+    }
     let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(|p| p.is_file())));
     match &speech {
         Some(s) => info!("speech: {} events, {} banks{}", s.lib.db.events.len(), s.dats.len(), if audible { "" } else { " (silent: no converted speech or no output)" }),
@@ -430,6 +441,13 @@ enum After {
 /// The knock and pass lines' mood between two racers
 /// (`speech_rivalry_mood`): `ai_aggression` both ways and the relation
 /// (`0x155B20`) from the race's rivalries (`Race::relations`).
+/// The DJ's note as this tick left it, for the next race's sound object.
+fn keep_dj(rs: Option<Res<RaceSpeech>>, mut kept: ResMut<DjKept>) {
+    if let Some(s) = rs.as_ref().and_then(|rs| rs.speech.as_ref()) {
+        kept.0 = s.dj.result;
+    }
+}
+
 fn mood(race: &ssx3_ride::race::Race, a: usize, b: usize) -> u8 {
     let (wa, wb, rival) = (race.who(a), race.who(b), race.rival_character);
     let r = &race.relations;
@@ -469,7 +487,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         rs.go_tick = ride.race.tick;
         sp.dj_flags_clear();
         let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_ride::rivals::event_rival("", you.board.character));
-        sp.dj_race_enter(speech::DjRace { event_kind: setup.event_kind, event_type_6_11: (6..=11).contains(&setup.event_type), player: you.board.character, rival, events_done: career.events_done(you.board.character), ..speech::DjRace::default() });
+        sp.dj_race_enter(speech::DjRace { event_kind: setup.event_kind, event_type_6_11: (6..=11).contains(&setup.event_type), player: you.board.character, rival, events_done: career.events_done(you.board.character), peak2_closed: career.map_career(you.board.character).is_none_or(|m| m.peak_locked[0]), ..speech::DjRace::default() });
     }
     rs.ticks += 1;
     let now = rs.ticks as u32;
@@ -619,10 +637,9 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // rider, `Rider+0x480` clear): the PA's finish line in a race-like
     // event (`0x2A3DA0`) or the final heat (the `GameModeMan`'s heat above
     // 2, here none to go), else its rider line; your place `[0x536130]`.
-    // (Split screen's race-over test and World Circuit's DJ,
-    // `dj_rider_finish`, aren't the port's: its sound takes Quick Play.)
+    // (Split screen's race-over test isn't the port's.)
+    let race_like = matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5);
     if ride.last.finished.contains(&0) && !you.dnf {
-        let race_like = matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5);
         let place = you.place as i32;
         if race_like || !ride.heats_to_go() {
             // In the rival challenges, a timer for the rider's place line.
@@ -632,6 +649,26 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         } else if let speech::PaTook::PlaceTimer(k) = sp.pa_rider_line(speech::PaRider::Given { rider: speaker(0), place }, false, setup.event_type, &stream, now) {
             timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, k as i32, 0);
         }
+    }
+    // Then, in World Circuit (`[0x535611]` 0), the DJ's note of the result
+    // (`dj_rider_finish` `0x2A42E8`), still in or not: the `GameModeMan`'s
+    // heat, next and `+0x98`, your place, your knockdowns in a race-like
+    // event and your Ubers (the trick object's `+0x128`, `+0x114`).
+    if ride.last.finished.contains(&0)
+        && setup.setup_mode == 0
+        && let Some((heat, next_heat, heats_flag)) = ride.heats_now()
+    {
+        let stats = you.tricks.run_stats();
+        sp.dj_rider_finish(&speech::DjFinish {
+            heat,
+            next_heat,
+            heats_flag,
+            place: you.place as i32,
+            knockdowns: if race_like { stats.knockdowns as i32 } else { 0 },
+            ubers: stats.uber_tricks as i32,
+            still_in: !you.dnf,
+            event_kind: setup.event_kind as i32,
+        });
     }
     // The place-line timers run out (`rider_place_line_timer`): the rider
     // of the timer, else the first.
