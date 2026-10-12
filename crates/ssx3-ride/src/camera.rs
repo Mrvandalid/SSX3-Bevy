@@ -2310,6 +2310,10 @@ struct Trigger {
     pos: Vec3,
     to_unit: Mat3,
     half: Option<Vec3>,
+    /// Slot `+0x30` (`cam_volume_sphere_radius`, `cam_volume_box_radius`):
+    /// the box the octree files it by, the position ± the largest scale
+    /// (`0x173230`) on every axis.
+    reach: f32,
     enter: Option<Request>,
     exit: Option<Request>,
 }
@@ -2322,11 +2326,28 @@ pub struct Triggers {
     /// The modes live (`cam_triggers_set_modes`, `0x16CFB8`: the octree
     /// holds the triggers sharing a bit with it): 2 in play, 1 in replays.
     mask: u32,
-    /// The triggers the rider is inside (indices), the ids entered in order
-    /// (the stack) and the last pushed (`+0x1C`: count, last, ids).
+    /// The triggers in the world's octree (type-4 entries on its third
+    /// list), in the order they went in (each onto the head of its node's
+    /// list), and the octree of them.
+    filed: Vec<usize>,
+    octree: TriggerTree,
+    /// The triggers the rider is inside (indices), newest first (the list
+    /// `cam_trig_inside_add` puts each on the head of), the ids entered in
+    /// order (the stack) and the last pushed (`+0x1C`: count, last, ids).
     inside: Vec<usize>,
     stack: Vec<u32>,
     last: u32,
+}
+
+/// The octree of the triggers filed (made from [`Triggers`]' `filed`,
+/// which it is compared by).
+#[derive(Debug, Clone, Default)]
+struct TriggerTree(ssx3_fx::octree::Octree<usize>);
+
+impl PartialEq for TriggerTree {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A switch action's id in the controller's numbering (`0x16E248`).
@@ -2387,10 +2408,13 @@ impl Triggers {
                     // scale on every axis, either side, edges included.
                     camtrig::Shape::Box => (Mat3::from_rotation_x(rx) * Mat3::from_rotation_z(rz), Some(Vec3::from(at.scale))),
                 };
-                Trigger { id: t.id, modes: t.modes, pos: Vec3::from(at.pos), to_unit, half, enter: request(&t.enter), exit: request(&t.exit) }
+                let reach = at.scale[1].max(at.scale[0]).max(at.scale[2]);
+                Trigger { id: t.id, modes: t.modes, pos: Vec3::from(at.pos), to_unit, half, reach, enter: request(&t.enter), exit: request(&t.exit) }
             })
             .collect();
-        Triggers { triggers, mask: modes, inside: Vec::new(), stack: Vec::new(), last: 0 }
+        let mut t = Triggers { triggers, mask: 0, filed: Vec::new(), octree: TriggerTree::default(), inside: Vec::new(), stack: Vec::new(), last: 0 };
+        t.set_modes(modes);
+        t
     }
 
     /// Whether none is live.
@@ -2398,11 +2422,26 @@ impl Triggers {
         !self.triggers.iter().any(|t| t.modes & self.mask != 0)
     }
 
-    /// `cam_triggers_set_modes` (`0x16CFB8`): the triggers sharing a bit
-    /// with `mask` put in the octree, the others taken out; a player inside
-    /// one taken out leaves it at the next test.
+    /// `cam_triggers_set_modes` (`0x16CFB8`): in the block's order, a
+    /// trigger sharing no bit with `mask` taken out of the octree
+    /// (`octree_remove`), one sharing a bit and not in it put in
+    /// (`octree_insert` by its box, [`ssx3_fx::octree::Octree::insert`]);
+    /// a player inside one taken out leaves it at the next test.
     pub fn set_modes(&mut self, mask: u32) {
         self.mask = mask;
+        for i in 0..self.triggers.len() {
+            let live = self.triggers[i].modes & mask != 0;
+            match (live, self.filed.contains(&i)) {
+                (false, true) => self.filed.retain(|&j| j != i),
+                (true, false) => self.filed.push(i),
+                _ => {}
+            }
+        }
+        self.octree = TriggerTree::default();
+        for &i in &self.filed {
+            let t = &self.triggers[i];
+            self.octree.0.insert(t.pos - Vec3::splat(t.reach), t.pos + Vec3::splat(t.reach), i);
+        }
     }
 
     /// The modes live.
@@ -2410,11 +2449,17 @@ impl Triggers {
         self.mask
     }
 
-    /// A tick at the rider's position (`0x16D390`): for each trigger left,
-    /// its id comes off the stack; with others still entered, the newest
-    /// one's enter action applies again (unless it was the last pushed),
-    /// with none the trigger's exit action. Then each trigger entered goes
-    /// on the stack and applies its enter action.
+    /// A tick at the rider's position (`cam_trigger_test` `0x16D390`): the
+    /// octree walked for the position (`octree_cell_test` on each root,
+    /// `cam_octree_collect_partial`: a node's list newest first, then its
+    /// children in the walkers' order, those whose cell grown by 0.2 holds
+    /// the point; [`ssx3_fx::octree::Octree::near`]), each trigger whose
+    /// volume holds the position found again or put on the head of the
+    /// inside list. Then, down the list, for each trigger left its id
+    /// comes off the stack; with others still entered, the newest one's
+    /// enter action applies again (unless it was the last pushed), with
+    /// none the trigger's exit action. Then, down the list, each trigger
+    /// entered goes on the stack and applies its enter action.
     pub fn step(&mut self, pos: Vec3) -> Vec<Request> {
         let holds = |t: &Trigger| {
             let q = t.to_unit * (pos - t.pos);
@@ -2423,7 +2468,13 @@ impl Triggers {
                 Some(h) => q.abs().cmple(h).all(),
             }
         };
-        let now: Vec<usize> = (0..self.triggers.len()).filter(|&i| self.triggers[i].modes & self.mask != 0 && holds(&self.triggers[i])).collect();
+        let found: Vec<usize> = self.octree.0.near(pos, pos).into_iter().copied().filter(|&i| holds(&self.triggers[i])).collect();
+        let mut now: Vec<usize> = Vec::new();
+        for i in found {
+            if !now.contains(&i) {
+                now.push(i);
+            }
+        }
         let mut out = Vec::new();
         let left: Vec<usize> = self.inside.iter().copied().filter(|i| !now.contains(i)).collect();
         for i in left {
@@ -2442,14 +2493,15 @@ impl Triggers {
             }
             self.inside.retain(|&j| j != i);
         }
-        for i in now {
-            if !self.inside.contains(&i) {
-                self.inside.push(i);
-                let t = &self.triggers[i];
-                self.stack.push(t.id);
-                self.last = t.id;
-                out.extend(t.enter.clone());
-            }
+        let new: Vec<usize> = now.iter().copied().filter(|i| !self.inside.contains(i)).collect();
+        for &i in &new {
+            self.inside.insert(0, i);
+        }
+        for i in new.into_iter().rev() {
+            let t = &self.triggers[i];
+            self.stack.push(t.id);
+            self.last = t.id;
+            out.extend(t.enter.clone());
         }
         out
     }
@@ -2661,6 +2713,13 @@ mod tests {
         let mut tr = Triggers::new(&long, 2);
         assert_eq!(pairs(tr.step(Vec3::new(500.0, 0.0, 0.0))), []);
         assert_eq!(pairs(tr.step(Vec3::new(0.0, 500.0, 0.0))), [(0x3D, 1.0)]);
+        // Two entered on one tick: found in the octree walk's order (the big
+        // one first here), each put on the head of the
+        // inside list, then applied down the list: the small one first,
+        // the big one last (its action the one that stays).
+        let mut tr = Triggers::new(&block, 2);
+        assert_eq!(pairs(tr.step(Vec3::new(450.0, 0.0, 0.0))), [(0x42, 1.0 / 60.0), (0x3D, 1.0)]);
+        assert_eq!(tr.stack, [1, 0]);
     }
 
     #[test]
