@@ -29,6 +29,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | Name | Kind | What it does | Where |
 |---|---|---|---|
 | `no-hud` | presentation | The race HUD isn't drawn (the clock, the place, the meter, the trick names); the menus and the screens before and after the race still show. For clean pictures of the riders and their effects. | `ssx3-game` `hud.rs`, `draw` |
+| `skip-movies` | presentation | Start or Cross skips every boot movie, the EA logo and THX as well as the intro (the game lets only the intro be skipped). | `ssx3-game` `frontend.rs`, `tick`: `Boot::skip_any` |
 | `low-gravity` | gameplay | Half the gravity in the air, rising and falling alike: longer, higher jumps. | `ssx3_mods::ModSet::tuning`, used by `ride.rs`'s `setup` |
 
 ## Where the code goes
@@ -42,6 +43,7 @@ Seams so far:
 |---|---|---|
 | The board's constants as the race is made | `ride.rs`, `setup`: `Race::new(…, args.mods.tuning(), …)` | `low-gravity` |
 | The race HUD's draw | `hud.rs`, `draw` | `no-hud` |
+| The boot movies' skip | `frontend.rs`, `tick`: `Boot::skip_any`, read by `Boot::tick` | `skip-movies` |
 
 ## Adding a mod
 

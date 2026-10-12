@@ -38,17 +38,21 @@ pub enum Mod {
     /// Half the gravity in the air, rising and falling alike: longer, higher
     /// jumps.
     LowGravity,
+    /// Every boot movie may be skipped (the EA logo and THX too, which the
+    /// game plays to the end; it lets only the intro be skipped).
+    SkipMovies,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 2] = [Mod::NoHud, Mod::LowGravity];
+    pub const ALL: [Mod; 3] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
         match self {
             Mod::NoHud => "no-hud",
             Mod::LowGravity => "low-gravity",
+            Mod::SkipMovies => "skip-movies",
         }
     }
 
@@ -57,6 +61,7 @@ impl Mod {
         match self {
             Mod::NoHud => "the race HUD hidden (menus still shown), for clean pictures",
             Mod::LowGravity => "half the gravity in the air: longer, higher jumps",
+            Mod::SkipMovies => "every boot movie skippable (the game lets only the intro be skipped)",
         }
     }
 
@@ -64,6 +69,7 @@ impl Mod {
         match self {
             Mod::NoHud => Kind::Presentation,
             Mod::LowGravity => Kind::Gameplay,
+            Mod::SkipMovies => Kind::Presentation,
         }
     }
 

@@ -454,12 +454,15 @@ pub struct Boot {
     /// The intro's DJ version is still owed (the sound object's `+0x6C88`,
     /// 1 from its creation, `0x284990`; read and cleared by `0x289B08`).
     dj_owed: bool,
+    /// The `skip-movies` mod's seam: every movie may be skipped (false, the
+    /// game's, unless the mod is on).
+    pub skip_any: bool,
 }
 
 impl Default for Boot {
     fn default() -> Self {
         let on = std::env::var("SSX3_MOVIES").ok().is_none_or(|v| v != "0");
-        Boot { pending: if on { 7 } else { 0 }, playing: None, skippable: false, after: false, dj_owed: true }
+        Boot { pending: if on { 7 } else { 0 }, playing: None, skippable: false, after: false, dj_owed: true, skip_any: false }
     }
 }
 
@@ -505,7 +508,7 @@ impl Boot {
             }
         }
         let Some(m) = self.playing.as_mut() else { return BootTick::Run };
-        if m.tick(now_ms, images) && !(self.skippable && skip) {
+        if m.tick(now_ms, images) && !((self.skippable || self.skip_any) && skip) {
             return BootTick::Hold;
         }
         if let Some(m) = self.playing.take() {
