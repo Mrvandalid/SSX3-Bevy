@@ -1355,7 +1355,7 @@ impl Runtime {
         Runtime {
             location,
             scripts,
-            env: Value::new_table(),
+            env: Value::new_table_slots(64),
             instances,
             index,
             splines,
@@ -1441,7 +1441,7 @@ impl Runtime {
         self.toucher = None;
         self.toucher_player = false;
         self.touch = Touch::default();
-        self.env = Value::new_table();
+        self.env = Value::new_table_slots(64);
         self.start();
     }
 

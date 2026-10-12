@@ -28,8 +28,15 @@ pub struct FuncRef {
 }
 
 impl Value {
+    /// `newtable`'s (32 slots).
     pub fn new_table() -> Value {
         Value::Table(Arc::new(Mutex::new(Table::default())))
+    }
+
+    /// A table of `n` slots (`luno_tableref_new`): a location's 64
+    /// (`wscript_table_make`), a process's or a touch's 8.
+    pub fn new_table_slots(n: usize) -> Value {
+        Value::Table(Arc::new(Mutex::new(Table::with_slots(n))))
     }
 
     fn type_id(&self) -> u32 {
@@ -112,41 +119,87 @@ fn arith(b: &Value, c: &Value, int: fn(i32, i32) -> Option<i32>, float: fn(f32, 
     }
 }
 
-/// A table (`cLunoTable`): keys compared as the comparisons do (a float key
-/// matches an integer one of the same value); setting nil removes.
-#[derive(Debug, Default)]
+/// A table (`cLunoTable`, docs/code/luno-2.md *Values, tables and the
+/// call*): `n` slots, a key in slot `payload % (n − 1)` (the payload's bits,
+/// unsigned: an integer 1 and a float 1.0 land apart), each slot a head and
+/// the entries chained behind it. A bucket here is its head (index 0, empty
+/// while its value is nil) and its chain in order.
+#[derive(Debug)]
 pub struct Table {
-    entries: Vec<(Value, Value)>,
+    buckets: Vec<Vec<(Value, Value)>>,
 }
 
-fn key_eq(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        _ if a.type_id() == b.type_id() => a.raw() == b.raw(),
-        (Value::Float(x), Value::Int(y)) | (Value::Int(y), Value::Float(x)) => *x == *y as f32,
-        (Value::Kind(x), Value::Int(y)) | (Value::Int(y), Value::Kind(x)) => *x == *y as u32,
+impl Default for Table {
+    /// `newtable`'s 32 slots.
+    fn default() -> Self {
+        Table::with_slots(32)
+    }
+}
+
+/// An entry's key `e` against the key looked for `k` (`0x225290`,
+/// `0x225380`): the same type by the payload's bits; a float entry against
+/// an integer key as floats; an integer entry against a float key with the
+/// float truncated; a kind entry against an integer key by bits; nothing
+/// else (an integer entry never matches a kind key).
+fn key_eq(e: &Value, k: &Value) -> bool {
+    match (e, k) {
+        (Value::Table(x), Value::Table(y)) => Arc::ptr_eq(x, y),
+        (Value::Func(x), Value::Func(y)) => x == y,
+        _ if e.type_id() == k.type_id() => e.raw() == k.raw(),
+        (Value::Float(x), Value::Int(y)) => *x == *y as f32,
+        (Value::Int(x), Value::Float(y)) => *x == *y as i32,
+        (Value::Kind(x), Value::Int(y)) => *x == *y as u32,
         _ => false,
     }
 }
 
 impl Table {
-    /// `0x225290`.
-    pub fn get(&self, key: &Value) -> Value {
-        self.entries.iter().find(|(k, _)| key_eq(k, key)).map(|(_, v)| v.clone()).unwrap_or_default()
+    /// `luno_table_alloc` (`0x224E98`): `n` empty slots, the mask n − 1
+    /// (the bucket's modulus, so the last slot is never used).
+    pub fn with_slots(n: usize) -> Self {
+        Table { buckets: vec![vec![(Value::Nil, Value::Nil)]; n.max(2)] }
     }
 
-    /// `0x225380`: a nil key does nothing.
+    fn bucket(&self, key: &Value) -> usize {
+        // A table's or a function's payload is a pointer in the game; the
+        // port has none and buckets them in slot 0 (no script keys by one).
+        (key.raw() % (self.buckets.len() as u32 - 1)) as usize
+    }
+
+    /// `luno_table_get` (`0x225290`): an empty head is nil at once, even
+    /// with entries chained behind it; else the first entry that matches.
+    pub fn get(&self, key: &Value) -> Value {
+        let chain = &self.buckets[self.bucket(key)];
+        if matches!(chain[0].1, Value::Nil) {
+            return Value::Nil;
+        }
+        chain.iter().find(|(k, _)| key_eq(k, key)).map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+
+    /// `luno_table_set` (`0x225380`): a nil key does nothing. An empty head
+    /// takes the key and value; a matching head has its value replaced, nil
+    /// emptying it (which hides its chain from every get); a matching
+    /// chained entry has its value replaced, and set to nil it is destroyed
+    /// **with every entry after it** (`luno_entry_destroy` follows the link
+    /// the set didn't clear, `0x2256C0`–`0x2256E4`: the game's use of freed
+    /// memory, whose observable part is that those entries are gone); no
+    /// match appends the pair unless the value is nil.
     pub fn set(&mut self, key: Value, value: Value) {
         if matches!(key, Value::Nil) {
             return;
         }
-        let at = self.entries.iter().position(|(k, _)| key_eq(k, &key));
-        match (at, value) {
-            (Some(i), Value::Nil) => {
-                self.entries.remove(i);
-            }
-            (Some(i), v) => self.entries[i].1 = v,
-            (None, Value::Nil) => {}
-            (None, v) => self.entries.push((key, v)),
+        let b = self.bucket(&key);
+        let chain = &mut self.buckets[b];
+        if matches!(chain[0].1, Value::Nil) {
+            chain[0] = (key, value);
+            return;
+        }
+        match chain.iter().position(|(k, _)| key_eq(k, &key)) {
+            Some(0) => chain[0].1 = value,
+            Some(i) if matches!(value, Value::Nil) => chain.truncate(i),
+            Some(i) => chain[i].1 = value,
+            None if matches!(value, Value::Nil) => {}
+            None => chain.push((key, value)),
         }
     }
 }
@@ -411,11 +464,46 @@ mod tests {
     }
 
     #[test]
-    fn tables_match_float_and_integer_keys() {
+    fn tables_bucket_by_the_payloads_bits() {
         let mut t = Table::default();
-        t.set(Value::Int(3), Value::Float(2.0));
-        assert!(matches!(t.get(&Value::Float(3.0)), Value::Float(v) if v == 2.0));
-        t.set(Value::Float(3.0), Value::Nil);
-        assert!(matches!(t.get(&Value::Int(3)), Value::Nil));
+        // 1 and 1.0 (0x3F800000 % 31 = 24) land in different buckets: no
+        // mixed match.
+        assert_eq!(0x3F80_0000u32 % 31, 24);
+        t.set(Value::Int(1), Value::Int(10));
+        assert!(matches!(t.get(&Value::Float(1.0)), Value::Nil));
+        // 54 and 54.0 (0x42580000) share bucket 23: they match there, the
+        // float key truncated against an integer entry.
+        t.set(Value::Int(54), Value::Int(540));
+        assert!(matches!(t.get(&Value::Float(54.0)), Value::Int(540)));
+        // 24 sits in 1.0's bucket: 1.0 doesn't match it.
+        t.set(Value::Int(24), Value::Int(240));
+        assert!(matches!(t.get(&Value::Float(1.0)), Value::Nil));
+        // An integer entry never matches a kind key; a kind entry an
+        // integer key does.
+        t.set(Value::Kind(5), Value::Int(50));
+        assert!(matches!(t.get(&Value::Int(5)), Value::Int(50)));
+        t.set(Value::Int(6), Value::Int(60));
+        assert!(matches!(t.get(&Value::Kind(6)), Value::Nil));
+    }
+
+    #[test]
+    fn a_nil_head_hides_its_chain_and_a_chained_delete_takes_the_rest() {
+        // 3, 34, 65, 96 share bucket 3 of 31.
+        let mut t = Table::default();
+        for k in [3, 34, 65, 96] {
+            t.set(Value::Int(k), Value::Int(k * 10));
+        }
+        // Deleting 34 destroys 65 and 96 behind it.
+        t.set(Value::Int(34), Value::Nil);
+        assert!(matches!(t.get(&Value::Int(3)), Value::Int(30)));
+        assert!(matches!(t.get(&Value::Int(65)), Value::Nil));
+        assert!(matches!(t.get(&Value::Int(96)), Value::Nil));
+        t.set(Value::Int(65), Value::Int(1));
+        // The head set to nil hides 65; another key then fills the head.
+        t.set(Value::Int(3), Value::Nil);
+        assert!(matches!(t.get(&Value::Int(65)), Value::Nil));
+        t.set(Value::Int(127), Value::Int(2));
+        assert!(matches!(t.get(&Value::Int(65)), Value::Int(1)));
+        assert!(matches!(t.get(&Value::Int(127)), Value::Int(2)));
     }
 }

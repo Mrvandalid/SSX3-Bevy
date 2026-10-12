@@ -123,5 +123,5 @@ The manager at gp−0x6F0 ([scripts.md](scripts.md), *Crowds*): `+0x00` the flip
 
 ## For the port
 
-- **Tables** (`ssx3-script`'s `vm.rs`, `Table`): the port keeps a list and matches keys symmetrically across types. The game hashes by the payload's bits into 31 buckets, matches float and integer keys only inside one bucket (an integer entry against a float key by truncation, not as floats), and an emptied head hides its chain; deleting a chained entry also deletes those after it. Whether any script depends on these isn't known; a script setting entries to nil in a table with collisions would see them. Not in [deviations](../deviations.md) yet: what removes it is the bucket and chain model.
+- **Tables** (`ssx3-script`'s `vm.rs`, `Table`): ported (2026-10-12) as the game has them: n slots (`newtable` 32, a location's 64, a process's 8), the bucket the payload % (n − 1), the matches inside one bucket, the emptied head hiding its chain, and a chained entry's delete taking every entry after it. No retail script (all of `bam.ssb`'s locations, scanned) sets a table entry from a nil constant or uses a float key, so none is known to see the difference; a table or a function as a key goes in slot 0 (the game buckets it by its pointer).
 - The call (register count from function 0, register 0 shared, register 1 the argument) is as the port has it (`vm.rs`'s `run`).

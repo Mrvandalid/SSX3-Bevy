@@ -352,7 +352,7 @@ impl Runtime {
         let Some(script) = index(script) else { return };
         let Some(ms) = self.missions.as_mut() else { return };
         let was = ms.current.replace(k);
-        let env = ms.list[k].local.clone().unwrap_or_else(Value::new_table);
+        let env = ms.list[k].local.clone().unwrap_or_else(|| Value::new_table_slots(8));
         let scripts = std::mem::take(&mut self.scripts);
         let instance = self.current;
         vm::call(&scripts.scripts, FuncRef { script: script as usize, func: 0 }, &env, Value::Nil, self);
@@ -382,7 +382,7 @@ impl Runtime {
         let rider = ms.rider;
         ms.outputs.push(MissionOutput::Started { rider });
         let m = &mut ms.list[k];
-        m.local = Some(Value::new_table());
+        m.local = Some(Value::new_table_slots(8));
         m.state = STARTED;
         m.stage = 0;
         for s in &mut m.stages {
@@ -776,7 +776,7 @@ impl Runtime {
         let records: Vec<Option<u32>> = self.scripts.challenges.iter().filter(|c| c.id as i32 != under_way).map(|c| c.off).collect();
         for off in records.into_iter().flatten() {
             let scripts = std::mem::take(&mut self.scripts);
-            let env = Value::new_table();
+            let env = Value::new_table_slots(8);
             vm::call(&scripts.scripts, FuncRef { script: off as usize, func: 0 }, &env, Value::Nil, self);
             self.scripts = scripts;
         }
