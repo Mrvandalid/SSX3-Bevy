@@ -18,6 +18,8 @@ pub struct Scripts {
     /// The instances whose collision is off in the collision world, and
     /// those posed elsewhere.
     off: HashSet<ObjectId>,
+    /// The instances an Object turned on ([`ssx3_script::world::Runtime::collide_on`]).
+    on: HashSet<ObjectId>,
     posed: HashSet<ObjectId>,
     /// The splines whose rails are off in the collision world (native 35).
     rails_off: HashSet<(u8, u32)>,
@@ -143,7 +145,7 @@ impl Scripts {
             .collect();
         let (mut serial, mut group) = (0, None);
         let runtimes = origins.iter().map(|o| (o.location(), o.start_with(&mut rand, &mut serial, &mut group))).collect();
-        Scripts { runtimes, off: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, group, origins, ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new() }
+        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, serial, group, origins, ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new() }
     }
 
     /// The saved game's collectables changed (one found): what a restart's
@@ -272,6 +274,14 @@ impl Scripts {
             if let Some(rt) = self.runtimes.get_mut(&l) {
                 self.events.extend(rt.take_events());
             }
+        }
+    }
+
+    /// Which riders' touches the scripts turn away, for every location
+    /// ([`ssx3_script::world::Runtime::touch_held`]).
+    pub fn set_touch_held(&mut self, held: &[bool]) {
+        for rt in self.runtimes.values_mut() {
+            rt.set_touch_held(held);
         }
     }
 
@@ -619,14 +629,19 @@ impl Scripts {
             world.set_motion(*id, self.runtimes.get(&id.0).and_then(|rt| rt.object_motion(id.1)));
         }
         self.in_motion = in_motion;
+        // Off: what the scripts turned off, and an instance whose entry
+        // doesn't collide unless an Object made it (`Runtime::collide_on`;
+        // the collision world builds those off, `collide::from_world`).
         let now: HashSet<ObjectId> = self.runtimes.iter().flat_map(|(l, rt)| rt.collision_off().map(move |id| (*l, id))).collect();
-        for id in now.difference(&self.off) {
-            world.set_off(*id, true);
+        let on: HashSet<ObjectId> = self.runtimes.iter().flat_map(|(l, rt)| rt.collide_on.iter().map(move |id| (*l, *id))).collect();
+        let latent = |id: &ObjectId| self.runtimes.get(&id.0).is_some_and(|rt| rt.entry_flags(id.1) & 0x60 == 0);
+        let was = |id: &ObjectId| self.off.contains(id) || (latent(id) && !self.on.contains(id));
+        let is = |id: &ObjectId| now.contains(id) || (latent(id) && !on.contains(id));
+        let changed: Vec<(ObjectId, bool)> = now.iter().chain(&self.off).chain(&on).chain(&self.on).filter(|id| was(id) != is(id)).map(|id| (*id, is(id))).collect();
+        for (id, off) in changed {
+            world.set_off(id, off);
         }
-        for id in self.off.difference(&now) {
-            world.set_off(*id, false);
-        }
-        self.off = now;
+        (self.off, self.on) = (now, on);
         let now: HashSet<(u8, u32)> = self.runtimes.iter().flat_map(|(l, rt)| rt.splines_off.iter().map(move |s| (*l, *s))).collect();
         // Off takes the spline's segments out of the grid, from every query.
         for s in now.difference(&self.rails_off) {

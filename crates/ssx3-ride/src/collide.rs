@@ -1431,10 +1431,18 @@ pub fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
 /// [`TRIGGER`]) and fires touches (bit 1, [`TOUCH`]). `role` names a
 /// block's [`hull_role`].
 pub fn add_instance(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, location: u8, role: impl Fn(ObjectId) -> u8) {
+    add_instance_as(b, w, s, inst, location, role, false);
+}
+
+/// [`add_instance`] for an instance whose flags don't let it collide
+/// (`latent`: its entry has neither 0x20 nor 0x40), which a script can
+/// turn on (an Object with parameter 1, `object_new` `0x356878`); the
+/// caller turns it off once built ([`CollisionWorld::set_off`]).
+fn add_instance_as(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, location: u8, role: impl Fn(ObjectId) -> u8, latent: bool) {
     let i = inst.id.1 as usize;
     let (Some(&e), Some(&flags)) = (s.instance_entry.get(i), s.instance_flags.get(i)) else { return };
     let (Some(entry), Some(model)) = (s.entries.get(e as usize), w.models.get(&inst.model)) else { return };
-    if flags & 0x60 == 0 {
+    if (flags & 0x60 == 0) != latent {
         return;
     }
     let block = match entry.kind {
@@ -1704,7 +1712,23 @@ pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
             add_instance(&mut b, w, s, inst, *location, |id| collision_names.get(&id).map_or(0, |n| hull_role(n)));
         }
     }
+    // The instances whose entries don't collide, built after the rest and
+    // turned off: the game queries every instance and tests its flags
+    // (`instance_list_query` `0x333F20`), which a script's Object can set.
+    let mut latent = Vec::new();
+    for (location, inst) in &w.instances {
+        if let Some(s) = scripts.get(location) {
+            let parts = b.parts.len() + b.tris.len() + b.trees.len();
+            add_instance_as(&mut b, w, s, inst, *location, |id| collision_names.get(&id).map_or(0, |n| hull_role(n)), true);
+            if b.parts.len() + b.tris.len() + b.trees.len() != parts {
+                latent.push(inst.id);
+            }
+        }
+    }
     let mut world = b.build(800.0);
+    for id in latent {
+        world.set_off(id, true);
+    }
     for (_, inst) in &w.instances {
         world.set_static_box(inst.id, Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1));
     }

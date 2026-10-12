@@ -1504,6 +1504,10 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
             mission_events(&mut s.scripts, &ride.race, &ride.world, &ev);
         }
         let world = &mut ride.world;
+        // A person's rider marked out turns its touches away while the
+        // GameModule isn't in state 4 (`script_event_touch`).
+        let state = hud.as_ref().map_or(4, |h| h.state());
+        s.scripts.set_touch_held(&ride.race.racers.iter().map(|r| r.dnf && state != 4).collect::<Vec<_>>());
         s.scripts.with_rand(&mut ride.race.rand, |sc| {
             sc.step_riders(&you, &riders, Some(world));
             for ((k, src, touch), player) in ev.touches.iter().zip(&players) {

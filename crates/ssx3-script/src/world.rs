@@ -33,7 +33,7 @@
 //! (30, 31, 73, 107) do nothing here. The rest are counted in
 //! [`Runtime::unported`] and return nil.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use ssx3_formats::world::World;
@@ -594,6 +594,16 @@ pub struct MeshAnim {
     /// Parameter 12 (`+0x24`): a fade-out time, −1 none.
     pub fade: f32,
     pub pieces: Vec<Piece>,
+}
+
+/// Where a MeshAnim's pieces start ([`Runtime::mesh_anim_start`]).
+enum MeshStart {
+    /// Another object's posed matrices, one a piece.
+    Posed(Vec<Mat4>),
+    /// The model's objects under this matrix.
+    Under(Mat4),
+    /// The model's objects under the instance's own matrix.
+    Own,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1232,6 +1242,15 @@ pub struct Runtime {
     /// What that touch carries (`script_event_touch`'s second argument,
     /// the manager's `+0x294`).
     touch: Touch,
+    /// Instances an Object with parameter 1 made collide by their own box
+    /// (flag 0x20, [`Runtime::collide_on`]), whatever their entries say;
+    /// cleared with the object.
+    pub collide_on: HashSet<u32>,
+    /// By rider: whether `script_event_touch` (`0x309D88`) turns a person's
+    /// rider's touches away (`Rider+0x480` set, out of time or given up,
+    /// while the GameModule's state `+0x214` isn't 4): no post, no event 2,
+    /// no touch delay. Set by the race ([`Runtime::set_touch_held`]).
+    pub touch_held: Vec<bool>,
     pub rider_effects: Vec<(usize, RiderEffect)>,
     /// The sounds asked for (natives 30, 31, 73), for a player to take.
     pub sounds: Vec<ScriptSound>,
@@ -1431,6 +1450,8 @@ impl Runtime {
             toucher_player: false,
             toucher: None,
             touch: Touch::default(),
+            touch_held: Vec::new(),
+            collide_on: HashSet::new(),
             rider_effects: Vec::new(),
             sounds: Vec::new(),
             cooldowns: HashMap::new(),
@@ -2139,6 +2160,7 @@ impl Runtime {
         self.slide_followers.remove(&id);
         self.holds.remove(&id);
         self.stripped.remove(&id);
+        self.collide_on.remove(&id);
         // A Boost is the instance's object (`boost_destroy` `0x341070`); a
         // ParentModifier goes with its follower's ModifierBlock; a Flag
         // leaves its group (`flag_destroy` → `flagman_remove` `0x34C0C8` →
@@ -2333,9 +2355,13 @@ impl Runtime {
             }
             self.cooldowns.insert(id, half);
         }
-        // `script_event_touch` (or the object's handler, the same): the
-        // touch posted to the manager's queue (`wscript_post_touch`,
-        // `0x309508`), then the instance's event-2 script.
+        // `script_event_touch` (or the object's handler, the same): for a
+        // person's rider held out, nothing at all; else the touch posted to
+        // the manager's queue (`wscript_post_touch`, `0x309508`), then the
+        // instance's event-2 script.
+        if player && self.touch_held.get(rider).copied().unwrap_or(false) {
+            return;
+        }
         self.post_touch(id);
         if let Some(s) = self.event_script(id, 2) {
             self.toucher = Some(rider);
@@ -2374,6 +2400,17 @@ impl Runtime {
     /// The location's challenge records (its Big Challenges).
     pub fn challenges(&self) -> &[ssx3_formats::world::script::Challenge] {
         &self.scripts.challenges
+    }
+
+    /// An instance's flags as its entry gives them (`+0x08` at load).
+    pub fn entry_flags(&self, id: u32) -> u16 {
+        self.scripts.instance_flags.get(id as usize).copied().unwrap_or(0)
+    }
+
+    /// Which riders' touches `script_event_touch` turns away
+    /// ([`Runtime::touch_held`]).
+    pub fn set_touch_held(&mut self, held: &[bool]) {
+        self.touch_held = held.to_vec();
     }
 
     /// The current instance (the manager's `+0x290`), as the manager's
@@ -2466,6 +2503,33 @@ impl Runtime {
             }
         }
         out
+    }
+
+    /// Where a MeshAnim's pieces start (`meshanim_new` `0x351608`, its
+    /// parameters 13 and 14): with another instance of this location that
+    /// has an object, that object's posed matrices when it has them (vtable
+    /// `+0xD4`, `+0xDC`: an animated one), or the model's objects under its
+    /// posed object `object`; else the model's objects under that object's
+    /// matrix (`+0xC4`: its motion modifier's, else its instance's).
+    /// Otherwise (and always from native 13, which passes no old object)
+    /// under the instance's own matrix.
+    fn mesh_anim_start(&self, other: i32, object: i32) -> MeshStart {
+        if other == -1 {
+            return MeshStart::Own;
+        }
+        let (loc, o) = object_id(other as u32);
+        if loc != self.location || !self.index.contains_key(&o) || !self.has_object(o) {
+            return MeshStart::Own;
+        }
+        if self.anim_time(o).is_some()
+            && let Some(poses) = self.poses(o)
+        {
+            return match usize::try_from(object) {
+                Err(_) => MeshStart::Posed(poses),
+                Ok(n) => poses.get(n).copied().map_or(MeshStart::Own, MeshStart::Under),
+            };
+        }
+        self.root_matrix(o).map_or(MeshStart::Own, MeshStart::Under)
     }
 
     /// An instance's animation time, if an AnimObject or AnimTeeter plays it.
@@ -2588,10 +2652,17 @@ impl Host for Runtime {
             return v;
         }
         match index {
-            // Object (`0x2FBDF8`): a wrapper for scripting, to take modifiers.
+            // Object (`0x2FBDF8`; defaults `0x4FAEF0`): a wrapper for
+            // scripting, to take modifiers. Parameter 1 set gives the
+            // instance collision by its own box (`object_new` `0x356878`:
+            // 0x40 off, 0x20 on), till the object goes; parameter 2 hands
+            // its drawing to the object (the same picture).
             0 => {
-                if let Some(id) = self.target(args) {
-                    self.make_object(id, ObjectKind::Object);
+                if let Some(id) = self.target(args)
+                    && self.make_object(id, ObjectKind::Object)
+                    && i(&params(&[Value::Int(-1), Value::Int(0), Value::Int(0)], args), 1) != 0
+                {
+                    self.collide_on.insert(id);
                 }
             }
             // Hide (`0x2FF878`): unless it already holds a Hide or a
@@ -2790,14 +2861,13 @@ impl Host for Runtime {
                     }
                 }
             }
-            // MeshAnim (`0x2FCD18`; defaults `0x4FAFE8`): 1 (0; read by
-            // the drawing?), 2 the gravity (0.1), 3 the wind's share (1; the
-            // wind, the manager's `+0x294`, isn't read), 4 the time (2 s),
-            // 5–7 the velocity's spread (600, 300, 600 cm/s), 8–10 a
+            // MeshAnim (`0x2FCD18`; defaults `0x4FAFE8`): 1 what follows
+            // (0), 2 the gravity (0.1), 3 the touch's share (1), 4 the time
+            // (2 s), 5–7 the velocity's spread (600, 300, 600 cm/s), 8–10 a
             // velocity added (0), 11 the spin (360°/s), 12 the fade-out time
-            // (−1 none; [`MeshAnim::alpha`]), 13 and 14
-            // another instance's object to start the pieces from (not
-            // ported). Not over a DeadNode; one already running goes on.
+            // (−1 none; [`MeshAnim::alpha`]), 13 and 14 another instance and
+            // a posed object of its to start the pieces from (−1, −1). Not
+            // over a DeadNode; one already running goes on.
             13 => {
                 let p = params(
                     &[
@@ -2814,6 +2884,8 @@ impl Host for Runtime {
                         Value::Float(0.0),
                         Value::Float(360.0),
                         Value::Float(-1.0),
+                        Value::Int(-1),
+                        Value::Int(-1),
                     ],
                     args,
                 );
@@ -2824,11 +2896,24 @@ impl Host for Runtime {
                     let info = &self.instances[k];
                     let (m, scale, objects) = (Mat4::from_cols_array_2d(&info.matrix), info.scale, info.objects.clone());
                     let spin = f(&p, 11).to_radians() * TICK;
-                    let (spread, added) = (Vec3::new(f(&p, 5), f(&p, 6), f(&p, 7)), Vec3::new(f(&p, 8), f(&p, 9), f(&p, 10)));
-                    let mut pieces: Vec<Piece> = objects
+                    let spread = Vec3::new(f(&p, 5), f(&p, 6), f(&p, 7));
+                    // The added velocity, and while a touch runs (the
+                    // manager's `+0x294`, set by `script_event_touch` to the
+                    // toucher's contact `Rider+0xA60`) its direction of
+                    // travel × |its speed into it| × parameter 3
+                    // (`meshanim_new` `0x351608`).
+                    let mut added = Vec3::new(f(&p, 8), f(&p, 9), f(&p, 10));
+                    if self.toucher.is_some() {
+                        added += self.touch.dir * self.touch.speed.abs() * f(&p, 3);
+                    }
+                    let worlds: Vec<Mat4> = match self.mesh_anim_start(i(&p, 13), i(&p, 14)) {
+                        MeshStart::Posed(poses) => (0..objects.len()).map(|n| poses.get(n).copied().unwrap_or(m)).collect(),
+                        MeshStart::Under(base) => objects.iter().map(|o| base * *o).collect(),
+                        MeshStart::Own => objects.iter().map(|o| m * *o).collect(),
+                    };
+                    let mut pieces: Vec<Piece> = worlds
                         .iter()
-                        .map(|o| {
-                            let w = m * *o;
+                        .map(|&w| {
                             let r = Mat3::from_mat4(w);
                             let r = Mat3::from_cols(r.x_axis.normalize_or_zero(), r.y_axis.normalize_or_zero(), r.z_axis.normalize_or_zero());
                             Piece { pos: w.w_axis.truncate(), rot: Quat::from_mat3(&r).normalize(), axis: Vec3::Z, rate: 0.0, vel: Vec3::ZERO }
@@ -3956,6 +4041,65 @@ mod tests {
         assert_eq!(m.alpha(), 0.25);
         m.fade = -1.0;
         assert_eq!(m.alpha(), 1.0);
+    }
+
+    /// `meshanim_new`: a touch's direction × its speed × parameter 3 joins
+    /// the added velocity; parameter 13 names another instance whose
+    /// object the pieces start under.
+    #[test]
+    fn a_meshanim_takes_the_touch_and_another_instances_place() {
+        use crate::vm::Host;
+        let still = |mut a: Vec<Arg>| {
+            a.extend([5, 6, 7, 11].map(|tag| Arg { tag, value: Value::Float(0.0) }));
+            a
+        };
+        let mut rt = runtime(2);
+        (rt.toucher, rt.touch) = (Some(0), Touch { dir: Vec3::X, speed: -600.0, ..Touch::default() });
+        let mut args = still(on(0));
+        args.push(Arg { tag: 3, value: Value::Float(0.5) });
+        rt.native(13, &args);
+        assert_eq!(rt.mesh_anims[&0].pieces[0].vel, Vec3::new(300.0 * TICK, 0.0, 0.0));
+        assert_eq!(rt.mesh_anims[&0].pieces[0].pos, Vec3::ZERO);
+
+        // Without a touch, nothing joins; with instance 1's Object named,
+        // the pieces start at instance 1.
+        let mut rt = runtime(2);
+        rt.native(0, &on(1));
+        let mut args = still(on(0));
+        args.push(Arg { tag: 13, value: Value::Int(1 << 8 | 8) });
+        rt.native(13, &args);
+        assert_eq!(rt.mesh_anims[&0].pieces[0].vel, Vec3::ZERO);
+        assert_eq!(rt.mesh_anims[&0].pieces[0].pos, Vec3::new(100.0, 0.0, 0.0));
+    }
+
+    /// `object_new`: an Object with parameter 1 makes its instance collide
+    /// by its own box until the object goes.
+    #[test]
+    fn an_object_with_parameter_1_collides() {
+        use crate::vm::Host;
+        let mut rt = runtime(2);
+        rt.native(0, &on(0));
+        let mut args = on(1);
+        args.push(Arg { tag: 1, value: Value::Int(1) });
+        rt.native(0, &args);
+        assert_eq!(rt.collide_on.iter().copied().collect::<Vec<_>>(), vec![1]);
+        rt.native(29, &on(1));
+        assert!(rt.collide_on.is_empty());
+    }
+
+    /// `script_event_touch`: a person's rider held out touches nothing
+    /// (no post); an AI rider's touches go on.
+    #[test]
+    fn a_held_out_person_touches_nothing() {
+        let mut rt = runtime(1);
+        rt.set_touch_held(&[true]);
+        rt.touch_by(0, 0, true);
+        assert!(rt.take_events().is_empty());
+        rt.touch_by(0, 0, false);
+        assert_eq!(rt.take_events().len(), 1);
+        rt.set_touch_held(&[false]);
+        rt.touch_by(0, 0, true);
+        assert_eq!(rt.take_events().len(), 1);
     }
 
     /// `debounce_wrap`: a Debounce over an object destroys it (its UV
