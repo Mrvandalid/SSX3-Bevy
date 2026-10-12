@@ -85,13 +85,48 @@ impl Placed {
     /// reach an edge). A leaf is a node with no children, or at level 3.
     /// The deepest leaf wins: the normal is the triangle's, the point the
     /// leaf's foot, the depth its radius less its height above the plane.
+    /// Each node's children are visited in the order `collobj_order_children`
+    /// gives against `n` (which, the deepest leaf winning by a strict
+    /// comparison, settles ties).
     pub fn triangle_contact(&self, a: Vec3, b: Vec3, c: Vec3, n: Vec3) -> Option<TreeHit> {
         let mut best = (0.0, None);
-        self.node_triangle(self.centre(), 0, 0, [a, b, c], n, &mut best);
+        let order = self.order_children(n);
+        self.node_triangle(self.centre(), 0, 0, [a, b, c], n, &order, &mut best);
         best.1
     }
 
-    fn node_triangle(&self, at: Vec3, level: usize, node: usize, tri: [Vec3; 3], n: Vec3, best: &mut (f32, Option<TreeHit>)) {
+    /// The children's order against `dir` (`collobj_order_children`,
+    /// `0x32D608`): keys −1000 × (corner · dir), by VU0 and truncated, for
+    /// corners 0–3, their negations for 7 − i; sorted largest first by
+    /// `shell_sort_desc` (`0x32D508`, gaps 4 and 1 of Knuth's 1, 4, 13 …
+    /// at `0x44AB98`, an insertion moving past only smaller keys), so the
+    /// corners reaching furthest against `dir` come first.
+    fn order_children(&self, dir: Vec3) -> [usize; 8] {
+        use crate::fpu::{add, mul};
+        let d = Vec3::new(mul(dir.x, -1000.0), mul(dir.y, -1000.0), mul(dir.z, -1000.0));
+        let mut keys = [0i32; 8];
+        let mut order = [0usize; 8];
+        for i in 0..4 {
+            let c = self.corner(i);
+            let k = add(add(mul(c.x, d.x), mul(c.y, d.y)), mul(c.z, d.z)) as i32;
+            (keys[i], keys[7 - i], order[i], order[7 - i]) = (k, k.wrapping_neg(), i, 7 - i);
+        }
+        for gap in [4, 1] {
+            for i in gap..8 {
+                let (k, o) = (keys[i], order[i]);
+                let mut j = i;
+                while j >= gap && keys[j - gap] < k {
+                    (keys[j], order[j]) = (keys[j - gap], order[j - gap]);
+                    j -= gap;
+                }
+                (keys[j], order[j]) = (k, o);
+            }
+        }
+        order
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn node_triangle(&self, at: Vec3, level: usize, node: usize, tri: [Vec3; 3], n: Vec3, order: &[usize; 8], best: &mut (f32, Option<TreeHit>)) {
         let t = &*self.tree;
         let d = n.dot(at - tri[0]);
         let rad = t.levels[level].radius * self.scale();
@@ -110,9 +145,10 @@ impl Placed {
             }
             return;
         }
-        let children: Vec<_> = self.children(at, level, node).collect();
-        for (c, k) in children {
-            self.node_triangle(c, level + 1, k, tri, n, best);
+        let mask = t.masks[node];
+        let (offset, stride) = (t.levels[level + 1].offset, t.levels[level].stride as usize);
+        for &i in order.iter().filter(|&&i| mask >> i & 1 != 0) {
+            self.node_triangle(at + self.corner(i) * offset, level + 1, node + (i + 1) * stride, tri, n, order, best);
         }
     }
 }
@@ -176,6 +212,14 @@ mod tests {
         // Twice the size: the children sit twice as far out.
         let p = Placed { tree: tree(), matrix: Mat4::from_scale(Vec3::splat(2.0)) };
         assert!(p.sphere_contact(Vec3::new(-100.0, -100.0, -100.0), 1.0).is_some());
+    }
+
+    #[test]
+    fn children_against_the_normal_come_first() {
+        let p = Placed { tree: tree(), matrix: Mat4::IDENTITY };
+        // Up: the corners below (z bit clear) first, each half by the sort.
+        assert_eq!(p.order_children(Vec3::Z), [0, 2, 4, 6, 1, 3, 5, 7]);
+        assert_eq!(p.order_children(-Vec3::X), [4, 5, 6, 7, 0, 1, 2, 3]);
     }
 
     #[test]
