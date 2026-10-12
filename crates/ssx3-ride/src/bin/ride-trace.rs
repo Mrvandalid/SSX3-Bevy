@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--show FROM-TO]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--show FROM-TO]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
@@ -63,6 +63,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--show" => {
                 let (a, b) = value.split_once('-').ok_or(usage)?;
                 show = Some(a.parse::<u32>()?..=b.parse::<u32>()?);
+            }
+            "--stats" => {
+                let points: Vec<u8> = value.split(',').map(str::parse).collect::<Result<_, _>>()?;
+                opts.stats = Some(points.try_into().map_err(|_| usage)?);
             }
             "--size" => {
                 let (k, v) = value.split_once('=').ok_or(usage)?;

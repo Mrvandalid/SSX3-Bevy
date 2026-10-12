@@ -595,11 +595,15 @@ pub struct Options {
     pub left: Option<i32>,
     /// Model sizes the trace doesn't hold (a rider in an outfit), by racer.
     pub sizes: Vec<(usize, f32)>,
+    /// The player's seven stats (`0x534F38`'s bytes for its profile and
+    /// character), for a trace ridden on a career that bought some; else
+    /// a new career's.
+    pub stats: Option<[u8; 7]>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new() }
+        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new(), stats: None }
     }
 }
 
@@ -756,6 +760,9 @@ impl Replay {
         // The AI's stats by the event's peak (`ai_set_be_level`); the
         // player's a new career's (a trace doesn't record `0x534F38`).
         race.set_ai_stats(crate::rivals::course_code(&world, location).as_deref().map_or(0, crate::stats::event_peak));
+        if let Some(points) = opts.stats {
+            race.racers[0].board.stats = crate::stats::Stats::of(points);
+        }
         // A new career's rivalries as the set-up's leave decays them, on the
         // riders as the trace has them.
         race.decay_rivalries();
