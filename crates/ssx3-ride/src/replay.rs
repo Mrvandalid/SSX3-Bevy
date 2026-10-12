@@ -842,11 +842,17 @@ impl Replay {
             // riders' step (`rider_step_touch_and_tick`).
             let (at, all): (Vec3, Vec<Vec3>) = (race.racers[0].board.pos, race.racers.iter().map(|r| r.board.pos).collect());
             let tick = race.tick - 1;
+            // What the riders did to world objects: the Boosts' pushes
+            // and the forces on the teeters, as the game's group 1 takes
+            // them.
+            self.scripts.apply_boosts(world, race.racers.iter_mut().map(|r| &mut r.board));
+            self.scripts.push_objects(world, race.racers.iter_mut().map(|r| &mut r.board));
+            let people: Vec<bool> = race.racers.iter().map(|r| r.board.human).collect();
             self.scripts.with_rand(&mut race.rand, |sc| {
                 sc.set_tick(tick);
                 sc.step_riders(&[at], &all, Some(world));
                 for (k, src, touch) in &ev.touches {
-                    sc.touch_with(*src, *k, true, *touch);
+                    sc.touch_with(*src, *k, people[*k], *touch);
                 }
             });
             self.scripts.apply_effects(race);
