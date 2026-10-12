@@ -82,7 +82,7 @@ pub fn vertical_fov(fov: f32) -> f32 {
 fn yaw_pitch(d: Vec3) -> (f32, f32) {
     let h = Vec3::new(d.x, d.y, 0.0);
     let len = h.length();
-    let pitch = -(d.z / len).atan();
+    let pitch = -crate::fpu::atan(crate::fpu::div(d.z, len));
     if len > 0.0 {
         let angle = if len < 0.001 { 0.0 } else { std::f32::consts::FRAC_PI_2 - (h.x / len).clamp(-1.0, 1.0).asin() };
         (if h.y > 0.0 { angle } else { std::f32::consts::TAU - angle }, pitch)

@@ -188,8 +188,8 @@ impl Expr {
                     "max" => x.max(y),
                     "min" => x.min(y),
                     "pow" => (x.ln() * y).exp(),
-                    "atan2" => atan2(x, y),
-                    "atan" => x.atan(),
+                    "atan2" => crate::fpu::atan2(x, y),
+                    "atan" => crate::fpu::atan(x),
                     "sin" => x.sin(),
                     "cos" => x.cos(),
                     "exp" => x.exp(),
@@ -204,17 +204,6 @@ impl Expr {
             }
         }
     }
-}
-
-/// The machine's atan2 (op 19): ±π/2 when B is 0, 0 when both are;
-/// atan(A / B), ± π when B < 0.
-fn atan2(a: f32, b: f32) -> f32 {
-    use std::f32::consts::{FRAC_PI_2, PI};
-    if b == 0.0 {
-        return if a == 0.0 { 0.0 } else { FRAC_PI_2.copysign(a) };
-    }
-    let t = (a / b).atan();
-    if b < 0.0 { if a >= 0.0 { t + PI } else { t - PI } } else { t }
 }
 
 /// The actions the riding code asks for, by index (`input_map_names`,

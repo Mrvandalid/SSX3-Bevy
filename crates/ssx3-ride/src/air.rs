@@ -249,7 +249,7 @@ impl Rotation {
     fn diagonal_share(&self) -> f32 {
         let [s, f] = self.rate.map(f32::abs);
         let size = ((s.hypot(f) / 7.0 - 0.3).clamp(0.0, 0.7)) / 0.7;
-        size * (1.0 - (f.atan2(s) - FRAC_PI_4).abs() / FRAC_PI_4)
+        size * (1.0 - (crate::fpu::atan2(f, s) - FRAC_PI_4).abs() / FRAC_PI_4)
     }
 
     /// Each pose in the air (`air_apply_rotation`): the share moves toward
@@ -582,7 +582,7 @@ impl Rotation {
             return None;
         }
         let fast = 1.0 + 0.50025916 * self.stats.spin();
-        let toward = |spin: f32, flip: f32| flip.atan2(if switch { -spin } else { spin }).to_degrees();
+        let toward = |spin: f32, flip: f32| crate::fpu::atan2(flip, if switch { -spin } else { spin }).to_degrees();
         let (id, rate) = if self.adjust != [0.0; 2] {
             if current.is_some_and(|a| a.category() == 9) {
                 return None;
@@ -902,7 +902,7 @@ fn prewind_group(prewind: [f32; 2], switch: bool) -> usize {
     if prewind == [0.0; 2] {
         return 0;
     }
-    let d = (-prewind[1]).atan2(if switch { -prewind[0] } else { prewind[0] }).to_degrees();
+    let d = crate::fpu::atan2(-prewind[1], if switch { -prewind[0] } else { prewind[0] }).to_degrees();
     1 + usize::from(octant(d, [0, 1, 2, 3, 4, 5, 6, 7]))
 }
 
@@ -1027,7 +1027,7 @@ fn snap8(v: [f32; 2], dead: f32) -> [f32; 2] {
     if len == 0.0 {
         return v;
     }
-    let a = (v[1].atan2(v[0]) / FRAC_PI_4).round() * FRAC_PI_4;
+    let a = (crate::fpu::atan2(v[1], v[0]) / FRAC_PI_4).round() * FRAC_PI_4;
     [a.cos(), a.sin()].map(|x| {
         let x = (x * len).clamp(-1.0, 1.0);
         if x.abs() < 0.001 { 0.0 } else { x }

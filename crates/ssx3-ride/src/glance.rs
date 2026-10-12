@@ -40,8 +40,8 @@ pub fn update_rows(rows: &mut [[Row; 6]], pos: &[Vec3], aggressive: impl Fn(usiz
             let d = pos[i] - pos[j];
             let distance = d.truncate().length();
             // From j to i; i's row takes it turned round, wrapped.
-            let b = d.y.atan2(d.x);
-            let back = wrap(b + PI);
+            let b = crate::fpu::atan2(d.y, d.x);
+            let back = wrap(crate::fpu::add(b, PI));
             rows[i][j].distance = distance;
             rows[i][j].bearing = back;
             rows[j][i].distance = distance;
@@ -144,7 +144,7 @@ impl Glance {
             return None;
         }
         let play = |id: u16, mask, rand: &mut crate::rand::Rand| pick(id, style, rand).map(|clip| Started { id, clip, mask });
-        let h = heading.y.atan2(heading.x);
+        let h = crate::fpu::atan2(heading.y, heading.x);
         if rand.draw() % 100 < 90 {
             for row in rows.iter_mut() {
                 if !row.used || !row.aggressive || row.taunted + 600 > tick {

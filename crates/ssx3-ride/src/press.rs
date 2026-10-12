@@ -6,7 +6,7 @@
 //! and pivots. It steps in the state step, before the board's physics
 //! (`Tricks::press_input`).
 
-use std::f32::consts::{FRAC_1_PI, FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_1_PI, PI, TAU};
 
 use crate::board::Board;
 use crate::lean::Smoothed;
@@ -240,26 +240,9 @@ impl Press {
         let m = press_y.abs().max(pivot_x.abs());
         if m >= 0.1 && board.vel.dot(board.heading) >= 0.0 && !self.ollie {
             let x = if board.stance() { -pivot_x } else { pivot_x };
-            // The stick's angle from the press axis, as the game builds it
-            // from atan.
-            let theta = if press_y == 0.0 {
-                if x == 0.0 {
-                    0.0
-                } else if x >= 0.0 {
-                    FRAC_PI_2
-                } else {
-                    -FRAC_PI_2
-                }
-            } else {
-                let t = (x / press_y).atan();
-                if press_y >= 0.0 {
-                    t
-                } else if x > 0.0 {
-                    t + PI
-                } else {
-                    t - PI
-                }
-            };
+            // The stick's angle from the press axis, by the game's inline
+            // atan2 (`fpu::atan2`).
+            let theta = crate::fpu::atan2(x, press_y);
             let a = self.pivot.value * PI;
             let d = wrap(theta - a);
             if self.pivoting() || d.abs() < 0.47123894 {

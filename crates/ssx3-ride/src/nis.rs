@@ -688,22 +688,7 @@ pub const PODIUM_PLACES: [[f32; 3]; 3] = [[-20.0, 0.0, 340.0], [-20.0, -275.0, 2
 /// the y axis, 0 when it points straight up or down).
 pub fn mark_frame(rows: [[f32; 4]; 4]) -> (Vec3, f32, f32) {
     let [x, y, z, _] = rows[0];
-    let yaw = if x == 0.0 {
-        if y == 0.0 {
-            y
-        } else if y >= 0.0 {
-            std::f32::consts::FRAC_PI_2
-        } else {
-            -std::f32::consts::FRAC_PI_2
-        }
-    } else {
-        let t = (y / x).atan();
-        if x < 0.0 {
-            if y > 0.0 { t + std::f32::consts::PI } else { t - std::f32::consts::PI }
-        } else {
-            t
-        }
-    };
+    let yaw = crate::fpu::atan2(y, x);
     (Vec3::new(rows[3][0], rows[3][1], rows[3][2]), z.asin(), yaw)
 }
 
@@ -727,25 +712,8 @@ pub fn cast_racer(role: usize) -> Option<usize> {
 /// horizontal part) and the pitch the atan of its z over its horizontal
 /// length (±π/2 when it has none).
 pub fn start_frame(place: Vec3, dir: Vec3) -> (Vec3, f32, f32) {
-    use std::f32::consts::{FRAC_PI_2, PI};
-    let heading = |x: f32, y: f32, none: f32| {
-        if x == 0.0 {
-            if y == 0.0 {
-                none
-            } else if y >= 0.0 {
-                FRAC_PI_2
-            } else {
-                -FRAC_PI_2
-            }
-        } else {
-            let t = (y / x).atan();
-            if x < 0.0 {
-                if y > 0.0 { t + PI } else { t - PI }
-            } else {
-                t
-            }
-        }
-    };
+    // The game's inline atan2 (`fpu::atan2`), 0 for none.
+    let heading = |x: f32, y: f32, none: f32| if x == 0.0 && y == 0.0 { none } else { crate::fpu::atan2(y, x) };
     let yaw = heading(dir.x, dir.y, 0.0);
     let h = (dir.x * dir.x + dir.y * dir.y).sqrt();
     let pitch = heading(h, dir.z, 0.0);
@@ -2721,7 +2689,7 @@ mod tests {
         let (p, pitch, yaw) = start_frame(Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.0, -2.0, 0.0));
         assert_eq!((p, pitch, yaw), (Vec3::new(1.0, 2.0, 3.0), 0.0, -std::f32::consts::FRAC_PI_2));
         assert_eq!(start_frame(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0)).1, -std::f32::consts::FRAC_PI_2);
-        assert!((start_frame(Vec3::ZERO, Vec3::new(-1.0, 0.0, -1.0)).1 + std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+        assert!((start_frame(Vec3::ZERO, Vec3::new(-1.0, 0.0, -1.0)).1 + std::f32::consts::FRAC_PI_4).abs() < 2e-5); // the game's atan series
         assert_eq!(cast_racer(16), Some(1));
         assert_eq!(cast_racer(3), Some(0));
         assert_eq!(cast_racer(11), None);

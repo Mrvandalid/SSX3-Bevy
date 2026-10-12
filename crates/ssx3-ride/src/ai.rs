@@ -231,7 +231,7 @@ fn percent(rand: &mut crate::rand::Rand) -> f32 {
 
 /// The bearing of `d` in the ground plane (atan2(y, x)).
 fn bearing(d: Vec3) -> f32 {
-    d.y.atan2(d.x)
+    crate::fpu::atan2(d.y, d.x)
 }
 
 /// The events' runtime types: the file's types in this order (`0x26A0A0`).
@@ -679,7 +679,7 @@ impl Brain {
         let Some(d) = flatten(point - board.pos, up) else { return 0.0 };
         let fwd = board.heading;
         let right = fwd.cross(up);
-        let angle = d.dot(right).atan2(d.dot(fwd));
+        let angle = crate::fpu::atan2(d.dot(right), d.dot(fwd));
         let k = angle.abs() * 6.2897024;
         if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() }
     }
@@ -1151,7 +1151,7 @@ impl Brain {
                 input.steer = Self::steer(board, aim);
                 if speed < theirs { Self::hurry(input, speed) } else { self.tuck(input, speed) }
             } else {
-                let window = if dist == 0.0 { std::f32::consts::FRAC_PI_2 } else { (150.0 / dist).atan() };
+                let window = if dist == 0.0 { std::f32::consts::FRAC_PI_2 } else { crate::fpu::atan(crate::fpu::div(150.0, dist)) };
                 if off.abs() <= window && theirs < speed {
                     // Overtaking an AI rider: another path if they share it.
                     if !r.player {

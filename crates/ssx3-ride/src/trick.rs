@@ -846,8 +846,8 @@ pub fn modifier(turned: [f32; 2], dpad: [f32; 2]) -> Option<(&'static str, u32)>
     if (s, f) == (0.0, 0.0) || dpad == [0.0; 2] {
         return None;
     }
-    let r = f32::atan2(f, s);
-    let p = f32::atan2(dpad[1], dpad[0]);
+    let r = crate::fpu::atan2(f, s);
+    let p = crate::fpu::atan2(dpad[1], dpad[0]);
     let mut d = r - p;
     if d > PI {
         d -= TAU;

@@ -95,7 +95,7 @@ fn turn_frame(up: Vec3, heading: Vec3, n: Vec3, dir: Option<Vec3>, f: f32, cap: 
         let fwd = target * Vec3::Y;
         let (fp, dp) = (fwd - n * fwd.dot(n), d - n * d.dot(n));
         if fp.length() > 1e-6 && dp.length() > 1e-6 {
-            target = Quat::from_axis_angle(n, fp.cross(dp).dot(n).atan2(fp.dot(dp))) * target;
+            target = Quat::from_axis_angle(n, crate::fpu::atan2(fp.cross(dp).dot(n), fp.dot(dp))) * target;
         }
     }
     let (axis, angle) = (target * now.inverse()).to_axis_angle();
@@ -111,18 +111,7 @@ fn turn_frame(up: Vec3, heading: Vec3, n: Vec3, dir: Option<Vec3>, f: f32, cap: 
 /// atan(crouch / lean) turned into the quadrant, ±π/2 along the crouch,
 /// 0 for none.
 fn fall_angle(x: f32, y: f32) -> f32 {
-    use std::f32::consts::{FRAC_PI_2, PI};
-    if x == 0.0 {
-        return if y == 0.0 { 0.0 } else if y < 0.0 { -FRAC_PI_2 } else { FRAC_PI_2 };
-    }
-    let a = (y / x).atan();
-    if x >= 0.0 {
-        a
-    } else if y > 0.0 {
-        a + PI
-    } else {
-        a - PI
-    }
+    crate::fpu::atan2(y, x)
 }
 
 /// One step's controls. `steer` and `tuck`/`brake` are analogue.
@@ -1572,7 +1561,7 @@ impl Board {
             return;
         }
         let w = up.cross(t);
-        let theta = self.heading.dot(t).atan2(self.heading.dot(w));
+        let theta = crate::fpu::atan2(self.heading.dot(t), self.heading.dot(w));
         const TURNED: f32 = 1.919_862_4;
         const STEP: f32 = 0.349_065_9;
         let r = if theta > 0.0 { (TURNED - theta).clamp(0.0, STEP) } else { (-TURNED - theta).clamp(-STEP, 0.0) };
@@ -1648,7 +1637,7 @@ impl Board {
         let rel = v - n * v.dot(n);
         let side = n.cross(fwd);
         let sign = if self.stance() { -1.0 } else { 1.0 };
-        let theta = (sign * rel.dot(side)).atan2(sign * rel.dot(fwd));
+        let theta = crate::fpu::atan2(sign * rel.dot(side), sign * rel.dot(fwd));
         let mut left = if theta * s > 0.0 {
             let a = PI - theta;
             a - ((a / TAU) + 0.5).floor() * TAU
@@ -3181,7 +3170,7 @@ impl Board {
             } else {
                 self.line_dir.map_or(0.0, |d| {
                     let (h, d) = (self.heading.truncate(), d.truncate());
-                    (1.0 - h.perp_dot(d).atan2(h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
+                    (1.0 - crate::fpu::atan2(h.perp_dot(d), h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
                 })
             };
             // `ground_push` (`0x13C948`) reads the section (`+0x434`,
@@ -4406,7 +4395,7 @@ impl Board {
         // the press state by the stance flag; with a press otherwise (the
         // air state's), nose first within 90° (`0x106B6C`).
         let (x, y, z) = self.board_axes();
-        let theta = z.dot(d).atan2(x.dot(d));
+        let theta = crate::fpu::atan2(z.dot(d), x.dot(d));
         let stance = if self.press != 0 {
             if self.stance() { 2 } else { 1 }
         } else if self.air_press != 0 {
@@ -4461,7 +4450,7 @@ impl Board {
         let up = rail_up(d, self.normal);
         let turn = match stance { 2 => PI, 3 => -FRAC_PI_2, 4 => FRAC_PI_2, _ => 0.0 };
         let fwd = Quat::from_axis_angle(y, turn) * x;
-        let yaw = fwd.dot(up.cross(d)).atan2(fwd.dot(d)).clamp(-FRAC_PI_4, FRAC_PI_4);
+        let yaw = crate::fpu::atan2(fwd.dot(up.cross(d)), fwd.dot(d)).clamp(-FRAC_PI_4, FRAC_PI_4);
         let caught_in_air = !self.grounded;
         // From the air its catch anim, at the controller's rate.
         self.catch_anim = caught_in_air.then_some((0.0, self.anim_rate));
