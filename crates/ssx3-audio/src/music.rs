@@ -518,7 +518,7 @@ impl Music {
     /// music category's scalar, remembered as the last race's, then the cue
     /// (0x24 when `flag` and the event is past kind 16) and the intensity
     /// ramp from 0.
-    pub fn start_race(&mut self, cue: i32, keep: bool, flag: bool, out: &mut dyn Output) {
+    pub fn start_race(&mut self, cue: i32, keep: bool, flag: bool, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         // Radio mode 2: the peak's ambience (`Peak1Amb`–`Peak3Amb`, mix 8,
         // tag 0x65–0x67, no volume by the tick, intensity 127).
         if self.setup.radio_mode == 2 {
@@ -528,7 +528,7 @@ impl Music {
                 2 => ("Peak2Amb", 0x66),
                 _ => ("Peak3Amb", 0x67),
             };
-            self.play_named(name, out);
+            self.play_named(name, draw, out);
             if let Some(s) = self.song.as_mut() {
                 s.tag = tag;
                 s.category = cat::AMBIENT;
@@ -542,11 +542,11 @@ impl Music {
         self.section_exit = 0;
         let past_16 = self.setup.event_kind > 16;
         if past_16 && !keep && !flag && !self.game_mode_6_11() {
-            self.hub_song(crate::speech::event_peak(self.setup.event_kind), out);
+            self.hub_song(crate::speech::event_peak(self.setup.event_kind), draw, out);
             return;
         }
         let index = self.current;
-        self.play(index, out);
+        self.play(index, draw, out);
         self.last_race_song = self.current;
         let cue = if flag && past_16 { 0x24 } else { cue };
         self.cue(cue);
@@ -557,13 +557,13 @@ impl Music {
     /// else), as `music_start_race` and `music_request_tick` start it: at
     /// the music category's scalar, tagged with its number, cue 12,
     /// intensity 127.
-    fn hub_song(&mut self, peak: u32, out: &mut dyn Output) {
+    fn hub_song(&mut self, peak: u32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         let (name, tag) = match peak {
             1 => ("Peak1", 1),
             2 => ("Peak2", 2),
             _ => ("Peak3", 3),
         };
-        self.play_named(name, out);
+        self.play_named(name, draw, out);
         if let Some(s) = self.song.as_mut() {
             s.tag = tag;
         }
@@ -575,20 +575,27 @@ impl Music {
     /// `0x2B3560`): the song of that name, searched from the last, becomes
     /// the current one and plays. (The game's search ends at −1 for a name
     /// it lacks; every name the game asks for is in `MUSIC.INF`.)
-    fn play_named(&mut self, name: &str, out: &mut dyn Output) {
+    fn play_named(&mut self, name: &str, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         if let Some(i) = self.songs.iter().rposition(|s| s.name == name) {
             self.current = i;
-            self.play(i, out);
+            self.play(i, draw, out);
         }
     }
 
     /// `music_start_song_frame` (`0x2B3560`): the old song stopped, the new
     /// one created; its streams open on the next tick.
-    fn play(&mut self, index: usize, out: &mut dyn Output) {
+    fn play(&mut self, index: usize, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         self.stop(out);
         let Some(cfg) = self.songs.get(index) else { return };
         self.log.push(format!("song {} ({})", cfg.name, cfg.path_data));
         self.song = Some(Song { index, engine: None, level: 127, tick_volume: true, fading: false, early: -1, loops: false, tag: -1, category: cat::MUSIC });
+        // `song_loop_bank_load` (`0x2B4100`): a song with LOOPDATA picks
+        // one (`song_pick_loop` `0x2B21E8`: the sound object's draw `divu`
+        // the LOOPDATA count). Every song has at most one, so the pick is 0,
+        // but the draw is taken.
+        if cfg.loop_data.is_some() {
+            draw();
+        }
         self.cues_on = true;
         self.last_cue = -1;
         out.start_song(index);
@@ -686,7 +693,7 @@ impl Music {
     pub fn race_enter(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         self.pick_race_song(draw);
         let cue = if self.setup.setup_mode == 0 { 0 } else { 0x24 };
-        self.start_race(cue, false, false, out);
+        self.start_race(cue, false, false, draw, out);
         self.request = None;
         self.region = (-1, -1);
         self.armed = true;
@@ -708,7 +715,7 @@ impl Music {
             self.cue(0);
         } else {
             self.pick_race_song(draw);
-            self.start_race(0, false, false, out);
+            self.start_race(0, false, false, draw, out);
         }
         true
     }
@@ -725,7 +732,7 @@ impl Music {
         }
         if count == 1 && (!self.cues_on || special) && self.go_cue_zero {
             self.pick_race_song(draw);
-            self.start_race(0, false, false, out);
+            self.start_race(0, false, false, draw, out);
             self.set_paused(true, out);
         }
     }
@@ -819,21 +826,21 @@ impl Music {
             0 if cues => {
                 let event = std::mem::replace(&mut self.next_event, NO_EVENT);
                 let kind = if event == NO_EVENT { self.setup.event_kind } else { event as u32 };
-                self.hub_song(crate::speech::event_peak(kind), out);
+                self.hub_song(crate::speech::event_peak(kind), draw, out);
             }
             2 if cues && self.next_event != NO_EVENT => {
                 let event = std::mem::replace(&mut self.next_event, NO_EVENT);
                 if (14..=16).contains(&event) {
                     self.pick_race_song(draw);
-                    self.start_race(0x24, true, false, out);
+                    self.start_race(0x24, true, false, draw, out);
                 } else {
-                    self.hub_song(crate::speech::event_peak(event as u32), out);
+                    self.hub_song(crate::speech::event_peak(event as u32), draw, out);
                 }
             }
-            4 => self.start_race(0, false, false, out),
+            4 => self.start_race(0, false, false, draw, out),
             0 | 2 => {}
-            3 if cues => self.start_race(0x24, false, false, out),
-            _ if cues => self.start_race(0, false, false, out),
+            3 if cues => self.start_race(0x24, false, false, draw, out),
+            _ if cues => self.start_race(0, false, false, draw, out),
             _ => {}
         }
         self.request = None;
@@ -883,7 +890,7 @@ impl Music {
         self.zone_cue = -1;
         timers.cancel(|c| matches!(c, Call::Music(TimerCall::Change | TimerCall::Dj | TimerCall::Retry)));
         if !self.setup.allows_cues() {
-            self.peak_check(self.next_event, out);
+            self.peak_check(self.next_event, draw, out);
             self.cue(0x1E);
         } else {
             let mut named = true;
@@ -899,7 +906,7 @@ impl Music {
                 if !self.transport_mark || !self.dj_speaking {
                     self.dj_stop_stream = true;
                 }
-                self.transport_song(event, out);
+                self.transport_song(event, draw, out);
             } else {
                 if named && event != NO_EVENT {
                     self.pick_race_song(draw);
@@ -924,8 +931,8 @@ impl Music {
     /// (`0x4A2FC0`) played at the music's scalar with cue 12, tagged 0x191
     /// (`music_set_tag`), cue 2 on peak 2 else 3 (by `event`'s peak),
     /// intensity 127, paused (`music_pause`).
-    fn transport_song(&mut self, event: i32, out: &mut dyn Output) {
-        self.play_named("pktrans", out);
+    fn transport_song(&mut self, event: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.play_named("pktrans", draw, out);
         if let Some(s) = self.song.as_mut() {
             s.tag = 0x191;
         }
@@ -946,7 +953,7 @@ impl Music {
     /// `music_peak_check` (`0x28D2C8`): with an event named, the race
     /// music started for `event`'s peak (`music_start_race(0, 0, peak, 0)`)
     /// unless the song's tag is that peak's ambience (0x65–0x67).
-    fn peak_check(&mut self, event: i32, out: &mut dyn Output) {
+    fn peak_check(&mut self, event: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         if self.next_event == NO_EVENT {
             return;
         }
@@ -958,7 +965,7 @@ impl Music {
         };
         if self.song.as_ref().map_or(-1, |s| s.tag) != tag {
             let kind = std::mem::replace(&mut self.setup.event_kind, event as u32);
-            self.start_race(0, false, false, out);
+            self.start_race(0, false, false, draw, out);
             self.setup.event_kind = kind;
         }
     }
@@ -1171,7 +1178,7 @@ impl Music {
             1 => self.section_enter(b),
             2 => self.section_exit(b),
             0 => match b {
-                0 if !self.cues_on => self.start_race(0, false, false, out),
+                0 if !self.cues_on => self.start_race(0, false, false, draw, out),
                 11 if !self.game_mode_6_11() => {
                     // The ending, and in 2 s a request for the hub song
                     // (kind 0), at once with the DJ on, else once the song
@@ -1314,7 +1321,7 @@ impl Music {
         self.zone_cue_changed(0x12);
         self.stop(out);
         self.pick_race_song(draw);
-        self.start_race(0, false, false, out);
+        self.start_race(0, false, false, draw, out);
         let sed = self.sed_value();
         Self::timer_sound(timers, 3000, TimerCall::Dj, 4, sed);
         true
@@ -1345,7 +1352,7 @@ impl Music {
                 self.setup.dj = dj;
                 if in_race && self.cues_on && ambient {
                     self.pick_race_song(draw);
-                    self.start_race(0, false, false, out);
+                    self.start_race(0, false, false, draw, out);
                 }
             }
             1 | 3 => {
@@ -1358,12 +1365,12 @@ impl Music {
                     return;
                 }
                 self.pick_race_song(draw);
-                self.start_race(0, false, false, out);
+                self.start_race(0, false, false, draw, out);
             }
             2 => {
                 self.setup.dj = false;
                 if in_race && !ambient {
-                    self.start_race(0, false, false, out);
+                    self.start_race(0, false, false, draw, out);
                     self.challenge_kind = 0;
                     self.challenge_on = false;
                 }
@@ -1409,7 +1416,7 @@ impl Music {
             timers.cancel(|c| matches!(c, Call::Music(TimerCall::Change | TimerCall::Dj | TimerCall::Retry)));
             self.zone_cue_changed(0x12);
             self.pick_race_song(draw);
-            self.start_race(0, false, false, out);
+            self.start_race(0, false, false, draw, out);
             return;
         }
         self.challenge_kind = kind;
@@ -1652,7 +1659,7 @@ mod tests {
     fn the_song_volume() {
         let mut m = music();
         let mut out = Out::default();
-        m.play(0, &mut out);
+        m.play(0, &mut || 0, &mut out);
         m.maps.insert(0, Map::default());
         let mix = Mix::default();
         m.song_tick(&mix, &mut out);
@@ -1667,7 +1674,7 @@ mod tests {
         let mut m = music();
         let mut out = Out::default();
         let mut timers = Timers::default();
-        m.play(0, &mut out);
+        m.play(0, &mut || 0, &mut out);
         m.zone(1, 1, &mut timers, &mut || 0, &mut out);
         assert_eq!((m.section, m.last_cue), (1, 1));
         m.zone(2, 1, &mut timers, &mut || 0, &mut out);
@@ -1684,7 +1691,7 @@ mod tests {
     fn big_air() {
         let mut m = music();
         let mut out = Out::default();
-        m.play(0, &mut out);
+        m.play(0, &mut || 0, &mut out);
         m.maps.insert(0, Map::default());
         let mix = Mix::default();
         m.song_tick(&mix, &mut out);
@@ -1733,7 +1740,7 @@ mod tests {
         let mut m = music();
         let mut out = Out::default();
         let mut timers = Timers::default();
-        m.start_race(0, false, false, &mut out);
+        m.start_race(0, false, false, &mut || 0, &mut out);
         m.zone(-1, 0, &mut timers, &mut || 0, &mut out);
         m.zone(0, 11, &mut timers, &mut || 0, &mut out);
         assert_eq!((m.last_cue, m.cues_on, m.armed), (11, false, false));
@@ -1786,7 +1793,7 @@ mod tests {
         let mut m = music();
         let mut out = Out::default();
         let mut timers = Timers::default();
-        m.start_race(0, false, false, &mut out);
+        m.start_race(0, false, false, &mut || 0, &mut out);
         m.dj_speaking = true;
         assert!(!m.change_song(false, &mut timers, &mut || 0, &mut out));
         ticks(&mut m, &mut timers, 30, &mut out);
@@ -1851,7 +1858,7 @@ mod tests {
         let mut out = Out::default();
         let mut timers = Timers::default();
         (m.setup.setup_mode, m.setup.game_mode, m.setup.event_kind) = (0, 4, 17);
-        m.start_race(0, true, false, &mut out);
+        m.start_race(0, true, false, &mut || 0, &mut out);
         m.zone(0, 11, &mut timers, &mut || 0, &mut out);
         m.set_next_event(18, 17, &mut timers, &mut || 0);
         assert_eq!((m.next_event, timers.running().count()), (18, 2));
@@ -2027,9 +2034,9 @@ mod disc_tests {
         // Draws that land on Go: start 0, then (r × 10 / 0x7FFF + 1) steps.
         m.current = 0;
         m.last_race_song = usize::MAX;
-        m.start_race(0x24, false, false, &mut d);
+        m.start_race(0x24, false, false, &mut || 0, &mut d);
         m.current = go;
-        m.start_race(0x24, false, false, &mut d);
+        m.start_race(0x24, false, false, &mut || 0, &mut d);
         assert_eq!(d.song, Some(go));
         let focus = Focus::default();
         let mut frames = 0.0;
@@ -2078,7 +2085,7 @@ mod disc_tests {
         let mut d = Deck::default();
         let mut mix = Mix::default();
         m.current = go;
-        m.start_race(0, false, false, &mut d);
+        m.start_race(0, false, false, &mut || 0, &mut d);
         let focus = Focus::default();
         let (mut frames, mut timer_ticks) = (0.0, 0);
         let mut timers = Timers::default();

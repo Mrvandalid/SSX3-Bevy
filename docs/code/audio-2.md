@@ -437,7 +437,7 @@ One reader for `banks.inf`, `mix.inf`, `playlist.inf`, `crowd.inf`, `speech.inf`
 
 ## For the port
 
-- **`song_pick_loop` draws `rand_clock`** when a song with LOOPDATA starts (`song_loop_bank_load`), even though every song has one LOOPDATA and the pick is 0; `song_pick_phrase` draws when the WorldPainter's audio tail (`0x2B4290`) picks a phrase. No `rand_clock` draw for either was found in `ssx3_audio::music` or `race_music.rs`: each later draw (grunts, impacts, banter, triggers) is one off from the game's after a song starts. Both are `divu`.
+- **`song_pick_loop` draws `rand_clock`** when a song with LOOPDATA starts (`song_loop_bank_load`), even though every song has one LOOPDATA and the pick is 0: ported (`ssx3_audio::music::Music::play`). `song_pick_phrase` draws only from `music_beat_timer_start` (`0x2B4290`), whose timers nothing starts ([worldpainter-2.md](worldpainter-2.md)), so the port has no draw for it. Both are `divu`.
 - **Anim-marker sounds** (MAIN 0x50–0x52, category 5, a local human rider, at the rider) and **the stall's start** (MAIN 0x61, category 9, a local human, no position) were not found in `ride_sound.rs` or `ssx3_ride::sound`.
 - **`rider_line_20d3`** is read (the rival line `speech.rs` leaves out, `+0x5788`): [the second rider's speaker code, the first rider's name code, 4], the speaker within 30 m; and `rider_place_line` after the PA's finish line (a timer, `0x4A3080`).
 - **The announcer's boost and checkpoint lines** (`0x20A7`, `0x20A9`) are read; the port's `speech` has neither.
