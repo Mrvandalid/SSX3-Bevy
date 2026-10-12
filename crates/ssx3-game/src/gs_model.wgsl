@@ -97,7 +97,9 @@ fn env_coordinates(n_world: vec3<f32>, centre_world: vec3<f32>) -> vec2<f32> {
     let b = vec2<f32>(d.x, d.z) * inverseSqrt(d.x * d.x + d.z * d.z);
     let rx = n.x * b.y + n.y * a.x * b.x + n.z * a.y * b.x;
     let ry = n.y * a.y - n.z * a.x;
-    return vec2<f32>(rx * 0.5 + 0.5, ry * -0.5 + 0.5);
+    // The routine keeps them as 12-bit fixed point (FTOI12, truncated toward
+    // zero) for 1644 to read back (ITOF12) and multiply by Q.
+    return trunc(vec2<f32>(rx * 0.5 + 0.5, ry * -0.5 + 0.5) * 4096.0) / 4096.0;
 }
 
 @vertex

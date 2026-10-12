@@ -24,7 +24,7 @@ The retail PAL executable holds 7 programs, all loaded at pair 0. Each sits behi
 | `0x42E1B4` | 1,172 | 15 | kind 1 | |
 | `0x4306A4` | 2,005 | 7 | kind 2 | |
 | `0x4345B4` | 576 | 9 | kinds 6, 7 | |
-| `0x4357F4` | 1,985 | 13 | kind 3 | |
+| `0x4357F4` | 1,985 | 13 | kind 3 | models: entries 1102 and 1113 (the mesh's packets, first and second pass), the UV routines 369, 381, 413, 1664 and the ST rewrite 1644 (`docs/code/render.md`, *Which VU1 entry draws what*, *Models: the environment pass*); strips: 599 (`gfx_draw_strip`), 1856/1857 the board trails and the wake (below) |
 | `0x439664` | 804 | 9 | kind 4 | particles: routine 0 the emitters, routine 162 the dynamic emitters, routine 320 the tinted dynamic emitters (the slides' dust; 482 its variant for another flag) (`docs/code/scripts.md`, *Particles*, *Slides*), routine 652 the terrain's sparkles (`docs/code/render.md`, *Sparkles*) |
 | `0x43B014` | 275 | 2 | kind 5 | the falling snow: routine 0 the small flakes, routine 129 the large faint ones (`docs/code/effects.md`, *Snowfall*); its GIF tags unpacked to VU 25 and 521 after the program |
 | `0x43B934` | 488 | 17 | VU0 (`0x390DF8`, VIF0) | |
@@ -93,3 +93,14 @@ Group `0x40`: `0x30` `IADD`, `0x31` `ISUB`, `0x32` `IADDI` (imm5 in bits 10–6)
 | `0x78–0x7E` | `ESQRT`, `ERSQRT`, `ERCPR`, `WAITP`, `ESIN`, `EATAN`, `EEXP` |
 
 The usual lower NOP is `0x8000033C` (`MOVE` with no components, ps2tek's encoding).
+
+## Routines read for the effects
+
+Read 2026-10-12 from `vu-dis` listings, for the rendering rows of [deviations.md](../deviations.md).
+
+**Kind 3, pairs 1857–1916: the trails' and the wake's strip pair.** The batch's header at TOP + 1 holds (the second strip's offset in x, the section count in y, the fade step in z, the fade start in w). It copies the first strip's vertices (3 qwords each: ST/Q, RGBA as integers, XYZ) out to TOP + 219, then interleaves it with the second into TOP + 2: a₀ b₀ a₁ b₁ …, multiplying **only the alpha** (the colour qword's w: `ITOF0`, × clamp(start + k × step, 0, 1), `FTOI0`) of each pair; R, G and B pass as they are. It doubles the count in the header and branches to 599, the strip routine. So a flat pass (PRIM 4, the trails' footprint with start and step 0) draws in the last vertex's colour with alpha 0: the trails' first three passes write the frame's alpha (and Z) only through their registers, never a colour (`docs/code/render.md`, *The board trails*).
+
+**Kind 3, pairs 413–444: the environment coordinates.** Per vertex the normal (`ITOF15` of the V3-16 at positions + 2n) through the x and y columns of VU 10–12 plus VU 13's (`MULAX`/`MADDAY`/`MADDAZ`/`MADDW`), stored `FTOI12` into the UV slot; pairs 1644–1663 read the slot back (`ITOF12`), set z and w to 1 and multiply all four by the first pass's Q (the output's `+0x03` w), over the ST of the packet the first pass built.
+
+**Kind 4, pairs 652–803: the sparkles.** As [render.md](../code/render.md) (*Sparkles*); its light direction takes VU 2, which for a kind-4 state set after another kind is the guard band's clip matrix (`0x364798`).
+
