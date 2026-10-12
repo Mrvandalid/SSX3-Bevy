@@ -1902,9 +1902,18 @@ impl Tricks {
                 self.posts.push(Post::Show { id: msg::NAMED_COMBO, duration: 1.5, points: named as i32, value: 0 });
                 self.posts.push(Post::Sound(TrickSound::NamedCombo));
             }
-            // None counted for a jump ended by a handplant (`0x1190F0`).
-            repeats = if stall.is_some() { 0 } else { self.history.iter().filter(|&&h| h == *d).count() as u32 };
-            self.remember(*d);
+            // `trick_repeats` (`0x1190F0`): with a handplant (`trick+0x7C`)
+            // or an Uber grind (`+0x70`) in the sequence none are counted and
+            // the jump goes unrecorded; with the second grab field 1 or the
+            // named rotation 1 none are counted, but it is recorded.
+            if stall.is_some() || self.uber_grind.is_some() {
+                self.named.push(*d);
+            } else {
+                let [w0, w1] = d.0;
+                let counted = w1 & 0x3_F800 != 0x800 && w0 & 0xFC0_0000 != 0x40_0000;
+                repeats = if counted { self.history.iter().filter(|&&h| h == *d).count() as u32 } else { 0 };
+                self.remember(*d);
+            }
         }
         let base = self.points_so_far(self.acc);
         // The score's points by the multiplier (`0x117990`: the points
