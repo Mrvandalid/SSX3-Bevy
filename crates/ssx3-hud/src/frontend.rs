@@ -5062,6 +5062,11 @@ mod tests {
         let r = f.take_requests();
         assert!(r.contains(&Request::Card(memcard::Job::Save { bind: memcard::Bind::Profile, slot: 0 })), "{r:?}");
         assert_eq!(f.top(), Some(id::POPUP));
+        // The manager's 60 ticks of writing (0x11, 0x12), then Save
+        // complete.
+        for _ in 0..8 {
+            run(&mut f, 10, Input::default());
+        }
         run(&mut f, 1, press(true, None));
         for _ in 0..12 {
             run(&mut f, 10, Input::default());

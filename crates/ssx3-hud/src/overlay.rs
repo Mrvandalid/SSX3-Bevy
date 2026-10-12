@@ -4237,10 +4237,12 @@ mod tests {
         assert_eq!((o.stack[0].id, o.stack[0].phase), (0x13, 5));
         assert!(!o.paused());
         o.tick(&ctx, &next);
-        run(&mut o, 30);
+        // The manager's check (state 6's 60 ticks), then the save's busy
+        // message from its making the directory (0xF).
+        run(&mut o, 90);
         assert_eq!(popup(&o), Some((memcard::Buttons::None, true)));
-        // (The busy message's 60 ticks counted from its opening's end.)
-        run(&mut o, 60);
+        // (The writing's 60 ticks, 0x11 and 0x12.)
+        run(&mut o, 70);
         assert_eq!(o.requests, [Request::Card(memcard::Job::Save { bind: memcard::Bind::Settings, slot: 0 })]);
         assert_eq!(popup(&o), Some((memcard::Buttons::Continue, true)));
         o.tick(&ctx, &next);
@@ -4256,7 +4258,7 @@ mod tests {
         assert_eq!((o.stack[0].id, o.stack[0].phase), (0x12, 5));
         assert!(o.paused());
         o.tick(&ctx, &next);
-        run(&mut o, 30);
+        run(&mut o, 100);
         assert_eq!(popup(&o), Some((memcard::Buttons::YesNo, true)));
         o.tick(&ctx, &Input { dirs: [false, true, false, false], ..Input::default() });
         o.tick(&ctx, &next);
