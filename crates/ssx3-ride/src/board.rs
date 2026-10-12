@@ -4050,8 +4050,17 @@ impl Board {
             return false;
         }
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        let grinding = self.rail.is_some() && !input.jump && self.wobble.is_none();
+        let grinding = (self.rail.is_some() || self.grind_waiting()) && !input.jump && self.wobble.is_none();
         free && (grinding || (self.rail.is_none() && self.grounded && self.press != 0)) || self.riding(input)
+    }
+
+    /// Let go by the rail with the grind state still waiting on a rail
+    /// spin's marker 0 (`0x132770` returns 0): this step the grind state
+    /// goes on past its leave to its jump, Uber check, boost, balance,
+    /// reaction and glances (`state_grind`), as on the rail.
+    pub fn grind_waiting(&self) -> bool {
+        self.rail.is_none() && !self.grounded && !self.crouch_air && !self.falling
+            && self.rail_off.is_some_and(|(_, spin)| spin.is_some_and(|(anim, t)| t < f32::from(crate::trick::RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0))
     }
 
     /// Whether the rider is in the riding state now, as a step's parts

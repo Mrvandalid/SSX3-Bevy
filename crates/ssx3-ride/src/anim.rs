@@ -1446,7 +1446,7 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
     let c = &mut anim.clips;
     let charging = (b.grounded || b.rail.is_some()) && b.charge > 0.0 || b.crouch_air;
     let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;
-    let calling = b.finish.map_or_else(|| riding || b.rail.is_some() && !charging && tricks.uber_grind.is_none(), |f| f.phase == 2);
+    let calling = b.finish.map_or_else(|| riding || (b.rail.is_some() || b.grind_waiting()) && !charging && tricks.uber_grind.is_none(), |f| f.phase == 2);
     let flourish = !c.empty && c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
     // Rail catches (IDs 0x44–0x46) are category 10 too. Only the
     // active instance suppresses a reaction, not a catch fading beneath it.

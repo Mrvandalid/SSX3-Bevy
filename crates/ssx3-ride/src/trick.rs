@@ -843,7 +843,7 @@ const PRESS_ACC: f32 = 0.01;
 
 /// The rail spins' anims 0x31–0x36: frames and marker 0's frame (clips
 /// 219–224).
-const RAIL_SPIN_FRAMES: [(u16, u16); 6] = [(20, 11), (20, 11), (20, 9), (22, 9), (20, 11), (20, 8)];
+pub(crate) const RAIL_SPIN_FRAMES: [(u16, u16); 6] = [(20, 11), (20, 11), (20, 9), (22, 9), (20, 11), (20, 8)];
 
 /// A rail spin anim's clip in `basic.afl`.
 pub fn rail_spin_clip(anim: u16) -> usize {
