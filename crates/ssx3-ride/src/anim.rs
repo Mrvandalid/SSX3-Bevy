@@ -1560,7 +1560,13 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             // A stall (state 0xB): its anim by phase, the held one posed by
             // the balance (`crate::stall`).
             let (id, clip, t) = s.anim();
-            c.drive(0xA_0000 | (u32::from(id) << 9) | clip as u32, clip, t, None, 0.23);
+            let key = 0xA_0000 | (u32::from(id) << 9) | clip as u32;
+            // A turning anim's start (`stall_play_anim`): what plays turns
+            // back by π in its roots, as the rider has turned round.
+            if s.turns() && c.current.driven != Some(key) {
+                c.transform_roots(Root { offset: Vec3::ZERO, rot: Quat::from_rotation_z(-std::f32::consts::PI) });
+            }
+            c.drive(key, clip, t, None, 0.23);
         } else {
             match (tricks.anim, tricks.air_anim, b.crash, b.rail, press, tricks.uber_grind) {
                 // Down: the crash state's anim (`crate::crash`).

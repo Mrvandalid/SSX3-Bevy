@@ -215,14 +215,26 @@ impl Stall {
         (id, clip, self.anim_time.min(length(frames)))
     }
 
-    /// Plays phase `phase`'s anim (`0x132FB8`), turning the rider round for
-    /// the anims that need it.
+    /// Plays phase `phase`'s anim (`stall_play_anim`, `0x132FB8`): for
+    /// the anims that need it the rider turns half a turn about its up
+    /// (the rotation premultiplied by the pure quaternion of `+0x1C0`), and
+    /// the anims playing turn back by π in their roots (`anim_turn_roots`,
+    /// done where the anim is started, [`Stall::turns`]), so the rider
+    /// drawn stays as it was until the new anim takes over.
     fn play(&mut self, phase: u8, board: &mut Board) {
         self.phase = phase;
         (self.anim_time, self.rate) = (0.0, 1.0);
-        if ANIMS[usize::from(phase - 1)][usize::from(self.backwards)].1 {
-            board.heading = -board.heading;
+        if self.turns() {
+            let up = board.normal.normalize_or(Vec3::Z);
+            board.heading = up * (2.0 * board.heading.dot(up)) - board.heading;
         }
+    }
+
+    /// Whether the phase's anim turned the rider round as it started
+    /// ([`Stall::play`]): the anim's start turns the anims playing by π
+    /// about their roots' Z (`anim_turn_roots(gp−0x7548)`).
+    pub fn turns(&self) -> bool {
+        ANIMS[usize::from(self.phase - 1)][usize::from(self.backwards)].1
     }
 
     /// The arc's step (`0x1391A8`): eased out to the spot, turning at a
