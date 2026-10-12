@@ -1635,6 +1635,10 @@ fn align(e: &Element, pos: [f32; 2], size: [f32; 2]) -> [f32; 2] {
 #[derive(Debug, Default)]
 pub struct Output {
     pub items: Vec<Item>,
+    /// Where the movie player's picture is drawn among them: the items
+    /// drawn before it (`cFEStateVideoPlayer`'s draw, `0x1D24B0`, shows the
+    /// frame before its own screens; none when no player state is drawn).
+    pub movie: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

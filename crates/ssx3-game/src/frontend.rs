@@ -741,5 +741,8 @@ fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mu
         let ctx = ui::Ctx { lui: &fe.lui, strings: &fe.strings, fonts: [&fe.fonts[0], &fe.fonts[1]] };
         fe.fe.draw(&ctx, &mut out);
     }
+    if let (Some(v), Some(before)) = (&fe.video, out.movie) {
+        v.order(&mut commands, before);
+    }
     fe.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials);
 }

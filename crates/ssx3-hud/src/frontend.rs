@@ -983,6 +983,11 @@ impl Frontend {
                 if let (Kind::Credits(c), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
                     c.draw(ctx, screen, out);
                 }
+                // The movie player's picture (`0x1D24B0`: `movie_player_draw`
+                // before `uistate_draw`).
+                if matches!(s.kind, Kind::Video(_)) {
+                    out.movie = Some(out.items.len());
+                }
                 for screen in &mut s.screens {
                     if screen.elements[0].is(flag::VISIBLE) {
                         screen.draw(ctx, out);

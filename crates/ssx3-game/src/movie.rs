@@ -240,6 +240,10 @@ impl Source for MovieDecoder {
     }
 }
 
+/// The render layer the video texture draws at (`movie_params_default`'s
+/// 0x1F).
+const MOVIE_LAYER: f32 = 31.0;
+
 /// The marker on the movie's picture.
 /// A movie's picture, and the screen mode held while it plays (none: the
 /// options').
@@ -414,6 +418,18 @@ impl Movie {
     /// (`nis_video_play` sets 0 and its close puts the options' back).
     pub fn hold_screen_mode(&self, commands: &mut Commands, mode: u32) {
         commands.entity(self.sprite).insert(MovieSprite(Some(mode)));
+    }
+
+    /// The picture in the UI's draw order, `before` items drawn under it
+    /// (`ui::Output::movie`): the video texture draws at render layer 31
+    /// (`vidtex_draw` `0x2543A8` sets the state's layer from the texture's
+    /// `+0x3C`, `vidtex_init`'s last argument: the player's parameters'
+    /// `+0x1C`, which `movie_params_default` `0x252D58` makes 0x1F and the
+    /// front end's player, `fe_movie_new`, keeps), so the canvas's layer-31
+    /// items drawn after it (`crate::canvas`: z = layer + order × 1e-5) go
+    /// over it and every other under it.
+    pub fn order(&self, commands: &mut Commands, before: usize) {
+        commands.entity(self.sprite).insert(Transform::from_xyz(0.0, 0.0, MOVIE_LAYER + (before as f32 - 0.5) * 1e-5));
     }
 
     /// The player stopped and destroyed (`0x252DE0(…, 3)`): the audio cut,
