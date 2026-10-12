@@ -59,7 +59,10 @@ fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 #[test]
 fn float_constants_are_the_games() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let Ok(exe) = std::fs::read(root.join("../../extracted/SLES_516.97")) else { return };
+    // The checkout `SSX3_ROOT` names (a worktree has no `extracted/`), else
+    // this one.
+    let data = std::env::var_os("SSX3_ROOT").map_or_else(|| root.join("../.."), std::path::PathBuf::from);
+    let Ok(exe) = std::fs::read(data.join("extracted/SLES_516.97")) else { return };
     let words = game_words(&exe);
     let mut files = Vec::new();
     sources(&root.join("src"), &mut files);
