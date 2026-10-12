@@ -1104,6 +1104,13 @@ impl AudioFrame {
         })
     }
 
+    /// The frames drawn since the race was made, as the main loop of a
+    /// console that keeps up draws them (the frame swap's count,
+    /// `gfx+0x5A74`, raised by `0x382630`, counts from boot).
+    pub fn frames(&self) -> u64 {
+        self.count
+    }
+
     /// Whether the last frame ran the voice manager's tick
     /// (`voice_manager_tick` `0x2AB4C8`: its dt 0 while the manager is
     /// paused, `+0x8E8`, and `voice_tick` `0x2AB3D8` does nothing unless

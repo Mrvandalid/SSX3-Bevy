@@ -1929,15 +1929,18 @@ pub(crate) fn sway_matrices(t: f32) -> [Mat4; 8] {
 /// is drawn through its sway matrix, premultiplied (S × M), only while a
 /// cinematic plays (`gfx+0xA4`, the player's view record, set from
 /// `fx_set_nis_playing`); in play nothing sways. The frame count is the
-/// race's ticks (`docs/deviations.md`).
-fn sway_plants(ride: Option<Res<crate::ride::Ride>>, mut plants: Query<(&Sways, &mut Transform)>, mut swaying: Local<bool>) {
+/// frames shown (`gfx+0x5A74`, raised by the frame swap `0x382630`): the
+/// frames drawn as a console that keeps up draws them, 5 in 6 ticks
+/// (`crate::audio::AudioFrame::frames`), counted from the race's making
+/// where the game's count from boot (`docs/deviations.md`).
+fn sway_plants(ride: Option<Res<crate::ride::Ride>>, frame: Option<Res<crate::audio::AudioFrame>>, mut plants: Query<(&Sways, &mut Transform)>, mut swaying: Local<bool>) {
     let playing = ride.as_ref().is_some_and(|r| r.cine.nis.playing);
     if !playing && !*swaying {
         return;
     }
     *swaying = playing;
     let (axes, axes_inv) = (axes(), axes().inverse());
-    let sways = playing.then(|| sway_matrices(ride.as_ref().map_or(0, |r| r.race.tick) as f32));
+    let sways = playing.then(|| sway_matrices(frame.as_ref().map_or(0, |f| f.frames()) as f32));
     for (p, mut t) in &mut plants {
         let m = sways.map_or(p.rest, |s| p.rest * s[p.k]);
         *t = Transform::from_matrix(axes * m * axes_inv);
