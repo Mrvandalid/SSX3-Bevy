@@ -2509,21 +2509,20 @@ impl Runtime {
     }
 
     /// Where a MeshAnim's pieces start (`meshanim_new` `0x351608`, its
-    /// parameters 13 and 14): with another instance of this location that
-    /// has an object, that object's posed matrices when it has them (vtable
-    /// `+0xD4`, `+0xDC`: an animated one), or the model's objects under its
-    /// posed object `object`; else the model's objects under that object's
-    /// matrix (`+0xC4`: its motion modifier's, else its instance's).
-    /// Otherwise (and always from native 13, which passes no old object)
-    /// under the instance's own matrix.
-    fn mesh_anim_start(&self, other: i32, object: i32) -> MeshStart {
-        if other == -1 {
+    /// parameters 13 and 14): the object of another instance of this
+    /// location named by 13 if it has one, else the instance's own object
+    /// it replaces (`object_make_check` `0x2FAB60` hands it over; native
+    /// 13 passes none when there is none): that object's posed matrices
+    /// when it has them (vtable `+0xD4`, `+0xDC`: an animated one), or the
+    /// model's objects under its posed object `object`; else the model's
+    /// objects under that object's matrix (`+0xC4`: its motion modifier's,
+    /// else its instance's). With no object, under the instance's own
+    /// matrix.
+    fn mesh_anim_start(&self, id: u32, other: i32, object: i32) -> MeshStart {
+        let named = (other != -1).then(|| object_id(other as u32)).filter(|&(loc, o)| loc == self.location && self.index.contains_key(&o) && self.has_object(o)).map(|(_, o)| o);
+        let Some(o) = named.or_else(|| self.has_object(id).then_some(id)) else {
             return MeshStart::Own;
-        }
-        let (loc, o) = object_id(other as u32);
-        if loc != self.location || !self.index.contains_key(&o) || !self.has_object(o) {
-            return MeshStart::Own;
-        }
+        };
         if self.anim_time(o).is_some()
             && let Some(poses) = self.poses(o)
         {
@@ -2909,7 +2908,7 @@ impl Host for Runtime {
                     if self.toucher.is_some() {
                         added += self.touch.dir * self.touch.speed.abs() * f(&p, 3);
                     }
-                    let worlds: Vec<Mat4> = match self.mesh_anim_start(i(&p, 13), i(&p, 14)) {
+                    let worlds: Vec<Mat4> = match self.mesh_anim_start(id, i(&p, 13), i(&p, 14)) {
                         MeshStart::Posed(poses) => (0..objects.len()).map(|n| poses.get(n).copied().unwrap_or(m)).collect(),
                         MeshStart::Under(base) => objects.iter().map(|o| base * *o).collect(),
                         MeshStart::Own => objects.iter().map(|o| m * *o).collect(),
@@ -4073,6 +4072,13 @@ mod tests {
         rt.native(13, &args);
         assert_eq!(rt.mesh_anims[&0].pieces[0].vel, Vec3::ZERO);
         assert_eq!(rt.mesh_anims[&0].pieces[0].pos, Vec3::new(100.0, 0.0, 0.0));
+
+        // Without 13, the object it replaces: here one held moved.
+        let mut rt = runtime(1);
+        rt.put_object(0, ObjectKind::Object);
+        rt.holds.insert(0, Mat4::from_translation(Vec3::new(0.0, 50.0, 0.0)));
+        rt.native(13, &still(on(0)));
+        assert_eq!(rt.mesh_anims[&0].pieces[0].pos, Vec3::new(0.0, 50.0, 0.0));
     }
 
     /// `object_new`: an Object with parameter 1 makes its instance collide
