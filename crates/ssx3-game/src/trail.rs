@@ -6,15 +6,15 @@
 //! 1. the footprint between the crests marked in the frame's alpha, cleared
 //!    everywhere (ZTST ALWAYS) then set where it passes the depth test
 //!    (GEQUAL, FBA);
-//! 2. the depth reset to the far plane where it was set (the write through
-//!    the Z buffer's 24-bit colour view under DATE), so the groove, below the
-//!    snow's surface, shows;
-//! 3. the five faces, `btrl` MODULATEd by the vertex colour, blended
-//!    (Cs − Cd) × As + Cd, depth tested GEQUAL without writing it.
-//!
-//! The "fixup layer" pass that follows (the footprint again where the alpha
-//! stayed clear) draws nothing the faces left: it needs the depth test the
-//! first marks failed.
+//! 2. the depth reset to the far plane where it was set (Z 0 under DATE),
+//!    the marks cleared with it, so the groove, below the snow's surface,
+//!    shows;
+//! 3. the five faces, each pair of strips for every trail in turn, `btrl`
+//!    MODULATEd by the vertex colour, blended (Cs − Cd) × As + Cd, depth
+//!    tested GEQUAL and written (the third pass left Z writes on), marking
+//!    where they draw (FBA);
+//! 4. the "fixup layer": the footprint textured where no face drew (DATE)
+//!    and it passes GEQUAL, writing its depth.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::core_3d::{CORE_3D_DEPTH_FORMAT, main_transparent_pass_3d};
@@ -225,7 +225,8 @@ fn bytes(floats: &[f32]) -> Vec<u8> {
     floats.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
-/// This frame's trails as triangle lists: the footprints, then the faces.
+/// This frame's trails as triangle lists: the footprints, then the faces
+/// (each pair of strips for every trail, `trails_draw_pair_each`).
 #[derive(Resource, Default)]
 struct ExtractedTrails {
     vertices: Vec<TrailVertex>,
@@ -255,8 +256,8 @@ fn extract_trails(trails: Extract<Res<Trails>>, art: Extract<Option<Res<TrailArt
         strip_pair(t, FOOTPRINT, start, n, &mut out.vertices);
     }
     out.footprint = out.vertices.len() as u32;
-    for &(t, start, n) in &drawn {
-        for face in FACES {
+    for face in FACES {
+        for &(t, start, n) in &drawn {
             strip_pair(t, face, start, n, &mut out.vertices);
         }
     }
@@ -271,12 +272,10 @@ enum Pass {
     Mark,
     /// The depth to the far plane where marked.
     Punch,
-    /// The faces.
+    /// The faces, writing their depth and marking where they draw.
     Faces,
-    /// The faces' depth, written where they pass GEQUAL, so that the fog
-    /// takes the ground's depth there and not the punched far plane's
-    /// (`docs/deviations.md`, *Board trails*).
-    Depth,
+    /// The footprint textured where no face drew.
+    Fixup,
 }
 
 #[derive(Resource)]
@@ -314,14 +313,27 @@ impl SpecializedRenderPipeline for TrailPipeline {
             Pass::Clear => ("clear", CompareFunction::Always, false, vec![Some(ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: ColorWrites::ALL })], None),
             Pass::Mark => ("mark", CompareFunction::GreaterEqual, false, vec![Some(ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: ColorWrites::ALL })], None),
             Pass::Punch => ("punch", CompareFunction::Always, true, Vec::new(), Some(self.mask_layout.clone())),
-            Pass::Faces => ("face", CompareFunction::GreaterEqual, false, vec![Some(ColorTargetState { format: key.format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })], Some(self.texture_layout.clone())),
-            Pass::Depth => ("", CompareFunction::GreaterEqual, true, Vec::new(), None),
+            Pass::Faces => (
+                "face",
+                CompareFunction::GreaterEqual,
+                true,
+                vec![
+                    Some(ColorTargetState { format: key.format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL }),
+                    Some(ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: ColorWrites::ALL }),
+                ],
+                Some(self.texture_layout.clone()),
+            ),
+            Pass::Fixup => ("fixup", CompareFunction::GreaterEqual, true, vec![Some(ColorTargetState { format: key.format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })], Some(self.texture_layout.clone())),
         };
         let mut layout = vec![self.view_layout.clone()];
         layout.extend(extra);
+        if key.pass == Pass::Fixup {
+            layout.push(self.mask_layout.clone());
+        }
         let shader_defs: Vec<bevy::shader::ShaderDefVal> = match key.pass {
             Pass::Punch => vec!["PUNCH".into()],
             Pass::Faces => vec!["FACE".into()],
+            Pass::Fixup => vec!["FACE".into(), "FIXUP".into()],
             _ => Vec::new(),
         };
         RenderPipelineDescriptor {
@@ -341,7 +353,7 @@ impl SpecializedRenderPipeline for TrailPipeline {
                 }],
                 shader_defs: shader_defs.clone(),
             },
-            fragment: (key.pass != Pass::Depth).then(|| FragmentState { shader: self.shader.clone(), entry_point: Some(entry.into()), targets, shader_defs }),
+            fragment: Some(FragmentState { shader: self.shader.clone(), entry_point: Some(entry.into()), targets, shader_defs }),
             primitive: PrimitiveState { cull_mode: None, ..default() },
             depth_stencil: Some(DepthStencilState { format: CORE_3D_DEPTH_FORMAT, depth_write_enabled: Some(write), depth_compare: Some(compare), stencil: StencilState::default(), bias: DepthBiasState::default() }),
             multisample: MultisampleState { count: key.samples, ..default() },
@@ -361,7 +373,7 @@ const MASK_FORMAT: TextureFormat = TextureFormat::R8Unorm;
 
 fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<TrailPipeline>>, pipeline: Res<TrailPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
     for (entity, view, msaa) in &views {
-        let ids = [Pass::Clear, Pass::Mark, Pass::Punch, Pass::Faces, Pass::Depth].map(|pass| pipelines.specialize(&pipeline_cache, &pipeline, TrailKey { pass, format: view.target_format, samples: msaa.samples() }));
+        let ids = [Pass::Clear, Pass::Mark, Pass::Punch, Pass::Faces, Pass::Fixup].map(|pass| pipelines.specialize(&pipeline_cache, &pipeline, TrailKey { pass, format: view.target_format, samples: msaa.samples() }));
         commands.entity(entity).insert(TrailPipelines(ids));
     }
 }
@@ -376,7 +388,7 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
     }
     let (extracted, target, depth, ids, camera, msaa) = view.into_inner();
     let get = |k: usize| pipeline_cache.get_render_pipeline(ids.0[k]);
-    let (Some(clear), Some(mark), Some(punch), Some(faces), Some(face_depth)) = (get(0), get(1), get(2), get(3), get(4)) else { return };
+    let (Some(clear), Some(mark), Some(punch), Some(faces), Some(fixup)) = (get(0), get(1), get(2), get(3), get(4)) else { return };
     let Some(texture) = trails.texture.and_then(|id| images.get(id)) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
@@ -401,14 +413,25 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
             },
         )
     };
+    // Two: the second pass's marks, and the faces' (FBA in the fourth),
+    // which start clear (the third pass clears the marks it reads).
     let mask = mask_texture(1, "trail_mask");
+    let drawn = mask_texture(1, "trail_drawn");
     let sampled = (msaa.samples() > 1).then(|| mask_texture(msaa.samples(), "trail_mask_sampled"));
-    let mask_group = device.create_bind_group(Some("trail_mask"), &pipeline_cache.get_bind_group_layout(&trail_pipeline.mask_layout), &BindGroupEntries::single(&mask.default_view));
-    let mask_ops = bevy::render::render_resource::Operations { load: bevy::render::render_resource::LoadOp::Clear(Default::default()), store: StoreOp::Store };
-    let mask_attachment = match &sampled {
-        Some(s) => bevy::render::render_resource::RenderPassColorAttachment { view: &s.default_view, depth_slice: None, resolve_target: Some(&mask.default_view), ops: mask_ops },
-        None => bevy::render::render_resource::RenderPassColorAttachment { view: &mask.default_view, depth_slice: None, resolve_target: None, ops: mask_ops },
-    };
+    let layout = pipeline_cache.get_bind_group_layout(&trail_pipeline.mask_layout);
+    let mask_group = device.create_bind_group(Some("trail_mask"), &layout, &BindGroupEntries::single(&mask.default_view));
+    let drawn_group = device.create_bind_group(Some("trail_drawn"), &layout, &BindGroupEntries::single(&drawn.default_view));
+    fn attachment<'a>(
+        sampled: &'a Option<bevy::render::texture::CachedTexture>,
+        resolved: &'a bevy::render::texture::CachedTexture,
+    ) -> bevy::render::render_resource::RenderPassColorAttachment<'a> {
+        let ops = bevy::render::render_resource::Operations { load: bevy::render::render_resource::LoadOp::Clear(Default::default()), store: StoreOp::Store };
+        match sampled {
+            Some(s) => bevy::render::render_resource::RenderPassColorAttachment { view: &s.default_view, depth_slice: None, resolve_target: Some(&resolved.default_view), ops },
+            None => bevy::render::render_resource::RenderPassColorAttachment { view: &resolved.default_view, depth_slice: None, resolve_target: None, ops },
+        }
+    }
+    let mask_attachment = attachment(&sampled, &mask);
     let texture_group =
         device.create_bind_group(Some("trail_texture"), &pipeline_cache.get_bind_group_layout(&trail_pipeline.texture_layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler)));
     let (footprint, all) = (0..trails.footprint, 0..trails.vertices.len() as u32);
@@ -435,12 +458,12 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
         pass.set_bind_group(0, &view_group, &[]);
         pass.set_bind_group(1, &mask_group, &[]);
         pass.set_render_pipeline(punch);
-        pass.draw(footprint, 0..1);
+        pass.draw(footprint.clone(), 0..1);
     }
     {
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("trail_faces"),
-            color_attachments: &[Some(target.get_color_attachment())],
+            color_attachments: &[Some(target.get_color_attachment()), Some(attachment(&sampled, &drawn))],
             depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
             ..default()
         });
@@ -452,11 +475,19 @@ fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pi
         pass.draw(trails.footprint..all.end, 0..1);
     }
     {
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("trail_depth"), color_attachments: &[], depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)), ..default() });
+        // The fixup layer, with the "Draw Fixup Layer" switch (gp+0x14F4, on).
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("trail_fixup"),
+            color_attachments: &[Some(target.get_color_attachment())],
+            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+            ..default()
+        });
         crate::views::set_viewport(&mut pass, camera);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_bind_group(0, &view_group, &[]);
-        pass.set_render_pipeline(face_depth);
-        pass.draw(trails.footprint..all.end, 0..1);
+        pass.set_bind_group(1, &texture_group, &[]);
+        pass.set_bind_group(2, &drawn_group, &[]);
+        pass.set_render_pipeline(fixup);
+        pass.draw(footprint, 0..1);
     }
 }

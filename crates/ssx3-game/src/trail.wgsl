@@ -1,6 +1,7 @@
 // The board trails (`trail.rs`; docs/code/effects.md, "The board's track"):
 // the footprint marked in the frame's alpha, the depth reset where marked,
-// then the faces, btrl MODULATEd by the vertex colour and blended.
+// then the faces, btrl MODULATEd by the vertex colour and blended, then the
+// footprint where no face drew.
 
 @group(0) @binding(0) var<uniform> clip_from_world: mat4x4<f32>;
 
@@ -71,14 +72,40 @@ fn punch(in: Out) -> @builtin(frag_depth) f32 {
 
 // MODULATE: (T * C) >> 7 per channel, at most 255; blended
 // (Cs - Cd) * As + Cd with As read as 0x80 = 1.0.
-@fragment
-fn face(in: Out) -> @location(0) vec4<f32> {
-    if (in.past_far > 0.0) {
-        discard;
-    }
+fn modulate(in: Out) -> vec4<f32> {
     let t = round(textureSample(trail_texture, trail_sampler, in.uv) * 255.0);
     let rgb = min(floor(t.rgb * in.colour.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * in.colour.a / 128.0), 255.0);
     return vec4<f32>((rgb / 255.0), a / 128.0);
 }
+
+struct FaceOut {
+    @location(0) colour: vec4<f32>,
+    // FBA 1: the frame's alpha marked wherever a face draws.
+    @location(1) drawn: vec4<f32>,
+}
+
+@fragment
+fn face(in: Out) -> FaceOut {
+    if (in.past_far > 0.0) {
+        discard;
+    }
+    var out: FaceOut;
+    out.colour = modulate(in);
+    out.drawn = vec4<f32>(1.0);
+    return out;
+}
+
+#ifdef FIXUP
+@group(2) @binding(0) var drawn: texture_2d<f32>;
+
+// The footprint where no face drew (DATE, DATM 0).
+@fragment
+fn fixup(in: Out) -> @location(0) vec4<f32> {
+    if (in.past_far > 0.0 || textureLoad(drawn, vec2<i32>(in.position.xy), 0).r > 0.5) {
+        discard;
+    }
+    return modulate(in);
+}
+#endif
 #endif
