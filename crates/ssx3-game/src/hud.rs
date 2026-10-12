@@ -1404,9 +1404,14 @@ pub fn tick(
                     }
                 }
                 // The cue lists' music, audio and sounds (none in a Quick
-                // Play race's intro) aren't played; nor the music's cue as a
-                // movie is dropped (`docs/deviations.md`, *Movies*).
-                ssx3_ride::nis::Output::Music(_) | ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) | ssx3_ride::nis::Output::MusicCue(_) => {}
+                // Play race's intro) aren't played.
+                ssx3_ride::nis::Output::Music(_) | ssx3_ride::nis::Output::Audio(_) | ssx3_ride::nis::Output::Sound(_) => {}
+                // The music's cue as a movie is dropped (`music_cue`).
+                ssx3_ride::nis::Output::MusicCue(n) => {
+                    if let Some(m) = music.as_deref_mut() {
+                        m.calls.push(crate::race_music::MusicCall::Cue(n));
+                    }
+                }
                 // The video player's: played by `crate::nis::movie_tick`,
                 // its game-state kind 10 pushed while it plays.
                 ssx3_ride::nis::Output::Movie(call) => {

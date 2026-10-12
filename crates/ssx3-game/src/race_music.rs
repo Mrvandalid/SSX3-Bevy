@@ -303,6 +303,9 @@ pub enum MusicCall {
     /// play-back with its cameras began, or ended.
     ReplayStart,
     ReplayStop,
+    /// `music_cue` (the listener's `+0x24`): the cinematics' movie as it is
+    /// dropped (`nis_player_pop`: its record's cue once ended, else 0).
+    Cue(i32),
 }
 
 /// The music's view of a World Circuit event (`newrace_event_record`'s id,
@@ -719,6 +722,7 @@ pub(crate) fn tick(
             }
             MusicCall::ReplayStart => music.replay_start(&mut timers.table),
             MusicCall::ReplayStop => music.replay_stop(&mut io),
+            MusicCall::Cue(n) => music.cue(n),
         }
     }
     // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.
