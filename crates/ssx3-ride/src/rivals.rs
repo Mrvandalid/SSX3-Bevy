@@ -86,13 +86,16 @@ impl Relations {
     /// one that crashes); its level is the points ÷ 5, and when that rises
     /// the relation caps it: a friend at 2 (10 points), a neutral rider past
     /// 3 becomes a rival at 2 (10), relation 2 between 1 and 3 (5, 15), a
-    /// rival between 1 and 4 (5, 20).
-    pub fn tally(&mut self, hitter: (usize, usize), knocked: usize, kind: u8) {
+    /// rival between 1 and 4 (5, 20). Gives the points before the caps when
+    /// the level rose (what `msg_aggression` is told for player 1's
+    /// rider).
+    pub fn tally(&mut self, hitter: (usize, usize), knocked: usize, kind: u8) -> Option<i32> {
         let r = &mut self.banks[hitter.0][hitter.1][knocked];
         let mut points = i32::from(r.points) + [1, 2, 4, 6][usize::from(kind.min(3))];
         let mut level = points / 5;
         let mut relation = r.relation;
-        if i32::from(r.level) < level {
+        let rose = (i32::from(r.level) < level).then_some(points);
+        if rose.is_some() {
             match relation {
                 1 if level > 3 => (level, points, relation) = (2, 10, 3),
                 0 if level > 2 => (level, points) = (2, 10),
@@ -103,6 +106,7 @@ impl Relations {
             }
         }
         *r = Rivalry { relation, level: level as i8, points: points as i8 };
+        rose
     }
 
     /// `aggression_decay` (`0x155EC8`, as an event is set up outside World
@@ -111,10 +115,14 @@ impl Relations {
     /// caps: a neutral past 3 becomes a rival at 2 (10 points), a friend
     /// past 2 stays at 2 (10), relation 2 at least 1 and past 3 at 3 (15),
     /// a rival down to 0 turns neutral at 3 (15) and past 4 stays at 4 (20).
-    pub fn decay(&mut self, riders: &[(usize, usize)]) {
+    /// Gives each record's character and its points before the caps, in
+    /// the walk's order (what `msg_aggression` is told in World Circuit).
+    pub fn decay(&mut self, riders: &[(usize, usize)]) -> Vec<(usize, i32)> {
+        let mut told = Vec::new();
         for &(bank, c) in riders {
-            for r in self.banks[bank][c].iter_mut() {
+            for (other, r) in self.banks[bank][c].iter_mut().enumerate() {
                 let mut points = (i32::from(r.points) - 3).max(0);
+                told.push((other, points));
                 let mut level = points / 5;
                 let mut relation = r.relation;
                 match relation {
@@ -129,6 +137,7 @@ impl Relations {
                 *r = Rivalry { relation, level: level as i8, points: points as i8 };
             }
         }
+        told
     }
 }
 

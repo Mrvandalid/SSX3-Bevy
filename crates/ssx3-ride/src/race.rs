@@ -274,6 +274,10 @@ pub struct RaceEvents {
     pub steps: Vec<(usize, crate::board::Events)>,
     /// Knocks between riders that took (bumps and punches).
     pub knocks: Vec<crate::rivals::Knocked>,
+    /// `aggression_tally`'s calls of `msg_aggression` (`0x1E2A50`): racer
+    /// 0's record about a knocked rider risen a level, its character and
+    /// points (sent in World Circuit, the caller's).
+    pub aggression: Vec<(usize, i32)>,
     /// Places changed (`rider_places`): racer index, its place before and
     /// now (0 first).
     pub places: Vec<(usize, usize, usize)>,
@@ -559,8 +563,9 @@ impl Race {
     /// `aggression_decay` (`0x155EC8`) for the riders in the race: as an
     /// event is set up outside World Circuit, and in races once the
     /// players have stopped past the line (`gamestate_finish_tick`).
-    pub fn decay_rivalries(&mut self) {
-        self.relations.decay(&self.racers.iter().map(|r| (bank(r), r.board.character)).collect::<Vec<_>>());
+    /// Gives what `msg_aggression` is told ([`crate::rivals::Relations::decay`]).
+    pub fn decay_rivalries(&mut self) -> Vec<(usize, i32)> {
+        self.relations.decay(&self.racers.iter().map(|r| (bank(r), r.board.character)).collect::<Vec<_>>())
     }
 
     /// A reset the world's scripts ask for (native 27 kind 5: a reset
@@ -1160,7 +1165,12 @@ impl Race {
                 for kn in &knocks {
                     let hitter = (bank(&self.racers[kn.by]), self.racers[kn.by].board.character);
                     let kind = u8::from(kn.crashed) + 2 * u8::from(kn.punch);
-                    self.relations.tally(hitter, self.racers[kn.rider].board.character, kind);
+                    let knocked = self.racers[kn.rider].board.character;
+                    if let Some(points) = self.relations.tally(hitter, knocked, kind)
+                        && kn.by == 0
+                    {
+                        ev.aggression.push((knocked, points));
+                    }
                 }
                 ev.knocks.extend(knocks);
                 note(&mut self.draws, tick, k, "contact", before, self.rand);

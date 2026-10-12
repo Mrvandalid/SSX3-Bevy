@@ -598,6 +598,20 @@ impl Career {
         }
     }
 
+    /// `msg_aggression` (`0x1E2A50`) for each (character, points) the
+    /// rivalries told (`aggression_tally`, `aggression_decay`), on the
+    /// player's character's messages ([`ssx3_save::Profile::mail_aggression`]).
+    pub fn aggression_messages(&mut self, name: &str, character: usize, told: &[(usize, i32)], draw: &mut dyn FnMut() -> u32) {
+        if told.is_empty() {
+            return;
+        }
+        if let Some(p) = self.profile(name) {
+            for &(other, points) in told {
+                p.mail_aggression(character.min(9), other, points, draw);
+            }
+        }
+    }
+
     /// A big challenge completed (`0x10F2D8`): its money paid
     /// (`trick_reward(4, …)` → `msg_earnings_pass`, `reward_pay_rider`) and
     /// `reward_challenge_done` for the race's peak.

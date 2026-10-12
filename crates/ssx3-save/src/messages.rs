@@ -279,6 +279,33 @@ impl Profile {
         });
     }
 
+    /// `msg_aggression` (`0x1E2A50`, from `aggression_tally` for player 1's
+    /// rider and `aggression_decay`, in World Circuit, outside a replay's
+    /// play-back) on the player's character `c`: about another character
+    /// (`other`, not `c`) its kind's flag (`0x1E2B80`: kind 0xC + character,
+    /// 0x3D past 9) clear, a draw of `rand_clock`, and with the points past
+    /// (draw & 7) + 15 one of the kind's messages by a second draw, the flag
+    /// set; the flag set and the points below 5, it is cleared.
+    pub fn mail_aggression(&mut self, c: usize, other: usize, points: i32, draw: &mut dyn FnMut() -> u32) {
+        if other == c {
+            return;
+        }
+        let kind = if other < 10 { 0xC + other } else { 0x3D };
+        self.with_mail(c, |_, m| {
+            if !m.flag(kind as u32) {
+                if ((draw() & 7) + 15) as i32 >= points {
+                    return;
+                }
+                let n = u32::from(KINDS[kind.min(KINDS.len() - 1)].count).max(1);
+                let id = first(kind) as u32 + draw() % n;
+                m.add(id, 0, draw);
+                m.set_flag(kind as u32, true);
+            } else if points < 5 {
+                m.set_flag(kind as u32, false);
+            }
+        });
+    }
+
     /// `msg_earnings_pass` (`0x1E37A8`, from `trick_reward` before its pay,
     /// for player 0): with peak 2 shut (the flags' bit 12) and the lifetime
     /// earnings plus `amount` at or past peak 1's earnings goal

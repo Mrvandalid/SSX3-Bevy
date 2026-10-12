@@ -688,6 +688,11 @@ pub fn tick(
     let mut meter = None;
     let you = ride.race.racers.first().map_or(4, |r| r.board.character);
     let player_name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
+    // `aggression_tally`'s `msg_aggression` (the setup's mode 0, World
+    // Circuit; not while a replay plays back).
+    if hud.flow.overlays.info.mode == 0 && !replaying {
+        career.aggression_messages(&player_name, you, &ride.last.aggression, &mut || clock.draw());
+    }
     if let Some(t) = &mut ride.trick {
         for &k in &finished {
             let (score, dnf) = scores[k];
@@ -1142,7 +1147,15 @@ pub fn tick(
             // reset and the countdown's enter reset it too).
             ssx3_hud::flow::Event::Countdown => hud.replay_events.push(e),
             ssx3_hud::flow::Event::ReplayEnd | ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons | ssx3_hud::flow::Event::ReplaySave => hud.replay_events.push(e),
-            ssx3_hud::flow::Event::Decay => ride.race.decay_rivalries(),
+            // In World Circuit each record's points told to
+            // `msg_aggression`.
+            ssx3_hud::flow::Event::Decay => {
+                let told = ride.race.decay_rivalries();
+                if hud.flow.overlays.info.mode == 0 && !replaying {
+                    let you = ride.race.racers.first().map_or(0, |r| r.board.character);
+                    career.aggression_messages(&player_name, you, &told, &mut || clock.draw());
+                }
+            }
             // Leaving the race (`race_leave`): the race taken down and the
             // front end entered again through PreFELoad and FELoad
             // (`crate::loadscreen`, `crate::mode`, `crate::frontend`).

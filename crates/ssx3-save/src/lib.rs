@@ -1059,6 +1059,21 @@ mod tests {
     }
 
     #[test]
+    fn the_aggression_messages() {
+        let mut p = Profile::new_career("A", &tables());
+        let mut draw = || 0;
+        p.mail_aggression(2, 2, 30, &mut draw);
+        p.mail_aggression(2, 3, 15, &mut draw);
+        assert!(p.mailbox(2).entries.is_empty());
+        p.mail_aggression(2, 3, 16, &mut draw);
+        p.mail_aggression(2, 3, 16, &mut draw);
+        assert_eq!(p.mailbox(2).entries.iter().map(|e| e.0 as usize).collect::<Vec<_>>(), [ssx3_hud::mail::first(0xF)]);
+        assert!(p.mailbox(2).flag(0xF));
+        p.mail_aggression(2, 3, 4, &mut draw);
+        assert!(!p.mailbox(2).flag(0xF));
+    }
+
+    #[test]
     fn collectables_and_their_goals() {
         let mut p = Profile::new_career("A", &tables());
         p.collect(4, 3, 40);
