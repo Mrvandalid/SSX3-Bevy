@@ -12,7 +12,7 @@ Code: `crates/ssx3-game/src/settings.rs` (the file), `display.rs` (the display s
 | Linux and others | `$XDG_CONFIG_HOME/ssx3-port/settings.toml`, else `~/.config/ssx3-port/settings.toml` |
 | macOS | `~/Library/Application Support/ssx3-port/settings.toml` |
 
-`--settings <file>` reads (and saves to) another file; `--no-settings` ignores the file (the defaults, and nothing is saved). A missing file is the defaults; it is written only when something saves it (the settings overlay, to come).
+`--settings <file>` reads (and saves to) another file; `--no-settings` ignores the file (the defaults, and nothing is saved). A missing file is the defaults; it is written only when something saves it (the settings overlay, below).
 
 ## The faithful checks never read it
 
@@ -38,7 +38,7 @@ authentic_rate = false   # one picture per 50 Hz frame, as the game draws
 
 | Key | Values | Default | Flag | Takes effect |
 |---|---|---|---|---|
-| `mods` | a list of mod and pack names (or one comma-separated string) | none | `--mod` (joins the file's) | at start-up |
+| `mods` | a list of mod and pack names (or one comma-separated string) | none | `--mod` (joins the file's) | at start-up; from the overlay, presentation mods at once and gameplay mods next race |
 | `display.window` | `windowed`, `borderless` (the monitor's size, no border), `fullscreen` (exclusive, the monitor's current mode) | `windowed` | `--window` | live |
 | `display.width`, `display.height` | 320–16384 | 1600 × 900 | `--window-size WxH` | live (windowed) |
 | `display.vsync` | `true`, `false` | `true` (Bevy's `Fifo`, as before) | `--vsync on\|off` | live |
@@ -52,9 +52,36 @@ authentic_rate = false   # one picture per 50 Hz frame, as the game draws
 - **Cap and logic:** the logic ticks in `FixedUpdate` at the game's 60 Hz whatever the cap; the cap only waits out the rest of a frame before the next picture. `authentic_rate` is a 50 fps cap over `fps_cap`.
 - **Saving:** `Settings::save` writes `settings.toml.tmp` beside the file and renames it over the file, creating the folder if needed; the file is rewritten whole, with comments of its own (comments added by hand are lost).
 
-## For the settings overlay
+## The settings overlay
 
-The overlay edits the `Settings` resource's `display` and `mods`, clears the override of a value it sets (`overrides`), calls `save()`, then `display::apply(&settings.effective(), &mut window, &mut cap)` (or `apply_primary` with a `Query<&mut Window, With<PrimaryWindow>>` and `ResMut<FrameCap>`). Window mode, size, vsync, the cap and the authentic rate change at once. Mods are read from `Args` as the run starts (the race's constants, the seams), so a change to `mods` takes effect at the next start; so does `render_scale`.
+The port's own menu for this file, over everything (the game's menus, HUD and movies too) and apart from the game's menus. Code: `crates/ssx3-game/src/overlay/` (`mod.rs` the state and the camera, `gate.rs` the input, `model.rs` the rows and what a press does, tested; `ui.rs` the drawing, in [`bevy_immediate`](https://github.com/PPakalns/bevy_immediate) 0.8).
+
+| | Keyboard | Pad | Pro Controller |
+|---|---|---|---|
+| Open, close | F1 | L3 + Select (hold L3, press Select) | L3 + Minus |
+| Move | Up, Down | D-pad, left stick | D-pad, left stick |
+| Change a value | Left, Right | D-pad, left stick | D-pad, left stick |
+| Switch, or the next value | Enter, Space | Cross | B (bottom) |
+| Close | Esc, Backspace | Circle, Start | A (right), Plus |
+| Tab | Tab, Shift+Tab, Page Up/Down | L1, R1 | L, R |
+
+The mouse works too: a click on a tab, a row (as Cross), its `<` or `>`, or Close. Held directions repeat. Shift+F1 is the viewer's list of drawing passes (`passes.rs`; F1 was, before the overlay). L3 + Select: the game reads Select's press (`ResetPath`, `UISelect`) but no use of L3 held with it; hold L3 first so Select's press goes to the overlay, not the game.
+
+**While it's open** the keyboard, the mouse and the pads are its alone: the game sees nothing pressed (the keyboard's and the mouse's `ButtonInput`, every `Gamepad`'s buttons and sticks, the Pro Controller's report), and a key or button still held as it closes stays hidden until let go, so the press that closes it never reaches the game. A race underneath takes the game's own pause, as Start would (`hud.rs`, `pause`: the pause menu opens and the sound pauses), wherever the game allows a pause; where it doesn't (the countdown, a cinematic that can't be paused, the results) and in the front end, the game runs on without input, and its pause comes as soon as it may. Closing the overlay leaves the game's pause menu up: Start (or Return) goes on. A `--trace` replay isn't paused (the replay is the trace's), only its keys held; nor is a race under `--overlay`'s overlay, open from the start for pictures of it over the game.
+
+**Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (1.0 only; 0.5, 2.0 and authentic say "not yet"), the authentic 50 Hz rate. All but the render scale apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
+
+**Mods tab:** *Original game (all mods off)*, then the packs, then the mods, each with its summary and kind. A pack's switch turns all its mods on or off; the file keeps a pack held whole by its name (`model::canonical`). Presentation mods apply at once (their seams read the run's mods each frame: the HUD's draw, the boot movies' skip); gameplay mods apply from the next race (the race's constants are made as it's set up). A `--trace` run can't switch a gameplay mod on; a mod `--mod` named is on for the run whatever the file says (shown fixed). The window's title and the race's top-right label follow.
+
+A change is saved at once (`Settings::save`, the footer says where; a run with no file says it isn't saved), put on the window (`display::apply_primary`) and on the run's mods (`Args::mods`).
+
+**Never in the faithful runs.** A `--trace`, `--screenshot` or `--frames` run doesn't open it (F1 does nothing) unless asked: `--overlay display` or `--overlay mods` opens it from the start on that tab (for pictures of it), and `SSX3_OVERLAY_KEYS=frame:key,…` presses its keys at those frames (`open`, `close`, `toggle`, `up`, `down`, `left`, `right`, `confirm`, `back`, `tab`, `prevtab`), a tool's, for checking it. Test it with `--settings <scratch file>`, never the real one:
+
+```text
+SSX3_OVERLAY_KEYS=20:open,30:tab,35:down,40:confirm,50:close ssx3-game --frontend --settings scratch/s.toml --screenshot out.png --frames 80
+```
+
+**Drawing.** Its own `Camera2d` (order 2000, after the screen's mask at 1000, on render layer 30, active only while open) with the root node targeted at it; the camera is `Hdr` so its picture is its own (cleared to transparent and alpha-blended over the window: sharing the game's cameras' picture, the front end's mask camera went on showing the overlay's last picture after it closed); the mask camera is marked `IsDefaultUiCamera` so the game's UI stays on it. Sizes are in `vmin`, so it scales with the window. Bevy's default font: the game's fonts are bitmaps the HUD draws itself.
 
 ## Not done yet
 

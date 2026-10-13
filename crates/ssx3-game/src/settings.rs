@@ -7,7 +7,7 @@
 //! An entry that is unknown or bad is warned about and left at its
 //! default; a file that doesn't parse at all, the same for all of it.
 //! [`Settings::save`] writes it atomically (a temporary file renamed over
-//! it), for the settings overlay.
+//! it), for the settings overlay (`crate::overlay`).
 //!
 //! The faithful checks never read it: `ssx3-ride`'s tools and tests don't
 //! link this crate, and `--trace`, `--screenshot` and `--frames` runs
@@ -52,8 +52,11 @@ pub struct Settings {
     /// The file's mods and packs, by name (each one known).
     pub mods: Vec<String>,
     /// The command line's display flags, over [`Self::display`] for this
-    /// run only. The overlay, setting a value, should clear its override.
+    /// run only. The overlay, setting a value, clears its override.
     pub overrides: Overrides,
+    /// The command line's mods (`--mod`): on for this run whatever the
+    /// file says, never saved (the overlay shows them on and fixed).
+    pub flag_mods: ModSet,
 }
 
 /// Where a run's settings come from.
@@ -153,7 +156,6 @@ impl Settings {
     }
 
     /// The file's text for these settings (not the flags').
-    #[allow(dead_code, reason = "the settings overlay (to come) saves")]
     pub fn to_toml(&self) -> String {
         let d = &self.display;
         let quote = |s: &str| toml::Value::String(s.to_string()).to_string();
@@ -195,7 +197,6 @@ impl Settings {
     /// file beside it, renamed over it, so a crash never leaves half a file.
     /// `Ok(false)` when the run has no file (`--no-settings`, a
     /// reproducible run).
-    #[allow(dead_code, reason = "the settings overlay (to come) saves")]
     pub fn save(&self) -> std::io::Result<bool> {
         let Some(path) = &self.path else { return Ok(false) };
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -351,6 +352,7 @@ mod tests {
             display: Display { window: WindowKind::Borderless, size: (1920, 1080), vsync: false, fps_cap: Some(75), render_scale: RenderScale::Scale(0.5), authentic_rate: true },
             mods: vec!["qol".into(), "low-gravity".into()],
             overrides: Overrides::default(),
+            flag_mods: ModSet::default(),
         };
         let (back, w) = Settings::parse(&s.to_toml());
         assert!(w.is_empty(), "{w:?}");

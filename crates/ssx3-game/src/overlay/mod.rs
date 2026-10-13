@@ -1,0 +1,121 @@
+//! The settings overlay (`docs/settings.md`, *The settings overlay*): the
+//! port's own menu over everything (the game's UI and movies too), apart
+//! from the game's menus, for the settings file (`crate::settings`): the
+//! display settings (`crate::display`) and the mods (`docs/mods.md`).
+//!
+//! F1, or L3 + Select on a pad (Minus on the Pro Controller), opens and
+//! closes it. While it's open it has the keyboard, the mouse and the pads
+//! ([`gate`]); a race underneath pauses through the game's own pause
+//! (`crate::hud::pause`, as Start would, where the game allows a pause)
+//! and otherwise runs on without input (the front end, the countdown, the
+//! results; a `--trace` replay; `--overlay`'s, open from the start). A change is written to the file at once
+//! (`Settings::save`) and put on the window (`display::apply`) or the run's
+//! mods (`Args::mods`).
+//!
+//! Drawn with `bevy_immediate` ([`ui`]) on a camera of its own, after every
+//! other. A `--trace`, `--screenshot` or `--frames` run never opens it
+//! unless `--overlay <tab>` (open from the start, for pictures of it) or
+//! `SSX3_OVERLAY_KEYS` (a script of presses, `frame:key,…`: `open`,
+//! `close`, `up`, `down`, `left`, `right`, `confirm`, `back`, `tab`,
+//! `prevtab`) asks for it.
+
+mod gate;
+pub mod model;
+mod ui;
+
+use bevy::camera::visibility::RenderLayers;
+use bevy::input::InputSystems;
+use bevy::prelude::*;
+use bevy_immediate::BevyImmediatePlugin;
+use bevy_immediate::ui::CapsUi;
+
+pub use model::Tab;
+
+/// The overlay's camera's layer: nothing else is drawn on it.
+const LAYER: usize = 30;
+/// After every other camera (the screen's mask is 1000).
+const ORDER: isize = 2000;
+
+/// What the overlay asks of the frame's UI build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intent {
+    Up,
+    Down,
+    Left,
+    Right,
+    Confirm,
+    Close,
+    Tab(i32),
+}
+
+#[derive(Resource, Debug, Default)]
+pub struct Overlay {
+    pub open: bool,
+    /// Whether F1 and the pad's combo open it (`Args::overlay_keys`).
+    pub allowed: bool,
+    /// The run replays a trace: no pause, no gameplay mod.
+    pub trace: bool,
+    /// Opened by a press (not `--overlay`'s start, which is for pictures
+    /// of it over the game as it goes): a race underneath pauses.
+    pub pause: bool,
+    pub tab: Tab,
+    /// The row picked on each tab.
+    pub row: [usize; 2],
+    /// The last save's outcome.
+    pub status: String,
+    /// The frame's presses, for the build.
+    pub intents: Vec<Intent>,
+}
+
+impl Overlay {
+    /// Whether a race underneath should take the game's pause (`crate::hud::pause`).
+    pub fn wants_pause(&self) -> bool {
+        self.open && self.pause && !self.trace
+    }
+}
+
+/// The overlay's camera.
+#[derive(Component)]
+struct OverlayCamera;
+
+/// The keys are read after Bevy's input and the Pro Controller's poll,
+/// before anything of the game's reads them.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InputGate;
+
+pub struct OverlayPlugin;
+
+impl Plugin for OverlayPlugin {
+    fn build(&self, app: &mut App) {
+        let args = app.world().resource::<crate::Args>();
+        let overlay = Overlay { open: args.overlay.is_some(), allowed: args.overlay_keys, trace: args.trace.is_some(), tab: args.overlay.unwrap_or_default(), ..default() };
+        app.insert_resource(overlay)
+            .insert_resource(gate::Gate::new())
+            .add_plugins(BevyImmediatePlugin::<CapsUi>::new())
+            .add_systems(Startup, spawn_camera)
+            .add_systems(PreUpdate, gate::restore.before(InputSystems).before(crate::procon::poll))
+            .add_systems(PreUpdate, gate::gate.in_set(InputGate).after(InputSystems).after(crate::procon::poll))
+            .add_systems(Update, ui::build);
+    }
+}
+
+fn spawn_camera(mut commands: Commands) {
+    commands.spawn((
+        Camera2d,
+        OverlayCamera,
+        bevy::camera::Hdr,
+        // Drawn into a picture of its own (HDR: no other camera's shares
+        // it), cleared, and blended over the window. Sharing the game's
+        // cameras' picture, the front end's mask camera went on showing
+        // the overlay's last picture after it closed.
+        Camera {
+            order: ORDER,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            output_mode: bevy::camera::CameraOutputMode::Write { blend_state: Some(bevy::render::render_resource::BlendState::ALPHA_BLENDING), clear_color: ClearColorConfig::None },
+            is_active: false,
+            ..default()
+        },
+        bevy::core_pipeline::tonemapping::Tonemapping::None,
+        RenderLayers::layer(LAYER),
+    ));
+}

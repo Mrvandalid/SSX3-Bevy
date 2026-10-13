@@ -1,5 +1,6 @@
 //! The viewer's switches for the passes the port draws, to see what each
-//! adds (a debugging aid, not the game's). F1 lists them on the screen;
+//! adds (a debugging aid, not the game's). Shift+F1 lists them on the
+//! screen (F1 alone opens the settings overlay, `crate::overlay`);
 //! F2–F12 and Shift+F2–F6 turn one off or back on; `--off env,fog` starts
 //! with those off.
 //!
@@ -197,10 +198,10 @@ fn extract(main: Extract<Res<Passes>>, mut passes: ResMut<Passes>) {
 }
 
 fn keys(keys: Res<ButtonInput<KeyCode>>, mut passes: ResMut<Passes>) {
-    if keys.just_pressed(KeyCode::F1) {
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if shift && keys.just_pressed(KeyCode::F1) {
         passes.panel = !passes.panel;
     }
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for p in Pass::ALL {
         let (with_shift, key) = p.key();
         if with_shift == shift && keys.just_pressed(key) {
@@ -230,7 +231,7 @@ fn show_panel(passes: Res<Passes>, mut panel: Query<(&mut Text, &mut Visibility)
     }
     for (mut text, mut visibility) in &mut panel {
         *visibility = if passes.panel { Visibility::Inherited } else { Visibility::Hidden };
-        let mut s = String::from("Passes (F1 hides)\n");
+        let mut s = String::from("Passes (Shift+F1 hides)\n");
         for p in Pass::ALL {
             s += &format!("{:<10} {:<24} {}\n", p.key_label(), p.label(), if passes.on(p) { "on" } else { "OFF" });
         }

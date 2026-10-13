@@ -35,7 +35,17 @@ pub mod button {
     pub const LEFT: (usize, u8) = (5, 0x08);
     /// The right stick pressed in (R3).
     pub const RSTICK: (usize, u8) = (4, 0x04);
+    /// The left stick pressed in (L3).
+    pub const LSTICK: (usize, u8) = (4, 0x08);
+    /// Minus, in Select's place.
+    pub const MINUS: (usize, u8) = (4, 0x01);
+    /// Plus, in Start's place.
+    pub const PLUS: (usize, u8) = (4, 0x02);
 }
+
+/// What the game reads of the controller: the buttons and both sticks
+/// (`crate::overlay` holds it back while the settings overlay has the pad).
+pub type State = ([u8; 3], Vec2, Vec2);
 
 /// The left stick's calibration: centre and reach either side, raw units.
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +76,19 @@ pub struct ProCon {
 impl ProCon {
     pub fn pressed(&self, (byte, bit): (usize, u8)) -> bool {
         self.buttons[byte - 3] & bit != 0
+    }
+
+    pub fn state(&self) -> State {
+        (self.buttons, self.left, self.right)
+    }
+
+    pub fn set_state(&mut self, (buttons, left, right): State) {
+        (self.buttons, self.left, self.right) = (buttons, left, right);
+    }
+
+    /// Button `(byte, bit)` shown released.
+    pub fn release(&mut self, (byte, bit): (usize, u8)) {
+        self.buttons[byte - 3] &= !bit;
     }
 }
 

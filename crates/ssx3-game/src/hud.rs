@@ -559,6 +559,8 @@ pub fn holds_group3(kind: u8) -> bool {
 /// own) when a pad has been in use this session and none is connected now:
 /// the Pro Controller's HID device gone (`crate::procon::poll` drops it)
 /// and no other gamepad. The keyboard alone never counts as unplugged.
+///
+/// The settings overlay (`crate::overlay`), open, asks for the pause too.
 #[allow(clippy::too_many_arguments)]
 pub fn pause(
     ride: Option<Res<crate::ride::Ride>>,
@@ -571,15 +573,19 @@ pub fn pause(
     mut timers: ResMut<crate::audio::SoundTimers>,
     mut audio: crate::audio::Audio,
     mixer: Res<crate::audio::Mixer>,
+    overlay: Option<Res<crate::overlay::Overlay>>,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
     let (pressed, held) = tick_buttons(hud, ride.auto);
+    // The settings overlay open over the race asks for the game's pause, as
+    // Start would (only the pause: its UI doesn't see a Start press).
+    let start = pressed[0] || overlay.is_some_and(|o| o.wants_pause());
     hud.tick_input = Some((pressed, held));
     let connected = !args.no_pad && (procon.is_some() || !pads.is_empty());
     *pad_seen |= connected;
     let unplugged = u32::from(*pad_seen && !connected);
-    if hud.flow.pause_check(pressed[0], unplugged, ride.cine.nis.pausable()) {
+    if hud.flow.pause_check(start, unplugged, ride.cine.nis.pausable()) {
         debug!("tick {}: state {}, overlay {:?} (the pause)", hud.ticks, hud.flow.state, hud.flow.overlays.first_active());
         crate::audio::pause_sound(&mut frame, &mut timers, &mut audio, &mixer);
     }

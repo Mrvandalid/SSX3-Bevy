@@ -65,7 +65,7 @@ impl Plugin for InspectPlugin {
             .add_systems(OnExit(crate::mode::AppState::Race), |mut commands: Commands| commands.insert_resource(Inspect { audible: true, ..default() }))
             // The keys as soon as they are read, before the fixed loop and
             // every system that reads the freeze.
-            .add_systems(PreUpdate, keys.after(InputSystems).in_set(crate::mode::RaceSystems))
+            .add_systems(PreUpdate, keys.after(InputSystems).after(crate::overlay::InputGate).in_set(crate::mode::RaceSystems))
             // A step: one timestep of virtual time, before the fixed loop
             // takes this frame's delta.
             .add_systems(First, step.after(TimeSystems).in_set(crate::mode::RaceSystems))

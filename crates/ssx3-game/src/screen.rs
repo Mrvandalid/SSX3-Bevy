@@ -195,6 +195,9 @@ fn spawn_mask(mut commands: Commands) {
         MaskCamera,
         crate::gs::gs_compositing(),
         Camera { order: 1000, clear_color: ClearColorConfig::None, is_active: false, ..default() },
+        // The UI's camera, as the last camera made it before the settings
+        // overlay's (`crate::overlay`, after it) came.
+        IsDefaultUiCamera,
         Projection::Orthographic(OrthographicProjection { scaling_mode: ScalingMode::Fixed { width: 1.0, height: 1.0 }, ..OrthographicProjection::default_2d() }),
         bevy::core_pipeline::tonemapping::Tonemapping::None,
         RenderLayers::layer(MASK_LAYER),

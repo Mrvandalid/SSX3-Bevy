@@ -269,10 +269,10 @@ impl Plugin for DisplayPlugin {
     }
 }
 
-/// Puts `d` on the window and the cap, at run time (the settings overlay).
+/// Puts `d` on the window and the cap, at run time (the settings overlay,
+/// `crate::overlay`).
 /// The window's mode and size, vsync and the cap change at once; the
 /// render scale takes a restart.
-#[allow(dead_code, reason = "the settings overlay (to come) calls it")]
 pub fn apply(d: &Display, window: &mut Window, cap: &mut FrameCap) {
     let mode = d.window.mode();
     if window.mode != mode {
@@ -292,7 +292,6 @@ pub fn apply(d: &Display, window: &mut Window, cap: &mut FrameCap) {
 }
 
 /// [`apply`] to the primary window, for a system that has the queries.
-#[allow(dead_code, reason = "the settings overlay (to come) calls it")]
 pub fn apply_primary(d: &Display, windows: &mut Query<&mut Window, With<PrimaryWindow>>, cap: &mut FrameCap) {
     if let Ok(mut w) = windows.single_mut() {
         apply(d, &mut w, cap);

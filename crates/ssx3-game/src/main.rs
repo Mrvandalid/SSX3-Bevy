@@ -12,6 +12,7 @@
 //!           [--settings <file> | --no-settings] [--window windowed|borderless|fullscreen]
 //!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
 //!           [--render-scale 1.0|authentic] [--authentic-rate on|off]
+//!           [--overlay display|mods]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -21,8 +22,10 @@
 //! with a rider, Left/Right step through animation clips (`,`/`.` when riding),
 //! Space pauses (P when riding), B shows bones. Riding controls are in `ride.rs`;
 //! a race shows the game's HUD (`hud.rs`), H the viewer's own readouts;
-//! F1 lists the drawing passes, F2–F12 and Shift+F2–F6 switch them off and
-//! on, and `--off` starts with those it names off (`passes.rs`);
+//! F1 (or L3 + Select on a pad) opens the settings overlay (`overlay/`,
+//! `docs/settings.md`); Shift+F1 lists the drawing passes, F2–F12 and
+//! Shift+F2–F6 switch them off and on, and `--off` starts with those it
+//! names off (`passes.rs`);
 //! G freezes the game and turns on an inspection camera that orbits and
 //! follows a rider (N steps a tick, U slows the game, Y the camera on and
 //! off: `inspect.rs`);
@@ -67,7 +70,10 @@
 //! given, so what agents render stays reproducible. The display flags
 //! (`--window`, `--window-size`, `--vsync`, `--fps-cap`, `--render-scale`,
 //! `--authentic-rate`) override the file's for the run; the logic ticks at
-//! 60 Hz whatever the cap.
+//! 60 Hz whatever the cap. The settings overlay (F1, or L3 + Select;
+//! `overlay/`) edits and saves the file in the game; a `--trace`,
+//! `--screenshot` or `--frames` run never opens it unless `--overlay <tab>`
+//! (open from the start on that tab) or `SSX3_OVERLAY_KEYS` asks.
 
 mod anger;
 mod beam;
@@ -96,6 +102,7 @@ mod movie;
 mod mode;
 mod mods;
 mod nis;
+mod overlay;
 mod passes;
 mod procon;
 mod punch;
@@ -214,10 +221,17 @@ pub struct Args {
     /// rides `--rider2` (Mac unless given) on the second pad.
     pub players: usize,
     pub rider2: Option<String>,
+    /// `--overlay <tab>`: the settings overlay open from the start on that
+    /// tab (`overlay.rs`), for pictures of it.
+    pub overlay: Option<overlay::Tab>,
+    /// Whether F1 and L3 + Select open the overlay: not in a `--trace`,
+    /// `--screenshot` or `--frames` run unless `--overlay` or
+    /// `SSX3_OVERLAY_KEYS` asks for it.
+    pub overlay_keys: bool,
 }
 
 fn parse_args() -> Result<(Args, settings::Settings), String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, watch: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, watch: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -316,6 +330,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
                 let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;
                 args.sizes.push((k.parse().map_err(|e| format!("--size: {e}"))?, v.parse().map_err(|e| format!("--size: {e}"))?));
             }
+            "--overlay" => args.overlay = Some(overlay::Tab::from_name(&value).ok_or_else(|| format!("--overlay: {value:?}: display or mods"))?),
             "--mod" if value == "list" => args.list_mods = true,
             "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
@@ -326,7 +341,10 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     let reproducible = args.trace.is_some() || args.screenshot.is_some() || frames_given;
     let mut settings = settings::Settings::choose(settings::Choice::of(named_settings, no_settings, reproducible, settings::default_path())?);
     settings.overrides = overrides;
+    settings.flag_mods = args.mods.clone();
     args.mods.extend(settings.mod_set());
+    // The settings overlay stays shut in a reproducible run unless asked.
+    args.overlay_keys = !reproducible || args.overlay.is_some() || std::env::var_os("SSX3_OVERLAY_KEYS").is_some();
     // A trace's replay is the game's ride: a mod that changes what a tick
     // does would part it from the trace at once (from `--mod` or the file).
     let gameplay: Vec<String> = args.mods.gameplay().map(|m| m.to_string()).collect();
@@ -334,6 +352,12 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
         return Err(format!("--trace replays the game's ride; the gameplay mods ({}) would part the port from it", gameplay.join(", ")));
     }
     Ok((args, settings))
+}
+
+/// The window's title; a modded run says so in it too.
+pub fn title(args: &Args) -> String {
+    let name = if args.frontend { "SSX 3" } else { "SSX 3 — mountain viewer" };
+    if args.mods.is_faithful() { name.to_string() } else { format!("{name} [mods: {}]", args.mods) }
 }
 
 fn repeating_sampler() -> ImageSamplerDescriptor {
@@ -354,9 +378,7 @@ fn main() -> AppExit {
         print!("The mods (`--mod name,…`; none on by default, docs/mods.md):\n{}", ssx3_mods::catalogue());
         return AppExit::Success;
     }
-    // A modded run says so in its title too.
-    let name = if args.frontend { "SSX 3" } else { "SSX 3 — mountain viewer" };
-    let title = if args.mods.is_faithful() { name.to_string() } else { format!("{name} [mods: {}]", args.mods) };
+    let title = title(&args);
     let mut app = App::new();
     app
         .add_plugins(
@@ -378,7 +400,8 @@ fn main() -> AppExit {
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
         .add_plugins(points::PointsPlugin)
         .add_plugins(beam::BeamPlugin)
-        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin));
+        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
+        .add_plugins(overlay::OverlayPlugin);
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));

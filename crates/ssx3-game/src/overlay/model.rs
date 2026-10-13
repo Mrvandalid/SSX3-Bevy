@@ -1,0 +1,427 @@
+//! What the settings overlay shows and changes, apart from drawing it: its
+//! tabs, their rows, each row's text and what a press does to the
+//! settings (`crate::settings::Settings`). Plain logic, tested here.
+
+use std::collections::BTreeSet;
+
+use ssx3_mods::{Kind, Mod, ModSet, Pack};
+
+use crate::display::{RenderScale, WindowKind};
+use crate::settings::Settings;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tab {
+    #[default]
+    Display,
+    Mods,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 2] = [Tab::Display, Tab::Mods];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Display => "display",
+            Tab::Mods => "mods",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tab::Display => "Display",
+            Tab::Mods => "Mods",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Tab> {
+        Tab::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The tab `step` places on, wrapping.
+    pub fn step(self, step: i32) -> Tab {
+        let k = Tab::ALL.iter().position(|&t| t == self).unwrap_or(0) as i32;
+        Tab::ALL[(k + step).rem_euclid(Tab::ALL.len() as i32) as usize]
+    }
+}
+
+/// One line of a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Window,
+    Size,
+    Vsync,
+    Cap,
+    Scale,
+    AuthenticRate,
+    /// No mod at all: the game.
+    Original,
+    Pack(Pack),
+    Mod(Mod),
+}
+
+impl Row {
+    pub fn of(tab: Tab) -> Vec<Row> {
+        match tab {
+            Tab::Display => vec![Row::Window, Row::Size, Row::Vsync, Row::Cap, Row::Scale, Row::AuthenticRate],
+            Tab::Mods => std::iter::once(Row::Original).chain(Pack::ALL.map(Row::Pack)).chain(Mod::ALL.map(Row::Mod)).collect(),
+        }
+    }
+}
+
+/// The window sizes offered (the present one joins them if it isn't one).
+pub const SIZES: [(u32, u32); 8] = [(1024, 768), (1280, 720), (1280, 960), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
+/// The frame caps offered (the present one joins them if it isn't one).
+pub const CAPS: [Option<u32>; 7] = [None, Some(30), Some(50), Some(60), Some(120), Some(144), Some(240)];
+
+/// When a change takes effect, or why it can't be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    Live,
+    /// The window's size, kept while the window isn't windowed.
+    Windowed,
+    Restart,
+    NextRace,
+    /// Can't be changed in this run: the reason.
+    Fixed(&'static str),
+}
+
+impl When {
+    pub fn text(self) -> &'static str {
+        match self {
+            When::Live => "applies at once",
+            When::Windowed => "used when windowed",
+            When::Restart => "applies on restart",
+            When::NextRace => "applies next race",
+            When::Fixed(why) => why,
+        }
+    }
+}
+
+/// What the run has that the settings don't: whether it replays a trace
+/// (no gameplay mod then).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    pub trace: bool,
+}
+
+/// A row as shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub label: String,
+    pub value: String,
+    /// A switch's state (shown as a box), or `None` for a list of values.
+    pub on: Option<bool>,
+    /// A line under it: what it does.
+    pub about: String,
+    pub when: When,
+    /// The values offered but not made yet ("not yet").
+    pub not_yet: Option<&'static str>,
+}
+
+impl View {
+    pub fn enabled(&self) -> bool {
+        !matches!(self.when, When::Fixed(_))
+    }
+}
+
+fn on_off(b: bool) -> String {
+    if b { "On".into() } else { "Off".into() }
+}
+
+pub fn size_text((w, h): (u32, u32)) -> String {
+    format!("{w} x {h}")
+}
+
+pub fn cap_text(c: Option<u32>) -> String {
+    c.map_or("Off".into(), |c| format!("{c} fps"))
+}
+
+fn scale_text(s: RenderScale) -> String {
+    match s {
+        RenderScale::Authentic => "Authentic (512 x 512)".into(),
+        s if s.is_native() => "1.0 (native)".into(),
+        RenderScale::Scale(v) => format!("{v}"),
+    }
+}
+
+/// The offered values with `now` among them (sorted in place).
+fn with_now<T: Copy + PartialEq>(offered: &[T], now: T, key: impl Fn(&T) -> u64) -> Vec<T> {
+    let mut v = offered.to_vec();
+    if !v.contains(&now) {
+        v.push(now);
+        v.sort_by_key(key);
+    }
+    v
+}
+
+fn sizes(now: (u32, u32)) -> Vec<(u32, u32)> {
+    with_now(&SIZES, now, |&(w, h)| u64::from(w) * 100_000 + u64::from(h))
+}
+
+fn caps(now: Option<u32>) -> Vec<Option<u32>> {
+    with_now(&CAPS, now, |c| c.map_or(0, u64::from))
+}
+
+/// The value `step` places from `now` in `list`, wrapping.
+fn stepped<T: Copy + PartialEq>(list: &[T], now: T, step: i32) -> T {
+    let k = list.iter().position(|&v| v == now).unwrap_or(0) as i32;
+    list[(k + step).rem_euclid(list.len() as i32) as usize]
+}
+
+/// The mods the file has on, as a set.
+fn file_mods(s: &Settings) -> BTreeSet<Mod> {
+    s.mod_set().iter().collect()
+}
+
+fn flag_mods(s: &Settings) -> BTreeSet<Mod> {
+    s.flag_mods.iter().collect()
+}
+
+/// The mods on in the run: the file's and `--mod`'s.
+pub fn mods_on(s: &Settings) -> ModSet {
+    let mut set = s.flag_mods.clone();
+    set.extend(s.mod_set());
+    set
+}
+
+fn kind_text(k: Kind) -> &'static str {
+    match k {
+        Kind::Presentation => "presentation",
+        Kind::Gameplay => "gameplay",
+    }
+}
+
+/// When mods of these kinds would take effect: a presentation mod's seam
+/// reads the run's mods each frame (the HUD's draw, the boot movies'
+/// skip); a gameplay mod's acts as the race is made.
+fn mods_when(mods: &BTreeSet<Mod>, run: Run) -> When {
+    let gameplay = mods.iter().any(|m| m.kind() == Kind::Gameplay);
+    if gameplay && run.trace {
+        When::Fixed("not with --trace (it changes the ride)")
+    } else if gameplay {
+        When::NextRace
+    } else {
+        When::Live
+    }
+}
+
+pub fn view(row: Row, s: &Settings, run: Run) -> View {
+    let d = s.effective();
+    let plain = |label: &str, value: String, on: Option<bool>, about: &str, when: When| View { label: label.into(), value, on, about: about.into(), when, not_yet: None };
+    match row {
+        Row::Window => plain("Window mode", match d.window {
+            WindowKind::Windowed => "Windowed".into(),
+            WindowKind::Borderless => "Borderless".into(),
+            WindowKind::Fullscreen => "Fullscreen".into(),
+        }, None, "Windowed, borderless (the monitor's size) or exclusive fullscreen.", When::Live),
+        Row::Size => plain(
+            "Window size",
+            size_text(d.size),
+            None,
+            "The window's size in windowed mode.",
+            if d.window == WindowKind::Windowed { When::Live } else { When::Windowed },
+        ),
+        Row::Vsync => plain("Vsync", on_off(d.vsync), Some(d.vsync), "Wait for the display's refresh: no tearing.", When::Live),
+        Row::Cap => plain("Frame cap", cap_text(d.fps_cap), None, "Pictures a second at most. The game still ticks at 60 Hz.", When::Live),
+        Row::Scale => View {
+            label: "Render scale".into(),
+            value: scale_text(d.render_scale),
+            on: None,
+            about: "The resolution the picture is drawn at.".into(),
+            when: When::Restart,
+            not_yet: Some("0.5, 2.0 and authentic: not yet"),
+        },
+        Row::AuthenticRate => plain("Authentic 50 Hz rate", on_off(d.authentic_rate), Some(d.authentic_rate), "One picture per 50 Hz frame, as the PAL game draws.", When::Live),
+        Row::Original => {
+            let on = mods_on(s).is_faithful();
+            let flags = !s.flag_mods.is_faithful();
+            View {
+                label: "Original game (all mods off)".into(),
+                value: String::new(),
+                on: Some(on),
+                about: if flags { format!("Switches off every mod but --mod's ({}), on for this run.", s.flag_mods) } else { "The port as the game is: no mod on.".into() },
+                when: When::Live,
+                not_yet: None,
+            }
+        }
+        Row::Pack(p) => {
+            let mods = p.mods();
+            let on_now = mods_on(s);
+            let on = mods.iter().all(|&m| on_now.on(m));
+            let names: Vec<&str> = mods.iter().map(|m| m.name()).collect();
+            let fixed = mods.iter().all(|m| s.flag_mods.on(*m));
+            View {
+                label: format!("Pack: {}", p.name()),
+                value: String::new(),
+                on: Some(on),
+                about: format!("{} ({})", p.summary(), names.join(", ")),
+                when: if fixed { When::Fixed("on by --mod for this run") } else { mods_when(&mods, run) },
+                not_yet: None,
+            }
+        }
+        Row::Mod(m) => {
+            let on = mods_on(s).on(m);
+            View {
+                label: m.name().into(),
+                value: kind_text(m.kind()).into(),
+                on: Some(on),
+                about: m.summary().into(),
+                when: if s.flag_mods.on(m) { When::Fixed("on by --mod for this run") } else { mods_when(&BTreeSet::from([m]), run) },
+                not_yet: None,
+            }
+        }
+    }
+}
+
+/// The file's mod list for `set`: the packs it holds whole, then the mods
+/// no such pack holds, in the catalogue's order.
+pub fn canonical(set: &BTreeSet<Mod>) -> Vec<String> {
+    let packs: Vec<Pack> = Pack::ALL.into_iter().filter(|p| !p.mods().is_empty() && p.mods().is_subset(set)).collect();
+    let covered: BTreeSet<Mod> = packs.iter().flat_map(|p| p.mods()).collect();
+    packs.iter().map(|p| p.name().to_string()).chain(Mod::ALL.into_iter().filter(|m| set.contains(m) && !covered.contains(m)).map(|m| m.name().to_string())).collect()
+}
+
+/// What a press does to the settings: `step` −1 (left), +1 (right) or 0
+/// (Cross / Enter: a switch flips, a list steps on). Returns whether the
+/// file's settings changed. A display value set clears its command-line
+/// override, so it shows at once.
+pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
+    if !view(row, s, run).enabled() {
+        return false;
+    }
+    let d = s.effective();
+    let step_or_on = if step == 0 { 1 } else { step };
+    let before = (s.display, s.mods.clone(), s.overrides.clone());
+    match row {
+        Row::Window => {
+            s.display.window = stepped(&WindowKind::ALL, d.window, step_or_on);
+            s.overrides.window = None;
+        }
+        Row::Size => {
+            s.display.size = stepped(&sizes(d.size), d.size, step_or_on);
+            s.overrides.size = None;
+        }
+        Row::Vsync => {
+            s.display.vsync = !d.vsync;
+            s.overrides.vsync = None;
+        }
+        Row::Cap => {
+            s.display.fps_cap = stepped(&caps(d.fps_cap), d.fps_cap, step_or_on);
+            s.overrides.fps_cap = None;
+        }
+        Row::Scale => {
+            // Only the native scale is drawn yet: the others aren't offered.
+            s.display.render_scale = RenderScale::default();
+            s.overrides.render_scale = None;
+        }
+        Row::AuthenticRate => {
+            s.display.authentic_rate = !d.authentic_rate;
+            s.overrides.authentic_rate = None;
+        }
+        Row::Original => s.mods.clear(),
+        Row::Pack(p) => {
+            let mut file = file_mods(s);
+            let on_now = mods_on(s);
+            if p.mods().iter().all(|&m| on_now.on(m)) {
+                file.retain(|m| !p.mods().contains(m));
+            } else {
+                file.extend(p.mods().iter().filter(|m| !flag_mods(s).contains(m)));
+            }
+            s.mods = canonical(&file);
+        }
+        Row::Mod(m) => {
+            let mut file = file_mods(s);
+            if !file.remove(&m) {
+                file.insert(m);
+            }
+            s.mods = canonical(&file);
+        }
+    }
+    (s.display, s.mods.clone(), s.overrides.clone()) != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display::Display;
+
+    #[test]
+    fn display_rows_step_and_clear_their_flags() {
+        let mut s = Settings::default();
+        s.overrides.fps_cap = Some(Some(75));
+        let run = Run::default();
+        // The flag's 75 joins the caps offered; right steps on to 120.
+        assert_eq!(view(Row::Cap, &s, run).value, "75 fps");
+        assert!(change(Row::Cap, &mut s, run, 1));
+        assert_eq!((s.display.fps_cap, s.overrides.fps_cap), (Some(120), None));
+        assert!(change(Row::Cap, &mut s, run, -1));
+        assert_eq!(s.display.fps_cap, Some(60));
+        // Off wraps to 240 going left.
+        s.display.fps_cap = None;
+        change(Row::Cap, &mut s, run, -1);
+        assert_eq!(s.display.fps_cap, Some(240));
+        assert!(change(Row::Vsync, &mut s, run, 0));
+        assert!(!s.display.vsync);
+        change(Row::Window, &mut s, run, 0);
+        assert_eq!(s.display.window, WindowKind::Borderless);
+        assert_eq!(view(Row::Size, &s, run).when, When::Windowed);
+        change(Row::Size, &mut s, run, 1);
+        assert_eq!(s.display.size, (1920, 1080));
+        // A size not offered is kept among them.
+        s.display.size = (1700, 1000);
+        change(Row::Size, &mut s, run, 1);
+        assert_eq!(s.display.size, (1920, 1080));
+    }
+
+    #[test]
+    fn only_the_native_scale_is_offered() {
+        let mut s = Settings { display: Display { render_scale: RenderScale::Authentic, ..Display::default() }, ..Settings::default() };
+        let run = Run::default();
+        assert!(change(Row::Scale, &mut s, run, 1));
+        assert!(s.display.render_scale.is_native());
+        assert!(!change(Row::Scale, &mut s, run, 1));
+        assert_eq!(view(Row::Scale, &s, run).when, When::Restart);
+    }
+
+    #[test]
+    fn mods_and_packs() {
+        let mut s = Settings::default();
+        let run = Run::default();
+        assert_eq!(view(Row::Original, &s, run).on, Some(true));
+        change(Row::Mod(Mod::SkipMovies), &mut s, run, 0);
+        // A pack held whole is written as the pack.
+        assert_eq!(s.mods, ["qol"]);
+        assert_eq!(view(Row::Pack(Pack::Qol), &s, run).on, Some(true));
+        change(Row::Mod(Mod::NoHud), &mut s, run, 0);
+        assert_eq!(s.mods, ["qol", "no-hud"]);
+        change(Row::Pack(Pack::Qol), &mut s, run, 0);
+        assert_eq!(s.mods, ["no-hud"]);
+        assert_eq!(view(Row::Mod(Mod::LowGravity), &s, run).when, When::NextRace);
+        assert_eq!(view(Row::Mod(Mod::NoHud), &s, run).when, When::Live);
+        change(Row::Original, &mut s, run, 0);
+        assert!(s.mods.is_empty());
+        assert!(mods_on(&s).is_faithful());
+    }
+
+    #[test]
+    fn a_trace_refuses_gameplay_mods_and_flags_stay_on() {
+        let mut s = Settings::default();
+        let trace = Run { trace: true };
+        assert!(!change(Row::Mod(Mod::LowGravity), &mut s, trace, 0));
+        assert!(change(Row::Mod(Mod::NoHud), &mut s, trace, 0));
+        s.flag_mods = ModSet::parse("skip-movies").unwrap();
+        assert!(!view(Row::Mod(Mod::SkipMovies), &s, Run::default()).enabled());
+        assert!(!view(Row::Pack(Pack::Qol), &s, Run::default()).enabled());
+        change(Row::Original, &mut s, Run::default(), 0);
+        assert!(s.mods.is_empty());
+        assert_eq!(view(Row::Mod(Mod::SkipMovies), &s, Run::default()).on, Some(true));
+    }
+
+    #[test]
+    fn every_mod_and_pack_has_a_row() {
+        let rows = Row::of(Tab::Mods);
+        assert_eq!(rows.len(), 1 + Pack::ALL.len() + Mod::ALL.len());
+        assert_eq!(Tab::from_name("Mods"), Some(Tab::Mods));
+        assert_eq!(Tab::Display.step(-1), Tab::Mods);
+    }
+}

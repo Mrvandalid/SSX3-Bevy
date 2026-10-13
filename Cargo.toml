@@ -27,6 +27,8 @@ serde_json = "1.0.150"
 toml = "1.1.8"
 bevy = "0.19.0"
 hidapi = "2.6.7"
+# The settings overlay (`ssx3-game`'s `overlay/`): immediate-mode UI over bevy_ui.
+bevy_immediate = { version = "=0.8.0", default-features = false, features = ["ui"] }
 # MPEG-2 video for the movies (`ssx3-game`'s `movie.rs`): pure Rust.
 na_mpeg2_decoder = "0.1.0"
 # The version Bevy uses, so `ssx3-ride` and the game share vector types.
