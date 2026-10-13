@@ -19,3 +19,6 @@ target/
 target-*/
 # Agents' git worktrees (the Agent tool)
 .claude/worktrees/
+
+# Third-party HD texture packs (user-supplied, never committed)
+ssx3-hd-textures/
