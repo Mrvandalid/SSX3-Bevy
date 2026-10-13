@@ -58,6 +58,11 @@ pub struct Overlay {
     /// Opened by a press (not `--overlay`'s start, which is for pictures
     /// of it over the game as it goes): a race underneath pauses.
     pub pause: bool,
+    /// The game's pause is the overlay's: it opened it (the race wasn't
+    /// paused before). Closing the overlay closes it too, through the
+    /// pause menu's Back (`crate::hud::pause`); a pause the player took
+    /// before opening the overlay stays.
+    pub took_pause: bool,
     pub tab: Tab,
     /// The row picked on each tab.
     pub row: [usize; 2],
