@@ -724,6 +724,10 @@ pub struct Board {
     /// The last step on a rail was the crouch's (state 2): the jump held
     /// there, after the step that handed over to it.
     rail_crouch: bool,
+    /// This step on a rail hands over to the crouch (the grind's or the
+    /// press's `rider_rail_jump`, which returns before the state's aims):
+    /// the crouch isn't aimed, only moved on toward its last aim.
+    rail_handing_over: bool,
     /// This step the crash state got up on the ground (`crash_phase_get_up`:
     /// state 0 and physics mode 0 set from the crash's own step): the
     /// ground's physics runs, the riding state's step (its aims, the
@@ -1457,6 +1461,7 @@ impl Board {
             ride_first: false,
             jump_latch: 0,
             rail_crouch: false,
+            rail_handing_over: false,
             got_up: false,
             board_normal: Vec3::Z,
             board_normal_set: false,
@@ -3043,6 +3048,7 @@ impl Board {
         // balance) and the one letting go (the ollie) aim nothing.
         if self.rail.is_some() && self.finish.is_none() && !self.caught_now {
             let crouching = std::mem::take(&mut self.rail_crouch);
+            self.rail_handing_over = input.jump && !crouching;
             if self.press != 0 {
                 let reach = if std::mem::take(&mut self.press_entered) { 1.0 } else { 0.5 };
                 self.aim_balance(input.stick().clamp(-reach, reach));
@@ -3055,7 +3061,7 @@ impl Board {
             }
             self.rail_crouch = input.jump;
         } else {
-            self.rail_crouch = false;
+            (self.rail_crouch, self.rail_handing_over) = (false, false);
         }
         self.balance.step();
         self.grind_lean.step();
@@ -4902,9 +4908,12 @@ impl Board {
             self.grind_lean.aim(aim, 1.0 / 15.0);
         }
         self.rail = Some(g);
-        if self.caught_now {
+        if self.caught_now || std::mem::take(&mut self.rail_handing_over) {
             self.crouch.step();
             self.brake.step();
+            if !self.caught_now && input.jump {
+                self.charge += dt;
+            }
         } else {
             self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
             if input.jump {
