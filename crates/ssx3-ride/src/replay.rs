@@ -829,6 +829,11 @@ impl Replay {
         if let Some(points) = opts.stats.or(save.and_then(|s| s.stats)) {
             race.racers[0].board.stats = crate::stats::Stats::of(points);
         }
+        // The event's rival character (`location_rival`, by the set-up's
+        // event's peak and the player's character), which `ai_aggression`
+        // and `rider_relation` read before the table.
+        let event_code = setup.and_then(|s| crate::stats::EVENT_PEAKS.get(usize::try_from(s.event).ok()?)).map(|e| e.0.to_string()).or(code.clone());
+        race.rival_character = event_code.map(|c| crate::rivals::event_rival(&c, race.racers[0].board.character));
         match save.and_then(|s| s.rivalries.clone()) {
             // The rivalries as the game's set-up left them (its decay done).
             Some(r) => race.relations = r,
