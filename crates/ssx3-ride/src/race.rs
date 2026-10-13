@@ -787,17 +787,6 @@ impl Race {
                 r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_333_4);
             }
             let dt = DT * r.board.time_scale;
-            // The direction the push heads along (`+0x4CC`): every rider's
-            // along its AI path, the player's tracked as the AI's are.
-            r.board.near_path = match &r.control {
-                Control::Ai(brain) => brain.near_path(&r.board),
-                Control::Player => false,
-            };
-            r.board.line_dir = Some(match (&r.control, &r.track) {
-                (Control::Ai(brain), _) => brain.path_dir(),
-                (Control::Player, Some(track)) => track.path_dir(),
-                (Control::Player, None) => self.course.line.direction(r.progress),
-            });
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
                     let (player, tricks) = pad(k);
@@ -875,6 +864,22 @@ impl Race {
                     (input, trick_input)
                 }
             };
+            // The direction the push heads along (`+0x4CC`) and whether the
+            // rider is near its path (`+0x4C8`, `+0x498`), which the physics
+            // reads: every rider's along its AI path, the player's tracked as
+            // the AI's are. The game's `rider_ai_path_update` (`0x1125C0`)
+            // sets them after the last tick's physics; the port follows the
+            // path at the controller's start (above), so they are taken from
+            // there, not from the tick before.
+            r.board.near_path = match &r.control {
+                Control::Ai(brain) => brain.near_path(&r.board),
+                Control::Player => false,
+            };
+            r.board.line_dir = Some(match (&r.control, &r.track) {
+                (Control::Ai(brain), _) => brain.path_dir(),
+                (Control::Player, Some(track)) => track.path_dir(),
+                (Control::Player, None) => self.course.line.direction(r.progress),
+            });
             // Its state step, after its controller as the game's state
             // machine has it: riding, pressing or grinding, the glances
             // (`0x115D48`), then riding the flourish's coin

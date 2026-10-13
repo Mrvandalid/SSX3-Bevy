@@ -582,7 +582,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let port = if b.crash.is_some() { "crash" } else if b.rail.is_some() { "rail" } else if b.grounded { "ground" } else { "air" };
                 let (d, anim) = (b.pos - o.seen.pos, b.crash.map(|c| c.anim));
                 let drawn = ssx3_ride::crash::Axes::drawn(b.rail_model_heading(), b.up, b.drawn[0], b.drawn[1], b.drawn_share).up;
-                println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.3} game fwd {:.3}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd);
+                println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.6} game fwd {:.6} line {:.6?}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd, b.line_dir);
                 println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {}", k + 1, b.riding_state, racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.crouch_air, b.press);
                 println!(
                     "    other {}: lean port {:.4} game {:.4} (aim {:.4}/{:.4} game {:?}) crouch {:.4}/{:.4} brake {:.4}/{:.4} cap {:.2} game {:?}",
@@ -600,7 +600,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     o.seen.hidden.cap
                 );
                 println!("    other {}: board root port {:.1?} game {:.1?} (from the place: port {:.1?} game {:.1?})", k + 1, b.drawn_board_place(), o.board, b.drawn_board_place().map(|p| p - b.pos), o.board.map(|g| g - o.seen.pos));
-                println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.1} cm ({:.1}, {:.1}, {:.1}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, if p.resynced { "; resynced" } else { "" });
+                println!("    other {}: height port {:.4} game {:.4} surface {} normal port {:.5} game {:.5} vel port {:.4} game {:.4}", k + 1, b.height, o.seen.height, b.surface, b.normal, o.seen.normal, b.vel, o.seen.vel);
+                println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.3} cm ({:.3}, {:.3}, {:.3}; along the normal {:.4}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, d.dot(o.seen.normal), if p.resynced { "; resynced" } else { "" });
             }
             // Its AI's own fields and its glance timer against the game's.
             let racer = &race.racers[k + 1];
