@@ -33,9 +33,8 @@
 //!
 //! The lists drop what Bevy's frustum kept: an instance wholly past the far
 //! plane (Bevy's frustum has none, its range test reaches past it), which
-//! the shaders' clip already left undrawn; and as the drawn instances are
-//! what the lit instances' light sets are asked for (`crate::instance_light`),
-//! those past the far plane no longer ask.
+//! the shaders' clip already left undrawn. The flag-8 models' pieces
+//! (`crate::gs_layer7`) keep Bevy's culling (see [`cull_instances`]).
 
 use bevy::camera::visibility::{NoCpuCulling, RenderLayers, VisibilitySystems};
 use bevy::prelude::*;
@@ -184,6 +183,7 @@ fn cull_instances(
     pieces: Query<&Children, With<Listed>>,
     mut roots: Query<&mut Visibility, With<Listed>>,
     cameras: Query<(Entity, &Camera, Option<&RenderLayers>), With<Camera3d>>,
+    unseen: (Query<&MeshMaterial3d<crate::gs::ModelMaterial>>, Res<Assets<crate::gs::ModelMaterial>>),
 ) {
     let Some(mut cull) = cull else { return };
     let cull = &mut *cull;
@@ -192,7 +192,13 @@ fn cull_instances(
         let world = RenderLayers::layer(0);
         let mut active: Vec<Entity> = cameras.iter().filter(|(_, c, l)| c.is_active && l.is_none_or(|l| l.intersects(&world))).map(|(e, ..)| e).collect();
         active.sort_unstable();
-        let entities = || cull.instances.iter().filter_map(|e| e.root).flat_map(|r| std::iter::once(r).chain(pieces.get(r).into_iter().flatten().copied())).collect::<Vec<Entity>>();
+        // Not the flag-8 models' pieces (`crate::gs_layer7`): they sit on a
+        // render layer no camera sees, which Bevy's GPU-culled meshes don't
+        // keep to for a view without render layers of its own (the main
+        // camera's), so they'd be drawn in the scene as well as by their pass.
+        let (materials, assets) = &unseen;
+        let seen = |e: &Entity| materials.get(*e).ok().and_then(|m| assets.get(&m.0)).is_none_or(|m| !m.layer7);
+        let entities = || cull.instances.iter().filter_map(|e| e.root).flat_map(|r| std::iter::once(r).chain(pieces.get(r).into_iter().flatten().copied().filter(seen))).collect::<Vec<Entity>>();
         match &cull.adopted {
             None => {
                 commands.insert_batch(entities().into_iter().map(|e| (e, NoCpuCulling)).collect::<Vec<_>>());
