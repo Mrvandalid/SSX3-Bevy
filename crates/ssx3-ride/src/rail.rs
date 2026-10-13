@@ -4,6 +4,7 @@
 //! `0x3AC828`, [`ssx3_formats::world::script::SplineFlags`]), each query
 //! taking those with its mask (`world_spline_nearest`, `0x334148`).
 
+use std::sync::Arc;
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec2, Vec3};
@@ -178,12 +179,17 @@ pub struct RailHit {
     pub tangent: Vec3,
 }
 
+/// Rail pieces (rail, chord or cubic) by the squares their boxes cross.
+type Bins = HashMap<(i32, i32), Vec<(u32, u32)>>;
+
 #[derive(Default, Clone)]
 pub struct Rails {
-    pub rails: Vec<Rail>,
-    grid: HashMap<(i32, i32), Vec<(u32, u32)>>,
+    /// Each shared by the copies (a replay's keyframes) until one moves.
+    pub rails: Vec<Arc<Rail>>,
+    /// The rails' chords by their boxes; built once, so shared by the copies.
+    grid: Arc<Bins>,
     /// The rails' cubics by their boxes, likewise.
-    cubic_grid: HashMap<(i32, i32), Vec<(u32, u32)>>,
+    cubic_grid: Arc<Bins>,
     /// Rails a script moves (a RailModifier): left out of the grid, with
     /// their points where the spline put them.
     moving: HashMap<usize, Vec<Vec3>>,
@@ -221,7 +227,7 @@ impl Rails {
                 }
             }
         }
-        Rails { rails, grid, cubic_grid, moving: HashMap::new(), owners: HashMap::new(), off: Default::default() }
+        Rails { rails: rails.into_iter().map(Arc::new).collect(), grid: Arc::new(grid), cubic_grid: Arc::new(cubic_grid), moving: HashMap::new(), owners: HashMap::new(), off: Default::default() }
     }
 
     /// Makes a spline's rail one a script moves (a RailModifier): the rail
@@ -234,7 +240,7 @@ impl Rails {
                 let mut r = Rail::new(name.to_string(), spline.0, points);
                 r.spline = Some(spline);
                 (r.surface, r.flags) = (f.surface.max(0) as u16, f.flags);
-                self.rails.push(r);
+                self.rails.push(Arc::new(r));
                 self.rails.len() - 1
             }
         };
@@ -246,7 +252,7 @@ impl Rails {
     /// spline put it.
     pub fn move_rail(&mut self, k: usize, to_now: Mat4) {
         if let Some(built) = self.moving.get(&k) {
-            self.rails[k].points = built.iter().map(|p| to_now.transform_point3(*p)).collect();
+            Arc::make_mut(&mut self.rails[k]).points = built.iter().map(|p| to_now.transform_point3(*p)).collect();
         }
     }
 

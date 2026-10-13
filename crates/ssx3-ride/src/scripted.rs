@@ -47,7 +47,7 @@ pub struct Scripts {
     /// `+0x2C0`), handed to each runtime for its call likewise.
     pub group: Option<ssx3_script::world::Group>,
     /// What each location's scripts start from, for a restart.
-    origins: Vec<Origin>,
+    origins: std::sync::Arc<Vec<Origin>>,
     /// The ride states the start volumes asked for (native 67) since last
     /// taken: the rider and the state's entry, for `section_enter_event`
     /// (the game's flow).
@@ -178,19 +178,19 @@ impl Scripts {
             .map(|mut o| {
                 o.options = options;
                 o.collected = collected.clone();
-                o.reach = reach.get(&o.location()).cloned().unwrap_or_default();
+                o.reach = std::sync::Arc::new(reach.get(&o.location()).cloned().unwrap_or_default());
                 o
             })
             .collect();
         let (mut serial, mut group) = (0, None);
         let runtimes = origins.iter().map(|o| (o.location(), o.start_with(&mut rand, &mut show, &mut serial, &mut group))).collect();
-        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins, ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new() }
+        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins: std::sync::Arc::new(origins), ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new() }
     }
 
     /// The saved game's collectables changed (one found): what a restart's
     /// native 38 reads from now on.
     pub fn set_collected(&mut self, collected: &ssx3_script::world::Collected) {
-        for o in &mut self.origins {
+        for o in std::sync::Arc::make_mut(&mut self.origins) {
             o.collected = collected.clone();
         }
         for rt in self.runtimes.values_mut() {

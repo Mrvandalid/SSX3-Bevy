@@ -88,15 +88,16 @@ pub struct Slot {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Slides {
     pub groups: Vec<Group>,
-    /// The location's block, and whether the groups hold its paths.
-    data: Vec<u8>,
+    /// The location's block (shared by the copies), and whether the
+    /// groups hold its paths.
+    data: std::sync::Arc<[u8]>,
     pub bound: bool,
     pub slots: Vec<Slot>,
 }
 
 impl Slides {
-    pub fn new(data: Vec<u8>) -> Self {
-        Slides { data, ..Slides::default() }
+    pub fn new(data: impl Into<std::sync::Arc<[u8]>>) -> Self {
+        Slides { data: data.into(), ..Slides::default() }
     }
 
     /// Whether the location has paths (`slides_set_data`, `0x2D9CE0`: the

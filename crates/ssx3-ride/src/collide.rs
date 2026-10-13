@@ -336,14 +336,14 @@ impl Builder {
             patches,
             patch_grids,
             patch_bins,
-            instance_bins: HashMap::new(),
+            instance_bins: Default::default(),
             off: Default::default(),
             removals: 0,
             spline_tree: Default::default(),
             parts,
             boxes: Default::default(),
             rolling: Default::default(),
-            static_boxes: HashMap::new(),
+            static_boxes: Default::default(),
             gates: HashMap::new(),
             motions: HashMap::new(),
             rails: Rails::default(),
@@ -394,7 +394,9 @@ pub struct CollisionWorld {
     /// boxes as placed, binned for gathering the riders' near sets
     /// ([`near::NEAR_CELL`] squares).
     patch_bins: HashMap<(i32, i32), Vec<u32>>,
-    instance_bins: HashMap<(i32, i32), Vec<ObjectId>>,
+    /// Set as the world is built ([`CollisionWorld::set_static_box`]):
+    /// shared by the copies (a replay's keyframes) until changed.
+    instance_bins: Arc<HashMap<(i32, i32), Vec<ObjectId>>>,
     /// The instances whose collision the scripts turned off
     /// ([`CollisionWorld::set_off`]).
     off: std::collections::HashSet<ObjectId>,
@@ -451,7 +453,7 @@ pub struct CollisionWorld {
     /// Each instance's box in the world as placed (its `+0x60`), and the
     /// box each posed instance's parts are met through
     /// ([`CollisionWorld::set_gate`]).
-    static_boxes: HashMap<ObjectId, (Vec3, Vec3)>,
+    static_boxes: Arc<HashMap<ObjectId, (Vec3, Vec3)>>,
     gates: HashMap<ObjectId, Gate>,
     /// What each moving instance's object answers the motion query with
     /// (`+0x154`), kept by the scripts each tick
@@ -493,16 +495,20 @@ struct Moved {
 /// `0x26D540`).
 #[derive(Clone)]
 pub struct Dynamics {
+    /// The flags of the triangles from the first hull triangle on (the
+    /// only ones a race changes: [`CollisionWorld::hull_start`]).
     flags: Vec<u8>,
-    instance_bins: HashMap<(i32, i32), Vec<ObjectId>>,
+    instance_bins: Arc<HashMap<(i32, i32), Vec<ObjectId>>>,
     off: std::collections::HashSet<ObjectId>,
     removals: u32,
     moving: HashMap<ObjectId, Vec<Moved>>,
-    trees: Vec<Tree>,
+    /// Each sphere tree's placing: what a race changes of it
+    /// ([`Tree::place`], [`CollisionWorld::set_off`]).
+    trees: Vec<(Mat4, u8, (Vec3, f32))>,
     moved_boxes: std::collections::BTreeSet<u32>,
     boxes: std::collections::BTreeMap<ObjectId, (Vec3, Vec3)>,
     rolling: std::collections::HashSet<ObjectId>,
-    static_boxes: HashMap<ObjectId, (Vec3, Vec3)>,
+    static_boxes: Arc<HashMap<ObjectId, (Vec3, Vec3)>>,
     gates: HashMap<ObjectId, Gate>,
     motions: HashMap<ObjectId, ssx3_script::world::ObjectMotion>,
     rails: Rails,
@@ -513,12 +519,12 @@ impl CollisionWorld {
     /// What the race has changed so far ([`Dynamics`]).
     pub fn dynamics(&self) -> Dynamics {
         Dynamics {
-            flags: self.tris.iter().map(|t| t.flags).collect(),
+            flags: self.tris[self.hull_start()..].iter().map(|t| t.flags).collect(),
             instance_bins: self.instance_bins.clone(),
             off: self.off.clone(),
             removals: self.removals,
             moving: self.moving.clone(),
-            trees: self.trees.clone(),
+            trees: self.trees.iter().map(|t| (t.placed.matrix, t.flags, t.reach)).collect(),
             moved_boxes: self.moved_boxes.clone(),
             boxes: self.boxes.clone(),
             rolling: self.rolling.clone(),
@@ -532,14 +538,17 @@ impl CollisionWorld {
 
     /// Back as [`Self::dynamics`] took it.
     pub fn set_dynamics(&mut self, d: &Dynamics) {
-        for (t, &f) in self.tris.iter_mut().zip(&d.flags) {
+        let first = self.hull_start();
+        for (t, &f) in self.tris[first..].iter_mut().zip(&d.flags) {
             t.flags = f;
         }
         self.instance_bins.clone_from(&d.instance_bins);
         self.off.clone_from(&d.off);
         self.removals = d.removals;
         self.moving.clone_from(&d.moving);
-        self.trees.clone_from(&d.trees);
+        for (t, &(matrix, flags, reach)) in self.trees.iter_mut().zip(&d.trees) {
+            (t.placed.matrix, t.flags, t.reach) = (matrix, flags, reach);
+        }
         self.moved_boxes.clone_from(&d.moved_boxes);
         self.boxes.clone_from(&d.boxes);
         self.rolling.clone_from(&d.rolling);
@@ -552,6 +561,13 @@ impl CollisionWorld {
 }
 
 impl CollisionWorld {
+    /// The first hull triangle: the triangles a race changes the flags of
+    /// (an instance's, [`Self::set_poses`], [`Self::set_off`]) all lie from
+    /// it on, the sources' ranges running to the end in triangle order.
+    fn hull_start(&self) -> usize {
+        self.sources.first().map_or(self.tris.len(), |s| s.0 as usize)
+    }
+
     /// A source's triangle range.
     fn range(&self, k: usize) -> (u32, u32) {
         (self.sources[k].0, self.sources.get(k + 1).map_or(self.tris.len() as u32, |n| n.0))
@@ -598,16 +614,18 @@ impl CollisionWorld {
     /// world's queries test it by first (flag 0x20), and gather it into the
     /// riders' near sets by ([`CollisionWorld::gather_near`]).
     pub fn set_static_box(&mut self, instance: ObjectId, lo: Vec3, hi: Vec3) {
-        if let Some((a, b)) = self.static_boxes.insert(instance, (lo, hi)) {
+        let has = self.has_instance(instance);
+        let bins = Arc::make_mut(&mut self.instance_bins);
+        if let Some((a, b)) = Arc::make_mut(&mut self.static_boxes).insert(instance, (lo, hi)) {
             for cell in near::cells(a, b) {
-                if let Some(v) = self.instance_bins.get_mut(&cell) {
+                if let Some(v) = bins.get_mut(&cell) {
                     v.retain(|&i| i != instance);
                 }
             }
         }
-        if self.has_instance(instance) {
+        if has {
             for cell in near::cells(lo, hi) {
-                self.instance_bins.entry(cell).or_default().push(instance);
+                bins.entry(cell).or_default().push(instance);
             }
         }
     }

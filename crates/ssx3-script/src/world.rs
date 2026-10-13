@@ -34,6 +34,7 @@
 //! [`Runtime::unported`] and return nil.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
 
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use ssx3_formats::world::World;
@@ -1149,17 +1150,19 @@ pub struct ScriptEvent {
 #[derive(Clone)]
 pub struct Runtime {
     pub location: u8,
-    scripts: Scripts,
+    /// The location's scripts, its instances and splines: never changed
+    /// once loaded, so shared by every copy (a replay's keyframes).
+    scripts: Arc<Scripts>,
     /// Register 0 of every script run (the manager's per-location table).
     env: Value,
-    instances: Vec<InstanceInfo>,
-    index: HashMap<u32, usize>,
-    splines: HashMap<u32, Spline>,
+    instances: Arc<Vec<InstanceInfo>>,
+    index: Arc<HashMap<u32, usize>>,
+    splines: Arc<HashMap<u32, Spline>>,
     active: Vec<bool>,
     /// Where activation meets each instance (`world_activate`): the cell of
     /// the octree node it is taken with, grown by 0.2 of its side, by id
     /// (the caller's, from the octree's keys); without one, its bounds.
-    pub reach: HashMap<u32, (Vec3, Vec3)>,
+    pub reach: Arc<HashMap<u32, (Vec3, Vec3)>>,
     /// The activation pass's last positions and tick (`world_activate`).
     last_query: Option<(Vec<Vec3>, u64)>,
     tick: u64,
@@ -1312,16 +1315,16 @@ const ACTIVATE_HALF: f32 = 15_000.0;
 #[derive(Clone)]
 pub struct Origin {
     location: u8,
-    scripts: Scripts,
-    instances: Vec<InstanceInfo>,
-    splines: HashMap<u32, Spline>,
-    avalanche: Vec<u8>,
+    scripts: Arc<Scripts>,
+    instances: Arc<Vec<InstanceInfo>>,
+    splines: Arc<HashMap<u32, Spline>>,
+    avalanche: Arc<[u8]>,
     anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     modes: [i32; 3],
     /// [`Runtime::options`].
     pub options: u32,
     /// [`Runtime::reach`].
-    pub reach: HashMap<u32, (Vec3, Vec3)>,
+    pub reach: Arc<HashMap<u32, (Vec3, Vec3)>>,
     /// [`Runtime::collected`].
     pub collected: Collected,
 }
@@ -1330,9 +1333,9 @@ impl Origin {
     /// A location's scripts as the world holds them, if it has any, for a
     /// game mode ([`Runtime::modes`]).
     pub fn from_world(w: &World, location: u8, modes: [i32; 3]) -> Option<Self> {
-        let scripts = w.scripts.iter().find(|(l, _)| *l == location)?.1.clone();
-        let splines = w.splines.iter().filter(|(l, _, _)| *l == location).map(|(_, rid, s)| (*rid, s.clone())).collect();
-        let instances = instance_infos(w, location);
+        let scripts = Arc::new(w.scripts.iter().find(|(l, _)| *l == location)?.1.clone());
+        let splines = Arc::new(w.splines.iter().filter(|(l, _, _)| *l == location).map(|(_, rid, s)| (*rid, s.clone())).collect());
+        let instances = Arc::new(instance_infos(w, location));
         let anim_models = instances
             .iter()
             .filter_map(|i| {
@@ -1340,7 +1343,7 @@ impl Origin {
                 m.objects.iter().any(|o| o.track.is_some()).then(|| (i.model, std::sync::Arc::new(AnimModel::new(m))))
             })
             .collect();
-        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default(), anim_models, modes, options: 0, reach: HashMap::new(), collected: Collected::default() })
+        Some(Origin { location, scripts, instances, splines, avalanche: w.avalanche.get(&location).cloned().unwrap_or_default().into(), anim_models, modes, options: 0, reach: Arc::default(), collected: Collected::default() })
     }
 
     pub fn location(&self) -> u8 {
@@ -1381,6 +1384,12 @@ impl Origin {
     }
 }
 
+/// The scripts a runtime holds while it lends its own to a call: none.
+fn no_scripts() -> Arc<Scripts> {
+    static NONE: LazyLock<Arc<Scripts>> = LazyLock::new(Arc::default);
+    NONE.clone()
+}
+
 /// How deep followers of followers are followed (native 18).
 const FOLLOW_DEPTH: usize = 4;
 const ACTIVATE_MOVE: f32 = 2000.0;
@@ -1405,8 +1414,9 @@ impl Runtime {
         Some(Origin::from_world(w, location, modes)?.start(rand))
     }
 
-    pub fn new(location: u8, scripts: Scripts, instances: Vec<InstanceInfo>, splines: HashMap<u32, Spline>) -> Self {
-        let index = instances.iter().enumerate().map(|(k, i)| (i.id, k)).collect();
+    pub fn new(location: u8, scripts: impl Into<Arc<Scripts>>, instances: impl Into<Arc<Vec<InstanceInfo>>>, splines: impl Into<Arc<HashMap<u32, Spline>>>) -> Self {
+        let (scripts, instances, splines) = (scripts.into(), instances.into(), splines.into());
+        let index = Arc::new(instances.iter().enumerate().map(|(k, i)| (i.id, k)).collect());
         let n = instances.len();
         Runtime {
             location,
@@ -1416,7 +1426,7 @@ impl Runtime {
             index,
             splines,
             active: vec![false; n],
-            reach: HashMap::new(),
+            reach: Arc::default(),
             last_query: None,
             tick: 0,
             current: None,
@@ -1506,7 +1516,7 @@ impl Runtime {
     }
 
     fn run(&mut self, script: u32, instance: Option<u32>) {
-        let scripts = std::mem::take(&mut self.scripts);
+        let scripts = std::mem::replace(&mut self.scripts, no_scripts());
         let env = self.env.clone();
         self.current = instance;
         vm::call(&scripts.scripts, FuncRef { script: script as usize, func: 0 }, &env, Value::Nil, self);
@@ -2168,7 +2178,7 @@ impl Runtime {
         let Value::Table(t) = &self.env else { return };
         let handler = t.lock().unwrap_or_else(|e| e.into_inner()).get(&Value::Kind(hash));
         if let Value::Func(f) = handler {
-            let scripts = std::mem::take(&mut self.scripts);
+            let scripts = std::mem::replace(&mut self.scripts, no_scripts());
             let env = self.env.clone();
             vm::call(&scripts.scripts, f, &env, Value::Nil, self);
             self.scripts = scripts;
@@ -3907,7 +3917,7 @@ mod tests {
     /// A runtime of location 8 with `n` instances 100 cm apart along x, each
     /// a 100 cm box about its place, and no scripts.
     fn runtime(n: u32) -> Runtime {
-        let instances = (0..n)
+        let instances: Vec<InstanceInfo> = (0..n)
             .map(|id| {
                 let at = Vec3::new(id as f32 * 100.0, 0.0, 0.0);
                 InstanceInfo { id, matrix: Mat4::from_translation(at).to_cols_array_2d(), bounds: (at - Vec3::splat(50.0), at + Vec3::splat(50.0)), anim_length: 0.0, anim_start: 0.0, scale: 1.0, objects: vec![Mat4::IDENTITY], model: (8, 0), mass: None }
@@ -3990,7 +4000,7 @@ mod tests {
     fn moved_instances_have_moving_bounds() {
         use ssx3_formats::world::spline::Segment;
         let mut rt = runtime(4);
-        rt.splines.insert(1, Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0, bounds: ([0.0; 3], [1000.0, 0.0, 0.0]) }], words: [0; 5] });
+        Arc::make_mut(&mut rt.splines).insert(1, Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0, bounds: ([0.0; 3], [1000.0, 0.0, 0.0]) }], words: [0; 5] });
         rt.native(0, &on(1));
         assert_eq!(rt.moving_bounds(1), None);
         rt.spline_movers.insert(1, SplineMover { spline: 1, end_mode: 1, facing: 3, angle: 0.0, speed: 500.0, accel: 0.0, accel_time: 0.0, s: 300.0, length: 1000.0, moving: true, stopped: false });
