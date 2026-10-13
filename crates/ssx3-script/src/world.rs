@@ -411,6 +411,13 @@ pub struct MultiSpline {
     pub speed: f32,
     pub s: f32,
     pub length: f32,
+    /// The line drawn along its spline, when parameter 10 (the record's
+    /// `+0x28`, kept at the modifier's `+0x1C`; 1 by default) is set:
+    /// parameters 6–9 (the record's `+0x18`, at `+0x20`; 1, 0, 0, 0 by
+    /// default) as `multispline_draw_copies` hands them to `spline_draw`
+    /// (`0x344EF8`) and `gfx_draw_cubic` (`0x381A50`), which takes them as
+    /// (A, R, G, B) × 128: by default opaque black. The cable cars' cables.
+    pub line: Option<[f32; 4]>,
 }
 
 impl MultiSpline {
@@ -1089,7 +1096,7 @@ impl SplineMover {
     }
 
     pub fn matrix(&self, spline: &Spline) -> Option<[[f32; 4]; 4]> {
-        let one = MultiSpline { spline: self.spline, count: 1, facing: self.facing, angle: self.angle, speed: 0.0, s: self.s, length: self.length };
+        let one = MultiSpline { spline: self.spline, count: 1, facing: self.facing, angle: self.angle, speed: 0.0, s: self.s, length: self.length, line: None };
         one.matrices(spline).into_iter().next()
     }
 
@@ -2812,7 +2819,9 @@ impl Host for Runtime {
             }
             // MultiSplineModifier (`0x2FDDE8`; defaults `0x4FB1A8`): 1 the
             // spline (required), 2 the facing (3), 3 the speed (km/h; 20),
-            // 4 a turn (degrees), 5 a position to start at, 11 the copies (2).
+            // 4 a turn (degrees), 5 a position to start at, 6–9 the line's
+            // colour (1, 0, 0, 0), 10 whether its spline is drawn (1), 11
+            // the copies (2).
             20 => {
                 let p = params(
                     &[
@@ -2849,7 +2858,8 @@ impl Host for Runtime {
                         if !(0.0..=length).contains(&s) {
                             s = 0.0;
                         }
-                        let m = MultiSpline { spline: rid, count: i(&p, 11).max(1) as usize, facing: i(&p, 2), angle: f(&p, 4).to_radians(), speed, s, length };
+                        let line = (i(&p, 10) != 0).then(|| [f(&p, 6), f(&p, 7), f(&p, 8), f(&p, 9)]);
+                        let m = MultiSpline { spline: rid, count: i(&p, 11).max(1) as usize, facing: i(&p, 2), angle: f(&p, 4).to_radians(), speed, s, length, line };
                         self.splines_moving.insert(id, m);
                     }
                 }
@@ -4021,7 +4031,7 @@ mod tests {
     fn a_multispline_moves_each_copy() {
         use ssx3_formats::world::spline::Segment;
         let spline = Spline { bounds_min: [0.0; 3], bounds_max: [1000.0, 0.0, 0.0], segments: vec![Segment { coeffs: [[0.0; 3], [1000.0, 0.0, 0.0], [0.0; 3], [0.0; 3]], length: 1000.0, arc: [0.0, 0.0, 0.001, 0.0], start: 0.0, bounds: ([0.0; 3], [1000.0, 0.0, 0.0]) }], words: [0; 5] };
-        let m = MultiSpline { spline: 1, count: 3, facing: 3, angle: 0.0, speed: 500.0, s: 100.0, length: 900.0 };
+        let m = MultiSpline { spline: 1, count: 3, facing: 3, angle: 0.0, speed: 500.0, s: 100.0, length: 900.0, line: None };
         let second = m.motion(&spline, 1).unwrap();
         assert!((second.linear - Vec3::new(500.0, 0.0, 0.0)).length() < 1e-3, "{second:?}");
         assert!((second.origin - Vec3::new(400.0, 0.0, 0.0)).length() < 1e-2, "{second:?}");

@@ -1,8 +1,9 @@
 //! Loads `bam.ssb` and spawns the terrain (one mesh per texture and lightmap,
 //! drawn with the GS's two passes, `gs.rs`), the models (shown by their draw
-//! flags; the world scripts move some, `ssx3_script`) and the lines (drawn as gizmos
-//! every frame): race lines thick, AI lines and other splines
-//! thin. Keys 1, 2 and 3 toggle race lines, AI lines and splines.
+//! flags; the world scripts move some, `ssx3_script`, and the cable cars'
+//! cables, [`draw_cables`]) and the port's debug lines (drawn as gizmos
+//! every frame while their `[debug]` switches are on, `crate::debug`): race
+//! lines thick, AI lines and other splines thin.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::Projection;
@@ -30,7 +31,7 @@ impl Plugin for WorldPlugin {
             // The race's load as it runs over frames behind its loading screen.
             .add_systems(Update, step_load.run_if(resource_exists::<WorldLoad>))
             .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
-            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, draw_cables, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
             // Counts every frame, the front end's too.
             .add_systems(Update, screenshot);
     }
@@ -2147,6 +2148,88 @@ fn apply_scripts(
     for (c, mut t) in &mut copies {
         let Some(m) = scripts.scripts.runtimes.get(&c.location).and_then(|rt| rt.copies(c.id)).and_then(|l| l.get(c.index).copied()) else { continue };
         set_matrix(&mut t, axes * game_matrix(&m) * Mat4::from_scale(Vec3::splat(c.scale)) * axes_inv);
+    }
+}
+
+/// The line a MultiSplineModifier draws along its spline (`spline_draw`
+/// `0x344EF8`, from `multispline_draw_copies` `0x35AEE0` while its `+0x1C`
+/// is set: parameter 10, 1 unless the script passes 0; [`MultiSpline::line`]):
+/// the cable cars' cables. Each segment of the spline is a line strip of
+/// ten points, t = 0 … 1 (`gfx_draw_cubic` `0x381A50`: VU1's kind-3
+/// program evaluates the cubic, PRIM line strip, no texture, ALPHA mode 1
+/// (Cs, opaque), Z tested and written), in the parameters' colour taken as
+/// (A, R, G, B) × 128 (opaque black by default). It is drawn while the
+/// modifier is, from the instance's draw (`wrapper_draw_instance`
+/// `0x355D60`: before its own view test, so whenever the instance streams
+/// in), each segment whose box is in view (`splineseg_in_view`; Bevy's
+/// culling of the whole line here).
+///
+/// [`MultiSpline::line`]: ssx3_script::world::MultiSpline::line
+#[derive(Component)]
+struct ScriptCable {
+    location: u8,
+    id: u32,
+    /// The instance's stream bytes (`+0x7D`, `+0x7E`).
+    stream: Option<(u8, i16)>,
+}
+
+#[allow(clippy::type_complexity)]
+fn draw_cables(
+    mut commands: Commands,
+    scripts: Option<Res<WorldScripts>>,
+    stream: Option<Res<crate::stream::WorldStream>>,
+    instances: Query<&ScriptInstance>,
+    mut cables: Query<(Entity, &ScriptCable, &mut Visibility)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut spawned: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
+) {
+    let spawned = spawned.get(&race_epoch);
+    let Some(scripts) = scripts else { return };
+    let runtimes = &scripts.scripts.runtimes;
+    let line_of = |loc: u8, id: u32| runtimes.get(&loc).and_then(|rt| rt.splines_moving.get(&id).and_then(|m| Some((m.line?, rt.spline(m.spline)?))));
+    // Gone with its modifier.
+    for (e, c, mut v) in &mut cables {
+        if line_of(c.location, c.id).is_none() {
+            commands.entity(e).despawn();
+            spawned.remove(&(c.location, c.id));
+            continue;
+        }
+        let shown = stream.as_ref().is_none_or(|s| c.stream.is_none_or(|b| s.instance_drawn(b)));
+        let want = if shown { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != want {
+            *v = want;
+        }
+    }
+    for (loc, rt) in runtimes {
+        for id in rt.splines_moving.keys() {
+            if spawned.contains(&(*loc, *id)) {
+                continue;
+            }
+            let Some((colour, spline)) = line_of(*loc, *id) else { continue };
+            let mut pos = Vec::new();
+            let mut idx = Vec::new();
+            for seg in &spline.segments {
+                let base = pos.len() as u32;
+                pos.extend((0..10).map(|k| to_bevy(seg.eval(k as f32 / 9.0)).to_array()));
+                idx.extend((0..9).flat_map(|k| [base + k, base + k + 1]));
+            }
+            if idx.is_empty() {
+                continue;
+            }
+            spawned.insert((*loc, *id));
+            let n = pos.len();
+            let mut mesh = Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::default());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
+            mesh.insert_indices(Indices::U32(idx));
+            // RGBAQ's R, G, B: the parameters' second to fourth × 128, the
+            // GS's 8-bit values (0x80 is not full: the frame holds them as given).
+            let byte = |x: f32| ((x * 128.0) as i32).clamp(0, 255) as f32 / 255.0;
+            let material = StandardMaterial { base_color: Color::srgb(byte(colour[1]), byte(colour[2]), byte(colour[3])), unlit: true, ..default() };
+            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials.add(material)), Transform::IDENTITY, Visibility::default(), ScriptCable { location: *loc, id: *id, stream: instances.iter().find(|i| i.location == *loc && i.id == *id).map(|i| i.stream) }));
+        }
     }
 }
 

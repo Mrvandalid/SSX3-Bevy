@@ -69,7 +69,7 @@ Five slots of 500 bytes, one per crowd model. A slot: `+0x00` its member count, 
 A **spline reference** (0x10 bytes; the Spline and MultiSpline modifiers' `+0x48`): `+0x00` the spline's id (the location in the low byte, its index in the location's spline list `+0x44` above), `+0x04` a segment index, `+0x08` that segment (walked from the spline's first, `+0x24`, along each segment's `+0x64`), `+0x0C` the spline's length (`0x344FB0`). Save (`splineref_save` `0x345000`) writes the id and index; load (`splineref_load` `0x345038`) reads them and finds the segment and length again.
 
 - `spline_in_view` (`0x344DE8`; no caller found, by call or pointer): the renderer's view test of the spline's box (its entry `+0x04`–`+0x18`); true unless outside.
-- `spline_draw` (`0x344EF8`, from `multispline_draw_copies` when the MultiSpline's `+0x1C` is set, a debug switch no script sets): the line state (`[gp+0xE84]`: `+0x10` 0xFFFF, flags bits 2–6 to 1) and every segment of the spline (the segment's spline `+0x68`: its count `+0x20`, first `+0x24`) that passes `splineseg_in_view` (`0x345100`: its box `+0x6C`–`+0x80`) drawn through the renderer's `+0x25C` with the colour given and 10.
+- `spline_draw` (`0x344EF8`, from `multispline_draw_copies` when the MultiSpline's `+0x1C` is set: native 20's parameter 10, 1 unless the script passes 0, as locations 5's and 15's do; read 2026-10-13, an earlier reading took it for a debug switch): the line state (`[gp+0xE84]`: `+0x10` 0xFFFF, flags bits 2–6 to 1) and every segment of the spline (the segment's spline `+0x68`: its count `+0x20`, first `+0x24`) that passes `splineseg_in_view` (`0x345100`: its box `+0x6C`–`+0x80`) drawn through the renderer's `+0x25C` (`gfx_draw_cubic`) with the colour given (`+0x20`, parameters 6–9, taken as A, R, G, B × 128: opaque black by default) and 10 points: **the cable cars' cables** (location 8's two `GondolaRail` splines, and the lines of the other cable cars and gondolas). Ported: `ssx3-game`'s `draw_cables`.
 - The modifiers' lists are doubly linked through a two-word link (next, prev): `link_push_front` (`0x3451C8`), `link_push_back` (`0x3451E8`: walks to the last and appends), `link_remove` (`0x345228`: unlinks and clears both words).
 
 ## The particle modifiers' bases and loads
@@ -315,7 +315,7 @@ Noted here, not edited there:
 | `0x344A88` | `crowd_slot_save` | read | 0x10C bytes. |
 | `0x344AC0` | `crowd_slot_load` | read | 0x10C bytes, released and rebuilt. |
 | `0x344DE8` | `spline_in_view` | read | The view test of a spline's box (no caller found). |
-| `0x344EF8` | `spline_draw` | read | A spline's segments in view drawn as lines (the MultiSpline's debug switch). |
+| `0x344EF8` | `spline_draw` | read | A spline's segments in view drawn as lines (a MultiSpline's parameter 10: the cables). |
 | `0x345000` | `splineref_save` | read | The id and segment index. |
 | `0x345038` | `splineref_load` | read | Id and index; the segment and length found again. |
 | `0x345100` | `splineseg_in_view` | read | The view test of a segment's box. |

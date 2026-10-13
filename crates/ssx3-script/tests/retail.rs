@@ -71,6 +71,8 @@ fn retail_location_8_scripts_run() {
     assert!((anim.end - 8.0 / 3.0).abs() < 1e-4 && (anim.rate - 1.0 / 60.0).abs() < 1e-6 && anim.mode == 1);
     let m = rt.splines_moving[&1592].clone();
     assert_eq!(m.count, 3);
+    // Parameters 6–10 left at their defaults: its cable drawn, opaque black.
+    assert_eq!(m.line, Some([1.0, 0.0, 0.0, 0.0]));
     assert!((m.speed - 972.22).abs() < 0.1 && (rt.splines_moving[&2780].speed + 972.22).abs() < 0.1);
     let copies = rt.copies(1592).unwrap();
     assert_eq!(copies.len(), 3);
