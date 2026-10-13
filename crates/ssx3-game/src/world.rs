@@ -6,7 +6,7 @@
 //! lines thick, AI lines and other splines thin.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::Projection;
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::gizmos::config::{DefaultGizmoConfigGroup, GizmoConfigGroup, GizmoConfigStore};
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -1407,18 +1407,18 @@ fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
 }
 
 /// The emitters' particles (`ssx3_script::particle`): one mesh per emitter,
-/// rebuilt each frame as squares facing the camera, coloured per particle.
-/// Like the VU1 program's sprites, each reaches `size` from its centre, at
-/// most 64 pixels each way of the game's 512 × 512 frame (the video modes,
-/// `0x44B040`): an eighth of the screen's width and height, so a capped
-/// sprite can stretch. Each takes the emitter's flipbook texture and blend
-/// (`crate::gs::UnlitMaterial`).
+/// rebuilt each frame as squares facing the camera (each view's as the
+/// frame draws it: the shader turns them, `crate::gs::sprite_corner`),
+/// coloured per particle. Like the VU1 program's sprites, each reaches
+/// `size` from its centre, at most 64 pixels each way of the game's
+/// 512 × 512 frame (the video modes, `0x44B040`): an eighth of the
+/// screen's width and height, so a capped sprite can stretch. Each takes
+/// the emitter's flipbook texture and blend (`crate::gs::UnlitMaterial`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw_particles(
     mut commands: Commands,
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
-    cameras: Query<(&GlobalTransform, &Projection), crate::views::MainView>,
     clouds: Query<(Entity, &Mesh3d, &MeshMaterial3d<crate::gs::UnlitMaterial>, &ParticleCloudKey, Option<&ParticleCarry>), With<ParticleCloud>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
@@ -1428,15 +1428,7 @@ fn draw_particles(
 ) {
     let art = art.get(&race_epoch);
     let Some(scripts) = scripts else { return };
-    let Some((camera, projection)) = cameras.iter().next() else { return };
     let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
-    let (right, up, forward, eye) = (camera.right().as_vec3(), camera.up().as_vec3(), camera.forward().as_vec3(), camera.translation());
-    let (fov, aspect) = crate::projection::fov_aspect(projection).unwrap_or((std::f32::consts::FRAC_PI_4, 1.0));
-    // The VU caps a sprite at 64 pixels from its centre each way: a quarter
-    // of the 512-pixel frame's half height and half width, in metres at a
-    // depth of 1.
-    let cap_y = (fov * 0.5).tan() * 64.0 / 256.0;
-    let cap_x = cap_y * aspect;
     let axes = axes();
     let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, SpriteMaterial, Option<Entity>)> =
         clouds.iter().map(|(e, m, mat, k, carry)| (*k, (e, m.0.clone(), mat.0.clone(), carry.map(|c| c.0)))).collect();
@@ -1469,13 +1461,14 @@ fn draw_particles(
             let mut col = Vec::with_capacity(ps.len() * 4);
             let mut uv = Vec::with_capacity(ps.len() * 4);
             let mut idx = Vec::with_capacity(ps.len() * 6);
+            let mut corners = Vec::with_capacity(ps.len() * 4);
             for p in &ps {
-                let c = axes.transform_point3(p.pos);
-                let depth = (c - eye).dot(forward).max(0.0);
-                let (hx, hy) = ((p.size * 0.01).min(depth * cap_x * cap), (p.size * 0.01).min(depth * cap_y * cap));
+                let c = axes.transform_point3(p.pos).to_array();
+                let half = p.size * 0.01;
                 let base = pos.len() as u32;
                 for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
-                    pos.push((c + right * (dx * hx) + up * (dy * hy)).to_array());
+                    pos.push(c);
+                    corners.push(crate::gs::sprite_corner(dx * half, dy * half, cap));
                     col.push(p.colour.to_array());
                     uv.push([u, v]);
                 }
@@ -1483,7 +1476,7 @@ fn draw_particles(
             }
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; idx.len() / 6 * 4]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, corners);
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
             mesh.insert_indices(Indices::U32(idx));
@@ -1516,9 +1509,9 @@ fn draw_particles(
                         commands.entity(entity).despawn();
                     }
                     let mesh = meshes.add(mesh);
-                    let cloud = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key, crate::mesh_changes::DynamicMesh)).id();
+                    let cloud = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key, crate::mesh_changes::DynamicMesh, NoFrustumCulling)).id();
                     if let Some(carry) = carry {
-                        let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(carry), Transform::IDENTITY, shown, ChildOf(cloud), crate::mesh_changes::DynamicMesh)).id();
+                        let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(carry), Transform::IDENTITY, shown, ChildOf(cloud), crate::mesh_changes::DynamicMesh, NoFrustumCulling)).id();
                         commands.entity(cloud).insert(ParticleCarry(child));
                     }
                 }
@@ -1531,14 +1524,14 @@ fn draw_particles(
 }
 
 /// The halos (`ssx3_script::world::Halo`): one mesh per location and kind,
-/// rebuilt each frame as quads facing the camera, turned by each halo's
-/// angle, additive.
+/// rebuilt each frame as quads facing the camera (each view's as the frame
+/// draws it: the shader turns them, `crate::gs::sprite_corner`), turned by
+/// each halo's angle, additive.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw_halos(
     mut commands: Commands,
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
-    cameras: Query<&GlobalTransform, crate::views::MainView>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -1549,36 +1542,37 @@ fn draw_halos(
     let art = art.get(&race_epoch);
     let grids = grids.get(&race_epoch);
     let Some(scripts) = scripts else { return };
-    let Some(camera) = cameras.iter().next() else { return };
     let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
-    let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
     let axes = axes();
-    let mut quads: std::collections::HashMap<(u8, u32), (Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 2]>, Vec<u32>)> = std::collections::HashMap::new();
+    type Quads = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 2]>, Vec<u32>);
+    let mut quads: std::collections::HashMap<(u8, u32), Quads> = std::collections::HashMap::new();
     for (loc, rt) in &scripts.scripts.runtimes {
         for (id, h) in &rt.halos {
             let Some(at) = rt.halo_place(*id, h) else { continue };
-            let c = axes.transform_point3(at);
+            let c = axes.transform_point3(at).to_array();
             let q = quads.entry((*loc, h.kind)).or_default();
             let turns: &[f32] = if h.kind == 1 || h.kind == 4 { &[1.0, -1.0] } else { &[1.0] };
             for t in turns {
+                // The quad's axes turned in the screen's plane: right
+                // (co, s), up (−s, co).
                 let (s, co) = (h.angle * t).to_radians().sin_cos();
-                let (r, u) = (right * co + up * s, up * co - right * s);
                 let half = h.size * 0.005;
                 let base = q.0.len() as u32;
                 for (dx, dy, tu, tv) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
-                    q.0.push((c + r * (dx * half) + u * (dy * half)).to_array());
-                    q.1.push(h.colour.to_array());
-                    q.2.push([tu, tv]);
+                    let (x, y) = (dx * half, dy * half);
+                    q.0.push(c);
+                    q.1.push(crate::gs::sprite_corner(x * co - y * s, x * s + y * co, -1.0));
+                    q.2.push(h.colour.to_array());
+                    q.3.push([tu, tv]);
                 }
-                q.3.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                q.4.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
             }
         }
     }
-    for (key, (pos, col, uv, idx)) in quads {
-        let n = pos.len();
+    for (key, (pos, corners, col, uv, idx)) in quads {
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, corners);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
         mesh.insert_indices(Indices::U32(idx));
@@ -1600,7 +1594,7 @@ fn draw_halos(
             .clone();
         let h = meshes.add(mesh);
         grids.insert(key, h.clone());
-        commands.spawn((Mesh3d(h), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), crate::mesh_changes::DynamicMesh));
+        commands.spawn((Mesh3d(h), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), crate::mesh_changes::DynamicMesh, NoFrustumCulling));
     }
 }
 
@@ -1675,13 +1669,13 @@ fn animate_crowds(
 /// The crowds' camera flashes (native 88 mode 2, `ssx3_script::crowd`):
 /// `particle.ssh`'s `flsh` (the renderer's texture 65), white, additive, a
 /// square reaching 100 cm from its centre, facing the screen (`0x229B98` →
-/// the renderer's `+0x274`, `0x377830`).
+/// the renderer's `+0x274`, `0x377830`): each view's screen as the frame
+/// draws it (the shader turns them, `crate::gs::sprite_corner`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw_crowd_flashes(
     mut commands: Commands,
     args: Res<Args>,
     scripts: Option<Res<WorldScripts>>,
-    cameras: Query<&GlobalTransform, crate::views::MainView>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<crate::gs::UnlitMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -1690,8 +1684,6 @@ fn draw_crowd_flashes(
 ) {
     let art = art.get(&race_epoch);
     let Some(scripts) = scripts else { return };
-    let Some(camera) = cameras.iter().next() else { return };
-    let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
     let (material, clouds) = art.get_or_insert_with(|| {
         let flash = ssh_images(&args, "PARTICLE.SSH", true, &mut images).get("flsh").cloned();
         let m = materials.add(crate::gs::UnlitMaterial::new(flash, 0));
@@ -1699,15 +1691,16 @@ fn draw_crowd_flashes(
     });
     let axes = axes();
     for (loc, rt) in &scripts.scripts.runtimes {
-        let (mut pos, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut pos, mut corners, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for f in rt.crowds.flashes.iter().filter(|f| f.left > 0) {
             let Some(matrix) = rt.instance_matrix(f.instance) else { continue };
             let Some(quad) = rt.instance_model(f.instance).and_then(|m| scripts.first_quads.get(&m)) else { continue };
             let region = ssx3_script::crowd::region(quad.map(|p| matrix.transform_point3(p)));
-            let c = axes.transform_point3(ssx3_script::crowd::place(region, f));
+            let c = axes.transform_point3(ssx3_script::crowd::place(region, f)).to_array();
             let base = pos.len() as u32;
             for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
-                pos.push((c + (right * dx + up * dy) * 1.0).to_array());
+                pos.push(c);
+                corners.push(crate::gs::sprite_corner(dx, dy, -1.0));
                 uv.push([u, v]);
             }
             idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -1719,10 +1712,9 @@ fn draw_crowd_flashes(
             }
             continue;
         }
-        let n = pos.len();
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, corners);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
         mesh.insert_indices(Indices::U32(idx));
         match clouds.get(loc) {
@@ -1733,7 +1725,7 @@ fn draw_crowd_flashes(
             }
             None => {
                 let h = meshes.add(mesh);
-                let e = commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(material.clone()), Transform::IDENTITY, Visibility::default(), crate::mesh_changes::DynamicMesh)).id();
+                let e = commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(material.clone()), Transform::IDENTITY, Visibility::default(), crate::mesh_changes::DynamicMesh, NoFrustumCulling)).id();
                 clouds.insert(*loc, (e, h));
             }
         }

@@ -6,8 +6,53 @@
 // As / 0x80 (mode 5), premultiplied: past 1 the blend carries past the
 // source, Cs over Cd x (2 - As) here and Cs x (As - 1) added by the carry's
 // draw (CARRY, `UnlitMaterial::carry`).
+//
+// Each sprite faces the view drawing it, that view's camera as this frame
+// draws it (`gs.rs`, `sprite_corner`): each vertex the sprite's centre, its
+// normal the corner's offset along the view's right and up and its cap.
 
-#import bevy_pbr::forward_io::VertexOutput
+#import bevy_pbr::{mesh_functions, forward_io::{Vertex, VertexOutput}, view_transformations::position_world_to_clip}
+#import bevy_pbr::mesh_view_bindings::view
+
+@vertex
+fn vertex(vertex: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
+    let centre = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0)).xyz;
+    let right = view.world_from_view[0].xyz;
+    let up = view.world_from_view[1].xyz;
+    let forward = -view.world_from_view[2].xyz;
+    var offset = vertex.normal.xy;
+    let cap = vertex.normal.z;
+    if (cap >= 0.0) {
+        // The VU caps a sprite at 64 pixels from its centre each way: a
+        // quarter of the 512-pixel frame's half width and half height, in
+        // metres at the centre's depth.
+        let depth = max(dot(centre - view.world_position, forward), 0.0);
+        let limit = depth * 0.25 * cap / vec2<f32>(view.clip_from_view[0][0], view.clip_from_view[1][1]);
+        offset = sign(offset) * min(abs(offset), limit);
+    }
+    let world = centre + right * offset.x + up * offset.y;
+    out.world_position = vec4<f32>(world, 1.0);
+    out.position = position_world_to_clip(world);
+    out.world_normal = -forward;
+#ifdef VERTEX_UVS_A
+    out.uv = vertex.uv;
+#endif
+#ifdef VERTEX_UVS_B
+    out.uv_b = vertex.uv_b;
+#endif
+#ifdef VERTEX_COLORS
+    out.color = vertex.color;
+#endif
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+    out.instance_index = vertex.instance_index;
+#endif
+#ifdef VISIBILITY_RANGE_DITHER
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex.instance_index, world_from_local[3]);
+#endif
+    return out;
+}
 
 struct UnlitParams {
     // x: the blend (0 added, 1 blended, 2 taken off).

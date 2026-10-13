@@ -156,7 +156,24 @@ impl UnlitMaterial {
     }
 }
 
+/// A corner of an [`UnlitMaterial`] sprite as its mesh carries it, in the
+/// normal: its offset from the sprite's centre (the position) along the
+/// view's right and up (metres), and the cap (`cap`, in multiples of 64
+/// pixels of the 512 × 512 frame each way) the offset may reach at the
+/// centre's depth, as the VU1 program caps its sprites; below 0, none. The
+/// shader turns it to face the view drawing it, that view's camera as the
+/// frame draws it: the game builds its sprites on the screen of the camera
+/// it draws with.
+pub fn sprite_corner(right: f32, up: f32, cap: f32) -> [f32; 3] {
+    [right, up, cap]
+}
+
 impl Material for UnlitMaterial {
+    /// The corners turned to the view ([`sprite_corner`]).
+    fn vertex_shader() -> ShaderRef {
+        "embedded://ssx3_game/gs_unlit.wgsl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://ssx3_game/gs_unlit.wgsl".into()
     }
