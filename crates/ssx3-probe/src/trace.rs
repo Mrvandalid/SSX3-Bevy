@@ -401,6 +401,14 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     if pad == 0 || rider == 0 || word(&mut p, rider + 0x77c)? != machine {
         return Err(format!("no race under way (pad {pad:#x}, machine {machine:#x}, rider {rider:#x})").into());
     }
+    // The save state the race was set up with, once, beside the trace
+    // (`<trace>.state.toml`), for the player's character (its style bit,
+    // `+0x364`).
+    let style = word(&mut p, rider + 0x364)?;
+    let character = [1, 4, 0x20, 2, 8, 0x100, 0x200, 0x80, 0x10, 0x40].iter().position(|&m| m == style);
+    let state = out.with_extension("state.toml");
+    std::fs::write(&state, crate::state::read(&mut p, character)?)?;
+    eprintln!("the save state ({}) in {}", character.map_or("no character".into(), |c| format!("character {c}")), state.display());
     let cache = word(&mut p, PAD_CACHE)?;
     eprintln!("pad states {pad:#x}, pad cache {cache:#x}, rider {rider:#x}, machine {machine:#x}");
     // The riders' tick and the pad cache's read index, polled.

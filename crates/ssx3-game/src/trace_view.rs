@@ -52,6 +52,8 @@ pub struct KeptWorld(pub World);
 pub struct Trace {
     pub rows: Arc<Vec<Row>>,
     pub parents: Vec<Option<usize>>,
+    /// The save state it was ridden with (`<trace>.state.toml`), if any.
+    pub save: Option<ssx3_ride::save_state::SaveState>,
 }
 
 /// A trace being watched.
@@ -96,10 +98,11 @@ const TRAIL: usize = 240;
 /// How many columns the timeline's lanes have.
 const COLUMNS: usize = 480;
 
-/// A trace, from its CSV.
+/// A trace, from its CSV, and the save state beside it.
 pub fn load(path: &str) -> Result<Trace, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    Ok(Trace { rows: replay::parse(&text).map(Arc::new).map_err(|e| e.to_string())?, parents: replay::bone_parents(&text) })
+    let save = ssx3_ride::save_state::SaveState::beside(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+    Ok(Trace { rows: replay::parse(&text).map(Arc::new).map_err(|e| e.to_string())?, parents: replay::bone_parents(&text), save })
 }
 
 /// The riders a trace holds, the player first: their characters from the
@@ -114,12 +117,12 @@ pub fn racer_names(rows: &[Row], you: &str) -> Vec<String> {
 /// marks, then from the start again to watch; its race and world are the
 /// ride's.
 pub fn start(commands: &mut Commands, w: &World, names: Names, args: &Args, location: u8, trace: Trace) -> Result<(CollisionWorld, Race), String> {
-    let Trace { rows, parents } = trace;
+    let Trace { rows, parents, save } = trace;
     let ssb = std::path::Path::new(&args.world);
     let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");
     let map = pad::InputMap::parse(&std::fs::read_to_string(&map_path).map_err(|e| format!("{}: {e}", map_path.display()))?);
     let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(Arc::new);
-    let opts = Options { resync: !args.trace_free, sizes: args.sizes.clone(), rider: args.rider.clone().unwrap_or_else(|| "zoe".into()), ..Options::default() };
+    let opts = Options { resync: !args.trace_free, sizes: args.sizes.clone(), rider: args.rider.clone().unwrap_or_else(|| "zoe".into()), save, ..Options::default() };
     let begin = || Replay::new(w, &names, location, Arc::clone(&rows), map.clone(), anims.clone(), &opts).map_err(|e| e.to_string());
     let started = std::time::Instant::now();
     let (mut replay, mut race, mut world) = begin()?;

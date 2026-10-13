@@ -1,0 +1,15 @@
+# The save state intimidator-zoe-race.csv was ridden with, written by hand (docs/traces.md, *The save state*):
+# the trace was recorded before the probe read one, so only what is known is here. The rivalries,
+# the collectables found, the rules and the options weren't recorded, and the career has moved on since.
+source = "by hand, 2026-10-13: the stats read from PCSX2 after the race; the set-up from the course; the difficulty from its AI"
+character = 4
+# World Circuit's race (kind 0, type 0) on Intimidator, DRA4 (event 3).
+event = 3
+kind = 0
+mode = 0
+event_type = 0
+# Zoe's stats, every one bought to 25 (0x534F38's row, read after the race).
+stats = [25, 25, 25, 25, 25, 25, 25]
+# The race difficulty (+0x280), inferred: at 1 the slot-5 AI (skill 14.0) can't tuck, where the game's
+# tucks off the gate at 228; at 2 (skill 30.0) it rides as the game's to 458.
+difficulty_race = 2

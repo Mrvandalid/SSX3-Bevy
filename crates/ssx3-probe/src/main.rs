@@ -8,6 +8,7 @@
 
 mod keys;
 mod pine;
+mod state;
 mod trace;
 
 use std::io::Write;
@@ -43,7 +44,8 @@ usage: ssx3-probe [--slot 28011] <command>
                                  timed by the game's 60 Hz tick, logging the ranges every tick
   keys <button> [ticks]          one press, to check the profile (default 6 ticks)
   trace <out.csv> <seconds>      a row per logic tick of the player's pad, rider and the
-                                 random state, for ride-trace to replay (reads only)
+                                 random state, for ride-trace to replay (reads only), and
+                                 the save state the race was set up with (<out>.state.toml)
 
 Script lines (one step each; # starts a comment; times in 60 Hz game ticks):
   press <button> [ticks]   hold <button> <ticks>   down <button>   up <button>

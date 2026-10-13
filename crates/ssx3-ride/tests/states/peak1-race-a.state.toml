@@ -1,0 +1,14 @@
+# The save state peak1-race-a.csv was ridden with, written by hand (docs/traces.md, *The save state*):
+# the trace was recorded before the probe read one, so only what is known is here. The rivalries,
+# the collectables found, the rules and the options weren't recorded, and the career has moved on since.
+source = "by hand, 2026-10-13: the stats read from PCSX2 after the race; the set-up from the course; the difficulty Intimidator's AI showed"
+character = 4
+# World Circuit's free ride (kind 4, type 12) on Peak 1's back country, ABC1 (event 14).
+event = 14
+kind = 4
+mode = 0
+event_type = 12
+# Zoe's stats, every one bought to 25 (0x534F38's row, read after the race).
+stats = [25, 25, 25, 25, 25, 25, 25]
+# The race difficulty Intimidator's AI showed on the same career (no AI rides here).
+difficulty_race = 2

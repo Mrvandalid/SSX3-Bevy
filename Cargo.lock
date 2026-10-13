@@ -5014,6 +5014,7 @@ dependencies = [
  "ssx3-formats",
  "ssx3-fx",
  "ssx3-script",
+ "toml",
 ]
 
 [[package]]

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use ssx3_formats::world::{World, names::Names};
 use ssx3_ride::pad;
 use ssx3_ride::replay::{self, Options};
+use ssx3_ride::save_state::SaveState;
 
 /// The traces. Snow Jam (location 8) as Zoe: Trace 7 (from the gate, with
 /// grinding, crashes, a reset and riding switch) holds what the replay
@@ -31,7 +32,10 @@ use ssx3_ride::replay::{self, Options};
 /// 0–11932). Zoe on a World Circuit career with every stat at 25: Peak 1's
 /// back country (location 6, the course `ABC1`, event 14) in free ride,
 /// solo; and the Intimidator race on Peak 2 (location 32, `DRA4`, event 3)
-/// against five AI riders.
+/// against five AI riders. The career and set-up a trace was ridden on
+/// come from its save state beside it (`<trace>.state.toml`; those two's
+/// written by hand, `docs/traces.md`); a trace without one is a new
+/// career's Quick Play race.
 struct Trace {
     file: &'static str,
     location: u8,
@@ -39,31 +43,10 @@ struct Trace {
     rider: &'static str,
     /// The model sizes the trace doesn't hold (`--size`).
     sizes: &'static [(usize, f32)],
-    /// The career it was ridden on, which a trace doesn't record; `None`, a
-    /// new career's Quick Play race.
-    career: Option<Career>,
 }
 
-/// A career's part in a replay ([`Options`]): the player's seven stats
-/// (`0x534F38`'s order), the AI's difficulty (`newplayer_difficulty`) and
-/// the World Circuit set-up (kind, event type, event).
-struct Career {
-    stats: [u8; 7],
-    difficulty: u32,
-    world_circuit: replay::WorldCircuit,
-}
-
-/// A trace on a new career, in Quick Play.
 const fn new(file: &'static str, location: u8, rider: &'static str, sizes: &'static [(usize, f32)]) -> Trace {
-    Trace { file, location, rider, sizes, career: None }
-}
-
-/// The Zoe career of 2026-10-12: every stat bought to 25, its race
-/// difficulty 2 (at 1 or 0 Intimidator's slot-5 AI, skill 14.0 or 7.95, is
-/// under the 20 the tuck needs, and the game's tucks off the gate).
-const fn zoe_25(file: &'static str, location: u8, kind: u8, event_type: u8, event: i32) -> Trace {
-    let world_circuit = replay::WorldCircuit { kind, event_type, event };
-    Trace { file, location, rider: "zoe", sizes: &[], career: Some(Career { stats: [25; 7], difficulty: 2, world_circuit }) }
+    Trace { file, location, rider, sizes }
 }
 
 const TRACES: [Trace; 13] = [
@@ -78,11 +61,29 @@ const TRACES: [Trace; 13] = [
     new("snowjam-zoe-13.csv", 8, "zoe", &[]),
     new("snowjam-zoe-14.csv", 8, "zoe", &[]),
     new("metrocity-allegra-2-race.csv", 16, "allegra", &[]),
-    // Free ride (kind 4, type 12) on the back country's event 14.
-    zoe_25("peak1-race-a.csv", 6, 4, 12, 14),
-    // A race (kind 0, type 0), event 3.
-    zoe_25("intimidator-zoe-race.csv", 32, 0, 0, 3),
+    new("peak1-race-a.csv", 6, "zoe", &[]),
+    new("intimidator-zoe-race.csv", 32, "zoe", &[]),
 ];
+
+/// A trace's save state: the one beside it, else the repository's copy
+/// (`tests/states/`: the states written by hand for traces recorded
+/// before the probe read them); none, a new career's Quick Play race.
+fn save_state(trace: &Path) -> Option<SaveState> {
+    SaveState::beside(trace).unwrap().or_else(|| {
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/states").join(trace.file_name()?).with_extension("state.toml");
+        ours.is_file().then(|| SaveState::load(&ours).unwrap())
+    })
+}
+
+/// Every state kept in the repository parses.
+#[test]
+fn the_kept_states_parse() {
+    for e in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/states")).unwrap() {
+        let path = e.unwrap().path();
+        let s = SaveState::load(&path).unwrap();
+        assert!(s.source.is_some(), "{}: say where it came from", path.display());
+    }
+}
 
 #[test]
 fn reference_traces_keep_their_score() {
@@ -102,7 +103,7 @@ fn reference_traces_keep_their_score() {
     let anims = ssx3_ride::anim::Library::load(&root.join("extracted/DATA/CHAR")).map(Arc::new);
     let mut now = String::new();
     let mut present = BTreeSet::new();
-    for Trace { file: name, location, rider, sizes, career } in TRACES {
+    for Trace { file: name, location, rider, sizes } in TRACES {
         let Ok(text) = std::fs::read_to_string(traces.join(name)) else {
             eprintln!("{name} missing; not scored");
             continue;
@@ -113,9 +114,7 @@ fn reference_traces_keep_their_score() {
             resync: true,
             rider: rider.to_string(),
             sizes: sizes.to_vec(),
-            stats: career.as_ref().map(|c| c.stats),
-            difficulty: career.as_ref().map(|c| c.difficulty),
-            world_circuit: career.as_ref().map(|c| c.world_circuit),
+            save: save_state(&traces.join(name)),
             ..Options::default()
         };
         let score = replay::score(&w, &names, location, rows, map.clone(), anims.clone(), &opts).unwrap();

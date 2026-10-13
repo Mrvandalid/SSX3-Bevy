@@ -12,7 +12,11 @@
 //! the port's rider is compared with the game's. The first tick off by more
 //! than 1 cm or 5 cm/s names the code to look at. `--csv` writes both
 //! sides every tick; `--left` gives the step the board last left the ground
-//! for a trace without it. `--show FROM-TO` prints, each compared tick in
+//! for a trace without it. The save state beside the trace
+//! (`<trace>.state.toml`, `ssx3_ride::save_state`; or `--state FILE`)
+//! sets up the race;
+//! `--stats`, `--difficulty` and `--world-circuit` override its fields (for
+//! a trace recorded without one). `--show FROM-TO` prints, each compared tick in
 //! that range, the game's state, mode and layer-2 anim beside the port's
 //! board flags and air anim (id, time). The replay itself is
 //! `ssx3_ride::replay`.
@@ -37,13 +41,13 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--show FROM-TO]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
     let (mut opts, mut ticks, mut csv) = (Options::default(), usize::MAX, None);
-    let mut show = None;
+    let (mut show, mut state) = (None, None);
     while let Some(flag) = args.next() {
         if flag == "--resync" || flag == "--alone" {
             *(if flag == "--resync" { &mut opts.resync } else { &mut opts.alone }) = true;
@@ -69,6 +73,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 opts.stats = Some(points.try_into().map_err(|_| usage)?);
             }
             "--difficulty" => opts.difficulty = Some(value.parse()?),
+            "--state" => state = Some(PathBuf::from(value)),
             "--world-circuit" => {
                 let v: Vec<i32> = value.split(',').map(str::parse).collect::<Result<_, _>>()?;
                 let [kind, event_type, event] = v[..] else { return Err(usage.into()) };
@@ -82,6 +87,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let rows = Arc::new(replay::parse(&std::fs::read_to_string(&trace)?)?);
+    // The save state the trace was ridden with (`--state`, else the one
+    // beside it); the flags above override its fields.
+    opts.save = match &state {
+        Some(p) => Some(ssx3_ride::save_state::SaveState::load(p)?),
+        None => ssx3_ride::save_state::SaveState::beside(&trace)?,
+    };
+    match &opts.save {
+        Some(s) => println!(
+            "the save state ({}): set-up {:?}, stats {:?}, difficulty {:?}, rules {}, rivalries {}, collectables {}",
+            s.source.as_deref().unwrap_or("?"),
+            s.setup,
+            s.stats,
+            s.difficulty(),
+            if s.rules.is_some() { "recorded" } else { "none" },
+            if s.rivalries.is_some() { "recorded" } else { "a new career's" },
+            s.collected.as_ref().map_or("none".into(), |m| format!("{} found", m.iter().map(|m| m.count_ones()).sum::<u32>())),
+        ),
+        None => println!("no save state beside the trace: a new career's Quick Play race"),
+    }
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
     let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
     names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;

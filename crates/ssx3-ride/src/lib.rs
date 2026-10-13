@@ -30,6 +30,7 @@ pub mod reaction;
 pub mod replay;
 pub mod rivals;
 pub mod rules;
+pub mod save_state;
 pub mod scripted;
 pub mod spheretree;
 pub mod stall;

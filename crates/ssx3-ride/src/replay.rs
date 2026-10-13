@@ -16,6 +16,7 @@ use ssx3_formats::world::{World, names::Names};
 use crate::board::{Board, Tuning};
 use crate::collide::{self, CollisionWorld};
 use crate::race::Race;
+use crate::save_state::{SaveState, Setup};
 use crate::{line, pad};
 
 /// What the trace shows of a rider at a row.
@@ -604,21 +605,24 @@ pub struct Options {
     pub left: Option<i32>,
     /// Model sizes the trace doesn't hold (a rider in an outfit), by racer.
     pub sizes: Vec<(usize, f32)>,
+    /// The save state the trace was ridden with (its `<trace>.state.toml`,
+    /// [`SaveState`]): the set-up, the player's stats, the difficulty, the
+    /// rules, the rivalries and the collectables found; each a new
+    /// career's Quick Play race's where the state doesn't hold it.
+    pub save: Option<SaveState>,
     /// The player's seven stats (`0x534F38`'s bytes for its profile and
-    /// character), for a trace ridden on a career that bought some; else
-    /// a new career's.
+    /// character), over the state's (for a trace recorded without one).
     pub stats: Option<[u8; 7]>,
-    /// The AI's difficulty (`newplayer_difficulty`, 0–2, the profile's: a
-    /// trace doesn't record it), for a trace ridden on a career whose
-    /// difficulty drifted; else a new career's ([`crate::ai::DIFFICULTY`]).
+    /// The AI's difficulty (`newplayer_difficulty`, 0–2), over the
+    /// state's; else a new career's ([`crate::ai::DIFFICULTY`]).
     pub difficulty: Option<u32>,
-    /// The set-up a World Circuit trace was ridden in, which a trace
-    /// doesn't record: its kind (`0x535610`) and event type (`0x535612`),
-    /// the mode bytes the scripts read (the set-up's mode `0x535611` 0;
-    /// World Circuit keeps the challenge group's collectables, native 38),
-    /// and its event's index, which says whether the track's finish event
-    /// finishes the rider ([`crate::event::finishes_at_line`]). Without
-    /// it, a Quick Play race (0, 1, 0), which finishes at the line.
+    /// A World Circuit set-up (the set-up's mode `0x535611` 0), over the
+    /// state's: its kind (`0x535610`) and event type (`0x535612`), the
+    /// mode bytes the scripts read (World Circuit keeps the challenge
+    /// group's collectables, native 38), and its event's index, which says
+    /// whether the track's finish event finishes the rider
+    /// ([`crate::event::finishes_at_line`]). Without either, a Quick Play
+    /// race (0, 1, 0), which finishes at the line.
     pub world_circuit: Option<WorldCircuit>,
 }
 
@@ -632,7 +636,15 @@ pub struct WorldCircuit {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new(), stats: None, difficulty: None, world_circuit: None }
+        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None }
+    }
+}
+
+impl Options {
+    /// The set-up the race is made in: `world_circuit`, else the state's.
+    pub fn setup(&self) -> Option<Setup> {
+        let wc = self.world_circuit.map(|wc| Setup { event: wc.event, kind: wc.kind, mode: 0, event_type: wc.event_type });
+        wc.or(self.save.as_ref().and_then(|s| s.setup))
     }
 }
 
@@ -732,8 +744,15 @@ impl Replay {
             }
         };
         let mut world = collide::from_world(w, names);
-        let modes = opts.world_circuit.map_or([0, 1, 0], |wc| [i32::from(wc.kind), 0, i32::from(wc.event_type)]);
-        let mut scripts = crate::scripted::Scripts::new_in(w, |l| l == location, modes);
+        // The set-up and the save the race reads (the trace's state): the
+        // scripts' mode bytes, the rules' global flags (native 99) and the
+        // collectables found (native 38).
+        let save = opts.save.as_ref();
+        let setup = opts.setup();
+        let modes = setup.map_or([0, 1, 0], |s| s.modes());
+        let rules = save.and_then(SaveState::rules);
+        let collected = save.and_then(SaveState::collected).unwrap_or_default();
+        let mut scripts = crate::scripted::Scripts::new_with_save(w, |l| l == location, modes, rules.map_or(0, |r| r.race), &collected);
         let course = line::course(w, location).ok_or("this location has no race line")?;
         // The player, and the other riders unless alone, placed as the game
         // had them.
@@ -790,21 +809,38 @@ impl Replay {
                 brain.take_recorded(&g);
             }
         }
+        // The rules as the riders' set-up read them (`rider_apply_cheats`,
+        // `ai_apply_cheats`), the meters then the trace's again (the set-up
+        // starts them from the rules).
+        if let Some(rules) = rules {
+            race.set_rules(rules);
+            take_meter(&mut race.racers[0], &s.hidden);
+            for (k, o) in s.others.iter().take(others).enumerate() {
+                take_meter(&mut race.racers[k + 1], &o.seen.hidden);
+            }
+        }
         // The AI's stats by the event's peak (`ai_set_be_level`); the
-        // player's a new career's (a trace doesn't record `0x534F38`).
+        // player's its profile's (the state's, else a new career's).
         let code = crate::rivals::course_code(&world, location);
         race.set_ai_stats(code.as_deref().map_or(0, crate::stats::event_peak));
         // Their skills by the difficulty and the event (`ai_init`).
-        race.set_ai_skill(opts.difficulty.unwrap_or(crate::ai::DIFFICULTY), code.as_deref().and_then(crate::stats::event_index));
-        if let Some(points) = opts.stats {
+        let difficulty = opts.difficulty.or(save.and_then(SaveState::difficulty));
+        race.set_ai_skill(difficulty.unwrap_or(crate::ai::DIFFICULTY), code.as_deref().and_then(crate::stats::event_index));
+        if let Some(points) = opts.stats.or(save.and_then(|s| s.stats)) {
             race.racers[0].board.stats = crate::stats::Stats::of(points);
         }
-        // A new career's rivalries as the set-up's leave decays them, on the
-        // riders as the trace has them.
-        race.decay_rivalries();
-        // A World Circuit set-up's finish line (`rider_track_event`).
-        if let Some(wc) = opts.world_circuit {
-            race.finish_line = crate::event::finishes_at_line(wc.kind, 0, wc.event, false);
+        match save.and_then(|s| s.rivalries.clone()) {
+            // The rivalries as the game's set-up left them (its decay done).
+            Some(r) => race.relations = r,
+            // A new career's as the set-up's leave decays them, on the
+            // riders as the trace has them.
+            None => {
+                race.decay_rivalries();
+            }
+        }
+        // The set-up's finish line (`rider_track_event`).
+        if let Some(s) = setup {
+            race.finish_line = crate::event::finishes_at_line(s.kind, s.mode, s.event, false);
         }
         // Sizes the trace doesn't hold (a rider in an outfit).
         for &(k, v) in &opts.sizes {
