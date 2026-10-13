@@ -32,9 +32,12 @@ use ssx3_ride::save_state::SaveState;
 /// 0–11932). Zoe on a World Circuit career with every stat at 25: Peak 1's
 /// back country (location 6, the course `ABC1`, event 14) in free ride,
 /// solo; and the Intimidator race on Peak 2 (location 32, `DRA4`, event 3)
-/// against five AI riders. The career and set-up a trace was ridden on
-/// come from its save state beside it (`<trace>.state.toml`; those two's
-/// written by hand, `docs/traces.md`); a trace without one is a new
+/// against five AI riders; and that race again in Quick Play from a save
+/// state PCSX2 can replay its inputs from (`reference/recordings/det-a.csv`,
+/// ticks 0–4971, its state read by the probe). The career and set-up a
+/// trace was ridden on come from its save state beside it
+/// (`<trace>.state.toml`; the first two World Circuit traces' written by
+/// hand, `docs/traces.md`); a trace without one is a new
 /// career's Quick Play race.
 struct Trace {
     file: &'static str,
@@ -49,7 +52,7 @@ const fn new(file: &'static str, location: u8, rider: &'static str, sizes: &'sta
     Trace { file, location, rider, sizes }
 }
 
-const TRACES: [Trace; 13] = [
+const TRACES: [Trace; 14] = [
     new("snowjam-zoe-5.csv", 8, "zoe", &[(2, 1.0)]),
     new("snowjam-zoe-6.csv", 8, "zoe", &[(2, 1.0)]),
     new("snowjam-zoe-7.csv", 8, "zoe", &[]),
@@ -63,6 +66,7 @@ const TRACES: [Trace; 13] = [
     new("metrocity-allegra-2-race.csv", 16, "allegra", &[]),
     new("peak1-race-a.csv", 6, "zoe", &[]),
     new("intimidator-zoe-race.csv", 32, "zoe", &[]),
+    new("det-a.csv", 32, "zoe", &[]),
 ];
 
 /// A trace's save state: the one beside it, else the repository's copy
@@ -104,7 +108,9 @@ fn reference_traces_keep_their_score() {
     let mut now = String::new();
     let mut present = BTreeSet::new();
     for Trace { file: name, location, rider, sizes } in TRACES {
-        let Ok(text) = std::fs::read_to_string(traces.join(name)) else {
+        // The recorded races (`reference/recordings/`) beside the traces.
+        let path = [traces.join(name), root.join("reference/recordings").join(name)].into_iter().find(|p| p.is_file()).unwrap_or_else(|| traces.join(name));
+        let Ok(text) = std::fs::read_to_string(&path) else {
             eprintln!("{name} missing; not scored");
             continue;
         };
@@ -114,7 +120,7 @@ fn reference_traces_keep_their_score() {
             resync: true,
             rider: rider.to_string(),
             sizes: sizes.to_vec(),
-            save: save_state(&traces.join(name)),
+            save: save_state(&path),
             ..Options::default()
         };
         let score = replay::score(&w, &names, location, rows, map.clone(), anims.clone(), &opts).unwrap();
