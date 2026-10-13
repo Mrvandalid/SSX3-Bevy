@@ -42,6 +42,8 @@ const NONE: Color = Color::srgba(0.0, 0.0, 0.0, 0.0);
 const BIG: f32 = 3.6;
 const NORMAL: f32 = 2.4;
 const SMALL: f32 = 1.75;
+/// A level's indent in the mods tab's tree.
+const INDENT: f32 = 3.0;
 
 /// What the mouse did this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +51,8 @@ enum Click {
     Tab(Tab),
     /// A row, and the step (0 the row itself, −1 its `<`, +1 its `>`).
     Row(usize, i32),
+    /// A group's `+` / `-`: fold or open it.
+    Fold(usize),
     Close,
 }
 
@@ -82,9 +86,10 @@ pub fn build(
     }
 
     let tab = overlay.tab;
-    let rows = Row::of(tab, &settings);
+    let rows = Row::of(tab, &settings, &overlay.folded);
     let picked = overlay.row[tab as usize].min(rows.len() - 1);
     let views: Vec<(Row, View)> = rows.iter().map(|&r| (r, model::view(r, &settings, run))).collect();
+    let folded = overlay.folded.clone();
     let status = overlay.status.clone();
     let mut clicks = Vec::new();
     let mut shown = None;
@@ -121,8 +126,8 @@ pub fn build(
                 .add(|ui| {
                     header(ui, &mut clicks);
                     tabs(ui, tab, &mut clicks);
-                    shown = Some(list(ui, tab, picked, &views, &mut clicks));
-                    footer(ui, &status);
+                    shown = Some(list(ui, tab, picked, &views, &folded, &mut clicks));
+                    footer(ui, tab, &status);
                 });
         });
 
@@ -133,6 +138,10 @@ pub fn build(
             Click::Row(k, step) => {
                 overlay.row[tab as usize] = k;
                 changed |= model::change(rows[k], &mut settings, run, step);
+            }
+            Click::Fold(k) => {
+                overlay.row[tab as usize] = k;
+                model::fold(rows[k], &mut overlay.folded, 0);
             }
             Click::Close => overlay.open = false,
         }
@@ -145,14 +154,20 @@ pub fn build(
 /// A key's or a button's press. Returns whether the settings changed.
 fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent) -> bool {
     let tab = overlay.tab;
-    let rows = Row::of(tab, settings);
+    let rows = Row::of(tab, settings, &overlay.folded);
     let n = rows.len();
     let k = &mut overlay.row[tab as usize];
+    *k = (*k).min(n - 1);
     match i {
         Intent::Up => *k = (*k + n - 1) % n,
         Intent::Down => *k = (*k + 1) % n,
-        Intent::Left => return model::change(rows[*k], settings, run, -1),
-        Intent::Right => return model::change(rows[*k], settings, run, 1),
+        // On a group's row, Left folds it and Right opens it.
+        Intent::Left | Intent::Right => {
+            let step = if i == Intent::Left { -1 } else { 1 };
+            if !model::fold(rows[*k], &mut overlay.folded, step) {
+                return model::change(rows[*k], settings, run, step);
+            }
+        }
         Intent::Confirm => return model::change(rows[*k], settings, run, 0),
         Intent::Tab(s) => overlay.tab = tab.step(s),
         Intent::Close => overlay.open = false,
@@ -236,25 +251,28 @@ fn when_color(w: When) -> Color {
 
 /// The tab's rows; the list's entity and the picked row's, for
 /// [`scroll_to_picked`].
-fn list(ui: &mut Imm<CapsUi>, tab: Tab, picked: usize, views: &[(Row, View)], clicks: &mut Vec<Click>) -> (Entity, Option<Entity>) {
+fn list(ui: &mut Imm<CapsUi>, tab: Tab, picked: usize, views: &[(Row, View)], folded: &[model::Group], clicks: &mut Vec<Click>) -> (Entity, Option<Entity>) {
     let mut picked_row = None;
     let list = ui
         .ch_id(("list", tab))
         .on_spawn_insert(|| (Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.5), overflow: Overflow::scroll_y(), flex_shrink: 1.0, ..default() }, ScrollPosition::default()))
         .add(|ui| {
             for (k, (row, v)) in views.iter().enumerate() {
-                // The mods tab's sections.
-                let section = match (row, k.checked_sub(1).map(|j| views[j].0)) {
-                    (Row::Pack(_), Some(Row::Original)) => Some("Packs"),
-                    (Row::Mod(_), Some(r)) if !matches!(r, Row::Mod(_) | Row::ModOption(..)) => Some("Mods"),
-                    (Row::Debug(crate::debug::Item::RaceLine), _) => Some("In the world (none of them the game's)"),
-                    (Row::Debug(crate::debug::Item::Readouts), _) => Some("On the screen"),
+                // The debug tab's sections (the mods tab's tree has its
+                // packs for heads).
+                let section = match row {
+                    Row::Debug(crate::debug::Item::RaceLine) => Some("In the world (none of them the game's)"),
+                    Row::Debug(crate::debug::Item::Readouts) => Some("On the screen"),
                     _ => None,
                 };
                 if let Some(s) = section {
                     ui.ch_id(("section", k)).on_spawn_insert(|| Node { margin: UiRect::top(vmin(0.8)), ..default() }).add(|ui| text(ui, "t", s, SMALL, ACCENT));
                 }
-                let e = line(ui, k, k == picked, v, clicks);
+                let fold = match row {
+                    Row::Group(g, _) => Some(folded.contains(g)),
+                    _ => None,
+                };
+                let e = line(ui, k, row.depth(), fold, k == picked, v, clicks);
                 if k == picked {
                     picked_row = Some(e);
                 }
@@ -281,12 +299,19 @@ pub fn scroll_to_picked(overlay: Res<Overlay>, mut lists: Query<(&ComputedNode, 
     }
 }
 
-fn line(ui: &mut Imm<CapsUi>, k: usize, picked: bool, v: &View, clicks: &mut Vec<Click>) -> Entity {
+/// A row: `depth` its indent in the mods tab's tree, `fold` a group's
+/// state (`Some(true)` folded), drawn as a `+` / `-` to click.
+#[allow(clippy::too_many_arguments)]
+fn line(ui: &mut Imm<CapsUi>, k: usize, depth: u8, fold: Option<bool>, picked: bool, v: &View, clicks: &mut Vec<Click>) -> Entity {
     let enabled = v.enabled();
     let main = if enabled { TEXT } else { OFF };
     let mut step = None;
-    let mut e = ui.ch_id(("row", k)).on_spawn_insert(|| Node {
+    let mut folding = false;
+    // Keyed by the depth too: the node is set as it spawns, and a fold
+    // moves other rows to this place.
+    let mut e = ui.ch_id(("row", k, depth)).on_spawn_insert(move || Node {
         flex_direction: FlexDirection::Column,
+        margin: UiRect::left(vmin(INDENT * f32::from(depth))),
         padding: UiRect::axes(vmin(1.4), vmin(0.6)),
         border: UiRect::left(vmin(0.5)),
         row_gap: vmin(0.2),
@@ -298,8 +323,17 @@ fn line(ui: &mut Imm<CapsUi>, k: usize, picked: bool, v: &View, clicks: &mut Vec
         .border_color(&BorderColor::all(if picked { ACCENT } else { NONE }))
         .add(|ui| {
             ui.ch_id("top").on_spawn_insert(|| row_node(1.2)).add(|ui| {
+                if let Some(shut) = fold {
+                    let mut b = ui.ch_id("fold").on_spawn_insert(|| Node { padding: UiRect::axes(vmin(0.6), vmin(0.0)), border: UiRect::all(px(1.0)), border_radius: BorderRadius::all(vmin(0.4)), ..default() });
+                    let hovered = b.hovered();
+                    let mut b = b.background_color(if hovered { HOVER } else { NONE }).border_color(&BorderColor::all(MUTED)).add(|ui| text(ui, "t", if shut { "+" } else { "-" }, NORMAL, ACCENT));
+                    if b.clicked() {
+                        folding = true;
+                    }
+                }
                 if let Some(on) = v.on {
-                    text(ui, "box", if on { "[x]" } else { "[ ]" }, NORMAL, if on && enabled { ACCENT } else { main });
+                    let lit = (on || v.partly) && enabled;
+                    text(ui, "box", if on { "[x]" } else if v.partly { "[-]" } else { "[ ]" }, NORMAL, if lit { ACCENT } else { main });
                 }
                 ui.ch_id("label").on_spawn_insert(|| Node { flex_grow: 1.0, ..default() }).add(|ui| text(ui, "t", v.label.clone(), NORMAL, main));
                 if v.on.is_none() {
@@ -328,7 +362,9 @@ fn line(ui: &mut Imm<CapsUi>, k: usize, picked: bool, v: &View, clicks: &mut Vec
                 text(ui, "not-yet", n, SMALL, OFF);
             }
         });
-    if let Some(d) = step {
+    if folding {
+        clicks.push(Click::Fold(k));
+    } else if let Some(d) = step {
         clicks.push(Click::Row(k, d));
     } else if e.clicked() {
         clicks.push(Click::Row(k, 0));
@@ -347,9 +383,13 @@ pub fn one_click(mut click: On<Pointer<bevy::picking::events::Click>>, tracked: 
     }
 }
 
-fn footer(ui: &mut Imm<CapsUi>, status: &str) {
+fn footer(ui: &mut Imm<CapsUi>, tab: Tab, status: &str) {
     ui.ch_id("footer").on_spawn_insert(|| Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.3), margin: UiRect::top(vmin(0.6)), ..default() }).add(|ui| {
-        text(ui, "keys", "Up / Down: move    Left / Right: change    Enter, Cross: switch    Esc, Circle: close", SMALL, MUTED);
+        let keys = match tab {
+            Tab::Mods => "Up / Down: move   Left / Right: change, fold   Enter, Cross: switch   Esc, Circle: close",
+            _ => "Up / Down: move    Left / Right: change    Enter, Cross: switch    Esc, Circle: close",
+        };
+        text(ui, "keys", keys, SMALL, MUTED);
         if !status.is_empty() {
             text(ui, "status", status.to_string(), SMALL, MUTED);
         }

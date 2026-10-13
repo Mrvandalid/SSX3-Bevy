@@ -20,6 +20,11 @@
 //! `SSX3_OVERLAY_KEYS` (a script of presses, `frame:key,…`: `open`,
 //! `close`, `up`, `down`, `left`, `right`, `confirm`, `back`, `tab`,
 //! `prevtab`) asks for it.
+//!
+//! The mods tab is a tree: each pack, its mods under it (a pack it holds
+//! as a row of its own, with its own under that), each mod's options
+//! under the mod while it's on, and the mods in no pack last. Cross
+//! switches a pack's row (all its mods); Left and Right fold and open it.
 
 mod gate;
 pub mod model;
@@ -74,6 +79,9 @@ pub struct Overlay {
     pub intents: Vec<Intent>,
     /// The list and its picked row as last built (`ui::scroll_to_picked`).
     pub shown: Option<(Entity, Entity)>,
+    /// The mods tab's groups folded shut (Left on a pack's row; for the
+    /// run only, not the file): all open at first.
+    pub folded: Vec<model::Group>,
 }
 
 impl Overlay {
