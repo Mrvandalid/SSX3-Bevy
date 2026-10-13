@@ -701,9 +701,10 @@ fn own_material(materials: &mut Assets<crate::gs::ModelMaterial>, material: &Han
 }
 
 /// Whether a model's mesh is drawn in the sorted bucket (blended), by its
-/// object's depth key (`crate::gs_sort`).
+/// object's depth key (`crate::gs_sort`); the alpha-tested bucket's are
+/// blended too but drawn before it, unsorted ([`crate::gs::ModelState::tested`]).
 fn sorted(materials: &Assets<crate::gs::ModelMaterial>, material: &Handle<crate::gs::ModelMaterial>) -> bool {
-    materials.get(material).is_some_and(|m| m.blend && !m.layer7)
+    materials.get(material).is_some_and(|m| m.blend && !m.layer7 && !m.tested)
 }
 
 /// A mesh's material, alpha-tested its failing pixels'

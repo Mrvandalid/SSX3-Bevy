@@ -84,6 +84,15 @@ const CARRY_BIAS: f32 = 0.02;
 /// sky ([`SkyMaterial`]).
 const UNSORTED_BIAS: f32 = -1.0e5;
 
+/// How much farther (metres) a draw of the alpha-tested bucket sorts
+/// ([`ModelMaterial::tested`]): after the opaque bucket's blended draws
+/// ([`UNSORTED_BIAS`]), before every depth-sorted one. The game sends its
+/// records by bucket before the depth key (opaque 0x3FF, tested 0x3FE,
+/// sorted the key, 0–1023: `render_sort_key` `0x363D08`), so a crowd behind
+/// a stand's glass is down before the glass blends over it and writes its
+/// depth, whatever their objects' keys.
+const TESTED_BIAS: f32 = -5.0e4;
+
 /// [`ModelParams::fix`] for a draw with the material's own blend.
 const NO_FIX: Vec4 = Vec4::new(-1.0, 0.0, 0.0, 0.0);
 
@@ -480,6 +489,9 @@ pub struct ModelMaterial {
     /// Drawn in the opaque bucket though blended (a flag's grid,
     /// [`ModelMaterial::flag_grid`]): first among the blended draws.
     pub unsorted: bool,
+    /// In the alpha-tested bucket ([`ModelState::tested`]): after the
+    /// opaque bucket's blended draws, before every depth-sorted one.
+    pub tested: bool,
 }
 
 /// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
@@ -563,6 +575,10 @@ pub struct ModelState {
     pub aref: Option<u8>,
     /// ALPHA_2: the second pass's blend.
     pub env: EnvBlend,
+    /// In the alpha-tested bucket (0x3FE, `render_sort_key` `0x363D08`):
+    /// drawn after the opaque bucket and before every depth-sorted record,
+    /// not sorted by depth ([`TESTED_BIAS`]).
+    pub tested: bool,
 }
 
 impl ModelState {
@@ -579,13 +595,13 @@ impl ModelState {
         };
         if alpha == 0 && !masked_env {
             // Opaque: mode 1, no test.
-            ModelState { blend: false, aref: None, env }
+            ModelState { blend: false, aref: None, env, tested: false }
         } else if f == material_flag::ALPHA_TEST {
             // The alpha-tested bucket: mode 5, GREATER than 92.
-            ModelState { blend: true, aref: Some(92), env }
+            ModelState { blend: true, aref: Some(92), env, tested: true }
         } else {
             // Sorted by depth: mode 5, GREATER than 20.
-            ModelState { blend: true, aref: Some(20), env }
+            ModelState { blend: true, aref: Some(20), env, tested: false }
         }
     }
 }
@@ -606,7 +622,7 @@ impl ModelMaterial {
             lod: DEFAULT_LOD,
             fix: NO_FIX,
         };
-        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false, carry: false, prepass: false, unsorted: false }
+        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false, carry: false, prepass: false, unsorted: false, tested: state.tested }
     }
 
     /// For a model with flag 8 ([`world::model::model_flag::NO_Z_WRITE`]):
@@ -683,7 +699,7 @@ impl ModelMaterial {
     /// the disassembly): so a fade of 3.0 draws as 1.0 and 1.5 carries past
     /// the source ([`ModelMaterial::carry`]). The material's alpha test stays.
     pub fn faded(&self, fade: f32, prepass: bool) -> Self {
-        let mut m = ModelMaterial { blend: true, prepass, ..self.clone() };
+        let mut m = ModelMaterial { blend: true, prepass, tested: false, ..self.clone() };
         m.params.fix.x = fix(fade);
         m
     }
@@ -746,7 +762,13 @@ impl Material for ModelMaterial {
         } else {
             0.0
         };
-        if self.unsorted { UNSORTED_BIAS + pass } else { pass }
+        if self.unsorted {
+            UNSORTED_BIAS + pass
+        } else if self.tested {
+            TESTED_BIAS + pass
+        } else {
+            pass
+        }
     }
 
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
@@ -1049,15 +1071,28 @@ mod tests {
     fn model_states_follow_the_table() {
         let s = ModelState::of;
         let none = EnvBlend::None;
-        assert_eq!(s(0x01, 0), ModelState { blend: false, aref: None, env: none });
-        assert_eq!(s(0x03, 0), ModelState { blend: true, aref: Some(92), env: none });
-        assert_eq!(s(0x07, 0), ModelState { blend: true, aref: Some(20), env: none });
-        assert_eq!(s(0x03, 8), ModelState { blend: true, aref: Some(20), env: none });
-        assert_eq!(s(0x21, 0), ModelState { blend: false, aref: None, env: EnvBlend::Add });
-        assert_eq!(s(0x61, 0), ModelState { blend: false, aref: None, env: EnvBlend::Masked });
-        assert_eq!(s(0x27, 0), ModelState { blend: true, aref: Some(20), env: EnvBlend::Add });
-        assert_eq!(s(0x41, 0), ModelState { blend: true, aref: Some(20), env: none });
-        assert_eq!(s(0x19, 0), ModelState { blend: false, aref: None, env: none });
+        assert_eq!(s(0x01, 0), ModelState { blend: false, aref: None, env: none, tested: false });
+        assert_eq!(s(0x03, 0), ModelState { blend: true, aref: Some(92), env: none, tested: true });
+        assert_eq!(s(0x07, 0), ModelState { blend: true, aref: Some(20), env: none, tested: false });
+        assert_eq!(s(0x03, 8), ModelState { blend: true, aref: Some(20), env: none, tested: false });
+        assert_eq!(s(0x21, 0), ModelState { blend: false, aref: None, env: EnvBlend::Add, tested: false });
+        assert_eq!(s(0x61, 0), ModelState { blend: false, aref: None, env: EnvBlend::Masked, tested: false });
+        assert_eq!(s(0x27, 0), ModelState { blend: true, aref: Some(20), env: EnvBlend::Add, tested: false });
+        assert_eq!(s(0x41, 0), ModelState { blend: true, aref: Some(20), env: none, tested: false });
+        assert_eq!(s(0x19, 0), ModelState { blend: false, aref: None, env: none, tested: false });
+    }
+
+    #[test]
+    fn the_tested_bucket_goes_before_the_sorted_one() {
+        // `render_sort_key`: opaque 0x3FF, tested 0x3FE, sorted the depth
+        // key: a crowd (0x03) is down before the stand's glass (0x27).
+        let crowd = ModelMaterial::new(None, 0x03, 0);
+        let glass = ModelMaterial::new(None, 0x27, 0);
+        assert!(crowd.tested && !glass.tested);
+        assert!(UNSORTED_BIAS < crowd.depth_bias() && crowd.depth_bias() < glass.depth_bias() - 1.0e3);
+        // Its failing pixels just after it; a faded draw is sorted.
+        assert!(crowd.failing().unwrap().depth_bias() > crowd.depth_bias());
+        assert!(!crowd.faded(0.5, false).tested);
     }
 
     #[test]
