@@ -100,6 +100,7 @@ impl Plugin for OverlayPlugin {
             .add_systems(Startup, spawn_camera)
             .add_systems(PreUpdate, gate::restore.before(InputSystems).before(crate::procon::poll))
             .add_systems(PreUpdate, gate::gate.in_set(InputGate).after(InputSystems).after(crate::procon::poll))
+            .add_observer(ui::one_click)
             .add_systems(Update, ui::build);
     }
 }

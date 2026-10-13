@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::window::PrimaryWindow;
 use bevy_immediate::ui::CapsUi;
-use bevy_immediate::ui::clicked::ImmUiClicked;
+use bevy_immediate::ui::clicked::{ImmUiClicked, TrackClicked};
 use bevy_immediate::ui::interaction::ImmUiInteraction;
 use bevy_immediate::ui::look::ImmUiLook;
 use bevy_immediate::ui::text::ImmUiText;
@@ -296,6 +296,17 @@ fn line(ui: &mut Imm<CapsUi>, k: usize, picked: bool, v: &View, clicks: &mut Vec
     }
 }
 
+/// A click counts once, on the innermost element that takes clicks: Bevy's
+/// picking sends `Pointer<Click>` up through the parents, and
+/// `bevy_immediate` marks each one it reaches as clicked, so a click on a
+/// row's `<` or `>` was a click on the row too. The overlay's are the only
+/// elements `bevy_immediate` tracks clicks on.
+pub fn one_click(mut click: On<Pointer<bevy::picking::events::Click>>, tracked: Query<(), With<TrackClicked>>) {
+    if tracked.contains(click.entity) {
+        click.propagate(false);
+    }
+}
+
 fn footer(ui: &mut Imm<CapsUi>, status: &str) {
     ui.ch_id("footer").on_spawn_insert(|| Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.3), margin: UiRect::top(vmin(0.6)), ..default() }).add(|ui| {
         text(ui, "keys", "Up / Down: move    Left / Right: change    Enter, Cross: switch    Esc, Circle: close", SMALL, MUTED);
@@ -303,4 +314,44 @@ fn footer(ui: &mut Imm<CapsUi>, status: &str) {
             text(ui, "status", status.to_string(), SMALL, MUTED);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::camera::NormalizedRenderTarget;
+    use bevy::picking::backend::HitData;
+    use bevy::picking::pointer::{Location, PointerButton, PointerId};
+    use bevy::prelude::*;
+    use bevy_immediate::ui::clicked::TrackClicked;
+
+    #[derive(Resource, Default)]
+    struct Seen(Vec<Entity>);
+
+    fn seen(click: On<Pointer<Click>>, tracked: Query<(), With<TrackClicked>>, mut seen: ResMut<Seen>) {
+        if tracked.contains(click.entity) {
+            seen.0.push(click.entity);
+        }
+    }
+
+    #[test]
+    fn a_click_stops_at_the_innermost_clickable() {
+        let mut world = World::new();
+        world.init_resource::<Seen>();
+        world.add_observer(super::one_click);
+        world.add_observer(seen);
+        // The traversal reads `Window` (a click with no parent goes to it).
+        world.register_component::<Window>();
+        // A row, its `>` button, the button's text.
+        let row = world.spawn(TrackClicked).id();
+        let button = world.spawn((TrackClicked, ChildOf(row))).id();
+        let text = world.spawn(ChildOf(button)).id();
+        let location = Location { target: NormalizedRenderTarget::None { width: 1, height: 1 }, position: Vec2::ZERO };
+        let click = Click { button: PointerButton::Primary, hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None), duration: std::time::Duration::ZERO, count: 1 };
+        world.trigger(Pointer::new(PointerId::Mouse, location.clone(), click.clone(), text));
+        assert_eq!(world.resource::<Seen>().0, [button]);
+        // The row itself, clicked outside the button, is clicked.
+        world.resource_mut::<Seen>().0.clear();
+        world.trigger(Pointer::new(PointerId::Mouse, location, click, row));
+        assert_eq!(world.resource::<Seen>().0, [row]);
+    }
 }
