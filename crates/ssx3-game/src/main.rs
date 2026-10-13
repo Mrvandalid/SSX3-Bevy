@@ -84,6 +84,7 @@ mod beam;
 mod anim_viewer;
 mod canvas;
 mod debug;
+mod encoding;
 mod display;
 mod challenge;
 mod audio;
@@ -416,7 +417,7 @@ fn main() -> AppExit {
         .add_plugins(points::PointsPlugin)
         .add_plugins(beam::BeamPlugin)
         .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
-        .add_plugins((overlay::OverlayPlugin, debug::DebugPlugin));
+        .add_plugins((overlay::OverlayPlugin, debug::DebugPlugin, encoding::EncodingPlugin));
 
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
