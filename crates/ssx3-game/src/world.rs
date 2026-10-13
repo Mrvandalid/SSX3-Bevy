@@ -1962,8 +1962,61 @@ fn sway_plants(ride: Option<Res<crate::ride::Ride>>, frame: Option<Res<crate::au
     }
 }
 
+/// The scripted instances' and objects' entities by (location, id), kept
+/// up to date as they come and go (streaming, the race's making), so that
+/// [`apply_scripts`] visits only those a script places.
+#[derive(Default)]
+struct ScriptIndex {
+    built: bool,
+    instances: Keyed,
+    objects: Keyed,
+}
+
+/// Entities by key, and each entity's key.
+#[derive(Default)]
+struct Keyed {
+    by_key: std::collections::HashMap<(u8, u32), Vec<Entity>>,
+    key_of: std::collections::HashMap<Entity, (u8, u32)>,
+}
+
+impl Keyed {
+    fn insert(&mut self, e: Entity, key: (u8, u32)) {
+        if let Some(old) = self.key_of.insert(e, key) {
+            self.forget(e, old);
+        }
+        self.by_key.entry(key).or_default().push(e);
+    }
+
+    fn remove(&mut self, e: Entity) {
+        if let Some(key) = self.key_of.remove(&e) {
+            self.forget(e, key);
+        }
+    }
+
+    fn forget(&mut self, e: Entity, key: (u8, u32)) {
+        if let Some(list) = self.by_key.get_mut(&key) {
+            list.retain(|&x| x != e);
+            if list.is_empty() {
+                self.by_key.remove(&key);
+            }
+        }
+    }
+
+    fn get(&self, key: &(u8, u32)) -> &[Entity] {
+        self.by_key.get(key).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// A transform written only when it differs, so what a script holds still
+/// isn't marked changed (and propagated anew) every frame.
+fn set_matrix(t: &mut Mut<Transform>, m: Mat4) {
+    t.set_if_neq(Transform::from_matrix(m));
+}
+
 /// The scripts' effects drawn: animated objects by their tracks, instances
-/// on their MultiSplineModifiers with their copies.
+/// on their MultiSplineModifiers with their copies. Only the objects and
+/// instances something in the scripts places are visited (every branch
+/// below leaves the rest as they stand).
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
 fn apply_scripts(
@@ -1972,85 +2025,128 @@ fn apply_scripts(
     mut objects: Query<(&ScriptObject, &mut Transform), (Without<ScriptInstance>, Without<ScriptCopy>)>,
     mut instances: Query<(&ScriptInstance, &mut Transform), (Without<ScriptObject>, Without<ScriptCopy>)>,
     mut copies: Query<(&ScriptCopy, &mut Transform), (Without<ScriptObject>, Without<ScriptInstance>)>,
+    keys: (Query<(Entity, Ref<ScriptInstance>)>, Query<(Entity, Ref<ScriptObject>)>),
+    (mut gone_instances, mut gone_objects): (RemovedComponents<ScriptInstance>, RemovedComponents<ScriptObject>),
     race_epoch: Res<crate::mode::RaceEpoch>,
+    mut index: Local<crate::mode::Fresh<ScriptIndex>>,
     mut spawned: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
     mut held: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
+    mut visit: Local<Vec<(u8, u32)>>,
 ) {
+    // The index: built whole the first time in a race, then kept by what
+    // came and went since.
+    let index = index.get(&race_epoch);
+    let all = !index.built;
+    for e in gone_instances.read() {
+        index.instances.remove(e);
+    }
+    for e in gone_objects.read() {
+        index.objects.remove(e);
+    }
+    for (e, i) in keys.0.iter().filter(|(_, i)| all || i.is_added()) {
+        index.instances.insert(e, (i.location, i.id));
+    }
+    for (e, o) in keys.1.iter().filter(|(_, o)| all || o.is_added()) {
+        index.objects.insert(e, (o.location, o.id));
+    }
+    index.built = true;
     let spawned = spawned.get(&race_epoch);
     let held = held.get(&race_epoch);
     let Some(scripts) = scripts else { return };
     let (axes, axes_inv) = (axes(), axes().inverse());
+    // The objects an animation poses.
+    for (loc, rt) in &scripts.scripts.runtimes {
+        for id in rt.anims.keys().chain(rt.teeters.keys()) {
+            for &e in index.objects.get(&(*loc, *id)) {
+                let Ok((o, mut t)) = objects.get_mut(e) else { continue };
+                let Some(time) = rt.anim_time(o.id) else { continue };
+                let Some(track) = scripts.models.get(&o.model).and_then(|m| m.objects.get(o.object)).and_then(|ob| ob.track.as_ref()) else { continue };
+                set_matrix(&mut t, axes * ssx3_script::world::object_matrix(track, time) * axes_inv);
+            }
+        }
+    }
+    // The instances something places, and those held last frame.
+    visit.clear();
+    visit.extend(held.iter().copied());
+    for (loc, rt) in &scripts.scripts.runtimes {
+        let ids = rt.rollers.keys().chain(rt.holds.keys()).chain(rt.slide_followers.keys()).chain(rt.followers.keys()).chain(rt.spline_movers.keys()).chain(rt.magnets.keys()).chain(rt.splines_moving.keys());
+        visit.extend(ids.map(|id| (*loc, *id)));
+    }
+    visit.sort_unstable();
+    visit.dedup();
     // Instances a crash bag's body or a slide piece placed last frame: once
     // let go (their object destroyed), they're drawn where they were placed.
     let mut held_now = std::collections::HashSet::new();
-    for (o, mut t) in &mut objects {
-        let Some(time) = scripts.scripts.runtimes.get(&o.location).and_then(|rt| rt.anim_time(o.id)) else { continue };
-        let Some(track) = scripts.models.get(&o.model).and_then(|m| m.objects.get(o.object)).and_then(|ob| ob.track.as_ref()) else { continue };
-        *t = Transform::from_matrix(axes * ssx3_script::world::object_matrix(track, time) * axes_inv);
-    }
-    for (inst, mut t) in &mut instances {
-        let scaled = |m: &[[f32; 4]; 4]| game_matrix(m) * Mat4::from_scale(Vec3::splat(inst.scale));
-        let key = (inst.location, inst.id);
-        // Knocked (native 15): where its body is.
-        if let Some(r) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.rollers.get(&inst.id)) {
-            *t = Transform::from_matrix(axes * r.matrix() * Mat4::from_scale(Vec3::splat(inst.scale)) * axes_inv);
-            held_now.insert(key);
-            continue;
-        }
-        // Held by a Debounce where its moved object left it
-        // (`debounce_wrap`).
-        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.holds.get(&inst.id)) {
-            *t = Transform::from_matrix(axes * *m * axes_inv);
-            held_now.insert(key);
-            continue;
-        }
-        // Following its slide piece (native 95): the instance's matrix until
-        // the piece moves it, then the piece's.
-        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.slide_followers.get(&inst.id)) {
-            *t = Transform::from_matrix(axes * *m * axes_inv);
-            held_now.insert(key);
-            continue;
-        }
-        if held.contains(&key) {
-            *t = Transform::from_matrix(axes * inst.rest * axes_inv);
-        }
-        // Following a moving instance's object (native 18).
-        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.follower_matrix(inst.id)) {
-            *t = Transform::from_matrix(axes * m * axes_inv);
-            continue;
-        }
-        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.spline_matrix(inst.id)) {
-            *t = Transform::from_matrix(axes * scaled(&m) * axes_inv);
-            continue;
-        }
-        // Pulled by a magnet: where it has got to.
-        if let Some(m) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.magnets.get(&inst.id)) {
-            t.translation = axes.transform_point3(m.pos);
-            continue;
-        }
-        let Some(list) = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.copies(inst.id)) else { continue };
-        if let Some(first) = list.first() {
-            *t = Transform::from_matrix(axes * scaled(first) * axes_inv);
-        }
-        // The copies, spawned once, drawn as the model's rest pose.
-        if spawned.insert((inst.location, inst.id))
-            && let Some(pieces) = scripts.built.get(&(inst.location, inst.id))
-        {
-            for (index, m) in list.iter().enumerate().skip(1) {
-                commands
-                    .spawn((Transform::from_matrix(axes * scaled(m) * axes_inv), Visibility::default(), ScriptCopy { location: inst.location, id: inst.id, index, scale: inst.scale, stream: inst.stream }))
-                    .with_children(|c| {
-                        for (mesh, material) in pieces {
-                            c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
-                        }
-                    });
+    for key in visit.iter() {
+        let rt = scripts.scripts.runtimes.get(&key.0);
+        for &e in index.instances.get(key) {
+            let Ok((inst, mut t)) = instances.get_mut(e) else { continue };
+            let scaled = |m: &[[f32; 4]; 4]| game_matrix(m) * Mat4::from_scale(Vec3::splat(inst.scale));
+            // Knocked (native 15): where its body is.
+            if let Some(r) = rt.and_then(|rt| rt.rollers.get(&inst.id)) {
+                set_matrix(&mut t, axes * r.matrix() * Mat4::from_scale(Vec3::splat(inst.scale)) * axes_inv);
+                held_now.insert(*key);
+                continue;
+            }
+            // Held by a Debounce where its moved object left it
+            // (`debounce_wrap`).
+            if let Some(m) = rt.and_then(|rt| rt.holds.get(&inst.id)) {
+                set_matrix(&mut t, axes * *m * axes_inv);
+                held_now.insert(*key);
+                continue;
+            }
+            // Following its slide piece (native 95): the instance's matrix until
+            // the piece moves it, then the piece's.
+            if let Some(m) = rt.and_then(|rt| rt.slide_followers.get(&inst.id)) {
+                set_matrix(&mut t, axes * *m * axes_inv);
+                held_now.insert(*key);
+                continue;
+            }
+            if held.contains(key) {
+                set_matrix(&mut t, axes * inst.rest * axes_inv);
+            }
+            let Some(rt) = rt else { continue };
+            // Following a moving instance's object (native 18).
+            if let Some(m) = rt.follower_matrix(inst.id) {
+                set_matrix(&mut t, axes * m * axes_inv);
+                continue;
+            }
+            if let Some(m) = rt.spline_matrix(inst.id) {
+                set_matrix(&mut t, axes * scaled(&m) * axes_inv);
+                continue;
+            }
+            // Pulled by a magnet: where it has got to.
+            if let Some(m) = rt.magnets.get(&inst.id) {
+                let at = axes.transform_point3(m.pos);
+                if t.translation != at {
+                    t.translation = at;
+                }
+                continue;
+            }
+            let Some(list) = rt.copies(inst.id) else { continue };
+            if let Some(first) = list.first() {
+                set_matrix(&mut t, axes * scaled(first) * axes_inv);
+            }
+            // The copies, spawned once, drawn as the model's rest pose.
+            if spawned.insert((inst.location, inst.id))
+                && let Some(pieces) = scripts.built.get(&(inst.location, inst.id))
+            {
+                for (index, m) in list.iter().enumerate().skip(1) {
+                    commands
+                        .spawn((Transform::from_matrix(axes * scaled(m) * axes_inv), Visibility::default(), ScriptCopy { location: inst.location, id: inst.id, index, scale: inst.scale, stream: inst.stream }))
+                        .with_children(|c| {
+                            for (mesh, material) in pieces {
+                                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                            }
+                        });
+                }
             }
         }
     }
     *held = held_now;
     for (c, mut t) in &mut copies {
         let Some(m) = scripts.scripts.runtimes.get(&c.location).and_then(|rt| rt.copies(c.id)).and_then(|l| l.get(c.index).copied()) else { continue };
-        *t = Transform::from_matrix(axes * game_matrix(&m) * Mat4::from_scale(Vec3::splat(c.scale)) * axes_inv);
+        set_matrix(&mut t, axes * game_matrix(&m) * Mat4::from_scale(Vec3::splat(c.scale)) * axes_inv);
     }
 }
 
@@ -2141,3 +2237,4 @@ mod tests {
         assert!((q.z - 100.0 * b).abs() < 1e-3, "{q}");
     }
 }
+
