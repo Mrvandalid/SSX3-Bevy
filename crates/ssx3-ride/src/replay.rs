@@ -832,10 +832,13 @@ impl Replay {
         match save.and_then(|s| s.rivalries.clone()) {
             // The rivalries as the game's set-up left them (its decay done).
             Some(r) => race.relations = r,
-            // A new career's as the set-up's leave decays them, on the
-            // riders as the trace has them.
+            // A new career's, as the set-up's leave decays them outside
+            // World Circuit (`aggression_decay`), on the riders as the trace
+            // has them.
             None => {
-                race.decay_rivalries();
+                if !setup.is_some_and(|s| s.world_circuit()) {
+                    race.decay_rivalries();
+                }
             }
         }
         // The set-up's finish line (`rider_track_event`).
