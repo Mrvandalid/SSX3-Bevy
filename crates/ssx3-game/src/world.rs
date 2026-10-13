@@ -2173,7 +2173,7 @@ struct ScriptCable {
     stream: Option<(u8, i16)>,
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn draw_cables(
     mut commands: Commands,
     scripts: Option<Res<WorldScripts>>,
