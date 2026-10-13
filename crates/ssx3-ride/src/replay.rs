@@ -209,6 +209,10 @@ pub struct Other {
     /// The distance along its AI path and the path's heading there
     /// (`+0x4C4`, `+0x4CC`), when the trace has them.
     pub path: Option<(f32, f32)>,
+    /// Its near set's rail segments, as `ssx3-probe` counts them
+    /// (`near_rails`, `near_rail_ids`: [`crate::rail::Rails::near_rails`]),
+    /// when the trace has them.
+    pub near_rails: Option<(u32, u32)>,
 }
 
 /// A tick of the trace.
@@ -310,6 +314,9 @@ pub struct Row {
     /// The last ground probe's point (`+0x460`) and its place on the curved
     /// patch (`+0xAAC`, `+0xAB0`), when the trace has them (2026-10-11 on).
     pub ground_hit: Option<(Vec3, [f32; 2])>,
+    /// The player's near set's rail segments, as the other riders'
+    /// ([`Other::near_rails`]).
+    pub near_rails: Option<(u32, u32)>,
 }
 
 /// The game's rail step (`machine+0xB0`) and the rail's smoothed values
@@ -544,6 +551,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             absorb: num("absorb0").ok(),
             tree: (0..10).map_while(|k| v3(&format!("tree{k}_")).ok()).collect(),
             pred_hit: v3("pred_point").ok().zip(v3("pred_normal").ok()),
+            near_rails: int("near_rails0").and_then(|n| Ok((n, int("near_rail_ids0")?))).ok(),
             ground_hit: v3("ground_point").ok().zip(num("ground_st0").ok().zip(num("ground_st1").ok()).map(|(s, t)| [s, t])),
             bones: bones
                 .iter()
@@ -606,6 +614,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                         hips: v3(&n("hips")).ok(),
                         tree: (0..10).map(|i| v3(&n(&format!("tree{i}_"))).ok()).collect::<Option<Vec<_>>>().and_then(|t| t.try_into().ok()),
                         path: num(&n("along0")).ok().zip(num(&n("aim0")).ok()),
+                        near_rails: int(&n("near_rails0")).and_then(|c| Ok((c, int(&n("near_rail_ids0"))?))).ok(),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -1014,7 +1023,7 @@ impl Replay {
         let apart = dp > 1.0 || dv > 5.0 || mode != row.mode;
         (out.port_pos, out.port_vel) = (b.pos, b.vel);
         out.player = Apart { dp, dv, mode, apart, resynced: false };
-        out.fields = fields(race, row);
+        out.fields = fields(race, row, &world.rails);
         // On a rail (grinding or crouching on it), with the trace's rail
         // step: the port takes it too, on its nearest rail.
         let on_rail = row.mode == 4 && matches!(row.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && race.racers[0].tricks.uber_grind.is_none();
@@ -1089,7 +1098,7 @@ impl Replay {
         // The other riders, each taking the game's state where it parts.
         for (k, o) in row.others.iter().take(self.others).enumerate() {
             let b = &race.racers[k + 1].board;
-            out.others_fields.push(other_fields(b, o));
+            out.others_fields.push(other_fields(b, o, &world.rails));
             let mode = b.physics_mode() as u32;
             let (dp, dv) = (b.pos.distance(o.seen.pos), b.vel.distance(o.seen.vel));
             let apart = dp > 1.0 || dv > 5.0 || mode != o.seen.mode;
@@ -1369,8 +1378,9 @@ const SPHERE_BONES: [usize; 10] = [1, 5, 7, 9, 12, 14, 16, 17, 19, 20];
 /// the posed board root by 2 cm, the speed cap by
 /// 1 cm/s, the spring by 0.5 cm, the meter by 0.005, the stance flag, and
 /// the body (a sphere's bone over 5 cm from the game's, both from the
-/// rider's place), each when the trace has it.
-fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
+/// rider's place), and the near set's rail segments (their count and ids,
+/// [`crate::rail::Rails::near_rails`]), each when the trace has it.
+fn fields(race: &Race, row: &Row, rails: &crate::rail::Rails) -> Vec<&'static str> {
     let r = &race.racers[0];
     let b = &r.board;
     let h = &row.hidden;
@@ -1390,6 +1400,7 @@ fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
         ("meter", h.meter.map(|m| off(r.tricks.meter, m, 0.005))),
         ("stance", row.flag.map(|f| f != b.stance())),
         ("body", b.body.filter(|_| row.bones.len() > SPHERE_BONES[9]).map(|body| SPHERE_BONES.iter().zip(body).any(|(&i, o)| (row.bones[i] - row.pos).distance(o) > 5.0))),
+        ("near rails", row.near_rails.map(|g| rails.near_rails(&b.near) != Some(g))),
     ]
     .into_iter()
     .filter_map(|(name, apart)| apart.filter(|&a| a).map(|_| name))
@@ -1399,11 +1410,12 @@ fn fields(race: &Race, row: &Row) -> Vec<&'static str> {
 /// Another rider's pose parted from the game's: its posed board root by
 /// 2 cm (the lost board while it flies), and its body (any of its sphere
 /// tree's spheres over 5 cm from the game's, both from the rider's place),
-/// each when the trace has it.
-fn other_fields(b: &Board, o: &Other) -> Vec<&'static str> {
+/// and its near set's rail segments, each when the trace has it.
+fn other_fields(b: &Board, o: &Other, rails: &crate::rail::Rails) -> Vec<&'static str> {
     [
         ("board root", o.board.zip(b.drawn_board_place()).map(|(g, p)| g.distance(p) > 2.0)),
         ("body", b.body.zip(o.tree).map(|(body, tree)| tree.iter().zip(body).any(|(g, p)| (*g - o.seen.pos).distance(p) > 5.0))),
+        ("near rails", o.near_rails.map(|g| rails.near_rails(&b.near) != Some(g))),
     ]
     .into_iter()
     .filter_map(|(name, apart)| apart.filter(|&a| a).map(|_| name))

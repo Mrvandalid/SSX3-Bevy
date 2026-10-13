@@ -199,6 +199,8 @@ pub struct Rails {
     owners: HashMap<usize, (ObjectId, i32)>,
     /// Rails a script turned off (native 35): not found.
     off: std::collections::HashSet<usize>,
+    /// The static rails by their spline, as built.
+    by_spline: Arc<HashMap<(u8, u32), usize>>,
 }
 
 impl Rails {
@@ -227,7 +229,25 @@ impl Rails {
                 }
             }
         }
-        Rails { rails: rails.into_iter().map(Arc::new).collect(), grid: Arc::new(grid), cubic_grid: Arc::new(cubic_grid), moving: HashMap::new(), owners: HashMap::new(), off: Default::default() }
+        let by_spline = rails.iter().enumerate().filter_map(|(k, r)| Some((r.spline?, k))).collect();
+        Rails { rails: rails.into_iter().map(Arc::new).collect(), grid: Arc::new(grid), cubic_grid: Arc::new(cubic_grid), moving: HashMap::new(), owners: HashMap::new(), off: Default::default(), by_spline: Arc::new(by_spline) }
+    }
+
+    /// The rail segments a near set's third list holds as a trace counts
+    /// them (`near_rails`, `near_rail_ids`: `ssx3-probe`): how many spline
+    /// segments (kind 1) of a spline flagged as a rail, and the wrapping sum
+    /// of their splines' ids (index << 8 | location). A spline a script
+    /// moves (a RailModifier's, kind 2) or turned off (native 35) is out of
+    /// the grid in the game, so not counted. `None` before any gathering.
+    pub fn near_rails(&self, near: &NearSet) -> Option<(u32, u32)> {
+        let mut out = (0u32, 0u32);
+        for seg in near.splines()? {
+            let Some(&k) = self.by_spline.get(&seg.spline) else { continue };
+            if self.rails[k].flags & RAIL != 0 && !self.moving.contains_key(&k) && !self.off.contains(&k) {
+                out = (out.0 + 1, out.1.wrapping_add(seg.spline.1 << 8 | u32::from(seg.spline.0)));
+            }
+        }
+        Some(out)
     }
 
     /// Makes a spline's rail one a script moves (a RailModifier): the rail

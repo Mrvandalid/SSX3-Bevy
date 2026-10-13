@@ -126,6 +126,11 @@ impl NearSet {
         self.splines.as_ref().is_none_or(|s| s.binary_search(&SplineSegment { spline, segment }).is_ok())
     }
 
+    /// The spline segments on its third list, once gathered.
+    pub fn splines(&self) -> Option<&[SplineSegment]> {
+        self.splines.as_deref()
+    }
+
     fn has_instance(&self, instance: ObjectId, copy: u8) -> bool {
         self.instances.binary_search(&(instance, copy)).is_ok()
     }

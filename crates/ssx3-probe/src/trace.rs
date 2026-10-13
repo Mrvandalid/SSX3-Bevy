@@ -315,6 +315,73 @@ fn instances(p: &mut Pine, at: &[u32], poll: [u32; 2], (tick, slot): (u32, u32),
     Ok((words, next))
 }
 
+/// The columns [`near_kinds`] gives each rider's near set.
+const NEAR_KINDS: [&str; 5] = ["near_rails", "near_rail_ids", "near_unrailed", "near_railmods", "near_flexrails"];
+
+/// What each near set's third list (`+0x210` entries, their pointers from
+/// `+0x214`; `world_spline_nearest` `0x334148`) holds, by the entry's
+/// kind (`+0x08`): spline segments (kind 1) whose spline (`+0x68`) has the
+/// rail flag (its `+0x1C` & 1), with the wrapping sum of their splines' ids
+/// (the spline's `+0x00`, index << 8 | location), and those without the
+/// flag; RailModifiers (2); flex rails (3). Three reads, each after the
+/// last; one that ends on another tick marks the row torn.
+fn near_kinds(p: &mut Pine, nears: &[u32], poll: [u32; 2], (tick, slot): (u32, u32), torn: &mut bool) -> Result<Vec<u32>> {
+    let live = |a: u32| a != 0 && a < 0x0200_0000;
+    let mut at: Vec<u32> = nears.iter().filter(|&&n| live(n)).map(|n| n + 0x210).collect();
+    at.extend(poll);
+    let counts = p.read_words(&at)?;
+    *torn |= counts[counts.len() - 2] != tick || counts[counts.len() - 1] != slot;
+    let mut lists = Vec::new();
+    let mut k = 0;
+    for &n in nears {
+        if live(n) {
+            lists.push((0..counts[k].min(512)).map(|i| n + 0x214 + 4 * i).collect::<Vec<_>>());
+            k += 1;
+        } else {
+            lists.push(Vec::new());
+        }
+    }
+    let mut at: Vec<u32> = lists.iter().flatten().copied().collect();
+    at.extend(poll);
+    let entries = p.read_words(&at)?;
+    *torn |= entries[entries.len() - 2] != tick || entries[entries.len() - 1] != slot;
+    let mut at: Vec<u32> = entries[..entries.len() - 2].iter().flat_map(|&e| [e + 0x08, e + 0x68]).collect();
+    at.extend(poll);
+    let kinds = p.read_words(&at)?;
+    *torn |= kinds[kinds.len() - 2] != tick || kinds[kinds.len() - 1] != slot;
+    let segments: Vec<u32> = kinds[..kinds.len() - 2].chunks(2).filter(|w| w[0] == 1 && live(w[1])).map(|w| w[1]).collect();
+    let mut at: Vec<u32> = segments.iter().flat_map(|&s| [s, s + 0x1c]).collect();
+    at.extend(poll);
+    let splines = p.read_words(&at)?;
+    *torn |= splines[splines.len() - 2] != tick || splines[splines.len() - 1] != slot;
+    let mut out = Vec::new();
+    let (mut e, mut s) = (0, 0);
+    for list in &lists {
+        let mut v = [0u32; 5];
+        for _ in list {
+            let (kind, spline) = (kinds[2 * e], kinds[2 * e + 1]);
+            e += 1;
+            match kind {
+                1 if live(spline) => {
+                    let (id, flags) = (splines[2 * s], splines[2 * s + 1]);
+                    s += 1;
+                    if flags & 1 != 0 {
+                        v[0] += 1;
+                        v[1] = v[1].wrapping_add(id);
+                    } else {
+                        v[2] += 1;
+                    }
+                }
+                2 => v[3] += 1,
+                3 => v[4] += 1,
+                _ => {}
+            }
+        }
+        out.extend(v);
+    }
+    Ok(out)
+}
+
 /// A rider's pose: its posed hips and board root in the world (the model's
 /// bone array, `[[rider+0x780]+0x2C]`, 0x20 bytes a bone, at the indices
 /// `+0x89C` and `+0x8A0`) and its sphere tree (`[rider+0xAA0]`: the bound's
@@ -342,6 +409,10 @@ fn pose_words(p: &mut Pine, rider: u32, prefix: &str, names: &mut Vec<String>) -
                 out.push((bones + 0x20 * hips + 0x10 + 4 * w, false));
                 names.push(format!("{prefix}hips_rot{w}"));
             }
+            // The hips' place's fourth word (`+0x0C`): `rider_rail_obstacle`
+            // measures the hips from the rail point in four components.
+            out.push((bones + 0x20 * hips + 0x0c, false));
+            names.push(format!("{prefix}hips_w0"));
         }
     }
     let tree = word(p, rider + 0xaa0)?;
@@ -487,6 +558,11 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     let near = word(&mut p, rider + 0x860)?;
     more.push((near + 0x210, true));
     names.push("near_splines0".into());
+    more.push((bones + 0x20 * hips + 0x0c, false));
+    names.push("hips_w0".into());
+    // Each rider's near set (`+0x860`), whose third list's entries are
+    // sorted by kind each row ([`near_kinds`]).
+    let mut nears = vec![(String::new(), near)];
     let mut others = 0;
     for k in 0..6u32 {
         let e = word(&mut p, riders + 0x28 + 4 * k)?;
@@ -510,6 +586,7 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         // (`r{slot}_hips`, `_board`: the posed hips and board root; then its
         // sphere tree's bound and spheres, as the player's).
         more.extend(pose_words(&mut p, r, &format!("r{k}_"), &mut names)?);
+        nears.push((format!("r{k}_"), word(&mut p, r + 0x860)?));
         others += 1;
     }
     // Last, the player's posed bones in the world (position first), each
@@ -553,6 +630,8 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             }
         }
     }
+    let near_names: Vec<String> = nears.iter().flat_map(|(prefix, _)| NEAR_KINDS.iter().map(move |n| format!("{prefix}{n}0"))).collect();
+    let nears: Vec<u32> = nears.into_iter().map(|(_, n)| n).collect();
     eprintln!("{others} other riders, {} words a row", addrs.len() + 3 * 24 + more.len() + 2);
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     write!(f, "tick,torn,slot")?;
@@ -573,7 +652,7 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             write!(f, ",s{j}_{k}")?;
         }
     }
-    for n in &names {
+    for n in names.iter().chain(&near_names) {
         write!(f, ",{n}")?;
     }
     writeln!(f)?;
@@ -604,6 +683,7 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         let newest: Vec<u32> = v[v.len() - 2 - heads.len()..v.len() - 2].to_vec();
         let (first, firsts_next) = instances(&mut p, &newest, poll, (tick, slot), &mut is_torn)?;
         let (second, _) = instances(&mut p, &firsts_next, poll, (tick, slot), &mut is_torn)?;
+        let kinds = near_kinds(&mut p, &nears, poll, (tick, slot), &mut is_torn)?;
         torn += usize::from(is_torn);
         write!(f, "{tick},{},{slot}", u8::from(is_torn))?;
         let mut i = 0;
@@ -657,6 +737,9 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
                     }
                 }
             }
+        }
+        for k in &kinds {
+            write!(f, ",{k}")?;
         }
         writeln!(f)?;
         rows += 1;
