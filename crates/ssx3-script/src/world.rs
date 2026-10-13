@@ -1748,8 +1748,20 @@ impl Runtime {
         if let Some(u) = self.uv_scrolls.get_mut(&id) {
             u.tick();
         }
+        let was_done = self.anims.get(&id).is_some_and(|a| a.done);
         if self.anims.get_mut(&id).is_some_and(|a| a.tick())
             && let Some(s) = self.event_script(id, 5)
+        {
+            self.run(s, Some(id));
+        }
+        // A once-through animation that came to its end this step ends its
+        // object (`animobject_tick` `0x341810`, after the event 5, if the
+        // object is still there: its `+0x114` with 1, `animobj_end`
+        // `0x341A90`): the instance's event 4, else nothing.
+        if !was_done
+            && self.serials.get(&id) == Some(&serial)
+            && self.anims.get(&id).is_some_and(|a| a.done)
+            && let Some(s) = self.event_script(id, 4)
         {
             self.run(s, Some(id));
         }
@@ -1767,6 +1779,27 @@ impl Runtime {
             if was && !m.flying() {
                 let end = m.end;
                 self.end_object(id, end, false);
+            }
+        }
+        // The motion modifier's end (`wrapper_tick`, after the second
+        // pass): once it is done (`modblock_motion_done` `0x352998`, its
+        // `+0x34`: the SplineModifier's stop `+0x50`, set at an end in end
+        // modes 0 and 4; the MultiSpline's and the Magnet's never), its
+        // `+0x3C` clears that and the object's end runs with 1: an
+        // AnimObject's (`animobj_end` `0x341A90`) its event 4 or nothing,
+        // the others' (`object_end` `0x34F7C8`) its event 4 or the object
+        // destroyed, its modifiers with it (`modblock_destroy` `0x3525B0`).
+        // The fireworks: each rocket's trail goes as it reaches its
+        // spline's end.
+        if self.serials.get(&id) == Some(&serial)
+            && let Some(m) = self.spline_movers.get_mut(&id)
+            && m.stopped
+        {
+            m.stopped = false;
+            if let Some(s) = self.event_script(id, 4) {
+                self.run(s, Some(id));
+            } else if self.objects.get(&id) != Some(&ObjectKind::AnimObject) {
+                self.release(id);
             }
         }
     }
@@ -3490,12 +3523,28 @@ impl Host for Runtime {
                     let (loc, id) = object_id(w[54] as i32 as u32);
                     (loc == self.location).then_some(id)
                 };
+                // Native 16 asks the object there (`object_make_check`
+                // `0x2FAB60` with 0xD): a Fence, DeadNode or DeadFade
+                // refuses, and so does a Particle (its restart, `+0x12C`, a
+                // stub): the record is dropped. Any other is wrapped
+                // (`particle_new` `0x357370` → `debounce_wrap`): it goes, its
+                // particle modifiers moving to the new Particle object,
+                // stopped (a rocket's trail stops emitting as it bursts).
+                let wrap = index == 16 && target.is_some_and(|id| self.objects.contains_key(&id));
+                let refused = match target.and_then(|id| self.objects.get(&id)) {
+                    Some(ObjectKind::DeadNode) => true,
+                    Some(ObjectKind::Particle) => index == 16,
+                    _ => false,
+                };
                 if let Some(id) = target
                     && let Some(&k) = self.index.get(&id)
-                    && self.objects.get(&id) != Some(&ObjectKind::DeadNode)
+                    && !refused
                 {
                     let frame = self.poses(id).and_then(|p| p.first().copied()).unwrap_or_else(|| Mat4::from_cols_array_2d(&self.instances[k].matrix));
                     let frame = Mat4::from_cols(frame.x_axis.normalize_or_zero(), frame.y_axis.normalize_or_zero(), frame.z_axis.normalize_or_zero(), frame.w_axis);
+                    if wrap {
+                        self.debounce_wrap(id);
+                    }
                     let seed = self.show.range(0.0, 1.0).to_bits();
                     self.emitters.push((id, crate::particle::Emitter::new(crate::particle::ParticleParams::from_words(&w), frame, seed)));
                     if !self.objects.contains_key(&id) {

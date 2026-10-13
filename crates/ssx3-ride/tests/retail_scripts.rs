@@ -442,20 +442,36 @@ fn rockets_leave_trails() {
         scripts.step(&everywhere, None);
     }
     assert_eq!(scripts.runtimes[&8].dynamic_emitters.len(), 13);
-    // The timers' rockets went up later: let them fill their trails too.
-    for _ in 0..120 {
+    let trails: Vec<u32> = scripts.runtimes[&8].dynamic_emitters.iter().map(|e| e.0).collect();
+    // Each trail stretches out behind its rocket, then stops: a rocket on
+    // a spline ends at its end (`wrapper_tick`), whose event 4 bursts it
+    // (native 16: a Particle object over the rocket, which takes the trail
+    // and stops it); the timers' at their animations' end, whose event 4
+    // stops them (native 69). The last particles age out and the trails
+    // and the bursts end; the Particle objects stay (a spent modifier
+    // stays in its list, `particle_object_tick`), holding the rockets.
+    let mut stretched = std::collections::HashSet::new();
+    let mut bursts = std::collections::HashSet::new();
+    for _ in 0..60 * 20 {
         scripts.step(&everywhere, None);
+        let rt = &scripts.runtimes[&8];
+        for (id, e) in &rt.dynamic_emitters {
+            let ps = e.particles();
+            let lo = ps.iter().fold(glam::Vec3::splat(f32::MAX), |a, p| a.min(p.pos));
+            let hi = ps.iter().fold(glam::Vec3::splat(f32::MIN), |a, p| a.max(p.pos));
+            if (hi - lo).length() > 100.0 {
+                stretched.insert(*id);
+            }
+        }
+        for (id, _) in rt.emitters.iter().filter(|(id, e)| trails.contains(id) && e.params.duration >= 0.0) {
+            bursts.insert(*id);
+        }
     }
     let rt = &scripts.runtimes[&8];
-    for (_, e) in &rt.dynamic_emitters {
-        // A rocket's slot holds the rocket and its trail; the timers'
-        // bursts one particle a slot.
-        let ps = e.particles();
-        assert!(ps.len() == e.slots.len() * 2 || ps.len() == e.slots.len(), "{} particles in {} slots", ps.len(), e.slots.len());
-        let lo = ps.iter().fold(glam::Vec3::splat(f32::MAX), |a, p| a.min(p.pos));
-        let hi = ps.iter().fold(glam::Vec3::splat(f32::MIN), |a, p| a.max(p.pos));
-        assert!((hi - lo).length() > 100.0);
-    }
+    assert_eq!(stretched.len(), 13);
+    assert_eq!(bursts.len(), 10);
+    assert!(rt.dynamic_emitters.is_empty());
+    assert_eq!(trails.iter().filter(|id| matches!(rt.objects.get(id), Some(ssx3_script::world::ObjectKind::Particle))).count(), 10);
 }
 
 /// The challenge group (natives 37, 38): location 42's 44 collectables
