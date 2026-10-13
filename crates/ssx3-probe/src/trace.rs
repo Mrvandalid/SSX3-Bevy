@@ -71,6 +71,8 @@ enum Base {
     Anim,
     Predictor,
     Model,
+    /// The rider's near set (`[rider+0x860]`, `world_collect_near`).
+    Near,
 }
 
 /// The player's further fields, after the pad samples: (name, base,
@@ -181,7 +183,7 @@ const MORE: [(&str, Base, u32, u32, bool); 69] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 53] = [
+const OTHER: [(&str, Base, u32, u32, bool); 55] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -241,6 +243,13 @@ const OTHER: [(&str, Base, u32, u32, bool); 53] = [
     // posed root and board along the root's Z (`rider_pose`), as the
     // player's `absorb`.
     ("absorb", Base::Rider, 0x2c8, 3, false),
+    // The board's normal, which the absorption's drop and the board's
+    // alignment read (as the player's `bnormal`), and how many spline
+    // segments the near set's third list holds (`+0x210`), which the rail
+    // queries search (`world_spline_nearest`): rider 4's post at det-c's
+    // 4060.
+    ("bnormal", Base::Rider, 0x390, 3, false),
+    ("near_splines", Base::Near, 0x210, 1, true),
 ];
 
 /// The anim controller's layers (`Controller+0x50`).
@@ -322,6 +331,12 @@ fn pose_words(p: &mut Pine, rider: u32, prefix: &str, names: &mut Vec<String>) -
                     names.push(format!("{prefix}{name}{w}"));
                 }
             }
+            // The hips' rotation (the bone's quaternion, `+0x10`), whose Y
+            // axis `rider_rail_obstacle` moves the hips along.
+            for w in 0..4 {
+                out.push((bones + 0x20 * hips + 0x10 + 4 * w, false));
+                names.push(format!("{prefix}hips_rot{w}"));
+            }
         }
     }
     let tree = word(p, rider + 0xaa0)?;
@@ -347,6 +362,7 @@ fn field_words(p: &mut Pine, fields: &[(&str, Base, u32, u32, bool)], rider: u32
     let anim = p.read_words(&[rider + 0x784])?[0];
     let predictor = p.read_words(&[rider + 0x788])?[0];
     let model = p.read_words(&[rider + 0x780])?[0];
+    let near = p.read_words(&[rider + 0x860])?[0];
     let mut out = Vec::new();
     for &(name, base, off, n, int) in fields {
         let at = match base {
@@ -355,6 +371,7 @@ fn field_words(p: &mut Pine, fields: &[(&str, Base, u32, u32, bool)], rider: u32
             Base::Anim => anim,
             Base::Predictor => predictor,
             Base::Model => model,
+            Base::Near => near,
         };
         for w in 0..n {
             out.push((at + off + 4 * w, int));
@@ -455,6 +472,16 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     // its rider).
     let mut names = Vec::new();
     let mut more = field_words(&mut p, &MORE, rider, machine, "", &mut names)?;
+    // The player's hips' rotation (the bone's quaternion, `+0x10`) and its
+    // near set's spline count, as the other riders' `hips_rot`,
+    // `near_splines`.
+    for w in 0..4 {
+        more.push((bones + 0x20 * hips + 0x10 + 4 * w, false));
+        names.push(format!("hips_rot{w}"));
+    }
+    let near = word(&mut p, rider + 0x860)?;
+    more.push((near + 0x210, true));
+    names.push("near_splines0".into());
     let mut others = 0;
     for k in 0..6u32 {
         let e = word(&mut p, riders + 0x28 + 4 * k)?;
