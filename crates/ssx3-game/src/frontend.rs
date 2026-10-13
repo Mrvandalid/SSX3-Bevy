@@ -154,7 +154,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     };
     let fe_images = read("DATA/UI/FE_1.SSH").ok().and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
     let canvas = Canvas {
-        images: fe_images.into_iter().map(|i| crate::canvas::image(&mut images, i.width, i.height, i.rgba)).collect(),
+        images: crate::canvas::ssh_images(&mut images, &extracted.join("DATA/UI/FE_1.SSH"), fe_images),
         atlases: vec![crate::canvas::font_atlas(&mut images, &fefont), crate::canvas::font_atlas(&mut images, &hudfont)],
         ..Canvas::default()
     };
@@ -658,13 +658,13 @@ fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
             fe.icons = Some((p.file.clone(), decoded));
         }
         let found = fe.icons.as_ref().and_then(|(_, list)| match &p.image {
-            Some(name) => list.iter().find(|i| i.short_name.chars().take(4).eq(name.chars())),
-            None => list.first(),
+            Some(name) => list.iter().position(|i| i.short_name.chars().take(4).eq(name.chars())).map(|k| (k, &list[k])),
+            None => list.first().map(|i| (0, i)),
         });
         fe.canvas.drop_loaded(p.id);
         match found {
-            Some(i) => {
-                let t = crate::canvas::image(images, i.width, i.height, i.rgba.clone());
+            Some((k, i)) => {
+                let t = crate::canvas::image_keyed(images, i.width, i.height, i.rgba.clone(), || crate::hd::key(&file, k));
                 fe.canvas.loaded.push((p.id, t));
                 fe.fe.picture_in(p.id, i.width, i.height);
             }

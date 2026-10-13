@@ -201,7 +201,12 @@ impl Settings {
             .into_iter()
             .filter(|m| !m.options().is_empty())
             .map(|m| {
-                let lines: String = m.options().iter().map(|o| format!("# {} ({})\n{} = {}\n", o.about, option_values(o.kind, o.unit), o.key, self.mod_options.get(m, o.key))).collect();
+                let value = |o: &ssx3_mods::ModOption| match o.kind {
+                    OptionKind::Text { .. } => quote(self.mod_options.text(m, o.key)),
+                    OptionKind::Switch => (self.mod_options.get(m, o.key) != 0.0).to_string(),
+                    _ => self.mod_options.get(m, o.key).to_string(),
+                };
+                let lines: String = m.options().iter().map(|o| format!("# {} ({})\n{} = {}\n", o.about, option_values(o.kind, o.unit), o.key, value(o))).collect();
                 format!("\n[mods.options.{}]\n{lines}", m.name())
             })
             .collect();
@@ -304,8 +309,11 @@ fn parse_options(t: &toml::Table, options: &mut Options, warn: &mut Vec<String>)
             continue;
         };
         for (key, v) in t {
-            let r = match (m.option(key), v) {
+            let r = match (m.option(key).map(|o| o.kind), v) {
                 (None, _) => Err("unknown option".to_string()),
+                (Some(OptionKind::Text { .. }), toml::Value::String(t)) => options.set_text(m, key, t),
+                (Some(OptionKind::Text { .. }), _) => Err("expected a text".to_string()),
+                (Some(OptionKind::Switch), toml::Value::Boolean(b)) => options.set(m, key, if *b { 1.0 } else { 0.0 }),
                 (Some(_), toml::Value::Float(f)) => options.set(m, key, *f as f32),
                 (Some(_), toml::Value::Integer(i)) => options.set(m, key, *i as f32),
                 (Some(_), _) => Err("expected a number".to_string()),
@@ -323,6 +331,8 @@ fn option_values(kind: OptionKind, unit: &str) -> String {
     match kind {
         OptionKind::Choice(list) => list.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(", "),
         OptionKind::Range { min, max, .. } => format!("{min}-{max} {unit}"),
+        OptionKind::Switch => "true or false".into(),
+        OptionKind::Text { default } => format!("a text; {default:?} if not given"),
     }
 }
 
@@ -452,6 +462,17 @@ fade = 1000
         let (s, w) = Settings::parse("mods = [\"qol\"]
 ");
         assert!(w.is_empty() && s.mods == ["qol"]);
+        // A text and a switch, written back as they were read.
+        let (s, w) = Settings::parse("[mods.options.hd-textures]\npack = \"D:/packs/hd\"\nambiguous = false\nbudget = 1024\n");
+        assert!(w.is_empty(), "{w:#?}");
+        let m = Mod::HdTextures;
+        assert_eq!((s.mod_options.text(m, "pack"), s.mod_options.get(m, "ambiguous"), s.mod_options.get(m, "budget")), ("D:/packs/hd", 0.0, 1024.0));
+        let (back, w) = Settings::parse(&s.to_toml());
+        assert!(w.is_empty(), "{w:#?}");
+        assert_eq!(back.mod_options, s.mod_options);
+        let (s, w) = Settings::parse("[mods.options.hd-textures]\npack = 3\nambiguous = \"yes\"\n");
+        assert_eq!(w.len(), 2, "{w:#?}");
+        assert!(s.mod_options.is_default());
     }
 
     #[test]

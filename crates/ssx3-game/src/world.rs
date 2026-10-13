@@ -534,7 +534,9 @@ impl TextureCache {
                 let t = texture::decode_raw(blocks.get(&u32::try_from(id).ok()?)?).ok()?;
                 let k = t.mip_k;
                 let a = t.rgba.chunks_exact(4).chain(t.mips.iter().flat_map(|m| m.chunks_exact(4))).map(|p| p[3]).max().unwrap_or(0);
-                Some((images.add(crate::gs::raw_image(t)), k, a))
+                // The hd-textures mod's seam (`crate::hd`).
+                let image = crate::hd::add(images, crate::gs::raw_image(t), || crate::hd::world_key(lightmap, id), crate::hd::Use::Raw { gs_lod: !lightmap });
+                Some((image, k, a))
             })
             .clone()
             .map(|(h, _, _)| h)
@@ -1414,7 +1416,7 @@ fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let mut art = ParticleArt::default();
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return art };
-    for img in ssx3_formats::ssh::decode_raw(&data).unwrap_or_default() {
+    for (k, img) in ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().enumerate() {
         let image = Image::new(
             Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
             TextureDimension::D2,
@@ -1423,7 +1425,8 @@ fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
             RenderAssetUsages::RENDER_WORLD,
         );
         art.alphas.insert(img.short_name.clone(), img.rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0));
-        art.textures.insert(img.short_name.clone(), images.add(image));
+        // Drawn by the world's particle clouds' materials (`crate::hd`).
+        art.textures.insert(img.short_name.clone(), crate::hd::add(images, image, || crate::hd::texture_key("PARTICLE.SSH", k), crate::hd::Use::Raw { gs_lod: false }));
     }
     art
 }
@@ -1758,15 +1761,18 @@ fn draw_crowd_flashes(
 /// the GS's values for the GS materials ([`crate::gs`]), else for display.
 fn ssh_images(args: &Args, file: &str, raw: bool, images: &mut Assets<Image>) -> std::collections::HashMap<String, Handle<Image>> {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES").join(file)) else { return Default::default() };
+    let path = extracted.join("DATA/TEXTURES").join(file);
+    let Ok(data) = std::fs::read(&path) else { return Default::default() };
     let decoded = if raw { ssx3_formats::ssh::decode_raw(&data) } else { ssx3_formats::ssh::decode(&data) };
     decoded
         .unwrap_or_default()
         .into_iter()
-        .map(|img| {
+        .enumerate()
+        .map(|(k, img)| {
             let format = if raw { TextureFormat::Rgba8Unorm } else { TextureFormat::Rgba8UnormSrgb };
             let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, format, RenderAssetUsages::RENDER_WORLD);
-            (img.short_name, images.add(image))
+            let use_ = if raw { crate::hd::Use::Raw { gs_lod: false } } else { crate::hd::Use::Decoded };
+            (img.short_name, crate::hd::add(images, image, || crate::hd::key(&path, k), use_))
         })
         .collect()
 }

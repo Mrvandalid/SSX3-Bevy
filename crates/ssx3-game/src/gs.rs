@@ -314,7 +314,8 @@ pub struct TerrainParams {
     /// the environment pass off.
     pub off: UVec4,
     /// The mipmap's K / 16 ([`mip_k`]): x the texture's, y the environment
-    /// map's.
+    /// map's; z, w the `hd-textures` mod's level offsets for them, added in
+    /// the shader (0 without it; `crate::hd`).
     pub lod: Vec4,
 }
 
@@ -562,7 +563,8 @@ pub struct ModelParams {
     /// space (Bevy axes, metres), so that it moves with it; w 1.
     pub env_centre: Vec4,
     /// The mipmap's K / 16 ([`mip_k`]): x the texture's, y the environment
-    /// map's.
+    /// map's; z, w the `hd-textures` mod's level offsets for them, added in
+    /// the shader (0 without it; `crate::hd`).
     pub lod: Vec4,
     /// x: a faded draw's FIX / 128 (ALPHA_1 mode 11, [`ModelMaterial::faded`]);
     /// negative for the material's own blend.

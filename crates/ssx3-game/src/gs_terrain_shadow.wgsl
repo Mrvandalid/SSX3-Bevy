@@ -23,7 +23,8 @@ struct TerrainShadowParams {
     off: vec4<u32>,
     mask: vec4<u32>,
     texture: array<mat4x4<f32>, 6>,
-    // The mipmap's K / 16 (TEX1): x the texture's, y the environment map's.
+    // The mipmap's K / 16 (TEX1): x the texture's, y the environment map's;
+    // z, w: the hd-textures mod's level offsets for them (0 without; hd.rs).
     lod: vec4<f32>,
 }
 
@@ -60,7 +61,7 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
     // The level by the depth (cm), the half texel the coarser of the two
     // blended.
     let depth = -position_world_to_view(in.world_position.xyz).z * 100.0;
-    let lod = gs_lod(depth, textureNumLevels(base_texture), params.lod.x);
+    let lod = gs_lod(depth, textureNumLevels(base_texture), params.lod.x + params.lod.z);
     let size = vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     let half = 0.5 / size;
     let clamped = clamp(in.uv, half, 1.0 - half);
@@ -81,7 +82,7 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
         let mz = n.z * sin(b) - n.x * cos(b);
         let qy = n.y * sin(a) - mz * cos(a);
         let env_uv = vec2<f32>(qx * 0.5 + 0.5, qy * -0.5 + 0.5);
-        let env_lod = gs_lod(depth, textureNumLevels(env_texture), params.lod.y);
+        let env_lod = gs_lod(depth, textureNumLevels(env_texture), params.lod.y + params.lod.w);
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
         let e = round(textureSampleLevel(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         let ad = select(128.0, t.a, params.env.y != 0u);

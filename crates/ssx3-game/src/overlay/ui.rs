@@ -278,7 +278,7 @@ fn tabs(ui: &mut Imm<CapsUi>, now: Tab, clicks: &mut Vec<Click>) {
 fn when_color(w: When) -> Color {
     match w {
         When::Live => LIVE,
-        When::Restart | When::NextRace => LATER,
+        When::Restart | When::NextRace | When::NextLoad => LATER,
         When::Windowed | When::Fixed(_) => OFF,
     }
 }

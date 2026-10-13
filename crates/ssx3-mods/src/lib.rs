@@ -15,6 +15,7 @@ use std::fmt;
 use ssx3_ride::board::Tuning;
 
 pub mod fine_terrain;
+pub mod hd_textures;
 mod options;
 
 pub use options::{ModOption, OptionKind, Options};
@@ -56,11 +57,15 @@ pub enum Mod {
     /// and the board trails' grooves on concave snow, which the game's
     /// coarse triangles hide).
     FineTerrain,
+    /// A third-party HD texture pack drawn in place of the PS2 textures
+    /// where its mapping (`ssx3-extract hd-match`) has one: the same
+    /// pictures, sharper, each brought to the values the PS2's draw expects.
+    HdTextures,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 5] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain];
+    pub const ALL: [Mod; 6] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -70,6 +75,7 @@ impl Mod {
             Mod::SkipMovies => "skip-movies",
             Mod::FillWindow => "fill-window",
             Mod::FineTerrain => "fine-terrain",
+            Mod::HdTextures => "hd-textures",
         }
     }
 
@@ -81,6 +87,7 @@ impl Mod {
             Mod::SkipMovies => "every boot movie skippable (the game lets only the intro be skipped)",
             Mod::FillWindow => "the 3D fills the window, any shape, no bars (Hor+); the HUD unstretched, its elements at the window's edges; the 2D screens 4:3 in the middle",
             Mod::FineTerrain => "the terrain tessellated finer near the camera: the same surfaces, smoother, and the trails' grooves shown on concave snow",
+            Mod::HdTextures => "an HD texture pack (ssx3-hd-textures/, matched by ssx3-extract hd-match) in place of the PS2 textures it covers, loaded as they come into view",
         }
     }
 
@@ -91,6 +98,7 @@ impl Mod {
             Mod::SkipMovies => Kind::Presentation,
             Mod::FillWindow => Kind::Presentation,
             Mod::FineTerrain => Kind::Presentation,
+            Mod::HdTextures => Kind::Presentation,
         }
     }
 
@@ -98,6 +106,7 @@ impl Mod {
     pub fn options(self) -> &'static [ModOption] {
         match self {
             Mod::FineTerrain => &fine_terrain::OPTIONS,
+            Mod::HdTextures => &hd_textures::OPTIONS,
             _ => &[],
         }
     }
@@ -161,7 +170,7 @@ impl Pack {
         match self {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies)],
             Pack::Res => &[Member::Mod(Mod::FillWindow)],
-            Pack::Visual => &[Member::Mod(Mod::FineTerrain)],
+            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures)],
         }
     }
 

@@ -16,9 +16,29 @@ use ssx3_hud::{FontId, Quad, Source};
 
 /// An image as the game uploads it: linear filtering.
 pub fn image(images: &mut Assets<Image>, width: u32, height: u32, rgba: Vec<u8>) -> (Handle<Image>, UVec2) {
+    image_keyed(images, width, height, rgba, || None)
+}
+
+/// [`image`], a PS2 texture with its key for the hd-textures mod
+/// (`crate::hd`; `key` is asked only with the mod on).
+pub fn image_keyed(images: &mut Assets<Image>, width: u32, height: u32, rgba: Vec<u8>, key: impl FnOnce() -> Option<String>) -> (Handle<Image>, UVec2) {
     let mut image = Image::new(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, rgba, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
-    (images.add(image), UVec2::new(width, height))
+    (crate::hd::add(images, image, key, crate::hd::Use::Decoded), UVec2::new(width, height))
+}
+
+/// A shape file's images uploaded, each keyed by its file and index.
+pub fn ssh_images(images: &mut Assets<Image>, path: &std::path::Path, decoded: Vec<ssx3_formats::ssh::Image>) -> Vec<(Handle<Image>, UVec2)> {
+    decoded.into_iter().enumerate().map(|(k, i)| image_keyed(images, i.width, i.height, i.rgba, || crate::hd::key(path, k))).collect()
+}
+
+/// A sprite's rectangle in its image's texels from the quad's coordinates
+/// in the PS2 image's (`dims`): the HD image's when the hd-textures mod has
+/// put one in place (`crate::hd::texel_scale`).
+pub fn texel_rect(handle: &Handle<Image>, dims: UVec2, uv: [f32; 4]) -> Rect {
+    let s = crate::hd::texel_scale(handle.id());
+    let (w, h) = (dims.x as f32 * s.x, dims.y as f32 * s.y);
+    Rect::new(uv[0] * w, uv[1] * h, uv[2] * w, uv[3] * h)
 }
 
 /// A font's atlas as the game uploads it (`0x391598`; `crate::hud`).
@@ -38,7 +58,7 @@ pub fn font_atlas(images: &mut Assets<Image>, font: &ssx3_formats::sfn::Font) ->
 pub fn ssh_image(images: &mut Assets<Image>, path: &std::path::Path) -> Option<(Handle<Image>, UVec2)> {
     let data = std::fs::read(path).ok()?;
     let i = ssx3_formats::ssh::decode(&data).ok()?.into_iter().next()?;
-    Some(image(images, i.width, i.height, i.rgba))
+    Some(image_keyed(images, i.width, i.height, i.rgba, || crate::hd::key(path, 0)))
 }
 
 /// A canvas's sprites and meshes.
@@ -153,9 +173,8 @@ impl Canvas {
     fn sprite_quad(&self, q: &Quad, sprite: &mut Sprite) -> bool {
         match self.texture(q.source) {
             Some((handle, dims)) => {
-                let (w, h) = (dims.x as f32, dims.y as f32);
                 sprite.image = handle.clone();
-                sprite.rect = Some(Rect::new(q.uv[0] * w, q.uv[1] * h, q.uv[2] * w, q.uv[3] * h));
+                sprite.rect = Some(texel_rect(handle, *dims, q.uv));
                 sprite.flip_x = q.uv[0] > q.uv[2];
                 sprite.flip_y = q.uv[1] > q.uv[3];
             }

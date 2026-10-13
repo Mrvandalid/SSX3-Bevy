@@ -22,3 +22,5 @@ target-*/
 
 # Third-party HD texture packs (user-supplied, never committed)
 ssx3-hd-textures/
+# The player's own textures for the hd-textures mod (docs/mods.md, Overrides)
+textures-override/

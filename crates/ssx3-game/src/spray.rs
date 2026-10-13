@@ -160,12 +160,13 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     // The attached emitters' textures too: `blha` (38) and `rdha` (41).
     for key in [5u32, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 38, 41, 22 | CLAMPED, 24 | CLAMPED] {
         let name = ssx3_script::particle::TEXTURES[(key & !CLAMPED) as usize];
-        let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
+        let Some(k) = decoded.iter().position(|i| i.short_name == name) else { continue };
+        let img = &decoded[k];
         let mut image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
         if key & CLAMPED != 0 {
             image.sampler = bevy::image::ImageSampler::linear();
         }
-        art.push((key, images.add(image)));
+        art.push((key, crate::hd::add_effect(&mut images, image, || crate::hd::texture_key("PARTICLE.SSH", k))));
     }
     commands.insert_race_resource(SprayArt(art));
 }

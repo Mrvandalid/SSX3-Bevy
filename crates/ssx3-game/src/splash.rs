@@ -80,8 +80,9 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     let mut art = HashMap::new();
     for (index, name) in TEXTURES {
-        let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
-        art.insert(index, images.add(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)));
+        let Some(k) = decoded.iter().position(|i| i.short_name == name) else { continue };
+        let img = &decoded[k];
+        art.insert(index, crate::hd::add_effect(&mut images, Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD), || crate::hd::texture_key("EFFECTS.SSH", k)));
     }
     commands.insert_race_resource(Lens { splash: [Splash::default(), Splash::default()], query: [WeatherQuery::default(); 2], art });
 }

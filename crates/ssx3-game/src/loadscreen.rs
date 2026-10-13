@@ -169,7 +169,7 @@ fn load_ui(root: &std::path::Path, images: &mut Assets<Image>, name: &str, canva
     let sfn = |n: &str| read(&format!("DATA/FONTS/{n}.SFN")).and_then(|d| ssx3_formats::sfn::parse(&d).ok());
     let (fefont, hudfont) = (sfn("FEFONT")?, sfn("HUDFONT")?);
     let shapes = read(&format!("DATA/UI/{name}_1.SSH")).and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
-    canvas.images = shapes.into_iter().map(|i| crate::canvas::image(images, i.width, i.height, i.rgba)).collect();
+    canvas.images = crate::canvas::ssh_images(images, &root.join(format!("DATA/UI/{name}_1.SSH")), shapes);
     canvas.atlases = vec![crate::canvas::font_atlas(images, &fefont), crate::canvas::font_atlas(images, &hudfont)];
     // In the options' language (bits 22–24).
     let strings = crate::frontend::locale_strings(root, &["CMN", "FE", "OV"], language);

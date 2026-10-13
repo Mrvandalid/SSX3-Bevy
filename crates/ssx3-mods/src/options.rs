@@ -1,6 +1,6 @@
 //! Per-mod options (`docs/mods.md`, *Options*): a mod may declare a few
 //! settings of its own ([`Mod::options`]), each a number from a list or a
-//! range. A run's values ([`Options`]) come from the settings file
+//! range, a switch, or a text (a folder). A run's values ([`Options`]) come from the settings file
 //! (`[mods.options.<mod>]`) and the settings overlay, which shows a mod's
 //! options under it while it's on; a value not given is the option's
 //! default. Options only shape a mod that is on: with the mod off they do
@@ -18,6 +18,11 @@ pub enum OptionKind {
     /// A number from `min` to `max`, stepped by `step` in the overlay (the
     /// file may give any number in the range).
     Range { min: f32, max: f32, step: f32 },
+    /// On (1) or off (0); the file writes `true` or `false`.
+    Switch,
+    /// A text (a folder's path), `default` when not given; its number is
+    /// unused (0). The overlay shows it without changing it: the file sets it.
+    Text { default: &'static str },
 }
 
 /// One of a mod's options.
@@ -43,6 +48,9 @@ impl ModOption {
             OptionKind::Choice(list) => Err(format!("{v}: one of {}", list.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "))),
             OptionKind::Range { min, max, .. } if (min..=max).contains(&v) => Ok(v),
             OptionKind::Range { min, max, .. } => Err(format!("{v}: from {min} to {max}")),
+            OptionKind::Switch if v == 0.0 || v == 1.0 => Ok(v),
+            OptionKind::Switch => Err(format!("{v}: on or off")),
+            OptionKind::Text { .. } => Err("expected a text".into()),
         }
     }
 
@@ -61,18 +69,23 @@ impl ModOption {
                 let k = if step > 0 { k.floor() + step as f32 } else { k.ceil() + step as f32 };
                 (min + k * s).clamp(min, max)
             }
+            OptionKind::Switch => 1.0 - now,
+            OptionKind::Text { .. } => now,
         }
     }
 
     /// The value as shown (`4x`, `100 m`): a times sign straight after it, a word after a space.
     pub fn text(&self, v: f32) -> String {
+        if let OptionKind::Switch = self.kind {
+            return if v != 0.0 { "on" } else { "off" }.into();
+        }
         format!("{v}{}{}", if self.unit != "x" && self.unit.chars().next().is_some_and(char::is_alphabetic) { " " } else { "" }, self.unit)
     }
 }
 
 /// The options' values a run has: those not given are their defaults.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Options(BTreeMap<(Mod, &'static str), f32>);
+pub struct Options(BTreeMap<(Mod, &'static str), f32>, BTreeMap<(Mod, &'static str), String>);
 
 impl Options {
     /// Mod `m`'s option `key`, its default if not set.
@@ -96,9 +109,31 @@ impl Options {
         Ok(())
     }
 
+    /// Mod `m`'s text option `key` ([`OptionKind::Text`]), its default if
+    /// not set.
+    ///
+    /// Panics if `m` has no such text option.
+    pub fn text(&self, m: Mod, key: &str) -> &str {
+        let o = m.option(key).unwrap_or_else(|| panic!("{} has no option {key:?}", m.name()));
+        let OptionKind::Text { default } = o.kind else { panic!("{}.{key} isn't a text", m.name()) };
+        self.1.get(&(m, o.key)).map_or(default, String::as_str)
+    }
+
+    /// Sets mod `m`'s text option `key` (the default isn't kept).
+    pub fn set_text(&mut self, m: Mod, key: &str, v: &str) -> Result<(), String> {
+        let o = m.option(key).ok_or_else(|| format!("{} has no option {key:?}", m.name()))?;
+        let OptionKind::Text { default } = o.kind else { return Err("expected a number".into()) };
+        if v == default {
+            self.1.remove(&(m, o.key));
+        } else {
+            self.1.insert((m, o.key), v.to_string());
+        }
+        Ok(())
+    }
+
     /// No option away from its default.
     pub fn is_default(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_empty() && self.1.is_empty()
     }
 }
 
@@ -133,13 +168,35 @@ mod tests {
     }
 
     #[test]
+    fn switches_and_texts() {
+        let (m, mut o) = (Mod::HdTextures, Options::default());
+        let a = m.option("ambiguous").unwrap();
+        assert_eq!(o.get(m, "ambiguous"), 1.0);
+        assert_eq!((a.stepped(1.0, 1), a.stepped(0.0, -1), a.text(1.0), a.text(0.0)), (0.0, 1.0, "on".into(), "off".into()));
+        assert!(o.set(m, "ambiguous", 0.5).is_err());
+        o.set(m, "ambiguous", 0.0).unwrap();
+        assert_eq!(o.get(m, "ambiguous"), 0.0);
+        assert_eq!(o.text(m, "pack"), "ssx3-hd-textures");
+        o.set_text(m, "pack", "D:/packs/hd").unwrap();
+        assert_eq!(o.text(m, "pack"), "D:/packs/hd");
+        assert!(o.set_text(m, "ambiguous", "x").is_err() && o.set(m, "pack", 1.0).is_err());
+        o.set_text(m, "pack", "ssx3-hd-textures").unwrap();
+        o.set(m, "ambiguous", 1.0).unwrap();
+        assert!(o.is_default());
+    }
+
+    #[test]
     fn every_option_is_sound() {
         for m in Mod::ALL {
             for o in m.options() {
-                assert_eq!(o.check(o.default), Ok(o.default), "{}.{}", m.name(), o.key);
+                if !matches!(o.kind, OptionKind::Text { .. }) {
+                    assert_eq!(o.check(o.default), Ok(o.default), "{}.{}", m.name(), o.key);
+                }
                 assert_eq!(m.option(o.key), Some(o));
-                if let OptionKind::Range { min, max, step } = o.kind {
-                    assert!(min < max && step > 0.0);
+                match o.kind {
+                    OptionKind::Range { min, max, step } => assert!(min < max && step > 0.0),
+                    OptionKind::Text { default } => assert_eq!(Options::default().text(m, o.key), default),
+                    _ => {}
                 }
             }
         }

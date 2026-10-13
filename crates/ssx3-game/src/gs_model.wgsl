@@ -21,7 +21,8 @@ struct ModelParams {
     env: vec4<u32>,
     // The centre of the instance's box in the mesh's own space.
     env_centre: vec4<f32>,
-    // The mipmap's K / 16 (TEX1): x the texture's, y the environment map's.
+    // The mipmap's K / 16 (TEX1): x the texture's, y the environment map's;
+    // z, w: the hd-textures mod's level offsets for them (0 without; hd.rs).
     lod: vec4<f32>,
     // x: a faded draw's FIX / 128 (ALPHA_1 mode 11); negative for the
     // material's own blend (As).
@@ -187,7 +188,7 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     }
     var uv = in.uv + uv_offset();
     // CLAMP_1: a clamped axis keeps its taps inside the texture.
-    let lod = gs_lod(in.depth, textureNumLevels(base_texture), params.lod.x);
+    let lod = gs_lod(in.depth, textureNumLevels(base_texture), params.lod.x + params.lod.z);
     let half = 0.5 / vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     uv = select(uv, clamp(uv, half, 1.0 - half), params.clamp.xy != vec2<u32>(0u));
     let t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
@@ -204,7 +205,7 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
 #ifndef SKY
     if params.env.x != 0u && params.off.y == 0u {
         // CLAMP_2 both ways; the level by the depth, as the first's.
-        let env_lod = gs_lod(in.depth, textureNumLevels(env_texture), params.lod.y);
+        let env_lod = gs_lod(in.depth, textureNumLevels(env_texture), params.lod.y + params.lod.w);
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
         let s = round(textureSampleLevel(env_texture, env_sampler, clamp(in.env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         e = min(floor(s.rgb * c.rgb / 128.0), vec3<f32>(255.0));

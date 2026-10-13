@@ -63,9 +63,9 @@ struct SparkleArt(Handle<Image>);
 fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
-    let Some(img) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().find(|i| i.short_name == "gltr") else { return };
+    let Some((k, img)) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().enumerate().find(|(_, i)| i.short_name == "gltr") else { return };
     let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
-    commands.insert_race_resource(SparkleArt(images.add(image)));
+    commands.insert_race_resource(SparkleArt(crate::hd::add_effect(&mut images, image, || crate::hd::texture_key("EFFECTS.SSH", k))));
 }
 
 /// Each view's camera's Surface query, as its fog query is asked

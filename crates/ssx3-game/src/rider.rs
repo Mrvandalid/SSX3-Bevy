@@ -502,7 +502,7 @@ pub fn spawn_model(
             let (material, failing) = slot_materials
                 .entry(slot.clone())
                 .or_insert_with(|| {
-                    let texture = textures.slot(&slot).map(|img| images.add(img));
+                    let texture = textures.upload(&slot, images);
                     if texture.is_none() {
                         warn!("{rider}: no texture for slot {slot}");
                     }
@@ -1206,7 +1206,7 @@ pub fn board(
             let material = slots
                 .entry(slot.clone())
                 .or_insert_with(|| {
-                    let texture = textures.slot(&slot).map(|img| images.add(img));
+                    let texture = textures.upload(&slot, images);
                     materials.add(RiderMaterial::new(texture, &slot).lit(&crate::rider_light::neutral()))
                 })
                 .clone();
@@ -1468,12 +1468,20 @@ fn part_path(char_dir: &Path, name: &str) -> Option<PathBuf> {
     std::fs::read_dir(char_dir.join("MDLPS2.BIG")).ok()?.filter_map(|e| e.ok().map(|e| e.path())).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
 }
 
-/// The texture files' images, decoded once each (`ssh::decode_raw`).
-struct TextureFiles(Vec<Vec<ssh::Image>>);
+/// The texture files' images, decoded once each (`ssh::decode_raw`), with
+/// their files.
+struct TextureFiles(Vec<(PathBuf, Vec<ssh::Image>)>);
 
 impl TextureFiles {
     fn load(files: &[PathBuf]) -> Self {
-        Self(files.iter().map(|p| std::fs::read(p).ok().and_then(|d| ssh::decode_raw(&d).ok()).unwrap_or_default()).collect())
+        Self(files.iter().map(|p| (p.clone(), std::fs::read(p).ok().and_then(|d| ssh::decode_raw(&d).ok()).unwrap_or_default())).collect())
+    }
+
+    /// [`TextureFiles::slot`]'s image uploaded (the hd-textures mod's seam,
+    /// `crate::hd`: the image's file and its index there are its key).
+    fn upload(&self, slot: &str, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+        let (path, k, image) = self.find(slot)?;
+        Some(crate::hd::add(images, image, || crate::hd::key(path, k), crate::hd::Use::Raw { gs_lod: false }))
     }
 
     /// The image a material slot (`suit`, `head`, …) draws with, as the
@@ -1486,10 +1494,16 @@ impl TextureFiles {
     /// name; `strcmp`, so case counts). Brodi's `brodi_body_a01.ssh` holds
     /// `suit`. Decoded with the GS's values (alpha 0x80 for 1.0;
     /// [`ssh::decode_raw`]).
+    #[cfg(test)]
     fn slot(&self, slot: &str) -> Option<Image> {
+        self.find(slot).map(|(_, _, image)| image)
+    }
+
+    /// [`TextureFiles::slot`]'s image, its file and its index there.
+    fn find(&self, slot: &str) -> Option<(&Path, usize, Image)> {
         let key: String = slot.chars().take(4).collect();
-        let img = self.0.iter().find_map(|images| images.iter().find(|i| i.name() == key))?;
-        Some(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD))
+        let (path, k, img) = self.0.iter().find_map(|(path, images)| images.iter().position(|i| i.name() == key).map(|k| (path, k, &images[k])))?;
+        Some((path, k, Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)))
     }
 }
 

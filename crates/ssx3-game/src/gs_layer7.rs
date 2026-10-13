@@ -67,7 +67,7 @@ const UNSEEN: usize = 30;
 
 /// A piece of a flag-8 model, drawn by this pass.
 #[derive(Component)]
-struct Layer7Piece;
+pub(crate) struct Layer7Piece;
 
 /// Puts each new piece whose material is on layer 7 out of the cameras'
 /// sight and marks it for this pass.
@@ -164,7 +164,7 @@ fn extract(
                 (false, _, Some(c)) => c.map(|x| (x * 255.0).round()),
                 _ => [128.0; 4],
             };
-            [w.x, w.y, w.z, uv.x, uv.y, rgba[0], rgba[1], rgba[2], rgba[3], clamp[0], clamp[1], p.lod.x]
+            [w.x, w.y, w.z, uv.x, uv.y, rgba[0], rgba[1], rgba[2], rgba[3], clamp[0], clamp[1], p.lod.x + p.lod.z]
         };
         let texture = material.texture.as_ref().map_or(AssetId::default(), Handle::id);
         let run = match by_texture.iter().position(|(t, _)| *t == texture) {

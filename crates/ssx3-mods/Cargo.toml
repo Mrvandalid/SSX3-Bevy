@@ -9,3 +9,7 @@ publish.workspace = true
 [dependencies]
 ssx3-formats.workspace = true
 ssx3-ride.workspace = true
+# The hd-textures mod: the pack's mapping and its DDS files.
+toml.workspace = true
+bcdec_rs.workspace = true
+png.workspace = true

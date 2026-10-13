@@ -127,9 +127,10 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     let mut handles = Vec::new();
     for name in TEXTURES {
-        let Some(img) = decoded.iter().find(|i| i.short_name == name) else { return };
+        let Some(k) = decoded.iter().position(|i| i.short_name == name) else { return };
+        let img = &decoded[k];
         let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
-        handles.push(images.add(image));
+        handles.push(crate::hd::add_effect(&mut images, image, || crate::hd::texture_key("EFFECTS.SSH", k)));
     }
     if let Ok(handles) = handles.try_into() {
         commands.insert_race_resource(LensArt(handles));

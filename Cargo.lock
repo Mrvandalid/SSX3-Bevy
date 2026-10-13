@@ -5046,8 +5046,11 @@ dependencies = [
 name = "ssx3-mods"
 version = "0.1.0"
 dependencies = [
+ "bcdec_rs",
+ "png",
  "ssx3-formats",
  "ssx3-ride",
+ "toml",
 ]
 
 [[package]]

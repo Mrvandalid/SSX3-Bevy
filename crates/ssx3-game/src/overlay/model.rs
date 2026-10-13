@@ -293,6 +293,9 @@ pub enum When {
     #[allow(dead_code)]
     Restart,
     NextRace,
+    /// Applies to what loads next (a race, a screen): `hd-textures` on,
+    /// whose textures are those loaded while it's on.
+    NextLoad,
     /// Can't be changed in this run: the reason.
     Fixed(&'static str),
 }
@@ -304,6 +307,7 @@ impl When {
             When::Windowed => "used when windowed",
             When::Restart => "applies on restart",
             When::NextRace => "applies next race",
+            When::NextLoad => "applies from the next load (off: at once)",
             When::Fixed(why) => why,
         }
     }
@@ -422,6 +426,8 @@ fn mods_when(mods: &BTreeSet<Mod>, run: Run) -> When {
         When::Fixed("not with --trace (it changes the ride)")
     } else if gameplay {
         When::NextRace
+    } else if mods.contains(&Mod::HdTextures) {
+        When::NextLoad
     } else {
         When::Live
     }
@@ -506,11 +512,19 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             let o = &m.options()[k];
             View {
                 label: o.label.into(),
-                value: o.text(s.mod_options.get(m, o.key)),
+                // A text (a folder) is shown, set in the file.
+                value: match o.kind {
+                    ssx3_mods::OptionKind::Text { .. } => s.mod_options.text(m, o.key).to_string(),
+                    _ => o.text(s.mod_options.get(m, o.key)),
+                },
                 on: None,
                 partly: false,
                 about: o.about.into(),
-                when: mods_when(&BTreeSet::from([m]), Run { trace: false }),
+                when: match o.kind {
+                    ssx3_mods::OptionKind::Text { .. } => When::Fixed("set in the settings file"),
+                    _ if m == Mod::HdTextures => When::Live,
+                    _ => mods_when(&BTreeSet::from([m]), Run { trace: false }),
+                },
                 not_yet: None,
             }
         }
@@ -757,7 +771,7 @@ mod tests {
         assert_eq!(all, Mod::ALL.into_iter().collect());
         nav.pick = [3, 0, 0];
         let [_, mods, options] = columns(&mut nav);
-        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None)]);
+        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None), Row::Mod(Mod::HdTextures, None)]);
         assert_eq!(options, [Row::ModOption(Mod::FineTerrain, 0), Row::ModOption(Mod::FineTerrain, 1)]);
     }
 
@@ -793,12 +807,15 @@ mod tests {
         // Back to the mods: Cross switches fine-terrain; back to the packs.
         press(&mut nav, &mut s, Intent::Back);
         assert!(press(&mut nav, &mut s, Intent::Confirm));
-        assert_eq!(s.mods, ["visual"]);
+        assert_eq!(s.mods, ["fine-terrain"]);
         press(&mut nav, &mut s, Intent::Left);
         assert_eq!(nav.focus, PACKS);
         // The picks are kept: Right goes back to the same mod.
         assert_eq!(nav.pick, [3, 0, 1]);
-        // Cross on a pack switches it; Left at the packs does nothing.
+        // Cross on a pack switches it (partly on: all on, then off); Left at
+        // the packs does nothing.
+        assert!(press(&mut nav, &mut s, Intent::Confirm));
+        assert_eq!(s.mods, ["visual"]);
         assert!(press(&mut nav, &mut s, Intent::Confirm));
         assert!(s.mods.is_empty());
         press(&mut nav, &mut s, Intent::Left);
@@ -841,6 +858,6 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures]);
     }
 }

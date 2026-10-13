@@ -99,6 +99,7 @@ mod gs;
 mod gs_layer7;
 mod gs_layers;
 mod gs_sort;
+mod hd;
 mod hud;
 mod in_view;
 mod inspect;
@@ -420,7 +421,7 @@ fn main() -> AppExit {
         .add_plugins(points::PointsPlugin)
         .add_plugins(beam::BeamPlugin)
         .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, cull::CullPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
-        .add_plugins((overlay::OverlayPlugin, debug::DebugPlugin, encoding::EncodingPlugin))
+        .add_plugins((overlay::OverlayPlugin, debug::DebugPlugin, encoding::EncodingPlugin, hd::HdPlugin))
         .add_plugins((dynamic::DynamicPlugin::<gs::ModelMaterial>::default(), dynamic::DynamicPlugin::<gs::RiderMaterial>::default(), pass_buffers::PassBuffersPlugin));
 
     // With `SSX3_FPS` set, the frame time logged each second.

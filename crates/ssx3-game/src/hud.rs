@@ -21,11 +21,9 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::ScalingMode;
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use crate::mode::RaceCommands;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::Anchor;
 use ssx3_hud::ui::{self, Item};
 use ssx3_hud::{FontId, Quad, Source};
@@ -136,9 +134,7 @@ impl GameHud {
 struct HudSprite;
 
 fn image(images: &mut Assets<Image>, width: u32, height: u32, rgba: Vec<u8>) -> (Handle<Image>, UVec2) {
-    let mut image = Image::new(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, rgba, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
-    (images.add(image), UVec2::new(width, height))
+    crate::canvas::image(images, width, height, rgba)
 }
 
 /// A font's atlas as the game uploads it (`0x391598`): grey 0x80, the GS's
@@ -157,7 +153,9 @@ fn font_atlas(images: &mut Assets<Image>, font: &ssx3_formats::sfn::Font) -> (Ha
 
 fn ssh(images: &mut Assets<Image>, path: &std::path::Path) -> Vec<(String, (Handle<Image>, UVec2))> {
     let Ok(data) = std::fs::read(path) else { return Vec::new() };
-    ssx3_formats::ssh::decode(&data).unwrap_or_default().into_iter().map(|i| (i.short_name.clone(), image(images, i.width, i.height, i.rgba))).collect()
+    let decoded = ssx3_formats::ssh::decode(&data).unwrap_or_default();
+    let names: Vec<String> = decoded.iter().map(|i| i.short_name.clone()).collect();
+    names.into_iter().zip(crate::canvas::ssh_images(images, path, decoded)).collect()
 }
 
 /// Loads the HUD once a race is set up (not in a trace's replay, which
@@ -2038,9 +2036,8 @@ fn texture(hud: &GameHud, source: Source) -> Option<&(Handle<Image>, UVec2)> {
 fn sprite_quad(hud: &GameHud, q: &Quad, sprite: &mut Sprite) -> bool {
     match texture(hud, q.source) {
         Some((handle, dims)) => {
-            let (w, h) = (dims.x as f32, dims.y as f32);
             sprite.image = handle.clone();
-            sprite.rect = Some(Rect::new(q.uv[0] * w, q.uv[1] * h, q.uv[2] * w, q.uv[3] * h));
+            sprite.rect = Some(crate::canvas::texel_rect(handle, *dims, q.uv));
             sprite.flip_x = q.uv[0] > q.uv[2];
             sprite.flip_y = q.uv[1] > q.uv[3];
         }

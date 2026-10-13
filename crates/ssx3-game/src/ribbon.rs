@@ -114,19 +114,21 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     let mut art = HashMap::new();
     // The marker beam's (`crate::beam`) comes from the same file.
     for (index, name) in TEXTURES.into_iter().chain([ssx3_fx::beam::TEXTURE]) {
-        let Some(img) = decoded.iter().find(|i| i.short_name == name) else { continue };
+        let Some(k) = decoded.iter().position(|i| i.short_name == name) else { continue };
+        let img = &decoded[k];
         let mut image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
         if name == "strm" {
             let mut s = ImageSamplerDescriptor::linear();
             s.set_address_mode(ImageAddressMode::ClampToEdge);
             image.sampler = ImageSampler::Descriptor(s);
         }
-        art.insert(index, images.add(image));
+        art.insert(index, crate::hd::add_effect(&mut images, image, || crate::hd::texture_key("EFFECTS.SSH", k)));
     }
     let particle = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")).ok().and_then(|d| ssx3_formats::ssh::decode_raw(&d).ok()).unwrap_or_default();
     let (index, name) = ssx3_fx::anger::TEXTURE;
-    if let Some(img) = particle.iter().find(|i| i.short_name == name) {
-        art.insert(index, images.add(Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD)));
+    if let Some(k) = particle.iter().position(|i| i.short_name == name) {
+        let img = &particle[k];
+        art.insert(index, crate::hd::add_effect(&mut images, Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD), || crate::hd::texture_key("PARTICLE.SSH", k)));
     }
     commands.insert_race_resource(RibbonArt(art));
 }
