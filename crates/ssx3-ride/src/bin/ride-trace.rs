@@ -610,6 +610,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     o.seen.hidden.cap
                 );
                 println!("    other {}: board root port {:.1?} game {:.1?} (from the place: port {:.1?} game {:.1?}); absorption port {:.4} (next tick's) game {:?}", k + 1, b.drawn_board_place(), o.board, b.drawn_board_place().map(|p| p - b.pos), o.board.map(|g| g - o.seen.pos), race.racers[k + 1].anim.body, o.seen.hidden.absorb);
+                if let ssx3_ride::race::Control::Ai(brain) = &race.racers[k + 1].control {
+                    let d = brain.path_dir();
+                    println!("    other {}: path along port {:.3} game {:?} heading port {:.6} target {:?}", k + 1, brain.s, o.path, d.y.atan2(d.x), brain.target);
+                }
+                if std::env::var_os("FULL").is_some() {
+                    println!("    other {}: full pos port {:?} game {:?} vel port {:?} game {:?} normal port {:?} game {:?} height port {:?} game {:?}", k + 1, b.pos, o.seen.pos, b.vel, o.seen.vel, b.normal, o.seen.normal, b.height, o.seen.height);
+                }
                 println!("    other {}: height port {:.4} game {:.4} surface {} normal port {:.5} game {:.5} vel port {:.4} game {:.4}", k + 1, b.height, o.seen.height, b.surface, b.normal, o.seen.normal, b.vel, o.seen.vel);
                 println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.3} cm ({:.3}, {:.3}, {:.3}; along the normal {:.4}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, d.dot(o.seen.normal), if p.resynced { "; resynced" } else { "" });
             }

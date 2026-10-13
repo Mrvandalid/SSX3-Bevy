@@ -206,6 +206,9 @@ pub struct Other {
     pub board: Option<Vec3>,
     pub hips: Option<Vec3>,
     pub tree: Option<[Vec3; 10]>,
+    /// The distance along its AI path and the path's heading there
+    /// (`+0x4C4`, `+0x4CC`), when the trace has them.
+    pub path: Option<(f32, f32)>,
 }
 
 /// A tick of the trace.
@@ -602,6 +605,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                         board: v3(&n("board")).ok(),
                         hips: v3(&n("hips")).ok(),
                         tree: (0..10).map(|i| v3(&n(&format!("tree{i}_"))).ok()).collect::<Option<Vec<_>>>().and_then(|t| t.try_into().ok()),
+                        path: num(&n("along0")).ok().zip(num(&n("aim0")).ok()),
                     })
                 })
                 .collect::<Result<_, _>>()?,
