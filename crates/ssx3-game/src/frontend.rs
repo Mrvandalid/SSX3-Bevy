@@ -322,14 +322,13 @@ fn fit(frame: Res<crate::present::Frame>, mut cameras: Query<(&mut Camera, &mut 
 fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<(Entity, &Gamepad)>,
-    procon: Option<Res<crate::procon::ProCon>>,
     args: Res<crate::Args>,
     fe: Option<ResMut<Fe>>,
-    mut last_pro: Local<[bool; 7]>,
 ) {
     let Some(mut fe) = fe else { return };
-    // Each device's directions held and buttons pressed: the keyboard, the
-    // Pro Controller, then the gamepads in a fixed order.
+    // Each device's directions held and buttons pressed: the keyboard, then
+    // the gamepads in a fixed order (a Pro Controller among them,
+    // `crate::procon`).
     // The keyboard's right stick is J, L, I and K, as in a race; L1 and R1
     // held Q and E.
     let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
@@ -338,28 +337,10 @@ fn read_input(
         [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false, keys.just_pressed(KeyCode::KeyE), keys.just_pressed(KeyCode::KeyQ)],
         cam_values(Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK)), key(KeyCode::KeyQ), key(KeyCode::KeyE)),
     )];
-    // A Pro Controller through its own HID reader (`crate::procon`), as the
-    // race's UI reads it (`crate::hud`): Cross is the south button, Triangle
-    // the north, Start +, Square the west, Circle the east, R1 and L1 the
-    // shoulders (Q and E on the keyboard, as in a race).
-    let procon = procon.filter(|_| !args.no_pad);
-    if let Some(p) = procon.as_deref() {
-        use crate::procon::button;
-        let held = [button::UP, button::DOWN, button::LEFT, button::RIGHT].map(|b| p.pressed(b));
-        let now = [p.pressed(button::SOUTH), p.pressed(crate::hud::PRO_NORTH), p.pressed(crate::hud::PRO_PLUS), p.pressed(button::WEST), p.pressed(button::EAST), p.pressed(button::R), p.pressed(button::L)];
-        let shoulder = |b| f32::from(u8::from(p.pressed(b)));
-        devices.push((held, std::array::from_fn(|i| now[i] && !last_pro[i]), cam_values(p.right, shoulder(button::L), shoulder(button::R))));
-        *last_pro = now;
-    }
     if !args.no_pad {
         let mut pads: Vec<_> = pads.iter().collect();
         pads.sort_by_key(|(e, _)| *e);
         for (_, pad) in pads {
-            // Bevy's backend garbles a Pro Controller (`crate::procon`): read
-            // above when its HID device is open.
-            if procon.is_some() && pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
-                continue;
-            }
             let held = [GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight].map(|b| pad.pressed(b));
             let pressed = [GamepadButton::South, GamepadButton::North, GamepadButton::Start, GamepadButton::West, GamepadButton::East, GamepadButton::RightTrigger, GamepadButton::LeftTrigger].map(|b| pad.just_pressed(b));
             let cam = cam_values(pad.right_stick(), pad.get(GamepadButton::LeftTrigger).unwrap_or(0.0), pad.get(GamepadButton::RightTrigger).unwrap_or(0.0));

@@ -315,46 +315,21 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     });
 }
 
-/// A Pro Controller's + (Start) and X (by position North, Triangle), in
-/// report 0x30 (`crate::procon`'s layout).
-pub(crate) const PRO_PLUS: (usize, u8) = (4, 0x02);
-pub(crate) const PRO_NORTH: (usize, u8) = (3, 0x02);
-
 /// The UI's buttons each frame (`DATA/CONFIG/INPUT.MAP`: `UIStart`,
 /// `UINext` Cross or Start, `UIPrevious` Triangle, `UIUp`… the D-pad),
 /// kept for the next game tick.
-#[allow(clippy::too_many_arguments)]
 fn read_ui(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
-    procon: Option<Res<crate::procon::ProCon>>,
     hud: Option<ResMut<GameHud>>,
     inspect: Option<Res<crate::inspect::Inspect>>,
     args: Res<crate::Args>,
-    race_epoch: Res<crate::mode::RaceEpoch>,
-    mut last_pro: Local<crate::mode::Fresh<[bool; 4]>>,
 ) {
-    let last_pro = last_pro.get(&race_epoch);
     let Some(mut hud) = hud else { return };
     let mut held = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
     let mut pressed = [keys.just_pressed(KeyCode::Escape), keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Delete)];
     // --no-pad ignores the pads, as the ride and the front end do.
-    let procon = procon.filter(|_| !args.no_pad);
-    if let Some(p) = procon.as_deref() {
-        use crate::procon::button;
-        for (h, b) in held.iter_mut().zip([button::UP, button::DOWN, button::LEFT, button::RIGHT]) {
-            *h |= p.pressed(b);
-        }
-        let now = [p.pressed(PRO_PLUS), p.pressed(button::SOUTH), p.pressed(PRO_NORTH), p.pressed(button::WEST)];
-        for i in 0..4 {
-            pressed[i] |= now[i] && !last_pro[i];
-        }
-        *last_pro = now;
-    }
     for pad in pads.iter().filter(|_| !args.no_pad) {
-        if procon.is_some() && pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
-            continue;
-        }
         for (h, b) in held.iter_mut().zip([GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight]) {
             *h |= pad.pressed(b);
         }
@@ -555,9 +530,9 @@ pub fn holds_group3(kind: u8) -> bool {
 /// UI and the state step, as the game's tick skips them on that tick.
 ///
 /// The player's pad is unplugged (GameModule `+0x224`, which pauses on its
-/// own) when a pad has been in use this session and none is connected now:
-/// the Pro Controller's HID device gone (`crate::procon::poll` drops it)
-/// and no other gamepad. The keyboard alone never counts as unplugged.
+/// own) when a pad has been in use this session and none is connected now
+/// (a Pro Controller's HID device gone counts: `crate::procon` announces
+/// its gamepad disconnected). The keyboard alone never counts as unplugged.
 ///
 /// The settings overlay (`crate::overlay`), open, asks for the pause too;
 /// a pause it took ends as it closes, by the pause menu's Back (Triangle,
@@ -567,7 +542,6 @@ pub fn pause(
     ride: Option<Res<crate::ride::Ride>>,
     hud: Option<ResMut<GameHud>>,
     args: Res<crate::Args>,
-    procon: Option<Res<crate::procon::ProCon>>,
     pads: Query<&Gamepad>,
     mut pad_seen: Local<bool>,
     mut frame: ResMut<crate::audio::AudioFrame>,
@@ -597,7 +571,7 @@ pub fn pause(
     let wants = overlay.as_deref().is_some_and(|o| o.wants_pause());
     let start = pressed[0] || wants;
     hud.tick_input = Some((pressed, held));
-    let connected = !args.no_pad && (procon.is_some() || !pads.is_empty());
+    let connected = !args.no_pad && !pads.is_empty();
     *pad_seen |= connected;
     let unplugged = u32::from(*pad_seen && !connected);
     let was_paused = hud.paused();

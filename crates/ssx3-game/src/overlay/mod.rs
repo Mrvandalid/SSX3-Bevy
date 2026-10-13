@@ -83,7 +83,7 @@ impl Overlay {
 #[derive(Component)]
 struct OverlayCamera;
 
-/// The keys are read after Bevy's input and the Pro Controller's poll,
+/// The keys are read after Bevy's input (the Pro Controller's with it),
 /// before anything of the game's reads them.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InputGate;
@@ -98,8 +98,8 @@ impl Plugin for OverlayPlugin {
             .insert_resource(gate::Gate::new())
             .add_plugins(BevyImmediatePlugin::<CapsUi>::new())
             .add_systems(Startup, spawn_camera)
-            .add_systems(PreUpdate, gate::restore.before(InputSystems).before(crate::procon::poll))
-            .add_systems(PreUpdate, gate::gate.in_set(InputGate).after(InputSystems).after(crate::procon::poll))
+            .add_systems(PreUpdate, gate::restore.before(InputSystems))
+            .add_systems(PreUpdate, gate::gate.in_set(InputGate).after(InputSystems))
             .add_observer(ui::one_click)
             .add_systems(Update, ui::build);
     }

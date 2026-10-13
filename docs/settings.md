@@ -58,16 +58,18 @@ The port's own menu for this file, over everything (the game's menus, HUD and mo
 
 | | Keyboard | Pad | Pro Controller |
 |---|---|---|---|
-| Open, close | F1 | L3 + Select (hold L3, press Select) | L3 + Minus |
+| Open, close | F1 | L3 + Select (hold L3, press Select) | L3 + Minus (hold the left stick in, press Minus) |
 | Move | Up, Down | D-pad, left stick | D-pad, left stick |
 | Change a value | Left, Right | D-pad, left stick | D-pad, left stick |
 | Switch, or the next value | Enter, Space | Cross | B (bottom) |
 | Close | Esc, Backspace | Circle, Start | A (right), Plus |
 | Tab | Tab, Shift+Tab, Page Up/Down | L1, R1 | L, R |
 
+The Pro Controller is a Bevy gamepad like the others (`procon.rs` reads it over HID and passes it on in the standard layout, by position: B is South/Cross, A East/Circle, Minus Select, Plus Start), so its column is the pad's.
+
 The mouse works too: a click on a tab, a row (as Cross), its `<` or `>`, or Close. Held directions repeat. Shift+F1 is the viewer's list of drawing passes (`passes.rs`; F1 was, before the overlay). L3 + Select: the game reads Select's press (`ResetPath`, `UISelect`) but no use of L3 held with it; hold L3 first so Select's press goes to the overlay, not the game.
 
-**While it's open** the keyboard, the mouse and the pads are its alone: the game sees nothing pressed (the keyboard's and the mouse's `ButtonInput`, every `Gamepad`'s buttons and sticks, the Pro Controller's report), and a key or button still held as it closes stays hidden until let go, so the press that closes it never reaches the game. A race underneath takes the game's own pause, as Start would (`hud.rs`, `pause`: the pause menu opens and the sound pauses), wherever the game allows a pause; where it doesn't (the countdown, a cinematic that can't be paused, the results) and in the front end, the game runs on without input, and its pause comes as soon as it may. Closing the overlay ends the pause it took the way the player would, by the pause menu's Back (Triangle; `hud.rs`, `pause`, presses it each tick until the menu, done with its transition in, takes it), so the menu, the game-state word and the sound end as the game's do; a pause the player took before opening the overlay stays. A `--trace` replay isn't paused (the replay is the trace's), only its keys held; nor is a race under `--overlay`'s overlay, open from the start for pictures of it over the game.
+**While it's open** the keyboard, the mouse and the pads are its alone: the game sees nothing pressed (the keyboard's and the mouse's `ButtonInput`, every `Gamepad`'s buttons and sticks), and a key or button still held as it closes stays hidden until let go, so the press that closes it never reaches the game. A race underneath takes the game's own pause, as Start would (`hud.rs`, `pause`: the pause menu opens and the sound pauses), wherever the game allows a pause; where it doesn't (the countdown, a cinematic that can't be paused, the results) and in the front end, the game runs on without input, and its pause comes as soon as it may. Closing the overlay ends the pause it took the way the player would, by the pause menu's Back (Triangle; `hud.rs`, `pause`, presses it each tick until the menu, done with its transition in, takes it), so the menu, the game-state word and the sound end as the game's do; a pause the player took before opening the overlay stays. A `--trace` replay isn't paused (the replay is the trace's), only its keys held; nor is a race under `--overlay`'s overlay, open from the start for pictures of it over the game.
 
 **Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate. All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
 

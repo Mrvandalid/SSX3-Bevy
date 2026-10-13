@@ -279,6 +279,10 @@ fn leave_race(world: &mut World) {
                 && !e.contains::<Window>()
                 && !e.contains::<bevy::window::Monitor>()
                 && !e.contains::<Gamepad>()
+                // A gamepad's entity outlives its connection: the Pro
+                // Controller's (`crate::procon`) and gilrs's hidden copy of it.
+                && !e.contains::<crate::procon::ProPad>()
+                && !e.contains::<crate::procon::HiddenPad>()
                 && !e.contains::<bevy::ecs::observer::Observer>()
                 && !e.contains::<bevy::ecs::system::SystemIdMarker>()
         })

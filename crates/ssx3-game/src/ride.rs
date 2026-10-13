@@ -22,7 +22,8 @@
 //! does tricks while crouching and in the air (the game's control map), South jumps, West
 //! boosts and tweaks (Cross and Square on a PS2 pad, as the game's control map
 //! `DATA/CONFIG/INPUT.MAP` has them), and the shoulder buttons grab. A Switch Pro
-//! Controller on USB is read directly (`crate::procon`): B jumps, Y boosts. A gamepad
+//! Controller on USB is a gamepad like any other, decoded from its HID reports
+//! (`crate::procon`): B jumps, Y boosts. A gamepad (other than that one)
 //! counts once it has been at rest (nothing held, stick centred) for half a
 //! second, so a device sending garbage (one reported as a Switch Pro Controller
 //! here held random buttons half the time) is ignored; `--no-pad` ignores them all.
@@ -502,8 +503,7 @@ impl Plugin for RidePlugin {
         app.insert_resource(Time::<Fixed>::from_hz((1.0 / f64::from(sim::DT)).round()))
             .init_race_resource::<PadInput>()
             .init_race_resource::<CameraChoices>()
-            .add_systems(Startup, crate::procon::connect)
-            .add_systems(PreUpdate, crate::procon::poll)
+            .add_plugins(crate::procon::ProConPlugin)
             .add_systems(Update, (reseat, sync_clips).chain().before(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .init_race_resource::<crate::ride_sound::RideSounds>()
@@ -1127,17 +1127,15 @@ impl Controls {
     }
 }
 
-/// Each player's controls. Player 1 has the keyboard, the Pro Controller
-/// read directly and the gamepads; with two players (Multiplayer) the last
-/// of them (the keyboard first, then the Pro Controller, then the gamepads
-/// in a fixed order) is player 2's alone.
+/// Each player's controls. Player 1 has the keyboard and the gamepads; with
+/// two players (Multiplayer) the last of them (the keyboard first, then the
+/// gamepads in a fixed order) is player 2's alone.
 #[allow(clippy::too_many_arguments)]
 fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
-    pads: Query<(Entity, &Gamepad, Option<&Name>)>,
+    pads: Query<(Entity, &Gamepad, Option<&Name>, Has<crate::procon::ProPad>)>,
     args: Res<Args>,
     time: Res<Time>,
-    procon: Option<Res<crate::procon::ProCon>>,
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut trust: Local<crate::mode::Fresh<PadTrust>>,
     mut input: ResMut<PadInput>,
@@ -1182,9 +1180,14 @@ fn read_input(
     let mut trusted_pads = Vec::new();
     let mut pads: Vec<_> = pads.iter().collect();
     pads.sort_by_key(|(e, ..)| *e);
-    for (entity, pad, name) in pads {
-        // The Pro Controller read directly shows up here too, garbled.
-        if args.no_pad || procon.is_some() && pad.vendor_id() == Some(crate::procon::VENDOR) && pad.product_id() == Some(crate::procon::PRODUCT) {
+    for (entity, pad, name, decoded) in pads {
+        if args.no_pad {
+            continue;
+        }
+        // The Pro Controller's reports, decoded by the port
+        // (`crate::procon`), can be trusted at once.
+        if decoded {
+            trusted_pads.push(pad);
             continue;
         }
         let at_rest = pad.get_pressed().next().is_none() && dead_zone(pad.left_stick()) == Vec2::ZERO;
@@ -1203,25 +1206,12 @@ fn read_input(
         }
         trusted_pads.push(pad);
     }
-    // With two players the last pad (the keyboard first, then the Pro
-    // Controller, then the gamepads) is player 2's.
+    // With two players the last pad (the keyboard first, then the
+    // gamepads) is player 2's.
     let two = ride.as_ref().is_some_and(|r| r.second.is_some());
-    let devices = 1 + usize::from(procon.is_some()) + trusted_pads.len();
+    let devices = 1 + trusted_pads.len();
     let second = if two && devices > 1 { devices - 1 } else { usize::MAX };
-    if let Some(p) = procon.as_deref() {
-        use crate::procon::button;
-        let c = if second == 1 { &mut other } else { &mut you };
-        let held = |b| f32::from(u8::from(p.pressed(b)));
-        c.grabs |= [(button::L, L1), (button::ZL, L2), (button::R, R1), (button::ZR, R2)].iter().filter(|(b, _)| p.pressed(*b)).fold(0, |m, (_, g)| m | g);
-        c.dpad += Vec2::new(held(button::RIGHT) - held(button::LEFT), held(button::UP) - held(button::DOWN));
-        c.right += dead_zone(p.right);
-        c.left(dead_zone(p.left));
-        c.i.jump |= p.pressed(button::SOUTH);
-        c.i.plant |= p.pressed(button::EAST);
-        c.i.boost |= p.pressed(button::WEST);
-        c.ollie |= p.pressed(button::RSTICK);
-    }
-    let first_pad = 1 + usize::from(procon.is_some());
+    let first_pad = 1;
     for (k, pad) in trusted_pads.into_iter().enumerate() {
         let c = if first_pad + k == second { &mut other } else { &mut you };
         let shoulders = [(GamepadButton::LeftTrigger, L1), (GamepadButton::LeftTrigger2, L2), (GamepadButton::RightTrigger, R1), (GamepadButton::RightTrigger2, R2)];
