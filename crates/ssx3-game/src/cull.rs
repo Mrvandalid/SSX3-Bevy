@@ -173,6 +173,7 @@ fn leave_lists(
 /// The frame's lists for each view drawn (`crate::in_view::ViewOccluders`:
 /// the views and their occluders), and the instances whose answer changed
 /// shown or hidden.
+#[allow(clippy::too_many_arguments)]
 fn cull_instances(
     mut commands: Commands,
     cull: Option<ResMut<InstanceCull>>,
