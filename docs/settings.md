@@ -81,7 +81,7 @@ A change is saved at once (`Settings::save`, the footer says where; a run with n
 SSX3_OVERLAY_KEYS=20:open,30:tab,35:down,40:confirm,50:close ssx3-game --frontend --settings scratch/s.toml --screenshot out.png --frames 80
 ```
 
-**Drawing.** Its own `Camera2d` (order 2000, after the screen's mask at 1000, on render layer 30, active only while open) with the root node targeted at it; the camera is `Hdr` so its picture is its own (cleared to transparent and alpha-blended over the window: sharing the game's cameras' picture, the front end's mask camera went on showing the overlay's last picture after it closed); the mask camera is marked `IsDefaultUiCamera` so the game's UI stays on it. Sizes are in `vmin`, so it scales with the window. Bevy's default font: the game's fonts are bitmaps the HUD draws itself.
+**Drawing.** Its own `Camera2d` (order 2000, after the screen's mask at 1000, on render layer 30, active only while open) with the root node targeted at it; the camera is `Hdr` so its picture is its own (cleared to transparent and alpha-blended over the window: sharing the game's cameras' picture, the front end's mask camera went on showing the overlay's last picture after it closed, and the dim was drawn again each frame over the last until the game went black behind it). The UI's blending leaves that picture premultiplied, so it goes onto the window with premultiplied blending. The panel is opaque: at 0.97 the race showed through it faintly, which the black behind it had hidden before; the dim is half. The mask camera is marked `IsDefaultUiCamera` so the game's UI stays on it. Sizes are in `vmin`, so it scales with the window. Bevy's default font: the game's fonts are bitmaps the HUD draws itself.
 
 ## Not done yet
 

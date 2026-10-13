@@ -23,7 +23,10 @@ use crate::display::{self, FrameCap};
 use crate::settings::Settings;
 
 const DIM: Color = Color::srgba(0.0, 0.0, 0.0, 0.5);
-const PANEL: Color = Color::srgba(0.03, 0.045, 0.08, 0.97);
+/// Opaque: the race doesn't show through the panel. (At 0.97 it did,
+/// faintly: before the overlay had a picture of its own, the dim was
+/// drawn again each frame over the last and the panel sat on black.)
+const PANEL: Color = Color::srgb(0.03, 0.045, 0.08);
 const EDGE: Color = Color::srgba(0.35, 0.6, 0.95, 0.8);
 const ACCENT: Color = Color::srgb(0.45, 0.72, 1.0);
 const TEXT: Color = Color::srgb(0.93, 0.95, 0.98);

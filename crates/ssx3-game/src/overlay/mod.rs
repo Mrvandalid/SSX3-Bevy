@@ -113,11 +113,14 @@ fn spawn_camera(mut commands: Commands) {
         // Drawn into a picture of its own (HDR: no other camera's shares
         // it), cleared, and blended over the window. Sharing the game's
         // cameras' picture, the front end's mask camera went on showing
-        // the overlay's last picture after it closed.
+        // the overlay's last picture after it closed. The UI's blending
+        // leaves that picture premultiplied (its colour already scaled by
+        // its coverage, which its alpha holds), so it goes onto the window
+        // premultiplied: plain alpha blending scaled the colour again.
         Camera {
             order: ORDER,
             clear_color: ClearColorConfig::Custom(Color::NONE),
-            output_mode: bevy::camera::CameraOutputMode::Write { blend_state: Some(bevy::render::render_resource::BlendState::ALPHA_BLENDING), clear_color: ClearColorConfig::None },
+            output_mode: bevy::camera::CameraOutputMode::Write { blend_state: Some(bevy::render::render_resource::BlendState::PREMULTIPLIED_ALPHA_BLENDING), clear_color: ClearColorConfig::None },
             is_active: false,
             ..default()
         },
