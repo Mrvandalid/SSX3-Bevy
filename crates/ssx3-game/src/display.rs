@@ -265,7 +265,32 @@ pub struct DisplayPlugin;
 impl Plugin for DisplayPlugin {
     fn build(&self, app: &mut App) {
         let d = app.world().get_resource::<crate::settings::Settings>().map(|s| s.effective()).unwrap_or_default();
-        app.insert_resource(FrameCap::new(d.frame_cap())).add_systems(Startup, warn_unapplied).add_systems(Last, cap_frames);
+        app.insert_resource(FrameCap::new(d.frame_cap())).add_systems(Startup, warn_unapplied).add_systems(Last, cap_frames)
+            .add_systems(PostUpdate, follow_window_size.before(bevy::camera::CameraUpdateSystems));
+    }
+}
+
+/// Every camera on a window takes the window's size on the same frame.
+///
+/// Bevy's `camera_system` recomputes a camera's target size only on a
+/// `WindowResized` message (which comes from the window system, a frame or
+/// more after a size set on [`Window::resolution`], as [`apply`] does) or
+/// when that camera changes (its viewport, its projection). A camera whose
+/// viewport follows the window (`crate::screen`, `crate::views`) would take
+/// the new size at once and the others the old one, and the cameras on a
+/// window share its frame textures (one depth texture, one colour texture,
+/// each sized by whichever camera Bevy prepares first): a pass then pairs
+/// textures of the two sizes and wgpu stops the app. So a camera whose
+/// target size isn't its window's is marked for recomputing (its projection
+/// touched, one of `camera_system`'s triggers).
+fn follow_window_size(windows: Query<(Entity, &Window)>, primary: Query<Entity, With<PrimaryWindow>>, mut cameras: Query<(&Camera, &bevy::camera::RenderTarget, &mut Projection)>) {
+    let primary = primary.iter().next();
+    for (camera, target, mut projection) in &mut cameras {
+        let Some(bevy::camera::NormalizedRenderTarget::Window(w)) = target.normalize(primary) else { continue };
+        let Ok((_, window)) = windows.get(w.entity()) else { continue };
+        if camera.physical_target_size().is_some_and(|size| size != window.physical_size()) {
+            projection.set_changed();
+        }
     }
 }
 
