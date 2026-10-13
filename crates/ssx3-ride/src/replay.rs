@@ -869,6 +869,17 @@ impl Replay {
         let go = rows[start..].iter().find(|r| r.race.is_some_and(|(state, _)| state == 4)).map(|r| r.tick as i64 + i64::from(r.race.map_or(0, |(_, c)| c)));
         if at_gate && go.is_some() {
             race.counting = true;
+            // Each rider in the gate stands in its anim 0 from its restart
+            // (`state_gate_enter`, as [`Race::restart_riders`] seats them):
+            // alone at full weight, as the trace's layer 2 has it, not
+            // faded in from nothing on the first step.
+            let states = std::iter::once(s.state).chain(s.others.iter().take(others).map(|o| o.seen.state));
+            for (r, state) in race.racers.iter_mut().zip(states) {
+                if state == 6 {
+                    let stance = r.board.stance();
+                    r.anim.gate_enter(stance);
+                }
+            }
         }
         let buttons = pad::Buttons::settled(&s.held);
         // The pad cache's slot runs a fixed number of steps ahead of the
