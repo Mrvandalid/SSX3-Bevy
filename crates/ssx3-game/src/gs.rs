@@ -15,6 +15,7 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, ColorWrites, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use ssx3_formats::irradiance::LightSet;
 use ssx3_formats::world::model::material_flag;
@@ -492,6 +493,9 @@ pub struct ModelMaterial {
     /// In the alpha-tested bucket ([`ModelState::tested`]): after the
     /// opaque bucket's blended draws, before every depth-sorted one.
     pub tested: bool,
+    /// Where its slot's values are (`crate::dynamic`).
+    #[storage(9, read_only, visibility(vertex, fragment))]
+    pub slots: Handle<ShaderBuffer>,
 }
 
 /// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
@@ -546,6 +550,10 @@ pub struct ModelParams {
     /// x: a faded draw's FIX / 128 (ALPHA_1 mode 11, [`ModelMaterial::faded`]);
     /// negative for the material's own blend.
     pub fix: Vec4,
+    /// x: its slot (`crate::dynamic`), whose offset and light set the
+    /// shader reads in place of [`ModelParams::uv_offset`] and
+    /// [`ModelParams::light`]; 0 for none.
+    pub dynamic: UVec4,
 }
 
 /// How the second pass blends the environment map (`gfx_draw_model`'s
@@ -621,8 +629,9 @@ impl ModelMaterial {
             env_centre: Vec4::W,
             lod: DEFAULT_LOD,
             fix: NO_FIX,
+            dynamic: UVec4::ZERO,
         };
-        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false, carry: false, prepass: false, unsorted: false, tested: state.tested }
+        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false, carry: false, prepass: false, unsorted: false, tested: state.tested, slots: crate::dynamic::MODEL_SLOTS }
     }
 
     /// For a model with flag 8 ([`world::model::model_flag::NO_Z_WRITE`]):
@@ -846,6 +855,9 @@ pub struct RiderMaterial {
     pub failing: bool,
     /// Drawn additively (ALPHA_1 mode 7).
     pub additive: bool,
+    /// Where its slot's values are (`crate::dynamic`).
+    #[storage(3, read_only, visibility(vertex))]
+    pub slots: Handle<ShaderBuffer>,
 }
 
 /// What specialises a rider part's pipeline.
@@ -869,6 +881,9 @@ pub struct RiderParams {
     /// 1: blended (ALPHA_1 mode 5); 2: added (mode 7); either passes the
     /// texture's alpha / 128 to the blend.
     pub blend: u32,
+    /// Its slot (`crate::dynamic`), whose light set the shader reads in
+    /// place of [`RiderParams::light`]; 0 for none.
+    pub slot: u32,
     /// The light set's ten coefficients ([`LightSet`]).
     pub light: [Vec4; 10],
 }
@@ -878,8 +893,8 @@ impl RiderMaterial {
     pub fn new(texture: Option<Handle<Image>>, slot: &str) -> Self {
         let slot = slot.to_ascii_lowercase();
         let blend = slot.starts_with("alph") || slot.starts_with("ea");
-        let params = RiderParams { aref: if blend { 92.0 } else { -1.0 }, blend: u32::from(blend), light: [Vec4::ZERO; 10] };
-        RiderMaterial { params, texture, blend, failing: false, additive: false }
+        let params = RiderParams { aref: if blend { 92.0 } else { -1.0 }, blend: u32::from(blend), slot: 0, light: [Vec4::ZERO; 10] };
+        RiderMaterial { params, texture, blend, failing: false, additive: false, slots: crate::dynamic::RIDER_SLOTS }
     }
 
     /// `model_draw`'s argument for the part (`0x310368`: the third for the

@@ -26,6 +26,9 @@ struct ModelParams {
     // x: a faded draw's FIX / 128 (ALPHA_1 mode 11); negative for the
     // material's own blend (As).
     fix: vec4<f32>,
+    // x: the material's slot (`dynamic.rs`), holding its offset and light
+    // set in place of `uv_offset` and `light`; 0 for none.
+    dynamic: vec4<u32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: ModelParams;
@@ -34,7 +37,32 @@ struct ModelParams {
 #ifndef SKY
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var env_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var env_sampler: sampler;
+struct ModelSlot {
+    uv_offset: vec4<f32>,
+    light: array<vec4<f32>, 10>,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(9) var<storage, read> slots: array<ModelSlot>;
 #endif
+
+// The texture's offset and the light set's coefficients: the material's
+// slot's, if it has one, else its own.
+fn uv_offset() -> vec2<f32> {
+#ifndef SKY
+    if params.dynamic.x != 0u {
+        return slots[params.dynamic.x].uv_offset.xy;
+    }
+#endif
+    return params.uv_offset;
+}
+
+fn light_coefficient(k: u32) -> vec3<f32> {
+#ifndef SKY
+    if params.dynamic.x != 0u {
+        return slots[params.dynamic.x].light[k].rgb;
+    }
+#endif
+    return params.light[k].rgb;
+}
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -73,7 +101,7 @@ fn light(n: vec3<f32>) -> vec4<f32> {
     let t = array<f32, 10>(1.0, n.x * n.x, n.y * n.y, n.z * n.z, n.x * n.y, n.z * n.x, n.y * n.z, n.x, n.y, n.z);
     var sum = vec3<f32>(0.0);
     for (var k = 0u; k < 10u; k++) {
-        sum = sum + params.light[k].rgb * 128.0 * t[k];
+        sum = sum + light_coefficient(k) * 128.0 * t[k];
     }
     return vec4<f32>(trunc(clamp(sum, vec3<f32>(0.0), vec3<f32>(255.0))), 128.0);
 }
@@ -122,7 +150,7 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
 #endif
     // Without coordinates of its own the map takes the mesh's, as the first
     // pass left them (routine 369 copies nothing).
-    out.env_uv = out.uv + params.uv_offset;
+    out.env_uv = out.uv + uv_offset();
     out.color = vec4<f32>(128.0);
 #ifdef VERTEX_COLORS
     out.color = round(vertex.color * 255.0);
@@ -157,7 +185,7 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     if params.off.x != 0u || in.past_far > 0.0 {
         discard;
     }
-    var uv = in.uv + params.uv_offset;
+    var uv = in.uv + uv_offset();
     // CLAMP_1: a clamped axis keeps its taps inside the texture.
     let lod = gs_lod(in.depth, textureNumLevels(base_texture), params.lod.x);
     let half = 0.5 / vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));

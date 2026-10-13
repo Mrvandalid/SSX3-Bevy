@@ -107,6 +107,17 @@ fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighti
     }
 }
 
+/// A part's light set (in its slot, `crate::dynamic`) and whether it's
+/// added (its pipeline: the material prepared again when that changes).
+fn set_material(dynamic: &mut crate::dynamic::Dynamic<RiderMaterial>, materials: &mut Assets<RiderMaterial>, h: &Handle<RiderMaterial>, set: &LightSet, additive: bool) {
+    dynamic.edit(materials, h, |m| m.set_light(set));
+    if materials.get(h).is_some_and(|m| m.additive != additive)
+        && let Some(mut m) = materials.get_mut(h)
+    {
+        m.set_additive(additive);
+    }
+}
+
 /// `rider_lighting` (`0x1220D8`) each frame for each racer, at the hips as
 /// drawn, seen from the camera; the set to the racer's materials.
 #[allow(clippy::too_many_arguments)]
@@ -119,6 +130,7 @@ fn light_riders(
     boards: Query<(&BoardOf, &RiderMaterials)>,
     globals: Query<&GlobalTransform>,
     mut materials: ResMut<Assets<RiderMaterial>>,
+    mut dynamic: ResMut<crate::dynamic::Dynamic<RiderMaterial>>,
 ) {
     let (Some(ride), Some(lighting)) = (ride, lighting) else { return };
     let Some(eye) = cameras.iter().next().map(|c| game(c.translation())) else { return };
@@ -133,23 +145,17 @@ fn light_riders(
         // every part but the board's flex.
         let level_up = racer.tricks.level > 10;
         for h in &mats.0 {
-            if let Some(mut m) = materials.get_mut(h) {
-                m.set_light(&set);
-                m.set_additive(level_up);
-            }
+            set_material(&mut dynamic, &mut materials, h, &set, level_up);
         }
         sets[index.0] = Some((set, racer.board.trick_boost > 0.0 || level_up));
     }
     for (board, mats) in &boards {
         let Some(Some((set, added))) = sets.get(board.0) else { continue };
         for h in &mats.0 {
-            if let Some(mut m) = materials.get_mut(h) {
-                m.set_light(set);
-                // The third (the trick boost's `+0xA4`, `fx_trick_glow_step`
-                // `0x2EAAF8`, or the level over 10) for the board's flex
-                // (part id 2).
-                m.set_additive(*added);
-            }
+            // The third (the trick boost's `+0xA4`, `fx_trick_glow_step`
+            // `0x2EAAF8`, or the level over 10) for the board's flex (part
+            // id 2).
+            set_material(&mut dynamic, &mut materials, h, set, *added);
         }
     }
 }

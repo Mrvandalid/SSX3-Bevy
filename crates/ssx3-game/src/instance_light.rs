@@ -136,6 +136,7 @@ pub fn light_instances(
     globals: Query<&GlobalTransform>,
     meshes: Query<&MeshMaterial3d<ModelMaterial>>,
     mut materials: ResMut<Assets<ModelMaterial>>,
+    mut dynamic: ResMut<crate::dynamic::Dynamic<ModelMaterial>>,
     views: Res<crate::in_view::ViewOccluders>,
 ) {
     let records = records.get(&race_epoch);
@@ -200,17 +201,14 @@ pub fn light_instances(
             continue;
         }
         inst.shown = Some(set);
+        // In the materials' slots (`crate::dynamic`).
         for &d in &inst.meshes {
-            if let Ok(m) = meshes.get(d)
-                && let Some(mut m) = materials.get_mut(&m.0)
-            {
-                m.set_light(&set);
+            if let Ok(m) = meshes.get(d) {
+                dynamic.edit(&mut materials, &m.0, |m| m.set_light(&set));
             }
         }
         for (_, own) in &inst.copy_materials {
-            if let Some(mut m) = materials.get_mut(own) {
-                m.set_light(&set);
-            }
+            dynamic.edit(&mut materials, own, |m| m.set_light(&set));
         }
     }
 }

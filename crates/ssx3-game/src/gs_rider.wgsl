@@ -16,12 +16,28 @@ struct RiderParams {
     // ATST GREATER this when blended; negative for no test.
     aref: f32,
     blend: u32,
+    // The material's slot (`dynamic.rs`), holding its light set in place of
+    // `light`; 0 for none.
+    slot: u32,
     light: array<vec4<f32>, 10>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: RiderParams;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var base_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var base_sampler: sampler;
+struct RiderSlot {
+    light: array<vec4<f32>, 10>,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var<storage, read> slots: array<RiderSlot>;
+
+// The light set's coefficients: the material's slot's, if it has one, else
+// its own.
+fn light_coefficient(k: u32) -> vec4<f32> {
+    if params.slot != 0u {
+        return slots[params.slot].light[k];
+    }
+    return params.light[k];
+}
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -57,7 +73,7 @@ fn light(n: vec3<f32>) -> vec4<f32> {
     let t = array<f32, 10>(1.0, n.x * n.x, n.y * n.y, n.z * n.z, n.x * n.y, n.z * n.x, n.y * n.z, n.x, n.y, n.z);
     var sum = vec4<f32>(0.0);
     for (var k = 0u; k < 10u; k++) {
-        sum = sum + params.light[k] * 255.0 * t[k];
+        sum = sum + light_coefficient(k) * 255.0 * t[k];
     }
     return trunc(clamp(sum, vec4<f32>(0.0), vec4<f32>(255.0)));
 }

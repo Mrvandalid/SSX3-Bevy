@@ -1124,6 +1124,7 @@ fn scroll_textures(
     children: Query<&Children>,
     mut mesh_materials: Query<&mut MeshMaterial3d<crate::gs::ModelMaterial>>,
     mut materials: ResMut<Assets<crate::gs::ModelMaterial>>,
+    mut dynamic: ResMut<crate::dynamic::Dynamic<crate::gs::ModelMaterial>>,
 ) {
     let Some(scripts) = scripts else { return };
     for (e, inst, scrolled) in &instances {
@@ -1144,10 +1145,9 @@ fn scroll_textures(
                 own
             }
         };
+        // In the materials' slots (`crate::dynamic`): changed every frame.
         for h in &handles {
-            if let Some(mut m) = materials.get_mut(h) {
-                m.params.uv_offset = Vec2::new(u, v);
-            }
+            dynamic.edit(&mut materials, h, |m| m.params.uv_offset = Vec2::new(u, v));
         }
     }
 }
