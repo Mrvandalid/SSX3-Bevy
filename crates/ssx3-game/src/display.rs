@@ -44,11 +44,24 @@ impl WindowKind {
         WindowKind::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(name.trim()))
     }
 
-    fn mode(self) -> WindowMode {
+    /// The window's mode on `monitor`: the one it is on at run time; at
+    /// start-up, before there is a window to be on, the primary (winit
+    /// finds no current monitor then, and Bevy panics on an exclusive
+    /// fullscreen without one).
+    fn mode(self, monitor: MonitorSelection) -> WindowMode {
         match self {
             WindowKind::Windowed => WindowMode::Windowed,
-            WindowKind::Borderless => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
-            WindowKind::Fullscreen => WindowMode::Fullscreen(MonitorSelection::Current, VideoModeSelection::Current),
+            WindowKind::Borderless => WindowMode::BorderlessFullscreen(monitor),
+            WindowKind::Fullscreen => WindowMode::Fullscreen(monitor, VideoModeSelection::Current),
+        }
+    }
+
+    /// The kind of a window's mode.
+    fn of_mode(mode: WindowMode) -> WindowKind {
+        match mode {
+            WindowMode::Windowed => WindowKind::Windowed,
+            WindowMode::BorderlessFullscreen(_) => WindowKind::Borderless,
+            WindowMode::Fullscreen(..) => WindowKind::Fullscreen,
         }
     }
 }
@@ -134,7 +147,7 @@ pub const FPS_RANGE: std::ops::RangeInclusive<u32> = 10..=1000;
 impl Display {
     /// The primary window to open with these settings.
     pub fn window(&self, title: String) -> Window {
-        Window { title, resolution: self.size.into(), mode: self.window.mode(), present_mode: self.present_mode(), ..default() }
+        Window { title, resolution: self.size.into(), mode: self.window.mode(MonitorSelection::Primary), present_mode: self.present_mode(), ..default() }
     }
 
     pub fn present_mode(&self) -> PresentMode {
@@ -297,9 +310,9 @@ fn follow_window_size(windows: Query<(Entity, &Window)>, primary: Query<Entity, 
 /// The window's mode and size, vsync and the cap change at once; the
 /// render scale is read each frame (`crate::present`).
 pub fn apply(d: &Display, window: &mut Window, cap: &mut FrameCap) {
-    let mode = d.window.mode();
-    if window.mode != mode {
-        window.mode = mode;
+    // A change of kind only: the start-up's primary monitor is left as it is.
+    if WindowKind::of_mode(window.mode) != d.window {
+        window.mode = d.window.mode(MonitorSelection::Current);
     }
     if d.window == WindowKind::Windowed {
         let (w, h) = d.size;

@@ -39,7 +39,7 @@ authentic_rate = false   # one picture per 50 Hz frame, as the game draws
 | Key | Values | Default | Flag | Takes effect |
 |---|---|---|---|---|
 | `mods` | a list of mod and pack names (or one comma-separated string) | none | `--mod` (joins the file's) | at start-up; from the overlay, presentation mods at once and gameplay mods next race |
-| `display.window` | `windowed`, `borderless` (the monitor's size, no border), `fullscreen` (exclusive, the monitor's current mode) | `windowed` | `--window` | live |
+| `display.window` | `windowed`, `borderless` (the monitor's size, no border), `fullscreen` (exclusive, the monitor's current mode; at start-up the primary monitor, later the one the window is on) | `windowed` | `--window` | live |
 | `display.width`, `display.height` | 320–16384 | 1600 × 900 | `--window-size WxH` | live (windowed) |
 | `display.vsync` | `true`, `false` | `true` (Bevy's `Fifo`, as before) | `--vsync on\|off` | live |
 | `display.fps_cap` | 0 (none) or 10–1000 (also `"none"`) | 0 | `--fps-cap N\|none` | live |
@@ -96,3 +96,5 @@ What the game draws in its frame (the 3D, every pass on it, the riders and effec
 | `authentic` | the PS2's frame buffer: 512 wide, 512 high (mode 1's band of it, 384), stretched onto the display's 4:3 or 16:9 | nearest texel: the game's pixels, blocky |
 
 Every camera of the game's on the window (order below 999) is moved onto one image (`present::Frame`) and shares it as it shared the window: the views' viewports, the second player's view and the 640 × 480 spaces are set in the image's pixels, and a camera of the port's own (order 999, before the screen's mask) draws the image opaque over the display's place. The 3D projections take the aspect as shown when the image's pixels aren't square (`projection::Clipped::pixel_aspect`: 512 × 512 shown at 4:3). The scale is read each frame: a change in the overlay shows at once, and a resized window gets a new image the same frame. The viewers (`--follow`, `--anim`) are scaled too, over the whole window.
+
+The screen's mask (the black around the display, order 1000) draws into a picture of its own (HDR), cleared each frame and blended over the window, as the settings overlay does: sharing the presenting camera's picture uncleared, it laid that camera's last picture over the front end and the loading screens (which composite in another space, so into another picture) once the scale went back to 1.0, and the picture froze while the game went on.

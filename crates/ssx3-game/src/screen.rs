@@ -222,8 +222,23 @@ fn spawn_mask(mut commands: Commands) {
     commands.spawn((
         Camera2d,
         MaskCamera,
-        crate::gs::gs_compositing(),
-        Camera { order: 1000, clear_color: ClearColorConfig::None, is_active: false, ..default() },
+        // Drawn into a picture of its own, cleared each frame, and blended
+        // over the window (as the settings overlay's camera is). Not
+        // cleared, and sharing the main texture of whichever camera has
+        // its format (the presenting camera's, `crate::present`, and the
+        // 3D views'), it blended that camera's last picture over the
+        // front end and the loading screens (which composite in another
+        // space, so draw into another texture) once the render scale went
+        // back to 1.0: the picture froze while the game went on.
+        bevy::camera::Hdr,
+        Camera {
+            order: 1000,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            // The UI (the mods label) leaves the picture premultiplied.
+            output_mode: bevy::camera::CameraOutputMode::Write { blend_state: Some(bevy::render::render_resource::BlendState::PREMULTIPLIED_ALPHA_BLENDING), clear_color: ClearColorConfig::None },
+            is_active: false,
+            ..default()
+        },
         // The UI's camera, as the last camera made it before the settings
         // overlay's (`crate::overlay`, after it) came.
         IsDefaultUiCamera,
