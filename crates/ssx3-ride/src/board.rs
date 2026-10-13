@@ -3184,6 +3184,9 @@ impl Board {
             // field, and the state reads no brake.
             let charging = input.jump && !pressing && !wobbling;
             let steer = if charging { input.stick().clamp(-1.0, 1.0) } else { steer };
+            // `rider_aim_crouch` reads the lean (`+0x1F0`) as the last
+            // tick's smoothing left it: the aims all come before this tick's.
+            let lean_before = self.lean.value;
             if entered || up {
                 // The press's start, get-up's end or finish handover:
                 // the riding state's aims skipped.
@@ -3249,7 +3252,7 @@ impl Board {
                 let crouch = if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) };
                 let braking = self.brake.value != 0.0;
                 let brake = if charging { 0.0 } else { input.brake.clamp(0.0, 1.0) };
-                self.aim_crouch(crouch, brake, self.vel.dot(fwd) < 0.0);
+                self.aim_crouch_at(crouch, brake, self.vel.dot(fwd) < 0.0, lean_before);
                 if self.turning.is_some() && !charging {
                     self.brake.aim(0.0, 1.0 / 30.0);
                 }
@@ -3769,6 +3772,11 @@ impl Board {
     /// brake at `brake`, each cancelling the other. No brake while crouching
     /// or riding backwards.
     fn aim_crouch(&mut self, crouch: f32, brake: f32, backward: bool) {
+        self.aim_crouch_at(crouch, brake, backward, self.lean.value);
+    }
+
+    /// [`Board::aim_crouch`] with the lean it reads (`+0x1F0`).
+    fn aim_crouch_at(&mut self, crouch: f32, brake: f32, backward: bool, lean: f32) {
         if crouch > 0.0 && self.brake.value != 0.0 {
             self.brake.aim(0.0, 0.041662414);
         } else if brake > 0.0 && self.crouch.value != 0.0 {
@@ -3778,7 +3786,7 @@ impl Board {
             self.crouch.aim(crouch, if gap >= 0.1 { gap * 0.10000183 } else { 0.010000183 });
             let brake = if self.crouch.value > 0.0 || backward { 0.0 } else { brake };
             // Negative when braking starts while leaning left, and stays so.
-            let (w, lean) = (self.brake.value, self.lean.value);
+            let w = self.brake.value;
             let positive = (w.abs() > 0.1 || lean >= 0.0) && (w >= -0.1 || lean >= 0.1);
             let brake = if positive { brake } else { -brake };
             self.brake.aim(brake, (brake - w).abs().clamp(0.1, 1.0) * 0.041662414);
