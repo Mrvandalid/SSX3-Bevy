@@ -102,7 +102,7 @@ fn specialization_checks<M: Material>(app: &mut App) {
 /// changed ([`mark_dynamic`]) and those drawing an added one are found
 /// among the dynamic ones, so the meshes' `AssetChanged` lookups are left
 /// out.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn needing_specialization<M: Material>(
     changes: Res<MeshChanges>,
     full: Query<Entity, (Or<(Changed<Mesh3d>, AssetChanged<Mesh3d>, Changed<MeshMaterial3d<M>>, AssetChanged<MeshMaterial3d<M>>)>, With<MeshMaterial3d<M>>)>,

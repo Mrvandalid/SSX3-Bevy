@@ -250,6 +250,7 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn splash_pass(
     view: ViewQuery<(&'static ViewTarget, &'static SplashPipelineId, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>)>,
     extracted: Res<ExtractedSplash>,

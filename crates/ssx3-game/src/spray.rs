@@ -539,6 +539,7 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
+#[allow(clippy::too_many_arguments)]
 fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipeline: Res<SprayPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if spray.vertices.is_empty() {
         return;

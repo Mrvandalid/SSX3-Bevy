@@ -291,6 +291,7 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 pub(crate) type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
+#[allow(clippy::too_many_arguments)]
 fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, ctx: RenderContext) {
     let at = (view.entity(), 0);
     let second = view.into_inner();
@@ -324,8 +325,8 @@ pub(crate) fn sprites_pass(
     let mut uniform = clip_from_world.to_cols_array().to_vec();
     uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 0.0, 0.0]);
     let device = ctx.render_device().clone();
-    let view_buffer = kept.write(&device, &queue, at, "snow_view", BufferUsages::UNIFORM, &bytes(&uniform), true);
-    let buffer = kept.write(&device, &queue, at, "snow_vertices", BufferUsages::VERTEX, &bytes(vertices.as_flattened()), false);
+    let view_buffer = kept.write(&device, queue, at, "snow_view", BufferUsages::UNIFORM, &bytes(&uniform), true);
+    let buffer = kept.write(&device, queue, at, "snow_vertices", BufferUsages::VERTEX, &bytes(vertices.as_flattened()), false);
     let view_group = kept.group(at, "snow_view", &view_buffer, || device.create_bind_group(Some("snow_view"), &pipeline_cache.get_bind_group_layout(&snow_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     let layout = if msaa.samples() > 1 { &snow_pipeline.texture_layout_msaa } else { &snow_pipeline.texture_layout };
     let texture_group = device.create_bind_group(Some("snow_texture"), &pipeline_cache.get_bind_group_layout(layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler, depth.view())));

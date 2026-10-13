@@ -415,6 +415,7 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static RibbonPipelines, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
 /// The records of `LAYER` (7 or 8).
+#[allow(clippy::too_many_arguments)]
 fn ribbon_pass<const LAYER: u8>(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if ribbons.vertices.is_empty() || !ribbons.draws.iter().any(|d| d.4 == LAYER) {
         return;

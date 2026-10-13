@@ -248,6 +248,7 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 type SparkleView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SparklePipelineId, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
+#[allow(clippy::too_many_arguments)]
 fn sparkle_pass(view: ViewQuery<SparkleView>, sparkles: Res<ExtractedSparkles>, sparkle_pipeline: Res<SparklePipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     let at = (view.entity(), 0);
     let (extracted, target, depth, id, camera, second) = view.into_inner();

@@ -145,6 +145,7 @@ fn extract(points: Extract<Option<Res<Points>>>, art: Extract<Option<Res<PointsA
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn points_pass(view: ViewQuery<SnowView>, points: Res<ExtractedPoints>, pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, ctx: RenderContext) {
     // Apart from the snowfall's, which `sprites_pass` also draws.
     let at = (view.entity(), 1);

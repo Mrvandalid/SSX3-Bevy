@@ -278,6 +278,7 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 type Layer7View = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static Layer7PipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
+#[allow(clippy::too_many_arguments)]
 fn layer7_pass(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if layer7.vertices.is_empty() {
         return;
