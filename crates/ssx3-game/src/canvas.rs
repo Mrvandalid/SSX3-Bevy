@@ -100,7 +100,7 @@ impl Canvas {
         while self.meshes.len() < prims.len() {
             let Some(&(_, first)) = prims.get(self.meshes.len()) else { break };
             let mesh = meshes.add(prim_mesh(first));
-            let e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(Handle::<ColorMaterial>::default()), Transform::default(), Visibility::Hidden, CanvasItem, self.layers.clone())).id();
+            let e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(Handle::<ColorMaterial>::default()), Transform::default(), Visibility::Hidden, CanvasItem, self.layers.clone(), crate::mesh_changes::DynamicMesh)).id();
             self.meshes.push((e, mesh, Some(first.clone())));
         }
         for i in 0..self.sprites.len() {

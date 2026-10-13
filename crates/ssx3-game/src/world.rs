@@ -597,7 +597,7 @@ fn spawn_terrain(
             let (m, n) = crate::tess::cell_mesh(c.iter().map(|&(k, p)| (k, p, mesh::Lod::COARSEST)), with_normals);
             vertices += n;
             let handle = meshes.add(m);
-            commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material.clone()), Visibility::default(), crate::stream::Streamed { location, page }));
+            commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material.clone()), Visibility::default(), crate::stream::Streamed { location, page }, crate::mesh_changes::DynamicMesh));
             cells_built.push(crate::tess::Cell::new(handle, c.iter().map(|&(k, _)| k).collect(), with_normals));
         }
     }
@@ -1514,9 +1514,9 @@ fn draw_particles(
                         commands.entity(entity).despawn();
                     }
                     let mesh = meshes.add(mesh);
-                    let cloud = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key)).id();
+                    let cloud = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key, crate::mesh_changes::DynamicMesh)).id();
                     if let Some(carry) = carry {
-                        let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(carry), Transform::IDENTITY, shown, ChildOf(cloud))).id();
+                        let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(carry), Transform::IDENTITY, shown, ChildOf(cloud), crate::mesh_changes::DynamicMesh)).id();
                         commands.entity(cloud).insert(ParticleCarry(child));
                     }
                 }
@@ -1598,7 +1598,7 @@ fn draw_halos(
             .clone();
         let h = meshes.add(mesh);
         grids.insert(key, h.clone());
-        commands.spawn((Mesh3d(h), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default()));
+        commands.spawn((Mesh3d(h), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), crate::mesh_changes::DynamicMesh));
     }
 }
 
@@ -1731,7 +1731,7 @@ fn draw_crowd_flashes(
             }
             None => {
                 let h = meshes.add(mesh);
-                let e = commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(material.clone()), Transform::IDENTITY, Visibility::default())).id();
+                let e = commands.spawn((Mesh3d(h.clone()), MeshMaterial3d(material.clone()), Transform::IDENTITY, Visibility::default(), crate::mesh_changes::DynamicMesh)).id();
                 clouds.insert(*loc, (e, h));
             }
         }
@@ -1883,7 +1883,7 @@ fn wave_flags(
         }
         commands.entity(e).with_children(|c| {
             for material in materials {
-                c.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material), FlagGrid));
+                c.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material), FlagGrid, crate::mesh_changes::DynamicMesh));
             }
         });
     }

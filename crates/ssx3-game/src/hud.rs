@@ -1923,13 +1923,13 @@ fn draw(
         }
     }
     while hud.sprites.len() < quads.len() {
-        let e = commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, HudSprite)).id();
+        let e = commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, HudSprite, crate::mesh_changes::DynamicMesh)).id();
         hud.sprites.push(e);
     }
     while hud.meshes.len() < prims.len() {
         let Some(&(_, first)) = prims.get(hud.meshes.len()) else { break };
         let mesh = meshes.add(prim_mesh(first));
-        let e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(Handle::<ColorMaterial>::default()), Transform::default(), Visibility::Hidden, HudSprite)).id();
+        let e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(Handle::<ColorMaterial>::default()), Transform::default(), Visibility::Hidden, HudSprite, crate::mesh_changes::DynamicMesh)).id();
         hud.meshes.push((e, mesh, Some(first.clone())));
     }
     for (i, &e) in hud.sprites.iter().enumerate() {

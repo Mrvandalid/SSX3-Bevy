@@ -213,7 +213,7 @@ fn cast(
             None => {
                 let mesh_handle = meshes.add(bevy_mesh);
                 let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone() });
-                let entity = commands.spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(material.clone()))).id();
+                let entity = commands.spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(material.clone()), crate::mesh_changes::DynamicMesh)).id();
                 overlays.entities.insert(key, (entity, mesh_handle, material));
             }
         }

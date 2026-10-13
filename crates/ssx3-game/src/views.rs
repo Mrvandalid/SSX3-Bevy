@@ -341,7 +341,7 @@ fn split_terrain(
         // Its own mesh, tessellated by the second view's eye (`crate::tess`).
         let Some(copy_mesh) = tess.make_copy(mesh.0.id(), &terrain, &mut meshes) else { continue };
         commands.entity(e).insert(RenderLayers::layer(TERRAIN_LAYERS[0]));
-        commands.spawn((Mesh3d(copy_mesh), MeshMaterial3d(copy), *visibility, *streamed, RenderLayers::layer(TERRAIN_LAYERS[1]), TerrainCopy));
+        commands.spawn((Mesh3d(copy_mesh), MeshMaterial3d(copy), *visibility, *streamed, RenderLayers::layer(TERRAIN_LAYERS[1]), TerrainCopy, crate::mesh_changes::DynamicMesh));
         made_now += 1;
     }
     if made_now > 0 {
