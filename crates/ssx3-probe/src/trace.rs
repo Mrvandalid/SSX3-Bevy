@@ -181,7 +181,7 @@ const MORE: [(&str, Base, u32, u32, bool); 69] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 52] = [
+const OTHER: [(&str, Base, u32, u32, bool); 53] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -237,6 +237,10 @@ const OTHER: [(&str, Base, u32, u32, bool); 52] = [
     // The ground's frame from the last probe, as the player's.
     ("ground_fwd", Base::Rider, 0x3a0, 3, false),
     ("ground_side", Base::Rider, 0x3b0, 3, false),
+    // The body's bump absorption (value, rate, target), which moves the
+    // posed root and board along the root's Z (`rider_pose`), as the
+    // player's `absorb`.
+    ("absorb", Base::Rider, 0x2c8, 3, false),
 ];
 
 /// The anim controller's layers (`Controller+0x50`).

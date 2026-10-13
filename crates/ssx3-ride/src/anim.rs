@@ -1745,7 +1745,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         // 10·crouch], × the model's scale; 0 while layer 2 plays a landing
         // (category 10), a press (4), a flourish (5) or the skate (0x16).
         // Off the ground it aims at 0 (`0x13F410`); either way it moves at
-        // 100 cm/s (`rider_smooth_values`).
+        // 100 cm/s (`rider_smooth_values`). The game smooths before the
+        // physics (`riders_tick`'s phase 4); this runs after the step, ahead
+        // of the next tick's pose, which so reads the game's value, but a
+        // row compared after the step holds the next tick's (`--csv`'s
+        // absorb leads the game's by a tick).
         let dt = crate::sim::DT * b.time_scale;
         if !absorb {
         } else if b.gate.is_some_and(|g| g.respawn.is_none()) {

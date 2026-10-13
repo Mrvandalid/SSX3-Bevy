@@ -294,6 +294,9 @@ pub struct Row {
     /// The predicted landing's point and normal (the predictor's `+0x00`,
     /// `+0x20`): where the game's own query met the world.
     pub pred_hit: Option<(Vec3, Vec3)>,
+    /// The last ground probe's point (`+0x460`) and its place on the curved
+    /// patch (`+0xAAC`, `+0xAB0`), when the trace has them (2026-10-11 on).
+    pub ground_hit: Option<(Vec3, [f32; 2])>,
 }
 
 /// The game's rail step (`machine+0xB0`) and the rail's smoothed values
@@ -521,6 +524,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             absorb: num("absorb0").ok(),
             tree: (0..10).map_while(|k| v3(&format!("tree{k}_")).ok()).collect(),
             pred_hit: v3("pred_point").ok().zip(v3("pred_normal").ok()),
+            ground_hit: v3("ground_point").ok().zip(num("ground_st0").ok().zip(num("ground_st1").ok()).map(|(s, t)| [s, t])),
             bones: bones
                 .iter()
                 .map(|(_, c)| -> Result<Vec3, Box<dyn Error>> {

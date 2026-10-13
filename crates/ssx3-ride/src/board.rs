@@ -3447,6 +3447,7 @@ impl Board {
             if self.grounded {
                 if !self.probe(world, target, v) {
                     self.grounded = false;
+                    self.unflatten_heading(self.prev_normal);
                     // The ground post-step off the ground: `rider_ollie(−1)`.
                     self.rider_ollie(-1.0);
                     if input.jump && self.press == 0 {
@@ -3647,6 +3648,7 @@ impl Board {
             self.aim_crouch(0.0, 0.0, false);
         }
         (self.charge, self.grounded) = (0.0, false);
+        self.unflatten_heading(self.normal);
         // The air's mode, set in the state step: `ground_leave` aims the
         // pitch and the board's alignment at 0, at 0.05 a tick, before this
         // tick's smoothing.
@@ -4505,6 +4507,20 @@ impl Board {
     /// board across it, the model's root turned back). What the glances,
     /// the AI's rows and `rider_bounds`' box take it from (the bearing as
     /// atan2 of its y and x).
+    /// Off the ground, the heading becomes the frame's forward again
+    /// (`Rider+0x1B0`): the port kept it laid flat on the ground's plane
+    /// (`n`, the normal it was last laid on: [`Board::prev_normal`] after
+    /// a probe that left the ground, the normal itself at an ollie), where
+    /// the game's frame stayed square to its up and takes off so. Moved
+    /// along that normal until square to the up.
+    fn unflatten_heading(&mut self, n: Vec3) {
+        let h = self.heading;
+        let along_n = n.dot(self.up);
+        if along_n > 0.01 {
+            self.heading = (h - n * (h.dot(self.up) / along_n)).normalize_or(h);
+        }
+    }
+
     pub fn frame_forward(&self) -> Vec3 {
         let h = self.heading;
         let along_n = self.normal.dot(self.up);

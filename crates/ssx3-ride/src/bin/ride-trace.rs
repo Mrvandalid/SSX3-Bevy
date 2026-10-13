@@ -361,6 +361,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // the air and not falling).
         let b = &race.racers[0].board;
         if show.as_ref().is_some_and(|s| s.contains(&row.tick)) {
+            if let Some((point, st)) = row.ground_hit {
+                println!("    ground: point off {:.4?} (along the normal {:.4}), patch port {:?} game {st:?}, height port {:.4} game {:.4}", b.ground_point - point, (b.ground_point - point).dot(row.normal), b.ground_patch, b.height, row.height);
+            }
             let t = &race.racers[0].tricks;
             let flags = [(b.grounded, "ground"), (b.falling, "falling"), (b.crouch_air, "crouch"), (b.rail.is_some(), "rail"), (b.rail_off.is_some(), "rail_off"), (b.wobble.is_some(), "wobble"), (b.crash.is_some(), "crash"), (t.anim.is_some(), "grab"), (t.uber_grind.is_some(), "uber")];
             let mut on: Vec<String> = flags.iter().filter(|f| f.0).map(|f| f.1.to_string()).collect();
