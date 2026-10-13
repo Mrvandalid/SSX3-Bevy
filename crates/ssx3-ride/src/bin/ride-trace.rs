@@ -122,7 +122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = match &csv {
         Some(p) => {
             let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
-            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now,game_board_x,game_board_y,game_board_z,port_board_x,port_board_y,port_board_z,game_fwd_x,game_fwd_y,game_fwd_z,game_up_x,game_up_y,game_up_z,port_lean_anim,game_pitch,port_pitch,game_align,port_align,game_absorb,port_absorb,game_surface,port_surface,game_normal_x,game_normal_y,game_normal_z,port_normal_x,port_normal_y,port_normal_z,port_fwd_x,port_fwd_y,port_fwd_z,port_up_x,port_up_y,port_up_z,game_cap,port_cap,game_meter,port_meter,game_boost,port_boost")?;
+            writeln!(f, "tick,game_x,game_y,game_z,port_x,port_y,port_z,game_vx,game_vy,game_vz,port_vx,port_vy,port_vz,game_mode,port_mode,game_state,game_lean,port_lean,game_crouch,port_crouch,game_brake,port_brake,game_height,port_height,board_apart,game_aim,port_aim,game_pred_status,port_pred_status,game_pred_time,port_pred_time,game_pred_now,port_pred_now,game_board_x,game_board_y,game_board_z,port_board_x,port_board_y,port_board_z,game_fwd_x,game_fwd_y,game_fwd_z,game_up_x,game_up_y,game_up_z,port_lean_anim,game_pitch,port_pitch,game_align,port_align,game_absorb,port_absorb,game_surface,port_surface,game_normal_x,game_normal_y,game_normal_z,port_normal_x,port_normal_y,port_normal_z,port_fwd_x,port_fwd_y,port_fwd_z,port_up_x,port_up_y,port_up_z,game_cap,port_cap,game_meter,port_meter,game_boost,port_boost,game_bnormal_x,game_bnormal_y,game_bnormal_z,port_bnormal_x,port_bnormal_y,port_bnormal_z,port_drop")?;
             Some(f)
         }
         None => None,
@@ -184,7 +184,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = &mut out {
             writeln!(
                 f,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
                 row.pos.x,
                 row.pos.y,
@@ -257,7 +257,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 row.hidden.meter.unwrap_or(f32::NAN),
                 race.racers[0].tricks.meter,
                 row.hidden.boost.unwrap_or(f32::NAN),
-                b.boost
+                b.boost,
+                row.hidden.board_normal.map_or(f32::NAN, |n| n[0]),
+                row.hidden.board_normal.map_or(f32::NAN, |n| n[1]),
+                row.hidden.board_normal.map_or(f32::NAN, |n| n[2]),
+                b.board_normal.x,
+                b.board_normal.y,
+                b.board_normal.z,
+                b.drop
             )?;
         }
         // The comparison, and with --resync the game's state taken where
@@ -602,7 +609,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     b.cap,
                     o.seen.hidden.cap
                 );
-                println!("    other {}: board root port {:.1?} game {:.1?} (from the place: port {:.1?} game {:.1?})", k + 1, b.drawn_board_place(), o.board, b.drawn_board_place().map(|p| p - b.pos), o.board.map(|g| g - o.seen.pos));
+                println!("    other {}: board root port {:.1?} game {:.1?} (from the place: port {:.1?} game {:.1?}); absorption port {:.4} (next tick's) game {:?}", k + 1, b.drawn_board_place(), o.board, b.drawn_board_place().map(|p| p - b.pos), o.board.map(|g| g - o.seen.pos), race.racers[k + 1].anim.body, o.seen.hidden.absorb);
                 println!("    other {}: height port {:.4} game {:.4} surface {} normal port {:.5} game {:.5} vel port {:.4} game {:.4}", k + 1, b.height, o.seen.height, b.surface, b.normal, o.seen.normal, b.vel, o.seen.vel);
                 println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.3} cm ({:.3}, {:.3}, {:.3}; along the normal {:.4}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, d.dot(o.seen.normal), if p.resynced { "; resynced" } else { "" });
             }

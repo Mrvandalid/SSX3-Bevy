@@ -45,6 +45,14 @@ pub fn scale3(v: glam::Vec3, s: f32) -> glam::Vec3 {
     glam::Vec3::new(mul(v.x, s), mul(v.y, s), mul(v.z, s))
 }
 
+/// `a · b` as the VU0 sums it in `ride_ground_step` (`vmul`, then the
+/// lanes added in the accumulator: x + y, then z; the w lanes' product is
+/// 0), each step rounded toward zero.
+pub fn dot3(a: glam::Vec3, b: glam::Vec3) -> f32 {
+    let p = glam::Vec3::new(mul(a.x, b.x), mul(a.y, b.y), mul(a.z, b.z));
+    add(add(p.x, p.y), p.z)
+}
+
 /// An unsigned word as a float (rounded toward zero).
 pub fn from_u32(v: u32) -> f32 {
     chop(f64::from(v))

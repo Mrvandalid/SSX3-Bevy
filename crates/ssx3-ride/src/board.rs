@@ -2454,6 +2454,13 @@ impl Board {
         self.up = (r * self.up).normalize();
     }
 
+    /// The game's board normal (`+0x390`) at a resync; on the snow the
+    /// next ground step eases it on rather than starting it again.
+    pub fn take_board_normal(&mut self, n: Vec3) {
+        self.board_normal = n;
+        self.board_normal_set = self.grounded && self.rail.is_none() && self.crash.is_none();
+    }
+
     fn step_states(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
         self.ride_first = !std::mem::take(&mut self.snow_last);
         if !self.grounded || self.rail.is_some() || self.crash.is_some() {
@@ -3407,7 +3414,13 @@ impl Board {
                 self.board_normal = n;
             }
             self.board_normal_set = true;
-            self.drop = -moved.dot(self.board_normal) * dt;
+            // The drop is the place's height along it before the move less
+            // after it, each a dot product of the place in the world
+            // (`0x13DFBC`, `0x13E148`): at the course's coordinates it comes
+            // in steps of a float's step there (1/128 cm and up), which the
+            // absorption's target then carries ×10.
+            let after = crate::fpu::add3(self.pos, crate::fpu::scale3(moved, dt));
+            self.drop = crate::fpu::sub(crate::fpu::dot3(self.pos, self.board_normal), crate::fpu::dot3(after, self.board_normal));
             // The VU0's products and sums (`0x13E0AC`–`0x13E120`), which
             // round toward zero: at these coordinates (a float's step is
             // 1/64 cm beyond 1,310 m) the position otherwise gains half a

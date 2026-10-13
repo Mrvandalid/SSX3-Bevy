@@ -123,6 +123,13 @@ pub struct Hidden {
     /// `+0x3B0`), which traces from 2026-10-11 on hold: before the up's
     /// turn, so not the frame's at the row's end.
     pub ground: Option<[[f32; 3]; 2]>,
+    /// The board's normal (`+0x390`, `bnormal`), which the bump
+    /// absorption's drop and the pose's board alignment read; the
+    /// player's, and the other riders' from traces that hold it.
+    pub board_normal: Option<[f32; 3]>,
+    /// The body's bump absorption (`+0x2C8`: value, rate, target; the
+    /// player's from trace 13 on, the other riders' from `det-c.csv` on).
+    pub absorb: Option<[f32; 3]>,
 }
 
 impl Hidden {
@@ -382,8 +389,13 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
     let mut slots: Vec<u32> = header.keys().filter_map(|n| n.strip_prefix('r')?.strip_suffix("_pos0")?.parse().ok()).collect();
     slots.sort_unstable();
     let mut rows = Vec::new();
-    for line in lines {
+    let mut lines = lines.peekable();
+    while let Some(line) = lines.next() {
         let f: Vec<&str> = line.split(',').collect();
+        // A recording stopped part-way through writing its last row.
+        if lines.peek().is_none() && f.len() < header.len() {
+            break;
+        }
         let num = |n: &str| -> Result<f32, Box<dyn Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
         let int = |n: &str| -> Result<u32, Box<dyn Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
         let v3 = |n: &str| -> Result<Vec3, Box<dyn Error>> { Ok(Vec3::new(num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?)) };
@@ -411,6 +423,8 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                 level_timer: one("level_timer"),
                 grind: one("grind").map(|g| g as u8),
                 ground: three("ground_fwd").zip(three("ground_side")).map(|(f, s)| [f, s]),
+                board_normal: three("bnormal"),
+                absorb: three("absorb"),
             }
         };
         // A rider's states' objects, by its columns' prefix.

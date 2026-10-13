@@ -1531,6 +1531,17 @@ pub fn note_landing(anim: &Anim, b: &mut Board) {
     b.landing_anim = Some(now);
 }
 
+impl Anim {
+    /// The game's bump absorption at a row (a resync): its value, rate and
+    /// target after the row's step. The port's has moved on to the next
+    /// tick's value by then (it smooths after the step, the game before
+    /// the next), so it takes that.
+    pub fn take_body(&mut self, value: f32, rate: f32, target: f32) {
+        self.body = crate::lean::approach(value, target, rate);
+        self.body_target = target;
+    }
+}
+
 pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
     pick(anim, b, tricks, clock, true);
 }
@@ -1762,8 +1773,12 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         } else if b.grounded && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && b.crash.is_none() {
             let crouch = b.crouch.value;
             let still = landing || flourish || tricks.press.is_some() || b.skate.is_some();
-            let t = ((*body + 10.0 * b.drop) * (1.0 - 20.0 * dt)).clamp(-20.0 * (1.0 - crouch), 10.0 * crouch);
-            *body_target = if still { 0.0 } else { t * b.size() };
+            // In the EE's arithmetic and order (`0x13E16C`–`0x13E214`).
+            use crate::fpu::{add, mul, sub};
+            let t = mul(add(*body, mul(b.drop, 10.0)), sub(1.0, mul(dt, 20.0)));
+            let (lo, hi) = (mul(sub(1.0, crouch), -20.0), mul(crouch, 10.0));
+            let t = if lo <= t { t.min(hi) } else { lo };
+            *body_target = if still { 0.0 } else { mul(t, b.size()) };
         } else {
             // Out of physics mode 0 (`ground_leave`, `0x13F410`: the air, a
             // rail, a stall, a tumble) it aims at 0 until the ground step
