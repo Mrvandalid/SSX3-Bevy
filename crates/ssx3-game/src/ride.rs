@@ -1384,6 +1384,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // does (`crate::hud`).
     if hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused()) {
         ride.last = RaceEvents::default();
+        hold_cameras(ride);
         // The race's camera is there from its set-up (`cam_race_start`).
         if ride.camera.is_none() {
             step_camera(ride, true, true, choices.0.0[0], &mut clock.0);
@@ -1397,6 +1398,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // its end): nothing of the race runs.
     if replay.as_ref().is_some_and(|r| r.replay.frozen()) {
         ride.last = RaceEvents::default();
+        hold_cameras(ride);
         // `replay_manual_cam_views` (`0x26F7A0`, the replay menu's update):
         // paused, the views updated on `ReplayCycleCamera` or, on the
         // Manual camera, any of `CameraTurn`, `CameraPitch`, `CameraMove`
@@ -1676,6 +1678,25 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
 /// `restart`, or while the screen's transition is nearly opaque). The
 /// race's camera is made on your `chosen` camera (`cam_ctrl_init`), and
 /// takes a new choice at once (`cam_ctrl_choose`).
+/// A tick that holds the world (the pause menu, the race's flow before the
+/// countdown, a frozen replay) steps no camera: the drawn camera is the one
+/// as it stands, not blended from the tick before (`chase_camera` and
+/// `crate::views` blend from `cam_prev` by the overstep, which would keep
+/// replaying the last step's motion every frame). The riders' own `prev`
+/// is taken at every tick's start for the same reason. A step later in
+/// the tick (the cinematic's script camera, the replay's manual views)
+/// blends from here as any step does.
+fn hold_cameras(ride: &mut Ride) {
+    if let Some(c) = &ride.camera {
+        ride.cam_prev = (c.view, c.look);
+    }
+    if let Some(s) = ride.second.as_deref_mut()
+        && let Some(c) = &s.camera
+    {
+        s.cam_prev = (c.view, c.look);
+    }
+}
+
 pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: u32, clock: &mut ssx3_ride::rand::Rand) {
     let target = camera_target(ride, 0);
     let r = &mut *ride;

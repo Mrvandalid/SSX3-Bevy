@@ -686,6 +686,7 @@ pub fn movie_tick(
     mut sources: ResMut<Assets<crate::movie::MovieSource>>,
     mut audio: crate::audio::Audio,
     mut timers: ResMut<crate::audio::SoundTimers>,
+    mut frame: ResMut<crate::audio::AudioFrame>,
 ) {
     let Some(mut ride) = ride else { return };
     let calls = std::mem::take(&mut ride.cine.movie_calls);
@@ -706,7 +707,7 @@ pub fn movie_tick(
                     // A movie that can't be read ends at once.
                     None => ride.cine.nis.video.ended = true,
                 }
-                crate::audio::voices_pause(&mut audio, &mut timers);
+                crate::audio::voices_pause(&mut frame, &mut audio, &mut timers);
                 state.voices_paused = true;
             }
             ssx3_ride::nis::MovieCall::Close { played } => {
@@ -718,7 +719,7 @@ pub fn movie_tick(
                 }
                 state.path = None;
                 if played && std::mem::take(&mut state.voices_paused) {
-                    crate::audio::voices_resume(&mut audio, &mut timers);
+                    crate::audio::voices_resume(&mut frame, &mut audio, &mut timers);
                 }
             }
         }

@@ -664,7 +664,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // The audio frame's records (`wtrig_instances_update`, nothing while
     // the sound object is paused, `+0x5FB0`) and crowd (`crowd_tick`).
     if frame_dt.is_some() {
-        if !frame.paused() {
+        if !frame.voices_held() {
             ws.manager.frame(infos, &mut ws.crowds, &mut out);
         }
         for c in &mut ws.crowds[..players] {

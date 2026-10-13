@@ -1136,6 +1136,11 @@ pub struct AudioFrame {
     dt: f32,
     voices: bool,
     paused: bool,
+    /// The voices paused (the sound object's `+0x5FB0`, and with it the
+    /// voice manager's `+0x8E8`: `voices_pause_all` `0x29CB50`, by the
+    /// pause's `audio_pause` or the NIS video player's play): the voice
+    /// manager's ticks pass dt 0 until `voices_resume_all` (`0x29CB98`).
+    voices_held: bool,
     change: Option<PauseChange>,
     /// The sound object's `+0x5828`: set by `music_next_song` (`0x28F808`,
     /// the session overlay's Yes), cleared by the constructor and the
@@ -1170,10 +1175,10 @@ impl AudioFrame {
         self.voices
     }
 
-    /// The sound object's pause (`+0x5FB4`; its voice manager's `+0x8E8`,
-    /// the timers' hold).
-    pub fn paused(&self) -> bool {
-        self.paused
+    /// The voices paused (the sound object's `+0x5FB0`, by
+    /// `voices_pause_all`: the pause's, or a NIS video's).
+    pub fn voices_held(&self) -> bool {
+        self.voices_held
     }
 
     /// What this tick did to the pause.
@@ -1414,8 +1419,7 @@ pub(crate) fn pause_sound(frame: &mut AudioFrame, timers: &mut SoundTimers, audi
     if frame.paused {
         return;
     }
-    audio.records.pause_all();
-    timers.table.held = true;
+    voices_pause(frame, audio, timers);
     frame.paused = true;
     frame.change = Some(PauseChange::Pause);
     let (b, slot) = pause_click();
@@ -1423,15 +1427,28 @@ pub(crate) fn pause_sound(frame: &mut AudioFrame, timers: &mut SoundTimers, audi
 }
 
 /// `voices_pause_all` (`0x29CB50`, the NIS video player's play,
-/// `nis_video_play`): every voice paused and the timers held.
-pub(crate) fn voices_pause(audio: &mut Audio, timers: &mut SoundTimers) {
+/// `nis_video_play`; and `audio_pause`'s): once (`+0x5FB0`), every voice
+/// paused and the timers held, the voice manager paused (`+0x8E8`). The
+/// draw after this tick runs the voice manager's tick with dt 0
+/// (`voice_manager_tick` `0x2AB4C8`), so no callback or 3D update sends a
+/// level or pitch over the pause's: [`frame_tick`] took this tick's frame
+/// before, and its 3D update would otherwise send the voices' pitch
+/// 0x1000 back at once.
+pub(crate) fn voices_pause(frame: &mut AudioFrame, audio: &mut Audio, timers: &mut SoundTimers) {
+    if std::mem::replace(&mut frame.voices_held, true) {
+        return;
+    }
     audio.records.pause_all();
     timers.table.held = true;
+    frame.voices = false;
 }
 
 /// `voices_resume_all` (`0x29CB98`, the video player's close): every voice
-/// resumed and the timers let go.
-pub(crate) fn voices_resume(audio: &mut Audio, timers: &mut SoundTimers) {
+/// resumed and the timers let go, once (`+0x5FB0`).
+pub(crate) fn voices_resume(frame: &mut AudioFrame, audio: &mut Audio, timers: &mut SoundTimers) {
+    if !std::mem::replace(&mut frame.voices_held, false) {
+        return;
+    }
     audio.records.resume_all();
     timers.table.held = false;
 }
@@ -1460,12 +1477,11 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
     if let Some(dt) = frame.pacing.tick(!held && !menu, !held && !black) {
         frame.count += 1;
         frame.dt = dt;
-        frame.voices = dt > 0.0 && !frame.paused;
+        frame.voices = dt > 0.0 && !frame.voices_held;
         // Audio state 6's last step: the pause flag set and the game-state
         // word's pause bit (gp−0x6A0 bit 1) clear.
         if frame.paused && !hud.as_ref().is_some_and(|h| h.paused()) {
-            audio.records.resume_all();
-            timers.table.held = false;
+            voices_resume(&mut frame, &mut audio, &mut timers);
             frame.paused = false;
             frame.change = Some(PauseChange::Resume);
             frame.resume_stops_speech = std::mem::take(&mut frame.next_song);
