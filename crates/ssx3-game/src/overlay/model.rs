@@ -61,16 +61,25 @@ pub enum Row {
     Original,
     Pack(Pack),
     Mod(Mod),
+    /// A mod's option (`Mod::options`, by place), under the mod while
+    /// it's on.
+    ModOption(Mod, usize),
     /// Every debug drawing off: the game's picture.
     NoDebug,
     Debug(Item),
 }
 
 impl Row {
-    pub fn of(tab: Tab) -> Vec<Row> {
+    /// The tab's rows; on the mods tab, each mod on followed by its
+    /// options.
+    pub fn of(tab: Tab, s: &Settings) -> Vec<Row> {
         match tab {
             Tab::Display => vec![Row::Window, Row::Size, Row::Vsync, Row::Cap, Row::Scale, Row::AuthenticRate],
-            Tab::Mods => std::iter::once(Row::Original).chain(Pack::ALL.map(Row::Pack)).chain(Mod::ALL.map(Row::Mod)).collect(),
+            Tab::Mods => {
+                let on = mods_on(s);
+                let mods = Mod::ALL.into_iter().flat_map(|m| std::iter::once(Row::Mod(m)).chain((0..if on.on(m) { m.options().len() } else { 0 }).map(move |k| Row::ModOption(m, k))));
+                std::iter::once(Row::Original).chain(Pack::ALL.map(Row::Pack)).chain(mods).collect()
+            }
             Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
         }
     }
@@ -291,6 +300,17 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 not_yet: None,
             }
         }
+        Row::ModOption(m, k) => {
+            let o = &m.options()[k];
+            View {
+                label: format!("    {}", o.label),
+                value: o.text(s.mod_options.get(m, o.key)),
+                on: None,
+                about: o.about.into(),
+                when: mods_when(&BTreeSet::from([m]), Run { trace: false }),
+                not_yet: None,
+            }
+        }
         Row::NoDebug => plain("No debug drawing (the game's picture)", String::new(), Some(!s.debug_view().any()), "Switches every drawing and readout below off.", When::Live),
         Row::Debug(i) => plain(i.label(), String::new(), Some(s.debug_view().get(i)), i.about(), When::Live),
     }
@@ -314,7 +334,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
     }
     let d = s.effective();
     let step_or_on = if step == 0 { 1 } else { step };
-    let before = (s.display, s.mods.clone(), s.overrides.clone(), s.debug, s.debug_flags);
+    let before = (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags);
     match row {
         Row::Window => {
             s.display.window = stepped(&WindowKind::ALL, d.window, step_or_on);
@@ -358,6 +378,11 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             }
             s.mods = canonical(&file);
         }
+        Row::ModOption(m, k) => {
+            let o = &m.options()[k];
+            let v = o.stepped(s.mod_options.get(m, o.key), step_or_on);
+            let _ = s.mod_options.set(m, o.key, v);
+        }
         Row::NoDebug => {
             s.debug = Default::default();
             s.debug_flags = Default::default();
@@ -368,7 +393,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             s.debug_flags.set(i, false);
         }
     }
-    (s.display, s.mods.clone(), s.overrides.clone(), s.debug, s.debug_flags) != before
+    (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags) != before
 }
 
 #[cfg(test)]
@@ -473,14 +498,37 @@ mod tests {
         s.debug_flags.fps = true;
         assert!(change(Row::NoDebug, &mut s, run, 0));
         assert!(!s.debug_view().any());
-        assert_eq!(Row::of(Tab::Debug).len(), 1 + Item::ALL.len());
+        assert_eq!(Row::of(Tab::Debug, &s).len(), 1 + Item::ALL.len());
         assert_eq!(Tab::from_name("debug"), Some(Tab::Debug));
         assert_eq!(Tab::Mods.step(1), Tab::Debug);
     }
 
     #[test]
+    fn a_mods_options_show_while_it_is_on() {
+        let mut s = Settings::default();
+        let run = Run::default();
+        let options = |s: &Settings| Row::of(Tab::Mods, s).into_iter().filter(|r| matches!(r, Row::ModOption(..))).count();
+        assert_eq!(options(&s), 0);
+        change(Row::Pack(Pack::Visual), &mut s, run, 0);
+        assert_eq!(s.mods, ["visual"]);
+        let rows = Row::of(Tab::Mods, &s);
+        let at = rows.iter().position(|&r| r == Row::Mod(Mod::FineTerrain)).unwrap();
+        assert_eq!(&rows[at + 1..at + 3], &[Row::ModOption(Mod::FineTerrain, 0), Row::ModOption(Mod::FineTerrain, 1)]);
+        assert_eq!(view(Row::ModOption(Mod::FineTerrain, 0), &s, run).value, "4x");
+        assert!(change(Row::ModOption(Mod::FineTerrain, 0), &mut s, run, 1));
+        assert_eq!(s.mod_options.get(Mod::FineTerrain, "detail"), 8.0);
+        assert!(change(Row::ModOption(Mod::FineTerrain, 1), &mut s, run, -1));
+        assert_eq!(view(Row::ModOption(Mod::FineTerrain, 1), &s, run).value, "75 m");
+        assert_eq!(view(Row::ModOption(Mod::FineTerrain, 1), &s, run).when, When::Live);
+        // Off: the rows go, the values stay.
+        change(Row::Mod(Mod::FineTerrain), &mut s, run, 0);
+        assert_eq!(options(&s), 0);
+        assert_eq!(s.mod_options.get(Mod::FineTerrain, "detail"), 8.0);
+    }
+
+    #[test]
     fn every_mod_and_pack_has_a_row() {
-        let rows = Row::of(Tab::Mods);
+        let rows = Row::of(Tab::Mods, &Settings::default());
         assert_eq!(rows.len(), 1 + Pack::ALL.len() + Mod::ALL.len());
         assert_eq!(Tab::from_name("Mods"), Some(Tab::Mods));
         assert_eq!(Tab::Display.step(-1), Tab::Debug);

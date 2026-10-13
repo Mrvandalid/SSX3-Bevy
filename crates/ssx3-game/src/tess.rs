@@ -17,6 +17,13 @@
 //! view, which the GPU's clipping leaves out as well. The sparkles
 //! (`crate::sparkle`) and the shadow pass (`crate::shadow`) take their
 //! patches from the lists.
+//!
+//! **The `fine-terrain` mod** (`docs/mods.md`) acts at one seam, where a
+//! patch's counts are chosen ([`tessellate`]): the game's choice scaled
+//! near the camera ([`ssx3_mods::fine_terrain`]). Its finer patches are
+//! tessellated once while they keep their counts ([`FineCache`]), the
+//! cells built from them as from the game's grids. With the mod off the
+//! counts, the cells and the cache are as without it.
 
 use std::collections::HashMap;
 
@@ -28,6 +35,7 @@ use ssx3_formats::world::mesh::{self, LOD_FAR, LOD_NEAR, Lod, MeshData};
 use ssx3_formats::world::patch::Patch;
 use ssx3_fx::octree::Octree;
 use ssx3_fx::patch_lists::{self, Lists};
+use ssx3_mods::fine_terrain::{self, FineTerrain};
 
 use crate::world::to_bevy;
 
@@ -79,8 +87,41 @@ type Built = Vec<(usize, Lod)>;
 #[derive(Default)]
 struct Counts {
     eye: Option<[f32; 3]>,
+    /// The `fine-terrain` mod's settings the counts were chosen with.
+    fine: Option<FineTerrain>,
     lods: HashMap<usize, Lod>,
     active: Vec<usize>,
+}
+
+/// The `fine-terrain` mod's patches tessellated at their finer counts, by
+/// patch, counts and whether with normals: those the views draw now (a
+/// patch's entry goes when its counts change), so that a cell built again
+/// copies them rather than tessellating them again. Empty with the mod off.
+#[derive(Default)]
+pub(crate) struct FineCache(HashMap<(usize, Lod, bool), MeshData>);
+
+impl FineCache {
+    /// Appends patch `k` (`p`) at `lod` to `m`: from the cache if the
+    /// counts are the mod's, else tessellated as the game's grids.
+    pub fn append(&self, m: &mut MeshData, k: usize, p: &Patch, lod: Lod, normals: bool) {
+        if !fine_terrain::is_fine(lod) {
+            return mesh::tessellate_patch(m, p, lod, normals);
+        }
+        match self.0.get(&(k, lod, normals)) {
+            Some(part) => append(m, part),
+            None => fine_terrain::tessellate_patch(m, p, lod, normals),
+        }
+    }
+}
+
+/// `part`'s triangles after `m`'s.
+fn append(m: &mut MeshData, part: &MeshData) {
+    let base = m.positions.len() as u32;
+    m.positions.extend_from_slice(&part.positions);
+    m.normals.extend_from_slice(&part.normals);
+    m.uvs.extend_from_slice(&part.uvs);
+    m.lightmap_uvs.extend_from_slice(&part.lightmap_uvs);
+    m.indices.extend(part.indices.iter().map(|i| i + base));
 }
 
 /// The terrain's cells and this frame's tessellation.
@@ -96,6 +137,8 @@ pub(crate) struct TerrainTess {
     /// 4 × 4, the cells built with one), and the second view's.
     counts: Counts,
     counts2: Counts,
+    /// The `fine-terrain` mod's patches as tessellated.
+    pub(crate) fine: FineCache,
     /// The patches by the octree's cells (each node's patch list, `+0x24`).
     tree: Octree<u32>,
     /// The streaming's change count the lists' order was last taken at.
@@ -181,7 +224,7 @@ impl TerrainTess {
     /// such a cell.
     pub(crate) fn make_copy(&mut self, mesh: AssetId<Mesh>, terrain: &crate::trail::Terrain, meshes: &mut Assets<Mesh>) -> Option<Handle<Mesh>> {
         let cell = self.cells.iter_mut().find(|c| c.mesh.id() == mesh)?;
-        let (m, _) = cell_mesh(cell.patches.iter().filter_map(|&k| Some((k, terrain.0.patch(k)?, Lod::COARSEST))), cell.normals);
+        let (m, _) = cell_mesh(cell.patches.iter().filter_map(|&k| Some((k, terrain.0.patch(k)?, Lod::COARSEST))), cell.normals, &FineCache::default());
         let copy = meshes.add(m);
         cell.copy = Some((copy.clone(), Vec::new()));
         self.counts2.eye = None;
@@ -195,14 +238,14 @@ pub(crate) fn hidden_buffer(patches: usize) -> ShaderBuffer {
     ShaderBuffer::new(&vec![0_u8; patches.div_ceil(32).max(1) * 4], RenderAssetUsages::default())
 }
 
-/// A terrain cell's mesh: `patches` (index and patch) at their counts, each
-/// vertex carrying its patch's index ([`crate::gs::ATTRIBUTE_PATCH`]), and
-/// its vertex count.
-pub(crate) fn cell_mesh<'a>(patches: impl IntoIterator<Item = (usize, &'a Patch, Lod)>, normals: bool) -> (Mesh, usize) {
+/// A terrain cell's mesh: `patches` (index and patch) at their counts (the
+/// `fine-terrain` mod's from `fine`), each vertex carrying its patch's
+/// index ([`crate::gs::ATTRIBUTE_PATCH`]), and its vertex count.
+pub(crate) fn cell_mesh<'a>(patches: impl IntoIterator<Item = (usize, &'a Patch, Lod)>, normals: bool, fine: &FineCache) -> (Mesh, usize) {
     let mut m = MeshData::default();
     let mut owner = Vec::new();
     for (k, p, lod) in patches {
-        mesh::tessellate_patch(&mut m, p, lod, normals);
+        fine.append(&mut m, k, p, lod, normals);
         owner.resize(m.positions.len(), k as u32);
     }
     let n = m.positions.len();
@@ -238,32 +281,64 @@ pub(crate) fn eye(camera: &GlobalTransform) -> [f32; 3] {
 /// cell whose patches' counts differ from its mesh's built again: the first
 /// view's cells, and in split screen the second's copies by its own eye
 /// (`patch_lod_begin` runs in each view's draw).
-fn retessellate(cameras: Query<&GlobalTransform, crate::views::MainView>, second: Query<(&Camera, &GlobalTransform), With<crate::views::SecondView>>, terrain: Option<Res<crate::trail::Terrain>>, tess: Option<ResMut<TerrainTess>>, mut meshes: ResMut<Assets<Mesh>>) {
+fn retessellate(
+    cameras: Query<&GlobalTransform, crate::views::MainView>,
+    second: Query<(&Camera, &GlobalTransform), With<crate::views::SecondView>>,
+    terrain: Option<Res<crate::trail::Terrain>>,
+    tess: Option<ResMut<TerrainTess>>,
+    args: Res<crate::Args>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
     let (Some(terrain), Some(mut tess)) = (terrain, tess) else { return };
-    let TerrainTess { cells, cell_of, squares, counts, counts2, .. } = &mut *tess;
+    // The `fine-terrain` mod: the game's counts scaled near the camera.
+    let fine = crate::mods::on(&args, crate::mods::Mod::FineTerrain).then(|| FineTerrain::of(&args.mod_options));
+    let TerrainTess { cells, cell_of, squares, counts, counts2, fine: cache, .. } = &mut *tess;
+    let started = std::time::Instant::now();
+    let mut built = 0;
     if let Some(eye) = cameras.iter().next().map(eye) {
-        tessellate(&terrain, cells, cell_of, squares, counts, eye, false, &mut meshes);
+        built += tessellate(&terrain, cells, cell_of, squares, counts, eye, fine, false, cache, &mut meshes);
     }
     if let Some(eye) = second.iter().find(|(c, _)| c.is_active).map(|(_, g)| eye(g))
         && cells.iter().any(|c| c.copy.is_some())
     {
-        tessellate(&terrain, cells, cell_of, squares, counts2, eye, true, &mut meshes);
+        built += tessellate(&terrain, cells, cell_of, squares, counts2, eye, fine, true, cache, &mut meshes);
+    }
+    // The cache keeps the patches the views draw now.
+    if built > 0 && !cache.0.is_empty() {
+        cache.0.retain(|&(k, lod, _), _| counts.lods.get(&k) == Some(&lod) || counts2.lods.get(&k) == Some(&lod));
+    }
+    if built > 0 && std::env::var_os("SSX3_TESS").is_some() {
+        let vertices: usize = cache.0.values().map(|m| m.positions.len()).sum();
+        info!("terrain tessellation: {built} cells built, {} fine patches ({vertices} vertices) cached, {:.3} ms", cache.0.len(), started.elapsed().as_secs_f64() * 1000.0);
     }
 }
 
-/// One view's counts from `eye`, its cells (or with `copies` their copies)
-/// built again where they changed.
+/// One view's counts from `eye` (with `fine`, the `fine-terrain` mod's),
+/// its cells (or with `copies` their copies) built again where they
+/// changed; how many were.
 #[allow(clippy::too_many_arguments)]
-fn tessellate(terrain: &crate::trail::Terrain, cells: &mut [Cell], cell_of: &[u32], squares: &HashMap<(i32, i32), Vec<u32>>, counts: &mut Counts, eye: [f32; 3], copies: bool, meshes: &mut Assets<Mesh>) {
-    if counts.eye == Some(eye) {
-        return;
+fn tessellate(
+    terrain: &crate::trail::Terrain,
+    cells: &mut [Cell],
+    cell_of: &[u32],
+    squares: &HashMap<(i32, i32), Vec<u32>>,
+    counts: &mut Counts,
+    eye: [f32; 3],
+    fine: Option<FineTerrain>,
+    copies: bool,
+    cache: &mut FineCache,
+    meshes: &mut Assets<Mesh>,
+) -> usize {
+    if counts.eye == Some(eye) && counts.fine == fine {
+        return 0;
     }
     counts.eye = Some(eye);
+    counts.fine = fine;
     // How far across the ground a patch's box may lie and still have an
     // edge finer than 4: an edge gets 6 when its corners' squared distances
     // add up to at most near² + far², so one corner within that root
-    // (153 m). A metre spare.
-    let reach = (LOD_NEAR * LOD_NEAR + LOD_FAR * LOD_FAR).sqrt() + 100.0;
+    // (153 m). A metre spare. The mod's fade may reach farther.
+    let reach = (LOD_NEAR * LOD_NEAR + LOD_FAR * LOD_FAR).sqrt().max(fine.map_or(0.0, |f| f.reach())) + 100.0;
     let Counts { lods, active, .. } = counts;
     lods.clear();
     let mut touched = std::mem::take(active);
@@ -273,7 +348,11 @@ fn tessellate(terrain: &crate::trail::Terrain, cells: &mut [Cell], cell_of: &[u3
             for &k in squares.get(&(x, y)).into_iter().flatten() {
                 let k = k as usize;
                 let Some(p) = terrain.0.patch(k) else { continue };
-                let lod = Lod::of(p, eye);
+                let mut lod = Lod::of(p, eye);
+                // The mod's seam: the game's choice, scaled near the eye.
+                if let Some(f) = fine {
+                    lod = f.lod(p, lod, eye);
+                }
                 if lod != Lod::COARSEST
                     && lods.insert(k, lod).is_none()
                     && let Some(&c) = cell_of.get(k).filter(|&&c| c != u32::MAX)
@@ -285,6 +364,7 @@ fn tessellate(terrain: &crate::trail::Terrain, cells: &mut [Cell], cell_of: &[u3
     }
     touched.sort_unstable();
     touched.dedup();
+    let mut built_count = 0;
     for c in touched {
         let cell = &mut cells[c];
         let finer: Vec<(usize, Lod)> = cell.patches.iter().filter_map(|&k| lods.get(&k).map(|&l| (k, l))).collect();
@@ -300,12 +380,27 @@ fn tessellate(terrain: &crate::trail::Terrain, cells: &mut [Cell], cell_of: &[u3
             (&cell.mesh, &mut cell.built)
         };
         if finer != *built {
+            // The mod's finer patches tessellated once, kept while their
+            // counts last.
+            for &(k, l) in &finer {
+                if fine_terrain::is_fine(l)
+                    && let Some(p) = terrain.0.patch(k)
+                {
+                    cache.0.entry((k, l, cell.normals)).or_insert_with(|| {
+                        let mut m = MeshData::default();
+                        fine_terrain::tessellate_patch(&mut m, p, l, cell.normals);
+                        m
+                    });
+                }
+            }
             let lod = |k: usize| lods.get(&k).copied().unwrap_or(Lod::COARSEST);
-            let (m, _) = cell_mesh(cell.patches.iter().filter_map(|&k| Some((k, terrain.0.patch(k)?, lod(k)))), cell.normals);
+            let (m, _) = cell_mesh(cell.patches.iter().filter_map(|&k| Some((k, terrain.0.patch(k)?, lod(k)))), cell.normals, cache);
             let _ = meshes.insert(mesh, m);
             *built = finer;
+            built_count += 1;
         }
     }
+    built_count
 }
 
 /// The `hidden` buffer's bits for `lists` (`words` words): the patches

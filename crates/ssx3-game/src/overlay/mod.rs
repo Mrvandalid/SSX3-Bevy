@@ -72,6 +72,8 @@ pub struct Overlay {
     pub status: String,
     /// The frame's presses, for the build.
     pub intents: Vec<Intent>,
+    /// The list and its picked row as last built (`ui::scroll_to_picked`).
+    pub shown: Option<(Entity, Entity)>,
 }
 
 impl Overlay {
@@ -104,7 +106,8 @@ impl Plugin for OverlayPlugin {
             .add_systems(PreUpdate, gate::restore.before(InputSystems))
             .add_systems(PreUpdate, gate::gate.in_set(InputGate).after(InputSystems))
             .add_observer(ui::one_click)
-            .add_systems(Update, ui::build);
+            .add_systems(Update, ui::build)
+            .add_systems(PostUpdate, ui::scroll_to_picked.after(bevy::ui::UiSystems::Layout));
     }
 }
 

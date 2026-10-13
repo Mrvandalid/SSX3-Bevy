@@ -1,0 +1,147 @@
+//! Per-mod options (`docs/mods.md`, *Options*): a mod may declare a few
+//! settings of its own ([`Mod::options`]), each a number from a list or a
+//! range. A run's values ([`Options`]) come from the settings file
+//! (`[mods.options.<mod>]`) and the settings overlay, which shows a mod's
+//! options under it while it's on; a value not given is the option's
+//! default. Options only shape a mod that is on: with the mod off they do
+//! nothing.
+
+use std::collections::BTreeMap;
+
+use crate::Mod;
+
+/// What values an option takes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OptionKind {
+    /// One of these numbers, in this order.
+    Choice(&'static [f32]),
+    /// A number from `min` to `max`, stepped by `step` in the overlay (the
+    /// file may give any number in the range).
+    Range { min: f32, max: f32, step: f32 },
+}
+
+/// One of a mod's options.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModOption {
+    /// Its key in the file (`[mods.options.<mod>]`).
+    pub key: &'static str,
+    /// Its name in the overlay.
+    pub label: &'static str,
+    /// What it does, a line.
+    pub about: &'static str,
+    /// The unit its value is shown with (`×`, `m`).
+    pub unit: &'static str,
+    pub kind: OptionKind,
+    pub default: f32,
+}
+
+impl ModOption {
+    /// `v` if the option may take it, else why not.
+    pub fn check(&self, v: f32) -> Result<f32, String> {
+        match self.kind {
+            OptionKind::Choice(list) if list.contains(&v) => Ok(v),
+            OptionKind::Choice(list) => Err(format!("{v}: one of {}", list.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "))),
+            OptionKind::Range { min, max, .. } if (min..=max).contains(&v) => Ok(v),
+            OptionKind::Range { min, max, .. } => Err(format!("{v}: from {min} to {max}")),
+        }
+    }
+
+    /// The value `step` places from `now` (−1 left, +1 right): the next
+    /// choice, wrapping, or the range's next step, held to its ends.
+    pub fn stepped(&self, now: f32, step: i32) -> f32 {
+        match self.kind {
+            OptionKind::Choice(list) => {
+                let k = list.iter().position(|&v| v == now).unwrap_or(0) as i32;
+                list[(k + step).rem_euclid(list.len() as i32) as usize]
+            }
+            OptionKind::Range { min, max, step: s } => {
+                // On the steps' grid from `min`, a value off it moving to
+                // the next grid point that way.
+                let k = (now - min) / s;
+                let k = if step > 0 { k.floor() + step as f32 } else { k.ceil() + step as f32 };
+                (min + k * s).clamp(min, max)
+            }
+        }
+    }
+
+    /// The value as shown (`4x`, `100 m`): a times sign straight after it, a word after a space.
+    pub fn text(&self, v: f32) -> String {
+        format!("{v}{}{}", if self.unit != "x" && self.unit.chars().next().is_some_and(char::is_alphabetic) { " " } else { "" }, self.unit)
+    }
+}
+
+/// The options' values a run has: those not given are their defaults.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Options(BTreeMap<(Mod, &'static str), f32>);
+
+impl Options {
+    /// Mod `m`'s option `key`, its default if not set.
+    ///
+    /// Panics if `m` has no such option (a seam asks for its own mod's).
+    pub fn get(&self, m: Mod, key: &str) -> f32 {
+        let o = m.option(key).unwrap_or_else(|| panic!("{} has no option {key:?}", m.name()));
+        self.0.get(&(m, o.key)).copied().unwrap_or(o.default)
+    }
+
+    /// Sets mod `m`'s option `key` to `v`, if `m` has it and may take `v`
+    /// (a default isn't kept: the set stays as if it weren't given).
+    pub fn set(&mut self, m: Mod, key: &str, v: f32) -> Result<(), String> {
+        let o = m.option(key).ok_or_else(|| format!("{} has no option {key:?}", m.name()))?;
+        let v = o.check(v)?;
+        if v == o.default {
+            self.0.remove(&(m, o.key));
+        } else {
+            self.0.insert((m, o.key), v);
+        }
+        Ok(())
+    }
+
+    /// No option away from its default.
+    pub fn is_default(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_default_set_and_step() {
+        let mut o = Options::default();
+        let m = Mod::FineTerrain;
+        assert_eq!(o.get(m, "detail"), m.option("detail").unwrap().default);
+        o.set(m, "detail", 8.0).unwrap();
+        assert_eq!(o.get(m, "detail"), 8.0);
+        assert!(o.set(m, "detail", 3.0).is_err());
+        assert!(o.set(m, "colour", 3.0).is_err());
+        assert!(o.set(Mod::NoHud, "detail", 2.0).is_err());
+        // Back to the default: as if never set.
+        o.set(m, "detail", m.option("detail").unwrap().default).unwrap();
+        assert!(o.is_default());
+        let d = m.option("detail").unwrap();
+        assert_eq!(d.stepped(8.0, 1), 1.0);
+        assert_eq!(d.stepped(1.0, -1), 8.0);
+        let f = m.option("fade").unwrap();
+        assert_eq!(f.stepped(400.0, 1), 400.0);
+        assert_eq!(f.stepped(50.0, -1), 50.0);
+        assert_eq!(f.stepped(75.0, 1), 100.0);
+        assert_eq!(f.stepped(80.0, -1), 75.0);
+        assert!(f.check(500.0).is_err());
+        assert_eq!(d.text(4.0), "4x");
+        assert_eq!(f.text(150.0), "150 m");
+    }
+
+    #[test]
+    fn every_option_is_sound() {
+        for m in Mod::ALL {
+            for o in m.options() {
+                assert_eq!(o.check(o.default), Ok(o.default), "{}.{}", m.name(), o.key);
+                assert_eq!(m.option(o.key), Some(o));
+                if let OptionKind::Range { min, max, step } = o.kind {
+                    assert!(min < max && step > 0.0);
+                }
+            }
+        }
+    }
+}

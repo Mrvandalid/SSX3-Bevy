@@ -199,7 +199,12 @@ fn cast(
         let Some((tex, lightmap, params, env)) = looks.groups.get(&key.0) else { continue };
         // The patches as the terrain's cells have them this frame: the same
         // vertices and cuts, so the depths match the terrain's exactly.
-        let m = mesh::tessellate(patches.iter().filter_map(|&i| Some((terrain.0.patch(i)?, tess.lod(i)))), env.is_some());
+        let mut m = mesh::MeshData::default();
+        for &i in &patches {
+            if let Some(p) = terrain.0.patch(i) {
+                tess.fine.append(&mut m, i, p, tess.lod(i), env.is_some());
+            }
+        }
         let bevy_mesh = crate::tess::terrain_mesh(m, env.is_some());
         let off = UVec4::new(u32::from(!passes.on(crate::passes::Pass::Lightmap)), u32::from(!passes.on(crate::passes::Pass::Env)), 0, 0);
         let params = TerrainShadowParams { clamp: params.clamp, env: params.env, off, mask: UVec4::new(key.1, 0, 0, 0), texture, lod: params.lod };

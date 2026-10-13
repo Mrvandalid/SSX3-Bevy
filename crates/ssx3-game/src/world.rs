@@ -594,7 +594,7 @@ fn spawn_terrain(
             cells.entry(((centre(0) / TERRAIN_CELL).floor() as i32, (centre(1) / TERRAIN_CELL).floor() as i32, p.stream.0, p.stream.1)).or_default().push((k, p));
         }
         for ((_, _, location, page), c) in cells {
-            let (m, n) = crate::tess::cell_mesh(c.iter().map(|&(k, p)| (k, p, mesh::Lod::COARSEST)), with_normals);
+            let (m, n) = crate::tess::cell_mesh(c.iter().map(|&(k, p)| (k, p, mesh::Lod::COARSEST)), with_normals, &Default::default());
             vertices += n;
             let handle = meshes.add(m);
             commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material.clone()), Visibility::default(), crate::stream::Streamed { location, page }, crate::mesh_changes::DynamicMesh));

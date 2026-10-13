@@ -82,11 +82,12 @@ pub fn build(
     }
 
     let tab = overlay.tab;
-    let rows = Row::of(tab);
+    let rows = Row::of(tab, &settings);
     let picked = overlay.row[tab as usize].min(rows.len() - 1);
     let views: Vec<(Row, View)> = rows.iter().map(|&r| (r, model::view(r, &settings, run))).collect();
     let status = overlay.status.clone();
     let mut clicks = Vec::new();
+    let mut shown = None;
     let mut root = ctx.build_immediate_root("ssx3-settings-overlay");
     root.ch_id("dim")
         .on_spawn_insert(move || {
@@ -120,11 +121,12 @@ pub fn build(
                 .add(|ui| {
                     header(ui, &mut clicks);
                     tabs(ui, tab, &mut clicks);
-                    list(ui, tab, picked, &views, &mut clicks);
+                    shown = Some(list(ui, tab, picked, &views, &mut clicks));
                     footer(ui, &status);
                 });
         });
 
+    overlay.shown = shown.and_then(|(l, r)| Some((l, r?)));
     for c in clicks {
         match c {
             Click::Tab(t) => overlay.tab = t,
@@ -143,7 +145,7 @@ pub fn build(
 /// A key's or a button's press. Returns whether the settings changed.
 fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent) -> bool {
     let tab = overlay.tab;
-    let rows = Row::of(tab);
+    let rows = Row::of(tab, settings);
     let n = rows.len();
     let k = &mut overlay.row[tab as usize];
     match i {
@@ -162,6 +164,9 @@ fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent) ->
 /// title), and into the file.
 fn commit(settings: &Settings, overlay: &mut Overlay, args: &mut crate::Args, windows: &mut Query<&mut Window, With<PrimaryWindow>>, cap: &mut FrameCap) {
     display::apply_primary(&settings.effective(), windows, cap);
+    if args.mod_options != settings.mod_options {
+        args.mod_options = settings.mod_options.clone();
+    }
     let mods = model::mods_on(settings);
     if args.mods != mods {
         args.mods = mods;
@@ -229,15 +234,19 @@ fn when_color(w: When) -> Color {
     }
 }
 
-fn list(ui: &mut Imm<CapsUi>, tab: Tab, picked: usize, views: &[(Row, View)], clicks: &mut Vec<Click>) {
-    ui.ch_id(("list", tab))
-        .on_spawn_insert(|| Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.5), overflow: Overflow::scroll_y(), flex_shrink: 1.0, ..default() })
+/// The tab's rows; the list's entity and the picked row's, for
+/// [`scroll_to_picked`].
+fn list(ui: &mut Imm<CapsUi>, tab: Tab, picked: usize, views: &[(Row, View)], clicks: &mut Vec<Click>) -> (Entity, Option<Entity>) {
+    let mut picked_row = None;
+    let list = ui
+        .ch_id(("list", tab))
+        .on_spawn_insert(|| (Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.5), overflow: Overflow::scroll_y(), flex_shrink: 1.0, ..default() }, ScrollPosition::default()))
         .add(|ui| {
             for (k, (row, v)) in views.iter().enumerate() {
                 // The mods tab's sections.
                 let section = match (row, k.checked_sub(1).map(|j| views[j].0)) {
                     (Row::Pack(_), Some(Row::Original)) => Some("Packs"),
-                    (Row::Mod(_), Some(r)) if !matches!(r, Row::Mod(_)) => Some("Mods"),
+                    (Row::Mod(_), Some(r)) if !matches!(r, Row::Mod(_) | Row::ModOption(..)) => Some("Mods"),
                     (Row::Debug(crate::debug::Item::RaceLine), _) => Some("In the world (none of them the game's)"),
                     (Row::Debug(crate::debug::Item::Readouts), _) => Some("On the screen"),
                     _ => None,
@@ -245,12 +254,34 @@ fn list(ui: &mut Imm<CapsUi>, tab: Tab, picked: usize, views: &[(Row, View)], cl
                 if let Some(s) = section {
                     ui.ch_id(("section", k)).on_spawn_insert(|| Node { margin: UiRect::top(vmin(0.8)), ..default() }).add(|ui| text(ui, "t", s, SMALL, ACCENT));
                 }
-                line(ui, k, k == picked, v, clicks);
+                let e = line(ui, k, k == picked, v, clicks);
+                if k == picked {
+                    picked_row = Some(e);
+                }
             }
-        });
+        })
+        .entity();
+    (list, picked_row)
 }
 
-fn line(ui: &mut Imm<CapsUi>, k: usize, picked: bool, v: &View, clicks: &mut Vec<Click>) {
+/// The picked row kept in the list's view (the mods tab, with a mod's
+/// options open, is longer than the panel). After the layout: a move shows
+/// from the next frame.
+pub fn scroll_to_picked(overlay: Res<Overlay>, mut lists: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition)>, rows: Query<(&ComputedNode, &UiGlobalTransform)>) {
+    let Some((list, row)) = overlay.shown.filter(|_| overlay.open) else { return };
+    let (Ok((ln, lt, mut scroll)), Ok((rn, rt))) = (lists.get_mut(list), rows.get(row)) else { return };
+    if ln.size().y <= 0.0 || rn.size().y <= 0.0 {
+        return;
+    }
+    let (top, bottom) = (lt.translation.y - ln.size().y * 0.5, lt.translation.y + ln.size().y * 0.5);
+    let (row_top, row_bottom) = (rt.translation.y - rn.size().y * 0.5, rt.translation.y + rn.size().y * 0.5);
+    let shift = if row_top < top { row_top - top } else if row_bottom > bottom { (row_bottom - bottom).min(row_top - top) } else { 0.0 };
+    if shift != 0.0 {
+        scroll.y = (scroll.y + shift * ln.inverse_scale_factor()).max(0.0);
+    }
+}
+
+fn line(ui: &mut Imm<CapsUi>, k: usize, picked: bool, v: &View, clicks: &mut Vec<Click>) -> Entity {
     let enabled = v.enabled();
     let main = if enabled { TEXT } else { OFF };
     let mut step = None;
@@ -302,6 +333,7 @@ fn line(ui: &mut Imm<CapsUi>, k: usize, picked: bool, v: &View, clicks: &mut Vec
     } else if e.clicked() {
         clicks.push(Click::Row(k, 0));
     }
+    e.entity()
 }
 
 /// A click counts once, on the innermost element that takes clicks: Bevy's

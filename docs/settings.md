@@ -23,8 +23,13 @@ Code: `crates/ssx3-game/src/settings.rs` (the file), `display.rs` (the display s
 TOML. Every key is optional; a missing one is its default.
 
 ```toml
+[mods]
 # Mods and packs to switch on (docs/mods.md; `ssx3-game --mod list`).
-mods = ["qol"]
+on = ["qol", "visual"]
+
+[mods.options.fine-terrain]   # a mod's options (docs/mods.md, Options); a mod off ignores its own
+detail = 4
+fade = 100
 
 [display]
 window = "windowed"      # windowed, borderless or fullscreen
@@ -47,7 +52,8 @@ frame_graph = false      # the last 240 frames' times
 
 | Key | Values | Default | Flag | Takes effect |
 |---|---|---|---|---|
-| `mods` | a list of mod and pack names (or one comma-separated string) | none | `--mod` (joins the file's) | at start-up; from the overlay, presentation mods at once and gameplay mods next race |
+| `mods.on` | a list of mod and pack names (or one comma-separated string); the older top-level `mods = [...]` is read the same | none | `--mod` (joins the file's) | at start-up; from the overlay, presentation mods at once and gameplay mods next race |
+| `mods.options.<mod>.<key>` | a number the option takes ([mods.md](mods.md), *Options*) | the option's default | none | as the mod's kind: a presentation mod's at once, a gameplay mod's next race |
 | `display.window` | `windowed`, `borderless` (the monitor's size, no border), `fullscreen` (exclusive, the monitor's current mode; at start-up the primary monitor, later the one the window is on) | `windowed` | `--window` | live |
 | `display.width`, `display.height` | 320–16384 | 1600 × 900 | `--window-size WxH` | live (windowed) |
 | `display.vsync` | `true`, `false` | `true` (Bevy's `Fifo`, as before) | `--vsync on\|off` | live |
@@ -84,7 +90,7 @@ The mouse works too: a click on a tab, a row (as Cross), its `<` or `>`, or Clos
 
 **Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate. All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
 
-**Mods tab:** *Original game (all mods off)*, then the packs, then the mods, each with its summary and kind. A pack's switch turns all its mods on or off; the file keeps a pack held whole by its name (`model::canonical`). Presentation mods apply at once (their seams read the run's mods each frame: the HUD's draw, the boot movies' skip); gameplay mods apply from the next race (the race's constants are made as it's set up). A `--trace` run can't switch a gameplay mod on; a mod `--mod` named is on for the run whatever the file says (shown fixed). The window's title and the race's top-right label follow.
+**Mods tab:** *Original game (all mods off)*, then the packs, then the mods, each with its summary and kind, and under a mod that is on, its options (Left and Right change one; [mods.md](mods.md), *Options*). The list scrolls to keep the picked row in view. A pack's switch turns all its mods on or off; the file keeps a pack held whole by its name (`model::canonical`). Presentation mods apply at once (their seams read the run's mods each frame: the HUD's draw, the boot movies' skip); gameplay mods apply from the next race (the race's constants are made as it's set up). A `--trace` run can't switch a gameplay mod on; a mod `--mod` named is on for the run whatever the file says (shown fixed). The window's title and the race's top-right label follow.
 
 **Debug tab:** *No debug drawing (the game's picture)*, then the switches: in the world the race line, the AI lines, the splines, the bones; on the screen the ride readouts, the FPS readout, the frame-time graph. All off by default and live. The readout (FPS, the mean frame time and the longest frame of the last second, four times a second) and the graph (the last 240 frames' real times as bars, green to 16.7 ms, yellow to 33.3, red past; lines at 16.7 and 33.3 ms; clipped at 50 ms) sit at the window's bottom left on the overlay's camera, at the window's resolution over everything, so the render scale and fill-window don't touch them; the camera is active while the overlay is open or either is on. The graph is one 240 × 80 image rewritten each frame it's shown. Times are real time: the inspection freeze and slow motion show as the frames they are. A `--debug` drawing is on for the run (shown on); switching it in the tab clears the flag, as a display value does.
 

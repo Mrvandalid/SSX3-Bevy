@@ -14,6 +14,11 @@ use std::fmt;
 
 use ssx3_ride::board::Tuning;
 
+pub mod fine_terrain;
+mod options;
+
+pub use options::{ModOption, OptionKind, Options};
+
 /// What a mod may change, which decides where it may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -46,11 +51,16 @@ pub enum Mod {
     /// (Hor+), with no black bars; the HUD's 640 × 480 stretched across it,
     /// as the widescreen modes stretch it.
     FillWindow,
+    /// The terrain's patches tessellated finer near the camera than the
+    /// game's grids: the same surfaces, closer to them (smoother outlines,
+    /// and the board trails' grooves on concave snow, which the game's
+    /// coarse triangles hide).
+    FineTerrain,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 4] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow];
+    pub const ALL: [Mod; 5] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -59,6 +69,7 @@ impl Mod {
             Mod::LowGravity => "low-gravity",
             Mod::SkipMovies => "skip-movies",
             Mod::FillWindow => "fill-window",
+            Mod::FineTerrain => "fine-terrain",
         }
     }
 
@@ -69,6 +80,7 @@ impl Mod {
             Mod::LowGravity => "half the gravity in the air: longer, higher jumps",
             Mod::SkipMovies => "every boot movie skippable (the game lets only the intro be skipped)",
             Mod::FillWindow => "the 3D fills the window, any shape, no bars (Hor+); the HUD unstretched, its elements at the window's edges; the 2D screens 4:3 in the middle",
+            Mod::FineTerrain => "the terrain tessellated finer near the camera: the same surfaces, smoother, and the trails' grooves shown on concave snow",
         }
     }
 
@@ -78,7 +90,21 @@ impl Mod {
             Mod::LowGravity => Kind::Gameplay,
             Mod::SkipMovies => Kind::Presentation,
             Mod::FillWindow => Kind::Presentation,
+            Mod::FineTerrain => Kind::Presentation,
         }
+    }
+
+    /// Its options ([`Options`]), none for most.
+    pub fn options(self) -> &'static [ModOption] {
+        match self {
+            Mod::FineTerrain => &fine_terrain::OPTIONS,
+            _ => &[],
+        }
+    }
+
+    /// Its option `key`.
+    pub fn option(self, key: &str) -> Option<&'static ModOption> {
+        self.options().iter().find(|o| o.key == key)
     }
 
     /// The mod named `name`, as [`Mod::name`] gives it.
@@ -97,6 +123,8 @@ pub enum Pack {
     Qol,
     /// Resolution: the picture made for any window and display.
     Res,
+    /// Visual: the game's pictures drawn more finely, nothing new in them.
+    Visual,
 }
 
 /// What a pack holds: a mod, or another pack (all of its mods).
@@ -108,13 +136,14 @@ pub enum Member {
 
 impl Pack {
     /// Every pack, in the catalogue's order.
-    pub const ALL: [Pack; 2] = [Pack::Qol, Pack::Res];
+    pub const ALL: [Pack; 3] = [Pack::Qol, Pack::Res, Pack::Visual];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
         match self {
             Pack::Qol => "qol",
             Pack::Res => "res",
+            Pack::Visual => "visual",
         }
     }
 
@@ -123,6 +152,7 @@ impl Pack {
         match self {
             Pack::Qol => "quality of life: conveniences that leave the riding and the rules alone",
             Pack::Res => "resolution: the picture made for any window and display",
+            Pack::Visual => "visual: the game's pictures drawn more finely, nothing new in them",
         }
     }
 
@@ -131,6 +161,7 @@ impl Pack {
         match self {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies)],
             Pack::Res => &[Member::Mod(Mod::FillWindow)],
+            Pack::Visual => &[Member::Mod(Mod::FineTerrain)],
         }
     }
 

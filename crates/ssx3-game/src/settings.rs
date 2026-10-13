@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::Resource;
-use ssx3_mods::ModSet;
+use ssx3_mods::{Mod, ModSet, OptionKind, Options};
 
 use crate::debug::{DebugView, Item};
 use crate::display::{self, Display, Overrides, RenderScale, WindowKind};
@@ -52,6 +52,9 @@ pub struct Settings {
     pub display: Display,
     /// The file's mods and packs, by name (each one known).
     pub mods: Vec<String>,
+    /// The file's mods' options (`[mods.options.<mod>]`), those not given
+    /// at their defaults.
+    pub mod_options: Options,
     /// The command line's display flags, over [`Self::display`] for this
     /// run only. The overlay, setting a value, clears its override.
     pub overrides: Overrides,
@@ -135,7 +138,24 @@ impl Settings {
         };
         for (key, value) in &table {
             match key.as_str() {
-                "mods" => s.mods = parse_mods(value, &mut warn),
+                // The list alone (`mods = [...]`, as written before the
+                // options), or a table of the list and the mods' options
+                // (`[mods]`, `on = [...]`, `[mods.options.<mod>]`).
+                "mods" => match value.as_table() {
+                    Some(t) => {
+                        for (key, value) in t {
+                            match key.as_str() {
+                                "on" => s.mods = parse_mods(value, &mut warn),
+                                "options" => match value.as_table() {
+                                    Some(t) => parse_options(t, &mut s.mod_options, &mut warn),
+                                    None => warn.push("mods.options: expected a table ([mods.options.<mod>])".into()),
+                                },
+                                _ => warn.push(format!("mods.{key}: unknown key, ignored")),
+                            }
+                        }
+                    }
+                    None => s.mods = parse_mods(value, &mut warn),
+                },
                 "display" => match value.as_table() {
                     Some(t) => parse_display(t, &mut s.display, &mut warn),
                     None => warn.push("display: expected a table ([display])".into()),
@@ -176,15 +196,25 @@ impl Settings {
         let d = &self.display;
         let quote = |s: &str| toml::Value::String(s.to_string()).to_string();
         let mods: Vec<String> = self.mods.iter().map(|m| quote(m)).collect();
+        // Every mod's options at their values (a mod off ignores its own).
+        let options: String = Mod::ALL
+            .into_iter()
+            .filter(|m| !m.options().is_empty())
+            .map(|m| {
+                let lines: String = m.options().iter().map(|o| format!("# {} ({})\n{} = {}\n", o.about, option_values(o.kind, o.unit), o.key, self.mod_options.get(m, o.key))).collect();
+                format!("\n[mods.options.{}]\n{lines}", m.name())
+            })
+            .collect();
         let scale = match d.render_scale {
             RenderScale::Authentic => quote("authentic"),
             RenderScale::Scale(v) => format!("{v:?}"),
         };
         format!(
             "# The SSX 3 port's settings (docs/settings.md).\n\
+             [mods]\n\
              # Mods and packs to switch on (docs/mods.md; `ssx3-game --mod list`).\n\
-             mods = [{}]\n\
-             \n\
+             on = [{}]\n\
+             {}\n\
              [display]\n\
              # windowed, borderless or fullscreen\n\
              window = {}\n\
@@ -203,6 +233,7 @@ impl Settings {
              [debug]\n\
              {}",
             mods.join(", "),
+            options,
             quote(d.window.name()),
             d.size.0,
             d.size.1,
@@ -261,7 +292,41 @@ fn parse_mods(value: &toml::Value, warn: &mut Vec<String>) -> Vec<String> {
     out
 }
 
-fn parse_display(t: &toml::Table, d: &mut Display, warn: &mut Vec<String>) {
+/// `[mods.options.<mod>]`: each mod's option values.
+fn parse_options(t: &toml::Table, options: &mut Options, warn: &mut Vec<String>) {
+    for (name, v) in t {
+        let Some(m) = Mod::from_name(name) else {
+            warn.push(format!("mods.options.{name}: no mod named {name:?}, ignored"));
+            continue;
+        };
+        let Some(t) = v.as_table() else {
+            warn.push(format!("mods.options.{name}: expected a table"));
+            continue;
+        };
+        for (key, v) in t {
+            let r = match (m.option(key), v) {
+                (None, _) => Err("unknown option".to_string()),
+                (Some(_), toml::Value::Float(f)) => options.set(m, key, *f as f32),
+                (Some(_), toml::Value::Integer(i)) => options.set(m, key, *i as f32),
+                (Some(_), _) => Err("expected a number".to_string()),
+            };
+            if let Err(e) = r {
+                warn.push(format!("mods.options.{name}.{key}: {e}; left at its default"));
+            }
+        }
+    }
+}
+
+/// An option's values, for the file's comment.
+fn option_values(kind: OptionKind, unit: &str) -> String {
+    let unit = if unit == "x" { "" } else { unit };
+    match kind {
+        OptionKind::Choice(list) => list.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(", "),
+        OptionKind::Range { min, max, .. } => format!("{min}-{max} {unit}"),
+    }
+}
+
+fn parse_display(t:&toml::Table, d: &mut Display, warn: &mut Vec<String>) {
     for (key, v) in t {
         let r: Result<(), String> = (|| {
             match key.as_str() {
@@ -317,7 +382,6 @@ fn int(v: &toml::Value) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ssx3_mods::Mod;
 
     #[test]
     fn empty_is_the_defaults() {
@@ -362,6 +426,35 @@ mod tests {
     }
 
     #[test]
+    fn mod_options_and_the_old_list() {
+        let text = "[mods]
+on = [\"visual\"]
+[mods.options.fine-terrain]
+detail = 2
+fade = 150.0
+colour = 1
+[mods.options.no-hud]
+x = 1
+[mods.options.moon]
+";
+        let (s, w) = Settings::parse(text);
+        assert_eq!(w.len(), 3, "{w:#?}");
+        assert_eq!(s.mods, ["visual"]);
+        assert!(s.mod_set().on(Mod::FineTerrain));
+        assert_eq!((s.mod_options.get(Mod::FineTerrain, "detail"), s.mod_options.get(Mod::FineTerrain, "fade")), (2.0, 150.0));
+        let (s, w) = Settings::parse("[mods.options.fine-terrain]
+detail = 3
+fade = 1000
+");
+        assert_eq!(w.len(), 2, "{w:#?}");
+        assert!(s.mod_options.is_default());
+        // The list as written before the options.
+        let (s, w) = Settings::parse("mods = [\"qol\"]
+");
+        assert!(w.is_empty() && s.mods == ["qol"]);
+    }
+
+    #[test]
     fn not_toml_is_the_defaults() {
 
         let (s, w) = Settings::parse("mods = [\n[display");
@@ -395,6 +488,12 @@ mod tests {
             path: None,
             display: Display { window: WindowKind::Borderless, size: (1920, 1080), vsync: false, fps_cap: Some(75), render_scale: RenderScale::Scale(0.5), authentic_rate: true },
             mods: vec!["qol".into(), "low-gravity".into()],
+            mod_options: {
+                let mut o = Options::default();
+                o.set(Mod::FineTerrain, "detail", 8.0).unwrap();
+                o.set(Mod::FineTerrain, "fade", 225.0).unwrap();
+                o
+            },
             overrides: Overrides::default(),
             flag_mods: ModSet::default(),
             debug: DebugView { race_line: true, fps: true, ..DebugView::default() },

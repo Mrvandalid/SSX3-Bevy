@@ -47,6 +47,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.ssx3-script]
 opt-level = 3
+# The fine-terrain mod's tessellation (`docs/mods.md`).
+[profile.dev.package.ssx3-mods]
+opt-level = 3
 [profile.dev.package.ssx3-game]
 opt-level = 1
 

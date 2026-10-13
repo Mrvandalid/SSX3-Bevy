@@ -200,6 +200,8 @@ pub struct Args {
     pub sizes: Vec<(usize, f32)>,
     /// The mods on (`--mod`): none, the game's behaviour, by default.
     pub mods: mods::ModSet,
+    /// The mods' options (`docs/mods.md`, *Options*), the settings file's.
+    pub mod_options: ssx3_mods::Options,
     /// `--mod list`: print the mods there are and exit.
     pub list_mods: bool,
     /// `--save <file>`: the memory card's stand-in (`save.rs`).
@@ -239,7 +241,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<(Args, settings::Settings), String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), list_mods: false, save: None, watch: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -355,6 +357,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     settings.flag_mods = args.mods.clone();
     settings.debug_flags = debug_flags;
     args.mods.extend(settings.mod_set());
+    args.mod_options = settings.mod_options.clone();
     // The settings overlay stays shut in a reproducible run unless asked.
     args.overlay_keys = !reproducible || args.overlay.is_some() || std::env::var_os("SSX3_OVERLAY_KEYS").is_some();
     // A trace's replay is the game's ride: a mod that changes what a tick
@@ -417,7 +420,19 @@ fn main() -> AppExit {
 
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
-        app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default()));
+        app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default())).add_systems(Last, log_worst_frame);
     }
     app.run()
+}
+
+/// With `SSX3_FPS`: the longest frame of each second (real time), for
+/// hitches the per-second averages hide.
+fn log_worst_frame(time: Res<Time<Real>>, mut worst: Local<(f32, f32)>) {
+    let dt = time.delta_secs();
+    worst.0 = worst.0.max(dt);
+    worst.1 += dt;
+    if worst.1 >= 1.0 {
+        info!("worst frame: {:.2} ms", worst.0 * 1000.0);
+        *worst = (0.0, 0.0);
+    }
 }
