@@ -183,7 +183,7 @@ const MORE: [(&str, Base, u32, u32, bool); 69] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 55] = [
+const OTHER: [(&str, Base, u32, u32, bool); 57] = [
     ("pos", Base::Rider, 0x110, 3, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
@@ -250,6 +250,11 @@ const OTHER: [(&str, Base, u32, u32, bool); 55] = [
     // 4060.
     ("bnormal", Base::Rider, 0x390, 3, false),
     ("near_splines", Base::Near, 0x210, 1, true),
+    // The nearest point on its AI path and the target 796 cm on (`+0x490`,
+    // `+0x4A0`), which `ai_steer` aims at pulled back toward the path
+    // (`0x100610`), as the player's `nearest`, `target`.
+    ("nearest", Base::Rider, 0x490, 3, false),
+    ("target", Base::Rider, 0x4a0, 3, false),
 ];
 
 /// The anim controller's layers (`Controller+0x50`).
