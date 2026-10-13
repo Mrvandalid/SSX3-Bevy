@@ -1,0 +1,5 @@
+# Rust's bundled LLD links the Bevy binary several times faster than MSVC's
+# link.exe (a one-file release rebuild of ssx3-game: 54 s -> 6 s with the
+# release profile's incremental builds, Cargo.toml).
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

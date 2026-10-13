@@ -49,3 +49,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.ssx3-game]
 opt-level = 1
+
+# Incremental release builds: our crates rebuild in seconds instead of a
+# minute (dependencies are never incremental); no measurable cost in the
+# game's frame time (2026-10-13, ssx3-game --ride 8 with vsync off).
+[profile.release]
+incremental = true
