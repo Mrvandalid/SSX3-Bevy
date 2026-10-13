@@ -14,11 +14,18 @@
 //! ([`mark_dynamic`], [`dynamic_bounds`]), any other change sends the frame
 //! through Bevy's own systems (put back to run only then, [`MeshChangesPlugin`]). Either way the same entities are marked and
 //! the same bounds computed.
+//!
+//! The same goes for each material's `check_entities_needing_specialization`
+//! (its `AssetChanged<Mesh3d>` looks every entity drawing the material up
+//! too): [`needing_specialization`] takes its place, with the lookups only
+//! in a frame Bevy's own systems answer.
 
+use bevy::asset::prelude::AssetChanged;
 use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling, VisibilitySystems, calculate_bounds};
 use bevy::ecs::schedule::ScheduleCleanupPolicy;
 use bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed;
+use bevy::pbr::{EntitiesNeedingSpecialization, Material, MeshMaterial3d, check_entities_needing_specialization};
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
@@ -70,7 +77,61 @@ impl Plugin for MeshChangesPlugin {
                 dynamic_bounds.run_if(targeted).in_set(VisibilitySystems::CalculateBounds),
             ),
         );
+        specialization_checks::<crate::gs::TerrainMaterial>(app);
+        specialization_checks::<crate::gs::ModelMaterial>(app);
+        specialization_checks::<crate::gs::SkyMaterial>(app);
+        specialization_checks::<crate::gs::RiderMaterial>(app);
+        specialization_checks::<crate::gs::TerrainShadowMaterial>(app);
+        specialization_checks::<crate::gs::UnlitMaterial>(app);
     }
+}
+
+/// Material `M`'s `check_entities_needing_specialization` replaced by
+/// [`needing_specialization`], where it was (its `MaterialPlugin` added
+/// before).
+fn specialization_checks<M: Material>(app: &mut App) {
+    let removed = app.remove_systems_in_set(PostUpdate, check_entities_needing_specialization::<M>, ScheduleCleanupPolicy::RemoveSystemsOnly);
+    assert_eq!(removed.ok(), Some(1), "Bevy's specialization check not where it was");
+    app.add_systems(PostUpdate, needing_specialization::<M>.after(bevy::asset::AssetEventSystems).after(mark_3d_meshes_as_changed_if_their_assets_changed).after(mark_dynamic));
+}
+
+/// `check_entities_needing_specialization` for material `M`: the entities
+/// whose mesh or material changed, or whose mesh or material asset did, and
+/// those that lost either. In a frame whose changed meshes are all
+/// [`DynamicMesh`]es', the entities drawing a modified one are marked
+/// changed ([`mark_dynamic`]) and those drawing an added one are found
+/// among the dynamic ones, so the meshes' `AssetChanged` lookups are left
+/// out.
+#[allow(clippy::type_complexity)]
+fn needing_specialization<M: Material>(
+    changes: Res<MeshChanges>,
+    full: Query<Entity, (Or<(Changed<Mesh3d>, AssetChanged<Mesh3d>, Changed<MeshMaterial3d<M>>, AssetChanged<MeshMaterial3d<M>>)>, With<MeshMaterial3d<M>>)>,
+    targeted: Query<Entity, (Or<(Changed<Mesh3d>, Changed<MeshMaterial3d<M>>, AssetChanged<MeshMaterial3d<M>>)>, With<MeshMaterial3d<M>>)>,
+    dynamic: Query<(Entity, &Mesh3d), (With<DynamicMesh>, With<MeshMaterial3d<M>>)>,
+    mut needs: ResMut<EntitiesNeedingSpecialization<M>>,
+    mut removed_meshes: RemovedComponents<Mesh3d>,
+    mut removed_materials: RemovedComponents<MeshMaterial3d<M>>,
+    mut par_local: Local<bevy::utils::Parallel<Vec<Entity>>>,
+    mut seen: Local<HashSet<Entity>>,
+) {
+    needs.changed.clear();
+    needs.removed.clear();
+    if changes.full {
+        full.par_iter().for_each(|entity| par_local.borrow_local_mut().push(entity));
+        par_local.drain_into(&mut needs.changed);
+    } else {
+        needs.changed.extend(targeted.iter());
+        if !changes.changed.is_empty() {
+            seen.clear();
+            seen.extend(needs.changed.iter().copied());
+            for (entity, mesh) in &dynamic {
+                if changes.changed.contains(&mesh.0.id()) && !seen.contains(&entity) {
+                    needs.changed.push(entity);
+                }
+            }
+        }
+    }
+    needs.removed.extend(removed_meshes.read().chain(removed_materials.read()));
 }
 
 /// This frame's mesh events read; when every mesh they name is a
