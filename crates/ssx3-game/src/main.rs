@@ -83,6 +83,7 @@ mod anger;
 mod beam;
 mod anim_viewer;
 mod canvas;
+mod cull;
 mod debug;
 mod dynamic;
 mod encoding;
@@ -418,7 +419,7 @@ fn main() -> AppExit {
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
         .add_plugins(points::PointsPlugin)
         .add_plugins(beam::BeamPlugin)
-        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
+        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, cull::CullPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
         .add_plugins((overlay::OverlayPlugin, debug::DebugPlugin, encoding::EncodingPlugin))
         .add_plugins((dynamic::DynamicPlugin::<gs::ModelMaterial>::default(), dynamic::DynamicPlugin::<gs::RiderMaterial>::default(), pass_buffers::PassBuffersPlugin));
 

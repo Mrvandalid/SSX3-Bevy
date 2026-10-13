@@ -162,6 +162,14 @@ impl<T> Octree<T> {
     /// (its node becoming a child of a new one); then down to the cell,
     /// making the nodes on the way, and onto the head of its list.
     pub fn insert(&mut self, lo: Vec3, hi: Vec3, item: T) {
+        let at = self.make_cell(lo, hi);
+        self.nodes[at].others.push(item);
+    }
+
+    /// The nodes [`Self::insert`] makes for the box `lo`–`hi`, without an
+    /// object on its cell's list (for a tree that holds one kind of object
+    /// grown as the game's is by the others): the cell's node.
+    pub fn make_cell(&mut self, lo: Vec3, hi: Vec3) -> usize {
         let k = key(lo, hi);
         let r = 4 * usize::from(k.cell[0] < 0) + 2 * usize::from(k.cell[1] < 0) + usize::from(k.cell[2] < 0);
         let mut root = match self.roots[r] {
@@ -188,7 +196,7 @@ impl<T> Octree<T> {
                 }
             };
         }
-        self.nodes[at].others.push(item);
+        at
     }
 
     /// The key of the root whose octant holds `k` (the cell of the walk's

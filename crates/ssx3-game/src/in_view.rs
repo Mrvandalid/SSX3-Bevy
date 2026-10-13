@@ -100,14 +100,15 @@ pub struct Occludable {
     pub sphere: Vec4,
 }
 
-/// The occluders' part of the draw: an instance the draw test would take
+/// The occluders' part of the draw for an instance off the draw's lists
+/// (`crate::cull`: one its scripts move): an instance the draw test would take
 /// (shown by `crate::world`'s `hide_scripted` this frame) is dropped when
 /// its cell's walk or its own sphere puts it inside an occluder
 /// (`world_octree_cull` `0x22A820`, VU0 routines 297 and 387).
 /// In split screen an instance is shared by both views' cameras: it is
 /// dropped only when each view's occluders drop it (what one view's
 /// curtains hide lies behind the ground in that view).
-fn occlude_instances(occluders: Res<ViewOccluders>, mut instances: Query<(&Occludable, &mut Visibility)>) {
+fn occlude_instances(occluders: Res<ViewOccluders>, mut instances: Query<(&Occludable, &mut Visibility), Without<crate::cull::Listed>>) {
     if occluders.0.is_empty() {
         return;
     }

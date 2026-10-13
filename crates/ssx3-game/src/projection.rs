@@ -176,7 +176,12 @@ fn reach(corner: f32, radius: f32) -> f32 {
     corner * 1.1 + radius.max(1.0).log2().ceil().exp2()
 }
 
-type WorldMesh = bevy::prelude::Or<(bevy::prelude::With<bevy::prelude::MeshMaterial3d<crate::gs::ModelMaterial>>, bevy::prelude::With<bevy::prelude::MeshMaterial3d<crate::gs::TerrainMaterial>>)>;
+/// The world's meshes Bevy culls (not those the draw's lists draw,
+/// `crate::cull`, whose lists hold the far plane's test).
+type WorldMesh = (
+    bevy::prelude::Or<(bevy::prelude::With<bevy::prelude::MeshMaterial3d<crate::gs::ModelMaterial>>, bevy::prelude::With<bevy::prelude::MeshMaterial3d<crate::gs::TerrainMaterial>>)>,
+    bevy::prelude::Without<bevy::camera::visibility::NoCpuCulling>,
+);
 
 /// Bevy's culling tests a mesh against the frustum without its far plane
 /// (`check_visibility_cpu_culling`), so a mesh wholly past it would still

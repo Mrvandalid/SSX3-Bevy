@@ -1,0 +1,259 @@
+//! The world's instances drawn by the draw's lists, as the game picks them
+//! (`world_draw_view_cull` `0x22ADC8`, `docs/code/render.md`, *What is
+//! drawn*): each frame the view drawn is walked down the world's octree
+//! (`world_octree_cull` `0x22A820`, [`ssx3_fx::octree`]) and every instance
+//! on a node it keeps goes through the instance draw test (`0x229FB8`: its
+//! flags, its location active and its leaf page in) and, on a node crossing
+//! the view, its box through the view's clip matrix and its sphere through
+//! the occluders still on ([`ssx3_fx::patch_lists::draw_list`], the same
+//! filing as the terrain's patches). An instance on neither list isn't
+//! drawn. In split screen an instance is drawn when either view's lists
+//! hold it (both views' cameras share the world's entities).
+//!
+//! The lists are the authority: a listed instance's entities are left out
+//! of Bevy's own culling (`NoCpuCulling`: no frustum, range or per-camera
+//! visibility pass over them each frame), and only the instances whose
+//! answer changed since the last frame have their visibility set, so
+//! nothing below them is visited otherwise. Bevy's GPU culling (when the
+//! device has it) still skips a mesh wholly outside a view, which leaves the
+//! picture as it is.
+//!
+//! Every instance is listed but an animated model's (its objects move
+//! within it, by their tracks) and one its scripts move: an instance whose
+//! place or pieces move (a crash bag knocked, a MeshAnim's pieces, one on a
+//! spline or a magnet) leaves the lists the first frame it moves, and is
+//! then culled by Bevy's frustum (`crate::world`'s `hide_scripted`, the
+//! occluders by its cell and sphere from the disc, `crate::in_view`), as
+//! every instance was before; a plant swaying (`Sways`) stays listed, its
+//! box from the disc as the game's.
+//!
+//! `SSX3_CULL` logs the count drawn each second (the instances with a
+//! piece Bevy's visibility leaves on, so the same count whichever culls),
+//! and with `SSX3_CULL_DUMP=<file>` writes their keys (location, id) there.
+//!
+//! The lists drop what Bevy's frustum kept: an instance wholly past the far
+//! plane (Bevy's frustum has none, its range test reaches past it), which
+//! the shaders' clip already left undrawn; and as the drawn instances are
+//! what the lit instances' light sets are asked for (`crate::instance_light`),
+//! those past the far plane no longer ask.
+
+use bevy::camera::visibility::{NoCpuCulling, RenderLayers, VisibilitySystems};
+use bevy::prelude::*;
+use ssx3_formats::world::model::Instance;
+use ssx3_fx::octree::Octree;
+use ssx3_fx::patch_lists::{Bounds, draw_list};
+
+pub struct CullPlugin;
+
+impl Plugin for CullPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            PostUpdate,
+            (leave_lists, cull_instances)
+                .chain()
+                .after(crate::in_view::InViewSet)
+                .before(VisibilitySystems::VisibilityPropagate)
+                .in_set(crate::mode::RaceSystems),
+        );
+        if std::env::var_os("SSX3_CULL").is_some() {
+            app.add_systems(Last, count_drawn);
+        }
+    }
+
+    /// Bevy draws a mesh out of its own culling only with the GPU's
+    /// preprocessing (else the mesh is never drawn): without it the
+    /// listed instances keep Bevy's culling under the lists' answer.
+    fn finish(&self, app: &mut App) {
+        let gpu = app
+            .get_sub_app(bevy::render::RenderApp)
+            .and_then(|r| r.world().get_resource::<bevy::render::batching::gpu_preprocessing::GpuPreprocessingSupport>())
+            .is_some_and(|s| s.is_available());
+        app.insert_resource(OwnCulling(gpu));
+    }
+}
+
+/// Whether the listed instances are left out of Bevy's culling.
+#[derive(Resource)]
+struct OwnCulling(bool);
+
+/// An instance root drawn by the lists: its place in the world's list.
+#[derive(Component, Clone, Copy)]
+pub struct Listed(u32);
+
+/// A piece of a listed instance.
+#[derive(Component)]
+pub struct ListedPiece;
+
+/// The world's octree with its instances, and what the draw test reads of
+/// each (by its place in the world's list).
+#[derive(Resource)]
+pub struct InstanceCull {
+    tree: Octree<u32>,
+    instances: Vec<Entry>,
+    /// Each instance on the lists last frame.
+    shown: Vec<bool>,
+    /// This frame's, being filed.
+    next: Vec<bool>,
+    /// Out of Bevy's culling: the views that drew them then (`None`
+    /// before they are, or while they are put back for a frame).
+    adopted: Option<Vec<Entity>>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    /// The root, while the lists draw it.
+    root: Option<Entity>,
+    key: (u8, u32),
+    stream: (u8, i16),
+    bounds: Bounds,
+}
+
+/// The instances as they are spawned (`crate::world`'s `spawn_models`).
+pub struct Builder(Vec<Entry>);
+
+impl Builder {
+    pub fn new(count: usize) -> Builder {
+        let none = Entry { root: None, key: (0, 0), stream: (0xFF, 0), bounds: Bounds { lo: Vec3::ZERO, hi: Vec3::ZERO, centre: Vec3::ZERO, radius: 0.0 } };
+        Builder(vec![none; count])
+    }
+
+    /// Instance `order` of the world's list, spawned as `root`: drawn by the
+    /// lists from now (hidden until they hold it). Its box (`+0x60`) and
+    /// sphere (`+0x50`) as on the disc.
+    pub fn add(&mut self, root: &mut EntityCommands, order: usize, inst: &Instance) {
+        root.insert((Listed(order as u32), Visibility::Hidden));
+        self.0[order] = Entry {
+            root: Some(root.id()),
+            key: inst.id,
+            stream: inst.stream,
+            bounds: Bounds { lo: Vec3::from(inst.bounds.0), hi: Vec3::from(inst.bounds.1), centre: Vec3::new(inst.sphere[0], inst.sphere[1], inst.sphere[2]), radius: inst.sphere[3] },
+        };
+    }
+
+    /// What a listed instance's piece takes.
+    pub fn piece(&self) -> impl Fn(&mut EntityCommands) {
+        |piece| {
+            piece.insert(ListedPiece);
+        }
+    }
+
+    /// The resource, over the world's octree (its lists holding the
+    /// instances by their place in the world's list).
+    pub fn finish(self, tree: Octree<u32>) -> InstanceCull {
+        let n = self.0.len();
+        InstanceCull { tree, instances: self.0, shown: vec![false; n], next: vec![false; n], adopted: None }
+    }
+}
+
+/// An instance whose place or pieces its scripts move leaves the lists
+/// (shown, for `hide_scripted` and the occluders to take it from the next
+/// frame); a swaying plant's place moves with the sway and stays.
+#[allow(clippy::type_complexity)]
+fn leave_lists(
+    mut commands: Commands,
+    cull: Option<ResMut<InstanceCull>>,
+    roots: Query<(Entity, &Listed, Ref<Transform>), (Changed<Transform>, Without<crate::world::Sways>)>,
+    pieces: Query<(&ChildOf, Ref<Transform>), (With<ListedPiece>, Changed<Transform>)>,
+    listed: Query<(&Listed, &Children)>,
+) {
+    let Some(mut cull) = cull else { return };
+    let moved = roots.iter().filter(|(_, _, t)| !t.is_added()).map(|(e, ..)| e).chain(pieces.iter().filter(|(_, t)| !t.is_added()).map(|(c, _)| c.parent()));
+    let moved: Vec<Entity> = moved.collect();
+    for root in moved {
+        let Ok((&Listed(k), children)) = listed.get(root) else { continue };
+        cull.instances[k as usize].root = None;
+        cull.shown[k as usize] = false;
+        commands.entity(root).remove::<(Listed, NoCpuCulling)>().insert(Visibility::Inherited);
+        for &c in children {
+            commands.entity(c).remove::<(ListedPiece, NoCpuCulling)>();
+        }
+    }
+}
+
+/// The frame's lists for each view drawn (`crate::in_view::ViewOccluders`:
+/// the views and their occluders), and the instances whose answer changed
+/// shown or hidden.
+fn cull_instances(
+    mut commands: Commands,
+    cull: Option<ResMut<InstanceCull>>,
+    own: Res<OwnCulling>,
+    views: Res<crate::in_view::ViewOccluders>,
+    scripts: Option<Res<crate::world::WorldScripts>>,
+    stream: Option<Res<crate::stream::WorldStream>>,
+    pieces: Query<&Children, With<Listed>>,
+    mut roots: Query<&mut Visibility, With<Listed>>,
+    cameras: Query<(Entity, &Camera, Option<&RenderLayers>), With<Camera3d>>,
+) {
+    let Some(mut cull) = cull else { return };
+    let cull = &mut *cull;
+    if own.0 {
+        // The 3D views drawing the world (render layer 0).
+        let world = RenderLayers::layer(0);
+        let mut active: Vec<Entity> = cameras.iter().filter(|(_, c, l)| c.is_active && l.is_none_or(|l| l.intersects(&world))).map(|(e, ..)| e).collect();
+        active.sort_unstable();
+        let entities = || cull.instances.iter().filter_map(|e| e.root).flat_map(|r| std::iter::once(r).chain(pieces.get(r).into_iter().flatten().copied())).collect::<Vec<Entity>>();
+        match &cull.adopted {
+            None => {
+                commands.insert_batch(entities().into_iter().map(|e| (e, NoCpuCulling)).collect::<Vec<_>>());
+                cull.adopted = Some(active);
+            }
+            // Bevy hands a view its meshes out of CPU culling only as they
+            // become visible: a view that starts drawing later (the second
+            // player's, an inspection camera) would never get those already
+            // shown. They go back to Bevy's culling for a frame, and are
+            // taken out again the next, for every view to take them anew.
+            Some(views) if active.iter().any(|e| !views.contains(e)) => {
+                for e in entities() {
+                    commands.entity(e).remove::<NoCpuCulling>();
+                }
+                cull.adopted = None;
+            }
+            Some(_) => cull.adopted = Some(active),
+        }
+    }
+    // The draw test (`0x229FB8`): the scripts' flags, the streaming.
+    let instances = &cull.instances;
+    let drawn = |k: u32| {
+        let e = &instances[k as usize];
+        let streamed = stream.as_ref().is_none_or(|s| s.instance_drawn(e.stream));
+        (e.root.is_some() && streamed && scripts.as_ref().is_none_or(|s| s.drawn(e.key.0, e.key.1))).then_some(e.bounds)
+    };
+    cull.next.fill(false);
+    let first = views.1.as_ref().map(|v| (&views.0, v));
+    let second = views.2.as_ref().map(|(o, v)| (o, v));
+    for (occluders, view) in first.into_iter().chain(second) {
+        let list = draw_list(&cull.tree, drawn, view, occluders);
+        for (k, _) in list.drawn() {
+            cull.next[k as usize] = true;
+        }
+    }
+    for (k, (was, now)) in cull.shown.iter_mut().zip(&cull.next).enumerate() {
+        if *was == *now {
+            continue;
+        }
+        *was = *now;
+        if let Some(mut v) = cull.instances[k].root.and_then(|r| roots.get_mut(r).ok()) {
+            *v = if *now { Visibility::Inherited } else { Visibility::Hidden };
+        }
+    }
+}
+
+/// `SSX3_CULL`: the instances drawn (a piece in view), logged each second.
+fn count_drawn(roots: Query<(&crate::world::ScriptInstance, &Children)>, seen: Query<&ViewVisibility>, time: Res<Time>, mut last: Local<f32>, mut frames: Local<(u32, u64)>) {
+    let drawn: Vec<(u8, u32)> = roots.iter().filter(|(_, c)| c.iter().any(|p| seen.get(p).is_ok_and(|v| v.get()))).map(|(i, _)| (i.location, i.id)).collect();
+    let n = drawn.len();
+    if let Some(path) = std::env::var_os("SSX3_CULL_DUMP") {
+        let mut keys = drawn.clone();
+        keys.sort_unstable();
+        let _ = std::fs::write(path, keys.iter().map(|(l, i)| format!("{l} {i}
+")).collect::<String>());
+    }
+    frames.0 += 1;
+    frames.1 += n as u64;
+    let t = time.elapsed_secs();
+    if t - *last >= 1.0 {
+        info!("cull: {n} instances drawn ({:.0} a frame over {} frames)", frames.1 as f64 / f64::from(frames.0.max(1)), frames.0);
+        *last = t;
+        *frames = (0, 0);
+    }
+}

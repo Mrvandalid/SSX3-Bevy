@@ -327,8 +327,9 @@ fn stage_models(l: &mut Loader, s: &mut Staged) {
     // The scripts' show draws on its own generator seeded from a draw of
     // `rand_clock`: as unrepeatable as the game's one stream.
     let show = ssx3_script::rand::Rand::seeded(l.clock.draw());
-    let bounds = spawn_models(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, irr.as_ref(), s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
-    l.commands.insert_race_resource(bounds);
+    let (scripts, cull) = spawn_models(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, irr.as_ref(), s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
+    l.commands.insert_race_resource(scripts);
+    l.commands.insert_race_resource(cull);
     // The sky of the event riding the location (Snow Jam's when the
     // viewer is given none).
     let at = setup.location.or(args.follow).unwrap_or(8);
@@ -866,7 +867,7 @@ fn spawn_models(
     collected: &ssx3_script::world::Collected,
     options: u32,
     skies: &[u8],
-) -> WorldScripts {
+) -> (WorldScripts, crate::cull::InstanceCull) {
     use std::collections::HashMap;
     let (axes, axes_inv) = (axes(), axes().inverse());
     let mut builder = PieceBuilder { w, meshes, materials, images, textures, irr, cache: HashMap::new() };
@@ -880,11 +881,19 @@ fn spawn_models(
     // The world's octree as the draw walks it, for the occluders: each
     // root grown to hold the instances' and patches' cells (`octree_insert`;
     // the game's also holds the lights, halos, splines and triggers).
-    let mut tree = ssx3_fx::octree::Octree::<()>::default();
+    // Its instances' lists hold each instance by its place in the world's
+    // list, for the draw's walk (`crate::cull`).
+    let mut tree = ssx3_fx::octree::Octree::<u32>::default();
     let boxed = |lo: [f32; 3], hi: [f32; 3]| (Vec3::from(lo), Vec3::from(hi));
-    for (lo, hi) in w.instances.iter().map(|(_, i)| boxed(i.bounds.0, i.bounds.1)).chain(w.patches.iter().map(|(_, p)| boxed(p.bounds_min, p.bounds_max))) {
-        tree.insert(lo, hi, ());
+    for (k, (_, i)) in w.instances.iter().enumerate() {
+        let (lo, hi) = boxed(i.bounds.0, i.bounds.1);
+        tree.insert(lo, hi, k as u32);
     }
+    for (_, p) in &w.patches {
+        let (lo, hi) = boxed(p.bounds_min, p.bounds_max);
+        tree.make_cell(lo, hi);
+    }
+    let mut cull = crate::cull::Builder::new(w.instances.len());
     let occludable = |inst: &world::model::Instance| {
         let (lo, hi) = boxed(inst.bounds.0, inst.bounds.1);
         let cell = ssx3_fx::octree::key(lo, hi);
@@ -993,11 +1002,15 @@ fn spawn_models(
         if let Some(s) = Sways::of(inst) {
             root.insert(s);
         }
+        // Drawn by the draw's lists (`crate::cull`), its pieces too.
+        cull.add(&mut root, order, inst);
+        let culled = cull.piece();
         root.with_children(|c| {
             for (n, (mesh, material)) in pieces.iter().enumerate() {
                 let object = objects_of[n];
                 let from_model = ssx3_script::world::object_to_model(model, object).inverse();
                 let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model }));
+                culled(&mut piece);
                 if sorted(builder.materials, material) {
                     // The object's origin in the instance's space (Bevy axes).
                     piece.insert(crate::gs_sort::SortPoint::Object((axes * object_to_model(model, object)).w_axis.truncate()));
@@ -1055,7 +1068,8 @@ fn spawn_models(
             Some(((i.id.0, i.id.1), [c[0], c[1], c[2], c[3]]))
         })
         .collect();
-    WorldScripts { scripts, built, quads, quad_colours, mesh_slots, first_quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() }
+    let scripts = WorldScripts { scripts, built, quads, quad_colours, mesh_slots, first_quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() };
+    (scripts, cull.finish(tree))
 }
 
 /// Object to model space: the object's matrix, then each parent's.
@@ -1183,6 +1197,15 @@ pub struct WorldScripts {
     first_quads: std::collections::HashMap<world::model::ObjectId, [Vec3; 4]>,
 }
 
+impl WorldScripts {
+    /// The draw test's flags (`0x229FB8`): an instance the scripts hid
+    /// (its flag 2 cleared) isn't drawn, but a MeshAnim's is while its
+    /// pieces fly.
+    pub(crate) fn drawn(&self, location: u8, id: u32) -> bool {
+        self.scripts.runtimes.get(&location).is_none_or(|rt| rt.drawn(id) || rt.mesh_anims.get(&id).is_some_and(|m| m.flying()))
+    }
+}
+
 /// The world scripts' tick (60 a second) with no race: activation around
 /// the camera. While racing, the race's step runs them (`crate::ride`).
 fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::ride::Ride>>, cameras: Query<&GlobalTransform, crate::views::MainView>, race_epoch: Res<crate::mode::RaceEpoch>, mut ticks: Local<crate::mode::Fresh<u32>>) {
@@ -1225,12 +1248,11 @@ fn step_scripts(scripts: Option<ResMut<WorldScripts>>, ride: Option<Res<crate::r
 /// collision; a Debounce that hides) aren't drawn; a MeshAnim's are, as its
 /// pieces, while they fly; and none is drawn unless its location is active
 /// and its leaf page in (`crate::stream`).
-fn hide_scripted(scripts: Option<Res<WorldScripts>>, stream: Option<Res<crate::stream::WorldStream>>, mut instances: Query<(&ScriptInstance, &mut Visibility)>) {
+fn hide_scripted(scripts: Option<Res<WorldScripts>>, stream: Option<Res<crate::stream::WorldStream>>, mut instances: Query<(&ScriptInstance, &mut Visibility), Without<crate::cull::Listed>>) {
     let Some(scripts) = scripts else { return };
     for (inst, mut v) in &mut instances {
-        let rt = scripts.scripts.runtimes.get(&inst.location);
         let streamed = stream.as_ref().is_none_or(|s| s.instance_drawn(inst.stream));
-        let shown = streamed && rt.is_none_or(|rt| rt.drawn(inst.id) || rt.mesh_anims.get(&inst.id).is_some_and(|m| m.flying()));
+        let shown = streamed && scripts.drawn(inst.location, inst.id);
         let want = if shown { Visibility::Inherited } else { Visibility::Hidden };
         if *v != want {
             *v = want;
