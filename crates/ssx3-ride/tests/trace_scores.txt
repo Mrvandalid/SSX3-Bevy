@@ -349,36 +349,35 @@ intimidator-zoe-race.csv	value: pitch	20	2
 intimidator-zoe-race.csv	value: speed cap	50	3
 intimidator-zoe-race.csv	value: spring	139	5
 intimidator-zoe-race.csv	value: surface	35	2
-det-c.csv	others: in another physics mode	21	18
-det-c.csv	others: over 10 cm	112	7
-det-c.csv	others: value: board root	2417	494
-det-c.csv	others: value: body	2356	566
-det-c.csv	others: within 10 cm	487	282
-det-c.csv	player: game mode 0, port 1, in state 0	2	2
-det-c.csv	player: game mode 1, port 0, in state 3	1	1
-det-c.csv	player: game mode 1, port 0, in state 4	1	1
-det-c.csv	player: game mode 1, port 0, in state 5	1	1
-det-c.csv	player: over 10 cm, in state 0	1	1
-det-c.csv	player: over 10 cm, in state 3	1	1
-det-c.csv	player: over 10 cm, in state 8	1	1
-det-c.csv	player: over 10 cm, in state 9	1	1
-det-c.csv	player: within 10 cm, in state 0	74	74
-det-c.csv	player: within 10 cm, in state 2	1	1
-det-c.csv	player: within 10 cm, in state 3	18	15
-det-c.csv	player: within 10 cm, in state 4	5	5
-det-c.csv	player: within 10 cm, in state 5	5	5
-det-c.csv	player: within 10 cm, in state 7	1	1
-det-c.csv	player: within 10 cm, in state 8	8	7
-det-c.csv	random state	119	34
-det-c.csv	value: air normal	88	14
-det-c.csv	value: align	106	5
-det-c.csv	value: board root	272	59
-det-c.csv	value: body	436	112
-det-c.csv	value: crouch	139	7
-det-c.csv	value: height	21	15
-det-c.csv	value: lean	50	6
-det-c.csv	value: pitch	1	1
-det-c.csv	value: speed cap	36	7
-det-c.csv	value: spring	2	2
-det-c.csv	value: stance	2	2
-det-c.csv	value: surface	4	4
+det-d.csv	others: in another physics mode	24	19
+det-d.csv	others: over 10 cm	107	6
+det-d.csv	others: value: board root	2336	466
+det-d.csv	others: value: body	2397	560
+det-d.csv	others: within 10 cm	495	280
+det-d.csv	player: game mode 0, port 1, in state 0	2	2
+det-d.csv	player: game mode 1, port 0, in state 3	1	1
+det-d.csv	player: game mode 1, port 0, in state 4	3	2
+det-d.csv	player: game mode 1, port 0, in state 5	1	1
+det-d.csv	player: over 10 cm, in state 0	2	2
+det-d.csv	player: over 10 cm, in state 8	1	1
+det-d.csv	player: over 10 cm, in state 9	1	1
+det-d.csv	player: within 10 cm, in state 0	74	74
+det-d.csv	player: within 10 cm, in state 2	1	1
+det-d.csv	player: within 10 cm, in state 3	19	15
+det-d.csv	player: within 10 cm, in state 4	6	6
+det-d.csv	player: within 10 cm, in state 5	4	4
+det-d.csv	player: within 10 cm, in state 7	1	1
+det-d.csv	player: within 10 cm, in state 8	8	7
+det-d.csv	random state	122	35
+det-d.csv	value: air normal	101	15
+det-d.csv	value: align	110	5
+det-d.csv	value: board root	311	59
+det-d.csv	value: body	468	111
+det-d.csv	value: crouch	163	7
+det-d.csv	value: height	25	17
+det-d.csv	value: lean	50	6
+det-d.csv	value: pitch	1	1
+det-d.csv	value: speed cap	45	9
+det-d.csv	value: spring	2	2
+det-d.csv	value: stance	2	2
+det-d.csv	value: surface	4	4
