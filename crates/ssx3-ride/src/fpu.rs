@@ -40,6 +40,11 @@ pub fn add3(a: glam::Vec3, b: glam::Vec3) -> glam::Vec3 {
     glam::Vec3::new(add(a.x, b.x), add(a.y, b.y), add(a.z, b.z))
 }
 
+/// `a − b` lane by lane, as the VU0's `vsub` takes it.
+pub fn sub3(a: glam::Vec3, b: glam::Vec3) -> glam::Vec3 {
+    glam::Vec3::new(sub(a.x, b.x), sub(a.y, b.y), sub(a.z, b.z))
+}
+
 /// `v × s` lane by lane, as the VU0's `vmulx` takes it.
 pub fn scale3(v: glam::Vec3, s: f32) -> glam::Vec3 {
     glam::Vec3::new(mul(v.x, s), mul(v.y, s), mul(v.z, s))

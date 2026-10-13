@@ -3396,11 +3396,23 @@ impl Board {
             // Each puts the velocity back on the ground's.
             let mut v = v0;
             let mut moved = self.vel;
-            if h + l2 < 0.0 {
-                self.pos -= n * (h + l2).max(-10.0);
-                v -= n * v.dot(n).min(0.0);
-                acc -= n * acc.dot(n).min(0.0);
-                moved = v + g;
+            // In the VU0's arithmetic, rounding toward zero (`0x13DE08`–
+            // `0x13DF28`): at the courses' coordinates the place's push
+            // otherwise rounds a float step (1/128 cm) off the game's, which
+            // the spring then carries on.
+            let sunk = crate::fpu::add(l2, h).max(-10.000_001);
+            if sunk < 0.0 {
+                use crate::fpu::{dot3, scale3, sub3};
+                self.pos = sub3(self.pos, scale3(n, sunk));
+                let into = dot3(v, n);
+                if into < 0.0 {
+                    v = sub3(v, scale3(n, into));
+                }
+                let into = dot3(acc, n);
+                if into < 0.0 {
+                    acc = sub3(acc, scale3(n, into));
+                }
+                moved = crate::fpu::add3(v, g);
             }
             // Braking to a stop on gentle ground (step 6).
             if w > 0.5 && v.length_squared() < 250_027.0 && n.z > 0.8661 {
@@ -3852,11 +3864,15 @@ impl Board {
         self.ground_patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
         // The ground's velocity: its object's motion at the hit (`+0x154`).
         self.ground_vel = world.motion(hit.tri, hit.copy, hit.point);
-        let off = at - hit.point;
-        let h = off.dot(hit.outward);
+        // The height and the lateral distance in VU0's arithmetic
+        // (`0x13D750`–`0x13D7EC`): the probe point less the hit, along the
+        // hit's normal.
+        let off = crate::fpu::sub3(at, hit.point);
+        let h = crate::fpu::dot3(off, hit.outward);
         let surface = world.tris[hit.tri as usize].surface;
         self.height = h;
-        self.probe_lateral = (off - hit.outward * h).length();
+        let across = crate::fpu::sub3(off, scale3(hit.outward, h));
+        self.probe_lateral = crate::fpu::sqrt(crate::fpu::dot3(across, across));
         self.normal = hit.outward;
         self.ground_point = hit.point;
         self.set_ground_side();
