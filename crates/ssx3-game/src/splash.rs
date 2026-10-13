@@ -16,7 +16,7 @@ use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
     TextureDimension, TextureFormat, TextureSampleType, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
@@ -256,8 +256,11 @@ fn splash_pass(
     splash_pipeline: Res<SplashPipeline>,
     pipeline_cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
+    queue: Res<bevy::render::renderer::RenderQueue>,
+    mut kept: ResMut<crate::pass_buffers::PassBuffers>,
     mut ctx: RenderContext,
 ) {
+    let at = (view.entity(), 0);
     let (target, id, camera, second) = view.into_inner();
     let splash = &extracted.views[usize::from(second)];
     if splash.vertices.is_empty() {
@@ -265,7 +268,7 @@ fn splash_pass(
     }
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let device = ctx.render_device().clone();
-    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("splash_vertices"), contents: &bytes(splash.vertices.as_flattened()), usage: BufferUsages::VERTEX });
+    let vertices = kept.write(&device, &queue, at, "splash_vertices", BufferUsages::VERTEX, &bytes(splash.vertices.as_flattened()), false);
     let layout = pipeline_cache.get_bind_group_layout(&splash_pipeline.layout);
     let groups: Vec<_> = splash
         .draws

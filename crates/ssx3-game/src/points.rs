@@ -145,8 +145,10 @@ fn extract(points: Extract<Option<Res<Points>>>, art: Extract<Option<Res<PointsA
     }
 }
 
-fn points_pass(view: ViewQuery<SnowView>, points: Res<ExtractedPoints>, pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, ctx: RenderContext) {
+fn points_pass(view: ViewQuery<SnowView>, points: Res<ExtractedPoints>, pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, ctx: RenderContext) {
+    // Apart from the snowfall's, which `sprites_pass` also draws.
+    let at = (view.entity(), 1);
     let view = view.into_inner();
     let vertices = &points.vertices[usize::from(view.6)];
-    crate::snow::sprites_pass("light points", view, vertices, points.texture, &pipeline, &pipeline_cache, &images, ctx);
+    crate::snow::sprites_pass("light points", view, vertices, points.texture, &pipeline, &pipeline_cache, &images, (at, &mut kept, &queue), ctx);
 }

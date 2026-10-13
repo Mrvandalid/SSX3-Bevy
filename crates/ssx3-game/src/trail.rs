@@ -27,7 +27,7 @@ use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState, DepthStencilState,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState, DepthStencilState,
     Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
     StencilState, StoreOp, TextureDimension, TextureFormat, TextureSampleType, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
@@ -385,19 +385,20 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 type TrailView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static TrailPipelines, Option<&'static bevy::render::camera::ExtractedCamera>, &'static bevy::render::view::Msaa);
 
 #[allow(clippy::too_many_arguments)]
-fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pipeline: Res<TrailPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut texture_cache: ResMut<bevy::render::texture::TextureCache>, mut ctx: RenderContext) {
+fn trail_pass(view: ViewQuery<TrailView>, trails: Res<ExtractedTrails>, trail_pipeline: Res<TrailPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut texture_cache: ResMut<bevy::render::texture::TextureCache>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if trails.vertices.is_empty() {
         return;
     }
+    let at = (view.entity(), 0);
     let (extracted, target, depth, ids, camera, msaa) = view.into_inner();
     let get = |k: usize| pipeline_cache.get_render_pipeline(ids.0[k]);
     let (Some(clear), Some(mark), Some(punch), Some(faces), Some(fixup)) = (get(0), get(1), get(2), get(3), get(4)) else { return };
     let Some(texture) = trails.texture.and_then(|id| images.get(id)) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
-    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("trail_view"), contents: &bytes(&clip_from_world.to_cols_array()), usage: BufferUsages::UNIFORM });
-    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("trail_vertices"), contents: &bytes(trails.vertices.as_flattened()), usage: BufferUsages::VERTEX });
-    let view_group = device.create_bind_group(Some("trail_view"), &pipeline_cache.get_bind_group_layout(&trail_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let view_buffer = kept.write(&device, &queue, at, "trail_view", BufferUsages::UNIFORM, &bytes(&clip_from_world.to_cols_array()), true);
+    let vertices = kept.write(&device, &queue, at, "trail_vertices", BufferUsages::VERTEX, &bytes(trails.vertices.as_flattened()), false);
+    let view_group = kept.group(at, "trail_view", &view_buffer, || device.create_bind_group(Some("trail_view"), &pipeline_cache.get_bind_group_layout(&trail_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     // The marks' target, multisampled as the depth it's tested against,
     // and resolved for the punch to read.
     let size = target.main_texture().size();

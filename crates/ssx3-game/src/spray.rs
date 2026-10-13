@@ -22,7 +22,7 @@ use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
     TextureDimension, TextureFormat, TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
@@ -539,10 +539,11 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
-fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipeline: Res<SprayPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipeline: Res<SprayPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if spray.vertices.is_empty() {
         return;
     }
+    let at = (view.entity(), 0);
     let (extracted, target, depth, id, msaa, camera) = view.into_inner();
     let (Some(alpha), Some(additive)) = (pipeline_cache.get_render_pipeline(id.0[0]), pipeline_cache.get_render_pipeline(id.0[1])) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
@@ -551,9 +552,9 @@ fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipe
     let mut uniform = clip_from_world.to_cols_array().to_vec();
     uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 0.0, 0.0]);
     let device = ctx.render_device().clone();
-    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("spray_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
-    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("spray_vertices"), contents: &bytes(spray.vertices.as_flattened()), usage: BufferUsages::VERTEX });
-    let view_group = device.create_bind_group(Some("spray_view"), &pipeline_cache.get_bind_group_layout(&spray_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let view_buffer = kept.write(&device, &queue, at, "spray_view", BufferUsages::UNIFORM, &bytes(&uniform), true);
+    let vertices = kept.write(&device, &queue, at, "spray_vertices", BufferUsages::VERTEX, &bytes(spray.vertices.as_flattened()), false);
+    let view_group = kept.group(at, "spray_view", &view_buffer, || device.create_bind_group(Some("spray_view"), &pipeline_cache.get_bind_group_layout(&spray_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &spray_pipeline.texture_layout_msaa } else { &spray_pipeline.texture_layout });
     let groups: Vec<_> = spray
         .runs

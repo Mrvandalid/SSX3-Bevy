@@ -18,7 +18,7 @@ use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     CompareFunction, DepthBiasState, DepthStencilState, Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages,
     SpecializedRenderPipeline, SpecializedRenderPipelines, StencilState, StoreOp, TextureDimension, TextureFormat, TextureSampleType, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
@@ -248,7 +248,8 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 type SparkleView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SparklePipelineId, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
-fn sparkle_pass(view: ViewQuery<SparkleView>, sparkles: Res<ExtractedSparkles>, sparkle_pipeline: Res<SparklePipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+fn sparkle_pass(view: ViewQuery<SparkleView>, sparkles: Res<ExtractedSparkles>, sparkle_pipeline: Res<SparklePipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
+    let at = (view.entity(), 0);
     let (extracted, target, depth, id, camera, second) = view.into_inner();
     let points = &sparkles.vertices[usize::from(second)];
     if points.is_empty() {
@@ -264,9 +265,9 @@ fn sparkle_pass(view: ViewQuery<SparkleView>, sparkles: Res<ExtractedSparkles>, 
     let mut uniform = clip_from_world.to_cols_array().to_vec();
     uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, sparkle::MAX_HALF / 256.0, sparkle::SIZE / 100.0]);
     let device = ctx.render_device().clone();
-    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("sparkle_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
-    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("sparkle_vertices"), contents: &bytes(points.as_flattened()), usage: BufferUsages::VERTEX });
-    let view_group = device.create_bind_group(Some("sparkle_view"), &pipeline_cache.get_bind_group_layout(&sparkle_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let view_buffer = kept.write(&device, &queue, at, "sparkle_view", BufferUsages::UNIFORM, &bytes(&uniform), true);
+    let vertices = kept.write(&device, &queue, at, "sparkle_vertices", BufferUsages::VERTEX, &bytes(points.as_flattened()), false);
+    let view_group = kept.group(at, "sparkle_view", &view_buffer, || device.create_bind_group(Some("sparkle_view"), &pipeline_cache.get_bind_group_layout(&sparkle_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     let texture_group =
         device.create_bind_group(Some("sparkle_texture"), &pipeline_cache.get_bind_group_layout(&sparkle_pipeline.texture_layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler)));
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {

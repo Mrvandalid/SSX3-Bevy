@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat,
     TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
@@ -278,17 +278,18 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 type Layer7View = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static Layer7PipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
-fn layer7_pass(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+fn layer7_pass(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if layer7.vertices.is_empty() {
         return;
     }
+    let at = (view.entity(), 0);
     let (extracted, target, depth, id, msaa, camera) = view.into_inner();
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
-    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("layer7_view"), contents: &bytes(&clip_from_world.to_cols_array()), usage: BufferUsages::UNIFORM });
-    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("layer7_vertices"), contents: &bytes(layer7.vertices.as_flattened()), usage: BufferUsages::VERTEX });
-    let view_group = device.create_bind_group(Some("layer7_view"), &pipeline_cache.get_bind_group_layout(&layer7_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let view_buffer = kept.write(&device, &queue, at, "layer7_view", BufferUsages::UNIFORM, &bytes(&clip_from_world.to_cols_array()), true);
+    let vertices = kept.write(&device, &queue, at, "layer7_vertices", BufferUsages::VERTEX, &bytes(layer7.vertices.as_flattened()), false);
+    let view_group = kept.group(at, "layer7_view", &view_buffer, || device.create_bind_group(Some("layer7_view"), &pipeline_cache.get_bind_group_layout(&layer7_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &layer7_pipeline.texture_layout_msaa } else { &layer7_pipeline.texture_layout });
     let groups: Vec<_> = layer7
         .runs

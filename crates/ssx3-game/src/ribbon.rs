@@ -22,7 +22,7 @@ use crate::mode::RaceApp;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
     TextureDimension, TextureFormat, TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
@@ -415,18 +415,19 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 type RibbonView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static RibbonPipelines, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
 /// The records of `LAYER` (7 or 8).
-fn ribbon_pass<const LAYER: u8>(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, mut ctx: RenderContext) {
+fn ribbon_pass<const LAYER: u8>(view: ViewQuery<RibbonView>, ribbons: Res<ExtractedRibbons>, ribbon_pipeline: Res<RibbonPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if ribbons.vertices.is_empty() || !ribbons.draws.iter().any(|d| d.4 == LAYER) {
         return;
     }
+    let at = (view.entity(), u32::from(LAYER));
     let (extracted, target, depth, ids, msaa, camera, second) = view.into_inner();
     let this_view = u8::from(second);
     let (Some(alpha), Some(add)) = (pipeline_cache.get_render_pipeline(ids.0[0]), pipeline_cache.get_render_pipeline(ids.0[1])) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
-    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("ribbon_view"), contents: &bytes(&clip_from_world.to_cols_array()), usage: BufferUsages::UNIFORM });
-    let vertices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("ribbon_vertices"), contents: &bytes(ribbons.vertices.as_flattened()), usage: BufferUsages::VERTEX });
-    let view_group = device.create_bind_group(Some("ribbon_view"), &pipeline_cache.get_bind_group_layout(&ribbon_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let view_buffer = kept.write(&device, &queue, at, "ribbon_view", BufferUsages::UNIFORM, &bytes(&clip_from_world.to_cols_array()), true);
+    let vertices = kept.write(&device, &queue, at, "ribbon_vertices", BufferUsages::VERTEX, &bytes(ribbons.vertices.as_flattened()), false);
+    let view_group = kept.group(at, "ribbon_view", &view_buffer, || device.create_bind_group(Some("ribbon_view"), &pipeline_cache.get_bind_group_layout(&ribbon_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &ribbon_pipeline.texture_layout_msaa } else { &ribbon_pipeline.texture_layout });
     let groups: Vec<_> = ribbons
         .draws

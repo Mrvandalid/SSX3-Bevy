@@ -435,8 +435,11 @@ fn lens_pass(
     lens_pipeline: Res<LensPipeline>,
     pipeline_cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
+    queue: Res<bevy::render::renderer::RenderQueue>,
+    mut kept: ResMut<crate::pass_buffers::PassBuffers>,
     mut ctx: RenderContext,
 ) {
+    let at = (view.entity(), 0);
     let (extracted, target, depth, id, msaa, camera, second) = view.into_inner();
     let v = usize::from(second);
     let (vertices, reads) = (&state.vertices[v], &state.reads[v]);
@@ -454,14 +457,14 @@ fn lens_pass(
         Some(r) => [r.physical_position.x as f32, r.physical_position.y as f32, r.physical_size.x as f32, r.physical_size.y as f32],
         None => [0.0; 4],
     });
-    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("lens_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
+    let view_buffer = kept.write(&device, &queue, at, "lens_view", BufferUsages::UNIFORM, &bytes(&uniform), true);
     let multisampled = msaa.samples() > 1;
     if !vertices.is_empty()
         && let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0)
         && let Some(ids) = state.textures
         && let Some(t) = ids.iter().map(|&id| images.get(id)).collect::<Option<Vec<_>>>()
     {
-        let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("lens_vertices"), contents: &bytes(vertices.as_flattened()), usage: BufferUsages::VERTEX });
+        let buffer = kept.write(&device, &queue, at, "lens_vertices", BufferUsages::VERTEX, &bytes(vertices.as_flattened()), false);
         let view_group = device.create_bind_group(Some("lens_view"), &pipeline_cache.get_bind_group_layout(&lens_pipeline.view_layout), &BindGroupEntries::sequential((view_buffer.as_entire_binding(), vis_buffer.as_entire_binding())));
         let layout = if multisampled { &lens_pipeline.texture_layout_msaa } else { &lens_pipeline.texture_layout };
         let texture_group = device.create_bind_group(
@@ -481,7 +484,7 @@ fn lens_pass(
     if reads.is_empty() {
         return;
     }
-    let read_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("lens_reads"), contents: &bytes(reads.as_flattened()), usage: BufferUsages::STORAGE });
+    let read_buffer = kept.write(&device, &queue, at, "lens_reads", BufferUsages::STORAGE, &bytes(reads.as_flattened()), true);
     let layout = if multisampled { &lens_pipeline.read_layout_msaa } else { &lens_pipeline.read_layout };
     let group = device.create_bind_group(
         Some("lens_read"),

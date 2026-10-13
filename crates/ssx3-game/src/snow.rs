@@ -16,7 +16,7 @@ use crate::mode::RaceCommands;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     Extent3d, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
     TextureDimension, TextureFormat, TextureSampleType, TextureUsages, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
@@ -291,10 +291,11 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 pub(crate) type SnowView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SnowPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
-fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, ctx: RenderContext) {
+fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline: Res<SnowPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, ctx: RenderContext) {
+    let at = (view.entity(), 0);
     let second = view.into_inner();
     let vertices = &snow.vertices[usize::from(second.6)];
-    sprites_pass("snowfall", second, vertices, snow.texture, &snow_pipeline, &pipeline_cache, &images, ctx);
+    sprites_pass("snowfall", second, vertices, snow.texture, &snow_pipeline, &pipeline_cache, &images, (at, &mut kept, &queue), ctx);
 }
 
 /// Draws `vertices` (sprites facing the screen, as the snow's) with
@@ -309,6 +310,7 @@ pub(crate) fn sprites_pass(
     snow_pipeline: &SnowPipeline,
     pipeline_cache: &PipelineCache,
     images: &RenderAssets<GpuImage>,
+    (at, kept, queue): (crate::pass_buffers::At, &mut crate::pass_buffers::PassBuffers, &bevy::render::renderer::RenderQueue),
     mut ctx: RenderContext,
 ) {
     if vertices.is_empty() {
@@ -322,9 +324,9 @@ pub(crate) fn sprites_pass(
     let mut uniform = clip_from_world.to_cols_array().to_vec();
     uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 0.0, 0.0]);
     let device = ctx.render_device().clone();
-    let view_buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("snow_view"), contents: &bytes(&uniform), usage: BufferUsages::UNIFORM });
-    let buffer = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("snow_vertices"), contents: &bytes(vertices.as_flattened()), usage: BufferUsages::VERTEX });
-    let view_group = device.create_bind_group(Some("snow_view"), &pipeline_cache.get_bind_group_layout(&snow_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding()));
+    let view_buffer = kept.write(&device, &queue, at, "snow_view", BufferUsages::UNIFORM, &bytes(&uniform), true);
+    let buffer = kept.write(&device, &queue, at, "snow_vertices", BufferUsages::VERTEX, &bytes(vertices.as_flattened()), false);
+    let view_group = kept.group(at, "snow_view", &view_buffer, || device.create_bind_group(Some("snow_view"), &pipeline_cache.get_bind_group_layout(&snow_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     let layout = if msaa.samples() > 1 { &snow_pipeline.texture_layout_msaa } else { &snow_pipeline.texture_layout };
     let texture_group = device.create_bind_group(Some("snow_texture"), &pipeline_cache.get_bind_group_layout(layout), &BindGroupEntries::sequential((&texture.texture_view, &texture.sampler, depth.view())));
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some(label), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
