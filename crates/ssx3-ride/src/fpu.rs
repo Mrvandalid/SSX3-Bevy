@@ -51,10 +51,12 @@ pub fn from_u32(v: u32) -> f32 {
 }
 
 /// `v` through a pad's 6-bit field as the EE packs it: (int)(v × 31), cut
-/// toward zero, its low six bits, read back signed / 31.
+/// toward zero, its low six bits, read back signed × 1/31 (`gp−0x75F4`, as
+/// `state_ride_input` reads its fields, `0x131620`), so a full field is
+/// 0.99999994, not 1.
 pub fn pad_field(v: f32) -> f32 {
     let field = (mul(v, 31.0) as i32) & 0x3F;
-    (if field >= 32 { field - 64 } else { field }) as f32 / 31.0
+    mul((if field >= 32 { field - 64 } else { field }) as f32, 0.032_258_064)
 }
 
 /// The game's atan (`math_atan`, `0x31BCF0`), a series rather than the

@@ -73,9 +73,10 @@ impl Default for Tuning {
 /// An analogue control as the states read it: every controller writes it
 /// into a 6-bit field of the pad words as (int)(v × 31), cut toward zero
 /// (the player's `player_make_input`, `0x127998`; the AI's alike, as
-/// `ai_strategy_cruise`), and the states take the field / 31.
+/// `ai_strategy_cruise`), and the states take the field × 1/31 in the EE's
+/// arithmetic ([`crate::fpu::pad_field`]).
 pub fn pad_field(v: f32) -> f32 {
-    (v * 31.0) as i32 as f32 / 31.0
+    crate::fpu::pad_field(v)
 }
 
 
