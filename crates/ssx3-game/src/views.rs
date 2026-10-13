@@ -198,7 +198,7 @@ fn place_views(
     mut commands: Commands,
     fixed: Res<Time<Fixed>>,
     ride: Option<Res<crate::ride::Ride>>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    frame: Res<crate::present::Frame>,
     mut images: ResMut<Assets<Image>>,
     mut main: Query<&mut Camera, (MainView, Without<crate::inspect::InspectCam>)>,
     mut second: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &RenderTarget), (With<SecondView>, Without<crate::inspect::InspectCam>)>,
@@ -206,11 +206,11 @@ fn place_views(
     screen: Res<crate::screen::Screen>,
 ) {
     let two = ride.as_ref().and_then(|r| r.second.as_ref()).is_some_and(|s| s.views == 2);
-    let size = windows.single().map(|w| w.physical_size()).unwrap_or(UVec2::new(1600, 900));
     // The display the screen mode is for, fitted in the window
-    // (`crate::screen`): the views share it.
+    // (`crate::screen`), or the render scale's picture of it
+    // (`crate::present`): the views share it.
     let display = screen.display;
-    let (at, whole) = display.rect(size);
+    let (at, whole) = (frame.at, frame.rect);
     let half = UVec2::new((whole.x / 2).max(1), whole.y.max(1));
     if ride.is_some() {
         for mut c in &mut main {

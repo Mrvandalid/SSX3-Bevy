@@ -2,7 +2,7 @@
 
 The player's settings: the display settings and the mods to switch on. Display settings sit outside the port's rule ([AGENTS.md](../AGENTS.md), *Display settings*): they change how sharply and smoothly the game's state is shown, never the state. Mods are the rule's one exception ([mods.md](mods.md)). With no file (and no `--mod`), the run is the game with the port's display defaults.
 
-Code: `crates/ssx3-game/src/settings.rs` (the file), `display.rs` (the display settings and applying them).
+Code: `crates/ssx3-game/src/settings.rs` (the file), `display.rs` (the display settings and applying them), `present.rs` (the render scale).
 
 ## Where it is
 
@@ -32,7 +32,7 @@ width = 1600             # the window's size in windowed mode
 height = 900
 vsync = true
 fps_cap = 0              # pictures a second at most; 0 = no cap
-render_scale = 1.0       # 1.0 = the window's resolution, or "authentic"
+render_scale = 1.0       # 1.0 = the window's resolution, 0.25-4.0, or "authentic"
 authentic_rate = false   # one picture per 50 Hz frame, as the game draws
 ```
 
@@ -43,7 +43,7 @@ authentic_rate = false   # one picture per 50 Hz frame, as the game draws
 | `display.width`, `display.height` | 320–16384 | 1600 × 900 | `--window-size WxH` | live (windowed) |
 | `display.vsync` | `true`, `false` | `true` (Bevy's `Fifo`, as before) | `--vsync on\|off` | live |
 | `display.fps_cap` | 0 (none) or 10–1000 (also `"none"`) | 0 | `--fps-cap N\|none` | live |
-| `display.render_scale` | 0.25–4.0, `"native"` (1.0) or `"authentic"` | 1.0 | `--render-scale` | restart; **not drawn yet** (below) |
+| `display.render_scale` | 0.25–4.0, `"native"` (1.0) or `"authentic"` | 1.0 | `--render-scale` | live ([below](#the-render-scale)) |
 | `display.authentic_rate` | `true`, `false` | `false` | `--authentic-rate on\|off` | live |
 
 - **Bad entries:** an unknown key, a value of the wrong type or out of range, or an unknown mod name is warned about on stderr (`warning: settings <path>: …`) and left at its default; a file that isn't TOML is warned about and read as the defaults. Nothing in the file stops the game from starting.
@@ -69,7 +69,7 @@ The mouse works too: a click on a tab, a row (as Cross), its `<` or `>`, or Clos
 
 **While it's open** the keyboard, the mouse and the pads are its alone: the game sees nothing pressed (the keyboard's and the mouse's `ButtonInput`, every `Gamepad`'s buttons and sticks, the Pro Controller's report), and a key or button still held as it closes stays hidden until let go, so the press that closes it never reaches the game. A race underneath takes the game's own pause, as Start would (`hud.rs`, `pause`: the pause menu opens and the sound pauses), wherever the game allows a pause; where it doesn't (the countdown, a cinematic that can't be paused, the results) and in the front end, the game runs on without input, and its pause comes as soon as it may. Closing the overlay ends the pause it took the way the player would, by the pause menu's Back (Triangle; `hud.rs`, `pause`, presses it each tick until the menu, done with its transition in, takes it), so the menu, the game-state word and the sound end as the game's do; a pause the player took before opening the overlay stays. A `--trace` replay isn't paused (the replay is the trace's), only its keys held; nor is a race under `--overlay`'s overlay, open from the start for pictures of it over the game.
 
-**Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (1.0 only; 0.5, 2.0 and authentic say "not yet"), the authentic 50 Hz rate. All but the render scale apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
+**Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate. All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
 
 **Mods tab:** *Original game (all mods off)*, then the packs, then the mods, each with its summary and kind. A pack's switch turns all its mods on or off; the file keeps a pack held whole by its name (`model::canonical`). Presentation mods apply at once (their seams read the run's mods each frame: the HUD's draw, the boot movies' skip); gameplay mods apply from the next race (the race's constants are made as it's set up). A `--trace` run can't switch a gameplay mod on; a mod `--mod` named is on for the run whatever the file says (shown fixed). The window's title and the race's top-right label follow.
 
@@ -83,6 +83,14 @@ SSX3_OVERLAY_KEYS=20:open,30:tab,35:down,40:confirm,50:close ssx3-game --fronten
 
 **Drawing.** Its own `Camera2d` (order 2000, after the screen's mask at 1000, on render layer 30, active only while open) with the root node targeted at it; the camera is `Hdr` so its picture is its own (cleared to transparent and alpha-blended over the window: sharing the game's cameras' picture, the front end's mask camera went on showing the overlay's last picture after it closed, and the dim was drawn again each frame over the last until the game went black behind it). The UI's blending leaves that picture premultiplied, so it goes onto the window with premultiplied blending. The panel is opaque: at 0.97 the race showed through it faintly, which the black behind it had hidden before; the dim is half. The mask camera is marked `IsDefaultUiCamera` so the game's UI stays on it. Sizes are in `vmin`, so it scales with the window. Bevy's default font: the game's fonts are bitmaps the HUD draws itself.
 
-## Not done yet
+## The render scale
 
-- **Render scale.** Only 1.0 is drawn. Another scale needs the 3D cameras to draw into an image of that size, upscaled onto the window; `authentic` the game's 512 × 512 frame, HUD included, upscaled with nearest filtering. The value is kept and saved, and a run warns that it isn't drawn (`display.rs`, `RenderScale`).
+What the game draws in its frame (the 3D, every pass on it, the riders and effects, the letterbox, the HUD, the front end, the loading screens) is drawn at the scale's resolution and then put on the display's place in the window (`crates/ssx3-game/src/present.rs`). The window's black bars, the mods label and the settings overlay stay at the window's resolution.
+
+| Value | Drawn into | Shown with |
+|---|---|---|
+| `1.0` (default) | the window itself, as before: no extra image, no copy | — |
+| another number (0.5, 0.75, 1.5, 2.0, …) | an image the display's size in the window × the scale (at most 8192 a side) | linear filtering (above 1.0, supersampling: smoother edges) |
+| `authentic` | the PS2's frame buffer: 512 wide, 512 high (mode 1's band of it, 384), stretched onto the display's 4:3 or 16:9 | nearest texel: the game's pixels, blocky |
+
+Every camera of the game's on the window (order below 999) is moved onto one image (`present::Frame`) and shares it as it shared the window: the views' viewports, the second player's view and the 640 × 480 spaces are set in the image's pixels, and a camera of the port's own (order 999, before the screen's mask) draws the image opaque over the display's place. The 3D projections take the aspect as shown when the image's pixels aren't square (`projection::Clipped::pixel_aspect`: 512 × 512 shown at 4:3). The scale is read each frame: a change in the overlay shows at once, and a resized window gets a new image the same frame. The viewers (`--follow`, `--anim`) are scaled too, over the whole window.

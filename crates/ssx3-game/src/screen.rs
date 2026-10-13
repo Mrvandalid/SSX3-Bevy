@@ -81,8 +81,19 @@ impl Display {
     /// the window's scales) puts on the frame, as the display shows it:
     /// x by the display's stretch of the frame's width (4/3 on a 16:9
     /// set) and y by its zoom of the frame's height (mode 1's 4/3).
+    ///
+    /// The stretch is the mode's own display's, whatever shape this one
+    /// has: the `fill-window` mod's display (the window's shape) keeps the
+    /// mode's scales on a wider or narrower view, so it shows more or less
+    /// at the sides at the mode's vertical angle (Hor+).
     pub fn scales(&self, window: &ScreenWindow) -> [f32; 2] {
-        [window.scale[0] * (self.aspect * 0.75), window.scale[1] / self.height]
+        [window.scale[0] * (Display::of_mode(self.mode).aspect * 0.75), window.scale[1] / self.height]
+    }
+
+    /// The `fill-window` mod's display (`docs/mods.md`): this one at the
+    /// window's shape (`size`, physical pixels), filling it.
+    pub fn filling(self, size: UVec2) -> Display {
+        Display { aspect: size.x.max(1) as f32 / size.y.max(1) as f32, ..self }
     }
 }
 
@@ -121,9 +132,27 @@ pub fn window_now(options: u32, ride: Option<&crate::ride::Ride>, movie: Option<
 /// Each frame after the race's ticks: the display from the options word as
 /// it is now (the options' screens change it at once, as `0x228C50` sets
 /// the mode), the window from the screen mode and the letterbox.
-fn update_screen(career: Option<Res<crate::save::Career>>, ride: Option<Res<crate::ride::Ride>>, movie: Option<Res<crate::nis::NisMovie>>, mut screen: ResMut<Screen>) {
+///
+/// The `fill-window` mod's seam (`docs/mods.md`): the display at the
+/// window's shape ([`Display::filling`]), so the views, the HUD's space and
+/// the front end's fill the window with no bars.
+#[allow(clippy::too_many_arguments)]
+fn update_screen(
+    career: Option<Res<crate::save::Career>>,
+    ride: Option<Res<crate::ride::Ride>>,
+    movie: Option<Res<crate::nis::NisMovie>>,
+    args: Res<crate::Args>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut screen: ResMut<Screen>,
+) {
     let options = career.map_or(ssx3_hud::draw::OPTIONS_START, |c| c.options);
-    let now = Screen { display: Display::of_options(options), window: window_now(options, ride.as_deref(), movie.as_deref()) };
+    let mut display = Display::of_options(options);
+    if crate::mods::on(&args, crate::mods::Mod::FillWindow)
+        && let Ok(w) = windows.single()
+    {
+        display = display.filling(w.physical_size());
+    }
+    let now = Screen { display, window: window_now(options, ride.as_deref(), movie.as_deref()) };
     if (screen.display, screen.window) != (now.display, now.window) {
         *screen = now;
     }
@@ -140,10 +169,11 @@ pub fn set_viewport(camera: &mut Camera, want: Option<Viewport>) {
 /// A 2D camera's 640 × 480 space over the display fitted in the window
 /// (`render_set_ortho`, `0x376F98`, maps it onto the viewport, which the
 /// screen window clips: in mode 1 the band the display zooms, so the space
-/// spans the display): the front end, the loading screens.
-pub fn fit_2d(window: &Window, display: &Display, camera: &mut Camera, projection: &mut Projection) {
-    let (at, size) = display.rect(window.physical_size());
-    set_viewport(camera, Some(Viewport { physical_position: at, physical_size: size, ..default() }));
+/// spans the display): the front end, the loading screens. The display's
+/// place is the game's picture's ([`crate::present::Frame`]: in the window,
+/// or all of the render scale's picture).
+pub fn fit_2d(frame: &crate::present::Frame, camera: &mut Camera, projection: &mut Projection) {
+    set_viewport(camera, Some(frame.viewport()));
     set_fixed(projection, 640.0, 480.0);
 }
 
@@ -151,15 +181,14 @@ pub fn fit_2d(window: &Window, display: &Display, camera: &mut Camera, projectio
 /// through the screen window itself, `ssx3_hud::draw::window_quad`), the
 /// part of it the display shows over the display (mode 1's band, 360
 /// high).
-pub fn fit_frame(window: &Window, display: &Display, camera: &mut Camera, projection: &mut Projection) {
-    let (at, size) = display.rect(window.physical_size());
-    set_viewport(camera, Some(Viewport { physical_position: at, physical_size: size, ..default() }));
+pub fn fit_frame(frame: &crate::present::Frame, display: &Display, camera: &mut Camera, projection: &mut Projection) {
+    set_viewport(camera, Some(frame.viewport()));
     set_fixed(projection, 640.0, 480.0 * display.height);
 }
 
 /// An orthographic projection's space `width` × `height` over its view,
 /// set only when it changes.
-fn set_fixed(projection: &mut Projection, width: f32, height: f32) {
+pub(crate) fn set_fixed(projection: &mut Projection, width: f32, height: f32) {
     if let Projection::Orthographic(o) = projection
         && !matches!(o.scaling_mode, ScalingMode::Fixed { width: w, height: h } if w == width && h == height)
     {
@@ -182,7 +211,7 @@ impl Plugin for ScreenPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Screen>()
             .add_systems(Startup, spawn_mask)
-            .add_systems(RunFixedMainLoop, update_screen.in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop))
+            .add_systems(RunFixedMainLoop, update_screen.in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop).before(crate::present::update_frame))
             .add_systems(PostUpdate, place_mask.before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -207,6 +236,17 @@ fn spawn_mask(mut commands: Commands) {
     }
 }
 
+/// Whether the game's picture is shown on its display (the front end, the
+/// loading screens, a race; not the viewers, which fill the window).
+pub fn shows_display(state: Option<&State<crate::mode::AppState>>, ride: bool) -> bool {
+    use crate::mode::AppState;
+    match state.map(|s| *s.get()) {
+        Some(AppState::FrontEnd | AppState::Loading) => true,
+        Some(AppState::Race) => ride,
+        _ => false,
+    }
+}
+
 /// The mask on while the game's picture is shown (the front end, the
 /// loading screens, a race; not the viewers), its pieces around the
 /// display in the window's pixels.
@@ -219,12 +259,7 @@ fn place_mask(
     mut cameras: Query<(&mut Camera, &mut Projection), With<MaskCamera>>,
     mut pieces: Query<(&MaskPiece, &mut Sprite, &mut Transform)>,
 ) {
-    use crate::mode::AppState;
-    let on = match state.as_deref().map(|s| *s.get()) {
-        Some(AppState::FrontEnd | AppState::Loading) => true,
-        Some(AppState::Race) => ride.is_some(),
-        _ => false,
-    };
+    let on = shows_display(state.as_deref(), ride.is_some());
     let Ok(window) = windows.single() else { return };
     let size = window.physical_size().max(UVec2::ONE);
     for (mut c, mut p) in &mut cameras {
@@ -283,6 +318,21 @@ mod tests {
         assert_eq!(d.window(&l.window(1)), (0.0, 1.0));
         let s = d.scales(&l.window(1));
         assert!((s[0] - 1.0).abs() < 1e-6 && (s[1] - 0.84).abs() < 1e-6, "{s:?}");
+    }
+
+    /// The `fill-window` mod's display: the whole window, the mode's
+    /// scales kept (Hor+: the view's vertical angle the mode's, wider).
+    #[test]
+    fn filling_the_window() {
+        let size = UVec2::new(2560, 1080);
+        for mode in 0..3 {
+            let d = Display::of_mode(mode);
+            let f = d.filling(size);
+            assert_eq!(f.rect(size), (UVec2::ZERO, size));
+            let w = ScreenWindow::of_mode(mode);
+            assert_eq!(f.scales(&w), d.scales(&w));
+            assert_eq!((f.top, f.height), (d.top, d.height));
+        }
     }
 
     #[test]

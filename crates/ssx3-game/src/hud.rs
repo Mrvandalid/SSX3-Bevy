@@ -45,10 +45,9 @@ struct HudCamera;
 
 /// The frame's 640 × 480 space over the display the screen mode is for
 /// (`crate::screen::fit_frame`).
-fn fit(windows: Query<&Window, With<bevy::window::PrimaryWindow>>, screen: Res<crate::screen::Screen>, mut cameras: Query<(&mut Camera, &mut Projection), With<HudCamera>>) {
-    let Ok(window) = windows.single() else { return };
+fn fit(frame: Res<crate::present::Frame>, screen: Res<crate::screen::Screen>, mut cameras: Query<(&mut Camera, &mut Projection), With<HudCamera>>) {
     for (mut c, mut p) in &mut cameras {
-        crate::screen::fit_frame(window, &screen.display, &mut c, &mut p);
+        crate::screen::fit_frame(&frame, &screen.display, &mut c, &mut p);
     }
 }
 

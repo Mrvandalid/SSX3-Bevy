@@ -322,7 +322,7 @@ fn run(
     mut hints: ResMut<Hints>,
     career: Res<crate::save::Career>,
     mut images: ResMut<Assets<Image>>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    frame: Res<crate::present::Frame>,
     mut projections: Query<(&mut Camera, &mut Projection)>,
     (mut sprites, mut shapes, mut meshes, mut materials): (Sprites, Shapes, ResMut<Assets<Mesh>>, ResMut<Assets<ColorMaterial>>),
 ) {
@@ -415,10 +415,8 @@ fn run(
     }
     // The draw: the indicator (`0x232758`, `0x2327E0`), or the screen unless
     // at the fade's full black (`0x233268`, `0x2338D0`).
-    if let Ok(window) = windows.single()
-        && let Some((mut c, mut p)) = loading.camera.and_then(|c| projections.get_mut(c).ok())
-    {
-        crate::screen::fit_2d(window, &crate::screen::Display::of_options(career.options), &mut c, &mut p);
+    if let Some((mut c, mut p)) = loading.camera.and_then(|c| projections.get_mut(c).ok()) {
+        crate::screen::fit_2d(&frame, &mut c, &mut p);
     }
     let mut out = ui::Output::default();
     if loading.mode == Mode::Screen

@@ -178,7 +178,7 @@ impl Settings {
              vsync = {}\n\
              # Pictures a second at most; 0 for no cap. The logic ticks at 60 Hz whatever.\n\
              fps_cap = {}\n\
-             # 1.0 = the window's resolution, or \"authentic\" (the game's 512 x 512 frame). Needs a restart.\n\
+             # 1.0 = the window's resolution, or \"authentic\" (the game's 512 x 512 frame, unfiltered); 0.25-4.0.\n\
              render_scale = {}\n\
              # The game's picture rate: one picture per 50 Hz frame.\n\
              authentic_rate = {}\n",

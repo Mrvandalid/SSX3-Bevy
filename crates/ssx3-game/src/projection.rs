@@ -22,6 +22,12 @@ pub struct Clipped {
     pub near: f32,
     pub far: f32,
     pub scale: [f32; 2],
+    /// The shape of the target's pixels as shown (width over height): 1
+    /// drawn straight into the window, else the render scale's picture
+    /// stretched onto the display (`crate::present`: the authentic 512 ×
+    /// 512 frame on a 4:3 or 16:9 display). The aspect ratio is the
+    /// viewport's as shown, its pixels' shape times their count.
+    pub pixel_aspect: f32,
 }
 
 impl Clipped {
@@ -47,7 +53,7 @@ impl CameraProjection for Clipped {
 
     fn update(&mut self, width: f32, height: f32) {
         if width > 0.0 && height > 0.0 {
-            self.aspect_ratio = width / height;
+            self.aspect_ratio = width / height * self.pixel_aspect;
         }
     }
 
@@ -65,7 +71,7 @@ impl CameraProjection for Clipped {
 /// `far` metres ([`crate::flycam::ViewerFar`]), clipped there and the meshes
 /// wholly beyond it culled.
 pub fn viewer(far: f32) -> Projection {
-    Projection::custom(Clipped { fov: std::f32::consts::FRAC_PI_4, aspect_ratio: 1.0, near: 0.2, far, scale: [1.0; 2] })
+    Projection::custom(Clipped { fov: std::f32::consts::FRAC_PI_4, aspect_ratio: 1.0, near: 0.2, far, scale: [1.0; 2], pixel_aspect: 1.0 })
 }
 
 /// The window's scales on `projection` (1 and 1 for any but [`Clipped`]).
@@ -90,6 +96,22 @@ pub fn set_scale(projection: &mut Projection, scale: [f32; 2]) {
 /// `--at`, or one `riding`), else the whole mountain.
 pub fn viewer_far(args: &crate::Args, riding: bool) -> f32 {
     args.far.unwrap_or(if args.follow.is_some() || args.at.is_some() || riding { ssx3_ride::camera::ONE_PLAYER.far / 100.0 } else { 40_000.0 })
+}
+
+/// Puts the target's pixel shape on `projection` (a [`Clipped`] one,
+/// [`Clipped::pixel_aspect`]), marking it changed (so Bevy takes the aspect
+/// again) only when it changes.
+pub fn set_pixel_aspect(projection: &mut bevy::prelude::Mut<Projection>, pixel_aspect: f32) {
+    let now = match &**projection {
+        Projection::Custom(c) => c.get::<Clipped>().map(|p| p.pixel_aspect),
+        _ => None,
+    };
+    if now.is_some_and(|p| p != pixel_aspect)
+        && let Projection::Custom(c) = &mut **projection
+        && let Some(p) = c.get_mut::<Clipped>()
+    {
+        p.pixel_aspect = pixel_aspect;
+    }
 }
 
 /// The vertical field of view and aspect ratio of either.
@@ -120,7 +142,7 @@ pub fn set(projection: &mut Projection, fov: f32, near: f32, far: f32) {
         return;
     }
     let aspect_ratio = fov_aspect(projection).map_or(1.0, |(_, a)| a);
-    *projection = Projection::custom(Clipped { fov, aspect_ratio, near, far, scale: [1.0; 2] });
+    *projection = Projection::custom(Clipped { fov, aspect_ratio, near, far, scale: [1.0; 2], pixel_aspect: 1.0 });
 }
 
 /// Leaves out the world's models and terrain wholly past the camera's far
@@ -200,7 +222,7 @@ mod tests {
     /// above w.
     #[test]
     fn clip_depth_at_the_planes() {
-        let p = Clipped { fov: 1.0, aspect_ratio: 4.0 / 3.0, near: 0.3, far: 300.0, scale: [1.0; 2] };
+        let p = Clipped { fov: 1.0, aspect_ratio: 4.0 / 3.0, near: 0.3, far: 300.0, scale: [1.0; 2], pixel_aspect: 1.0 };
         let m = p.get_clip_from_view();
         let at = |d: f32| m * Vec4::new(0.0, 0.0, -d, 1.0);
         assert!(at(299.0).z > 0.0 && at(301.0).z < 0.0);

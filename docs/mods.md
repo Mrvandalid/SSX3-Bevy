@@ -30,6 +30,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 |---|---|---|---|
 | `no-hud` | presentation | The race HUD isn't drawn (the clock, the place, the meter, the trick names); the menus and the screens before and after the race still show. For clean pictures of the riders and their effects. | `ssx3-game` `hud.rs`, `draw` |
 | `skip-movies` | presentation | Start or Cross skips every boot movie, the EA logo and THX as well as the intro (the game lets only the intro be skipped). | `ssx3-game` `frontend.rs`, `tick`: `Boot::skip_any` |
+| `fill-window` | presentation | The picture fills the whole window whatever its shape and the Widescreen option, with no black bars: the 3D view widened (or narrowed) at the mode's vertical angle (Hor+; the mode's projection scales kept), the HUD's and the front end's 640 × 480 stretched across the window, as the widescreen modes stretch it; the cinematics' letterbox as the mode makes it. | `ssx3-game` `screen.rs`, `update_screen`: `Display::filling` |
 | `low-gravity` | gameplay | Half the gravity in the air, rising and falling alike: longer, higher jumps. | `ssx3_mods::ModSet::tuning`, used by `ride.rs`'s `setup` |
 
 ## Packs
@@ -39,6 +40,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | Pack | Members | What it is for |
 |---|---|---|
 | `qol` | `skip-movies` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
+| `res` | `fill-window` | Resolution: the picture made for any window and display. Presentation mods only. |
 
 ## Where the code goes
 
@@ -52,6 +54,7 @@ Seams so far:
 | The board's constants as the race is made | `ride.rs`, `setup`: `Race::new(…, args.mods.tuning(), …)` | `low-gravity` |
 | The race HUD's draw | `hud.rs`, `draw` | `no-hud` |
 | The boot movies' skip | `frontend.rs`, `tick`: `Boot::skip_any`, read by `Boot::tick` | `skip-movies` |
+| The display's shape in the window | `screen.rs`, `update_screen`: `Display::filling` | `fill-window` |
 
 ## Adding a mod
 
@@ -68,7 +71,6 @@ Rules:
 
 ## Ideas, not yet made
 
-- **4:3 or widescreen.** The port draws at the window's shape while the game's picture is 4:3 ([deviations.md](deviations.md), *Screen and world effects*). The faithful fix is a 4:3 view, and widescreen could then be a presentation mod.
 - **The constants from a file.** A gameplay mod reading a `Tuning` (and `TrickTuning`) from a file, for physics experiments without a rebuild.
 - **Hooks in the race.** Some gameplay mods will need logic, not constants: a few named hooks in `ssx3-ride` (a rules struct whose default is the game's), added when such a mod needs one.
 - **Asset overlays.** A `mods/` folder whose files (textures, models, sounds, music) take precedence over `extracted/`, for content mods. The formats are in [formats/](formats/). Mod assets are distributed apart from the repository, like the disc's.

@@ -121,6 +121,7 @@ mod screen;
 mod shadow;
 mod sky;
 mod points;
+mod present;
 mod snow;
 mod splash;
 mod sparkle;
@@ -395,7 +396,7 @@ fn main() -> AppExit {
         .insert_resource(settings)
         .add_plugins(display::DisplayPlugin)
         .init_resource::<rand_clock::RandClock>()
-        .add_plugins((mode::ModePlugin, frontend::FrontendPlugin, loadscreen::LoadScreenPlugin, movie::MoviePlugin, screen::ScreenPlugin))
+        .add_plugins((mode::ModePlugin, frontend::FrontendPlugin, loadscreen::LoadScreenPlugin, movie::MoviePlugin, screen::ScreenPlugin, present::PresentPlugin))
         .add_plugins((gs::GsPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin, save::SavePlugin, wipe::WipePlugin))
         .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
         .add_plugins(points::PointsPlugin)

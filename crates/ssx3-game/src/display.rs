@@ -10,8 +10,8 @@
 //! (`crate::settings`), with the command line's flags over it
 //! ([`Overrides`]). [`apply`] puts them on the window at run time, for the
 //! settings overlay: the window's mode and size, vsync and the cap take
-//! effect at once; the render scale needs a restart (and isn't drawn yet:
-//! see [`RenderScale`]).
+//! effect at once; the render scale ([`RenderScale`], drawn by
+//! `crate::present`) follows the settings each frame.
 
 use std::time::{Duration, Instant};
 
@@ -53,14 +53,12 @@ impl WindowKind {
     }
 }
 
-/// The resolution the 3D picture is drawn at.
-///
-/// TODO: only `Scale(1.0)` (the window's native resolution, today's
-/// drawing) is drawn yet. Another scale needs the cameras to draw into an
-/// image of that size, upscaled onto the window; `Authentic` the game's
-/// 512 × 512 frame (the HUD with it) upscaled with nearest filtering. Both
-/// are kept in the file and warned about at start-up until then, and both
-/// will take a restart.
+/// The resolution the game's picture (the 3D, its passes, the HUD, the
+/// front end) is drawn at, then put on the display's place in the window
+/// (`crate::present`): `Scale(1.0)` straight into the window; another scale
+/// into an image that much larger or smaller, filtered linearly;
+/// `Authentic` into the game's 512 × 512 frame, by nearest texel. It
+/// applies at once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RenderScale {
     /// A fraction of the window's resolution (1.0 = native).
@@ -265,7 +263,7 @@ pub struct DisplayPlugin;
 impl Plugin for DisplayPlugin {
     fn build(&self, app: &mut App) {
         let d = app.world().get_resource::<crate::settings::Settings>().map(|s| s.effective()).unwrap_or_default();
-        app.insert_resource(FrameCap::new(d.frame_cap())).add_systems(Startup, warn_unapplied).add_systems(Last, cap_frames)
+        app.insert_resource(FrameCap::new(d.frame_cap())).add_systems(Last, cap_frames)
             .add_systems(PostUpdate, follow_window_size.before(bevy::camera::CameraUpdateSystems));
     }
 }
@@ -297,7 +295,7 @@ fn follow_window_size(windows: Query<(Entity, &Window)>, primary: Query<Entity, 
 /// Puts `d` on the window and the cap, at run time (the settings overlay,
 /// `crate::overlay`).
 /// The window's mode and size, vsync and the cap change at once; the
-/// render scale takes a restart.
+/// render scale is read each frame (`crate::present`).
 pub fn apply(d: &Display, window: &mut Window, cap: &mut FrameCap) {
     let mode = d.window.mode();
     if window.mode != mode {
@@ -320,14 +318,6 @@ pub fn apply(d: &Display, window: &mut Window, cap: &mut FrameCap) {
 pub fn apply_primary(d: &Display, windows: &mut Query<&mut Window, With<PrimaryWindow>>, cap: &mut FrameCap) {
     if let Ok(mut w) = windows.single_mut() {
         apply(d, &mut w, cap);
-    }
-}
-
-fn warn_unapplied(settings: Option<Res<crate::settings::Settings>>) {
-    let Some(s) = settings else { return };
-    let d = s.effective();
-    if !d.render_scale.is_native() {
-        warn!("render scale {:?} isn't drawn yet: the picture stays at the window's resolution (display.rs, RenderScale)", d.render_scale);
     }
 }
 

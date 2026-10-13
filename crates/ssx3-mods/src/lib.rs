@@ -41,11 +41,16 @@ pub enum Mod {
     /// Every boot movie may be skipped (the EA logo and THX too, which the
     /// game plays to the end; it lets only the intro be skipped).
     SkipMovies,
+    /// The 3D fills the whole window whatever its shape and the Widescreen
+    /// option, the view widened or narrowed at the mode's vertical angle
+    /// (Hor+), with no black bars; the HUD's 640 × 480 stretched across it,
+    /// as the widescreen modes stretch it.
+    FillWindow,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 3] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies];
+    pub const ALL: [Mod; 4] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -53,6 +58,7 @@ impl Mod {
             Mod::NoHud => "no-hud",
             Mod::LowGravity => "low-gravity",
             Mod::SkipMovies => "skip-movies",
+            Mod::FillWindow => "fill-window",
         }
     }
 
@@ -62,6 +68,7 @@ impl Mod {
             Mod::NoHud => "the race HUD hidden (menus still shown), for clean pictures",
             Mod::LowGravity => "half the gravity in the air: longer, higher jumps",
             Mod::SkipMovies => "every boot movie skippable (the game lets only the intro be skipped)",
+            Mod::FillWindow => "the picture fills the window, any shape, no bars (Hor+); the HUD stretched across",
         }
     }
 
@@ -70,6 +77,7 @@ impl Mod {
             Mod::NoHud => Kind::Presentation,
             Mod::LowGravity => Kind::Gameplay,
             Mod::SkipMovies => Kind::Presentation,
+            Mod::FillWindow => Kind::Presentation,
         }
     }
 
@@ -87,6 +95,8 @@ impl Mod {
 pub enum Pack {
     /// Quality of life: conveniences that leave the riding and the rules alone.
     Qol,
+    /// Resolution: the picture made for any window and display.
+    Res,
 }
 
 /// What a pack holds: a mod, or another pack (all of its mods).
@@ -98,12 +108,13 @@ pub enum Member {
 
 impl Pack {
     /// Every pack, in the catalogue's order.
-    pub const ALL: [Pack; 1] = [Pack::Qol];
+    pub const ALL: [Pack; 2] = [Pack::Qol, Pack::Res];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
         match self {
             Pack::Qol => "qol",
+            Pack::Res => "res",
         }
     }
 
@@ -111,6 +122,7 @@ impl Pack {
     pub fn summary(self) -> &'static str {
         match self {
             Pack::Qol => "quality of life: conveniences that leave the riding and the rules alone",
+            Pack::Res => "resolution: the picture made for any window and display",
         }
     }
 
@@ -118,6 +130,7 @@ impl Pack {
     pub fn members(self) -> &'static [Member] {
         match self {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies)],
+            Pack::Res => &[Member::Mod(Mod::FillWindow)],
         }
     }
 

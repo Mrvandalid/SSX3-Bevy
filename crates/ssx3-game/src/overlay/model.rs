@@ -72,6 +72,8 @@ impl Row {
 pub const SIZES: [(u32, u32); 8] = [(1024, 768), (1280, 720), (1280, 960), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
 /// The frame caps offered (the present one joins them if it isn't one).
 pub const CAPS: [Option<u32>; 7] = [None, Some(30), Some(50), Some(60), Some(120), Some(144), Some(240)];
+/// The render scales offered (`crate::present`), lowest first.
+pub const SCALES: [RenderScale; 6] = [RenderScale::Authentic, RenderScale::Scale(0.5), RenderScale::Scale(0.75), RenderScale::Scale(1.0), RenderScale::Scale(1.5), RenderScale::Scale(2.0)];
 
 /// When a change takes effect, or why it can't be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +81,9 @@ pub enum When {
     Live,
     /// The window's size, kept while the window isn't windowed.
     Windowed,
+    /// No setting needs it now (the render scale applies at once); kept
+    /// for one that will.
+    #[allow(dead_code)]
     Restart,
     NextRace,
     /// Can't be changed in this run: the reason.
@@ -158,6 +163,14 @@ fn sizes(now: (u32, u32)) -> Vec<(u32, u32)> {
     with_now(&SIZES, now, |&(w, h)| u64::from(w) * 100_000 + u64::from(h))
 }
 
+fn scales(now: RenderScale) -> Vec<RenderScale> {
+    // Authentic first (the PS2's 512 lines, coarsest), then the numbers.
+    with_now(&SCALES, now, |s| match s {
+        RenderScale::Authentic => 0,
+        RenderScale::Scale(v) => 1 + (v * 1000.0) as u64,
+    })
+}
+
 fn caps(now: Option<u32>) -> Vec<Option<u32>> {
     with_now(&CAPS, now, |c| c.map_or(0, u64::from))
 }
@@ -227,9 +240,9 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             label: "Render scale".into(),
             value: scale_text(d.render_scale),
             on: None,
-            about: "The resolution the picture is drawn at.".into(),
-            when: When::Restart,
-            not_yet: Some("0.5, 2.0 and authentic: not yet"),
+            about: "The resolution the picture is drawn at: a share of the window's, or the PS2's 512 x 512 frame, unfiltered.".into(),
+            when: When::Live,
+            not_yet: None,
         },
         Row::AuthenticRate => plain("Authentic 50 Hz rate", on_off(d.authentic_rate), Some(d.authentic_rate), "One picture per 50 Hz frame, as the PAL game draws.", When::Live),
         Row::Original => {
@@ -310,8 +323,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             s.overrides.fps_cap = None;
         }
         Row::Scale => {
-            // Only the native scale is drawn yet: the others aren't offered.
-            s.display.render_scale = RenderScale::default();
+            s.display.render_scale = stepped(&scales(d.render_scale), d.render_scale, step_or_on);
             s.overrides.render_scale = None;
         }
         Row::AuthenticRate => {
@@ -343,7 +355,6 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::Display;
 
     #[test]
     fn display_rows_step_and_clear_their_flags() {
@@ -374,13 +385,23 @@ mod tests {
     }
 
     #[test]
-    fn only_the_native_scale_is_offered() {
-        let mut s = Settings { display: Display { render_scale: RenderScale::Authentic, ..Display::default() }, ..Settings::default() };
+    fn the_render_scales_step_and_apply_at_once() {
+        let mut s = Settings::default();
         let run = Run::default();
+        assert_eq!(view(Row::Scale, &s, run).when, When::Live);
         assert!(change(Row::Scale, &mut s, run, 1));
-        assert!(s.display.render_scale.is_native());
-        assert!(!change(Row::Scale, &mut s, run, 1));
-        assert_eq!(view(Row::Scale, &s, run).when, When::Restart);
+        assert_eq!(s.display.render_scale, RenderScale::Scale(1.5));
+        change(Row::Scale, &mut s, run, 1);
+        assert_eq!(s.display.render_scale, RenderScale::Scale(2.0));
+        // Wrapping round to authentic, the coarsest.
+        change(Row::Scale, &mut s, run, 1);
+        assert_eq!(s.display.render_scale, RenderScale::Authentic);
+        change(Row::Scale, &mut s, run, 1);
+        assert_eq!(s.display.render_scale, RenderScale::Scale(0.5));
+        // A scale not offered is kept among them.
+        s.display.render_scale = RenderScale::Scale(1.25);
+        change(Row::Scale, &mut s, run, 1);
+        assert_eq!(s.display.render_scale, RenderScale::Scale(1.5));
     }
 
     #[test]

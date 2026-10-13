@@ -95,7 +95,7 @@ fn setup(commands: &mut Commands, images: &mut Assets<Image>, root: &std::path::
                     crate::gs::gs_compositing(),
                     Camera { is_active: false, order: -2 + k as isize, clear_color: ClearColorConfig::Custom(Color::NONE), ..default() },
                     RenderTarget::from(image.clone()),
-                    Projection::custom(crate::projection::Clipped { fov: crate::views::vertical_fov(rv::FOV, 1), aspect_ratio: 4.0 / 3.0, near: rv::NEAR / 100.0, far: rv::FAR / 100.0, scale: [1.0; 2] }),
+                    Projection::custom(crate::projection::Clipped { fov: crate::views::vertical_fov(rv::FOV, 1), aspect_ratio: 4.0 / 3.0, near: rv::NEAR / 100.0, far: rv::FAR / 100.0, scale: [1.0; 2], pixel_aspect: 1.0 }),
                     Tonemapping::None,
                     Transform::default(),
                     RenderLayers::layer(LAYERS[k]),
