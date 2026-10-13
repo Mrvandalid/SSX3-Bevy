@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use ssx3_mods::{Kind, Member, Mod, ModSet, Pack};
 
+use super::Intent;
 use crate::debug::Item;
 use crate::display::{RenderScale, WindowKind};
 use crate::settings::Settings;
@@ -57,46 +58,42 @@ pub enum Row {
     Cap,
     Scale,
     AuthenticRate,
-    /// No mod at all: the game.
+    /// No mod at all: the game. The packs' column's first row.
     Original,
-    /// A pack, or the mods in none, at a depth in the tree (0 the top; a
-    /// pack in a pack is one deeper): its members follow, one deeper,
-    /// unless it's folded.
+    /// A pack, or the mods in none, in the packs' column at a depth (0 a
+    /// pack no other holds; a pack in a pack is one deeper, under it).
     Group(Group, u8),
-    /// A mod at a depth in the tree; a mod in two packs has a row under
-    /// each, one switch.
-    Mod(Mod, u8),
-    /// A mod's option (`Mod::options`, by place), under the mod while
-    /// it's on, one deeper.
-    ModOption(Mod, usize, u8),
+    /// A mod in the mods' column, and the pack it comes through when the
+    /// picked pack holds it by another (`None`: held itself).
+    Mod(Mod, Option<Pack>),
+    /// A mod's option (`Mod::options`, by place), in the settings' column.
+    ModOption(Mod, usize),
     /// Every debug drawing off: the game's picture.
     NoDebug,
     Debug(Item),
 }
 
 impl Row {
-    /// The tab's rows. The mods tab is a tree (`folded` its groups shut):
-    /// *Original game*, then each pack no other pack holds with its
-    /// members under it (a mod, followed by its options while it's on, or
-    /// a pack and its own members), then the mods in no pack.
-    pub fn of(tab: Tab, s: &Settings, folded: &[Group]) -> Vec<Row> {
+    /// The tab's rows; the mods tab's are its packs' column ([`columns`]
+    /// gives all three).
+    pub fn of(tab: Tab) -> Vec<Row> {
         match tab {
             Tab::Display => vec![Row::Window, Row::Size, Row::Vsync, Row::Cap, Row::Scale, Row::AuthenticRate],
-            Tab::Mods => std::iter::once(Row::Original).chain(tree(&mods_on(s), folded, Pack::members)).collect(),
+            Tab::Mods => packs_column(Pack::members),
             Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
         }
     }
 
-    /// Its depth in the mods tab's tree (0 elsewhere).
+    /// Its depth in the packs' column (0 elsewhere).
     pub fn depth(self) -> u8 {
         match self {
-            Row::Group(_, d) | Row::Mod(_, d) | Row::ModOption(_, _, d) => d,
+            Row::Group(_, d) => d,
             _ => 0,
         }
     }
 }
 
-/// A head in the mods tab's tree: a pack, or the mods in no pack.
+/// A row of the packs' column: a pack, or the mods in none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     Pack(Pack),
@@ -141,49 +138,141 @@ fn unpacked(members: Members) -> Vec<Mod> {
     Mod::ALL.into_iter().filter(|m| !packed.contains(m)).collect()
 }
 
-/// The mods tab's tree, below *Original game*.
-fn tree(on: &ModSet, folded: &[Group], members: Members) -> Vec<Row> {
-    #[allow(clippy::too_many_arguments)]
-    fn group(rows: &mut Vec<Row>, g: Group, depth: u8, list: &[Member], on: &ModSet, folded: &[Group], members: Members) {
-        rows.push(Row::Group(g, depth));
-        if folded.contains(&g) || usize::from(depth) > Pack::ALL.len() {
+/// The packs that switch `m` on (through the packs they hold too), in the
+/// catalogue's order.
+pub fn packs_of(m: Mod) -> Vec<Pack> {
+    Pack::ALL.into_iter().filter(|p| p.mods().contains(&m)).collect()
+}
+
+/// The mods tab's columns: the packs, the picked pack's mods, the picked
+/// mod's options (the settings' area).
+pub const PACKS: usize = 0;
+pub const MODS: usize = 1;
+pub const OPTIONS: usize = 2;
+
+/// Where the mods tab is: the column with the focus and the row picked in
+/// each. A column's pick stays while the focus is elsewhere; picking
+/// another row starts the columns right of it at their tops.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModsNav {
+    pub focus: usize,
+    pub pick: [usize; 3],
+}
+
+impl ModsNav {
+    /// Picks row `k` of column `col`.
+    pub fn select(&mut self, col: usize, k: usize) {
+        if self.pick[col] != k {
+            self.pick[col] = k;
+            for c in col + 1..3 {
+                self.pick[c] = 0;
+            }
+        }
+    }
+}
+
+/// The packs' column: *Original game*, each pack no other holds with the
+/// packs it holds under it (one deeper; under each pack holding it), then
+/// *Other mods* when some mod is in no pack.
+fn packs_column(members: Members) -> Vec<Row> {
+    fn group(rows: &mut Vec<Row>, p: Pack, depth: u8, members: Members) {
+        rows.push(Row::Group(Group::Pack(p), depth));
+        if usize::from(depth) >= Pack::ALL.len() {
             return;
         }
-        for m in list {
-            match *m {
-                Member::Mod(m) => {
-                    rows.push(Row::Mod(m, depth + 1));
-                    let options = if on.on(m) { m.options().len() } else { 0 };
-                    rows.extend((0..options).map(|k| Row::ModOption(m, k, depth + 2)));
-                }
-                Member::Pack(p) => group(rows, Group::Pack(p), depth + 1, members(p), on, folded, members),
+        for m in members(p) {
+            if let Member::Pack(q) = *m {
+                group(rows, q, depth + 1, members);
             }
         }
     }
     let held = |p: Pack| Pack::ALL.iter().any(|&q| members(q).contains(&Member::Pack(p)));
-    let mut rows = Vec::new();
+    let mut rows = vec![Row::Original];
     for p in Pack::ALL.into_iter().filter(|&p| !held(p)) {
-        group(&mut rows, Group::Pack(p), 0, members(p), on, folded, members);
+        group(&mut rows, p, 0, members);
     }
-    let other: Vec<Member> = unpacked(members).into_iter().map(Member::Mod).collect();
-    if !other.is_empty() {
-        group(&mut rows, Group::Other, 0, &other, on, folded, members);
+    if !unpacked(members).is_empty() {
+        rows.push(Row::Group(Group::Other, 0));
     }
     rows
 }
 
-/// Left (−1) folds a group's row, Right (+1) opens it, 0 (a click on its
-/// `+` / `-`) switches it. Returns whether `row` is a group's: other rows
-/// take Left and Right as a change ([`change`]).
-pub fn fold(row: Row, folded: &mut Vec<Group>, step: i32) -> bool {
-    let Row::Group(g, _) = row else { return false };
-    let shut = folded.contains(&g);
-    if !shut && step <= 0 {
-        folded.push(g);
-    } else if shut && step >= 0 {
-        folded.retain(|&f| f != g);
+/// The mods' column for a row of the packs' column: every mod the pack
+/// switches on, flattened (a pack it holds gives its mods in its place,
+/// each marked with that pack), once each.
+fn mods_column(row: Row, members: Members) -> Vec<Row> {
+    fn walk(p: Pack, via: Option<Pack>, members: Members, out: &mut Vec<Row>, depth: usize) {
+        if depth > Pack::ALL.len() {
+            return;
+        }
+        for m in members(p) {
+            match *m {
+                Member::Mod(m) if !out.iter().any(|r| matches!(*r, Row::Mod(n, _) if n == m)) => out.push(Row::Mod(m, via)),
+                Member::Mod(_) => {}
+                Member::Pack(q) => walk(q, Some(via.unwrap_or(q)), members, out, depth + 1),
+            }
+        }
     }
-    true
+    let mut out = Vec::new();
+    match row {
+        Row::Group(Group::Pack(p), _) => walk(p, None, members, &mut out, 0),
+        Row::Group(Group::Other, _) => out.extend(unpacked(members).into_iter().map(|m| Row::Mod(m, None))),
+        _ => {}
+    }
+    out
+}
+
+/// The settings' column for a row of the mods' column: the mod's options.
+fn options_column(row: Row) -> Vec<Row> {
+    match row {
+        Row::Mod(m, _) => (0..m.options().len()).map(|k| Row::ModOption(m, k)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The mods tab's three columns as `nav` picks them (its picks held to
+/// the columns' lengths, its focus to a column with rows to its left).
+pub fn columns(nav: &mut ModsNav) -> [Vec<Row>; 3] {
+    columns_in(nav, Pack::members)
+}
+
+fn columns_in(nav: &mut ModsNav, members: Members) -> [Vec<Row>; 3] {
+    let packs = packs_column(members);
+    nav.pick[PACKS] = nav.pick[PACKS].min(packs.len() - 1);
+    let mods = mods_column(packs[nav.pick[PACKS]], members);
+    nav.pick[MODS] = nav.pick[MODS].min(mods.len().saturating_sub(1));
+    let options = mods.get(nav.pick[MODS]).map_or_else(Vec::new, |&r| options_column(r));
+    nav.pick[OPTIONS] = nav.pick[OPTIONS].min(options.len().saturating_sub(1));
+    nav.focus = if mods.is_empty() { PACKS } else { nav.focus.min(OPTIONS) };
+    [packs, mods, options]
+}
+
+/// A press on the mods tab (`Intent::Tab` and `Intent::Close` are the
+/// overlay's). Up and Down move in the focused column, wrapping. Right
+/// moves the focus right (into the settings even when the mod has none:
+/// they say so), and there steps the picked option on; Left there steps
+/// it back (at its first value too: Back, Circle, leaves), elsewhere
+/// moves the focus left. Cross switches the focused row (a pack: all its
+/// mods; an option: its next value). Returns whether the settings changed.
+pub fn mods_press(nav: &mut ModsNav, s: &mut Settings, run: Run, i: Intent) -> bool {
+    mods_press_in(nav, s, run, i, Pack::members)
+}
+
+fn mods_press_in(nav: &mut ModsNav, s: &mut Settings, run: Run, i: Intent, members: Members) -> bool {
+    let cols = columns_in(nav, members);
+    let f = nav.focus;
+    let (col, k) = (&cols[f], nav.pick[f]);
+    let n = col.len();
+    match i {
+        Intent::Up | Intent::Down if n > 0 => nav.select(f, if i == Intent::Up { (k + n - 1) % n } else { (k + 1) % n }),
+        Intent::Right if f == OPTIONS => return n > 0 && change(col[k], s, run, 1),
+        Intent::Right if !cols[MODS].is_empty() => nav.focus = f + 1,
+        Intent::Left if f == OPTIONS && n > 0 => return change(col[k], s, run, -1),
+        Intent::Left | Intent::Back => nav.focus = f.saturating_sub(1),
+        Intent::Confirm if n > 0 => return change(col[k], s, run, 0),
+        _ => {}
+    }
+    false
 }
 
 /// The window sizes offered (the present one joins them if it isn't one).
@@ -387,10 +476,10 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             let fixed = mods.iter().all(|m| s.flag_mods.on(*m));
             View {
                 label: match g {
-                    Group::Pack(p) => format!("Pack: {}", p.name()),
+                    Group::Pack(p) => p.name().into(),
                     Group::Other => "Other mods".into(),
                 },
-                value: if partly { format!("partly on ({n} of {})", mods.len()) } else { String::new() },
+                value: if partly { format!("partly on ({n} of {})", mods.len()) } else if n > 0 { "on".into() } else { "off".into() },
                 on: Some(n == mods.len()),
                 partly,
                 about: match g {
@@ -413,7 +502,7 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 not_yet: None,
             }
         }
-        Row::ModOption(m, k, _) => {
+        Row::ModOption(m, k) => {
             let o = &m.options()[k];
             View {
                 label: o.label.into(),
@@ -494,7 +583,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             }
             s.mods = canonical(&file);
         }
-        Row::ModOption(m, k, _) => {
+        Row::ModOption(m, k) => {
             let o = &m.options()[k];
             let v = o.stepped(s.mod_options.get(m, o.key), step_or_on);
             let _ = s.mod_options.set(m, o.key, v);
@@ -570,19 +659,22 @@ mod tests {
         let run = Run::default();
         let qol = Row::Group(Group::Pack(Pack::Qol), 0);
         assert_eq!(view(Row::Original, &s, run).on, Some(true));
-        change(Row::Mod(Mod::SkipMovies, 1), &mut s, run, 0);
+        assert_eq!(view(qol, &s, run).value, "off");
+        change(Row::Mod(Mod::SkipMovies, None), &mut s, run, 0);
         // A pack held whole is written as the pack.
         assert_eq!(s.mods, ["qol"]);
-        assert_eq!(view(qol, &s, run).on, Some(true));
-        change(Row::Mod(Mod::NoHud, 1), &mut s, run, 0);
+        assert_eq!((view(qol, &s, run).on, view(qol, &s, run).value.as_str()), (Some(true), "on"));
+        change(Row::Mod(Mod::NoHud, None), &mut s, run, 0);
         assert_eq!(s.mods, ["qol", "no-hud"]);
         change(qol, &mut s, run, 0);
         assert_eq!(s.mods, ["no-hud"]);
-        assert_eq!(view(Row::Mod(Mod::LowGravity, 1), &s, run).when, When::NextRace);
-        assert_eq!(view(Row::Mod(Mod::NoHud, 1), &s, run).when, When::Live);
+        assert_eq!(view(Row::Mod(Mod::LowGravity, None), &s, run).when, When::NextRace);
+        assert_eq!(view(Row::Mod(Mod::NoHud, None), &s, run).when, When::Live);
         change(Row::Original, &mut s, run, 0);
         assert!(s.mods.is_empty());
         assert!(mods_on(&s).is_faithful());
+        assert_eq!(packs_of(Mod::FineTerrain), [Pack::Visual]);
+        assert!(packs_of(Mod::NoHud).is_empty());
     }
 
     #[test]
@@ -591,7 +683,7 @@ mod tests {
         let run = Run::default();
         let other = Row::Group(Group::Other, 0);
         assert_eq!(Group::Other.mods(), BTreeSet::from([Mod::NoHud, Mod::LowGravity]));
-        change(Row::Mod(Mod::NoHud, 1), &mut s, run, 0);
+        change(Row::Mod(Mod::NoHud, None), &mut s, run, 0);
         let v = view(other, &s, run);
         assert_eq!((v.on, v.partly, v.value.as_str()), (Some(false), true, "partly on (1 of 2)"));
         assert_eq!(v.when, When::NextRace);
@@ -609,14 +701,14 @@ mod tests {
     fn a_trace_refuses_gameplay_mods_and_flags_stay_on() {
         let mut s = Settings::default();
         let trace = Run { trace: true };
-        assert!(!change(Row::Mod(Mod::LowGravity, 1), &mut s, trace, 0));
-        assert!(change(Row::Mod(Mod::NoHud, 1), &mut s, trace, 0));
+        assert!(!change(Row::Mod(Mod::LowGravity, None), &mut s, trace, 0));
+        assert!(change(Row::Mod(Mod::NoHud, None), &mut s, trace, 0));
         s.flag_mods = ModSet::parse("skip-movies").unwrap();
-        assert!(!view(Row::Mod(Mod::SkipMovies, 1), &s, Run::default()).enabled());
+        assert!(!view(Row::Mod(Mod::SkipMovies, None), &s, Run::default()).enabled());
         assert!(!view(Row::Group(Group::Pack(Pack::Qol), 0), &s, Run::default()).enabled());
         change(Row::Original, &mut s, Run::default(), 0);
         assert!(s.mods.is_empty());
-        assert_eq!(view(Row::Mod(Mod::SkipMovies, 1), &s, Run::default()).on, Some(true));
+        assert_eq!(view(Row::Mod(Mod::SkipMovies, None), &s, Run::default()).on, Some(true));
     }
 
     #[test]
@@ -635,70 +727,95 @@ mod tests {
         s.debug_flags.fps = true;
         assert!(change(Row::NoDebug, &mut s, run, 0));
         assert!(!s.debug_view().any());
-        assert_eq!(Row::of(Tab::Debug, &s, &[]).len(), 1 + Item::ALL.len());
+        assert_eq!(Row::of(Tab::Debug).len(), 1 + Item::ALL.len());
         assert_eq!(Tab::from_name("debug"), Some(Tab::Debug));
         assert_eq!(Tab::Mods.step(1), Tab::Debug);
     }
 
     #[test]
-    fn a_mods_options_show_while_it_is_on() {
-        let mut s = Settings::default();
-        let run = Run::default();
-        let options = |s: &Settings| Row::of(Tab::Mods, s, &[]).into_iter().filter(|r| matches!(r, Row::ModOption(..))).count();
-        assert_eq!(options(&s), 0);
-        change(Row::Group(Group::Pack(Pack::Visual), 0), &mut s, run, 0);
-        assert_eq!(s.mods, ["visual"]);
-        let rows = Row::of(Tab::Mods, &s, &[]);
-        let at = rows.iter().position(|&r| r == Row::Mod(Mod::FineTerrain, 1)).unwrap();
-        assert_eq!(&rows[at + 1..at + 3], &[Row::ModOption(Mod::FineTerrain, 0, 2), Row::ModOption(Mod::FineTerrain, 1, 2)]);
-        assert_eq!(view(Row::ModOption(Mod::FineTerrain, 0, 2), &s, run).value, "4x");
-        assert!(change(Row::ModOption(Mod::FineTerrain, 0, 2), &mut s, run, 1));
-        assert_eq!(s.mod_options.get(Mod::FineTerrain, "detail"), 8.0);
-        assert!(change(Row::ModOption(Mod::FineTerrain, 1, 2), &mut s, run, -1));
-        assert_eq!(view(Row::ModOption(Mod::FineTerrain, 1, 2), &s, run).value, "75 m");
-        assert_eq!(view(Row::ModOption(Mod::FineTerrain, 1, 2), &s, run).when, When::Live);
-        // Off: the rows go, the values stay.
-        change(Row::Mod(Mod::FineTerrain, 1), &mut s, run, 0);
-        assert_eq!(options(&s), 0);
-        assert_eq!(s.mod_options.get(Mod::FineTerrain, "detail"), 8.0);
+    fn the_mods_tab_is_three_columns() {
+        let mut nav = ModsNav::default();
+        let visual = Row::Group(Group::Pack(Pack::Visual), 0);
+        let [packs, mods, options] = columns(&mut nav);
+        assert_eq!(packs, [Row::Original, Row::Group(Group::Pack(Pack::Qol), 0), Row::Group(Group::Pack(Pack::Res), 0), visual, Row::Group(Group::Other, 0)]);
+        assert_eq!(Row::of(Tab::Mods), packs);
+        // Original game has no mods: the focus stays on the packs.
+        assert!(mods.is_empty() && options.is_empty());
+        assert_eq!(Tab::from_name("Mods"), Some(Tab::Mods));
+        assert_eq!(Tab::Display.step(-1), Tab::Debug);
+        nav.focus = MODS;
+        columns(&mut nav);
+        assert_eq!(nav.focus, PACKS);
+        // Every mod is in some pack's column, or in Other mods'.
+        let all: BTreeSet<Mod> = (0..packs.len())
+            .flat_map(|k| {
+                let mut n = ModsNav { focus: 0, pick: [k, 0, 0] };
+                columns(&mut n)[MODS].clone()
+            })
+            .filter_map(|r| if let Row::Mod(m, _) = r { Some(m) } else { None })
+            .collect();
+        assert_eq!(all, Mod::ALL.into_iter().collect());
+        nav.pick = [3, 0, 0];
+        let [_, mods, options] = columns(&mut nav);
+        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None)]);
+        assert_eq!(options, [Row::ModOption(Mod::FineTerrain, 0), Row::ModOption(Mod::FineTerrain, 1)]);
     }
 
     #[test]
-    fn the_mods_tab_is_a_tree_of_packs() {
-        let rows = Row::of(Tab::Mods, &Settings::default(), &[]);
-        let qol = Group::Pack(Pack::Qol);
-        assert_eq!(
-            rows,
-            [
-                Row::Original,
-                Row::Group(qol, 0),
-                Row::Mod(Mod::SkipMovies, 1),
-                Row::Group(Group::Pack(Pack::Res), 0),
-                Row::Mod(Mod::FillWindow, 1),
-                Row::Group(Group::Pack(Pack::Visual), 0),
-                Row::Mod(Mod::FineTerrain, 1),
-                Row::Group(Group::Other, 0),
-                Row::Mod(Mod::NoHud, 1),
-                Row::Mod(Mod::LowGravity, 1),
-            ]
-        );
-        // Every mod has a row.
-        assert!(Mod::ALL.iter().all(|&m| rows.iter().any(|r| matches!(*r, Row::Mod(n, _) if n == m))));
-        // Folded, a group keeps its row and hides its members.
-        let mut folded = Vec::new();
-        assert!(fold(Row::Group(qol, 0), &mut folded, -1));
-        assert_eq!(folded, [qol]);
-        assert!(!Row::of(Tab::Mods, &Settings::default(), &folded).contains(&Row::Mod(Mod::SkipMovies, 1)));
-        // Left again leaves it folded; Right opens it; a click switches.
-        fold(Row::Group(qol, 0), &mut folded, -1);
-        assert_eq!(folded, [qol]);
-        fold(Row::Group(qol, 0), &mut folded, 1);
-        assert!(folded.is_empty());
-        fold(Row::Group(qol, 0), &mut folded, 0);
-        assert_eq!(folded, [qol]);
-        assert!(!fold(Row::Mod(Mod::NoHud, 1), &mut folded, -1));
-        assert_eq!(Tab::from_name("Mods"), Some(Tab::Mods));
-        assert_eq!(Tab::Display.step(-1), Tab::Debug);
+    fn the_mods_tab_s_keys() {
+        let mut s = Settings::default();
+        let run = Run::default();
+        let mut nav = ModsNav::default();
+        let press = |nav: &mut ModsNav, s: &mut Settings, i| mods_press(nav, s, run, i);
+        // Down to visual (Original, qol, res, visual), then Right: its mods.
+        for _ in 0..3 {
+            press(&mut nav, &mut s, Intent::Down);
+        }
+        assert_eq!(nav.pick[PACKS], 3);
+        press(&mut nav, &mut s, Intent::Right);
+        assert_eq!(nav.focus, MODS);
+        // Right again: fine-terrain's options, while it's off (kept for it).
+        press(&mut nav, &mut s, Intent::Right);
+        assert_eq!(nav.focus, OPTIONS);
+        assert!(press(&mut nav, &mut s, Intent::Right));
+        assert_eq!(s.mod_options.get(Mod::FineTerrain, "detail"), 8.0);
+        assert!(s.mods.is_empty());
+        // Left at the first value wraps it, and stays in the column.
+        s.mod_options.set(Mod::FineTerrain, "detail", 1.0).unwrap();
+        assert!(press(&mut nav, &mut s, Intent::Left));
+        assert_eq!((nav.focus, s.mod_options.get(Mod::FineTerrain, "detail")), (OPTIONS, 8.0));
+        // Down to the fade, Left steps it back 25 m; Cross steps on.
+        press(&mut nav, &mut s, Intent::Down);
+        assert!(press(&mut nav, &mut s, Intent::Left));
+        assert_eq!(s.mod_options.get(Mod::FineTerrain, "fade"), 75.0);
+        assert!(press(&mut nav, &mut s, Intent::Confirm));
+        assert_eq!(s.mod_options.get(Mod::FineTerrain, "fade"), 100.0);
+        // Back to the mods: Cross switches fine-terrain; back to the packs.
+        press(&mut nav, &mut s, Intent::Back);
+        assert!(press(&mut nav, &mut s, Intent::Confirm));
+        assert_eq!(s.mods, ["visual"]);
+        press(&mut nav, &mut s, Intent::Left);
+        assert_eq!(nav.focus, PACKS);
+        // The picks are kept: Right goes back to the same mod.
+        assert_eq!(nav.pick, [3, 0, 1]);
+        // Cross on a pack switches it; Left at the packs does nothing.
+        assert!(press(&mut nav, &mut s, Intent::Confirm));
+        assert!(s.mods.is_empty());
+        press(&mut nav, &mut s, Intent::Left);
+        assert_eq!(nav.focus, PACKS);
+        // Another pack starts the columns right of it at their tops; Up wraps.
+        press(&mut nav, &mut s, Intent::Down);
+        assert_eq!(nav.pick, [4, 0, 0]);
+        press(&mut nav, &mut s, Intent::Down);
+        press(&mut nav, &mut s, Intent::Up);
+        assert_eq!(nav.pick[PACKS], 4);
+        // A mod with no options: Right shows its (empty) settings, Left leaves.
+        press(&mut nav, &mut s, Intent::Right);
+        press(&mut nav, &mut s, Intent::Right);
+        assert_eq!(nav.focus, OPTIONS);
+        assert!(!press(&mut nav, &mut s, Intent::Right));
+        press(&mut nav, &mut s, Intent::Left);
+        assert_eq!(nav.focus, MODS);
     }
 
     #[test]
@@ -712,24 +829,18 @@ mod tests {
                 Pack::Visual => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::FineTerrain)],
             }
         }
-        let on = ModSet::parse("skip-movies,fine-terrain").unwrap();
         let (qol, res, visual) = (Group::Pack(Pack::Qol), Group::Pack(Pack::Res), Group::Pack(Pack::Visual));
-        let n = Mod::FineTerrain.options().len();
-        let mut want = vec![
-            Row::Group(qol, 0),
-            Row::Group(res, 1),
-            Row::Mod(Mod::FillWindow, 2),
-            Row::Mod(Mod::SkipMovies, 1),
-            Row::Group(visual, 0),
-            Row::Mod(Mod::SkipMovies, 1),
-            Row::Mod(Mod::FineTerrain, 1),
-        ];
-        want.extend((0..n).map(|k| Row::ModOption(Mod::FineTerrain, k, 2)));
-        want.extend([Row::Group(Group::Other, 0), Row::Mod(Mod::NoHud, 1), Row::Mod(Mod::LowGravity, 1)]);
-        assert_eq!(tree(&on, &[], members), want);
-        // Folding the inner pack hides only its own.
-        let rows = tree(&on, &[res], members);
-        assert_eq!(&rows[..3], &[Row::Group(qol, 0), Row::Group(res, 1), Row::Mod(Mod::SkipMovies, 1)]);
+        let mut nav = ModsNav::default();
+        let [packs, ..] = columns_in(&mut nav, members);
+        // The inner pack sits under the outer one, a row of its own.
+        assert_eq!(packs, [Row::Original, Row::Group(qol, 0), Row::Group(res, 1), Row::Group(visual, 0), Row::Group(Group::Other, 0)]);
+        // The outer pack's mods are flattened, the inner's marked with it.
+        nav.pick = [1, 0, 0];
+        assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, Some(Pack::Res)), Row::Mod(Mod::SkipMovies, None)]);
+        nav.pick = [2, 0, 0];
+        assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
+        nav.pick = [3, 0, 0];
+        assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
         assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity]);
     }
 }

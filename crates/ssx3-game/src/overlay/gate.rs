@@ -12,8 +12,9 @@
 //! The overlay's own presses are read here from the true state: F1 or L3 +
 //! Select (on any pad; L3 + Minus on a Pro Controller) opens and closes it;
 //! the arrows, the D-pad or the left stick move (held, they repeat);
-//! Enter / Space or Cross change; Esc / Backspace, Circle or Start close;
-//! Tab / Page Up / Page Down or L1 / R1 switch tabs.
+//! Enter / Space or Cross change; Backspace or Circle go back (the mods
+//! tab's focus one column left, else close); Esc or Start close; Tab /
+//! Page Up / Page Down or L1 / R1 switch tabs.
 
 use std::collections::{HashMap, HashSet};
 
@@ -127,7 +128,7 @@ pub fn gate(
             "left" => intents.push(Intent::Left),
             "right" => intents.push(Intent::Right),
             "confirm" => intents.push(Intent::Confirm),
-            "back" => intents.push(Intent::Close),
+            "back" => intents.push(Intent::Back),
             "tab" => intents.push(Intent::Tab(1)),
             "prevtab" => intents.push(Intent::Tab(-1)),
             _ => {}
@@ -147,7 +148,8 @@ pub fn gate(
             }
         };
         press(keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]), Intent::Confirm);
-        press(keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]), Intent::Close);
+        press(keys.just_pressed(KeyCode::Escape), Intent::Close);
+        press(keys.just_pressed(KeyCode::Backspace), Intent::Back);
         press(keys.just_pressed(KeyCode::Tab) && !shift || keys.just_pressed(KeyCode::PageDown), Intent::Tab(1));
         press(keys.just_pressed(KeyCode::Tab) && shift || keys.just_pressed(KeyCode::PageUp), Intent::Tab(-1));
         if !no_pad {
@@ -157,7 +159,8 @@ pub fn gate(
                     dirs[d] |= pad.pressed(b);
                 }
                 press(pad.just_pressed(GamepadButton::South), Intent::Confirm);
-                press(pad.any_just_pressed([GamepadButton::East, GamepadButton::Start]), Intent::Close);
+                press(pad.just_pressed(GamepadButton::East), Intent::Back);
+                press(pad.just_pressed(GamepadButton::Start), Intent::Close);
                 press(pad.just_pressed(GamepadButton::RightTrigger), Intent::Tab(1));
                 press(pad.just_pressed(GamepadButton::LeftTrigger), Intent::Tab(-1));
             }
@@ -186,10 +189,11 @@ pub fn gate(
         gate.dirs = [false; 4];
     }
     for i in intents {
-        if i == Intent::Close {
+        if i == Intent::Close || i == Intent::Back && overlay.back_closes() {
             overlay.open = false;
         } else if overlay.open {
             overlay.intents.push(i);
+            overlay.follow = true;
         }
     }
 

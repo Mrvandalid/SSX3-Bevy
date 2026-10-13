@@ -21,10 +21,10 @@
 //! `close`, `up`, `down`, `left`, `right`, `confirm`, `back`, `tab`,
 //! `prevtab`) asks for it.
 //!
-//! The mods tab is a tree: each pack, its mods under it (a pack it holds
-//! as a row of its own, with its own under that), each mod's options
-//! under the mod while it's on, and the mods in no pack last. Cross
-//! switches a pack's row (all its mods); Left and Right fold and open it.
+//! The mods tab is three columns, as a file browser's: the packs, the
+//! picked pack's mods, the picked mod's details and options
+//! (`model::columns`, `model::mods_press`). Right moves the focus right,
+//! Left (or Back) left; Cross switches the focused row.
 
 mod gate;
 pub mod model;
@@ -51,6 +51,10 @@ pub enum Intent {
     Left,
     Right,
     Confirm,
+    /// Circle, Backspace: on the mods tab, the focus one column left;
+    /// at its first column, and on the other tabs, the overlay closes
+    /// ([`Overlay::back_closes`]).
+    Back,
     Close,
     Tab(i32),
 }
@@ -71,23 +75,31 @@ pub struct Overlay {
     /// before opening the overlay stays.
     pub took_pause: bool,
     pub tab: Tab,
-    /// The row picked on each tab.
+    /// The row picked on each tab (the mods tab's are in `mods`).
     pub row: [usize; 3],
+    /// The mods tab's focused column and picks.
+    pub mods: model::ModsNav,
     /// The last save's outcome.
     pub status: String,
     /// The frame's presses, for the build.
     pub intents: Vec<Intent>,
-    /// The list and its picked row as last built (`ui::scroll_to_picked`).
-    pub shown: Option<(Entity, Entity)>,
-    /// The mods tab's groups folded shut (Left on a pack's row; for the
-    /// run only, not the file): all open at first.
-    pub folded: Vec<model::Group>,
+    /// The lists and their picked rows as last built (`ui::scroll_to_picked`).
+    pub shown: Vec<(Entity, Entity)>,
+    /// The lists follow their picked rows (a key or a click); a turn of
+    /// the wheel leaves them where it scrolled them.
+    pub follow: bool,
 }
 
 impl Overlay {
     /// Whether a race underneath should take the game's pause (`crate::hud::pause`).
     pub fn wants_pause(&self) -> bool {
         self.open && self.pause && !self.trace
+    }
+
+    /// Whether Back closes the overlay: everywhere but the mods tab's
+    /// columns right of the packs.
+    pub fn back_closes(&self) -> bool {
+        self.tab != Tab::Mods || self.mods.focus == model::PACKS
     }
 }
 
@@ -114,6 +126,7 @@ impl Plugin for OverlayPlugin {
             .add_systems(PreUpdate, gate::restore.before(InputSystems))
             .add_systems(PreUpdate, gate::gate.in_set(InputGate).after(InputSystems))
             .add_observer(ui::one_click)
+            .add_observer(ui::wheel)
             .add_systems(Update, ui::build)
             .add_systems(PostUpdate, ui::scroll_to_picked.after(bevy::ui::UiSystems::Layout));
     }
