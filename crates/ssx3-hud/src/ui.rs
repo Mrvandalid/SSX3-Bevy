@@ -1786,7 +1786,7 @@ pub(crate) fn glyphs(font: &Metrics, id: FontId, text: &[u16], at: [f32; 2], sca
     let [aw, ah] = [font.atlas[0] as f32, font.atlas[1] as f32];
     for (pos, size, g) in font.layout_codes(text.iter().copied(), at[0], at[1], scale) {
         let uv = [f32::from(g.x) / aw, f32::from(g.y) / ah, (f32::from(g.x) + f32::from(g.width)) / aw, (f32::from(g.y) + f32::from(g.height)) / ah];
-        out.items.push(Item::Quad(Quad { source: Source::Font(id), uv, pos, size, rgba, layer }));
+        out.items.push(Item::Quad(Quad { source: Source::Font(id), uv, pos, size, rgba, layer, anchor: crate::draw::CENTRE }));
     }
 }
 

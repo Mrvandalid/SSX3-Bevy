@@ -202,7 +202,7 @@ fn place_views(
     mut images: ResMut<Assets<Image>>,
     mut main: Query<&mut Camera, (MainView, Without<crate::inspect::InspectCam>)>,
     mut second: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &RenderTarget), (With<SecondView>, Without<crate::inspect::InspectCam>)>,
-    mut pictures: Query<(Entity, &mut Visibility, &mut Sprite), With<SecondViewPicture>>,
+    mut pictures: Query<(Entity, &mut Visibility, &mut Sprite, &mut Transform), (With<SecondViewPicture>, Without<SecondView>)>,
     screen: Res<crate::screen::Screen>,
 ) {
     let two = ride.as_ref().and_then(|r| r.second.as_ref()).is_some_and(|s| s.views == 2);
@@ -257,12 +257,18 @@ fn place_views(
         cam.is_active = two;
     }
     // The right half of the frame's part the display shows, in the HUD's
-    // space (the frame's 640 × 480, `crate::screen::fit_frame`).
-    let size = Vec2::new(320.0, 480.0 * display.height);
-    for (_, mut v, mut sprite) in &mut pictures {
+    // space (the frame's 640 × 480, `crate::screen::fit_frame`; wider on
+    // the `fill-window` mod's display).
+    let space = display.space();
+    let size = Vec2::new(space.x * 0.5, space.y);
+    let at = Vec3::new(space.x * 0.25, 0.0, -100.0);
+    for (_, mut v, mut sprite, mut place) in &mut pictures {
         v.set_if_neq(if two { Visibility::Inherited } else { Visibility::Hidden });
         if sprite.custom_size != Some(size) {
             sprite.custom_size = Some(size);
+        }
+        if place.translation != at {
+            place.translation = at;
         }
     }
     let Some(c) = &s.camera else { return };

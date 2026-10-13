@@ -1867,6 +1867,7 @@ fn draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
     career: Res<crate::save::Career>,
+    screen: Res<crate::screen::Screen>,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -1890,9 +1891,24 @@ fn draw(
             // Each view's rider: yours, and in split screen player 2's.
             let p2 = (ride.second.is_some() && ride.race.racers.len() > 1).then(|| player_now(&ride.race, 1, None));
             let views: Vec<&ssx3_hud::Player> = std::iter::once(&p).chain(p2.as_ref()).collect();
-            items.extend(hud.hud.draw_views(&hud.assets, &r, &views, ssx3_hud::draw::Options::from_word(career.options)).into_iter().map(Item::Quad));
+            // On the `fill-window` mod's wider space each element goes with
+            // the edge of the screen it belongs to (`crate::screen::edge_shift`);
+            // the overlays stay centred, at their shape.
+            let (two, margin) = (views.len() > 1 && hud.hud.views == 2, screen.display.margin());
+            items.extend(hud.hud.draw_views(&hud.assets, &r, &views, ssx3_hud::draw::Options::from_word(career.options)).into_iter().map(|mut q| {
+                q.pos[0] += crate::screen::edge_shift(q.anchor, two, margin);
+                Item::Quad(q)
+            }));
         }
+        // A screen of the overlays' over the whole frame (the pause menu,
+        // the results) on the `fill-window` mod's wider space: black at the
+        // sides, where the game's frame ends (what it draws past its
+        // edges, which the GS's frame clipped, under it).
+        let full = out.items.iter().any(|i| covers_frame(i, hud.hud.window_top, hud.hud.window_height));
         items.extend(out.items);
+        if full {
+            items.extend(side_bars(screen.display.space(), 480.0 * screen.display.height).map(Item::Quad));
+        }
         // The loading text over it all (`loadtext_draw`, after the UI
         // engine's draw, through its own viewport over the whole frame).
         let loading = hud.strings.get(ssx3_formats::lui::name_hash("kT_ovrcmnloading")).unwrap_or_default();
@@ -1950,6 +1966,41 @@ fn draw(
         transform.translation = Vec3::new(0.0, 0.0, prim.layer as f32 + order as f32 * 1e-5);
         *visibility = Visibility::Visible;
     }
+}
+
+/// Whether an overlay's quad or shape spans the whole frame: its width and
+/// the screen window's height (`top`, `height`, shares of the frame's).
+fn covers_frame(item: &Item, top: f32, height: f32) -> bool {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut take = |x: f32, y: f32| {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    };
+    match item {
+        Item::Quad(q) => {
+            take(q.pos[0], q.pos[1]);
+            take(q.pos[0] + q.size[0], q.pos[1] + q.size[1]);
+        }
+        Item::Prim(p) => p.verts.iter().for_each(|v| take(v.pos[0], v.pos[1])),
+    }
+    x0 <= 1.0 && x1 >= 639.0 && y0 <= top * 480.0 + 1.0 && y1 >= (top + height) * 480.0 - 1.0
+}
+
+/// The layer of [`side_bars`]: over the HUD and the overlays (theirs are
+/// 0–31), under a cinematic's movie (`crate::nis`, 49 and 50).
+const SIDE_BAR_LAYER: i32 = 40;
+
+/// Black over the HUD's space outside the frame's 640 × 480 (`space`,
+/// [`crate::screen::Display::space`]; the frame's part `frame` high, 480 or
+/// mode 1's band): at the sides of a wider space, above and below a higher
+/// one; nothing when it is the frame's.
+fn side_bars(space: Vec2, frame: f32) -> impl Iterator<Item = Quad> {
+    let (mx, my) = ((space.x - 640.0) * 0.5, (space.y - frame) * 0.5);
+    let (top, bottom) = (240.0 - space.y * 0.5 - 1.0, 240.0 + space.y * 0.5 + 1.0);
+    let bar = |pos: [f32; 2], size: [f32; 2]| Quad { source: Source::Solid, uv: [0.0, 0.0, 1.0, 1.0], pos, size, rgba: [0.0, 0.0, 0.0, 1.0], layer: SIDE_BAR_LAYER, anchor: ssx3_hud::draw::CENTRE };
+    let sides = (mx > 0.0).then(|| [bar([-mx - 1.0, top], [mx + 1.0, bottom - top]), bar([640.0, top], [mx + 1.0, bottom - top])]);
+    let (f0, f1) = (240.0 - frame * 0.5, 240.0 + frame * 0.5);
+    let ends = (my > 0.0).then(|| [bar([-1.0, f0 - my - 1.0], [642.0, my + 1.0]), bar([-1.0, f1], [642.0, my + 1.0])]);
+    sides.into_iter().flatten().chain(ends.into_iter().flatten())
 }
 
 /// A primitive's triangles as a mesh: the 640 × 480 space centred, its

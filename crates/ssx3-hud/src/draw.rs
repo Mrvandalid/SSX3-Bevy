@@ -5,7 +5,7 @@
 
 use crate::feed::{Slot, id};
 use crate::font::Metrics;
-use crate::place::{self, place, rgba};
+use crate::place::{self, rgba};
 use crate::{Assets, BIG_GO, BIG_MISSION, BIG_NONE, Hud, Player, Race, flags, song};
 use ssx3_formats::hud_layout::Record;
 
@@ -76,7 +76,17 @@ pub struct Quad {
     pub rgba: [f32; 4],
     /// The render layer: higher draws over lower, ties in order.
     pub layer: i32,
+    /// The x of the point its element is placed from in the 640 × 480
+    /// space (a layout record's, mirrored for the second view), which the
+    /// game's own drawing doesn't use: the `fill-window` mod keeps each HUD
+    /// element at the side of the screen it belongs to by it. [`CENTRE`]
+    /// for what isn't the HUD's (the overlays, the loading text).
+    pub anchor: f32,
 }
+
+/// The centre of the 640 × 480 space's width: [`Quad::anchor`] for what
+/// stays centred.
+pub const CENTRE: f32 = 320.0;
 
 /// A vertex of a [`Prim`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -224,7 +234,7 @@ fn draw_collectibles(d: &mut Painter, p: f32, (found, total): (i32, i32)) {
     let own = place::size(&rc, Some([1.0, 1.0]));
     let size = [own[0] * pop, own[1] * pop];
     let scale = [rc.scale[0] * pop, rc.scale[1] * pop];
-    let at = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
+    let at = d.at(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
     d.set_layer(i32::from(rc.layer));
     d.quad(COUNT_ICON, at, size, [1.0, 1.0], [1.0; 4]);
     let line = d.a.hudfont.line as f32;
@@ -237,7 +247,7 @@ fn draw_collectibles(d: &mut Painter, p: f32, (found, total): (i32, i32)) {
 fn draw_challenge_icon(d: &mut Painter, c: &crate::Challenge) {
     let rc = *d.rec(69);
     let size = place::size(&rc, Some([1.0, 1.0]));
-    let at = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+    let at = d.at(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
     let layer = i32::from(rc.layer);
     d.set_layer(layer);
     d.quad("bigc", at, size, [1.0, 1.0], rc.argb);
@@ -390,6 +400,9 @@ struct Painter<'a> {
     out: Vec<Quad>,
     /// The render state's layer as last set.
     layer: i32,
+    /// The anchor of the element last placed ([`Painter::at`]), which its
+    /// quads take ([`Quad::anchor`]).
+    anchor: f32,
     /// The fonts' shadow offset (`+0x28`) and colour (`+0x50`), ARGB.
     shadow: [[f32; 2]; 2],
     shadow_colour: [[f32; 4]; 2],
@@ -492,7 +505,7 @@ impl<'a> Painter<'a> {
         // `hud_setup`: measured at scale 1 with the font as loaded (no shadow).
         let m = |s: &[u8]| a.hudfont.measure(s, [1.0, 1.0], [0.0, 0.0], false)[2];
         let pair = m(b"00");
-        Painter { a, base: 0, view: 0, out: Vec::new(), layer: 0, shadow: [SHADOW; 2], shadow_colour: [BLACK; 2], clock: [m(b":"), pair, m(b"-"), (pair - m(b"11")) * 0.25], hud_scale: [1.0, 1.0] }
+        Painter { a, base: 0, view: 0, out: Vec::new(), layer: 0, anchor: CENTRE, shadow: [SHADOW; 2], shadow_colour: [BLACK; 2], clock: [m(b":"), pair, m(b"-"), (pair - m(b"11")) * 0.25], hud_scale: [1.0, 1.0] }
     }
 
     /// Layout record `i` of the table the draw picked: the one-player
@@ -510,6 +523,19 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// `hud_place` ([`place::place`]), its anchor noted for the quads
+    /// drawn from it.
+    fn at(&mut self, pos: [f32; 2], size: [f32; 2], scale: [f32; 2], align: [i8; 2], view: u32) -> [f32; 2] {
+        self.anchor_on(pos[0], view);
+        place::place(pos, size, scale, align, view)
+    }
+
+    /// The anchor of an element placed from `x` some other way than by
+    /// [`Painter::at`] (in `view`, mirrored as `hud_align_x` mirrors).
+    fn anchor_on(&mut self, x: f32, view: u32) {
+        self.anchor = if view & place::MIRROR != 0 { 640.0 - x } else { x };
+    }
+
     fn set_layer(&mut self, layer: i32) {
         self.layer = layer & 0x1F;
     }
@@ -518,19 +544,19 @@ impl<'a> Painter<'a> {
     /// it isn't there.
     fn quad(&mut self, name: &str, pos: [f32; 2], size: [f32; 2], scale: [f32; 2], argb: [f32; 4]) {
         let Some(t) = self.a.textures.texture(name) else { return };
-        self.out.push(Quad { source: Source::Overlay(t.image), uv: t.uv, pos, size: [size[0] * scale[0], size[1] * scale[1]], rgba: rgba(argb), layer: self.layer });
+        self.out.push(Quad { source: Source::Overlay(t.image), uv: t.uv, pos, size: [size[0] * scale[0], size[1] * scale[1]], rgba: rgba(argb), layer: self.layer, anchor: self.anchor });
     }
 
     /// An overlay texture by name over a box, its texture rectangle given by
     /// `uv` from the texture's, at the layer set.
     fn sprite(&mut self, name: &str, pos: [f32; 2], size: [f32; 2], uv: impl FnOnce([f32; 4]) -> [f32; 4], rgba: [f32; 4]) {
         let Some(t) = self.a.textures.texture(name) else { return };
-        self.out.push(Quad { source: Source::Overlay(t.image), uv: uv(t.uv), pos, size, rgba, layer: self.layer });
+        self.out.push(Quad { source: Source::Overlay(t.image), uv: uv(t.uv), pos, size, rgba, layer: self.layer, anchor: self.anchor });
     }
 
     /// An untextured box.
     fn solid(&mut self, pos: [f32; 2], size: [f32; 2], rgba: [f32; 4]) {
-        self.out.push(Quad { source: Source::Solid, uv: [0.0, 0.0, 1.0, 1.0], pos, size, rgba, layer: self.layer });
+        self.out.push(Quad { source: Source::Solid, uv: [0.0, 0.0, 1.0, 1.0], pos, size, rgba, layer: self.layer, anchor: self.anchor });
     }
 
     /// `0x391800`: a string with its pen at (x, y): the shadow first, a
@@ -553,7 +579,7 @@ impl<'a> Painter<'a> {
         let colour = [argb[1] * TEXT_RGB, argb[2] * TEXT_RGB, argb[3] * TEXT_RGB, argb[0]];
         for (pos, size, g) in m.layout(text, x, y, scale) {
             let uv = [f32::from(g.x) / aw, f32::from(g.y) / ah, (f32::from(g.x) + f32::from(g.width)) / aw, (f32::from(g.y) + f32::from(g.height)) / ah];
-            self.out.push(Quad { source: Source::Font(f), uv, pos, size, rgba: colour, layer });
+            self.out.push(Quad { source: Source::Font(f), uv, pos, size, rgba: colour, layer, anchor: self.anchor });
         }
     }
 
@@ -576,7 +602,7 @@ impl<'a> Painter<'a> {
         let rc = *self.rec(r);
         let scale = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
         let box_ = self.measure(f, text, scale);
-        let mut p = place(place::pos(&rc), [box_[2], box_[3]], [1.0, 1.0], align.unwrap_or(rc.align), self.view);
+        let mut p = self.at(place::pos(&rc), [box_[2], box_[3]], [1.0, 1.0], align.unwrap_or(rc.align), self.view);
         p = [p[0] + offset[0], p[1] + offset[1]];
         let argb = colour.unwrap_or(rc.argb);
         self.set_layer(i32::from(rc.layer));
@@ -601,8 +627,8 @@ impl<'a> Painter<'a> {
         let m = self.measure(f, text, [1.0, 1.0]);
         let sa = [a.scale[0] * scale[0], a.scale[1] * scale[1]];
         let sb = [b.scale[0] * scale[0], b.scale[1] * scale[1]];
-        let pa = place(place::pos(&a), [m[2] * sa[0], m[3] * sa[1]], [1.0, 1.0], a.align, self.view);
-        let pb = place(place::pos(&b), [m[2] * sb[0], m[3] * sb[1]], [1.0, 1.0], b.align, self.view);
+        let pa = self.at(place::pos(&a), [m[2] * sa[0], m[3] * sa[1]], [1.0, 1.0], a.align, self.view);
+        let pb = self.at(place::pos(&b), [m[2] * sb[0], m[3] * sb[1]], [1.0, 1.0], b.align, self.view);
         let between = |x: f32, y: f32| (y - x) * t + x;
         let p = [between(pa[0], pb[0]), between(pa[1], pb[1])];
         let s = [between(sa[0], sb[0]), between(sa[1], sb[1])];
@@ -654,7 +680,7 @@ impl<'a> Painter<'a> {
         let s = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
         let row = size[0] * count as f32 + (count - 1) as f32 * 2.0;
         let mut p = match centre {
-            None => place(place::pos(&rc), [row, size[1]], s, rc.align, 0),
+            None => self.at(place::pos(&rc), [row, size[1]], s, rc.align, 0),
             Some(c) => [c[0] - row * s[0] * 0.5, c[1] - size[1] * s[1] * 0.5],
         };
         self.set_layer(i32::from(rc.layer));
@@ -670,7 +696,7 @@ impl<'a> Painter<'a> {
     fn icon(&mut self, name: &str, r: usize) {
         let rc = *self.rec(r);
         let size = place::size(&rc, Some([1.0, 1.0]));
-        let p = place(place::pos(&rc), size, rc.scale, rc.align, self.view);
+        let p = self.at(place::pos(&rc), size, rc.scale, rc.align, self.view);
         self.set_layer(i32::from(rc.layer));
         self.quad(name, p, size, rc.scale, rc.argb);
     }
@@ -722,6 +748,7 @@ impl<'a> Painter<'a> {
     /// `0x1E95E8` with its arguments: the place, the scale, the colour and
     /// the alignment given.
     fn glyph_text_at(&mut self, text: &str, pos: [f32; 2], scale: [f32; 2], argb: [f32; 4], align: [i8; 2]) {
+        self.anchor_on(pos[0], 0);
         let (runs, [w, h], down) = self.glyph_layout(text);
         let [sx, sy] = scale;
         let [mut x, mut y] = pos;
@@ -759,7 +786,7 @@ impl<'a> Painter<'a> {
         let s = [rc.scale[0] * scale[0], rc.scale[1] * scale[1]];
         let size = place::size(&rc, None);
         let (mut w, h) = (size[0] * s[0], size[1] * s[1]);
-        let [mut x, y] = place(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, self.view);
+        let [mut x, y] = self.at(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, self.view);
         self.set_layer(i32::from(rc.layer));
         let colour = [1.0, 1.0, 1.0, alpha];
         let button = [BAR_BUTTON * s[0], BAR_BUTTON * s[1]];
@@ -799,6 +826,7 @@ impl<'a> Painter<'a> {
     /// [`Painter::wrapped`] in a font.
     fn wrapped_in(&mut self, fe: FontId, r: usize, text: &[u8]) {
         let rc = *self.rec(r);
+        self.anchor_on(f32::from(rc.x), 0);
         let size = place::size(&rc, None);
         let scale = rc.scale;
         let mut lines = Vec::new();
@@ -838,14 +866,14 @@ impl<'a> Painter<'a> {
         let size = place::size(&rc, None);
         let (sx, sy) = (rc.scale[0] * mul[0], rc.scale[1] * mul[1]);
         let (w, h, piece_scale) = (size[0] * sx, size[1] * sy, sy * counts.0);
-        let [x, y] = place(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, self.view);
+        let [x, y] = self.at(place::pos(&rc), [w, h], [1.0, 1.0], rc.align, self.view);
         self.set_layer(i32::from(rc.layer));
         let names = ["Top", "Mid Stacker", "Bottom"].map(|part| format!("{} {part}", PIECES[set]));
         let tex = names.each_ref().map(|n| self.a.textures.texture(n).copied());
-        let (colour, layer) = (rgba(argb), self.layer);
+        let (colour, layer, anchor) = (rgba(argb), self.layer, self.anchor);
         let push = |t: Option<ssx3_formats::lui::Texture>, top: f32, bottom: f32, v0: f32, out: &mut Vec<Quad>| {
             if let Some(t) = t {
-                out.push(Quad { source: Source::Overlay(t.image), uv: [t.uv[0], v0, t.uv[2], t.uv[3]], pos: [x, top], size: [w, bottom - top], rgba: colour, layer });
+                out.push(Quad { source: Source::Overlay(t.image), uv: [t.uv[0], v0, t.uv[2], t.uv[3]], pos: [x, top], size: [w, bottom - top], rgba: colour, layer, anchor });
             }
         };
         let v0 = |t: Option<ssx3_formats::lui::Texture>| t.map_or(0.0, |t| t.uv[1]);
@@ -925,7 +953,7 @@ impl<'a> Painter<'a> {
             vec![(pos[1], size[1], uv[1], uv[3])]
         };
         for (y, h, v0, v1) in rows {
-            self.out.push(Quad { source: Source::Particle, uv: [uv[0], v0, uv[2], v1], pos: [pos[0], y], size: [size[0], h], rgba: rgba(argb), layer: self.layer });
+            self.out.push(Quad { source: Source::Particle, uv: [uv[0], v0, uv[2], v1], pos: [pos[0], y], size: [size[0], h], rgba: rgba(argb), layer: self.layer, anchor: self.anchor });
         }
     }
 
@@ -946,7 +974,7 @@ impl<'a> Painter<'a> {
         let [sep, pair, sign, shift] = self.clock;
         let n = if time_flags & 1 != 0 { 4.0 } else { 3.0 };
         let size = [pair * n + (sep + 2.0 + 2.0) * (n - 1.0), self.a.hudfont.line as f32];
-        let [mut x, y] = place(pos, size, scale, align, view);
+        let [mut x, y] = self.at(pos, size, scale, align, view);
         let hud = FontId::Hud;
         let (cell, one) = ((pair + 2.0) * scale[0], shift * scale[0]);
         if time_flags & 6 != 0 {
@@ -979,7 +1007,7 @@ impl<'a> Painter<'a> {
         let rc = *self.rec(r);
         let argb = if lit { rc.argb } else { [DIM, 1.0, 1.0, 1.0] };
         let size = place::size(&rc, None);
-        let p = place(place::pos(&rc), size, text_scale, rc.align, self.view);
+        let p = self.at(place::pos(&rc), size, text_scale, rc.align, self.view);
         let font_scale = [text_scale[0] * PER_PIXEL * size[0], text_scale[1] * PER_PIXEL * size[1]];
         self.set_layer(i32::from(rc.layer) + layer_up);
         self.string(FontId::Hud, p[0], p[1], &LETTERS[i..=i], font_scale, argb);
@@ -989,7 +1017,7 @@ impl<'a> Painter<'a> {
         let rb = *self.rec(r + 1);
         let bs = place::size(&rb, None);
         let bs = [bs[0] * box_scale[0], bs[1] * box_scale[1]];
-        let bp = place(place::pos(&rb), bs, [1.0, 1.0], rc.align, self.view);
+        let bp = self.at(place::pos(&rb), bs, [1.0, 1.0], rc.align, self.view);
         self.set_layer(i32::from(rb.layer) + layer_up);
         if level_pulse >= 0.0 {
             self.set_layer(i32::from(rb.layer) + layer_up - 1);
@@ -1043,7 +1071,7 @@ impl Hud {
         let rc = *d.rec(song::RECORD);
         let hud_scale = [rc.scale[0], rc.scale[1] * inv];
         let size = [b.size[0], b.size[1] * inv];
-        let mut p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
+        let mut p = d.at(place::pos(&rc), size, [1.0, 1.0], rc.align, 0);
         if b.box_in < 1.0 {
             let f = 1.0 - b.box_in;
             let f = f * f;
@@ -1166,7 +1194,7 @@ impl Hud {
             let s = self.big_progress * GROW[0] + GROW[1];
             let size = place::size(&rc, Some([1.0, 1.0]));
             let size = [size[0] * s, size[1] * s];
-            let p = place(place::pos(&rc), size, rc.scale, rc.align, d.view);
+            let p = d.at(place::pos(&rc), size, rc.scale, rc.align, d.view);
             let mut c = rc.argb;
             c[0] = 1.0 - (self.big_progress - GROW[0]) * FADE;
             d.set_layer(i32::from(rc.layer));
@@ -1201,7 +1229,7 @@ impl Hud {
             let s = f * GROW[0] + GROW[1];
             let size = place::size(&rc, Some([1.0, 1.0]));
             let size = [size[0] * s, size[1] * s];
-            let p = place(place::pos(&rc), size, rc.scale, rc.align, d.view);
+            let p = d.at(place::pos(&rc), size, rc.scale, rc.align, d.view);
             let mut c = rc.argb;
             c[0] = alpha;
             d.set_layer(i32::from(rc.layer));
@@ -1280,7 +1308,7 @@ impl Hud {
         if vf & flags::SWITCH != 0 {
             let rc = *d.rec(79);
             let size = place::size(&rc, d.a.textures.texture("switch").map(|_| [1.0, 1.0]));
-            let p = place(place::pos(&rc), size, rc.scale, rc.align, d.view);
+            let p = d.at(place::pos(&rc), size, rc.scale, rc.align, d.view);
             let mut c = rc.argb;
             if !you.switch {
                 c[0] *= SWITCH_DIM;
@@ -1338,7 +1366,7 @@ impl Hud {
         let rc = *d.rec(52);
         let size = place::size(&rc, None);
         let size = [size[0] * rc.scale[0], size[1] * rc.scale[1]];
-        let [rx, top] = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
+        let [rx, top] = d.at(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
         let [rw, rh] = size;
         let bottom = top + rh;
         let scale = rh * SPLIT_PER_CM;
@@ -1426,7 +1454,7 @@ impl Hud {
                 let rc = *d.rec(15);
                 let size = place::size(&rc, Some([1.0, 1.0]));
                 let size = [size[0] * rc.scale[0] * k, size[1] * rc.scale[1] * k];
-                let at = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
+                let at = d.at(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
                 d.set_layer(i32::from(rc.layer));
                 d.quad("stylebonus", at, size, [1.0, 1.0], colour.unwrap_or(rc.argb));
             }
@@ -1565,8 +1593,8 @@ impl Hud {
                 };
                 let (from, to) = (*d.rec(r), *d.rec(20));
                 let w = a.hudfont.measure(text, d.hud_scale, [0.0, 0.0], false)[2];
-                let pa = place(place::pos(&from), [w, 0.0], [1.0, 1.0], from.align, d.view);
-                let pb = place(place::pos(&to), [w, 0.0], [1.0, 1.0], to.align, d.view);
+                let pa = d.at(place::pos(&from), [w, 0.0], [1.0, 1.0], from.align, d.view);
+                let pb = d.at(place::pos(&to), [w, 0.0], [1.0, 1.0], to.align, d.view);
                 let p2 = p * p;
                 let at = [(pb[0] - pa[0]) * p2 + pa[0], (pb[1] - pa[1]) * p2 + pa[1]];
                 let colour = std::array::from_fn(|i| (to.argb[i] - from.argb[i]) * p + from.argb[i]);
@@ -1627,7 +1655,7 @@ impl Hud {
         let rc = *d.rec(r);
         let scale = [rc.scale[0] * k, rc.scale[1] * k];
         let size = place::size(&rc, Some([1.0, 1.0]));
-        let at = place(place::pos(&rc), size, scale, rc.align, d.view);
+        let at = d.at(place::pos(&rc), size, scale, rc.align, d.view);
         d.set_layer(i32::from(rc.layer));
         d.quad(texture, at, size, scale, rc.argb);
         let below = [at[0] + size[0] * scale[0] * 0.5, at[1] + size[1] * scale[1]];
@@ -1694,7 +1722,7 @@ impl Hud {
         let (k, colour) = if p < 1.0 { (wobble(p, WOBBLE), Some(POP_PALE)) } else { (1.0, None) };
         let clock = |d: &mut Painter, gap: f32, size: f32| {
             let pos = place::pos(&rc);
-            let at = place([pos[0] + gap, pos[1]], [size, size], [1.0, 1.0], [1, 0], d.view);
+            let at = d.at([pos[0] + gap, pos[1]], [size, size], [1.0, 1.0], [1, 0], d.view);
             d.set_layer(i32::from(rc.layer));
             d.quad("cc_bg", at, [size, size], [1.0, 1.0], rc.argb);
             d.set_layer(i32::from(rc.layer) + 1);
@@ -1725,7 +1753,7 @@ impl Hud {
         let rc = *d.rec(r);
         let size = place::size(&rc, Some([1.0, 1.0]));
         let size = [size[0] * rc.scale[0], size[1] * rc.scale[1]];
-        let p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
+        let p = d.at(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
         d.set_layer(i32::from(rc.layer));
         d.quad(name, p, size, [1.0, 1.0], rc.argb);
         if time_up {
@@ -1757,6 +1785,7 @@ impl Hud {
     fn draw_board(&self, d: &mut Painter) {
         let rc = *d.rec(23);
         let pos = place::pos(&rc);
+        d.anchor_on(pos[0], 0);
         let scale = rc.scale;
         let hud = FontId::Hud;
         let line = d.font(hud).line as f32 * scale[1];
@@ -1802,7 +1831,7 @@ impl Hud {
         } else {
             rc.argb
         };
-        let p = place(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
+        let p = d.at(place::pos(&rc), size, [1.0, 1.0], rc.align, d.view);
         d.set_layer(i32::from(rc.layer));
         d.quad("Sphere", p, size, [1.0, 1.0], colour);
         if running {
@@ -1839,6 +1868,7 @@ impl Hud {
         let p = &self.progress;
         let Some(radar) = &p.radar else { return };
         let w = crate::progress::Widget::new(d.rec(52), &d.a.fefont, OFF.1[1]);
+        d.anchor_on(f32::from(d.rec(52).x), 0);
         let count = race.racers.len().min(crate::progress::RIDERS);
         let done = p.riders[you].done;
         let lo = done - BEHIND;
@@ -1931,7 +1961,7 @@ impl Hud {
         let n = place::size(d.rec(160 + place_i), own);
         let mut number = [n[0] * scale[0], n[1] * scale[1]];
         let mut total = [number[0] + suffix[0], number[1]];
-        let mut p = place(place::pos(&r24), total, [1.0, 1.0], r24.align, d.view);
+        let mut p = d.at(place::pos(&r24), total, [1.0, 1.0], r24.align, d.view);
         p[0] += number[0];
         p[1] += suffix[1];
         d.set_layer(i32::from(r24.layer));
@@ -1947,7 +1977,7 @@ impl Hud {
             suffix = [suffix[0] * pop, suffix[1] * pop];
             total = [total[0] * pop, total[1] * pop];
         }
-        let p = place(place::pos(&r24), total, [1.0, 1.0], r24.align, d.view);
+        let p = d.at(place::pos(&r24), total, [1.0, 1.0], r24.align, d.view);
         d.set_layer(i32::from(r24.layer));
         d.quad(&digit, p, number, [1.0, 1.0], colour);
         let after = [p[0] + number[0], p[1]];
@@ -2006,7 +2036,7 @@ fn draw_speed(d: &mut Painter, you: &Player, options: Options) {
     let scale = rc.scale;
     let (unit, speed): (&[u8], f32) = if options.kmh { (b"KM/H", you.speed * KMH) } else { (b"MPH", you.speed * KMH * MPH) };
     let b = d.measure(FontId::Hud, unit, scale);
-    let p = place(place::pos(&rc), [b[2], b[3]], [1.0, 1.0], rc.align, d.view);
+    let p = d.at(place::pos(&rc), [b[2], b[3]], [1.0, 1.0], rc.align, d.view);
     d.string(FontId::Hud, p[0], p[1], unit, scale, rc.argb);
     let n = ((speed + 0.5) as i32).to_string();
     let k = if n.len() > 2 { SPEED_SCALE[1] } else { SPEED_SCALE[0] };

@@ -322,7 +322,7 @@ fn run(
     mut hints: ResMut<Hints>,
     career: Res<crate::save::Career>,
     mut images: ResMut<Assets<Image>>,
-    frame: Res<crate::present::Frame>,
+    (frame, screen): (Res<crate::present::Frame>, Res<crate::screen::Screen>),
     mut projections: Query<(&mut Camera, &mut Projection)>,
     (mut sprites, mut shapes, mut meshes, mut materials): (Sprites, Shapes, ResMut<Assets<Mesh>>, ResMut<Assets<ColorMaterial>>),
 ) {
@@ -416,7 +416,7 @@ fn run(
     // The draw: the indicator (`0x232758`, `0x2327E0`), or the screen unless
     // at the fade's full black (`0x233268`, `0x2338D0`).
     if let Some((mut c, mut p)) = loading.camera.and_then(|c| projections.get_mut(c).ok()) {
-        crate::screen::fit_2d(&frame, &mut c, &mut p);
+        crate::screen::fit_2d(&frame, &screen.display, &mut c, &mut p);
     }
     let mut out = ui::Output::default();
     if loading.mode == Mode::Screen

@@ -68,7 +68,7 @@ impl Mod {
             Mod::NoHud => "the race HUD hidden (menus still shown), for clean pictures",
             Mod::LowGravity => "half the gravity in the air: longer, higher jumps",
             Mod::SkipMovies => "every boot movie skippable (the game lets only the intro be skipped)",
-            Mod::FillWindow => "the picture fills the window, any shape, no bars (Hor+); the HUD stretched across",
+            Mod::FillWindow => "the 3D fills the window, any shape, no bars (Hor+); the HUD unstretched, its elements at the window's edges; the 2D screens 4:3 in the middle",
         }
     }
 

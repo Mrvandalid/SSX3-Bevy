@@ -311,9 +311,9 @@ fn leave(mut commands: Commands, fe: Option<ResMut<Fe>>, cameras: Query<Entity, 
 
 /// The 640 × 480 space over the display the options' screen mode is for
 /// (`crate::screen::fit_2d`): a change in Options → Game shows at once.
-fn fit(frame: Res<crate::present::Frame>, mut cameras: Query<(&mut Camera, &mut Projection), With<FeCamera>>) {
+fn fit(frame: Res<crate::present::Frame>, screen: Res<crate::screen::Screen>, mut cameras: Query<(&mut Camera, &mut Projection), With<FeCamera>>) {
     for (mut c, mut p) in &mut cameras {
-        crate::screen::fit_2d(&frame, &mut c, &mut p);
+        crate::screen::fit_2d(&frame, &screen.display, &mut c, &mut p);
     }
 }
 

@@ -37,6 +37,10 @@ pub struct Display {
     pub aspect: f32,
     pub top: f32,
     pub height: f32,
+    /// The `fill-window` mod's display ([`Display::filling`]): the 2D
+    /// spaces at their own shape on it ([`Display::space`],
+    /// [`Display::picture`]).
+    pub fill: bool,
 }
 
 impl Display {
@@ -52,10 +56,10 @@ impl Display {
         match mode {
             1 => {
                 let band = ScreenWindow::of_mode(1);
-                Display { mode, aspect: 16.0 / 9.0, top: band.top, height: band.height }
+                Display { mode, aspect: 16.0 / 9.0, top: band.top, height: band.height, fill: false }
             }
-            2 => Display { mode, aspect: 16.0 / 9.0, top: 0.0, height: 1.0 },
-            _ => Display { mode, aspect: 4.0 / 3.0, top: 0.0, height: 1.0 },
+            2 => Display { mode, aspect: 16.0 / 9.0, top: 0.0, height: 1.0, fill: false },
+            _ => Display { mode, aspect: 4.0 / 3.0, top: 0.0, height: 1.0, fill: false },
         }
     }
 
@@ -93,7 +97,48 @@ impl Display {
     /// The `fill-window` mod's display (`docs/mods.md`): this one at the
     /// window's shape (`size`, physical pixels), filling it.
     pub fn filling(self, size: UVec2) -> Display {
-        Display { aspect: size.x.max(1) as f32 / size.y.max(1) as f32, ..self }
+        Display { aspect: size.x.max(1) as f32 / size.y.max(1) as f32, fill: true, ..self }
+    }
+
+    /// The HUD's camera's space over the display: the frame's 640 wide
+    /// and the part of its 480 the display shows (mode 1's band, 360),
+    /// which the display stretches to its shape as the mode's set does.
+    /// On the `fill-window` mod's display, wider (or, on a window narrower
+    /// than 4:3, higher) so that the 640 × 480 space keeps its own shape
+    /// on it, centred: 480 × the display's aspect wide (the band's squeeze
+    /// in mode 1 undone by the display's zoom as on the mode's set; a
+    /// cinematic's letterbox still squeezes it, as the game's does).
+    pub fn space(&self) -> Vec2 {
+        let (w, h) = (640.0, 480.0 * self.height);
+        if !self.fill {
+            return Vec2::new(w, h);
+        }
+        let k = self.aspect * 0.75;
+        if k >= 1.0 { Vec2::new(w * k, h) } else { Vec2::new(w, h / k) }
+    }
+
+    /// How far the HUD's space reaches past the frame's 640 at each side
+    /// ([`Display::space`]): 0 but on the `fill-window` mod's wider
+    /// display.
+    pub fn margin(&self) -> f32 {
+        (self.space().x - 640.0) * 0.5
+    }
+
+    /// The full-screen 2D pictures' place in the display's (`at`, `size`,
+    /// in a target's pixels): the whole display, but on the `fill-window`
+    /// mod's the 640 × 480 space at its own shape, 4:3, centred.
+    pub fn picture(&self, at: UVec2, size: UVec2) -> (UVec2, UVec2) {
+        if !self.fill {
+            return (at, size);
+        }
+        let k = (4.0 / 3.0) / self.aspect;
+        if k < 1.0 {
+            let w = ((size.x as f32 * k).round() as u32).clamp(1, size.x.max(1));
+            (UVec2::new(at.x + (size.x - w) / 2, at.y), UVec2::new(w, size.y))
+        } else {
+            let h = ((size.y as f32 / k).round() as u32).clamp(1, size.y.max(1));
+            (UVec2::new(at.x, at.y + (size.y - h) / 2), UVec2::new(size.x, h))
+        }
     }
 }
 
@@ -171,19 +216,46 @@ pub fn set_viewport(camera: &mut Camera, want: Option<Viewport>) {
 /// screen window clips: in mode 1 the band the display zooms, so the space
 /// spans the display): the front end, the loading screens. The display's
 /// place is the game's picture's ([`crate::present::Frame`]: in the window,
-/// or all of the render scale's picture).
-pub fn fit_2d(frame: &crate::present::Frame, camera: &mut Camera, projection: &mut Projection) {
-    set_viewport(camera, Some(frame.viewport()));
+/// or all of the render scale's picture). On the `fill-window` mod's
+/// display, the space at its own shape in the middle of it
+/// ([`Display::picture`]), the camera's black clear at the sides.
+pub fn fit_2d(frame: &crate::present::Frame, display: &Display, camera: &mut Camera, projection: &mut Projection) {
+    let (at, size) = display.picture(frame.at, frame.rect.max(UVec2::ONE));
+    set_viewport(camera, Some(Viewport { physical_position: at, physical_size: size, ..default() }));
     set_fixed(projection, 640.0, 480.0);
 }
 
 /// The HUD's camera: the frame as 640 × 480 (`ssx3_hud` puts what it draws
 /// through the screen window itself, `ssx3_hud::draw::window_quad`), the
 /// part of it the display shows over the display (mode 1's band, 360
-/// high).
+/// high); on the `fill-window` mod's display at its own shape
+/// ([`Display::space`]).
 pub fn fit_frame(frame: &crate::present::Frame, display: &Display, camera: &mut Camera, projection: &mut Projection) {
     set_viewport(camera, Some(frame.viewport()));
-    set_fixed(projection, 640.0, 480.0 * display.height);
+    let space = display.space();
+    set_fixed(projection, space.x, space.y);
+}
+
+/// Where the `fill-window` mod's display moves a HUD element whose anchor
+/// is at `anchor` (its [`ssx3_hud::Quad::anchor`], in the 640 × 480 space)
+/// when the space reaches `margin` past the frame at each side
+/// ([`Display::margin`]): an element of the left of the screen with the
+/// left edge, of the right with the right edge, a centred one not at all.
+/// With two views (`two`, split left and right) each half is a screen of
+/// its own: the elements at its outer edge go with the window's edge,
+/// those at its centre half as far, those at the middle of the window
+/// stay.
+pub fn edge_shift(anchor: f32, two: bool, margin: f32) -> f32 {
+    // A centred element's anchor sits within this of its screen's centre
+    // (the layout's centred records are at 320, some at 265–370).
+    const CENTRED: f32 = 64.0;
+    if !two {
+        return if anchor < 320.0 - CENTRED { -margin } else if anchor > 320.0 + CENTRED { margin } else { 0.0 };
+    }
+    // The half's outer edge's side, and the anchor from that edge.
+    let (side, x) = if anchor <= 320.0 { (-1.0, anchor) } else { (1.0, 640.0 - anchor) };
+    let k = if x < 160.0 - CENTRED / 2.0 { 1.0 } else if x <= 160.0 + CENTRED / 2.0 { 0.5 } else { 0.0 };
+    side * k * margin
 }
 
 /// An orthographic projection's space `width` × `height` over its view,
@@ -347,7 +419,38 @@ mod tests {
             let w = ScreenWindow::of_mode(mode);
             assert_eq!(f.scales(&w), d.scales(&w));
             assert_eq!((f.top, f.height), (d.top, d.height));
+            // The 640 × 480 space at its own shape: 480 × 21/9 wide, the
+            // full-screen pictures 4:3 in the middle.
+            let space = f.space();
+            assert!((space.x - 480.0 * 2560.0 / 1080.0).abs() < 1e-3 && space.y == 480.0 * d.height, "mode {mode}: {space:?}");
+            assert_eq!(f.picture(UVec2::ZERO, size), (UVec2::new(560, 0), UVec2::new(1440, 1080)));
+            // Off, as the game frames it.
+            assert_eq!(d.space(), Vec2::new(640.0, 480.0 * d.height));
+            assert_eq!((d.margin(), d.picture(UVec2::new(3, 4), size)), (0.0, (UVec2::new(3, 4), size)));
         }
+        // A window narrower than 4:3: the space higher, the picture
+        // letterboxed.
+        let tall = Display::of_mode(0).filling(UVec2::new(900, 900));
+        assert_eq!(tall.space(), Vec2::new(640.0, 640.0));
+        assert_eq!(tall.picture(UVec2::ZERO, UVec2::new(900, 900)), (UVec2::new(0, 112), UVec2::new(900, 675)));
+    }
+
+    /// The HUD's elements with the edges of the `fill-window` mod's wider
+    /// space: by the side of the screen their anchor is on.
+    #[test]
+    fn elements_keep_to_their_edges() {
+        let m = 100.0;
+        assert_eq!(edge_shift(20.0, false, m), -m);
+        assert_eq!(edge_shift(620.0, false, m), m);
+        assert_eq!(edge_shift(320.0, false, m), 0.0);
+        assert_eq!(edge_shift(270.0, false, m), 0.0);
+        // Split screen: each half's outer edge, centre, inner edge.
+        assert_eq!(edge_shift(20.0, true, m), -m);
+        assert_eq!(edge_shift(160.0, true, m), -m * 0.5);
+        assert_eq!(edge_shift(310.0, true, m), 0.0);
+        assert_eq!(edge_shift(480.0, true, m), m * 0.5);
+        assert_eq!(edge_shift(620.0, true, m), m);
+        assert_eq!(edge_shift(20.0, false, 0.0), 0.0);
     }
 
     #[test]

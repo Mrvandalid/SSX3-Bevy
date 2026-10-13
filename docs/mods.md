@@ -30,7 +30,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 |---|---|---|---|
 | `no-hud` | presentation | The race HUD isn't drawn (the clock, the place, the meter, the trick names); the menus and the screens before and after the race still show. For clean pictures of the riders and their effects. | `ssx3-game` `hud.rs`, `draw` |
 | `skip-movies` | presentation | Start or Cross skips every boot movie, the EA logo and THX as well as the intro (the game lets only the intro be skipped). | `ssx3-game` `frontend.rs`, `tick`: `Boot::skip_any` |
-| `fill-window` | presentation | The picture fills the whole window whatever its shape and the Widescreen option, with no black bars: the 3D view widened (or narrowed) at the mode's vertical angle (Hor+; the mode's projection scales kept), the HUD's and the front end's 640 × 480 stretched across the window, as the widescreen modes stretch it; the cinematics' letterbox as the mode makes it. | `ssx3-game` `screen.rs`, `update_screen`: `Display::filling` |
+| `fill-window` | presentation | The 3D fills the whole window whatever its shape and the Widescreen option, with no black bars: widened (or narrowed) at the mode's vertical angle (Hor+; the mode's projection scales kept). The 2D keeps its shape (no stretch): the HUD's 640 × 480 space at its own aspect, centred (`Display::space`: 480 × the window's aspect wide; on a window narrower than 4:3, higher), each HUD element moved with the edge of the screen it belongs to by its anchor's x (`Quad::anchor`, the layout record's; `screen::edge_shift`: left of 256 with the left edge, right of 384 with the right, centred ones stay; in split screen by each half's own edges), so the text and circles stay round. The race's overlays (the pause menu, the results) stay 4:3 in the middle, black at the sides while one spans the whole frame (`hud.rs`, `side_bars`); a cinematic's movie 4:3 on its black backdrop; the front end, its movies and the loading screens 4:3 in the middle of the window, their camera's black clear at the sides (`Display::picture`). The cinematics' letterbox as the mode makes it. | `ssx3-game` `screen.rs`, `update_screen`: `Display::filling`; `fit_2d`, `fit_frame`; `hud.rs`, `draw`; `views.rs`, the second view's picture |
 | `low-gravity` | gameplay | Half the gravity in the air, rising and falling alike: longer, higher jumps. | `ssx3_mods::ModSet::tuning`, used by `ride.rs`'s `setup` |
 
 ## Packs
@@ -55,6 +55,7 @@ Seams so far:
 | The race HUD's draw | `hud.rs`, `draw` | `no-hud` |
 | The boot movies' skip | `frontend.rs`, `tick`: `Boot::skip_any`, read by `Boot::tick` | `skip-movies` |
 | The display's shape in the window | `screen.rs`, `update_screen`: `Display::filling` | `fill-window` |
+| The 2D spaces' shape on the display | `screen.rs`: `Display::space`, `Display::picture`, `edge_shift` (nothing when `Display::fill` is off); `hud.rs`, `draw` | `fill-window` |
 
 ## Adding a mod
 

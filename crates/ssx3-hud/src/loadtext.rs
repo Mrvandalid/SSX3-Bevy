@@ -100,12 +100,12 @@ impl LoadText {
             let rgba = [argb[1] * TEXT_RGB, argb[2] * TEXT_RGB, argb[3] * TEXT_RGB, argb[0]];
             for (pos, size, g) in font.layout_codes(text.encode_utf16(), pen[0] + offset[0], pen[1] + offset[1], scale) {
                 let uv = [f32::from(g.x) / aw, f32::from(g.y) / ah, (f32::from(g.x) + f32::from(g.width)) / aw, (f32::from(g.y) + f32::from(g.height)) / ah];
-                out.push(Quad { source: Source::Font(FontId::Fe), uv, pos, size, rgba, layer });
+                out.push(Quad { source: Source::Font(FontId::Fe), uv, pos, size, rgba, layer, anchor: crate::draw::CENTRE });
             }
         }
         let half = [(self.pulse - 1.0).abs() * SQUARE, SQUARE];
         let centre = [x - SQUARE_LEFT, BASE];
-        out.push(Quad { source: Source::Solid, uv: [0.0, 0.0, 1.0, 1.0], pos: [centre[0] - half[0], centre[1] - half[1]], size: [2.0 * half[0], 2.0 * half[1]], rgba: [1.0; 4], layer: LAYER });
+        out.push(Quad { source: Source::Solid, uv: [0.0, 0.0, 1.0, 1.0], pos: [centre[0] - half[0], centre[1] - half[1]], size: [2.0 * half[0], 2.0 * half[1]], rgba: [1.0; 4], layer: LAYER, anchor: crate::draw::CENTRE });
         out
     }
 }
