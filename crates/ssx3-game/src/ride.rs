@@ -2085,20 +2085,20 @@ fn fade(
     }
 }
 
-/// The viewer's own readouts, off unless H shows them (the game's HUD is
-/// `crate::hud`); the autopilot's mark always.
-fn hud(ride: Option<Res<Ride>>, keys: Res<ButtonInput<KeyCode>>, mut readouts: Local<bool>, mut text: Query<&mut Text, With<Hud>>, trace: Option<Res<crate::trace_view::TraceView>>) {
+/// The viewer's own readouts and the autopilot's mark, a debug readout
+/// (`crate::debug`: the Debug tab's Ride readouts, H), off unless asked
+/// (the game's HUD is `crate::hud`).
+fn hud(ride: Option<Res<Ride>>, settings: Res<crate::settings::Settings>, mut text: Query<&mut Text, With<Hud>>, trace: Option<Res<crate::trace_view::TraceView>>) {
     let Some(ride) = ride else { return };
     // A trace view writes its own (`crate::trace_view`).
     if trace.is_some() {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyH) {
-        *readouts = !*readouts;
-    }
-    if !*readouts {
+    if !settings.debug_view().readouts {
         for mut t in &mut text {
-            t.0 = if ride.auto { "[autopilot]".into() } else { String::new() };
+            if !t.0.is_empty() {
+                t.0 = String::new();
+            }
         }
         return;
     }

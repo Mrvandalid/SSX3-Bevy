@@ -1,7 +1,9 @@
 //! The settings overlay (`docs/settings.md`, *The settings overlay*): the
 //! port's own menu over everything (the game's UI and movies too), apart
 //! from the game's menus, for the settings file (`crate::settings`): the
-//! display settings (`crate::display`) and the mods (`docs/mods.md`).
+//! display settings (`crate::display`), the mods (`docs/mods.md`) and the
+//! port's debug drawings (`crate::debug`).
+
 //!
 //! F1, or L3 + Select on a pad (Minus on the Pro Controller), opens and
 //! closes it. While it's open it has the keyboard, the mouse and the pads
@@ -65,7 +67,7 @@ pub struct Overlay {
     pub took_pause: bool,
     pub tab: Tab,
     /// The row picked on each tab.
-    pub row: [usize; 2],
+    pub row: [usize; 3],
     /// The last save's outcome.
     pub status: String,
     /// The frame's presses, for the build.
@@ -79,9 +81,10 @@ impl Overlay {
     }
 }
 
-/// The overlay's camera.
+/// The overlay's camera: also the debug readout's and graph's
+/// (`crate::debug`), active while the overlay is open or either is on.
 #[derive(Component)]
-struct OverlayCamera;
+pub(crate) struct OverlayCamera;
 
 /// The keys are read after Bevy's input (the Pro Controller's with it),
 /// before anything of the game's reads them.

@@ -63,8 +63,10 @@ pub fn build(
     mut cams: Query<(Entity, &mut Camera), With<OverlayCamera>>,
 ) {
     let Ok((cam, mut camera)) = cams.single_mut() else { return };
-    if camera.is_active != overlay.open {
-        camera.is_active = overlay.open;
+    // The debug readout and graph (`crate::debug`) are drawn on it too.
+    let active = overlay.open || settings.debug_view().wants_camera();
+    if camera.is_active != active {
+        camera.is_active = active;
     }
     if !overlay.open {
         overlay.intents.clear();
@@ -172,7 +174,8 @@ fn commit(settings: &Settings, overlay: &mut Overlay, args: &mut crate::Args, wi
         (Ok(_), _) => "Not saved: this run has no settings file (--no-settings, or a reproducible run without --settings)".into(),
         (Err(e), p) => format!("Couldn't save {}: {e}", p.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
     };
-    info!("settings overlay: display {:?}, mods [{}]; {}", settings.effective(), settings.mods.join(", "), overlay.status);
+    info!("settings overlay: display {:?}, mods [{}], debug {:?}; {}", settings.effective(), settings.mods.join(", "), settings.debug_view(), overlay.status);
+
 }
 
 /// A line of text.
@@ -235,6 +238,8 @@ fn list(ui: &mut Imm<CapsUi>, tab: Tab, picked: usize, views: &[(Row, View)], cl
                 let section = match (row, k.checked_sub(1).map(|j| views[j].0)) {
                     (Row::Pack(_), Some(Row::Original)) => Some("Packs"),
                     (Row::Mod(_), Some(r)) if !matches!(r, Row::Mod(_)) => Some("Mods"),
+                    (Row::Debug(crate::debug::Item::RaceLine), _) => Some("In the world (none of them the game's)"),
+                    (Row::Debug(crate::debug::Item::Readouts), _) => Some("On the screen"),
                     _ => None,
                 };
                 if let Some(s) = section {

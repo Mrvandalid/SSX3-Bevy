@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use ssx3_mods::{Kind, Mod, ModSet, Pack};
 
+use crate::debug::Item;
 use crate::display::{RenderScale, WindowKind};
 use crate::settings::Settings;
 
@@ -14,15 +15,17 @@ pub enum Tab {
     #[default]
     Display,
     Mods,
+    Debug,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 2] = [Tab::Display, Tab::Mods];
+    pub const ALL: [Tab; 3] = [Tab::Display, Tab::Mods, Tab::Debug];
 
     pub fn name(self) -> &'static str {
         match self {
             Tab::Display => "display",
             Tab::Mods => "mods",
+            Tab::Debug => "debug",
         }
     }
 
@@ -30,6 +33,7 @@ impl Tab {
         match self {
             Tab::Display => "Display",
             Tab::Mods => "Mods",
+            Tab::Debug => "Debug",
         }
     }
 
@@ -57,6 +61,9 @@ pub enum Row {
     Original,
     Pack(Pack),
     Mod(Mod),
+    /// Every debug drawing off: the game's picture.
+    NoDebug,
+    Debug(Item),
 }
 
 impl Row {
@@ -64,6 +71,7 @@ impl Row {
         match tab {
             Tab::Display => vec![Row::Window, Row::Size, Row::Vsync, Row::Cap, Row::Scale, Row::AuthenticRate],
             Tab::Mods => std::iter::once(Row::Original).chain(Pack::ALL.map(Row::Pack)).chain(Mod::ALL.map(Row::Mod)).collect(),
+            Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
         }
     }
 }
@@ -283,6 +291,8 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 not_yet: None,
             }
         }
+        Row::NoDebug => plain("No debug drawing (the game's picture)", String::new(), Some(!s.debug_view().any()), "Switches every drawing and readout below off.", When::Live),
+        Row::Debug(i) => plain(i.label(), String::new(), Some(s.debug_view().get(i)), i.about(), When::Live),
     }
 }
 
@@ -304,7 +314,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
     }
     let d = s.effective();
     let step_or_on = if step == 0 { 1 } else { step };
-    let before = (s.display, s.mods.clone(), s.overrides.clone());
+    let before = (s.display, s.mods.clone(), s.overrides.clone(), s.debug, s.debug_flags);
     match row {
         Row::Window => {
             s.display.window = stepped(&WindowKind::ALL, d.window, step_or_on);
@@ -348,8 +358,17 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             }
             s.mods = canonical(&file);
         }
+        Row::NoDebug => {
+            s.debug = Default::default();
+            s.debug_flags = Default::default();
+        }
+        Row::Debug(i) => {
+            let on = s.debug_view().get(i);
+            s.debug.set(i, !on);
+            s.debug_flags.set(i, false);
+        }
     }
-    (s.display, s.mods.clone(), s.overrides.clone()) != before
+    (s.display, s.mods.clone(), s.overrides.clone(), s.debug, s.debug_flags) != before
 }
 
 #[cfg(test)]
@@ -439,10 +458,32 @@ mod tests {
     }
 
     #[test]
+    fn debug_rows_switch_and_clear_their_flags() {
+        let mut s = Settings::default();
+        let run = Run::default();
+        assert_eq!(view(Row::NoDebug, &s, run).on, Some(true));
+        assert!(change(Row::Debug(Item::RaceLine), &mut s, run, 0));
+        assert!(s.debug.race_line);
+        assert_eq!(view(Row::NoDebug, &s, run).on, Some(false));
+        // `--debug bones` is on for the run; a switch turns it off and clears it.
+        s.debug_flags.bones = true;
+        assert_eq!(view(Row::Debug(Item::Bones), &s, run).on, Some(true));
+        assert!(change(Row::Debug(Item::Bones), &mut s, run, -1));
+        assert!(!s.debug_view().bones);
+        s.debug_flags.fps = true;
+        assert!(change(Row::NoDebug, &mut s, run, 0));
+        assert!(!s.debug_view().any());
+        assert_eq!(Row::of(Tab::Debug).len(), 1 + Item::ALL.len());
+        assert_eq!(Tab::from_name("debug"), Some(Tab::Debug));
+        assert_eq!(Tab::Mods.step(1), Tab::Debug);
+    }
+
+    #[test]
     fn every_mod_and_pack_has_a_row() {
         let rows = Row::of(Tab::Mods);
         assert_eq!(rows.len(), 1 + Pack::ALL.len() + Mod::ALL.len());
         assert_eq!(Tab::from_name("Mods"), Some(Tab::Mods));
-        assert_eq!(Tab::Display.step(-1), Tab::Mods);
+        assert_eq!(Tab::Display.step(-1), Tab::Debug);
+
     }
 }

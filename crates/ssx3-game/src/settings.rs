@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::Resource;
 use ssx3_mods::ModSet;
 
+use crate::debug::{DebugView, Item};
 use crate::display::{self, Display, Overrides, RenderScale, WindowKind};
 
 /// The folder in the user's config folder, and the file in it.
@@ -57,6 +58,12 @@ pub struct Settings {
     /// The command line's mods (`--mod`): on for this run whatever the
     /// file says, never saved (the overlay shows them on and fixed).
     pub flag_mods: ModSet,
+    /// The file's debug drawings and readouts (`crate::debug`), all off by
+    /// default.
+    pub debug: DebugView,
+    /// Those `--debug` (or `--bones`) turns on for this run, over
+    /// [`Self::debug`]; the overlay, setting one, clears its flag.
+    pub debug_flags: DebugView,
 }
 
 /// Where a run's settings come from.
@@ -133,6 +140,10 @@ impl Settings {
                     Some(t) => parse_display(t, &mut s.display, &mut warn),
                     None => warn.push("display: expected a table ([display])".into()),
                 },
+                "debug" => match value.as_table() {
+                    Some(t) => parse_debug(t, &mut s.debug, &mut warn),
+                    None => warn.push("debug: expected a table ([debug])".into()),
+                },
                 _ => warn.push(format!("unknown key {key:?}, ignored")),
             }
         }
@@ -142,6 +153,11 @@ impl Settings {
     /// The display settings in force: the file's, the flags over them.
     pub fn effective(&self) -> Display {
         self.overrides.apply(self.display)
+    }
+
+    /// The debug drawings on in the run: the file's, the flags' over them.
+    pub fn debug_view(&self) -> DebugView {
+        self.debug.or(self.debug_flags)
     }
 
     /// The file's mods as a set (its names were checked as it was read).
@@ -181,7 +197,11 @@ impl Settings {
              # 1.0 = the window's resolution, or \"authentic\" (the game's 512 x 512 frame, unfiltered); 0.25-4.0.\n\
              render_scale = {}\n\
              # The game's picture rate: one picture per 50 Hz frame.\n\
-             authentic_rate = {}\n",
+             authentic_rate = {}\n\
+             \n\
+             # The port's debug drawings and readouts, none of them the game's: all off by default.\n\
+             [debug]\n\
+             {}",
             mods.join(", "),
             quote(d.window.name()),
             d.size.0,
@@ -190,6 +210,7 @@ impl Settings {
             d.fps_cap.unwrap_or(0),
             scale,
             d.authentic_rate,
+            Item::ALL.map(|i| format!("{} = {}\n", i.key(), self.debug.get(i))).concat(),
         )
     }
 
@@ -279,6 +300,16 @@ fn parse_display(t: &toml::Table, d: &mut Display, warn: &mut Vec<String>) {
     }
 }
 
+fn parse_debug(t: &toml::Table, d: &mut DebugView, warn: &mut Vec<String>) {
+    for (key, v) in t {
+        match (Item::ALL.into_iter().find(|i| i.key() == key), v.as_bool()) {
+            (Some(i), Some(on)) => d.set(i, on),
+            (Some(_), None) => warn.push(format!("debug.{key}: expected true or false; left off")),
+            (None, _) => warn.push(format!("debug.{key}: unknown key, ignored")),
+        }
+    }
+}
+
 fn int(v: &toml::Value) -> Result<u32, String> {
     v.as_integer().and_then(|i| u32::try_from(i).ok()).ok_or_else(|| format!("{v}: expected a whole number"))
 }
@@ -319,7 +350,20 @@ mod tests {
     }
 
     #[test]
+    fn debug_is_off_unless_asked() {
+        assert!(!Settings::default().debug_view().any());
+        let (mut s, w) = Settings::parse("[debug]\nsplines = true\nfps = \"yes\"\nshiny = true\n");
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(s.debug.splines && !s.debug.fps);
+        s.debug_flags.bones = true;
+        assert!(s.debug_view().bones && s.debug_view().splines);
+        // A save writes the file's, not the flag's.
+        assert!(!Settings::parse(&s.to_toml()).0.debug.bones);
+    }
+
+    #[test]
     fn not_toml_is_the_defaults() {
+
         let (s, w) = Settings::parse("mods = [\n[display");
         assert_eq!(w.len(), 1);
         assert_eq!(s, Settings::default());
@@ -353,6 +397,8 @@ mod tests {
             mods: vec!["qol".into(), "low-gravity".into()],
             overrides: Overrides::default(),
             flag_mods: ModSet::default(),
+            debug: DebugView { race_line: true, fps: true, ..DebugView::default() },
+            debug_flags: DebugView::default(),
         };
         let (back, w) = Settings::parse(&s.to_toml());
         assert!(w.is_empty(), "{w:?}");

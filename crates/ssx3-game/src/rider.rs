@@ -1131,19 +1131,16 @@ fn accessory_locals(a: &Accessory, values: &[f32], mirror: bool) -> Vec<(Option<
 #[derive(Default, Reflect, bevy::gizmos::config::GizmoConfigGroup)]
 pub struct SkeletonGizmos;
 
-pub fn configure_skeleton_gizmos(mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>, args: Res<crate::Args>) {
+/// The skeletons shown while the Debug tab's Bones is on (`crate::debug`:
+/// B, `--bones`, `[debug] bones`), the trace view's too.
+pub fn show_skeleton(settings: Res<crate::settings::Settings>, mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {
+    let on = settings.debug_view().bones;
     let (config, _) = store.config_mut::<SkeletonGizmos>();
     config.depth_bias = -1.0;
     config.line.width = 3.0;
-    config.enabled = args.bones; // toggled with B
+    config.enabled = on;
 }
 
-pub fn toggle_skeleton(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {
-    if keys.just_pressed(KeyCode::KeyB) {
-        let (config, _) = store.config_mut::<SkeletonGizmos>();
-        config.enabled = !config.enabled;
-    }
-}
 
 pub fn draw_skeleton(riders: Query<(&Rider, &BoardPose, &GlobalTransform)>, parents: Query<&ChildOf>, globals: Query<&GlobalTransform>, mut gizmos: Gizmos<SkeletonGizmos>) {
     let red = Color::srgb(1.0, 0.2, 0.2);

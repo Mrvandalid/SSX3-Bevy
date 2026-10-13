@@ -25,12 +25,12 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_gizmo_group::<RaceGizmos>()
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
-            .add_systems(OnEnter(crate::mode::AppState::Race), (load, configure_gizmos, crate::rider::configure_skeleton_gizmos))
+            .add_systems(OnEnter(crate::mode::AppState::Race), (load, configure_gizmos))
             .add_systems(FixedUpdate, step_scripts)
             // The race's load as it runs over frames behind its loading screen.
             .add_systems(Update, step_load.run_if(resource_exists::<WorldLoad>))
             .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
-            .add_systems(Update, (toggle_lines, draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::toggle_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
             // Counts every frame, the front end's too.
             .add_systems(Update, screenshot);
     }
@@ -45,13 +45,14 @@ pub fn to_bevy(p: [f32; 3]) -> Vec3 {
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct RaceGizmos;
 
-/// Polylines in Bevy space, by layer, each with a colour.
+/// Polylines in Bevy space, by layer, each with a colour: the port's
+/// debug drawings, each shown by its switch in the settings' `[debug]`
+/// (`crate::debug`; off unless asked).
 #[derive(Resource, Default)]
 struct Lines {
     race: Vec<(Color, Vec<Vec3>)>,
     ai: Vec<(Color, Vec<Vec3>)>,
     splines: Vec<(Color, Vec<Vec3>)>,
-    show: [bool; 3],
 }
 
 /// What the race's load spawns with: the assets, the setup, and the next
@@ -339,7 +340,7 @@ fn stage_models(l: &mut Loader, s: &mut Staged) {
 /// The lines, the event's riders and the ride.
 fn stage_ride(l: &mut Loader, s: &mut Staged) {
     let (args, setup, career, w) = (&*l.args, &*l.setup, &*l.career, &s.w);
-    let mut lines = Lines { show: [true, false, true], ..default() };
+    let mut lines = Lines::default();
     for (track, _, sp) in &w.splines {
         let colour = Color::hsl((f32::from(*track) * 47.0) % 360.0, 0.6, 0.45);
         let points = sp.segments.iter().flat_map(|seg| (0..8).map(move |k| to_bevy(seg.eval(k as f32 / 8.0)))).chain(
@@ -2078,23 +2079,20 @@ fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
     store.config_mut::<DefaultGizmoConfigGroup>().0.line.width = 1.5;
 }
 
-fn toggle_lines(keys: Res<ButtonInput<KeyCode>>, lines: Option<ResMut<Lines>>) {
-    let Some(mut lines) = lines else { return };
-    for (i, key) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3].into_iter().enumerate() {
-        if keys.just_pressed(key) {
-            lines.show[i] = !lines.show[i];
-        }
-    }
-}
-
-fn draw_lines(lines: Option<Res<Lines>>, mut gizmos: Gizmos, mut race: Gizmos<RaceGizmos>) {
+/// The race line, the AI lines and the splines, each while its debug
+/// switch is on (the overlay's Debug tab, `[debug]`, `--debug`). They had
+/// keys (1, 2, 3), but 1 and 3 are L2's and R2's grabs on the keyboard
+/// (`crate::ride`): a grab switched the race line.
+fn draw_lines(lines: Option<Res<Lines>>, settings: Res<crate::settings::Settings>, mut gizmos: Gizmos, mut race: Gizmos<RaceGizmos>) {
     let Some(lines) = lines else { return };
-    if lines.show[0] {
+    let show = settings.debug_view();
+    if show.race_line {
         for (colour, points) in &lines.race {
             race.linestrip(points.iter().copied(), *colour);
         }
     }
-    for (layer, show) in [(&lines.ai, lines.show[1]), (&lines.splines, lines.show[2])] {
+    for (layer, show) in [(&lines.ai, show.ai_lines), (&lines.splines, show.splines)] {
+
         if show {
             for (colour, points) in layer {
                 gizmos.linestrip(points.iter().copied(), *colour);

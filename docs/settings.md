@@ -1,8 +1,8 @@
 # The settings file
 
-The player's settings: the display settings and the mods to switch on. Display settings sit outside the port's rule ([AGENTS.md](../AGENTS.md), *Display settings*): they change how sharply and smoothly the game's state is shown, never the state. Mods are the rule's one exception ([mods.md](mods.md)). With no file (and no `--mod`), the run is the game with the port's display defaults.
+The player's settings: the display settings, the mods to switch on, and the port's debug drawings. Display settings sit outside the port's rule ([AGENTS.md](../AGENTS.md), *Display settings*): they change how sharply and smoothly the game's state is shown, never the state. Mods are the rule's one exception ([mods.md](mods.md)). With no file (and no `--mod`), the run is the game with the port's display defaults.
 
-Code: `crates/ssx3-game/src/settings.rs` (the file), `display.rs` (the display settings and applying them), `present.rs` (the render scale).
+Code: `crates/ssx3-game/src/settings.rs` (the file), `display.rs` (the display settings and applying them), `present.rs` (the render scale), `debug.rs` (the debug switches, the frame-time readout and graph).
 
 ## Where it is
 
@@ -34,6 +34,15 @@ vsync = true
 fps_cap = 0              # pictures a second at most; 0 = no cap
 render_scale = 1.0       # 1.0 = the window's resolution, 0.25-4.0, or "authentic"
 authentic_rate = false   # one picture per 50 Hz frame, as the game draws
+
+[debug]                  # the port's own drawings and readouts: all off by default
+race_line = false        # the race line, red
+ai_lines = false         # the AI's lines, yellow
+splines = false          # the world's splines (the scripts' and fireworks' paths)
+bones = false            # the riders' skeletons (key B)
+readouts = false         # the viewer's line at the top left, [autopilot] with it (key H)
+fps = false              # frames a second, frame time, the last second's worst frame
+frame_graph = false      # the last 240 frames' times
 ```
 
 | Key | Values | Default | Flag | Takes effect |
@@ -45,11 +54,13 @@ authentic_rate = false   # one picture per 50 Hz frame, as the game draws
 | `display.fps_cap` | 0 (none) or 10–1000 (also `"none"`) | 0 | `--fps-cap N\|none` | live |
 | `display.render_scale` | 0.25–4.0, `"native"` (1.0) or `"authentic"` | 1.0 | `--render-scale` | live ([below](#the-render-scale)) |
 | `display.authentic_rate` | `true`, `false` | `false` | `--authentic-rate on\|off` | live |
+| `debug.*` | `true`, `false` | `false` (all) | `--debug race-line,splines,…\|all` (joins the file's; `--bones` is `bones`) | live |
 
 - **Bad entries:** an unknown key, a value of the wrong type or out of range, or an unknown mod name is warned about on stderr (`warning: settings <path>: …`) and left at its default; a file that isn't TOML is warned about and read as the defaults. Nothing in the file stops the game from starting.
 - **Flags over the file:** a display flag replaces the file's value for that run only; a save writes the file's values (and the overlay's changes), never the flags'.
 - **Mods:** the file's mods join `--mod`'s. A modded run is labelled as any (the title, the top right, the log, the ride log). A gameplay mod from the file is refused with `--trace` as `--mod`'s are (which only happens when `--settings` names the file, since a `--trace` run otherwise ignores it).
 - **Cap and logic:** the logic ticks in `FixedUpdate` at the game's 60 Hz whatever the cap; the cap only waits out the rest of a frame before the next picture. `authentic_rate` is a 50 fps cap over `fps_cap`.
+- **Debug:** none of these is the game's; with no file a run draws none, so a `--screenshot` render is the game's picture (until 2026-10-13 the race line and the splines were drawn by default, and the `[autopilot]` mark with `--auto`: renders made before then show them). A tool run that wants one asks with `--debug` (`--trace`'s markers of the game's riders, `trace_view.rs`, are the trace view's and always drawn). B and H are the Bones and Ride readouts rows' keys: a press switches the row as the overlay would, and saves. The race line's old keys 1, 2 and 3 are gone: 1 and 3 are L2's and R2's grabs on the keyboard, so a grab switched the race line.
 - **Saving:** `Settings::save` writes `settings.toml.tmp` beside the file and renames it over the file, creating the folder if needed; the file is rewritten whole, with comments of its own (comments added by hand are lost).
 
 ## The settings overlay
@@ -75,9 +86,12 @@ The mouse works too: a click on a tab, a row (as Cross), its `<` or `>`, or Clos
 
 **Mods tab:** *Original game (all mods off)*, then the packs, then the mods, each with its summary and kind. A pack's switch turns all its mods on or off; the file keeps a pack held whole by its name (`model::canonical`). Presentation mods apply at once (their seams read the run's mods each frame: the HUD's draw, the boot movies' skip); gameplay mods apply from the next race (the race's constants are made as it's set up). A `--trace` run can't switch a gameplay mod on; a mod `--mod` named is on for the run whatever the file says (shown fixed). The window's title and the race's top-right label follow.
 
+**Debug tab:** *No debug drawing (the game's picture)*, then the switches: in the world the race line, the AI lines, the splines, the bones; on the screen the ride readouts, the FPS readout, the frame-time graph. All off by default and live. The readout (FPS, the mean frame time and the longest frame of the last second, four times a second) and the graph (the last 240 frames' real times as bars, green to 16.7 ms, yellow to 33.3, red past; lines at 16.7 and 33.3 ms; clipped at 50 ms) sit at the window's bottom left on the overlay's camera, at the window's resolution over everything, so the render scale and fill-window don't touch them; the camera is active while the overlay is open or either is on. The graph is one 240 × 80 image rewritten each frame it's shown. Times are real time: the inspection freeze and slow motion show as the frames they are. A `--debug` drawing is on for the run (shown on); switching it in the tab clears the flag, as a display value does.
+
 A change is saved at once (`Settings::save`, the footer says where; a run with no file says it isn't saved), put on the window (`display::apply_primary`) and on the run's mods (`Args::mods`).
 
-**Never in the faithful runs.** A `--trace`, `--screenshot` or `--frames` run doesn't open it (F1 does nothing) unless asked: `--overlay display` or `--overlay mods` opens it from the start on that tab (for pictures of it), and `SSX3_OVERLAY_KEYS=frame:key,…` presses its keys at those frames (`open`, `close`, `toggle`, `up`, `down`, `left`, `right`, `confirm`, `back`, `tab`, `prevtab`), a tool's, for checking it. Test it with `--settings <scratch file>`, never the real one:
+**Never in the faithful runs.** A `--trace`, `--screenshot` or `--frames` run doesn't open it (F1 does nothing) unless asked: `--overlay display`, `--overlay mods` or `--overlay debug` opens it
+ from the start on that tab (for pictures of it), and `SSX3_OVERLAY_KEYS=frame:key,…` presses its keys at those frames (`open`, `close`, `toggle`, `up`, `down`, `left`, `right`, `confirm`, `back`, `tab`, `prevtab`), a tool's, for checking it. Test it with `--settings <scratch file>`, never the real one:
 
 ```text
 SSX3_OVERLAY_KEYS=20:open,30:tab,35:down,40:confirm,50:close ssx3-game --frontend --settings scratch/s.toml --screenshot out.png --frames 80
