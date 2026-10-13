@@ -11,3 +11,5 @@ ssx3-formats.workspace = true
 glam.workspace = true
 png.workspace = true
 serde_json.workspace = true
+bcdec_rs.workspace = true
+rayon.workspace = true

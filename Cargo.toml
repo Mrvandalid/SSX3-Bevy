@@ -33,6 +33,9 @@ bevy_immediate = { version = "=0.8.0", default-features = false, features = ["ui
 na_mpeg2_decoder = "0.1.0"
 # The version Bevy uses, so `ssx3-ride` and the game share vector types.
 glam = "0.32.1"
+# `ssx3-extract hd-match`: decoding HD texture packs (BC7 DDS) and matching them in parallel.
+bcdec_rs = "0.2.0"
+rayon = "1.12.0"
 
 [profile.dev.package."*"]
 opt-level = 2

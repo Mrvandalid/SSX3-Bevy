@@ -50,12 +50,19 @@ usage:
   ssx3-extract code-strings <SLES_516.97> <from> <to> [per-function]
                                     the strings each function in a range refers to
   ssx3-extract elf-words <SLES_516.97> <address> [count]
-                                    words in the executable's image (hex, signed, float)";
+                                    words in the executable's image (hex, signed, float)
+  ssx3-extract hd-match <pack dir> <extracted> <out.toml> [--pairs <dir>]
+                                    match a Dolphin HD texture pack's DDS to the PS2 textures by
+                                    content; writes the mapping to <out> (in the pack's folder,
+                                    never the repository), <out>.review.txt and <out>.dds.csv;
+                                    --pairs writes each DDS beside its best match as PNG for
+                                    checking by eye (docs/mods.md)";
 
 mod audio;
 mod code;
 mod convert;
 mod extract;
+mod hd_match;
 mod rider_survey;
 mod vu;
 mod world;
@@ -110,6 +117,8 @@ fn main() -> ExitCode {
         ["elf-words", exe, at] => code::words(Path::new(exe), at, None),
         ["elf-words", exe, at, n] => code::words(Path::new(exe), at, Some(n)),
         ["world-dump", ssb, kind, count, dir] => (|| world::dump(Path::new(ssb), kind.parse()?, count.parse()?, Path::new(dir)))(),
+        ["hd-match", pack, extracted, out] => hd_match::run(Path::new(pack), Path::new(extracted), Path::new(out), None),
+        ["hd-match", pack, extracted, out, "--pairs", dir] => hd_match::run(Path::new(pack), Path::new(extracted), Path::new(out), Some(Path::new(dir))),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
