@@ -208,6 +208,13 @@ pub struct Camera<F: Fn(Vec3) -> Vec4> {
     /// The view's viewport on the frame (x, y, w, h in pixels, `gfx`
     /// vtable `+0xE4`): [`VIEWPORT`] with one view; each half with two.
     pub viewport: [f32; 4],
+    /// Whether the sprites' corners take whole pixels of the frame, as the
+    /// game's (`+0x2E4` truncates): true where the port draws at the
+    /// frame's own size; at a finer resolution a frame pixel spans several
+    /// of the port's, and the corners are placed unrounded (each corner
+    /// truncated on its own makes the sides and the turn step frame to
+    /// frame as the point moves). The depth tests always take whole pixels.
+    pub whole_pixels: bool,
 }
 
 impl<F: Fn(Vec3) -> Vec4> Camera<F> {
@@ -223,10 +230,21 @@ impl<F: Fn(Vec3) -> Vec4> Camera<F> {
     /// frame), truncated; `to_clip` is the view's, so its clip space spans
     /// the viewport.
     fn pixel(&self, p: Vec3) -> Vec2 {
+        self.place(p).trunc()
+    }
+
+    /// Where a point falls on the frame, in pixels unrounded.
+    fn place(&self, p: Vec3) -> Vec2 {
         let c = (self.to_clip)(p);
         let ndc = Vec2::new(c.x, c.y) / c.w;
         let [x, y, w, h] = self.viewport;
-        Vec2::new((x + (ndc.x + 1.0) * 0.5 * w).trunc(), (y + (1.0 - ndc.y) * 0.5 * h).trunc())
+        Vec2::new(x + (ndc.x + 1.0) * 0.5 * w, y + (1.0 - ndc.y) * 0.5 * h)
+    }
+
+    /// Where a sprite's point is drawn: [`Camera::pixel`], or unrounded
+    /// ([`Camera::whole_pixels`]).
+    fn drawn(&self, p: Vec3) -> Vec2 {
+        if self.whole_pixels { self.pixel(p) } else { self.place(p) }
     }
 }
 
@@ -381,19 +399,20 @@ pub fn sun<F: Fn(Vec3) -> Vec4>(sun: &Sun, flare: f32, camera: &Camera<F>) -> Op
         return None;
     }
     let at = camera.pixel(point);
+    let drawn = camera.drawn(point);
     let mut sprites = Vec::new();
     if sun.intensity <= 0.0 {
         return Some(SunDraw { sprites, test: DepthTest::sun(at, camera.viewport), point });
     }
     if let Some(texture) = texture_name(sun.texture + 51) {
         let uv = [Vec2::ZERO, Vec2::ONE];
-        sprites.push(Sprite { corners: square(at, sun.half_size()), uv, rgb: gs_rgb(sun.colour), alpha: [1.0, sun.intensity], texture });
+        sprites.push(Sprite { corners: square(drawn, sun.half_size()), uv, rgb: gs_rgb(sun.colour), alpha: [1.0, sun.intensity], texture });
     }
     let centre = Vec2::splat(FRAME * 0.5);
     for (q, place, size, c) in FLARES {
         let uv = quadrant(q);
         let half = size * 300.0;
-        sprites.push(Sprite { corners: square(centre + (at - centre) * place, half), uv, rgb: gs_rgb([c[1], c[2], c[3]]), alpha: [c[0], flare], texture: "lens" });
+        sprites.push(Sprite { corners: square(centre + (drawn - centre) * place, half), uv, rgb: gs_rgb([c[1], c[2], c[3]]), alpha: [c[0], flare], texture: "lens" });
     }
     Some(SunDraw { sprites, test: DepthTest::sun(at, camera.viewport), point })
 }
@@ -477,8 +496,9 @@ pub fn glow<F: Fn(Vec3) -> Vec4>(halo: &Halo, camera: &Camera<F>) -> Option<Glow
     }
     let at = camera.pixel(p);
     let z = glow_depth(&Projection::new(camera.near, camera.far), (p - camera.eye).dot(camera.forward));
-    let (a, b) = billboard_axes(glow_angle(at.x, camera.viewport), camera.right, camera.up);
-    let corners = billboard(at, camera.pixel(p + a * kind.size), camera.pixel(p + b * kind.size));
+    let drawn = camera.drawn(p);
+    let (a, b) = billboard_axes(glow_angle(drawn.x, camera.viewport), camera.right, camera.up);
+    let corners = billboard(drawn, camera.drawn(p + a * kind.size), camera.drawn(p + b * kind.size));
     let rgb = gs_rgb(Vec3::from_array(halo.colour).normalize_or_zero().to_array());
     let sprite = Sprite { corners, uv: [Vec2::ZERO, Vec2::ONE], rgb, alpha: [1.0, 1.0], texture: kind.texture };
     if z > GLOW_NEAR {
@@ -565,7 +585,7 @@ mod tests {
 
     #[test]
     fn flares_line_up_through_the_centre() {
-        let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y), viewport: VIEWPORT };
+        let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y), viewport: VIEWPORT, whole_pixels: true };
         // Straight ahead: everything at the centre.
         let s = Sun { elevation: 0.0, azimuth: 90.0, ..Sun::default() };
         let d = sun(&s, 0.85, &camera).unwrap();
@@ -604,7 +624,7 @@ mod tests {
             Vec2::new(8.0, 7.0),
             Vec2::new(12.0, 7.0)
         ]);
-        let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y), viewport: VIEWPORT };
+        let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y), viewport: VIEWPORT, whole_pixels: true };
         let near = Halo { flags: 0x10, colour: [0.0, 0.0, 2.0], position: [0.0, 1000.0, 0.0] };
         let g = glow(&near, &camera).unwrap();
         assert_eq!((g.sprite.texture, g.sprite.rgb), ("shal", [0, 0, 128]));
@@ -614,6 +634,25 @@ mod tests {
         let g = glow(&far, &camera).unwrap();
         assert_eq!((g.sprite.texture, g.test, g.point), ("mhal", None, Vec3::new(0.0, 10000.0, 0.0)));
         assert!(glow(&Halo { flags: 0x30, ..far }, &camera).is_none());
+    }
+
+    #[test]
+    fn a_glow_off_whole_pixels_keeps_its_side_as_it_moves() {
+        let side = |x: f32, whole_pixels: bool| {
+            let camera = Camera { eye: Vec3::ZERO, right: Vec3::X, up: Vec3::Z, forward: Vec3::Y, near: 30.0, far: 30000.0, to_clip: |p: Vec3| Vec4::new(p.x, p.z, 30.0, p.y), viewport: VIEWPORT, whole_pixels };
+            let g = glow(&Halo { flags: 0x20, colour: [1.0; 3], position: [x, 1000.0, 3.3] }, &camera).unwrap();
+            let c = g.sprite.corners;
+            ((c[1] - c[0]).length(), g.test.unwrap().test)
+        };
+        // Truncated, the side steps as the glow moves by fractions of a
+        // pixel; unrounded it doesn't, and the test is the same.
+        let sides: Vec<_> = (0..8).map(|k| side(1.0 + k as f32 * 0.37, true).0).collect();
+        assert!(sides.iter().any(|&s| s != sides[0]));
+        for k in 0..8 {
+            let x = 1.0 + k as f32 * 0.37;
+            assert!((side(x, false).0 - side(1.0, false).0).abs() < 0.05);
+            assert_eq!(side(x, false).1, side(x, true).1);
+        }
     }
 
     #[test]

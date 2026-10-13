@@ -160,8 +160,11 @@ fn game(v: Vec3) -> Vec3 {
 /// camera), placed on the 512 × 512 frame through the view's viewport (the
 /// left or right half with two views). The flares' alpha takes view 6's
 /// flare value whichever view draws (`sun_draw_flares`).
+/// The sprites' corners take whole frame pixels only at the authentic
+/// render scale (the game's frame); finer, unrounded
+/// ([`lens::Camera::whole_pixels`]).
 #[allow(clippy::type_complexity)]
-fn lay_out(cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::views::SecondView>), Or<(crate::views::MainView, With<crate::views::SecondView>)>>, lens_state: Option<ResMut<Lens>>, halos: Option<Res<Halos>>) {
+fn lay_out(cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::views::SecondView>), Or<(crate::views::MainView, With<crate::views::SecondView>)>>, lens_state: Option<ResMut<Lens>>, halos: Option<Res<Halos>>, frame: Res<crate::present::Frame>) {
     let Some(mut state) = lens_state else { return };
     let state = &mut *state;
     for s in &mut state.sprites {
@@ -198,6 +201,7 @@ fn lay_out(cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::vi
             far,
             to_clip: |p: Vec3| clip_from_world * crate::world::to_bevy(p.to_array()).extend(1.0),
             viewport,
+            whole_pixels: frame.nearest,
         };
         let mut sprites = Vec::new();
         let mut reads = Vec::new();
@@ -496,3 +500,4 @@ fn lens_pass(
     pass.set_bind_group(0, &group, &[]);
     pass.dispatch_workgroups((reads.len() as u32).div_ceil(64), 1, 1);
 }
+
