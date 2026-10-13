@@ -178,6 +178,9 @@ impl Hidden {
         if let Some(g) = self.grind {
             b.grind_kept = g;
         }
+        if let Some(n) = self.board_normal {
+            b.take_board_normal(Vec3::from(n));
+        }
     }
 }
 
@@ -1157,6 +1160,9 @@ fn take_meter(r: &mut crate::race::Racer, h: &Hidden) {
     }
     if let Some(t) = h.level_timer {
         r.tricks.level_timer = t;
+    }
+    if let Some([value, rate, target]) = h.absorb {
+        r.anim.take_body(value, rate, target);
     }
 }
 
