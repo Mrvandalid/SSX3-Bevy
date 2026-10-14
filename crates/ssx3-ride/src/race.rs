@@ -1538,6 +1538,13 @@ impl Race {
                 f.seq = r.anim.clips.next_layer1();
             }
             r.anim.inputs.fight_seq = crate::rivals::fight_seqs(r.board.fight);
+            // The update kinds' blends (`rider_anim_update_kind` from
+            // `anim_controller_tick`, in the pose) read the smoothed values
+            // as this tick's smoothing left them, not the state step's.
+            r.anim.inputs.tilt = r.board.lean.value;
+            r.anim.inputs.anim = r.board.lean.anim;
+            r.anim.inputs.brake = r.board.brake.value;
+            r.anim.inputs.grind = r.board.grind_lean.value;
             r.tricks.pose_step(&mut r.board);
             pose_racer(r, self.anims.as_deref(), dt);
         }
