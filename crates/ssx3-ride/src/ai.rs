@@ -799,6 +799,19 @@ impl Brain {
         self.prepared
     }
 
+    /// The rotation planned (`+0xE38`, `+0xE3C`).
+    pub fn planned(&self) -> (f32, f32) {
+        self.prepared
+    }
+
+    /// The fall's steer (`ai_fall`, `0x10B6D8`): toward the target pulled a
+    /// tenth of the way back to the path (`0x100610`), `ai_steer` negated
+    /// into `CruiseTurn` ((int)(−steer × 31)): [`Brain::steer`] negated, as
+    /// det-d's rider 2 shows (463–465, its fall leaning on into the turn).
+    pub fn fall_steer(&self, board: &Board) -> f32 {
+        -Self::steer(board, self.target + (self.nearest - board.pos) * 0.1)
+    }
+
     /// Off a lip without a jump event (`ai_fall`, `0x10B590`, state 4): no
     /// plan; a spin (either way) with more than 1 s of air, a flip with more
     /// than 3 s.

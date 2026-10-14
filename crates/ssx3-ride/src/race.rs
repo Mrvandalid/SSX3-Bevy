@@ -22,13 +22,19 @@ use crate::ai;
 /// (`0x10B590`), which plans the rotation afresh each step from the air
 /// ahead; in the air state (5) `ai_air` (`0x10B250`), the spin and flip held
 /// as planned and the grab ([`Brain::air_tricks`]). The flag is `ai_air`'s
-/// `ResetPath`.
-pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, rand: &mut crate::rand::Rand) -> (TrickInput, bool) {
+/// `ResetPath`; the steer, the fall's (`CruiseTurn`, which leads the fall's
+/// lean): under 0.5 s from the landing (or with none found yet) and no
+/// rotation planned, `ai_fall` steers toward its target as riding does
+/// (`0x10B6D8`–`0x10B724`: the aim, `ai_steer`, the pad's field).
+pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, rand: &mut crate::rand::Rand) -> (TrickInput, bool, Option<f32>) {
     if board.falling {
-        brain.fall(time_to_land(board).unwrap_or(0.0), rand);
-        return (TrickInput::default(), false);
+        let left = time_to_land(board).unwrap_or(0.0);
+        brain.fall(left, rand);
+        let steer = (left < 0.5 && brain.planned() == (0.0, 0.0)).then(|| brain.fall_steer(board));
+        return (TrickInput::default(), false, steer);
     }
-    brain.air_tricks(tricks, board, time_to_land(board), rand)
+    let (t, reset) = brain.air_tricks(tricks, board, time_to_land(board), rand);
+    (t, reset, None)
 }
 
 /// Layer 2's anim's category as the port plays it
@@ -851,8 +857,11 @@ impl Race {
                     let b = &r.board;
                     if !b.grounded && b.fall_wait < 2 && !b.crouch_air && b.crash.is_none() && b.rail.is_none() && grind.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() && b.wobble.is_none() {
                         let before = self.rand;
-                        let reset;
-                        (trick_input, reset) = ai_air(brain, &r.board, &r.tricks, &mut self.rand);
+                        let (reset, steer);
+                        (trick_input, reset, steer) = ai_air(brain, &r.board, &r.tricks, &mut self.rand);
+                        if let Some(s) = steer {
+                            input.steer = s;
+                        }
                         note(&mut self.draws, tick, k, "air", before, self.rand);
                         // The air state takes its `ResetPath` (`state_air_input`).
                         if reset {

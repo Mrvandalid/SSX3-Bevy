@@ -941,7 +941,9 @@ fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning) -> f32 {
     let squared = add(add(mul(vel.x, vel.x), mul(vel.y, vel.y)), mul(vel.z, vel.z));
     let speed = chop(f64::from(squared).sqrt());
     if t.speed_cap < speed {
-        let s = chop(f64::from(t.speed_cap) / f64::from(speed));
+        // The cap ÷ the length by the EE's `div.s` (`0x113A74`), rounded to
+        // nearest, then `vmulx`.
+        let s = crate::fpu::fdiv(t.speed_cap, speed);
         *vel = Vec3::new(mul(vel.x, s), mul(vel.y, s), mul(vel.z, s));
         return t.speed_cap;
     }
@@ -3914,9 +3916,12 @@ impl Board {
         if (ev.launched || ev.crouching && self.air_time == 0.0) && !ev.jumped && !self.grounded {
             self.predict();
         }
-        let speed = self.vel.length();
-        if speed > t.speed_cap {
-            self.vel *= t.speed_cap / speed;
+        // The port's own bound on any speed off the air's flight (which
+        // holds its own in `air_substep`, its `div.s` free to leave a float
+        // over), measured as the VU0 does.
+        let speed = crate::fpu::vlen(self.vel);
+        if t.speed_cap < speed && self.physics_mode() != crate::camera::Mode::Air {
+            self.vel = crate::fpu::scale3(self.vel, crate::fpu::fdiv(t.speed_cap, speed));
         }
         self.jump_held = input.jump;
         ev
@@ -4108,14 +4113,17 @@ impl Board {
         } else if brake > 0.0 && self.crouch.value != 0.0 {
             self.crouch.aim(0.0, 0.10000183);
         } else {
-            let gap = (crouch - self.crouch.value).abs();
-            self.crouch.aim(crouch, if gap >= 0.1 { gap * 0.10000183 } else { 0.010000183 });
+            // In the EE's arithmetic (`0x11400C`–`0x11412C`).
+            use crate::fpu::{fsub, mul};
+            let gap = fsub(crouch, self.crouch.value).abs();
+            self.crouch.aim(crouch, if 0.1 <= gap { mul(gap, 0.10000183) } else { 0.010000183 });
             let brake = if self.crouch.value > 0.0 || backward { 0.0 } else { brake };
             // Negative when braking starts while leaning left, and stays so.
             let w = self.brake.value;
             let positive = (w.abs() > 0.1 || lean >= 0.0) && (w >= -0.1 || lean >= 0.1);
             let brake = if positive { brake } else { -brake };
-            self.brake.aim(brake, (brake - w).abs().clamp(0.1, 1.0) * 0.041662414);
+            let gap = fsub(brake, w).abs();
+            self.brake.aim(brake, mul(if 0.1 <= gap { gap.min(1.0) } else { 0.1 }, 0.041662414));
         }
     }
 

@@ -1,6 +1,6 @@
-snowjam-zoe-5.csv	others: in another physics mode	267	33
-snowjam-zoe-5.csv	others: over 10 cm	2008	29
-snowjam-zoe-5.csv	others: within 10 cm	5268	294
+snowjam-zoe-5.csv	others: in another physics mode	262	30
+snowjam-zoe-5.csv	others: over 10 cm	1621	26
+snowjam-zoe-5.csv	others: within 10 cm	4494	290
 snowjam-zoe-5.csv	player: game mode 0, port 2, in state 0	1	1
 snowjam-zoe-5.csv	player: game mode 1, port 0, in state 0	1	1
 snowjam-zoe-5.csv	player: game mode 1, port 0, in state 5	1	1
@@ -18,7 +18,7 @@ snowjam-zoe-5.csv	player: within 10 cm, in state 4	2	2
 snowjam-zoe-5.csv	player: within 10 cm, in state 5	4	4
 snowjam-zoe-5.csv	player: within 10 cm, in state 7	163	4
 snowjam-zoe-5.csv	player: within 10 cm, in state 8	211	4
-snowjam-zoe-5.csv	random state	241	58
+snowjam-zoe-5.csv	random state	236	56
 snowjam-zoe-5.csv	value: air normal	81	8
 snowjam-zoe-5.csv	value: board root	639	28
 snowjam-zoe-5.csv	value: crouch	1	1
@@ -26,9 +26,9 @@ snowjam-zoe-5.csv	value: height	38	12
 snowjam-zoe-5.csv	value: meter	133	4
 snowjam-zoe-5.csv	value: speed cap	47	6
 snowjam-zoe-5.csv	value: surface	39	1
-snowjam-zoe-6.csv	others: in another physics mode	483	31
-snowjam-zoe-6.csv	others: over 10 cm	1302	31
-snowjam-zoe-6.csv	others: within 10 cm	5000	293
+snowjam-zoe-6.csv	others: in another physics mode	483	30
+snowjam-zoe-6.csv	others: over 10 cm	1311	31
+snowjam-zoe-6.csv	others: within 10 cm	5302	277
 snowjam-zoe-6.csv	player: game mode 0, port 1, in state 0	3	1
 snowjam-zoe-6.csv	player: game mode 1, port 3, in state 5	7	1
 snowjam-zoe-6.csv	player: game mode 2, port 0, in state 8	57	1
@@ -38,27 +38,27 @@ snowjam-zoe-6.csv	player: over 10 cm, in state 2	25	1
 snowjam-zoe-6.csv	player: over 10 cm, in state 3	1	1
 snowjam-zoe-6.csv	player: over 10 cm, in state 5	2	2
 snowjam-zoe-6.csv	player: over 10 cm, in state 8	123	2
-snowjam-zoe-6.csv	player: within 10 cm, in state 0	24	24
+snowjam-zoe-6.csv	player: within 10 cm, in state 0	25	25
 snowjam-zoe-6.csv	player: within 10 cm, in state 2	51	1
 snowjam-zoe-6.csv	player: within 10 cm, in state 3	7	5
 snowjam-zoe-6.csv	player: within 10 cm, in state 4	2	2
-snowjam-zoe-6.csv	player: within 10 cm, in state 5	9	8
+snowjam-zoe-6.csv	player: within 10 cm, in state 5	8	7
 snowjam-zoe-6.csv	player: within 10 cm, in state 7	177	5
 snowjam-zoe-6.csv	player: within 10 cm, in state 8	135	3
-snowjam-zoe-6.csv	random state	390	42
+snowjam-zoe-6.csv	random state	384	39
 snowjam-zoe-6.csv	value: air normal	4	3
-snowjam-zoe-6.csv	value: board root	840	75
+snowjam-zoe-6.csv	value: board root	838	74
 snowjam-zoe-6.csv	value: crouch	7	1
-snowjam-zoe-6.csv	value: height	140	23
+snowjam-zoe-6.csv	value: height	145	24
 snowjam-zoe-6.csv	value: lean	101	2
 snowjam-zoe-6.csv	value: meter	98	1
 snowjam-zoe-6.csv	value: pitch	14	1
 snowjam-zoe-6.csv	value: speed cap	172	3
 snowjam-zoe-6.csv	value: spring	56	1
 snowjam-zoe-6.csv	value: surface	56	1
-snowjam-zoe-7.csv	others: in another physics mode	35	34
+snowjam-zoe-7.csv	others: in another physics mode	31	30
 snowjam-zoe-7.csv	others: over 10 cm	29	18
-snowjam-zoe-7.csv	others: within 10 cm	587	269
+snowjam-zoe-7.csv	others: within 10 cm	589	270
 snowjam-zoe-7.csv	player: game mode 1, port 0, in state 5	1	1
 snowjam-zoe-7.csv	player: over 10 cm, in state 0	1	1
 snowjam-zoe-7.csv	player: over 10 cm, in state 3	56	4
@@ -66,19 +66,19 @@ snowjam-zoe-7.csv	player: over 10 cm, in state 4	1	1
 snowjam-zoe-7.csv	player: over 10 cm, in state 5	4	3
 snowjam-zoe-7.csv	player: over 10 cm, in state 8	1	1
 snowjam-zoe-7.csv	player: over 10 cm, in state 9	1	1
-snowjam-zoe-7.csv	player: within 10 cm, in state 0	21	19
+snowjam-zoe-7.csv	player: within 10 cm, in state 0	19	17
 snowjam-zoe-7.csv	player: within 10 cm, in state 12	1	1
 snowjam-zoe-7.csv	player: within 10 cm, in state 2	5	5
 snowjam-zoe-7.csv	player: within 10 cm, in state 3	21	8
 snowjam-zoe-7.csv	player: within 10 cm, in state 4	2	2
-snowjam-zoe-7.csv	player: within 10 cm, in state 5	15	10
-snowjam-zoe-7.csv	player: within 10 cm, in state 7	38	38
+snowjam-zoe-7.csv	player: within 10 cm, in state 5	16	11
+snowjam-zoe-7.csv	player: within 10 cm, in state 7	37	37
 snowjam-zoe-7.csv	player: within 10 cm, in state 8	32	11
-snowjam-zoe-7.csv	random state	52	27
-snowjam-zoe-7.csv	value: air normal	120	15
+snowjam-zoe-7.csv	random state	53	28
+snowjam-zoe-7.csv	value: air normal	161	16
 snowjam-zoe-7.csv	value: align	25	3
-snowjam-zoe-7.csv	value: board root	550	57
-snowjam-zoe-7.csv	value: body	772	96
+snowjam-zoe-7.csv	value: board root	578	57
+snowjam-zoe-7.csv	value: body	776	96
 snowjam-zoe-7.csv	value: crouch	21	2
 snowjam-zoe-7.csv	value: height	4	3
 snowjam-zoe-7.csv	value: lean	4	2
@@ -86,9 +86,9 @@ snowjam-zoe-7.csv	value: meter	1	1
 snowjam-zoe-7.csv	value: speed cap	28	4
 snowjam-zoe-7.csv	value: spring	61	1
 snowjam-zoe-7.csv	value: stance	5	2
-snowjam-zoe-8.csv	others: in another physics mode	32	29
+snowjam-zoe-8.csv	others: in another physics mode	28	26
 snowjam-zoe-8.csv	others: over 10 cm	40	24
-snowjam-zoe-8.csv	others: within 10 cm	665	257
+snowjam-zoe-8.csv	others: within 10 cm	669	259
 snowjam-zoe-8.csv	player: game mode 0, port 1, in state 0	2	2
 snowjam-zoe-8.csv	player: game mode 1, port 4, in state 4	2	1
 snowjam-zoe-8.csv	player: game mode 2, port 0, in state 8	9	1
@@ -98,9 +98,9 @@ snowjam-zoe-8.csv	player: over 10 cm, in state 0	1	1
 snowjam-zoe-8.csv	player: over 10 cm, in state 3	3	3
 snowjam-zoe-8.csv	player: over 10 cm, in state 7	1	1
 snowjam-zoe-8.csv	player: over 10 cm, in state 8	3	3
-snowjam-zoe-8.csv	player: within 10 cm, in state 0	16	16
+snowjam-zoe-8.csv	player: within 10 cm, in state 0	15	15
 snowjam-zoe-8.csv	player: within 10 cm, in state 12	3	2
-snowjam-zoe-8.csv	player: within 10 cm, in state 2	2	2
+snowjam-zoe-8.csv	player: within 10 cm, in state 2	3	3
 snowjam-zoe-8.csv	player: within 10 cm, in state 3	5	5
 snowjam-zoe-8.csv	player: within 10 cm, in state 5	7	7
 snowjam-zoe-8.csv	player: within 10 cm, in state 7	15	11
@@ -108,7 +108,7 @@ snowjam-zoe-8.csv	player: within 10 cm, in state 8	21	14
 snowjam-zoe-8.csv	random state	189	34
 snowjam-zoe-8.csv	value: air normal	5	4
 snowjam-zoe-8.csv	value: align	19	3
-snowjam-zoe-8.csv	value: board root	579	50
+snowjam-zoe-8.csv	value: board root	577	50
 snowjam-zoe-8.csv	value: body	1045	111
 snowjam-zoe-8.csv	value: crouch	2	1
 snowjam-zoe-8.csv	value: height	15	9
@@ -118,15 +118,16 @@ snowjam-zoe-8.csv	value: speed cap	111	8
 snowjam-zoe-8.csv	value: stance	2	1
 snowjam-zoe-9.csv	others: in another physics mode	28	24
 snowjam-zoe-9.csv	others: over 10 cm	61	18
-snowjam-zoe-9.csv	others: within 10 cm	657	194
+snowjam-zoe-9.csv	others: within 10 cm	658	193
+snowjam-zoe-9.csv	player: game mode 0, port 1, in state 0	1	1
 snowjam-zoe-9.csv	player: over 10 cm, in state 5	4	3
 snowjam-zoe-9.csv	player: over 10 cm, in state 7	1	1
 snowjam-zoe-9.csv	player: over 10 cm, in state 8	1	1
-snowjam-zoe-9.csv	player: within 10 cm, in state 0	24	14
+snowjam-zoe-9.csv	player: within 10 cm, in state 0	21	11
 snowjam-zoe-9.csv	player: within 10 cm, in state 2	2	2
 snowjam-zoe-9.csv	player: within 10 cm, in state 3	5	3
 snowjam-zoe-9.csv	player: within 10 cm, in state 4	3	2
-snowjam-zoe-9.csv	player: within 10 cm, in state 5	15	12
+snowjam-zoe-9.csv	player: within 10 cm, in state 5	14	11
 snowjam-zoe-9.csv	player: within 10 cm, in state 7	2	2
 snowjam-zoe-9.csv	player: within 10 cm, in state 8	9	9
 snowjam-zoe-9.csv	random state	30	22
@@ -135,18 +136,18 @@ snowjam-zoe-9.csv	value: align	19	1
 snowjam-zoe-9.csv	value: board root	210	30
 snowjam-zoe-9.csv	value: body	585	73
 snowjam-zoe-9.csv	value: crouch	22	3
-snowjam-zoe-9.csv	value: height	1	1
+snowjam-zoe-9.csv	value: height	2	2
 snowjam-zoe-9.csv	value: meter	1	1
 snowjam-zoe-9.csv	value: speed cap	12	1
 snowjam-zoe-9.csv	value: stance	2	1
-snowjam-zoe-10.csv	others: in another physics mode	32	15
+snowjam-zoe-10.csv	others: in another physics mode	31	14
 snowjam-zoe-10.csv	others: over 10 cm	169	29
-snowjam-zoe-10.csv	others: within 10 cm	635	201
+snowjam-zoe-10.csv	others: within 10 cm	631	196
 snowjam-zoe-10.csv	player: game mode 1, port 2, in state 4	1	1
 snowjam-zoe-10.csv	player: game mode 2, port 0, in state 8	13	1
 snowjam-zoe-10.csv	player: over 10 cm, in state 0	1	1
 snowjam-zoe-10.csv	player: over 10 cm, in state 4	1	1
-snowjam-zoe-10.csv	player: within 10 cm, in state 0	8	8
+snowjam-zoe-10.csv	player: within 10 cm, in state 0	9	9
 snowjam-zoe-10.csv	player: within 10 cm, in state 12	3	3
 snowjam-zoe-10.csv	player: within 10 cm, in state 2	1	1
 snowjam-zoe-10.csv	player: within 10 cm, in state 3	6	5
@@ -162,9 +163,9 @@ snowjam-zoe-10.csv	value: height	15	3
 snowjam-zoe-10.csv	value: lean	14	2
 snowjam-zoe-10.csv	value: meter	24	3
 snowjam-zoe-10.csv	value: speed cap	41	2
-snowjam-zoe-11.csv	others: in another physics mode	32	20
+snowjam-zoe-11.csv	others: in another physics mode	31	19
 snowjam-zoe-11.csv	others: over 10 cm	16	15
-snowjam-zoe-11.csv	others: within 10 cm	662	201
+snowjam-zoe-11.csv	others: within 10 cm	660	200
 snowjam-zoe-11.csv	player: game mode 0, port 1, in state 0	1	1
 snowjam-zoe-11.csv	player: game mode 0, port 2, in state 0	1	1
 snowjam-zoe-11.csv	player: game mode 1, port 2, in state 5	2	2
@@ -186,10 +187,10 @@ snowjam-zoe-11.csv	value: height	18	7
 snowjam-zoe-11.csv	value: meter	3	2
 snowjam-zoe-11.csv	value: stance	2	1
 snowjam-zoe-11.csv	value: surface	4	2
-snowjam-zoe-12.csv	others: in another physics mode	22	22
+snowjam-zoe-12.csv	others: in another physics mode	23	23
 snowjam-zoe-12.csv	others: over 10 cm	21	15
-snowjam-zoe-12.csv	others: within 10 cm	587	189
-snowjam-zoe-12.csv	player: within 10 cm, in state 0	12	12
+snowjam-zoe-12.csv	others: within 10 cm	576	179
+snowjam-zoe-12.csv	player: within 10 cm, in state 0	13	13
 snowjam-zoe-12.csv	player: within 10 cm, in state 12	6	6
 snowjam-zoe-12.csv	player: within 10 cm, in state 2	1	1
 snowjam-zoe-12.csv	player: within 10 cm, in state 3	5	3
@@ -198,50 +199,49 @@ snowjam-zoe-12.csv	player: within 10 cm, in state 7	2	1
 snowjam-zoe-12.csv	player: within 10 cm, in state 8	8	4
 snowjam-zoe-12.csv	random state	47	14
 snowjam-zoe-12.csv	value: air normal	1	1
-snowjam-zoe-12.csv	value: board root	80	17
-snowjam-zoe-12.csv	value: body	208	52
+snowjam-zoe-12.csv	value: board root	79	17
+snowjam-zoe-12.csv	value: body	207	51
 snowjam-zoe-12.csv	value: height	1	1
-snowjam-zoe-13.csv	others: in another physics mode	54	30
+snowjam-zoe-13.csv	others: in another physics mode	53	29
 snowjam-zoe-13.csv	others: over 10 cm	124	21
-snowjam-zoe-13.csv	others: within 10 cm	762	278
+snowjam-zoe-13.csv	others: within 10 cm	761	278
 snowjam-zoe-13.csv	player: game mode 0, port 1, in state 0	1	1
 snowjam-zoe-13.csv	player: game mode 0, port 1, in state 2	1	1
 snowjam-zoe-13.csv	player: game mode 1, port 0, in state 5	1	1
 snowjam-zoe-13.csv	player: game mode 1, port 4, in state 12	1	1
-snowjam-zoe-13.csv	player: within 10 cm, in state 0	26	24
+snowjam-zoe-13.csv	player: within 10 cm, in state 0	29	27
 snowjam-zoe-13.csv	player: within 10 cm, in state 12	4	4
 snowjam-zoe-13.csv	player: within 10 cm, in state 2	2	2
 snowjam-zoe-13.csv	player: within 10 cm, in state 3	2	1
 snowjam-zoe-13.csv	player: within 10 cm, in state 4	5	3
 snowjam-zoe-13.csv	player: within 10 cm, in state 5	5	5
-snowjam-zoe-13.csv	player: within 10 cm, in state 7	2	2
+snowjam-zoe-13.csv	player: within 10 cm, in state 7	3	3
 snowjam-zoe-13.csv	player: within 10 cm, in state 8	16	16
 snowjam-zoe-13.csv	random state	107	20
 snowjam-zoe-13.csv	value: air normal	16	5
 snowjam-zoe-13.csv	value: align	128	8
 snowjam-zoe-13.csv	value: board root	357	35
-snowjam-zoe-13.csv	value: body	534	103
+snowjam-zoe-13.csv	value: body	539	103
 snowjam-zoe-13.csv	value: height	12	6
 snowjam-zoe-13.csv	value: speed cap	1	1
 snowjam-zoe-13.csv	value: spring	3	2
 snowjam-zoe-13.csv	value: surface	1	1
-snowjam-zoe-14.csv	others: in another physics mode	43	30
+snowjam-zoe-14.csv	others: in another physics mode	36	28
 snowjam-zoe-14.csv	others: over 10 cm	28	25
-snowjam-zoe-14.csv	others: within 10 cm	789	338
+snowjam-zoe-14.csv	others: within 10 cm	714	328
 snowjam-zoe-14.csv	player: game mode 0, port 1, in state 0	1	1
-snowjam-zoe-14.csv	player: game mode 1, port 0, in state 0	1	1
 snowjam-zoe-14.csv	player: game mode 1, port 0, in state 5	1	1
 snowjam-zoe-14.csv	player: game mode 1, port 2, in state 0	1	1
-snowjam-zoe-14.csv	player: within 10 cm, in state 0	20	20
+snowjam-zoe-14.csv	player: within 10 cm, in state 0	21	21
 snowjam-zoe-14.csv	player: within 10 cm, in state 12	7	7
 snowjam-zoe-14.csv	player: within 10 cm, in state 2	2	2
 snowjam-zoe-14.csv	player: within 10 cm, in state 3	2	2
 snowjam-zoe-14.csv	player: within 10 cm, in state 4	5	3
-snowjam-zoe-14.csv	player: within 10 cm, in state 5	4	4
+snowjam-zoe-14.csv	player: within 10 cm, in state 5	3	3
 snowjam-zoe-14.csv	player: within 10 cm, in state 7	3	3
 snowjam-zoe-14.csv	player: within 10 cm, in state 8	15	14
 snowjam-zoe-14.csv	random state	121	20
-snowjam-zoe-14.csv	value: air normal	66	7
+snowjam-zoe-14.csv	value: air normal	65	6
 snowjam-zoe-14.csv	value: align	42	3
 snowjam-zoe-14.csv	value: board root	401	43
 snowjam-zoe-14.csv	value: body	668	122
@@ -250,14 +250,14 @@ snowjam-zoe-14.csv	value: height	10	4
 snowjam-zoe-14.csv	value: lean	12	2
 snowjam-zoe-14.csv	value: speed cap	3	2
 snowjam-zoe-14.csv	value: stance	3	1
-metrocity-allegra-2-race.csv	others: in another physics mode	48	37
-metrocity-allegra-2-race.csv	others: over 10 cm	111	40
-metrocity-allegra-2-race.csv	others: within 10 cm	1023	413
+metrocity-allegra-2-race.csv	others: in another physics mode	38	35
+metrocity-allegra-2-race.csv	others: over 10 cm	113	42
+metrocity-allegra-2-race.csv	others: within 10 cm	1021	409
 metrocity-allegra-2-race.csv	player: game mode 1, port 0, in state 0	1	1
 metrocity-allegra-2-race.csv	player: game mode 1, port 0, in state 5	1	1
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 3	1	1
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 8	9	3
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	27	24
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	31	25
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 12	17	17
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 2	10	10
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 3	7	5
@@ -265,11 +265,11 @@ metrocity-allegra-2-race.csv	player: within 10 cm, in state 4	3	3
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	10	10
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	29	29
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 8	53	32
-metrocity-allegra-2-race.csv	random state	87	49
+metrocity-allegra-2-race.csv	random state	90	51
 metrocity-allegra-2-race.csv	value: air normal	55	10
-metrocity-allegra-2-race.csv	value: align	64	3
-metrocity-allegra-2-race.csv	value: board root	270	52
-metrocity-allegra-2-race.csv	value: body	535	120
+metrocity-allegra-2-race.csv	value: align	123	4
+metrocity-allegra-2-race.csv	value: board root	313	55
+metrocity-allegra-2-race.csv	value: body	583	122
 metrocity-allegra-2-race.csv	value: crouch	1	1
 metrocity-allegra-2-race.csv	value: height	14	6
 metrocity-allegra-2-race.csv	value: lean	27	3
@@ -285,23 +285,23 @@ peak1-race-a.csv	player: over 10 cm, in state 8	3	2
 peak1-race-a.csv	player: within 10 cm, in state 0	8	8
 peak1-race-a.csv	player: within 10 cm, in state 2	2	2
 peak1-race-a.csv	player: within 10 cm, in state 3	1	1
-peak1-race-a.csv	player: within 10 cm, in state 5	4	4
+peak1-race-a.csv	player: within 10 cm, in state 5	5	5
 peak1-race-a.csv	player: within 10 cm, in state 7	2	2
 peak1-race-a.csv	player: within 10 cm, in state 8	1	1
 peak1-race-a.csv	random state	24	17
 peak1-race-a.csv	value: air normal	6	6
-peak1-race-a.csv	value: board root	312	32
+peak1-race-a.csv	value: board root	308	33
 peak1-race-a.csv	value: body	454	66
 peak1-race-a.csv	value: crouch	47	2
 peak1-race-a.csv	value: height	5	4
 peak1-race-a.csv	value: meter	122	1
 peak1-race-a.csv	value: speed cap	15	2
 peak1-race-a.csv	value: spring	1	1
-intimidator-zoe-race.csv	others: in another physics mode	505	60
-intimidator-zoe-race.csv	others: over 10 cm	822	70
-intimidator-zoe-race.csv	others: value: board root	10251	261
-intimidator-zoe-race.csv	others: value: body	9442	458
-intimidator-zoe-race.csv	others: within 10 cm	6448	1387
+intimidator-zoe-race.csv	others: in another physics mode	510	65
+intimidator-zoe-race.csv	others: over 10 cm	808	70
+intimidator-zoe-race.csv	others: value: board root	10335	275
+intimidator-zoe-race.csv	others: value: body	9592	428
+intimidator-zoe-race.csv	others: within 10 cm	6862	1395
 intimidator-zoe-race.csv	player: game mode 0, port 1, in state 0	1	1
 intimidator-zoe-race.csv	player: game mode 0, port 2, in state 0	2	2
 intimidator-zoe-race.csv	player: game mode 1, port 0, in state 4	2	1
@@ -315,19 +315,19 @@ intimidator-zoe-race.csv	player: over 10 cm, in state 3	2	2
 intimidator-zoe-race.csv	player: over 10 cm, in state 7	1	1
 intimidator-zoe-race.csv	player: over 10 cm, in state 8	10	8
 intimidator-zoe-race.csv	player: over 10 cm, in state 9	1	1
-intimidator-zoe-race.csv	player: within 10 cm, in state 0	15	15
+intimidator-zoe-race.csv	player: within 10 cm, in state 0	13	13
 intimidator-zoe-race.csv	player: within 10 cm, in state 10	2	1
 intimidator-zoe-race.csv	player: within 10 cm, in state 12	1	1
-intimidator-zoe-race.csv	player: within 10 cm, in state 2	3	3
+intimidator-zoe-race.csv	player: within 10 cm, in state 2	4	4
 intimidator-zoe-race.csv	player: within 10 cm, in state 3	17	11
-intimidator-zoe-race.csv	player: within 10 cm, in state 5	7	7
+intimidator-zoe-race.csv	player: within 10 cm, in state 5	6	6
 intimidator-zoe-race.csv	player: within 10 cm, in state 7	3	3
 intimidator-zoe-race.csv	player: within 10 cm, in state 8	49	22
 intimidator-zoe-race.csv	player: within 10 cm, in state 9	1	1
-intimidator-zoe-race.csv	random state	832	91
+intimidator-zoe-race.csv	random state	860	91
 intimidator-zoe-race.csv	value: air normal	80	16
-intimidator-zoe-race.csv	value: align	80	6
-intimidator-zoe-race.csv	value: board root	769	67
+intimidator-zoe-race.csv	value: align	90	6
+intimidator-zoe-race.csv	value: board root	762	67
 intimidator-zoe-race.csv	value: body	821	175
 intimidator-zoe-race.csv	value: brake	14	1
 intimidator-zoe-race.csv	value: crouch	61	7
@@ -338,11 +338,11 @@ intimidator-zoe-race.csv	value: pitch	20	2
 intimidator-zoe-race.csv	value: speed cap	50	3
 intimidator-zoe-race.csv	value: spring	139	5
 intimidator-zoe-race.csv	value: surface	34	1
-det-d.csv	others: in another physics mode	23	15
-det-d.csv	others: over 10 cm	105	7
-det-d.csv	others: value: board root	2287	351
-det-d.csv	others: value: body	1912	454
-det-d.csv	others: within 10 cm	457	128
+det-d.csv	others: in another physics mode	19	11
+det-d.csv	others: over 10 cm	106	7
+det-d.csv	others: value: board root	2006	333
+det-d.csv	others: value: body	1712	460
+det-d.csv	others: within 10 cm	451	122
 det-d.csv	player: game mode 1, port 0, in state 3	1	1
 det-d.csv	player: game mode 1, port 0, in state 4	3	2
 det-d.csv	player: game mode 1, port 0, in state 5	1	1

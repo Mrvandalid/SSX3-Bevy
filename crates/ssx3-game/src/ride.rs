@@ -1600,7 +1600,10 @@ fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &Race, k: 
     if you.board.grounded {
         (input, tricks, false)
     } else {
-        let (tricks, reset) = ssx3_ride::race::ai_air(p, &you.board, &you.tricks, rand);
+        let (tricks, reset, steer) = ssx3_ride::race::ai_air(p, &you.board, &you.tricks, rand);
+        if let Some(s) = steer {
+            input.steer = s;
+        }
         (input, tricks, reset)
     }
 }
