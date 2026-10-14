@@ -93,6 +93,8 @@ pub(crate) struct Fe {
     started: bool,
     /// The outfit data (`BOLTPS2.DAT`), for the outfit shop.
     bolt: Option<std::sync::Arc<ssx3_formats::rider::bolt::Bolt>>,
+    /// The outfits' files' sizes for the outfit cache ([`outfit_sizes`]).
+    outfit_sizes: std::sync::Arc<std::collections::HashMap<String, u32>>,
     /// The disc's files, and the last icons archive decoded (the outfit
     /// shop's pictures, `ssx3_hud::charequip::Picture`).
     pub(crate) root: std::path::PathBuf,
@@ -210,6 +212,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         lag: 0.0,
         started: false,
         bolt: read("DATA/CHAR/BOLTPS2.DAT").ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()).map(std::sync::Arc::new),
+        outfit_sizes: std::sync::Arc::new(outfit_sizes(extracted)),
         root: extracted.to_path_buf(),
         icons: None,
         boot: crate::movie::Boot::default(),
@@ -287,6 +290,22 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     fe.leaving = None;
 }
 
+/// The sizes of the riders' part and texture files (`DATA/CHAR/*.BIG`'s
+/// members), by the names the Bolt items give them, lower case
+/// (`data/char/mdlps2.big|moby_topa.mpf`): what the outfit cache counts.
+fn outfit_sizes(extracted: &std::path::Path) -> std::collections::HashMap<String, u32> {
+    let mut sizes = std::collections::HashMap::new();
+    let Ok(dirs) = std::fs::read_dir(extracted.join("DATA/CHAR")) else { return sizes };
+    for dir in dirs.flatten().filter(|d| d.path().is_dir()) {
+        let big = dir.file_name().to_string_lossy().to_ascii_lowercase();
+        for file in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+            let size = file.metadata().map_or(0, |m| u32::try_from(m.len()).unwrap_or(u32::MAX));
+            sizes.insert(format!("data/char/{big}|{}", file.file_name().to_string_lossy().to_ascii_lowercase()), size);
+        }
+    }
+    sizes
+}
+
 /// What the front end shows of the career in memory: given as it is
 /// entered, and again after the memory card screens load a profile or the
 /// options, or start a new game.
@@ -298,7 +317,7 @@ fn career_views(fe: &mut Fe, career: &crate::save::Career) {
     // What the event select's map offers each character: its career's.
     fe.fe.set_careers(std::array::from_fn(|c| career.map_career(c).unwrap_or_default()));
     // The outfits and money the outfit shop shows: the career's.
-    fe.fe.set_wardrobe(ssx3_hud::charequip::Wardrobe { bolt: fe.bolt.clone(), states: (0..10).map(|c| career.outfit_states(c)).collect(), money: std::array::from_fn(|c| career.money(c)) });
+    fe.fe.set_wardrobe(ssx3_hud::charequip::Wardrobe { bolt: fe.bolt.clone(), states: (0..10).map(|c| career.outfit_states(c)).collect(), money: std::array::from_fn(|c| career.money(c)), sizes: fe.outfit_sizes.clone() });
     // The stats the character select shows and the lodge sells, and the
     // record's `+0x27C` the lodge reads (no extra characters owned: the
     // rewards' ownership isn't read here).

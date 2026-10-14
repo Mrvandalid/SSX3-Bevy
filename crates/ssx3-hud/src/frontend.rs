@@ -656,6 +656,8 @@ struct Core {
     screen_pos: (i8, i8),
     /// The 3D rider views (the FEModule's `+0xB0`) and its camera.
     views: crate::rider_view::Views,
+    /// The outfit cache (the FEModule's `+0x1A70`, reset with it).
+    outfits: crate::outfit_cache::OutfitCache,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -717,6 +719,7 @@ impl Frontend {
             card: memcard::CardView::default(),
             screen_pos: (0, 0),
             views: crate::rider_view::Views::default(),
+            outfits: crate::outfit_cache::OutfitCache::default(),
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -978,11 +981,13 @@ impl Frontend {
             self.residents.insert(i, r);
         }
         self.apply_ops(ctx);
-        // After the UI: the rider views (`rider_views_tick`, `0x1A0640`),
+        // After the UI: the outfit cache's tick (`boltcache_tick`,
+        // `0x19D288`), the rider views (`rider_views_tick`, `0x1A0640`),
         // a character swapped in dressed as its record is; then the async
         // loader (`fe_async_tick`, `0x1A3A28`).
         let wardrobe = &self.core.wardrobe;
-        self.core.views.tick(|c| u8::try_from(c).map(|c| wardrobe.worn_items(c)).unwrap_or_default());
+        self.core.outfits.tick(&|n| wardrobe.size_of(n));
+        self.core.views.tick(&mut self.core.outfits, wardrobe);
         self.core.textures.tick();
     }
 
@@ -3420,8 +3425,7 @@ impl Owner for FeOwner<'_> {
                     let money = self.core.wardrobe.money_of(e.character);
                     self.core.requests.push(Request::Outfit { player: e.player, character: e.character, states, money });
                     // `0x19ACD8`: the view dressed again from the record.
-                    let worn = self.core.wardrobe.worn_items(e.character);
-                    self.core.views.redress(e.player, worn);
+                    self.core.views.redress(e.player, &mut self.core.outfits, &self.core.wardrobe);
                 }
                 charequip::Done::Leave => {
                     // Back from the top: the view's line (`+0xC1C`).
@@ -4618,7 +4622,7 @@ mod tests {
             })
             .collect();
         let mut f = Frontend::new(&ctx, names, 1);
-        f.set_wardrobe(charequip::Wardrobe { bolt: Some(std::sync::Arc::new(bolt)), states, money: [0; 10] });
+        f.set_wardrobe(charequip::Wardrobe { bolt: Some(std::sync::Arc::new(bolt)), states, money: [0; 10], ..Default::default() });
         let run = |f: &mut Frontend, n: usize, input: Input| {
             f.tick(&ctx, &input, input != Input::default());
             for _ in 1..n {
@@ -4671,7 +4675,7 @@ mod tests {
             .collect();
         let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
         let mut f = f0.reenter_at(&ctx, id::LODGE);
-        f.set_wardrobe(charequip::Wardrobe { bolt: Some(std::sync::Arc::new(bolt)), states, money: [100_000; 10] });
+        f.set_wardrobe(charequip::Wardrobe { bolt: Some(std::sync::Arc::new(bolt)), states, money: [100_000; 10], ..Default::default() });
         f.set_places([0x11; 10], [false; 10]);
         let run = |f: &mut Frontend, n: usize, input: Input| {
             f.tick(&ctx, &input, input != Input::default());

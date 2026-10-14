@@ -11,6 +11,11 @@
 //! Places are the game's (cm, Z up), quaternions stored x, y, z, w (read in
 //! PCSX2: the character select's camera quaternion (0, 0, 0.707, 0.707)).
 
+use std::collections::BTreeMap;
+
+use crate::charequip::Wardrobe;
+use crate::outfit_cache::OutfitCache;
+
 /// A point and a quaternion (x, y, z, w), as the views keep them.
 pub type Place = ([f32; 3], [f32; 4]);
 
@@ -128,6 +133,11 @@ pub struct View {
     /// shown).
     pub anims: Vec<AnimCmd>,
     pub steps: u32,
+    /// The index table's entries for this view (gp−0x1784, `boltidx_*`):
+    /// per record item, the outfit cache's entry holding its part file and
+    /// its texture file, while asked for and not yet taken in.
+    pub part_files: BTreeMap<i16, usize>,
+    pub texture_files: BTreeMap<i16, usize>,
 }
 
 impl Default for View {
@@ -154,6 +164,8 @@ impl Default for View {
             dressed: 0,
             anims: Vec::new(),
             steps: 0,
+            part_files: BTreeMap::new(),
+            texture_files: BTreeMap::new(),
         }
     }
 }
@@ -196,22 +208,22 @@ impl View {
     /// `rider_view_tick` (`0x19F170`): a pending swap, once the frame
     /// counter passes `+0xCD4`, loads the character asked for
     /// ([`View::load`]); otherwise, for a character (below 10), the load's
-    /// next step ([`Stages`]: the cache's files are taken as in at once, so
-    /// each step is done the tick it is reached), the last also showing
-    /// the view if it was to be. Then, when shown, the controller stepped
-    /// by 1 and its ends run, the pose, the emitters.
-    fn tick(&mut self, frame: i32, outfit: &impl Fn(i32) -> Vec<i16>) {
+    /// next step ([`Stages`]: the models and the textures each once the
+    /// outfit cache holds their files), the last also showing the view if
+    /// it was to be. Then, when shown, the controller stepped by 1 and its
+    /// ends run, the pose, the emitters.
+    fn tick(&mut self, frame: i32, cache: &mut OutfitCache, w: &Wardrobe) {
         if self.swap_at >= 0 {
             if self.swap_at < frame {
                 self.swap_at = -1;
                 let (c, flag) = self.asked;
-                self.load(c, flag, outfit);
+                self.load(c, flag, cache, w);
             }
         } else {
             if !(0..10).contains(&self.character) {
                 return;
             }
-            self.step();
+            self.step(cache);
         }
         if self.shown {
             self.steps += 1;
@@ -219,26 +231,49 @@ impl View {
         }
     }
 
+    /// The character as the cache counts it.
+    fn cache_character(&self) -> usize {
+        usize::try_from(self.character).unwrap_or(0)
+    }
+
+    /// `rider_view_load_models` (`0x1A0138`, `+0xCBC`) and
+    /// `rider_view_load_textures` (`0x19FD90`, `+0xCB8`): once the cache
+    /// holds every file of the kind asked for, each taken in (attached,
+    /// uploaded) and given back.
+    fn take_in(&mut self, cache: &mut OutfitCache, textures: bool) -> bool {
+        let c = self.cache_character();
+        let files = if textures { &mut self.texture_files } else { &mut self.part_files };
+        if !files.values().all(|&e| cache.ready(c, e)) {
+            return false;
+        }
+        for (_, e) in std::mem::take(files) {
+            cache.release(c, e);
+        }
+        true
+    }
+
     /// One step of the load (the middle of `rider_view_tick`).
-    fn step(&mut self) {
-        let st = &mut self.stages;
-        if !st.models {
+    fn step(&mut self, cache: &mut OutfitCache) {
+        if !self.stages.models {
             // `rider_view_load_models`: the outfit's model files, attached.
-            st.models = true;
+            self.stages.models = self.take_in(cache, false);
             return;
         }
-        if !st.textures {
+        if !self.stages.textures {
             // `rider_view_load_textures`; the controller made with it
             // (`rider_view_anim_setup`: the rider's mapping, the view its
             // owner, 0x1B2 played).
-            st.textures = true;
-            if !st.anims {
-                st.anims = true;
-                self.anims.push(AnimCmd::Reset);
-                self.anims.push(AnimCmd::Play(GEAR));
+            if self.take_in(cache, true) {
+                self.stages.textures = true;
+                if !self.stages.anims {
+                    self.stages.anims = true;
+                    self.anims.push(AnimCmd::Reset);
+                    self.anims.push(AnimCmd::Play(GEAR));
+                }
             }
             return;
         }
+        let st = &mut self.stages;
         if !st.anims || st.slots {
             return;
         }
@@ -249,16 +284,107 @@ impl View {
         self.want_shown = false;
     }
 
+    /// `rider_view_release_files` (`0x19ECA0`, from `rider_view_reset`):
+    /// every file still asked for given back.
+    fn release_files(&mut self, cache: &mut OutfitCache) {
+        let c = self.cache_character();
+        for (_, e) in std::mem::take(&mut self.part_files).into_iter().chain(std::mem::take(&mut self.texture_files)) {
+            cache.release(c, e);
+        }
+    }
+
+    /// `rider_view_ask_models` (`0x19FF38`): without the flag, the files of
+    /// items no longer worn given back; then each record item not asked for
+    /// (every one with the flag, else those worn) whose Bolt item has a
+    /// part file asks the cache for it (kind 8, asynchronously, ordered by
+    /// the queue), the models' and anims' steps cleared; the queue sorted.
+    fn ask_models(&mut self, cache: &mut OutfitCache, w: &Wardrobe) {
+        let (c, c8) = (self.cache_character(), u8::try_from(self.character).unwrap_or(0));
+        let record = w.states(c8).to_vec();
+        if !self.flag {
+            for &(id, state) in &record {
+                if state & 0x10 == 0
+                    && let Some(e) = self.part_files.remove(&id)
+                {
+                    cache.release(c, e);
+                }
+            }
+        }
+        let size = |n: &str| w.size_of(n);
+        for &(id, state) in &record {
+            if self.part_files.contains_key(&id) || !(self.flag || state & 0x10 != 0) {
+                continue;
+            }
+            let Some(file) = w.bolt.as_ref().and_then(|b| b.item(c8, id)).map(|i| i.model_path.clone()).filter(|p| !p.is_empty()) else { continue };
+            if let Some(e) = cache.request(c, &file, 8, true, true, &size) {
+                self.part_files.insert(id, e);
+            }
+            self.stages.models = false;
+            self.stages.anims = false;
+        }
+        cache.queue(c, 8, &size);
+    }
+
+    /// The textures asked for of the record's items, by their names with
+    /// the worn items' filled in (`bolt_texture_name`), kind 0xB:
+    /// with `all` every board texture (kind 6;
+    /// `rider_view_ask_all_textures` `0x19E828`), else the worn ones
+    /// (`rider_view_ask_worn_textures` `0x19FC18`).
+    fn ask_textures(&mut self, cache: &mut OutfitCache, w: &Wardrobe, all: bool) {
+        let (c, c8) = (self.cache_character(), u8::try_from(self.character).unwrap_or(0));
+        let Some(bolt) = w.bolt.clone() else { return };
+        let record = w.states(c8);
+        let worn = |id: i16| record.iter().any(|&(i, s)| i == id && s & 0x10 != 0);
+        let size = |n: &str| w.size_of(n);
+        for item in bolt.items_of(c8) {
+            if self.texture_files.contains_key(&item.id) || !record.iter().any(|&(i, _)| i == item.id) {
+                continue;
+            }
+            let wanted = if all { item.texture_type == 6 } else { worn(item.id) };
+            if !wanted {
+                continue;
+            }
+            if let Some(name) = bolt.texture_name(item, worn)
+                && let Some(e) = cache.request(c, &name, 0xB, true, true, &size)
+            {
+                self.texture_files.insert(item.id, e);
+            }
+        }
+    }
+
+    /// `rider_view_ask_worn_textures` (`0x19FC18`): the textures asked for
+    /// before given back but those of kind 6 (`rider_view_drop_models`
+    /// `0x19FAB0`), the textures' and the slots' steps cleared, the worn
+    /// items' textures asked for and the queue sorted.
+    fn ask_worn_textures(&mut self, cache: &mut OutfitCache, w: &Wardrobe) {
+        let (c, c8) = (self.cache_character(), u8::try_from(self.character).unwrap_or(0));
+        if let Some(bolt) = w.bolt.clone() {
+            for item in bolt.items_of(c8) {
+                if item.texture_type != 6
+                    && let Some(e) = self.texture_files.remove(&item.id)
+                {
+                    cache.release(c, e);
+                }
+            }
+        }
+        self.stages.textures = false;
+        self.stages.slots = false;
+        self.ask_textures(cache, w, false);
+        cache.queue(c, 0xB, &|n| w.size_of(n));
+    }
+
     /// `rider_view_load` (`0x19E998`): nothing for the character and flag
-    /// in; else the view shown once loaded if it was or was to be, the
-    /// steps cleared, the model built and its outfit asked for
-    /// (`rider_view_ask_models` `0x19FF38`, with the flag every owned item's
-    /// models and `rider_view_ask_all_textures` `0x19E828` every texture
-    /// item's, else the worn ones'; `rider_view_ask_worn_textures`
-    /// `0x19FC18`), then `rider_view_tick` at once (the first step).
-    fn load(&mut self, character: i32, flag: bool, outfit: &impl Fn(i32) -> Vec<i16>) {
+    /// in; else the files still asked for given back (`rider_view_reset`),
+    /// the view shown once loaded if it was or was to be, the steps
+    /// cleared, the model built and its outfit asked for (the part files,
+    /// with the flag every owned item's and every board texture, then the
+    /// worn textures), then `rider_view_tick` at once (the first step).
+    fn load(&mut self, character: i32, flag: bool, cache: &mut OutfitCache, w: &Wardrobe) {
         if self.character == character && self.flag == flag {
             return;
+        }
+        if self.character >= 0 {
+            self.release_files(cache);
         }
         self.want_shown = self.want_shown || self.shown;
         self.shown = false;
@@ -267,10 +393,15 @@ impl View {
         self.asked = (-1, false);
         self.character = character;
         self.flag = flag;
-        self.outfit = outfit(character);
+        self.outfit = u8::try_from(character).map(|c| w.worn_items(c)).unwrap_or_default();
         self.built += 1;
         if (0..10).contains(&self.character) {
-            self.step();
+            self.ask_models(cache, w);
+            if flag {
+                self.ask_textures(cache, w, true);
+            }
+            self.ask_worn_textures(cache, w);
+            self.step(cache);
         }
     }
 
@@ -430,14 +561,14 @@ impl Views {
         self.view(player).show(on);
     }
 
-    /// `rider_views_tick` (`0x1A0640`) for both, after the UI's tick
-    /// (`rider_view_tick` each). `outfit` is what a character's record
-    /// wears.
-    pub fn tick(&mut self, outfit: impl Fn(i32) -> Vec<i16>) {
+    /// `rider_views_tick` (`0x1A0640`) for both, after the UI's tick and
+    /// the outfit cache's (`rider_view_tick` each), over the records and
+    /// the cache.
+    pub fn tick(&mut self, cache: &mut OutfitCache, w: &Wardrobe) {
         self.frame += 1;
         let frame = self.frame;
         for v in &mut self.views {
-            v.tick(frame, &outfit);
+            v.tick(frame, cache, w);
         }
     }
 
@@ -631,14 +762,13 @@ impl Views {
 
     /// `0x19ACD8`: an item put on or off: the model dressed again from the
     /// record (`0x19FC18`).
-    pub fn redress(&mut self, player: u8, outfit: Vec<i16>) {
+    pub fn redress(&mut self, player: u8, cache: &mut OutfitCache, w: &Wardrobe) {
         let v = self.view(player);
-        v.outfit = outfit;
+        v.outfit = u8::try_from(v.character).map(|c| w.worn_items(c)).unwrap_or_default();
         v.dressed += 1;
         // `rider_view_ask_worn_textures` clears `+0xCB8` and `+0xCC0`: the
         // textures and the slots are done again over the next ticks.
-        v.stages.textures = false;
-        v.stages.slots = false;
+        v.ask_worn_textures(cache, w);
     }
 
     /// `0x19C020`, from the setup and each update: with the view ready,
@@ -915,22 +1045,23 @@ mod tests {
     #[test]
     fn swap_waits_four_frames() {
         let mut v = Views::default();
+        let (mut cache, w) = (OutfitCache::default(), Wardrobe::default());
         v.set_character(0, 2, false);
         v.set_character(0, 3, false);
         for _ in 0..4 {
-            v.tick(|_| Vec::new());
+            v.tick(&mut cache, &w);
             assert_eq!(v.views[0].character, -1);
         }
-        v.tick(|_| Vec::new());
+        v.tick(&mut cache, &w);
         assert_eq!(v.views[0].character, 3);
         v.show(0, true);
         assert!(!v.views[0].shown);
         // The swap's tick loads the models; the next the textures and the
         // anims; the next dresses the slots and shows it.
-        v.tick(|_| Vec::new());
+        v.tick(&mut cache, &w);
         assert!(v.views[0].ready() && !v.views[0].shown);
         assert_eq!(v.views[0].anims, vec![AnimCmd::Reset, AnimCmd::Play(GEAR)]);
-        v.tick(|_| Vec::new());
+        v.tick(&mut cache, &w);
         assert!(v.views[0].shown && v.views[0].steps == 1);
     }
 

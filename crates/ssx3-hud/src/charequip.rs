@@ -107,10 +107,21 @@ pub struct Wardrobe {
     pub bolt: Option<Arc<Bolt>>,
     pub states: Vec<Vec<(i16, u16)>>,
     pub money: [i32; 10],
+    /// The outfits' part and texture files' sizes by their names as the
+    /// Bolt items give them, lower case (`data/char/mdlps2.big|moby_topa.mpf`),
+    /// for the outfit cache's room (`crate::outfit_cache`).
+    pub sizes: Arc<std::collections::HashMap<String, u32>>,
 }
 
 impl Wardrobe {
-    fn states(&self, c: u8) -> &[(i16, u16)] {
+    /// A file's size as the outfit cache counts it (0 for one unknown).
+    pub fn size_of(&self, name: &str) -> u32 {
+        self.sizes.get(&name.to_ascii_lowercase()).copied().unwrap_or(0)
+    }
+
+    /// Character `c`'s record's entries (`charsave_record`'s `+0x290`:
+    /// item and flags), in order.
+    pub fn states(&self, c: u8) -> &[(i16, u16)] {
         self.states.get(usize::from(c)).map_or(&[], Vec::as_slice)
     }
 

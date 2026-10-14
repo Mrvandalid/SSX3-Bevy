@@ -34,6 +34,7 @@ pub mod mail;
 pub mod memcard;
 pub mod messages;
 pub mod options;
+pub mod outfit_cache;
 pub mod feed;
 pub mod flow;
 pub mod gallery;
