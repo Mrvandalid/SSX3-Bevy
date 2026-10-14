@@ -72,6 +72,8 @@ One 432-byte block per patch (SSX-Library describes 436 bytes; from 0x150 on, ev
 
 **The surface is a power-basis bicubic**, not Bézier control points: `P(u, v) = Σ c[4i + j] · uⁱ · vʲ`. Evaluating at the corners reproduces the stored corners exactly; the `retail_corners_match` test checks this. Texture UVs interpolate bilinearly between the corner UVs and tile past 0–1.
 
+**Seams between patches** (`ssx3-extract world-seams <ssb> [location]`, 2026-10-14): of the 54,366 edges two textured patches share, 56.5% keep the texture and its mapping, 43.4% change texture, and only 64 (0.1%) keep the texture but jump in mapping. The corner UVs agree up to whole repeats across 23,404 of the 23,586 texture changes: the patches share one continuous mapping, so a seam is the texture changing, and the neighbour's texture sampled with a patch's own UVs lines up. Most changes involve the main snow (`tex/12`: 11|12 1,038, 12|13 549, 12|66 474, 12|65 390 edges). Snow Jam (location 8): 43.8% of 3,444 change texture.
+
 **Lightmap orientation:** `uv = (x + v·w, y + u·h)`, so `v` runs along the rectangle's width. Measured with `ssx3-extract world-lightmap-fit`: along 5,843 shared patch edges, this orientation differs by 3.3 levels on average, against 25–46 for the other seven.
 
 ## 5. Textures and lightmaps

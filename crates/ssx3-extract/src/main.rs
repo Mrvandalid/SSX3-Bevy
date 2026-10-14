@@ -102,6 +102,8 @@ fn main() -> ExitCode {
         ["rider-stances", out, rider] => rider_survey::stances(Path::new(out), rider),
         ["rider-parts", out, rider] => rider_survey::parts(Path::new(out), rider),
         ["world-near-race", ssb, loc] => (|| world_models::near_race(Path::new(ssb), loc.parse()?))(),
+        ["world-seams", ssb] => world::seams(Path::new(ssb), None),
+        ["world-seams", ssb, location] => (|| world::seams(Path::new(ssb), Some(location.parse()?)))(),
         ["world-lightmap-fit", ssb, track] => (|| world::lightmap_fit(Path::new(ssb), track.parse()?))(),
         ["world-blocks", ssb, kind] => (|| world::blocks(Path::new(ssb), kind.parse()?))(),
         ["world-textures", ssb, dir] => world::textures(Path::new(ssb), Path::new(dir), usize::MAX),

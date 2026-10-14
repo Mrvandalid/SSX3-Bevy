@@ -294,6 +294,70 @@ pub fn lightmap_fit(ssb_path: &Path, track: u8) -> Result {
     Ok(())
 }
 
+/// `world-seams <ssb> [location]`: the patch edges two patches share, by
+/// what changes across them: the texture, or with the same texture its
+/// mapping (the corner UVs apart by more than a whole number of repeats).
+pub fn seams(ssb_path: &Path, location: Option<u8>) -> Result {
+    let file = std::fs::read(ssb_path)?;
+    let w = ssx3_formats::world::World::load(&file, |t| location.is_none_or(|l| l == t))?;
+    // Edges as corner index pairs, in corner order P00, P10, P01, P11.
+    const EDGES: [(usize, usize); 4] = [(0, 1), (1, 3), (2, 3), (0, 2)];
+    let key = |q: [f32; 3]| q.map(|x| (x / 2.0).round() as i64);
+    let mut by_corner: EdgeIndex = Default::default();
+    for (i, (_, p)) in w.patches.iter().enumerate() {
+        for (e, &(a, b)) in EDGES.iter().enumerate() {
+            let (ka, kb) = (key(p.corners[a].into()), key(p.corners[b].into()));
+            let (k, flipped) = if ka <= kb { ((ka, kb), false) } else { ((kb, ka), true) };
+            by_corner.entry(k).or_default().push((i, e, flipped));
+        }
+    }
+    // Two UVs the same up to whole repeats.
+    let wraps = |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(x, y)| ((x - y) - (x - y).round()).abs() < 0.02);
+    let (mut same, mut jump, mut differ, mut differ_aligned, mut scale_jump) = (0, 0, 0, 0, 0);
+    let mut kinds: std::collections::HashMap<(i16, i16), usize> = Default::default();
+    for list in by_corner.values().filter(|l| l.len() == 2) {
+        let ((i, ei, fi), (j, ej, fj)) = (list[0], list[1]);
+        let (pi, pj) = (&w.patches[i].1, &w.patches[j].1);
+        if pi.texture < 0 || pj.texture < 0 {
+            continue;
+        }
+        // Each patch's UVs at the edge's two world ends, in the same order.
+        let ends = |p: &ssx3_formats::world::patch::Patch, e: usize, f: bool| {
+            let (a, b) = EDGES[e];
+            if f { (p.uvs[b], p.uvs[a]) } else { (p.uvs[a], p.uvs[b]) }
+        };
+        let ((a0, a1), (b0, b1)) = (ends(pi, ei, fi), ends(pj, ej, fj));
+        let len = |u: [f32; 2], v: [f32; 2]| ((u[0] - v[0]).powi(2) + (u[1] - v[1]).powi(2)).sqrt();
+        let aligned = wraps(a0, b0) && wraps(a1, b1);
+        if pi.texture == pj.texture {
+            if aligned {
+                same += 1;
+            } else {
+                jump += 1;
+                let (la, lb) = (len(a0, a1), len(b0, b1));
+                if (la - lb).abs() > 0.05 * la.max(lb) {
+                    scale_jump += 1;
+                }
+            }
+        } else {
+            differ += 1;
+            differ_aligned += usize::from(aligned);
+            *kinds.entry((pi.texture.min(pj.texture), pi.texture.max(pj.texture))).or_default() += 1;
+        }
+    }
+    let total = same + jump + differ;
+    let pc = |n: usize| 100.0 * n as f64 / total.max(1) as f64;
+    println!("{total} shared edges between textured patches");
+    println!("  same texture, mapping continuous: {same} ({:.1}%)", pc(same));
+    println!("  same texture, mapping jumps:      {jump} ({:.1}%), {scale_jump} of them in scale", pc(jump));
+    println!("  texture changes:                  {differ} ({:.1}%), {differ_aligned} with the mapping continuous", pc(differ));
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by(|a, b| b.1.cmp(&a.1));
+    let top: Vec<String> = kinds.iter().take(12).map(|((a, b), n)| format!("{a}|{b} {n}")).collect();
+    println!("  most common texture pairs: {}", top.join(", "));
+    Ok(())
+}
+
 /// `world-paths <ssb>`: per location and block id, AI paths and race-line pieces.
 pub fn paths(ssb_path: &Path, location: Option<u8>) -> Result {
     let file = std::fs::read(ssb_path)?;
