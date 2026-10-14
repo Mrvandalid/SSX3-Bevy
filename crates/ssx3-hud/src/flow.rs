@@ -527,13 +527,18 @@ impl Flow {
     /// (`+0x224`): one unplugged pauses with or without Start, its menu
     /// Return alone. `cinematic_pausable` is the script engine's
     /// `0x278AC8` (`ssx3_ride::nis::Nis::pausable`).
+    ///
+    /// Nothing opens while a replay plays (the GameModule's `+0x28`, the
+    /// replay, in states 1–9, at `0x230A24`), as the last status said. (The
+    /// other check there, the `PlaybackMan`'s `+0x70` at 1, is its
+    /// development play-back, which never runs on the retail disc.)
     pub fn pause_check(&mut self, start: bool, unplugged: u32, cinematic_pausable: bool) -> bool {
         // `gamemodule_pause_wanted`: offline, Start pauses only when
         // `0x231AA8` allows; an unplugged pad pauses regardless.
         self.overlays.unplugged = unplugged;
         let allowed = self.pause_allowed(cinematic_pausable);
         let wanted = unplugged != 0 || (start && allowed);
-        if !self.overlays.paused() && wanted && self.overlays.can_pause() {
+        if !self.overlays.paused() && wanted && !self.replay && self.overlays.can_pause() {
             self.overlays.return_only = unplugged != 0 || !allowed;
             self.overlays.pause(self.state);
             self.pause_opened = true;
@@ -2110,6 +2115,10 @@ mod tests {
         assert_eq!(f.state, 4);
         // A cinematic that doesn't allow it: no pause on Start.
         assert!(!f.pause_check(true, 0, false));
+        // A replay playing: no pause, Start or unplugged.
+        f.replay = true;
+        assert!(!f.pause_check(true, 1, true));
+        f.replay = false;
         // The pad unplugged: the menu without Start, its tick skipping the
         // UI and the state step; Return alone offered.
         assert!(f.pause_check(false, 1, true));
