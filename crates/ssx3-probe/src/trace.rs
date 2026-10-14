@@ -78,7 +78,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 69] = [
+const MORE: [(&str, Base, u32, u32, bool); 73] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -141,6 +141,14 @@ const MORE: [(&str, Base, u32, u32, bool); 69] = [
     ("crash_hit", Base::Machine, 0x314, 1, true),
     ("crash_hit_vel", Base::Machine, 0x320, 3, false),
     ("recover", Base::Machine, 0x330, 1, false),
+    // The crash object's (`+0x2C0`, docs/code/crash.md) root and board
+    // bones' transforms saved during the crash anim (`+0x10`–`+0x4C`),
+    // the anim time saved with them (`+0x50`), the hit flag (`+0x54`) and
+    // its velocity (`+0x60`).
+    ("crash_saved", Base::Machine, 0x2d0, 16, false),
+    ("crash_time", Base::Machine, 0x310, 1, false),
+    ("crash_hit", Base::Machine, 0x314, 1, true),
+    ("crash_hit_vel", Base::Machine, 0x320, 3, false),
     ("reset_kind", Base::Machine, 0x350, 1, true),
     ("reset_progress", Base::Machine, 0x354, 1, false),
     ("finish", Base::Machine, 0x360, 1, true),
@@ -183,7 +191,7 @@ const MORE: [(&str, Base, u32, u32, bool); 69] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 58] = [
+const OTHER: [(&str, Base, u32, u32, bool); 62] = [
     ("pos", Base::Rider, 0x110, 3, false),
     // The root's rotation, which the frame's axes give only to a float
     // (October 2026 on).
@@ -236,6 +244,14 @@ const OTHER: [(&str, Base, u32, u32, bool); 58] = [
     // The crash's phase and recover meter, the reset's progress.
     ("crash", Base::Machine, 0x2c0, 1, true),
     ("recover", Base::Machine, 0x330, 1, false),
+    // The crash object's (`+0x2C0`, docs/code/crash.md) root and board
+    // bones' transforms saved during the crash anim (`+0x10`–`+0x4C`),
+    // the anim time saved with them (`+0x50`), the hit flag (`+0x54`) and
+    // its velocity (`+0x60`).
+    ("crash_saved", Base::Machine, 0x2d0, 16, false),
+    ("crash_time", Base::Machine, 0x310, 1, false),
+    ("crash_hit", Base::Machine, 0x314, 1, true),
+    ("crash_hit_vel", Base::Machine, 0x320, 3, false),
     ("reset_progress", Base::Machine, 0x354, 1, false),
     ("level", Base::Rider, 0x2f4, 1, true),
     ("level_timer", Base::Rider, 0x2f0, 1, false),

@@ -25,12 +25,14 @@ The race replayed from `reference/recordings/SaveStateInputRecordingIntimidator_
 
 | Column | Settles |
 |---|---|
-| Each AI rider's input words as `ai_make_input` leaves them (the pad words its state step reads: steer, tuck, brake, boost, jump; `r{slot}_input0`–`1`) | *The AI riders*: rider 4's boost let go for one tick at 774 on `det-e.csv` (`r4_boost` 0.625, 0, 0.625), and the lean target's sign at a turn round after a wobble (riders 1 and 3 at 958 and 789, each in a torn row) |
-| Each AI rider's crash object (`+0x10`–`+0x4C`: the root's and board bone's transforms saved at the crash) | *Crashes*: rider 5's crash on `det-e.csv` begins 1 float off in place at 531 |
+| Each AI rider's input words as `ai_make_input` leaves them (not in memory after the tick: `rider_tick_state` `0x121068` fills a 16-byte buffer on its stack, `sp`, and hands it to `rider_state_step`; reading it needs the buffer pointed at memory the probe can read, see the note below the table) (the pad words its state step reads: steer, tuck, brake, boost, jump; `r{slot}_input0`–`1`) | *The AI riders*: rider 4's boost let go for one tick at 774 on `det-e.csv` (`r4_boost` 0.625, 0, 0.625), and the lean target's sign at a turn round after a wobble (riders 1 and 3 at 958 and 789, each in a torn row) |
+| Each AI rider's crash object (`+0x10`–`+0x4C`: the root's and board bone's transforms saved at the crash; in the probe since 2026-10-14: `crash_saved0`–`15`, `crash_time0`, `crash_hit0`, `crash_hit_vel0`–`2`, the machine's `+0x2D0`–`+0x32C`, and the others' `r{slot}_`) | *Crashes*: rider 5's crash on `det-e.csv` begins 1 float off in place at 531 |
 | The pad cache's slots as the state step reads them (`[0x4A2220]`, both slots, each tick) | *The crouch's entry* (a press the replay builds from the samples, trace 8 at 4301; two slots in one tick, trace 14 at 2228) |
 | Each AI rider's revenge target (its controller's target rider) | *The riders' AI path heading* (three of 445 path changes take the revenge target's path) |
 | Each AI rider's posed bones (as the player's `bone{i}p{parent}` columns) and drawn forward (`+0x170`) | *Random numbers* (bumps a tick early from the bodies' contact; a wall turn the game's drawn rider doesn't make, trace 11 at 636) and [traces.md](traces.md) *The random state* |
 | `rand`'s six words (`0x4FEA30`) in the first row | *Random numbers*: the order of the draws checked from the game's own state |
+
+**Reading the input words.** `rider_tick_state` (`0x121068`, 18 instructions) builds the input at `sp` (`move a1, sp` at `0x121070`, and again in the delay slot at `0x12109C`, for `rider_state_step`). A cheat-file patch can point both at 16 spare bytes of the rider instead (`addiu a1, a0, OFF` at `0x121070`, where `a0` is the rider; `addiu a1, s0, OFF` at `0x12109C`), the same instruction count and cycles, so the race should run as before; a replay with the patch checked against `det-e.csv` (the places to the bit) shows it does. Open: 16 bytes of the rider (or its machine) that nothing reads or writes.
 
 ## 3. A picture compared at a place
 
