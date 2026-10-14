@@ -23,8 +23,9 @@ impl Plugin for AngerPlugin {
 #[derive(Resource, Default)]
 struct Angers(Vec<Anger>);
 
-/// The riders' tick phase 11's anger step (`fx_anger_step`): one view,
-/// following your rider (racer 0). A racer a cinematic drives
+/// The riders' tick phase 11's anger step (`fx_anger_step`): a record for
+/// each view with a rider, the aggression toward that view's (racer 0's;
+/// in split screen the second view's player 2, racer 1). A racer a cinematic drives
 /// (`crate::nis::Acting`) is the interface-driven one (`C+0xAC4`, set by
 /// `rider_reset_for_run`), its strength zeroed; the port races only (the
 /// event kind 0).
@@ -34,10 +35,11 @@ fn step_anger(ride: Option<Res<crate::ride::Ride>>, mut angers: ResMut<Angers>) 
     if angers.0.len() != race.racers.len() {
         angers.0 = vec![Anger::default(); race.racers.len()];
     }
+    let two = ride.second.is_some() && race.racers.len() > 1;
     for (k, (anger, racer)) in angers.0.iter_mut().zip(&race.racers).enumerate() {
-        let aggression = race.relations.aggression(race.who(k), race.who(0), race.rival_character);
+        let toward = |p: usize| Some(i32::from(race.relations.aggression(race.who(k), race.who(p), race.rival_character)));
         let acting = ride.cine.acting.get(k).is_some_and(Option::is_some);
-        anger.step(racer.board.human, acting, &[Some(i32::from(aggression))]);
+        anger.step(racer.board.human, acting, &[toward(0), if two { toward(1) } else { None }]);
     }
 }
 
@@ -53,20 +55,38 @@ fn game_dir(v: Vec3) -> Vec3 {
 
 /// `fx_anger_draw` for each racer in view (`Rider+0xB18`): the head bone
 /// as this frame draws it and the camera's axes.
+#[allow(clippy::too_many_arguments)]
 fn draw_anger(
     ride: Option<Res<crate::ride::Ride>>,
     angers: Res<Angers>,
     cameras: Query<&GlobalTransform, crate::views::MainView>,
+    second: Query<(&Camera, &GlobalTransform), With<crate::views::SecondView>>,
     riders: Query<(&crate::shadow::ShadowCaster, &crate::ride::RacerIndex)>,
     globals: Query<&GlobalTransform>,
     in_view: Res<crate::in_view::InView>,
+    split: Res<crate::in_view::SplitDraw>,
     mut draws: ResMut<crate::ribbon::EffectDraws>,
 ) {
     let (Some(ride), Some(camera)) = (ride, cameras.iter().next()) else { return };
-    let view = anger::View { eye: game_point(camera.translation()), right: game_dir(camera.right().into()), up: game_dir(camera.up().into()), forward: game_dir(camera.forward().into()) };
+    let view_of = |c: &GlobalTransform| anger::View { eye: game_point(c.translation()), right: game_dir(c.right().into()), up: game_dir(c.up().into()), forward: game_dir(c.forward().into()) };
+    // Split screen: each view draws its riders' marks with its own record
+    // and camera (`riders_draw` per view; the record of the view drawn).
+    let views: Vec<(usize, anger::View)> = match second.iter().find(|(c, _)| c.is_active) {
+        Some((_, c2)) if split.on => vec![(0, view_of(camera)), (1, view_of(c2))],
+        _ => vec![(0, view_of(camera))],
+    };
     for (caster, index) in riders.iter().filter(|(_, index)| in_view.of(index.0)) {
         let (Some(anger), Some(racer)) = (angers.0.get(index.0), ride.race.racers.get(index.0)) else { continue };
         let Some(head) = caster.bones[0].and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()) else { continue };
-        draws.0.extend(anger.draw(racer.board.human, 0, game_point(head.translation()), &view));
+        let head = game_point(head.translation());
+        if views.len() == 1 {
+            draws.0.extend(anger.draw(racer.board.human, 0, head, &views[0].1));
+            continue;
+        }
+        for (v, view) in &views {
+            if split.shows(*v, index.0) {
+                draws.1.extend(anger.draw(racer.board.human, *v, head, view).map(|d| (*v as u8, d)));
+            }
+        }
     }
 }

@@ -90,10 +90,12 @@ fn step(
 
 /// This frame's sprites (`fx_punch_glow_draw`, for a rider in view): each
 /// glow that is on, its colour × 128 as integers.
-fn lay_out(glows: Res<Glows>, in_view: Res<crate::in_view::InView>, mut more: ResMut<MoreSprites>) {
+fn lay_out(glows: Res<Glows>, in_view: Res<crate::in_view::InView>, split: Res<crate::in_view::SplitDraw>, mut more: ResMut<MoreSprites>) {
     let sprites = more.0.entry("punch").or_default();
     sprites.clear();
-    for (_, g) in glows.0.iter().enumerate().filter(|(k, g)| g.on && in_view.of(*k)) {
+    for (k, g) in glows.0.iter().enumerate().filter(|(k, g)| g.on && in_view.of(*k)) {
+        // Split screen: in the views its rider is drawn in.
+        let views = split.views_of(k);
         sprites.extend(g.sparkles.iter().map(|s| Sprite {
             centre: crate::world::to_bevy(s.place.to_array()),
             half: s.size / 100.0,
@@ -102,6 +104,7 @@ fn lay_out(glows: Res<Glows>, in_view: Res<crate::in_view::InView>, mut more: Re
             cap: UNBOUNDED,
             additive: true,
             clamp: true,
+            views,
         }));
     }
 }

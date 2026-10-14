@@ -160,11 +160,13 @@ pub(crate) struct ViewLists {
     pub lists: Lists,
     pub hidden: Handle<ShaderBuffer>,
     bits: Vec<u32>,
+    /// Each patch's list this frame (`u8::MAX`: in none).
+    listed: Vec<u8>,
 }
 
 impl ViewLists {
     pub fn new(hidden: Handle<ShaderBuffer>) -> Self {
-        ViewLists { lists: Lists::default(), hidden, bits: Vec::new() }
+        ViewLists { lists: Lists::default(), hidden, bits: Vec::new(), listed: Vec::new() }
     }
 }
 
@@ -213,6 +215,22 @@ impl TerrainTess {
     /// Patch `k`'s tessellation this frame.
     pub fn lod(&self, k: usize) -> Lod {
         self.counts.lods.get(&k).copied().unwrap_or(Lod::COARSEST)
+    }
+
+    /// [`Self::takes_shadows`] in view `v` (1: split screen's second, by its
+    /// own lists).
+    pub fn takes_shadows_in(&self, v: usize, k: usize) -> bool {
+        match (v, &self.second) {
+            (0, _) => self.takes_shadows(k),
+            (_, Some(s)) => s.listed.get(k).is_some_and(|&l| l == 2 || l == 3),
+            _ => false,
+        }
+    }
+
+    /// [`Self::lod`] in view `v` (1: by the second view's eye, as its
+    /// copies of the cells are tessellated).
+    pub fn lod_in(&self, v: usize, k: usize) -> Lod {
+        if v == 0 { self.lod(k) } else { self.counts2.lods.get(&k).copied().unwrap_or(Lod::COARSEST) }
     }
 
     /// Gives the cell drawn with `mesh` its copy for the second view, `copy`
@@ -457,6 +475,13 @@ fn file_lists(
     let words = tess.bits.len();
     if let (Some(second), Some((o, v2))) = (tess.second.as_mut(), view.2.as_ref()) {
         second.lists = patch_lists::file(&tess.tree, |k| terrain.0.patch(k as usize), drawn, v2, o);
+        second.listed.clear();
+        second.listed.resize(tess.listed.len(), u8::MAX);
+        for (l, list) in second.lists.lists.iter().enumerate() {
+            for f in list {
+                second.listed[f.patch as usize] = l as u8;
+            }
+        }
         let bits = hidden_bits(&second.lists, words);
         if bits != second.bits {
             if let Some(mut buffer) = buffers.get_mut(&second.hidden) {

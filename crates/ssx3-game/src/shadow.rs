@@ -75,7 +75,10 @@ fn game(v: Vec3) -> Vec3 {
 }
 
 /// A patch drawn again: its group and the shadows on it.
-type OverlayKey = (TerrainKey, u32);
+/// An overlay: its terrain's look, the shadows on it, and the view it is
+/// drawn in (0 with one view; split screen's views each their own,
+/// `rider_shadow_if_visible` from each view's `riders_draw`).
+type OverlayKey = (TerrainKey, u32, u8);
 
 /// The overlays drawn last frame.
 #[derive(Default)]
@@ -101,7 +104,7 @@ fn cast(
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut overlays: Local<crate::mode::Fresh<Overlays>>,
     passes: Res<crate::passes::Passes>,
-    in_view: Res<crate::in_view::InView>,
+    (in_view, split): (Res<crate::in_view::InView>, Res<crate::in_view::SplitDraw>),
 ) {
     let overlays = overlays.get(&race_epoch);
     let (Some(ride), Some(atlas), Some(terrain), Some(looks), Some(tess), Some(seams)) = (ride, atlas, terrain, looks, tess, seams) else { return };
@@ -175,26 +178,31 @@ fn cast(
             }
         }
     }
-    // The patches each shadow reaches, by group and the shadows on them.
-    let mut masks: HashMap<usize, u32> = HashMap::new();
-    for (k, frame) in frames.iter().enumerate() {
-        let Some(frame) = frame else { continue };
-        let [a0, a1, b0, b1] = frame.bounds;
-        let centre = frame.view.inverse().transform_point3(Vec3::new((a0 + a1) * 0.5, (b0 + b1) * 0.5, 0.0));
-        let reach = ((a1 - a0).powi(2) + (b1 - b0).powi(2)).sqrt() * 0.5;
-        for i in terrain.0.indices_near(centre, reach) {
-            let Some(p) = terrain.0.patch(i) else { continue };
-            // The patches drawn from the 8 × 8 and mixed lists this
-            // frame (`crate::tess`; `bezier_patch_shadow_mask`).
-            if tess.takes_shadows(i) && frame.touches(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)) {
-                *masks.entry(i).or_default() |= 1 << k;
+    // The patches each shadow reaches, by group and the shadows on them,
+    // for each view: in split screen a view draws the shadows of the
+    // riders in it on the patches its own lists take.
+    let views = if split.on { 2 } else { 1 };
+    let mut groups: HashMap<OverlayKey, Vec<usize>> = HashMap::new();
+    for v in 0..views {
+        let mut masks: HashMap<usize, u32> = HashMap::new();
+        for (k, frame) in frames.iter().enumerate() {
+            let Some(frame) = frame.filter(|_| split.shows(v, k)) else { continue };
+            let [a0, a1, b0, b1] = frame.bounds;
+            let centre = frame.view.inverse().transform_point3(Vec3::new((a0 + a1) * 0.5, (b0 + b1) * 0.5, 0.0));
+            let reach = ((a1 - a0).powi(2) + (b1 - b0).powi(2)).sqrt() * 0.5;
+            for i in terrain.0.indices_near(centre, reach) {
+                let Some(p) = terrain.0.patch(i) else { continue };
+                // The patches drawn from the 8 × 8 and mixed lists this
+                // frame (`crate::tess`; `bezier_patch_shadow_mask`).
+                if tess.takes_shadows_in(v, i) && frame.touches(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)) {
+                    *masks.entry(i).or_default() |= 1 << k;
+                }
             }
         }
-    }
-    let mut groups: HashMap<OverlayKey, Vec<usize>> = HashMap::new();
-    for (&i, &mask) in &masks {
-        if let Some(p) = terrain.0.patch(i) {
-            groups.entry((TerrainLooks::key(p), mask)).or_default().push(i);
+        for (&i, &mask) in &masks {
+            if let Some(p) = terrain.0.patch(i) {
+                groups.entry((TerrainLooks::key(p), mask, v as u8)).or_default().push(i);
+            }
         }
     }
     let texture = std::array::from_fn(|k| frames[k].map_or(Mat4::ZERO, |f| f.texture));
@@ -207,7 +215,7 @@ fn cast(
         let mut owner = Vec::new();
         for &i in &patches {
             if let Some(p) = terrain.0.patch(i) {
-                tess.fine.append(&mut m, i, p, tess.lod(i), env.is_some());
+                tess.fine.append(&mut m, i, p, tess.lod_in(usize::from(key.2), i), env.is_some());
                 if blend {
                     owner.resize(m.positions.len(), i as u32);
                 }
@@ -233,7 +241,11 @@ fn cast(
                 let mesh_handle = meshes.add(bevy_mesh);
                 let [seam_0, seam_1, seam_2, seam_3] = arrays.clone();
                 let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone(), seams: seams.buffer.clone(), seam_0, seam_1, seam_2, seam_3 });
-                let entity = commands.spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(material.clone()), crate::mesh_changes::DynamicMesh)).id();
+                let mut entity = commands.spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(material.clone()), crate::mesh_changes::DynamicMesh));
+                if split.on {
+                    entity.insert(crate::views::view_layer(usize::from(key.2)));
+                }
+                let entity = entity.id();
                 overlays.entities.insert(key, (entity, mesh_handle, material));
             }
         }

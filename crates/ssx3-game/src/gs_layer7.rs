@@ -131,12 +131,13 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, pieces: Query<(), With<Layer7
 type Layer7Vertex = [f32; 12];
 
 /// This frame's flag-8 meshes as triangles, by texture: each mesh's
-/// texture, its object's origin (the depth key's point, world) and its
-/// vertices.
+/// texture, its object's origin (the depth key's point, world), the views
+/// that draw it (split screen: each view's own lists and occluders,
+/// `crate::in_view::SplitDraw`; bit 0 the first view) and its vertices.
 #[derive(Resource, Default)]
 struct ExtractedLayer7 {
     vertices: Vec<Layer7Vertex>,
-    runs: Vec<(AssetId<Image>, Vec3, std::ops::Range<u32>)>,
+    runs: Vec<(AssetId<Image>, Vec3, u8, std::ops::Range<u32>)>,
 }
 
 /// The kind-3 program's light routine (VU pair 279), as `gs_model.wgsl`'s
@@ -154,11 +155,12 @@ fn light(set: &[Vec4; 10], n: Vec3) -> [f32; 4] {
 
 #[allow(clippy::type_complexity)]
 fn extract(
-    pieces: Extract<Query<(&Mesh3d, &MeshMaterial3d<ModelMaterial>, &GlobalTransform, &InheritedVisibility, Option<&crate::gs_sort::SortPoint>), With<Layer7Piece>>>,
+    pieces: Extract<Query<(Entity, &Mesh3d, &MeshMaterial3d<ModelMaterial>, &GlobalTransform, &InheritedVisibility, Option<&crate::gs_sort::SortPoint>), With<Layer7Piece>>>,
+    split: Extract<Option<Res<crate::in_view::SplitDraw>>>,
     meshes: Extract<Res<Assets<Mesh>>>,
     materials: Extract<Res<Assets<ModelMaterial>>>,
     mut out: ResMut<ExtractedLayer7>,
-    mut by_texture: Local<Vec<(AssetId<Image>, Vec<Layer7Vertex>, Vec<(Vec3, u32)>)>>,
+    mut by_texture: Local<Vec<(AssetId<Image>, Vec<Layer7Vertex>, Vec<(Vec3, u8, u32)>)>>,
 ) {
     out.vertices.clear();
     out.runs.clear();
@@ -166,7 +168,7 @@ fn extract(
         v.clear();
         m.clear();
     });
-    for (mesh, material, transform, visible, point) in &pieces {
+    for (entity, mesh, material, transform, visible, point) in &pieces {
         let (Some(mesh), Some(material)) = (meshes.get(&mesh.0), materials.get(&material.0)) else { continue };
         if !visible.get() || material.params.off.x != 0 {
             continue;
@@ -222,15 +224,20 @@ fn extract(
             Some(indices) => list.extend(indices.iter().map(vertex)),
             None => list.extend((0..positions.len()).map(vertex)),
         }
-        ends.push((origin, list.len() as u32));
+        // Split screen: the views whose lists keep its instance.
+        let views = match split.as_deref() {
+            Some(split) if split.on => (0..2).filter(|&v| !split.dropped[v].contains(&entity)).fold(0, |m, v| m | 1 << v),
+            _ => crate::in_view::ALL_VIEWS,
+        };
+        ends.push((origin, views, list.len() as u32));
     }
     for (texture, vertices, ends) in by_texture.iter() {
         let base = out.vertices.len() as u32;
         out.vertices.extend_from_slice(vertices);
         let mut start = base;
-        for &(origin, end) in ends {
+        for &(origin, views, end) in ends {
             if base + end > start {
-                out.runs.push((*texture, origin, start..base + end));
+                out.runs.push((*texture, origin, views, start..base + end));
             }
             start = base + end;
         }
@@ -322,7 +329,7 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type Layer7View = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static Layer7PipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
+type Layer7View = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static Layer7PipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<crate::views::SecondView>);
 
 /// The flag-8 meshes of this view whose object's depth key (`gfx_draw_model`,
 /// `crate::gs_sort::depth_key`) is in the band `BAND`: 0 ([`NEAR`]: within
@@ -337,14 +344,15 @@ fn layer7_pass<const BAND: u8>(view: ViewQuery<Layer7View>, layer7: Res<Extracte
         return;
     }
     let at = (view.entity(), u32::from(BAND));
-    let (extracted, target, depth, id, msaa, camera) = view.into_inner();
+    let (extracted, target, depth, id, msaa, camera, second) = view.into_inner();
+    let this_view = 1 << u8::from(second);
     let eye = extracted.world_from_view.translation();
     let forward = extracted.world_from_view.forward();
     let in_band = |origin: Vec3| band(crate::gs_sort::depth_key((origin - eye).dot(*forward), false)) == BAND;
     // The runs this pass draws, a texture's neighbours joined.
     let mut runs: Vec<(AssetId<Image>, std::ops::Range<u32>)> = Vec::new();
-    for (texture, origin, range) in &layer7.runs {
-        if !in_band(*origin) {
+    for (texture, origin, views, range) in &layer7.runs {
+        if !in_band(*origin) || views & this_view == 0 {
             continue;
         }
         match runs.last_mut() {

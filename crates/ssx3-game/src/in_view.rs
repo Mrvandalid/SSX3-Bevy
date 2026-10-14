@@ -94,6 +94,32 @@ pub struct SplitDraw {
     /// Each racer in each view, and the level it is drawn at there.
     riders: [Vec<bool>; 2],
     lods: [Vec<u8>; 2],
+    /// The entities each view's camera leaves out ([`each_view`]): the
+    /// instances' meshes its lists and occluders drop, which the passes
+    /// drawing world models of their own (`crate::gs_layer7`) leave out too.
+    pub dropped: [bevy::platform::collections::HashSet<Entity>; 2],
+}
+
+/// Every view: the mask of [`SplitDraw::views_of`] outside split screen.
+pub const ALL_VIEWS: u8 = 0b11;
+
+impl SplitDraw {
+    /// The views racer `k` is drawn in (bit 0 the first, bit 1 the second):
+    /// `riders_draw` runs for each view and draws only the riders in it,
+    /// with their shadows and effects (`rider_shadow_if_visible`,
+    /// `fx_sparks_draw`, `fx_spray_draw`, `fx_punch_glow_draw`, the anger);
+    /// [`ALL_VIEWS`] with one view (where [`InView::of`] decides).
+    pub fn views_of(&self, k: usize) -> u8 {
+        if !self.on {
+            return ALL_VIEWS;
+        }
+        (0..2).filter(|&v| self.riders[v].get(k).copied().unwrap_or(false)).fold(0, |m, v| m | 1 << v)
+    }
+
+    /// Whether view `v` draws racer `k`.
+    pub fn shows(&self, v: usize, k: usize) -> bool {
+        self.views_of(k) & 1 << v != 0
+    }
 }
 
 /// Each of two views' cameras keeps only the meshes its view draws
@@ -101,7 +127,7 @@ pub struct SplitDraw {
 /// in its view at its level of detail (their boards with them).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn each_view(
-    split: Res<SplitDraw>,
+    split: ResMut<SplitDraw>,
     mut main: Query<(&Camera, &mut bevy::camera::visibility::VisibleEntities), (crate::views::MainView, Without<crate::inspect::InspectCam>)>,
     mut second: Query<(&Camera, &mut bevy::camera::visibility::VisibleEntities), With<crate::views::SecondView>>,
     children: Query<&Children>,
@@ -114,8 +140,9 @@ fn each_view(
         return;
     }
     let mesh = std::any::TypeId::of::<Mesh3d>();
+    let split = split.into_inner();
     for v in 0..2 {
-        let mut drop: bevy::platform::collections::HashSet<Entity> = Default::default();
+        let drop = &mut split.dropped[v];
         for &root in &split.roots[v] {
             drop.extend(children.iter_descendants(root));
         }
@@ -133,6 +160,7 @@ fn each_view(
         if drop.is_empty() {
             continue;
         }
+        let drop = &*drop;
         let visible = if v == 0 { main.iter_mut().find(|(c, _)| c.is_active).map(|(_, e)| e) } else { second.iter_mut().find(|(c, _)| c.is_active).map(|(_, e)| e) };
         if let Some(mut visible) = visible {
             visible.get_mut(mesh).retain(|e| !drop.contains(e));
@@ -314,6 +342,7 @@ fn decide(
     in_view.0.clear();
     split.on = false;
     split.roots.iter_mut().for_each(Vec::clear);
+    split.dropped.iter_mut().for_each(|d| d.clear());
     occluders.0 = Occluders::default();
     occluders.1 = None;
     occluders.2 = None;

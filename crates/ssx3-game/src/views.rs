@@ -285,6 +285,12 @@ fn place_views(
 /// 1's camera the terrain's cells and the sky, player 2's their copies.
 const TERRAIN_LAYERS: [usize; 2] = [21, 22];
 
+/// The render layer only view `v`'s camera sees in split screen (its
+/// terrain's: the first view's cells, the second's copies).
+pub(crate) fn view_layer(v: usize) -> RenderLayers {
+    RenderLayers::layer(TERRAIN_LAYERS[v.min(1)])
+}
+
 /// A terrain cell's copy for the second view.
 #[derive(Component)]
 struct TerrainCopy;

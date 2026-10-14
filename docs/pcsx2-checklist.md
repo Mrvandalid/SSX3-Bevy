@@ -49,6 +49,7 @@ Each from the same camera in PCSX2 and the port (`--at`/`--look`, or the race ca
 | A frame of `intro.mpc` captured from PCSX2's output, against the port's decode of the same frame | *Movies*: the IPU's own rounding against the port's decoder |
 | The options' save, then *Save complete*; the delete and load questions: which button is lit, and what Cross does | *The front end*: the popups whose default item the game leaves at 0 (item 0 is the text field's pair) |
 | The character setup's outfit lists with two items at one place | *The riders' outfits*: the game's `qsort` order of equal places |
+| Snow Jam's start gate, the banners hanging over the stands: what shows through a banner's thin parts | *Rendering's small sums*: the stands and crowds behind a flag hidden where the flag's alpha passes, the opaque models below its texture going down after it (the port since 2026-10-14) |
 
 ## 4. A sound compared
 
@@ -89,6 +90,8 @@ The sixth game-flow round (2026-10-14): the screen position moving the picture (
 
 The seventh game-flow round (2026-10-14): the rider views drawn into the frame in their layer's bucket (`rider_view_draw`: the front end's 2D cameras split by layer around the views' camera) and their attached emitters (`fx_attached_emitters_new_fe`, stepped with the view's tick, the outfit's synced, drawn in the next layer's bucket against the views' depth); the race given its setup (NewRace's live copy, `RaceSetup`: a command line's committed as the front end's would be, and nothing of the command line read past it); a replay frame's back end (`be_save`: the Mission interface's part of rider 0's record, the collectibles and challenge words, put back by a seek); the PS2 card device's states under the card manager (`memcard_enter`, `memcard_poll`: each call through by the next poll). Narrowed: free ride's start (state 10's way on and the back country's side sequence were the game's; its placing is `rider_restart`'s, the riding's).
 
+The fifth rendering round (2026-10-14): the second context's alpha test on a model's environment map (TEST_2 and ZBUF_2 as context 1's: the map's passing pixels write the mesh's depth where its first pass failed); the flag grids among the opaque models by texture (the models below a grid's bits drawn after it); split screen's flag-8 models, shadows and the riders' sparks, spray, emitters, fist's glow and anger marks per view (the anger's second record toward player 2). Left of (a) here: *Blending*'s strips one by one and the carry by a read-back (each a draw per strip, or a copy of the frame bound to the blended draws: the frame time's to weigh), a tie of a grid's and a model's texture.
+
 | Row | a | b | c | d | The (a) left, in short |
 |---|---|---|---|---|---|
 | Random numbers (outside riding) | 0 | 2 | 0 | 0 | |
@@ -100,13 +103,13 @@ The seventh game-flow round (2026-10-14): the rider views drawn into the frame i
 | Blending | 2 | 1 | 0 | 0 | A mesh's strips one by one; the carry by a frame read-back. (The sort key ported for the models, flag grids and riders; the sprites' and a rider's textures' ids: b) |
 | Rendering, open points | 0 | 0 | 0 | 5 | (The view box through the clip matrix's inverse, the instances drawn by their objects (moving bounds, no walk of the cell), the light points after the farthest flag-8 models, the camera triggers under the shared roots: ported) |
 | The cables | 0 | 0 | 0 | 1 | (Ported; retired) |
-| Models' environment maps | 1 | 0 | 0 | 2 | The second context's alpha test on the map (TEST_2, ZBUF_2: a pixel the first pass failed writing its depth there). (A blended mesh's map as a draw of its own into the frame's values: ported; the writers of `+0x60` traced: the disc's box stays, ported; the PCSX2 read dropped) |
+| Models' environment maps | 0 | 0 | 0 | 3 | (The second context's alpha test on the map, its depth where it passes: ported; the batches one by one is *Blending*'s. A blended mesh's map as a draw of its own into the frame's values: ported; the writers of `+0x60` traced: the disc's box stays, ported; the PCSX2 read dropped) |
 | Board trails | 0 | 0 | 0 | 4 | (The fix-up layer's triangles against the depth its earlier ones wrote: ported; the tick's own pose: ported with the riding's pose fix) |
 | Sparkles | 0 | 1 | 0 | 1 | |
 | Screen and world effects | 0 | 5 | 0 | 14 | (A flake past the GS's 12.4 range or behind the eye: placed in the 12.4 coordinates, ported; its Z there taken as held at the 24-bit top, PCSX2's clamp: b. The tick's own pose: ported; `+0x884` is the hide before a rider's deletion, no appear delay: d) |
 | The plants' sway | 0 | 0 | 1 | 0 | (The frames since boot: no one state stands for them) |
 | Rider blend weights | 0 | 3 | 0 | 0 | (The model's slots hang on where the in-game head and hands come from, a PCSX2 read: b) |
-| Rendering's small sums | 1 | 0 | 0 | 0 | The flag grids among the opaque models by texture (now before the riders' opaque parts by the kind's rank) |
+| Rendering's small sums | 1 | 0 | 0 | 1 | Which of a grid and a model of the same texture is made first (the instance lists against the flag manager's draw). (The flag grids among the opaque models by texture ported: d) |
 | Effects, open points | 0 | 1 | 1 | 1 | (The render scales but `authentic`: the display's choice) |
 | The terrain's lists | 0 | 0 | 0 | 2 | |
 | Frame pacing | 0 | 0 | 1 | 0 | (Smoother than the game by choice) |
@@ -126,7 +129,7 @@ The seventh game-flow round (2026-10-14): the rider views drawn into the frame i
 | The front end | 2 | 2 | 1 | 15 | State 1's solo hide taking its ticks (`0x234288`'s phases 1 and 3: the event's AI riders hidden, deleted once settled five drawn frames on; the port's put away at the transport's enter); the flow from state 10 is the game's; free ride's placing at its start ported (`rider_restart` by the game mode, a new career's drop at Happiness, the flags cleared at states 11 and 7: d); … (The card device's states ported, its calls through by the next poll: d; The race given the setup the front end commits, the command line's committed likewise, read alone; the rider views drawn into the frame in their layer's bucket and their attached emitters, in the next layer's, ported: d; The USB keyboard, the music object from boot, the screen position, `gfx_frame_swap`'s DISPLAY1, and the outfit cache, the views' files one a tick, ported: d; the drive's own read time: c) |
 | Movies | 0 | 1 | 2 | 1 | (The four-speaker mode is the IOP driver's DTS bitstream: c) |
 | The load screens | 0 | 1 | 1 | 2 | (The stages in `gamemodule_load`'s order, the riders' models with the riders' manager before 55 %, and the models' spawn over frames ported: d; the FEModule's files kept rather than read again behind FELoad: c) |
-| Multiplayer | 1 | 0 | 0 | 1 | The flag-8 models', the shadows' and the riders' effects' draws per view. (Each view's instances, riders and their level of detail ported) |
-| **Total** | **17** | **32** | **16** | **97** | |
+| Multiplayer | 0 | 0 | 0 | 2 | (Each view's instances, riders and their level of detail ported; the flag-8 models', the shadows' and the riders' effects' draws per view ported) |
+| **Total** | **15** | **32** | **16** | **100** | |
 
 (The counts are of the clauses as each row words them; a long row's list runs together where one change would settle several.)

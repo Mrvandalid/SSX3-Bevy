@@ -83,14 +83,16 @@ fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::T
 /// This frame's sprites (`fx_sparks_draw`, for a rider in view): the
 /// dust's ring while it has live slots, the sparks and the flashes on the
 /// ticks that showed them.
-fn lay_out(sparks: Res<RiderSparks>, in_view: Res<crate::in_view::InView>, mut more: ResMut<MoreSprites>) {
+fn lay_out(sparks: Res<RiderSparks>, in_view: Res<crate::in_view::InView>, split: Res<crate::in_view::SplitDraw>, mut more: ResMut<MoreSprites>) {
     let sprites = more.0.entry("sparks").or_default();
     sprites.clear();
-    for (_, s) in sparks.0.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
+    for (k, s) in sparks.0.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
+        // Split screen: in the views its rider is drawn in.
+        let views = split.views_of(k);
         if let Some((texture, particles)) = s.dust_particles() {
-            sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false)));
+            sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false).in_views(views)));
         }
-        sprites.extend(s.spark_particles().iter().map(|p| Sprite::particle(p, SPARK_TEXTURE, 64.0, true)));
+        sprites.extend(s.spark_particles().iter().map(|p| Sprite::particle(p, SPARK_TEXTURE, 64.0, true).in_views(views)));
         // White (the colour 1.0 × 128), the whole texture.
         sprites.extend(s.flash_sprites().iter().map(|&(at, size)| Sprite {
             centre: crate::world::to_bevy(at.to_array()),
@@ -100,6 +102,7 @@ fn lay_out(sparks: Res<RiderSparks>, in_view: Res<crate::in_view::InView>, mut m
             cap: UNBOUNDED,
             additive: true,
             clamp: true,
+            views,
         }));
     }
 }

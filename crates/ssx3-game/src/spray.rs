@@ -99,8 +99,10 @@ struct OutfitEmitters(Vec<Vec<(i8, [i8; 2])>>);
 /// its side (metres), its GS colour and its texture (`particle.ssh`'s
 /// index); the bound on half its side in the 512-pixel frame's pixels
 /// (routine 320's 128, routine 0's 64; none for `renderer_sprite`); its
-/// blend, Cs × As + Cd (ALPHA_1 mode 7) when additive, else (Cs − Cd) × As
-/// + Cd (mode 5); its texture clamped (CLAMP_1 3) or repeating.
+/// blend, Cs × As + Cd (ALPHA_1 mode 7) when additive, else
+/// (Cs − Cd) × As + Cd (mode 5); its texture clamped (CLAMP_1 3) or
+/// repeating; the views it is drawn in (split screen: its rider's,
+/// `crate::in_view::SplitDraw::views_of`).
 #[derive(Clone, Copy)]
 pub(crate) struct Sprite {
     pub(crate) centre: Vec3,
@@ -110,6 +112,7 @@ pub(crate) struct Sprite {
     pub(crate) cap: f32,
     pub(crate) additive: bool,
     pub(crate) clamp: bool,
+    pub(crate) views: u8,
 }
 
 impl Sprite {
@@ -124,7 +127,13 @@ impl Sprite {
             cap,
             additive,
             clamp: false,
+            views: crate::in_view::ALL_VIEWS,
         }
+    }
+
+    /// Drawn only in `views` (bit 0 the first view).
+    pub(crate) fn in_views(self, views: u8) -> Sprite {
+        Sprite { views, ..self }
     }
 }
 
@@ -405,17 +414,19 @@ fn step_attached(ride: Option<Res<crate::ride::Ride>>, outfits: Option<Res<Outfi
 /// emitters' (routine 162: at most 64 pixels), of each rider in view
 /// (`fx_spray_draw`, `rider_draw_attached_emitters`: both from `riders_draw`
 /// for a rider in view).
-fn lay_out(mut sprays: ResMut<Sprays>, in_view: Res<crate::in_view::InView>) {
+fn lay_out(mut sprays: ResMut<Sprays>, in_view: Res<crate::in_view::InView>, split: Res<crate::in_view::SplitDraw>) {
     let Sprays { riders, attached, sprites } = &mut *sprays;
     sprites.clear();
-    for (_, (spray, _)) in riders.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
+    for (k, (spray, _)) in riders.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
+        let views = split.views_of(k);
         for (texture, particles) in spray.particles() {
-            sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false)));
+            sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false).in_views(views)));
         }
     }
-    for (_, (emitters, _, _)) in attached.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
+    for (k, (emitters, _, _)) in attached.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
+        let views = split.views_of(k);
         for (texture, additive, particles) in emitters.particles() {
-            sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 64.0, additive)));
+            sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 64.0, additive).in_views(views)));
         }
     }
 }
@@ -437,11 +448,16 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, art: Option<Res<SprayArt>>) {
 type SprayVertex = [f32; 13];
 
 /// This frame's sprites as triangles, a run per blend and texture: the
-/// alpha-blended first, then the additive.
+/// alpha-blended first, then the additive; with two views, each view's
+/// runs of the sprites it draws (`riders_draw` per view: only its riders'
+/// effects), the view's index with them.
+/// A run: additive, its texture, its view (none: every view), its vertices.
+type SprayRun = (bool, AssetId<Image>, Option<u8>, std::ops::Range<u32>);
+
 #[derive(Resource, Default)]
 struct ExtractedSpray {
     vertices: Vec<SprayVertex>,
-    runs: Vec<(bool, AssetId<Image>, std::ops::Range<u32>)>,
+    runs: Vec<SprayRun>,
 }
 
 fn extract(sprays: Extract<Res<Sprays>>, more: Extract<Res<MoreSprites>>, art: Extract<Option<Res<SprayArt>>>, mut out: ResMut<ExtractedSpray>) {
@@ -449,10 +465,14 @@ fn extract(sprays: Extract<Res<Sprays>>, more: Extract<Res<MoreSprites>>, art: E
     out.runs.clear();
     let Some(art) = art.as_ref() else { return };
     let all = || sprays.sprites.iter().chain(more.0.values().flatten());
-    for additive in [false, true] {
+    // One set of runs for every view, or each view's own when a sprite is
+    // left out of one.
+    let views: &[Option<u8>] = if all().all(|s| s.views == crate::in_view::ALL_VIEWS) { &[None] } else { &[Some(0), Some(1)] };
+    for (view, additive) in views.iter().flat_map(|&v| [(v, false), (v, true)]) {
         for (key, image) in &art.0 {
             let start = out.vertices.len() as u32;
-            for s in all().filter(|s| s.additive == additive && s.texture | if s.clamp { CLAMPED } else { 0 } == *key) {
+            let shown = |s: &&Sprite| view.is_none_or(|v| s.views & 1 << v != 0);
+            for s in all().filter(shown).filter(|s| s.additive == additive && s.texture | if s.clamp { CLAMPED } else { 0 } == *key) {
                 let p = s.centre;
                 let [r, g, b, a] = s.rgba.map(f32::from);
                 // The bound: pixels of the 512-pixel frame, half of it 1 in NDC.
@@ -464,7 +484,7 @@ fn extract(sprays: Extract<Res<Sprays>>, more: Extract<Res<MoreSprites>>, art: E
             }
             let end = out.vertices.len() as u32;
             if end > start {
-                out.runs.push((additive, image.id(), start..end));
+                out.runs.push((additive, image.id(), view, start..end));
             }
         }
     }
@@ -564,7 +584,7 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<NoSprites>);
+type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<NoSprites>, Has<crate::views::SecondView>);
 
 /// A 3D camera the pass leaves out: the front end's rider views' own,
 /// whose emitters a later camera draws over the views' layer
@@ -592,7 +612,8 @@ fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipe
         return;
     }
     let at = (view.entity(), 0);
-    let (extracted, target, depth, id, msaa, camera, off) = view.into_inner();
+    let (extracted, target, depth, id, msaa, camera, off, second) = view.into_inner();
+    let this_view = u8::from(second);
     if off {
         return;
     }
@@ -610,7 +631,8 @@ fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipe
     let groups: Vec<_> = spray
         .runs
         .iter()
-        .filter_map(|(add, image, range)| images.get(*image).map(|t| (*add, device.create_bind_group(Some("spray_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
+        .filter(|(_, _, view, _)| view.is_none_or(|v| v == this_view))
+        .filter_map(|(add, image, _, range)| images.get(*image).map(|t| (*add, device.create_bind_group(Some("spray_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
         .collect();
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("spray"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
     crate::views::set_viewport(&mut pass, camera);
