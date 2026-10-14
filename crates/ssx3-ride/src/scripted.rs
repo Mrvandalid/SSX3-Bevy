@@ -477,11 +477,12 @@ impl Scripts {
                 self.events.extend(rt.take_events());
             }
         }
-        let mut ticks: Vec<(u64, u8, u32, bool)> = self.runtimes.iter().flat_map(|(l, rt)| rt.ticking().into_iter().map(move |(n, id, d)| (n, *l, id, d))).collect();
+        let mut ticks: Vec<(u64, u8, u32)> = self.runtimes.iter().flat_map(|(l, rt)| rt.ticking().into_iter().map(move |(n, id)| (n, *l, id))).collect();
         ticks.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
-        for (serial, l, id, debounce) in ticks {
-            self.lend(l, |rt| rt.tick_object(id, serial, debounce));
+        for (serial, l, id) in ticks {
+            self.lend(l, |rt| rt.tick_object(id, serial));
         }
+
         for &l in &locations {
             self.lend(l, |rt| rt.tick_rest());
         }

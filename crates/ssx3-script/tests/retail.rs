@@ -127,7 +127,7 @@ fn retail_location_8_scripts_run() {
     // second, then (native 44) another instance becomes the current one and
     // gets the AnimObject; the trigger takes touches again after the second.
     rt.touch(644);
-    assert!(rt.debounces.contains_key(&644) && !rt.objects.contains_key(&644));
+    assert!(rt.debounces.contains_key(&644) && rt.objects.get(&644) == Some(&ObjectKind::Debounce));
     let lit: Vec<u32> = rt.anims.keys().copied().filter(|&k| k != 644).collect();
     assert!(!lit.is_empty());
     rt.touch(644);

@@ -36,7 +36,10 @@ The modifier form of the Boost (native 24, which no world script calls). Built b
 
 `+0x2C` the count (ticks) and `+0x30` what follows (parameter 2). Load (`debounce_load` `0x3427D8`: the wrapper's load, then the two words), save (`debounce_save` `0x342A70`), set property (`0x342940`: the wrapper's, `wrapper_set_property` `0x3565D0`, with its arguments).
 
-## Conveyor (type 15, vtable `0x48FEE0`; unused)
+Its vtable is a wrapper's but for the count, the ends and the touch (read 2026-10-14 from the words at `0x490060`): `+0x14` `wrapper_tick` (`0x355C60`), `+0x24` the wrapper's draw (`0x355D60`), `+0x7C` `debounce_count` (`0x342850`), `+0x84` takes modifiers (`0x360898`, yes), `+0xA4`/`+0xAC` the wrapper's activation hooks (`0x3566B8`, `0x356710`, as Object's), `+0x114` `debounce_end`, `+0x11C` `debounce_wrapped_end`, `+0x12C` restart a stub (`0x3604A0`: a second native 1 on it does nothing), `+0x144` touch a stub (`0x360FC0`). So a Debounce is the instance's object in group 1's list, a modifier native given its instance attaches to it, and its modifiers tick before its count (ported: `ObjectKind::Debounce`).
+
+## Conveyor
+ (type 15, vtable `0x48FEE0`; unused)
 
 Native 8 (`0x2FB3E0`; defaults `0x4FAE30`: 0 the instance, 1 a speed 100, 2 and 3 a scroll 0, 4–11 a byte per model object, 0) makes one (0x48 bytes) on an instance without an object or whose object allows it (`object_make_check` with 0xF). `conveyor_new` (`0x342AD8`): `+0x1C` the speed, `+0x20`–`+0x27` the eight bytes, `+0x38`/`+0x3C` the scroll rates, `+0x40`/`+0x44` the scroll (0); the instance's drawing goes to the object (2 off, 4 on).
 

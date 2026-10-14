@@ -557,24 +557,28 @@ pub enum ObjectKind {
     Flag,
     /// 0xD (natives 16, 25): a wrapper carrying a particle emitter.
     Particle,
+    /// 0 (native 1): a wrapper counting down, its touches a stub
+    /// ([`Debounce`]).
+    Debounce,
 }
 
 impl ObjectKind {
     /// Whether the port has a tick for it in group 1 (the wrappers', for
     /// their modifiers and what they wrap; a MeshAnim's).
     fn ticks(self) -> bool {
-        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Particle | ObjectKind::MeshAnim)
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Particle | ObjectKind::MeshAnim | ObjectKind::Debounce)
     }
 
-    /// Whether modifiers attach to it (vtable `+0x84`).
+    /// Whether modifiers attach to it (vtable `+0x84`; the Debounce's,
+    /// vtable `0x490060`, is the wrappers' `0x360898` too).
     fn takes_modifiers(self) -> bool {
-        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Particle)
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Particle | ObjectKind::Debounce)
     }
 
     /// Whether the instance holding it collides: Hide, DeadNode and
     /// RestoreNode clear its flags 0x60 (and 2, probably the drawing).
     pub fn collides(self) -> bool {
-        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Flag | ObjectKind::Particle)
+        matches!(self, ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Flag | ObjectKind::Particle | ObjectKind::Debounce)
     }
 }
 
@@ -1271,10 +1275,9 @@ pub struct Runtime {
     cooldowns: HashMap<u32, i32>,
     /// Each instance's world object.
     pub objects: HashMap<u32, ObjectKind>,
-    /// Each object's creation serial, and each Debounce's: their place in
-    /// group 1's list, which ticks newest first ([`Runtime::ticking`]).
+    /// Each object's creation serial: its place in group 1's list, which
+    /// ticks newest first ([`Runtime::ticking`]).
     serials: HashMap<u32, u64>,
-    debounce_serials: HashMap<u32, u64>,
     /// The last serial given (the object manager's counter, one for the
     /// world: lent across the locations as [`Runtime::rand`] is).
     pub serial: u64,
@@ -1477,7 +1480,6 @@ impl Runtime {
             cooldowns: HashMap::new(),
             objects: HashMap::new(),
             serials: HashMap::new(),
-            debounce_serials: HashMap::new(),
             serial: 0,
             events: Vec::new(),
             unported: HashMap::new(),
@@ -1542,8 +1544,8 @@ impl Runtime {
         self.take_events();
         let mut ticks = self.ticking();
         ticks.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
-        for (serial, id, debounce) in ticks {
-            self.tick_object(id, serial, debounce);
+        for (serial, id) in ticks {
+            self.tick_object(id, serial);
         }
         self.tick_rest();
     }
@@ -1606,10 +1608,10 @@ impl Runtime {
         Some((new, left))
     }
 
-    /// Whether the instance has a world object (a Debounce and a live Boost
-    /// count as one: each is the instance's object in the game).
+    /// Whether the instance has a world object (a live Boost counts as one:
+    /// it is the instance's object in the game).
     fn has_object(&self, id: u32) -> bool {
-        self.objects.contains_key(&id) || self.debounces.contains_key(&id) || self.boosts.iter().any(|(i, b)| *i == id && !b.done)
+        self.objects.contains_key(&id) || self.boosts.iter().any(|(i, b)| *i == id && !b.done)
     }
 
     /// `wscript_wants_activation` (`0x30A038`): an instance with an object,
@@ -1647,7 +1649,7 @@ impl Runtime {
             return;
         }
         let kind = self.objects.get(&id).copied();
-        if kind.is_some_and(|k| k.takes_modifiers()) && self.splines_moving.contains_key(&id) && !self.debounces.contains_key(&id) {
+        if kind.is_some_and(|k| k.takes_modifiers()) && self.splines_moving.contains_key(&id) {
             return;
         }
         if kind == Some(ObjectKind::DeadNode) {
@@ -1710,18 +1712,16 @@ impl Runtime {
     }
 
     /// The world objects that tick in group 1 (`objects_tick_group`,
-    /// `0x354A60`, the group's list from its head): each instance's object
-    /// and each Debounce, with its creation serial, `true` for a Debounce.
+    /// `0x354A60`, the group's list from its head): each instance's object,
+    /// with its creation serial.
     /// The list is kept newest first: an object made joins at the head
     /// (`0x3546D0`), or, made while the group ticks, joins after it by its
     /// serial (`objects_join_group` `0x354760`: from the tail, after the
     /// first with a serial at least its own; the serial `+0x14` of its
     /// managed member, vtable `0x491770`, from the counter `[gp+0x2B08]`,
     /// `0x354318`), so the tick runs in descending serial.
-    pub fn ticking(&self) -> Vec<(u64, u32, bool)> {
-        let objects = self.serials.iter().filter(|(id, _)| self.objects.get(id).is_some_and(|k| k.ticks())).map(|(&id, &n)| (n, id, false));
-        let debounces = self.debounce_serials.iter().filter(|(id, _)| self.debounces.contains_key(id)).map(|(&id, &n)| (n, id, true));
-        objects.chain(debounces).collect()
+    pub fn ticking(&self) -> Vec<(u64, u32)> {
+        self.serials.iter().filter(|(id, _)| self.objects.get(id).is_some_and(|k| k.ticks())).map(|(&id, &n)| (n, id)).collect()
     }
 
     /// One object's tick (`wrapper_tick` `0x355C60` and the others), if it
@@ -1733,23 +1733,10 @@ impl Runtime {
     /// its instance's event 5 when it steps (`0x34E668` → `0x30A3B0`, the
     /// instance current; its script reads the step, native 55, to fire
     /// things at a frame); an AnimTeeter's; a MeshAnim's pieces, a
-    /// Debounce's count, each running its end when done (`0x3521D0`,
+    /// Debounce's count (`debounce_count` `0x342850`, after its modifiers
+    /// as every wrapper's), each running its end when done (`0x3521D0`,
     /// `0x342960`).
-    pub fn tick_object(&mut self, id: u32, serial: u64, debounce: bool) {
-        if debounce {
-            if self.debounce_serials.get(&id) != Some(&serial) {
-                return;
-            }
-            let Some(d) = self.debounces.get_mut(&id) else { return };
-            if d.ticks >= 1 {
-                d.ticks -= 1;
-                if d.ticks == 0 {
-                    let end = d.end;
-                    self.end_object(id, end, true);
-                }
-            }
-            return;
-        }
+    pub fn tick_object(&mut self, id: u32, serial: u64) {
         if self.serials.get(&id) != Some(&serial) {
             return;
         }
@@ -1764,6 +1751,20 @@ impl Runtime {
         }
         if let Some(u) = self.uv_scrolls.get_mut(&id) {
             u.tick();
+        }
+        if self.objects.get(&id) == Some(&ObjectKind::Debounce) {
+            if let Some(d) = self.debounces.get_mut(&id)
+                && d.ticks >= 1
+            {
+                d.ticks -= 1;
+                if d.ticks == 0 {
+                    let end = d.end;
+                    self.end_object(id, end, true);
+                }
+            }
+            if self.serials.get(&id) != Some(&serial) {
+                return;
+            }
         }
         let was_done = self.anims.get(&id).is_some_and(|a| a.done);
         if self.anims.get_mut(&id).is_some_and(|a| a.tick())
@@ -1798,6 +1799,13 @@ impl Runtime {
                 self.end_object(id, end, false);
             }
         }
+        // The wrapper's second pass (`0x3527E8`): its particle modifiers'
+        // list, the emitters, the DynamicParticles (each at its object's
+        // matrix now, `0x34F9A0`: posed if its object moves, as the step
+        // above left it) and the halos.
+        if self.serials.get(&id) == Some(&serial) {
+            self.second_pass(id);
+        }
         // The motion modifier's end (`wrapper_tick`, after the second
         // pass): once it is done (`modblock_motion_done` `0x352998`, its
         // `+0x34`: the SplineModifier's stop `+0x50`, set at an end in end
@@ -1813,7 +1821,11 @@ impl Runtime {
             && m.stopped
         {
             m.stopped = false;
-            if let Some(s) = self.event_script(id, 4) {
+            if self.objects.get(&id) == Some(&ObjectKind::Debounce) {
+                // A Debounce's end (`+0x114`, `debounce_end` `0x342960`).
+                let end = self.debounces.get(&id).map_or(1, |d| d.end);
+                self.end_object(id, end, true);
+            } else if let Some(s) = self.event_script(id, 4) {
                 self.run(s, Some(id));
             } else if self.objects.get(&id) != Some(&ObjectKind::AnimObject) {
                 self.release(id);
@@ -1821,9 +1833,32 @@ impl Runtime {
         }
     }
 
+    /// A wrapper's second pass (`modblock_second_pass` `0x3527E8`, from
+    /// `wrapper_tick` after what it wraps): its particle list's emitters,
+    /// DynamicParticles and halos, the spent emitters dropped.
+    fn second_pass(&mut self, id: u32) {
+        for (_, e) in self.emitters.iter_mut().filter(|(i, _)| *i == id) {
+            e.tick(TICK);
+        }
+        if self.dynamic_emitters.iter().any(|(i, _)| *i == id) {
+            let mut dynamic = std::mem::take(&mut self.dynamic_emitters);
+            for (_, e) in dynamic.iter_mut().filter(|(i, _)| *i == id) {
+                if let Some(m) = self.poses(id).or_else(|| self.rest_poses(id)).and_then(|p| p.get(e.object).copied()) {
+                    e.tick(m, TICK);
+                }
+            }
+            dynamic.retain(|(i, e)| *i != id || !e.done());
+            self.dynamic_emitters = dynamic;
+        }
+        for (_, h) in self.halos.iter_mut().filter(|(i, _)| *i == id) {
+            h.tick();
+        }
+        self.emitters.retain(|(i, e)| *i != id || !e.done());
+    }
+
     /// The rest of the location's tick: the flags' wind and quads, the
-    /// MultiParticles, the crowds, the Boosts, the emitters, the halos, the
-    /// slides and the objects following their pieces, the touch delays.
+    /// MultiParticles, the crowds, the Boosts, the slides and the objects
+    /// following their pieces, the touch delays.
     pub fn tick_rest(&mut self) {
         self.wind.t += TICK;
         if self.wind.t >= 1.0 {
@@ -1850,22 +1885,6 @@ impl Runtime {
         for (_, b) in &mut self.boosts {
             b.age += 1;
         }
-        for (_, e) in &mut self.emitters {
-            e.tick(TICK);
-        }
-        // The dynamic emitters, each at its object's matrix now
-        // (`0x34F9A0`: posed if its object moves).
-        let mut dynamic = std::mem::take(&mut self.dynamic_emitters);
-        for (id, e) in &mut dynamic {
-            if let Some(m) = self.poses(*id).or_else(|| self.rest_poses(*id)).and_then(|p| p.get(e.object).copied()) {
-                e.tick(m, TICK);
-            }
-        }
-        dynamic.retain(|(_, e)| !e.done());
-        self.dynamic_emitters = dynamic;
-        for (_, h) in &mut self.halos {
-            h.tick();
-        }
         // The slides, then the instances following their pieces (native
         // 95's modifier, `0x3572E8`); an ended piece's object goes.
         for id in self.slides.tick() {
@@ -1876,8 +1895,8 @@ impl Runtime {
                 *m = now;
             }
         }
-        self.emitters.retain(|(_, e)| !e.done());
         self.cooldowns.retain(|_, t| {
+
             *t -= 1;
             *t > 0
         });
@@ -2197,7 +2216,6 @@ impl Runtime {
     fn release(&mut self, id: u32) {
         self.objects.remove(&id);
         self.serials.remove(&id);
-        self.debounce_serials.remove(&id);
         self.anims.remove(&id);
         self.splines_moving.remove(&id);
         self.spline_movers.remove(&id);
@@ -2290,7 +2308,7 @@ impl Runtime {
     /// Position modifier; otherwise the instance is back as placed, its
     /// animation and UV scroll gone with the object.
     fn debounce_wrap(&mut self, id: u32) {
-        if !self.objects.contains_key(&id) {
+        if !self.has_object(id) {
             return;
         }
         let moved = if self.has_motion_modifier(id) { self.follower_matrix(id).or_else(|| self.base(id)) } else { None };
@@ -2338,7 +2356,7 @@ impl Runtime {
     /// +0xD4/+0xEC, while the other represented kinds use instance +0x40.
     /// None means no live object, or an unresolved animated sub-object.
     pub fn held_sound_place(&self, id: u32, object: i32) -> Option<Vec3> {
-        if !self.objects.contains_key(&id) && !self.debounces.contains_key(&id) {
+        if !self.objects.contains_key(&id) {
             return None;
         }
         if object == -1 {
@@ -3004,13 +3022,12 @@ impl Host for Runtime {
                 if let Some(id) = self.target(args)
                     && self.index.contains_key(&id)
                     && self.objects.get(&id) != Some(&ObjectKind::DeadNode)
-                    && !self.debounces.contains_key(&id)
+                    && self.objects.get(&id) != Some(&ObjectKind::Debounce)
                 {
                     self.debounce_wrap(id);
                     let ticks = (f(&p, 1) / TICK) as i32;
+                    self.put_object(id, ObjectKind::Debounce);
                     self.debounces.insert(id, Debounce { ticks, end: i(&p, 2), hide: i(&p, 3) == 0, show: i(&p, 3) == 1 });
-                    let n = self.next_serial();
-                    self.debounce_serials.insert(id, n);
                 }
             }
             // The current instance (`0x302690`): the one parameter 0 names
@@ -3989,7 +4006,7 @@ mod tests {
         let order = |rt: &Runtime| {
             let mut t = rt.ticking();
             t.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
-            t.into_iter().map(|(_, id, _)| id).collect::<Vec<_>>()
+            t.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
         };
         assert_eq!(order(&rt), vec![9, 2, 5]);
         rt.native(0, &on(2));
@@ -4193,7 +4210,7 @@ mod tests {
         rt.native(21, &on(0));
         assert!(rt.uv_offset(0).is_some());
         rt.native(1, &on(0));
-        assert!(rt.uv_offset(0).is_none() && !rt.objects.contains_key(&0) && rt.debounces.contains_key(&0));
+        assert!(rt.uv_offset(0).is_none() && rt.objects.get(&0) == Some(&ObjectKind::Debounce) && rt.debounces.contains_key(&0));
         assert!(rt.holds.is_empty());
         rt.native(0, &on(1));
         let at = Mat4::from_translation(Vec3::new(130.0, 5.0, 0.0));
@@ -4214,7 +4231,9 @@ mod tests {
         rt.native(0, &on(0));
         rt.native(29, &on(1));
         rt.put_object(2, ObjectKind::DeadNode);
+        rt.put_object(3, ObjectKind::Debounce);
         rt.debounces.insert(3, Debounce { ticks: 5, end: 0, hide: false, show: false });
+
         let (new, left) = rt.activation_changes(&[Vec3::ZERO]).unwrap();
         assert_eq!((new, left), (vec![0, 1, 2, 3], vec![]));
         let (new, left) = rt.activation_changes(&[Vec3::new(1.0e6, 0.0, 0.0)]).unwrap();
