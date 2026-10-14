@@ -349,7 +349,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
                 let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;
                 args.sizes.push((k.parse().map_err(|e| format!("--size: {e}"))?, v.parse().map_err(|e| format!("--size: {e}"))?));
             }
-            "--overlay" => args.overlay = Some(overlay::Tab::from_name(&value).ok_or_else(|| format!("--overlay: {value:?}: display, mods or debug"))?),
+            "--overlay" => args.overlay = Some(overlay::Tab::from_name(&value).ok_or_else(|| format!("--overlay: {value:?}: display, mods, debug or overlay"))?),
             "--debug" => debug_flags = debug_flags.or(debug::DebugView::parse(&value).map_err(|e| format!("--debug: {e}"))?),
             "--mod" if value == "list" => args.list_mods = true,
             "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
