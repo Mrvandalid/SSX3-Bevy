@@ -1951,8 +1951,9 @@ impl Board {
         (self.touched, self.chatter) = (tick, 0.0);
         let su = surface::surface(self.surface);
         let size = self.size();
-        self.spring = [size * su.spring[0], size * su.spring[1]];
-        self.vel *= ground_return_factor(tick - self.left_ground);
+        // `mul.s`, and the velocity × the factor by `vmulx`.
+        self.spring = [crate::fpu::mul(size, su.spring[0]), crate::fpu::mul(size, su.spring[1])];
+        self.vel = crate::fpu::scale3(self.vel, ground_return_factor(tick - self.left_ground));
     }
 
     /// A clean touchdown on the ground (`air_touchdown` setting physics
@@ -2039,7 +2040,7 @@ impl Board {
             self.left_ground = if self.left_ground == -1 { now - 500 } else { now };
         }
         self.touched = now;
-        self.vel *= ground_return_factor(now - self.left_ground);
+        self.vel = crate::fpu::scale3(self.vel, ground_return_factor(now - self.left_ground));
         let speed = self.speed();
         let mut b = Board::placed(world, point, dir, 0.0);
         (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
@@ -2549,7 +2550,7 @@ impl Board {
         // The push off the gate enters mode 0 in the state step, before
         // the step's ground physics, and pays there.
         let pushed = before == crate::camera::Mode::Frozen && self.gate.is_some();
-        if before != crate::camera::Mode::Ground && after == crate::camera::Mode::Ground && !pushed {
+        if before != crate::camera::Mode::Ground && after == crate::camera::Mode::Ground && !pushed && ev.got_up.is_none() {
             self.ground_enter(self.ticks);
         }
         self.ticks += 1;
@@ -3012,6 +3013,14 @@ impl Board {
                 Outcome::Ride | Outcome::Air => {
                     got_up = Some(crash.recovered);
                     self.got_up = out == Outcome::Ride;
+                    // `crash_phase_get_up` sets physics mode 0 in the state
+                    // step: `ground_enter` before this step's ground physics
+                    // (the spring's lengths the surface's again; det-d's
+                    // player at 2239 had pressed into the snow on the
+                    // powder's from before the crash).
+                    if out == Outcome::Ride {
+                        self.ground_enter(self.ticks);
+                    }
                 }
             }
         }
@@ -5779,7 +5788,8 @@ pub fn character(name: &str) -> Option<usize> {
 /// off it (`ground_enter`, `0x13C7A8`; constants `0x49B97C`–`0x49B984`):
 /// 0.7 up to 40 steps, then 0.01 more a step, all of it from 70.
 pub fn ground_return_factor(away: i32) -> f32 {
-    if away <= 40 { 0.7 } else { (0.7 + 0.01 * (away - 40) as f32).min(1.0) }
+    // In the EE's arithmetic (`cvt.s.w`, × 0.010000001, + 0.7, `min.s`).
+    if away <= 40 { 0.7 } else { crate::fpu::fadd(crate::fpu::mul((away - 40) as f32, 0.010_000_001), 0.7).min(1.0) }
 }
 
 #[cfg(test)]

@@ -1092,6 +1092,7 @@ impl Race {
             if held {
                 r.board.gate_hold(sticks[k], dt);
             }
+            let crash_anim = r.board.crash.map(|c| c.anim);
             let mut events = r.board.step_physics(&input, world, &self.tuning, dt);
             // The meter's tick in the checks between the state step and the
             // physics (`rider_tick_checks` → `rider_meter_tick`): before the
@@ -1160,7 +1161,12 @@ impl Race {
             if fall_idle {
                 r.tricks.air_anim = Some(crate::air::AirPlay::new(crate::air::anim::IDLE, r.board.anim_rate));
             }
-            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle {
+            // A crash's phase moving on in the crash state's step
+            // (`crash_phase_anim`'s tumble, `crash_phase_air`'s and
+            // `crash_phase_ground`'s anims): this tick's pose fades it in a
+            // step (det-d: the player's tumble 0x170 at 2134, 0.07 of it).
+            let crash_moved = crash_anim.is_some() && r.board.crash.is_some() && r.board.crash.map(|c| c.anim) != crash_anim;
+            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved {
                 crate::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }
             crash_move(r, self.anims.as_deref());

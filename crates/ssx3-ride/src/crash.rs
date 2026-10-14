@@ -425,9 +425,11 @@ impl Crash {
                         _ => speed * 0.0125,
                     };
                     // `phys_tumble_launch` with the rider's own velocity:
-                    // on the ground its part along the normal taken away.
+                    // on the ground its part along the normal taken away,
+                    // in VU0's arithmetic (`0x136E14`–`0x136E64`).
                     if !airborne {
-                        *vel -= normal * vel.dot(normal);
+                        use crate::fpu::{dot3, scale3, sub3};
+                        *vel = sub3(*vel, scale3(normal, dot3(normal, *vel)));
                     }
                     let next = tumble(self.anim, airborne);
                     self.play(next);
