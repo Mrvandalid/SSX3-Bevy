@@ -237,12 +237,15 @@ pub struct RaceSpeech {
     /// category-3 entry in `audio::CategoryQueue`).
     grunt_cycle: u32,
     grunt: Option<Grunt>,
-    /// Your takeoff cue waits for the predictor (`+0x59E8`).
-    takeoff_retry: bool,
-    /// Message 9 as `trick_hud_tick` keeps it (its progress; `None` idle).
-    level_msg: Option<f32>,
-    /// The focused rider's trick level last audio frame (`+0x581C`).
-    last_level: Option<u8>,
+    /// Each rider's takeoff cue waiting for its predictor (`+0x59E8`, a
+    /// word a rider).
+    takeoff_retry: [bool; 6],
+    /// Message 9 as `trick_hud_tick` keeps it for each rider (its
+    /// progress; `None` idle).
+    level_msg: [Option<f32>; 6],
+    /// The focused rider's trick level last audio frame (`+0x581C`) and
+    /// that rider (`+0x5820`, its view: a new focus only noted).
+    last_level: Option<(usize, u8)>,
     /// The riders' tick the sound object kept (`+0x582C`): as the race's
     /// sounds start (`audio_race_start_sounds`), at Go (`sound_go`) and at
     /// `music_session_start`; the pass lines wait 600 ticks from it.
@@ -260,7 +263,7 @@ impl RaceSpeech {
     /// `takeoff_cue_clear` (`0x2945C8`, from `audio_race_sound_reset`): the
     /// takeoff's retry flag dropped.
     pub(crate) fn takeoff_cue_clear(&mut self) {
-        self.takeoff_retry = false;
+        self.takeoff_retry = [false; 6];
     }
 
     /// `speech_channel_free(0)` (`0x2B0B50`): channel 0's stream idle, as
@@ -360,8 +363,8 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         go_tick: 0,
         cue_commands: Vec::new(),
         script_lines: Vec::new(),
-        takeoff_retry: false,
-        level_msg: None,
+        takeoff_retry: [false; 6],
+        level_msg: [None; 6],
         last_level: None,
     });
 }
@@ -534,7 +537,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         // character started, `player_event_new`).
         deck.stop();
         rs.heard.clear();
-        rs.takeoff_retry = false;
+        rs.takeoff_retry = [false; 6];
         rs.last_level = None;
         rs.go_tick = ride.race.tick;
         sp.dj_flags_clear();
@@ -557,13 +560,17 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         rs.go_tick = t;
     }
     // The riders as the speech sees them: the human players are the first
-    // racers, local (`Rider+0x87C`); you, racer 0, are the focus; near is
-    // within 30 m of some view's camera (`0x288868`).
-    let players = listeners.players.max(1);
+    // racers, local (`Rider+0x87C`); the focus is `sound_focus_rider(−1)`
+    // (`0x285AC0`): the local human in the best place, else the first
+    // (with two players, either); near is within 30 m of some view's
+    // camera (`0x288868`).
+    let players = listeners.players.max(1).min(racers.len());
+    let focus = (0..players).min_by_key(|&k| racers[k].place).unwrap_or(0);
     let speaker = |k: usize| -> Speaker {
         let r = &racers[k];
-        Speaker { index: k, character: r.board.character, variant: 0, local: k < players, focused: k == 0, finished: r.board.finished, near: listeners.within(r.board.pos, speech::LINE_REACH) }
+        Speaker { index: k, character: r.board.character, variant: 0, local: k < players, focused: k == focus, finished: r.board.finished, near: listeners.within(r.board.pos, speech::LINE_REACH) }
     };
+    let you = &racers[focus];
     // The riders' manager's first two, for the DJ's rival line.
     sp.riders = (racers.len() > 1).then(|| (speaker(0), speaker(1)));
     // `voices_pause_all` on the stream's record (`0x2AC7F0`: kind 3, pitch
@@ -586,7 +593,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // flag: any wobble but a knock's) speaks (`speech_bump_line`): its
     // grunt, then for a stumble (anims 0x3A, 0x3C) your line.
     let mut grunts: Vec<(usize, u8, bool, After)> = Vec::new();
-    let mut took_off = false;
+    let mut took_off = Vec::new();
     for &(k, _) in &ride.last.steps {
         let (Some(before), Some(r)) = (ride.prev.get(k), racers.get(k)) else { continue };
         let (was, phase) = (before.crash.map(|c| c.phase), r.board.crash.map(|c| c.phase));
@@ -603,7 +610,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         {
             grunts.push((k, grunt::BUMP, false, After::Bump(matches!(anim, 0x3A | 0x3C))));
         }
-        took_off |= k == 0 && matches!(before.physics_mode(), Mode::Ground | Mode::Rail) && r.board.physics_mode() == Mode::Air;
+        // `sound_takeoff` → `takeoff_cue` for every rider that leaves the
+        // ground or a rail (the line's own gate takes the local riders and
+        // the focus).
+        if matches!(before.physics_mode(), Mode::Ground | Mode::Rail) && r.board.physics_mode() == Mode::Air {
+            took_off.push(k);
+        }
     }
     // No knock or pass speaks while a NIS plays (the script engine's
     // `+0x550` not 2).
@@ -652,12 +664,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         }
     }
     // Places changed (`sound_place_change` `0x299B50`, from `rider_places`):
-    // yours (the local rider and focus), while racing, in game mode 0, with
+    // a local rider's or the focus's, while racing, in game mode 0, with
     // two riders or more: a place gained, the pass lines with the rider now
     // behind; lost, with the rider now ahead as the passer.
     if racing && setup.game_mode == 0 && racers.len() > 1 && !nis {
         let at = |place: usize| racers.iter().position(|r| r.place == place);
-        for &(k, before, place) in ride.last.places.iter().filter(|p| p.0 == 0) {
+        for &(k, before, place) in ride.last.places.iter().filter(|p| p.0 < players || p.0 == focus) {
             let pair = if place < before { at(place + 1).map(|b| (k, b)) } else { place.checked_sub(1).and_then(at).map(|a| (a, k)) };
             if let Some((a, b)) = pair {
                 let dir = racers[b].board.line_dir.map_or(Vec3::ZERO, |d| d.with_z(0.0).normalize_or_zero());
@@ -667,15 +679,15 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             }
         }
     }
-    // Your takeoff (`0x293E98` → `takeoff_cue` `0x2943A0`): the line once
-    // the landing predictor answers (found or none), else a retry each
-    // audio frame.
-    let p = &you.board.predictor;
-    if took_off {
+    // A takeoff (`0x293E98` → `takeoff_cue` `0x2943A0`): the line once
+    // the rider's landing predictor answers (found or none), else its
+    // retry each audio frame.
+    for k in took_off {
+        let p = &racers[k].board.predictor;
         if matches!(p.status, 1 | 3) {
-            sp.takeoff_line(&speaker(0), p.time, setup.event_kind, &stream, now);
-        } else {
-            rs.takeoff_retry = true;
+            sp.takeoff_line(&speaker(k), p.time, setup.event_kind, &stream, now);
+        } else if let Some(f) = rs.takeoff_retry.get_mut(k) {
+            *f = true;
         }
     }
     // Reactions of kinds 1 and 2 (`rider_reaction` → `speech_reaction_line`).
@@ -695,25 +707,30 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     for &k in &ride.last.crash_left {
         sp.crash_leave_line(&speaker(k), setup.event_kind, setup.game_mode.into(), &stream, now);
     }
-    // Your finish still in (`audio_rider_finish` `0x286BC8`, the focused
-    // rider, `Rider+0x480` clear): the PA's finish line in a race-like
-    // event (`0x2A3DA0`) or the final heat (the `GameModeMan`'s heat above
-    // 2, here none to go), else its rider line; your place `[0x536130]`
-    // as the results left it: written by their ranking
-    // (`results_rank_times`, `results_rank_scores`), which
+    // A view's focused rider finishing still in (`audio_rider_finish`
+    // `0x286BC8`, each player its own view's, `Rider+0x480` clear): the
+    // PA's finish line in a race-like event (`0x2A3DA0`); else in split
+    // screen (`[0x535611]` 2) the finish line once the race is over
+    // (`race_over` `0x12A250`: every player has a finish time) and its
+    // rider line before; in the other modes the finish line in the final
+    // heat (the `GameModeMan`'s heat above 2, here none to go), else its
+    // rider line; the place `[0x536130]` as the results left it: written
+    // by their ranking (`results_rank_times`, `results_rank_scores`), which
     // `rider_result_submit` runs before (at a human's finish with the race
     // over: the HUD's `RaceInfo`), else 9 as the handler's set-up cleared
-    // it (`0x238C08`). (Split screen's race-over test isn't the port's.)
+    // it (`0x238C08`).
     let race_like = matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5);
-    if ride.last.finished.contains(&0) && !you.dnf {
+    let race_over = racers.iter().take(players).all(|r| r.board.finished);
+    for k in (0..players).filter(|k| ride.last.finished.contains(k) && !racers[*k].dnf) {
         let place = hud.as_ref().and_then(|h| h.flow.overlays.info.places.first().copied()).map_or(9, |p| p as i32);
-        if race_like || !ride.heats_to_go() {
+        let finish_line = race_like || if setup.setup_mode == 2 { race_over } else { !ride.heats_to_go() };
+        if finish_line {
             // In the rival challenges, a timer for the rider's place line.
-            if sp.pa_finish_line(&speaker(0), place, setup.event_type, now) {
-                timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, 0, 0);
+            if sp.pa_finish_line(&speaker(k), place, setup.event_type, now) {
+                timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, k as i32, 0);
             }
-        } else if let speech::PaTook::PlaceTimer(k) = sp.pa_rider_line(speech::PaRider::Given { rider: speaker(0), place }, false, setup.event_type, &stream, now) {
-            timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, k as i32, 0);
+        } else if let speech::PaTook::PlaceTimer(t) = sp.pa_rider_line(speech::PaRider::Given { rider: speaker(k), place }, false, setup.event_type, &stream, now) {
+            timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, t as i32, 0);
         }
     }
     // Then, in World Circuit (`[0x535611]` 0), the DJ's note of the result
@@ -793,29 +810,31 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         sp.level_line(&speaker(k), 2, now);
     }
     // The trick level's timer starting (`sound_trick_level` `0x299360`,
-    // yours before the finish): the announcer by the level (16 at 10, 4
-    // below 5, else 8).
-    let step = LevelTimer::step(rs.level_msg, you.tricks.level_timer);
-    if step == LevelTimer::Started && !you.board.finished {
-        let arg = match you.tricks.level {
-            10 => 0x10,
-            l if l < 5 => 4,
-            _ => 8,
-        };
-        sp.level_line(&speaker(0), arg, now);
+    // each rider's; the line the focus's before the finish): the
+    // announcer by the level (16 at 10, 4 below 5, else 8).
+    for (k, r) in racers.iter().enumerate().take(rs.level_msg.len()) {
+        let step = LevelTimer::step(rs.level_msg[k], r.tricks.level_timer);
+        if k == focus && step == LevelTimer::Started && !r.board.finished {
+            let arg = match r.tricks.level {
+                10 => 0x10,
+                l if l < 5 => 4,
+                _ => 8,
+            };
+            sp.level_line(&speaker(k), arg, now);
+        }
+        rs.level_msg[k] = step.progress();
     }
-    rs.level_msg = step.progress();
-    // The trick object's calls (yours): a jump that landed Ubers, when
+    // The trick object's calls (the focus's): a jump that landed Ubers, when
     // those before were under 4 and now come to 4–8
     // (`sound_trick_sequence_end`), and a named combination
     // (`sound_trick_piece_end`): the announcer, 1 and 8.
     for post in &you.tricks.posts {
         match *post {
-            Post::Sound(TrickSound::Ubers { jump, before }) if before < 4 && (4..=8).contains(&(before + jump)) => sp.trick_line(&speaker(0), 1, now),
-            Post::Sound(TrickSound::NamedCombo) => sp.trick_line(&speaker(0), 8, now),
+            Post::Sound(TrickSound::Ubers { jump, before }) if before < 4 && (4..=8).contains(&(before + jump)) => sp.trick_line(&speaker(focus), 1, now),
+            Post::Sound(TrickSound::NamedCombo) => sp.trick_line(&speaker(focus), 8, now),
             // A checkpoint taken (`trick_checkpoint` → `arcade_checkpoint_line`
             // with 1).
-            Post::Sound(TrickSound::Checkpoint) => sp.checkpoint_line(&speaker(0), 1, now),
+            Post::Sound(TrickSound::Checkpoint) => sp.checkpoint_line(&speaker(focus), 1, now),
             // `sound_rider_effect` kind 2: the announcer at multipliers 2,
             // 3, 5 and 10 (`arcade_effect_line`, 1, 2, 4, 8).
             Post::Sound(TrickSound::Effect { kind: 2, amount }) => {
@@ -827,7 +846,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                     _ => 0,
                 };
                 if arg != 0 {
-                    sp.effect_line(&speaker(0), arg, now);
+                    sp.effect_line(&speaker(focus), arg, now);
                 }
             }
             _ => {}
@@ -837,12 +856,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // The world's boost pads (native 27: `rider_speed_boost` and
     // `rider_trick_boost`, `0x10E770`, `0x10E7D0`): the announcer's
     // `arcade_boost_line` with 1 and 2, for the focused rider.
-    if let Some(before) = ride.prev.first() {
+    if let Some(before) = ride.prev.get(focus) {
         if you.board.speed_boost > before.speed_boost {
-            sp.boost_line(&speaker(0), 1, now);
+            sp.boost_line(&speaker(focus), 1, now);
         }
         if you.board.trick_boost > before.trick_boost {
-            sp.boost_line(&speaker(0), 2, now);
+            sp.boost_line(&speaker(focus), 2, now);
         }
     }
 
@@ -964,7 +983,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         // `speech_tick` (in `audio_tick_systems`); the banter draws from
         // the sound object's generator.
         let state = deck.state();
-        let segs = sp.tick(&state, now, |k| k == 0, &mut || clock.draw());
+        let segs = sp.tick(&state, now, |k| k < players, &mut || clock.draw());
         if std::mem::take(&mut sp.stop_stream) {
             deck.stop();
             rs.heard.clear();
@@ -998,17 +1017,22 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         // level come to 10 while racing: the announcer (`arcade_trick_line`,
         // 2). The first frame (a new focus) only notes the level.
         let level = you.tricks.level;
-        if level == 10 && rs.last_level.is_some_and(|l| l != 10) && racing {
-            sp.trick_line(&speaker(0), 2, now);
+        if level == 10 && rs.last_level.is_some_and(|(f, l)| f == focus && l != 10) && racing {
+            sp.trick_line(&speaker(focus), 2, now);
         }
-        rs.last_level = Some(level);
-        // `takeoff_cue_retry` while racing, `takeoff_cue_clear` otherwise.
-        if rs.takeoff_retry {
+        rs.last_level = Some((focus, level));
+        // `takeoff_cue_retry` for each rider's flag while racing,
+        // `takeoff_cue_clear` otherwise.
+        for k in 0..racers.len().min(rs.takeoff_retry.len()) {
+            if !rs.takeoff_retry[k] {
+                continue;
+            }
+            let p = &racers[k].board.predictor;
             if !racing {
-                rs.takeoff_retry = false;
+                rs.takeoff_retry[k] = false;
             } else if matches!(p.status, 1 | 3) {
-                rs.takeoff_retry = false;
-                sp.takeoff_line(&speaker(0), p.time, setup.event_kind, &deck.state(), now);
+                rs.takeoff_retry[k] = false;
+                sp.takeoff_line(&speaker(k), p.time, setup.event_kind, &deck.state(), now);
             }
         }
     }
