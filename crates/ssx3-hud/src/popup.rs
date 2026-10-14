@@ -40,8 +40,8 @@ pub struct Opening {
     frames: i32,
     step: [f32; 2],
     scale: [f32; 2],
-    /// Every element's place as loaded, which each layout starts from
-    /// (`0x1C8A80` before a layout again, not read, taken as this).
+    /// Every element's place as loaded (`0x1C6278` keeps the pieces'),
+    /// which a layout again starts from (`0x1C8A80`).
     loaded: Vec<[f32; 3]>,
 }
 
@@ -236,11 +236,29 @@ impl Opening {
         true
     }
 
-    /// The description changed while open (`0x1C5E20`): laid out again at
-    /// full size.
+    /// The description changed while open (`0x1C5E20`): put back as
+    /// loaded (`0x1C8A80`) and laid out again at full size. `0x1C8A80`:
+    /// the shapes' scale 1 and every piece at its loaded place; the texts
+    /// aligned again (`fe_popup_align_text`, `0x1C8978`, a no-op on an
+    /// element already at that alignment, as the first layout left them);
+    /// the texts' boxes (`0x1C7138` with (472, 0, 0), the zero vector at
+    /// `0x4FEAD8`): `popupText`'s and `popupTitle`'s set to the vector
+    /// itself, `popupPost`'s width 472 and its height kept; the box's
+    /// scale 1; and the layers shifted back by the description's `+0x90`
+    /// (`0x1C9D18`, which the layout shifts them by; 0 for every dialog
+    /// but the full card's, 3, which the port's card never meets).
     pub fn redescribe(&mut self, ctx: &Ctx, screen: &mut Screen, desc: &Desc) {
         for (e, p) in screen.elements.iter_mut().zip(&self.loaded) {
             e.pos = *p;
+        }
+        for (n, height) in [("popupText", Some(0.0)), ("popupTitle", Some(0.0)), ("popupPost", None)] {
+            if let Some(k) = find(screen, n) {
+                let size = &mut screen.elements[k].size;
+                size[0] = WIDTH;
+                if let Some(h) = height {
+                    size[1] = h;
+                }
+            }
         }
         self.scale = layout(ctx, screen, desc);
         scale_shapes(screen, self.scale);
