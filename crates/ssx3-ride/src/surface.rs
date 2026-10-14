@@ -100,18 +100,31 @@ pub const CAP_TABLE: [[[[f32; 2]; 4]; 3]; 2] = [
 /// boost level 0–3, for a rider whose speed stat
 /// ([`crate::stats::Stats::speed`]) is `stat`.
 pub fn cap_target(surface: &Surface, crouch: f32, boost_level: usize, stat: f32) -> f32 {
-    let (row, w) = if surface.speed_row > 0.0 { (1, surface.speed_row) } else { (0, surface.speed_row + 1.0) };
-    let at = |end: usize| {
-        let (a, b) = (CAP_TABLE[end][row][boost_level], CAP_TABLE[end][row + 1][boost_level]);
-        (1.0 - w) * (1.0 - crouch) * a[0] + w * (1.0 - crouch) * b[0] + (1.0 - w) * crouch * a[1] + w * crouch * b[1]
-    };
-    (stat * at(1) + (1.0 - stat) * at(0)) * (100.0 / 3.6)
+    cap_blend(surface.speed_row, crouch, boost_level, stat)
 }
 
 /// The speed cap's target (cm/s) off the ground, on a rail: the game takes
 /// the fastest row, crouched (`rider_speed_cap` outside physics mode 0).
 pub fn cap_off_ground(boost_level: usize, stat: f32) -> f32 {
-    (stat * CAP_TABLE[1][2][boost_level][1] + (1.0 - stat) * CAP_TABLE[0][2][boost_level][1]) * (100.0 / 3.6)
+    cap_blend(1.0, 1.0, boost_level, stat)
+}
+
+/// `rider_speed_cap` (`0x11B3F8`) in the EE's arithmetic: the row's weight
+/// w (the surface's row, or 1 off the ground) between the table's rows, the
+/// crouch c between its columns, ((a₀(1 − w)(1 − c) + b₀w(1 − c)) + a₁(1 −
+/// w)c) + b₁wc for each end of the stat, then the stat's blend
+/// (`0x11B5A4`), × 27.777779 (gp−0x79CC). The stat is taken as (s + 1) − 1.
+fn cap_blend(speed_row: f32, crouch: f32, boost_level: usize, stat: f32) -> f32 {
+    use crate::fpu::{fadd, fsub, mul};
+    let stat = fsub(fadd(stat, 1.0), 1.0);
+    let (row, w) = if 0.0 < speed_row { (1, speed_row) } else { (0, fadd(speed_row, 1.0)) };
+    let (up, rest) = (fsub(1.0, crouch), fsub(1.0, w));
+    let (f7, f6, f5, f4) = (mul(w, crouch), mul(w, up), mul(rest, crouch), mul(rest, up));
+    let at = |end: usize| {
+        let (a, b) = (CAP_TABLE[end][row][boost_level], CAP_TABLE[end][row + 1][boost_level]);
+        fadd(fadd(fadd(mul(f4, a[0]), mul(f6, b[0])), mul(f5, a[1])), mul(f7, b[1]))
+    };
+    mul(fadd(mul(stat, at(1)), mul(fsub(1.0, stat), at(0))), 27.777_779)
 }
 
 /// The surface records 0–18.

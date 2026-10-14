@@ -202,6 +202,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             input.steer = board.ai_balance();
         }
         board.line_dir = Some(pilot.line.direction(pilot.s));
+        board.line_angle = board.line_dir.map(|d| crate::fpu::atan2(d.y, d.x));
         board.puffs.clear();
         // What the last step told objects, if no scripts took it.
         board.pushes.clear();

@@ -13,6 +13,10 @@ pub struct Line {
     pub points: Vec<Vec3>,
     /// `along[i]`: distance from the start to `points[i]`.
     pub along: Vec<f32>,
+    /// A path's steps as the game holds them (a direction, unit in x and
+    /// y, and a length along the ground), when the line is one
+    /// ([`Line::from_steps`]); empty for a line made from points.
+    pub steps: Vec<(Vec3, f32)>,
 }
 
 impl Line {
@@ -29,7 +33,22 @@ impl Line {
             }
             along.push(d);
         }
-        Line { points, along }
+        Line { points, along, steps: Vec::new() }
+    }
+
+    /// A path from its start and steps as the game walks them: each point
+    /// the last plus the step's direction × its length (`vmulx`, `vadd`),
+    /// each distance along the last plus the length (`add.s`), as
+    /// `path_project_cached` and `path_point_at` accumulate them.
+    pub fn from_steps(start: Vec3, steps: &[[f32; 4]]) -> Self {
+        use crate::fpu::{add3, fadd, scale3};
+        let steps: Vec<(Vec3, f32)> = steps.iter().map(|s| (Vec3::new(s[0], s[1], s[2]), s[3])).collect();
+        let (mut points, mut along) = (vec![start], vec![0.0]);
+        for &(d, len) in &steps {
+            points.push(add3(*points.last().unwrap(), scale3(d, len)));
+            along.push(fadd(*along.last().unwrap(), len));
+        }
+        Line { points, along, steps }
     }
 
     pub fn length(&self) -> f32 {
@@ -38,6 +57,9 @@ impl Line {
 
     /// The point `s` cm along the line, clamped to its ends.
     pub fn at(&self, s: f32) -> Vec3 {
+        if !self.steps.is_empty() {
+            return self.point_at(s);
+        }
         let Some(&last) = self.points.last() else { return Vec3::ZERO };
         let i = self.along.partition_point(|&a| a <= s);
         if i == 0 {
@@ -49,6 +71,21 @@ impl Line {
         let (a, b) = (self.along[i - 1], self.along[i]);
         let k = if b > a { (s - a) / (b - a) } else { 0.0 };
         self.points[i - 1].lerp(self.points[i], k)
+    }
+
+    /// `path_point_at` (`0x26A848`): from the start, step by step, the
+    /// distance left less each step's length (`sub.s`) until a step holds
+    /// it, then that step's point plus its direction × what is left; past
+    /// the end, the last point.
+    fn point_at(&self, mut s: f32) -> Vec3 {
+        use crate::fpu::{add3, fsub, scale3};
+        for (i, &(d, len)) in self.steps.iter().enumerate() {
+            if s < len {
+                return add3(self.points[i], scale3(d, s));
+            }
+            s = fsub(s, len);
+        }
+        *self.points.last().unwrap()
     }
 
     /// The unit direction of the line at `s`.
@@ -82,6 +119,9 @@ impl Line {
     /// the distance along, the point on the line and the distance off it
     /// (x and y).
     pub fn project_flat(&self, p: Vec3, cache: &mut Option<(usize, f32)>) -> (f32, Vec3, f32) {
+        if !self.steps.is_empty() {
+            return self.project_steps(p, cache);
+        }
         let (mut i, mut at, limit) = match *cache {
             Some((i, at)) => (i, at, at + 3000.0),
             None => (0, 0.0, f32::MAX),
@@ -111,6 +151,46 @@ impl Line {
             i += 1;
         }
         (best.1, best.2, best.0.sqrt())
+    }
+
+    /// [`Self::project_flat`] on a path's own steps, op by op as
+    /// `path_project_cached` (`0x26A360`, flat) does it: each step's
+    /// projection t = o.x d.x + o.y d.y (`mul.s`, `add.s`), held to
+    /// [0, the length], its point the step's start + d × that (`vmulx`,
+    /// `vadd`), the distance² in x and y to it (`mul.s`, `add.s`); the
+    /// distance along the step's start + the held t; the distance off the
+    /// path (`+0x4C8`) the root of the nearest one's distance² (`sqrt.s`).
+    fn project_steps(&self, p: Vec3, cache: &mut Option<(usize, f32)>) -> (f32, Vec3, f32) {
+        use crate::fpu::{add3, fadd, fsqrt, mul, scale3, sub3};
+        let cached = cache.is_some();
+        let (mut i, mut at, limit) = match *cache {
+            Some((i, at)) => (i, at, fadd(at, 3000.0)),
+            None => (0, 0.0, 1e37),
+        };
+        let (mut best, mut along, mut nearest) = (1e37f32, 0.0, p);
+        while i < self.steps.len() {
+            let (d, len) = self.steps[i];
+            let start = self.points[i];
+            let o = sub3(p, start);
+            let t = fadd(mul(o.x, d.x), mul(o.y, d.y));
+            let held = if 0.0 <= t { t.min(len) } else { 0.0 };
+            let q = add3(start, scale3(d, held));
+            let e = sub3(p, q);
+            let off = fadd(mul(e.x, e.x), mul(e.y, e.y));
+            if off < best {
+                (best, along, nearest) = (off, fadd(at, held), q);
+                *cache = Some((i, at));
+                if cached && held == t {
+                    break;
+                }
+            }
+            if limit < at {
+                break;
+            }
+            at = fadd(at, len);
+            i += 1;
+        }
+        (along, nearest, fsqrt(best))
     }
 
     pub fn project(&self, p: Vec3, hint: f32, window: f32) -> f32 {

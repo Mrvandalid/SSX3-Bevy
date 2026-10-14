@@ -18,7 +18,7 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, TAU};
 
-use glam::{Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec3, Vec4};
 
 use crate::collide::{CollisionWorld, Contact, Hit};
 use crate::crash::{Crash, Outcome, Under};
@@ -381,6 +381,11 @@ pub struct Board {
     /// along, landing with its own; on rails, crashed, stalled, at the gate
     /// and resetting, [`Board::normal`].
     pub up: Vec3,
+    /// The root's rotation (`+0x120`) as the game's last `rider_sync_frame`
+    /// left it, with the forward and up it gave: the frame's own while
+    /// [`Board::heading`] and [`Board::up`] are still those
+    /// ([`Board::frame_quat`]).
+    pub rot: Option<(Quat, Vec3, Vec3)>,
     pub grounded: bool,
     /// Seconds since the board left the ground; 0 while grounded.
     pub air_time: f32,
@@ -854,6 +859,10 @@ pub struct Board {
     /// The race line's direction here (`Rider+0x4CC`, an angle in the game),
     /// which the skating push needs; set by the race each step.
     pub line_dir: Option<Vec3>,
+    /// The same as the game holds it (`+0x4CC`): the angle of the step from
+    /// the nearest point on the path to the target, as
+    /// `rider_ai_path_update` takes it (`0x11273C`); the push reads it.
+    pub line_angle: Option<f32>,
     /// `board_rootg` in the rider's model frame (cm, × the model's scale:
     /// X side, Y forward, Z up) as the last pose put it (`crate::anim`; set
     /// by the race after each step), which the air touchdown tests; none
@@ -1327,6 +1336,7 @@ impl Board {
             heading: heading.normalize_or(Vec3::X),
             normal: Vec3::Z,
             up: Vec3::Z,
+            rot: None,
             grounded: false,
             air_time: 0.0,
             ground_time: 0.0,
@@ -1467,6 +1477,7 @@ impl Board {
             board_normal_set: false,
             grabbing: false,
             line_dir: None,
+            line_angle: None,
             bone: None,
         }
     }
@@ -1516,27 +1527,28 @@ impl Board {
     /// the gate or a reset, a stall's arc) the fastest row, crouched. Switch
     /// without boost × 0.98. (Past trick level 10 with boost it would be at
     /// least `+0x30C`; the level stops at 10.)
-    fn speed_cap_step(&mut self, t: &Tuning, dt: f32) {
+    fn speed_cap_step(&mut self, t: &Tuning) {
         // A rail caught at this state step's start: the tick began in the
         // mode it was caught from.
         let mode = self.caught_from.unwrap_or(self.physics_mode());
         if mode == crate::camera::Mode::Air {
             self.cap = t.speed_cap;
         } else {
-            self.speed_cap_toward(mode, dt);
+            self.speed_cap_toward(mode);
         }
     }
 
     /// [`Board::speed_cap_step`] off the air: the cap toward its target.
-    fn speed_cap_toward(&mut self, mode: crate::camera::Mode, dt: f32) {
+    fn speed_cap_toward(&mut self, mode: crate::camera::Mode) {
         use crate::camera::Mode;
         let level = boost_level(self.boost_last);
         let target = if mode == Mode::Ground { surface::cap_target(surface::surface(self.surface), self.crouch.value, level, self.stats.speed()) } else { surface::cap_off_ground(level, self.stats.speed()) };
         let switched = self.switch && self.boost_last <= 0.0;
-        let target = target * if switched { 0.98 } else { 1.0 };
-        let keep: f32 = if self.cap <= target { 0.9 } else { 0.97 };
-        let keep = keep.powf(dt * 60.0);
-        self.cap = (1.0 - keep) * target + keep * self.cap;
+        let target = if switched { crate::fpu::mul(target, 0.98) } else { target };
+        // A tenth of the gap a tick rising, 3% falling, whatever the time
+        // scale (`0x11B5FC`–`0x11B624`, in the EE's arithmetic).
+        let keep: f32 = if target < self.cap { 0.97 } else { 0.9 };
+        self.cap = crate::fpu::fadd(crate::fpu::mul(crate::fpu::fsub(1.0, keep), target), crate::fpu::mul(keep, self.cap));
     }
 
     /// The landing predictor started from here (`0x1135B8`: at every
@@ -1844,9 +1856,15 @@ impl Board {
             self.hold_to_cap();
             return;
         }
-        let speed = self.vel.length();
-        if self.ground_post && speed > self.cap {
-            self.vel *= self.cap / speed;
+        // The ground's post-step ends with the speed held to the cap, in
+        // the game's arithmetic (`0x13F358`–`0x13F3A8`): the VU0's length,
+        // the EE's quotient, `vmulx`.
+        if self.ground_post {
+            use crate::fpu::{fdiv, scale3, vlen};
+            let speed = vlen(self.vel);
+            if self.cap < speed {
+                self.vel = scale3(self.vel, fdiv(self.cap, speed));
+            }
         }
     }
 
@@ -1886,7 +1904,7 @@ impl Board {
     /// Waits at the start gate, rocking on the stick (forward positive).
     pub fn gate_wait(&mut self, stick: f32, dt: f32) {
         // The speed cap goes on (physics mode 3).
-        self.speed_cap_toward(self.physics_mode(), dt);
+        self.speed_cap_toward(self.physics_mode());
         self.gate.get_or_insert_with(Gate::new).wait(stick, dt);
         self.ticks += 1;
     }
@@ -2239,7 +2257,11 @@ impl Board {
             self.walls(world, t, false, ev);
         }
         if self.ground_post {
-            self.board_normal = (self.board_normal + self.normal * 0.5).normalize_or(self.normal);
+            // normalize(`+0x390` + 0.5 × the normal) in the VU0's arithmetic
+            // (`0x13F2E4`–`0x13F354`: `vmulx`, `vadd`, `vrsqrt`, `vmulq`).
+            use crate::fpu::{add3, dot3, scale3};
+            let sum = add3(self.board_normal, scale3(self.normal, 0.5));
+            self.board_normal = scale3(sum, crate::fpu::vrsqrt(dot3(sum, sum)));
         }
     }
 
@@ -2344,7 +2366,7 @@ impl Board {
         // checking before its physics ([`Board::reset_if_stuck`]).
         let before = self.physics_mode();
         self.checked_airborne = !self.grounded;
-        self.speed_cap_step(t, dt);
+        self.speed_cap_step(t);
         let ev = self.step_states(input, world, t, dt);
         (self.caught_now, self.caught_from) = (false, None);
         (self.ollie_out, self.press_entered) = (false, false);
@@ -2416,10 +2438,12 @@ impl Board {
         let step = crate::fpu::mul(self.anim_rate, dt);
         self.skate = self.skate.map(|s| crate::fpu::add(s, step)).filter(|&s| riding && s < SKATE_TIME);
         self.flourish = self.flourish.map(|(id, s)| (id, crate::fpu::add(s, step))).filter(|&(_, s)| riding && s < FLOURISH_TIME);
-        // On rails, stalled, at the gate and resetting the frame's up is the
-        // normal; tumbling in the air the air's normal is the frame, on the
-        // ground the frame turns toward the ground's (`phys_tumble_ground`).
-        if self.rail.is_some() || self.gate.is_some() || self.crash.is_some() && !self.grounded || self.stall.is_some() || self.reset.is_some() {
+        // On rails, stalled, waiting at the gate and resetting the frame's
+        // up is the normal; tumbling in the air the air's normal is the
+        // frame, on the ground the frame turns toward the ground's
+        // (`phys_tumble_ground`). Pushed off the gate, the ground step's
+        // frame (`ride_ground_step`'s turn and alignment).
+        if self.rail.is_some() || self.gate.is_some_and(|g| !g.out) || self.crash.is_some() && !self.grounded || self.stall.is_some() || self.reset.is_some() {
             self.up = self.normal;
         }
         ev
@@ -2430,16 +2454,21 @@ impl Board {
     /// board's up turns toward the normal tipped up by half its Z, about
     /// their cross product, by asin(|axis|) × P[14] / 60 a step (a third of
     /// the way on snow), unless they're within 0.001.
-    fn align_up(&mut self) {
+    fn align_up(&mut self, rate: f32) {
+        // In the game's arithmetic (`0x13ED80`–`0x13EE98`): the normal
+        // tipped up by half its Z (`vadd`), normalised (`vrsqrt`), × the
+        // up (`vopmula`/`vopmsub`); past 0.001 long, normalised (`vdiv`)
+        // and turned about by −asin(min(its length, 1)) × 1/60 × P[14].
+        use crate::fpu::{add3, cross3, dot3, mul, scale3, vlen, vrecip, vrsqrt};
         let n = self.normal;
-        let target = (n + Vec3::Z * (n.z * 0.5)).normalize_or(n);
-        let axis = target.cross(self.up);
-        let s = axis.length();
-        if s > 0.001 {
-            let angle = s.min(1.0).asin() * surface::surface(self.surface).align_rate / 60.0;
-            let r = Quat::from_axis_angle(axis / s, -angle);
-            self.up = (r * self.up).normalize();
-            self.heading = (r * self.heading).normalize();
+        let tipped = add3(n, Vec3::new(0.0, 0.0, mul(n.z, 0.5)));
+        let target = scale3(tipped, vrsqrt(dot3(tipped, tipped)));
+        let axis = cross3(target, self.up);
+        let s = vlen(axis);
+        if 0.001 < s {
+            let axis = scale3(axis, vrecip(s));
+            let angle = mul(mul(-crate::fpu::asin(s.min(1.0)), 0.016_666_668), rate);
+            self.rider_rotate(angle, axis);
         }
     }
 
@@ -2449,9 +2478,57 @@ impl Board {
     /// heading; leaning into a carve that moved it a few thousandths of a
     /// radian a step from the port's, which turned the heading alone.
     fn turn_frame(&mut self, n: Vec3, turn: f32) {
-        let r = Quat::from_axis_angle(n, turn);
-        self.heading = (r * self.heading).normalize();
-        self.up = (r * self.up).normalize();
+        // `0x13EB78`: none when the turn is 0.
+        if turn != 0.0 {
+            self.rider_rotate(turn, n);
+        }
+    }
+
+    /// The root's rotation (`+0x120`): the game's as its last
+    /// `rider_sync_frame` left it, while the frame is still the one that
+    /// gave; else made from the frame (side = forward × up, forward, up).
+    pub fn frame_quat(&self) -> Quat {
+        match self.rot {
+            Some((q, h, u)) if h == self.heading && u == self.up => q,
+            _ => Quat::from_mat3(&glam::Mat3::from_cols(self.heading.cross(self.up), self.heading, self.up)).normalize(),
+        }
+    }
+
+    /// `rider_rotate` (`0x11DFE0`): the root turned by `angle` about
+    /// `axis`, r = (axis × sin(angle/2), cos(angle/2)) (`math_sincos`)
+    /// applied before it, r ⊗ q in the VU0's order: xyz = (r q.w + q r.w) +
+    /// r × q (`vmulaw`, `vmaddaw`, then `vmaddw` of the `vopmula`/`vopmsub`
+    /// cross), w = ((r.w q.w − r.x q.x) − r.y q.y) − r.z q.z; then
+    /// `rider_sync_frame`.
+    pub fn rider_rotate(&mut self, angle: f32, axis: Vec3) {
+        use crate::fpu::{add, mul, sub};
+        let (s, c) = crate::fpu::sincos(mul(angle, 0.5));
+        let r = Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c);
+        let q = Vec4::from(self.frame_quat());
+        let cross = crate::fpu::cross3(r.truncate(), q.truncate());
+        let lane = |k: usize| add(add(mul(r[k], q.w), mul(q[k], r.w)), cross[k]);
+        let w = sub(sub(sub(mul(r.w, q.w), mul(r.x, q.x)), mul(r.y, q.y)), mul(r.z, q.z));
+        self.sync_frame(Quat::from_xyzw(lane(0), lane(1), lane(2), w));
+    }
+
+    /// `rider_sync_frame` (`0x11E098`): the rotation normalised (a
+    /// four-lane dot, `vrsqrt`, `vmulq`), then the frame from it, as the
+    /// VU0 sums each entry: side (1 − 2y² − 2z², 2xy + 2zw, 2zx − 2yw),
+    /// forward (2xy − 2zw, 1 − 2z² − 2x², 2yz + 2xw), up (2zx + 2yw,
+    /// 2yz − 2xw, 1 − 2x² − 2y²), each product of 2q's lanes.
+    pub fn sync_frame(&mut self, q: Quat) {
+        use crate::fpu::{add, mul, sub};
+        let v = Vec4::from(q);
+        let d = add(add(add(mul(v.x, v.x), mul(v.y, v.y)), mul(v.z, v.z)), mul(v.w, v.w));
+        let k = crate::fpu::vrsqrt(d);
+        let (x, y, z, w) = (mul(v.x, k), mul(v.y, k), mul(v.z, k), mul(v.w, k));
+        let (x2, y2, z2) = (add(x, x), add(y, y), add(z, z));
+        let (xx, yy, zz) = (mul(x2, x), mul(y2, y), mul(z2, z));
+        let (xw, yw, zw) = (mul(x2, w), mul(y2, w), mul(z2, w));
+        let (yz, zx, xy) = (mul(y, z2), mul(z, x2), mul(x, y2));
+        self.heading = Vec3::new(sub(xy, zw), sub(sub(1.0, zz), xx), add(yz, xw));
+        self.up = Vec3::new(add(zx, yw), sub(yz, xw), sub(sub(1.0, xx), yy));
+        self.rot = Some((Quat::from_xyzw(x, y, z, w), self.heading, self.up));
     }
 
     /// The game's board normal (`+0x390`) at a resync; on the snow the
@@ -2563,7 +2640,8 @@ impl Board {
         if let Some(mut g) = self.gate.filter(|g| g.push.is_some()) {
             g.rock = crate::lean::approach(g.rock, 1.0, 0.9 * dt);
             if !g.out && g.rock >= 0.62 {
-                self.vel = self.heading * g.push.unwrap_or(0.0);
+                // The frame's forward × the push (`vmulx`, `0x12C4C8`).
+                self.vel = crate::fpu::scale3(self.heading, g.push.unwrap_or(0.0));
                 self.ground_enter(self.ticks);
                 g.out = true;
             }
@@ -3279,188 +3357,245 @@ impl Board {
                 ev.respawn = true;
                 return ev;
             }
-            // The whole velocity held to the cap. Riding switch without
-            // boost, the friction × 1.1147.
+            // The forces and the integration (`ride_ground_step`
+            // `0x13D874`–`0x13E144`), op by op in the game's order and
+            // arithmetic: the EE's `add.s`, `mul.s`, `div.s` ([`fpu::fadd`]
+            // …) and the VU0's vector ops ([`fpu::add3`], [`fpu::dot3`] …).
+            use crate::fpu::{add3, cross3, curve, dot3, fadd, fdiv, fsub, mul, scale3, sub3, vlen};
+            // The whole velocity held to the cap (`0x13D874`), its speed
+            // kept for the edge's curves. Riding switch without boost, the
+            // friction × 1.1147289.
             let switched = self.switch && self.boost == 0.0;
-            let speed = self.vel.length();
-            if speed > self.cap {
-                self.vel *= self.cap / speed;
+            let speed = vlen(self.vel);
+            if self.cap < speed {
+                self.vel = scale3(self.vel, fdiv(self.cap, speed));
             }
-            // The velocity relative to the ground's (`+0x1E0` − `+0x3D0`,
-            // step 3), which the forces, the push-out and the brake work in.
-            let g = self.ground_vel;
-            let v0 = self.vel - g;
-            // Along the ground's forward and side as the last probe left
-            // them (`+0x3A0`, `+0x3B0`).
-            let (ground_fwd, side) = (self.ground_fwd, self.ground_side);
-            let l = -self.lean.value;
-            let (vf, vs) = (v0.dot(ground_fwd), v0.dot(side));
-
-            // The spring (`ground_spring`, steps 2 and 4): its lengths follow the
-            // surface's × the model's scale; the board's height h above the
-            // ground (the last probe's) gives the normal force, damped by
-            // P[7] (above the ground only while rising): above it a weak pull
-            // (h × P[0] / 30), pressed in up to the first length P[0] × −h /
-            // it, deeper rising to 3 × P[0] at the second (held there).
+            // The spring's lengths toward the surface's × the model's scale,
+            // at most 100 × dt a step (`0x13D8F8`).
             let size = self.size();
-            self.spring[0] = crate::lean::approach(self.spring[0], size * su.spring[0], 100.0 * dt);
-            self.spring[1] = crate::lean::approach(self.spring[1], size * su.spring[1], 100.0 * dt);
+            let step = mul(dt, 100.0);
+            for (k, &len) in su.spring.iter().enumerate() {
+                let (value, target) = (self.spring[k], mul(size, len));
+                self.spring[k] = if fadd(target, step) < value {
+                    fsub(value, step)
+                } else if value < fsub(target, step) {
+                    fadd(value, step)
+                } else {
+                    target
+                };
+            }
             let (l1, l2) = (self.spring[0], self.spring[1]);
+            // The velocity relative to the ground's (`+0x1E0` − `+0x3D0`),
+            // split along the normal and the ground's forward and side as
+            // the last probe left them (`+0x3A0`, `+0x3B0`).
+            let g = self.ground_vel;
+            let v0 = sub3(self.vel, g);
+            let (ground_fwd, side) = (self.ground_fwd, self.ground_side);
+            let vn = dot3(v0, n);
+            let vf = dot3(v0, ground_fwd);
+            let vs = dot3(v0, side);
+            let l = -self.lean.value;
             let h = self.height;
-            let vn = v0.dot(n);
-            let mut normal = if h > 0.0 {
-                su.gravity * h * (-1.0 / 30.0) - if vn > 0.0 { su.damping * vn } else { 0.0 }
-            } else if h > -l1 {
-                -su.gravity * h / l1 - su.damping * vn
+
+            // The spring (`ground_spring`, `0x13C878`): above the ground a
+            // weak pull, pressed in up to the first length P[0] × −h / it,
+            // deeper rising to 3 × P[0] at the second; damped by P[7].
+            let mut normal = if 0.0 < h {
+                let f = mul(su.gravity, mul(h, -0.033_333));
+                if 0.0 < vn { fsub(f, mul(su.damping, vn)) } else { f }
+            } else if -l1 < h {
+                fsub(fdiv(mul(-su.gravity, h), l1), mul(su.damping, vn))
             } else {
-                su.gravity * (1.0 - 2.0 * (h.max(-l2) + l1) / (l2 - l1)) - su.damping * vn
+                let span = fsub(l2, l1);
+                let deep = fadd(h.max(-l2), l1);
+                fsub(mul(su.gravity, fsub(1.0, fdiv(fadd(deep, deep), span))), mul(su.damping, vn))
             };
-            if normal < 0.0 && n.z < 0.0 {
+
+            // The push (`ground_push`, `0x13C948`), none while braking nor
+            // past the finish (`+0x470`). Its heading factor: 1 on a patch
+            // with flag 0x10 (`+0x2D4`), else 1 − the angle from the
+            // frame's forward to the line's direction (`+0x4CC`, wrapped to
+            // ±π) ÷ 1.5707965, none beyond.
+            let w = self.brake.value.abs();
+            let section_scale = if self.section > 16 { 0.499_995_1 } else { 1.0 };
+            let push = if self.brake.value != 0.0 || self.finished {
+                0.0
+            } else {
+                let along = if self.ground_flags & 0x10 != 0 {
+                    1.0
+                } else if let Some(line) = self.line_angle {
+                    let a = fsub(crate::fpu::atan2(self.heading.y, self.heading.x), line);
+                    let turns = fadd(mul(a, 0.159_154_94), 0.5);
+                    let mut whole = (turns as i32) as f32;
+                    if turns < whole {
+                        whole = fsub(whole, 1.0);
+                    }
+                    let off = fsub(a, mul(whole, 6.283_185_5)).abs();
+                    if off < 1.570_796_5 { fsub(1.0, mul(off, fdiv(1.0, 1.570_796_5))) } else { 0.0 }
+                } else {
+                    0.0
+                };
+                let gain = if along <= 0.0 && self.section > 16 { 0.0 } else { 1.0 };
+                // The boost's thrust, only while riding nearly straight (a
+                // speed boost pushes at least 5.5 × the heading factor),
+                // more up a slope (the ground's forward's Z, `+0x3A8`).
+                let mut drive = mul(self.boost, 0.169_971_3);
+                if 0.0 < self.speed_boost {
+                    drive = mul(along, 5.5).max(drive);
+                }
+                let mut sum = 0.0;
+                if 0.0 < drive {
+                    let straight = fsub(0.079_999_98, self.lean.value.abs());
+                    if 0.0 < straight {
+                        let drive = mul(drive, straight);
+                        let slope = if 0.0 <= ground_fwd.z { fadd(mul(ground_fwd.z, 1052.7748), 2350.0) } else { 2350.0 };
+                        sum = fadd(0.0, mul(drive, slope));
+                    }
+                }
+                // Below the surface's push speed, toward it (at most 1,111
+                // cm/s short) by the heading factor, at least 0.2 ×
+                // 1.0004451 while skating; in sections 11–13 × |n.z|.
+                let short = fsub(mul(mul(su.push_speed, section_scale), 27.777_779), vlen(self.vel));
+                let mut gap = if short < 1111.1111 { short } else { 1111.1111 };
+                if 0.0 < gap {
+                    let skating = if self.skate.is_some() { 0.2 } else { 0.0 };
+                    if (11..=13).contains(&self.section) {
+                        gap = mul(gap, n.z.abs());
+                    }
+                    sum = fadd(sum, mul(along.max(mul(skating, 1.000_445_1)), gap));
+                }
+                mul(gain, fadd(mul(mul(su.push_gain, sum), section_scale), mul(self.crouch.value, 56.41298)))
+            };
+
+            // The friction (`ground_friction`, `0x13CCF0`): the surface's
+            // curve by the forward speed, softer slow by the acceleration
+            // stat; the brake's part on ground not steeper than 84°; on
+            // powder by how deep the board sits; less moving up, more riding
+            // switch, much more uphill on surface 13.
+            let friction = {
+                let soft = fdiv(1.0, fadd(mul(self.stats.acceleration(), 0.319_414_02), 1.0));
+                let edging = fadd(mul(self.stats.edging(), 0.462_186_93), 1.0);
+                let c = curve(&su.friction.0, mul(vf.abs(), 0.036));
+                let m = fdiv(vf.abs(), 1666.6667);
+                let m = if 0.0 <= m { m.min(1.0) } else { 0.0 };
+                let c = mul(c, mul(1.0, fadd(mul(soft, fsub(1.0, m)), mul(1.0, m))));
+                let steep = if 0.1 <= n.z {
+                    if n.z <= 0.2 { fdiv(fsub(n.z, 0.1), 0.1) } else { 1.0 }
+                } else {
+                    0.0
+                };
+                let brake = mul(mul(mul(steep, mul(w, 3.000_420_8)), w), edging);
+                let stop = mul(steep, mul(w, 999.96));
+                let depth = if surface::is_powder(self.surface) { fsub(0.5, fdiv(h, l2)) } else { 1.0 };
+                let rising = fsub(self.vel.z, g.z);
+                let up = if 0.0 < rising { 0.599_958_3 } else { 1.0 };
+                let stance = if switched { 1.114_728_9 } else { 1.0 };
+                let uphill = if 0.0 < vf && 0.0 < rising && self.surface == 13 { 34.841_446 } else { 1.0 };
+                mul(fsub(mul(mul(mul(mul(-vf, depth), fadd(c, brake)), up), stance), stop), uphill)
+            };
+
+            // The side grip (`ground_side_grip`, `0x13D028`): against the
+            // side slip when the lean opposes it, less while boosting.
+            let grip = if (vs < 0.0 && 0.0 < l) || (0.0 < vs && l < 0.0) {
+                let g = mul(vs, if 0.0 < l { l } else { -l });
+                let g = mul(mul(g, curve(&SIDE_GRIP.0, mul(vf.abs(), 0.036))), -su.side_grip);
+                if 0.0 < self.boost { mul(g, fdiv(1.0, fadd(mul(self.boost, 4.008_637_4), 1.0))) } else { g }
+            } else {
+                0.0
+            };
+            if n.z < 0.0 && normal < 0.0 {
                 normal = 0.0;
             }
-            // The edge: the normal force, at most 2 × P[0], tilted toward the
-            // side by θ (pressing harder by 1 / cos θ). The curves read the
-            // whole velocity's speed as the step began, before the cap
-            // (`+0x1E0`'s length, `0x13D898`, which the step keeps in `$f23`).
-            // θ in the game's order and degrees-to-radians factor
-            // (`0x13DC24`–`0x13DC50`).
-            let kmh = speed * KMH;
-            let (low, high) = (EDGE_LOW.at(kmh), EDGE_HIGH.at(kmh));
+
+            // The edge: the normal force, at most 2 × P[0], tilted toward
+            // the side by θ (pressing harder by 1 / cos θ). The curves read
+            // the whole velocity's speed as the step began, before the cap.
             let theta = {
-                use crate::fpu::{add, mul};
-                let d = high - low;
-                mul(mul(mul(su.edge_angle, add(low, add(mul(self.stats.edging(), d), d))), 0.017_453_294), l)
+                let (low, high) = (curve(&EDGE_LOW.0, mul(speed, 0.036)), curve(&EDGE_HIGH.0, mul(speed, 0.036)));
+                let d = fsub(high, low);
+                mul(mul(mul(su.edge_angle, fadd(low, fadd(mul(self.stats.edging(), d), d))), 0.017_453_294), l)
             };
-            let c = theta.cos();
-            let k = normal.min(2.0 * su.gravity) / c;
-            let edge = n * (normal - k) + (n * c + side * theta.sin()) * k;
+            let (sin, cos) = crate::fpu::sincos(theta);
+            let k = fdiv(normal.min(fadd(su.gravity, su.gravity)), cos);
+            let tilted = add3(scale3(n, cos), scale3(side, sin));
+            let edge = add3(scale3(n, fsub(normal, k)), scale3(tilted, k));
+            let along = add3(edge, scale3(ground_fwd, fadd(friction, push)));
+            let mut acc = add3(add3(along, scale3(side, grip)), Vec3::new(0.0, 0.0, -su.gravity));
 
-            // Forward: the friction (`ground_friction`; on powder at half, the
-            // board at the surface) and the crouch's push (`ground_push`).
-            let w = self.brake.value.abs();
-            let m = (vf.abs() / 1666.6667).min(1.0);
-            let soft = 1.0 / (1.0 + 0.31941402 * self.stats.acceleration());
-            let steep = ((n.z - 0.1) / 0.1).clamp(0.0, 1.0);
-            let rising = if v0.z > 0.0 { 0.5999583 } else { 1.0 };
-            // On powder by how deep the board sits: 0.5 − h / the second length.
-            let depth = if surface::is_powder(self.surface) { 0.5 - h / l2 } else { 1.0 };
-            let mut friction = -vf * depth * (su.friction.at(vf.abs() * KMH) * (soft * (1.0 - m) + m) + steep * 3.000_420_8 * w * w * (1.0 + 0.462_186_93 * self.stats.edging())) * rising * if switched { 1.114_728_9 } else { 1.0 } - steep * w * 999.96;
-            if vf > 0.0 && v0.z > 0.0 && self.surface == 13 {
-                friction *= 34.841446;
-            }
-            // Below the surface's push speed, a push toward it (at most
-            // 1,111 cm/s short) by how near the board heads to the race
-            // line's direction: 1 − the angle / 90°, none beyond, or 1 on a
-            // patch with flag 0x10 (`+0x2D4`); at least 0.2 × 1.0004 while
-            // skating ([`Board::skate`]); in sections 11–13 (the half-pipes)
-            // × |n.z|.
-            let along = if self.ground_flags & 0x10 != 0 {
-                1.0
-            } else {
-                self.line_dir.map_or(0.0, |d| {
-                    let (h, d) = (self.heading.truncate(), d.truncate());
-                    (1.0 - crate::fpu::atan2(h.perp_dot(d), h.dot(d)).abs() / std::f32::consts::FRAC_PI_2).max(0.0)
-                })
-            };
-            // `ground_push` (`0x13C948`) reads the section (`+0x434`,
-            // [`Board::section`]), not the surface type (`+0x438`). Past
-            // section 16 the push speed and the gained push take
-            // `[gp−0x70E4]`.
-            let section_scale = if self.section > 16 { 0.4999951 } else { 1.0 };
-            let gap = (su.push_speed * section_scale / KMH - v0.length()).min(1111.1111);
-            let slope = if (11..=13).contains(&self.section) { n.z.abs() } else { 1.0 };
-            let skate = if gap > 0.0 { along.max(if self.skate.is_some() { 0.2 * 1.0004451 } else { 0.0 }) * gap * slope } else { 0.0 };
-            // The boost's thrust, only while riding nearly straight (|lean|
-            // < 0.08); a speed boost pushes at least 5.5 × how near the
-            // board heads to its push direction (`ground_push`).
-            let mut drive = 0.1699713 * self.boost;
-            if self.speed_boost > 0.0 {
-                drive = drive.max(along * 5.5);
-            }
-            let thrust = drive * (0.08 - self.lean.value.abs()).max(0.0) * (2350.0 + 1052.7748 * fwd.z.max(0.0));
-            // None while braking, nor past the finish (`+0x470` set).
-            let push = if w == 0.0 && !self.finished && (self.section <= 16 || along > 0.0) { su.push_gain * (skate + thrust) * section_scale + self.crouch.value * 56.41298 } else { 0.0 };
-
-            // The side grip (`ground_side_grip`): against the side slip, when
-            // the lean opposes it, less while boosting (× 1 / (the boost
-            // `+0x2FC` × 4 + 1), only with a boost).
-            let mut grip = if (vs < 0.0 && l > 0.0) || (vs > 0.0 && l < 0.0) { -su.side_grip * SIDE_GRIP.at(vf.abs() * KMH) * l.abs() * vs } else { 0.0 };
-            if self.boost > 0.0 {
-                grip *= 1.0 / (self.boost * 4.008_637_4 + 1.0);
-            }
-
-            let mut acc = Vec3::NEG_Z * su.gravity + edge + ground_fwd * (friction + push) + side * grip;
-            // More than the second length into the ground (step 5): pushed out
-            // (at most 10 cm), the velocity and acceleration losing what goes
-            // into it.
-            // Each puts the velocity back on the ground's.
+            // More than the second length into the ground (`0x13DE08`): the
+            // board pushed out along the normal (at most 10 cm), the
+            // velocity and acceleration losing what goes into it.
             let mut v = v0;
-            let mut moved = self.vel;
-            // In the VU0's arithmetic, rounding toward zero (`0x13DE08`–
-            // `0x13DF28`): at the courses' coordinates the place's push
-            // otherwise rounds a float step (1/128 cm) off the game's, which
-            // the spring then carries on.
-            let sunk = crate::fpu::add(l2, h).max(-10.000_001);
+            let sunk = fadd(l2, h).max(-10.000_001);
             if sunk < 0.0 {
-                use crate::fpu::{dot3, scale3, sub3};
                 self.pos = sub3(self.pos, scale3(n, sunk));
-                let into = dot3(v, n);
-                if into < 0.0 {
-                    v = sub3(v, scale3(n, into));
+                self.height = fsub(self.height, sunk);
+                if vn < 0.0 {
+                    v = sub3(v, scale3(n, vn));
+                    self.vel = add3(v, g);
                 }
                 let into = dot3(acc, n);
                 if into < 0.0 {
                     acc = sub3(acc, scale3(n, into));
                 }
-                moved = crate::fpu::add3(v, g);
             }
-            // Braking to a stop on gentle ground (step 6).
-            if w > 0.5 && v.length_squared() < 250_027.0 && n.z > 0.8661 {
-                v *= if v.length_squared() < 2.0 { 0.0 } else { 0.9 };
-                acc = Vec3::ZERO;
-                moved = g + v;
-            }
-            // The position moves by the whole velocity (step 7).
-            // Along the board's normal (`+0x390`), the ground's as it came on.
+            // Braking to a stop on gentle ground (`0x13DFE0`).
+            let slow = dot3(v, v);
+            // The drop's first height, before the move (`0x13DFBC`).
             if !std::mem::take(&mut self.board_normal_set) {
                 self.board_normal = n;
             }
             self.board_normal_set = true;
-            // The drop is the place's height along it before the move less
-            // after it, each a dot product of the place in the world
-            // (`0x13DFBC`, `0x13E148`): at the course's coordinates it comes
-            // in steps of a float's step there (1/128 cm and up), which the
-            // absorption's target then carries ×10.
-            let after = crate::fpu::add3(self.pos, crate::fpu::scale3(moved, dt));
-            self.drop = crate::fpu::sub(crate::fpu::dot3(self.pos, self.board_normal), crate::fpu::dot3(after, self.board_normal));
-            // The VU0's products and sums (`0x13E0AC`–`0x13E120`), which
-            // round toward zero: at these coordinates (a float's step is
-            // 1/64 cm beyond 1,310 m) the position otherwise gains half a
-            // step a tick on the game's, a centimetre in 80 ticks.
-            let whole = crate::fpu::add3(moved, crate::fpu::scale3(acc, dt));
+            let before = dot3(self.pos, self.board_normal);
+            if 0.5 < w && slow < 250_026.64 && 0.8661 < n.z {
+                v = scale3(v, if slow < 2.0 { 0.0 } else { 0.9 });
+                self.vel = add3(g, v);
+                acc = Vec3::ZERO;
+            }
+            let moved = self.vel;
+            // The integration (`0x13E0AC`–`0x13E120`): the place by the
+            // velocity, then the velocity by the acceleration.
+            let after = add3(self.pos, scale3(moved, dt));
+            self.drop = fsub(before, dot3(after, self.board_normal));
+            let whole = add3(moved, scale3(acc, dt));
             // Relative to the ground again from here.
-            let v = whole - g;
+            let v = sub3(whole, g);
 
-            // The turn (step 9), from the velocity after the step: the heading
-            // turns toward the travel, offset inside it by the lean, by a grip
-            // that grows with speed and across the fall line.
-            let speed = v.length();
-            if speed > 1e-5 && !(input.jump && n.z <= 0.65) {
-                // Against the ground's forward as the last probe left it
-                // (`+0x3A0`, `0x13E2B4`).
-                let slip = (v.cross(ground_fwd) / speed).dot(n).clamp(-1.0, 1.0).asin();
-                let kmh = speed * KMH;
-                let mut yaw = -slip + (su.turn * (1.0 - l * l) * 0.4 + 1.1) * l * (TURN_DEGREES.at(kmh) * 0.017_453_294) / (self.crouch.value * 0.9955681 + 1.0) * TURN_GAIN.at(kmh);
-                if v.dot(ground_fwd) < 0.0 {
+            // The turn (`0x13E22C`–`0x13E70C`), from the velocity after the
+            // step: the heading turns toward the travel, offset inside it by
+            // the lean, by a grip that grows with speed and across the fall
+            // line. Against the ground's forward as the last probe left it
+            // (`+0x3A0`).
+            let speed = vlen(v);
+            if 0.000_01 < speed && !(input.jump && n.z <= 0.65) {
+                let slip = dot3(scale3(cross3(v, ground_fwd), crate::fpu::vrecip(speed)), n);
+                let slip = if -1.0 <= slip { slip.min(1.0) } else { -1.0 };
+                let kmh = mul(speed, 0.036);
+                let degrees = curve(&TURN_DEGREES.0, kmh);
+                let light = mul(fsub(1.0, mul(l, l)), 0.4);
+                let crouched = fadd(mul(self.crouch.value, 0.995_568_1), 1.0);
+                let lean = mul(fadd(mul(su.turn, light), 1.1), l);
+                let aim = mul(fdiv(mul(lean, mul(degrees, 0.017_453_294)), crouched), curve(&TURN_GAIN.0, kmh));
+                let mut yaw = fadd(-crate::fpu::asin(slip), aim);
+                if dot3(v, ground_fwd) < 0.0 {
                     yaw = -yaw;
                 }
-                let across = n.cross(Vec3::Z);
-                let e = if across.length() > 0.001 { n.cross(across / across.length()) } else { fwd };
-                let q = (su.grip[1] + ((speed / 555.55554).min(1.0) * (0.5 - v.dot(e).abs() / speed) * 2.0 * su.grip[0]).max(0.0)).min(1.0);
-                let floor = 0.9 * if yaw <= 0.0 { -l } else { l };
+                // Across the fall line: n × (n × Z) normalised, or the
+                // frame's forward on flat ground.
+                let across = cross3(n, Vec3::Z);
+                let len = vlen(across);
+                let e = if 0.001 < len { cross3(n, scale3(across, crate::fpu::vrecip(len))) } else { self.heading };
+                let rate = mul(mul(mul(su.grip_growth, mul(speed, 0.000_001)), speed), dt).min(1.0);
+                let lined = fdiv(dot3(v, e).abs(), speed);
+                let q = mul(mul(fdiv(speed, 555.555_54).min(1.0), fsub(0.5, lined)), fadd(su.grip[0], su.grip[0])).max(0.0);
+                let q = fadd(su.grip[1], q).min(1.0);
+                let side = if yaw <= 0.0 { -l } else { l };
+                let grip = if q <= mul(side, 0.9) { mul(mul(rate, 0.9), side) } else { mul(rate, q) };
                 // No grip during a ground spin.
-                let grip = if self.ground_spin != 0.0 { 0.0 } else { (su.grip_growth * speed * speed * 1e-6 * dt).min(1.0) * if q <= floor { floor } else { q } };
-                let turn = (yaw * grip).clamp(-TAU * dt, TAU * dt);
+                let grip = if self.ground_spin != 0.0 { 0.0 } else { grip };
+                let (turn, most) = (mul(yaw, grip), mul(dt, 6.283_186));
+                let least = mul(dt, -6.283_186);
+                let turn = if least <= turn { turn.min(most) } else { least };
                 let turn = self.spin_on(turn, v, fwd, n, dt);
                 self.turn_frame(n, turn);
             } else {
@@ -3481,7 +3616,6 @@ impl Board {
             if self.grounded {
                 if !self.probe(world, target, v) {
                     self.grounded = false;
-                    self.unflatten_heading(self.prev_normal);
                     // The ground post-step off the ground: `rider_ollie(−1)`.
                     self.rider_ollie(-1.0);
                     if input.jump && self.press == 0 {
@@ -3501,11 +3635,14 @@ impl Board {
                     // Step 13, in contact: the hit within 5 cm of the probe
                     // point across the new normal.
                     if self.probe_lateral < 5.0 {
-                        self.align_up();
+                        self.align_up(su.align_rate);
                     }
                     // (A rail ridden on to is caught in the next state
                     // step: [`Board::state_catch`].)
                 }
+                // The step ends with `rider_sync_frame` (`0x13F11C`), on or
+                // off the ground: the rotation normalised again.
+                self.sync_frame(self.frame_quat());
             } else {
                 self.pos = target;
             }
@@ -3682,7 +3819,6 @@ impl Board {
             self.aim_crouch(0.0, 0.0, false);
         }
         (self.charge, self.grounded) = (0.0, false);
-        self.unflatten_heading(self.normal);
         // The air's mode, set in the state step: `ground_leave` aims the
         // pitch and the board's alignment at 0, at 0.05 a tick, before this
         // tick's smoothing.
@@ -3710,80 +3846,104 @@ impl Board {
     /// world sections 11–13; and `+0x5A4`, the camera's kick: the velocity
     /// along the normal by how square it runs to it.
     fn rider_ollie(&mut self, crouch: f32) {
+        // In the game's arithmetic, op by op (`0x114298`–`0x114C88`): the
+        // EE's `mul.s`/`add.s`/`div.s` ([`crate::fpu::fadd`] …), the VU0's
+        // vectors ([`crate::fpu::add3`] …, `vrsqrt` normalising).
+        use crate::fpu::{add3, cos, cross3, dot3, fadd, fdiv, fsub, mul, scale3, sin, sub3, vlen, vrecip, vrsqrt};
+        let unit = |v: Vec3| scale3(v, vrsqrt(dot3(v, v)));
         self.ollies = self.ollies.saturating_add(1);
         let n = self.normal;
         let v0 = self.vel;
-        let speed = v0.length();
+        let speed = vlen(v0);
         let kick = if crouch < 0.0 {
             self.left_ground = -1;
             0.163_398_34
         } else {
             self.ollie_kick_at(crouch, speed)
         };
-        let (cos_50, cos_70) = (0.872_664_7f32.cos(), 1.221_730_6f32.cos());
-        let mut v = if self.rail.is_some() {
-            v0 + self.up * kick
+        let (cos_50, cos_70) = (cos(0.872_664_7), cos(1.221_730_6));
+        if self.rail.is_some() {
+            self.vel = add3(self.vel, scale3(self.up, kick));
         } else {
-            let fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
-            let dir = (n + fwd * 0.2).normalize();
-            let steep = (n.z - cos_50) * (1.0 / (cos_70 - cos_50));
-            if fwd.z < 0.0 || steep < 0.0 || v0.z < 0.0 {
-                v0 + dir * kick
+            let gfwd = self.ground_fwd;
+            let span = fdiv(1.0, fsub(cos_70, cos_50));
+            let dir = unit(add3(n, scale3(gfwd, 0.2)));
+            let steep = mul(fsub(n.z, cos_50), span);
+            if gfwd.z < 0.0 || steep < 0.0 || self.vel.z < 0.0 {
+                self.vel = add3(self.vel, scale3(dir, kick));
             } else {
-                let level = Vec3::new(n.x, n.y, 0.0).normalize_or_zero();
-                let along = (fwd - level * fwd.dot(level)).normalize_or_zero();
-                let turned = (v0 - level * v0.dot(level)).normalize_or_zero();
-                let (sin_0, sin_20) = (0.0f32.sin(), 0.349_065_9f32.sin());
-                let share = (steep * (along.z - sin_0) * (1.0 / (sin_20 - sin_0))).clamp(0.0, 0.95);
-                let up = (dir * (1.0 - share) + along * share).normalize_or_zero();
-                v0 * (1.0 - share) + turned * (share * speed) + up * kick * 0.5
+                // Up a slope steeper than 50°: part of the velocity turned
+                // up the slope's line, by how far the ground's forward
+                // climbs (0–20°), at most 0.95.
+                let level = unit(Vec3::new(n.x, n.y, 0.0));
+                let along = unit(sub3(gfwd, scale3(level, dot3(gfwd, level))));
+                let turned = unit(sub3(self.vel, scale3(level, dot3(self.vel, level))));
+                let s0 = sin(0.0);
+                let s20 = sin(0.349_065_9);
+                let share = mul(mul(steep, fsub(along.z, s0)), fdiv(1.0, fsub(s20, s0)));
+                let share = if 0.0 <= share { share.min(0.95) } else { 0.0 };
+                let keep = fsub(1.0, share);
+                let up = unit(add3(scale3(dir, keep), scale3(along, share)));
+                let kept = add3(scale3(self.vel, keep), scale3(turned, mul(share, speed)));
+                self.vel = add3(kept, scale3(scale3(up, kick), 0.5));
             }
-        };
-        if n.z > cos_70 + 0.02 {
-            let d = v - v0;
-            let (across, was) = (Vec3::new(d.x, d.y, 0.0), Vec3::new(v0.x, v0.y, 0.0));
-            if was.dot(across) < 0.0 {
-                let (lo, hi) = (self.cap * 0.5, self.cap * 0.7);
-                let back = if speed < lo {
-                    0.0
-                } else if speed <= hi {
-                    (speed - lo) / (hi - lo)
+        }
+        // Gentler than 70° (+ 0.02): what the kick took against the
+        // velocity across the ground given back by how near the speed is to
+        // the cap (none at half of it, all of it from 0.7 of it).
+        if fadd(cos_70, 0.02) < n.z {
+            let d = sub3(self.vel, v0);
+            let (was, across) = (Vec3::new(v0.x, v0.y, 0.0), Vec3::new(d.x, d.y, 0.0));
+            if dot3(was, across) < 0.0 {
+                let (lo, hi) = (mul(self.cap, 0.5), mul(self.cap, 0.7));
+                let back = if lo <= speed {
+                    if speed <= hi { fdiv(fsub(speed, lo), fsub(hi, lo)) } else { 1.0 }
                 } else {
-                    1.0
+                    0.0
                 };
-                v -= across * back;
+                self.vel = sub3(self.vel, scale3(across, back));
             }
         }
         // The launch direction and the wall test take the normal before the
         // last probe (`+0x380`).
         let old = self.prev_normal;
         let level = Vec3::new(old.x, old.y, 0.0);
-        self.launch = if level.x != 0.0 || level.y != 0.0 { level * (1.0 / level.length()) } else { Vec3::X };
-        if old.z < 0.05 && old.z > -0.05 {
+        self.launch = if 0.0 < level.x.abs() || 0.0 < level.y.abs() { scale3(level, vrecip(vlen(level))) } else { Vec3::X };
+        if old.z < 0.05 && -0.05 < old.z {
             let l = self.launch;
-            v -= l * (v.dot(l) / l.dot(l));
-            self.pos += l * 4.0;
+            self.vel = sub3(self.vel, scale3(l, fdiv(dot3(self.vel, l), dot3(l, l))));
+            self.pos = add3(self.pos, scale3(l, 4.0));
             if self.ground_flags & 0x20 == 0 {
-                v *= 0.799_975_6;
+                self.vel = scale3(self.vel, 0.799_975_6);
             }
         }
-        let s = v.length();
+        let s = vlen(self.vel);
         if self.cap < s {
-            v *= self.cap / s;
+            self.vel = scale3(self.vel, fdiv(self.cap, s));
         }
-        if crouch >= 0.0 && !(11..=13).contains(&self.section) {
-            v *= ollie_keep((self.ticks - self.touched) as f32 * (1.0 / 60.0));
+        if 0.0 <= crouch && !(11..=13).contains(&self.section) {
+            self.vel = scale3(self.vel, ollie_keep(mul((self.ticks - self.touched) as f32, 0.016_666_668)));
         }
-        self.vel = v;
-        let side = Vec3::Z.cross(v);
-        self.kick = if side.length() > 0.0 { v.dot(n) * (side / side.length()).cross(n).length() } else { 0.0 };
+        // The kick's part along the ground (`+0x5A4`): the velocity along the
+        // normal × |(Z × v)̂ × n|.
+        let side = cross3(Vec3::Z, self.vel);
+        let len = vlen(side);
+        self.kick = if 0.0 < len {
+            let side = scale3(side, fdiv(1.0, len));
+            mul(dot3(self.vel, n), vlen(cross3(side, n)))
+        } else {
+            0.0
+        };
     }
 
     /// The ollie's kick (`rider_ollie`, `0x114298`): crouch² × a factor
-    /// growing with speed up to 35 km/h, within [361.2, 708.4] cm/s.
+    /// growing with speed up to 35 km/h, within [361.2, 708.4] cm/s, in
+    /// the EE's arithmetic.
     fn ollie_kick_at(&self, c: f32, speed: f32) -> f32 {
-        let factor = if speed < 972.18085 { speed * 0.35714668 + 361.20312 } else { 708.41425 };
-        (c * c * factor).clamp(361.20312, 708.41425)
+        use crate::fpu::{fadd, mul};
+        let factor = if speed < 972.180_85 { fadd(mul(speed, 0.357_146_68), 361.203_13) } else { 708.414_25 };
+        let k = mul(mul(c, c), factor);
+        if 361.203_13 <= k { k.min(708.414_25) } else { 361.203_13 }
     }
 
     /// [`Board::aim_crouch`], then both values step (`rider_smooth_values`).
@@ -3883,13 +4043,7 @@ impl Board {
             self.ground_flags = flags;
         }
         self.ground_bounce(rel);
-        if h > leave {
-            return false;
-        }
-        if let Some(h) = flatten(self.heading, hit.outward) {
-            self.heading = h;
-        }
-        true
+        h <= leave
     }
 
     /// After the probe (`0x13EBF4`), on the ground's new surface unless
@@ -3902,15 +4056,21 @@ impl Board {
         if surface::is_powder(self.surface) || self.surface == 13 {
             return;
         }
+        // In the game's arithmetic (`0x13EC18`–`0x13ED24`).
+        use crate::fpu::{add3, dot3, fdiv, mul, scale3, vlen};
         let n = self.normal;
-        let speed = rel.length();
-        let mut lost = n * (-0.4 * rel.dot(n));
-        lost.z = lost.z.max(-40.0);
-        let mut rel = rel + lost;
-        if rel.length() > 0.0 {
-            rel *= speed / rel.length();
+        let into = dot3(rel, n);
+        let speed = vlen(rel);
+        let mut lost = scale3(n, mul(into, -0.4));
+        if lost.z < -40.0 {
+            lost.z = -40.0;
         }
-        self.vel = self.ground_vel + rel;
+        let mut rel = add3(rel, lost);
+        let len = vlen(rel);
+        if len != 0.0 {
+            rel = scale3(rel, fdiv(speed, len));
+        }
+        self.vel = add3(self.ground_vel, rel);
     }
 
     /// The touchdown (`air_touchdown`, `0x139C88`, after each air step).
@@ -4550,20 +4710,6 @@ impl Board {
     /// board across it, the model's root turned back). What the glances,
     /// the AI's rows and `rider_bounds`' box take it from (the bearing as
     /// atan2 of its y and x).
-    /// Off the ground, the heading becomes the frame's forward again
-    /// (`Rider+0x1B0`): the port kept it laid flat on the ground's plane
-    /// (`n`, the normal it was last laid on: [`Board::prev_normal`] after
-    /// a probe that left the ground, the normal itself at an ollie), where
-    /// the game's frame stayed square to its up and takes off so. Moved
-    /// along that normal until square to the up.
-    fn unflatten_heading(&mut self, n: Vec3) {
-        let h = self.heading;
-        let along_n = n.dot(self.up);
-        if along_n > 0.01 {
-            self.heading = (h - n * (h.dot(self.up) / along_n)).normalize_or(h);
-        }
-    }
-
     pub fn frame_forward(&self) -> Vec3 {
         let h = self.heading;
         let along_n = self.normal.dot(self.up);
@@ -5228,11 +5374,13 @@ fn boost_level(boost: f32) -> usize {
 /// The share of its velocity an ollie keeps, by the seconds since the board
 /// touched down: 0.694 within 0.539 s, rising to all of it by 1.35 s (`rider_ollie`).
 fn ollie_keep(ground_time: f32) -> f32 {
-    if ground_time > 0.53888726 {
-        let x = ((ground_time - 0.53888726) * 1.2326726).min(1.0);
-        x + (1.0 - x) * 0.69398826
+    // In the EE's arithmetic (`0x114B24`–`0x114B60`).
+    use crate::fpu::{fadd, fsub, mul};
+    if ground_time <= 0.538_887_26 {
+        0.693_988_26
     } else {
-        0.69398826
+        let x = mul(fsub(ground_time, 0.538_887_26), 1.232_672_6).min(1.0);
+        fadd(x, mul(fsub(1.0, x), 0.693_988_26))
     }
 }
 
@@ -5436,6 +5584,7 @@ mod tests {
             b.section = section;
             b.vel = Vec3::X * 1500.0;
             b.line_dir = Some(Vec3::NEG_X);
+            b.line_angle = Some(std::f32::consts::PI);
             b.crouch.value = tuck;
             b.crouch.target = tuck;
             b.step(&Input { tuck, ..Input::default() }, &w, &Tuning::default(), DT);
@@ -5468,6 +5617,7 @@ mod tests {
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
             b.vel = Vec3::X * 1500.0;
             b.line_dir = Some(Vec3::X);
+            b.line_angle = Some(0.0);
             b.speed_boost = boost;
             for _ in 0..60 {
                 b.step(&Input::default(), &w, &t, DT);
@@ -6093,6 +6243,7 @@ mod tests {
         b.section = 0;
         b.vel = Vec3::X * 500.0;
         b.line_dir = Some(Vec3::X);
+        b.line_angle = Some(0.0);
         b.step(&Input::default(), &w, &t, DT);
         let gain = (b.speed() - 500.0) / DT;
         let push = surface::surface(0).push_gain * (surface::surface(0).push_speed / KMH - 500.0);
@@ -6102,6 +6253,7 @@ mod tests {
         c.section = 0;
         c.vel = Vec3::X * 500.0;
         c.line_dir = Some(Vec3::Y);
+        c.line_angle = Some(std::f32::consts::FRAC_PI_2);
         c.step(&Input::default(), &w, &t, DT);
         assert!((c.speed() - 500.0) / DT < 0.05 * push, "{}", c.speed());
     }
@@ -6146,7 +6298,8 @@ mod tests {
         // acceleration comes after.
         assert!((0.0..10.0).contains(&(b.speed() - cap)), "{} vs {cap}", b.speed());
         // Landing fast (the cap is the air's), the cap falls 3% of the gap a step.
-        b.vel = b.heading * 3000.0;
+        // Along the slope: the frame's forward trails the ground with its up.
+        b.vel = flatten(b.heading, b.normal).unwrap() * 3000.0;
         b.cap = t.speed_cap;
         for _ in 0..30 {
             b.step(&Input::default(), &w, &t, DT);

@@ -1865,7 +1865,6 @@ impl Tricks {
             self.crash(board, anim, PuffAsk { strength: into, ..at });
             return Some(Landing::Wipeout);
         }
-        board.flatten_heading();
         // The landing's anim (`air_touchdown` after `rider_land_tricks`).
         // Crouching (state 2), the table below only if harder than 1,388.9
         // cm/s, which plays out (the crouch leaves a category-10 anim

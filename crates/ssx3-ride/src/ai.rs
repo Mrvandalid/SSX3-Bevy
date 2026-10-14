@@ -290,7 +290,7 @@ impl AiPath {
         let flags = p.items.iter().find(|i| i.0 == 100).map_or(46, |i| i.1);
         let open = p.items.iter().find(|i| i.0 == 101).is_none_or(|i| i.1 != 0);
         let bounds = (Vec3::from(p.bounds[0]), Vec3::from(p.bounds[1]));
-        Some(AiPath { line: Line::new(p.points.iter().map(|&q| Vec3::from(q)).collect()), events, flags, open, bounds })
+        Some(AiPath { line: Line::from_steps(Vec3::from(p.points[0]), &p.steps), events, flags, open, bounds })
     }
 
     /// A path standing for a line alone (no AI paths): the default flags,
@@ -662,7 +662,7 @@ impl Brain {
     fn project(&mut self, paths: &[AiPath], pos: Vec3) {
         let line = &paths[self.path].line;
         (self.s, self.nearest, self.lateral) = line.project_flat(pos, &mut self.cache);
-        self.target = line.at(self.s + AHEAD);
+        self.target = line.at(crate::fpu::fadd(self.s, AHEAD));
     }
 
     /// `0x112A50`: from a probe 796 cm ahead along the velocity, the path
@@ -1256,6 +1256,14 @@ impl Brain {
     /// 796 cm on (`rider_ai_path_update`; +X when they coincide).
     pub fn path_dir(&self) -> Vec3 {
         (self.target - self.nearest).truncate().try_normalize().map_or(Vec3::X, |d| d.extend(0.0))
+    }
+
+    /// The direction from the nearest point to the target as the game keeps
+    /// it (`+0x4CC`, `rider_ai_path_update` `0x11273C`): the angle of the
+    /// step between them, in the EE's arithmetic.
+    pub fn path_angle(&self) -> f32 {
+        use crate::fpu::{atan2, fsub};
+        atan2(fsub(self.target.y, self.nearest.y), fsub(self.target.x, self.nearest.x))
     }
 
     /// Within 50 cm of its path (`+0x4C8`) and of the nearest point's height

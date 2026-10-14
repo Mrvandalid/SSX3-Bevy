@@ -880,6 +880,11 @@ impl Race {
                 (Control::Player, Some(track)) => track.path_dir(),
                 (Control::Player, None) => self.course.line.direction(r.progress),
             });
+            r.board.line_angle = Some(match (&r.control, &r.track) {
+                (Control::Ai(brain), _) => brain.path_angle(),
+                (Control::Player, Some(track)) => track.path_angle(),
+                (Control::Player, None) => r.board.line_dir.map_or(0.0, |d| crate::fpu::atan2(d.y, d.x)),
+            });
             // Its state step, after its controller as the game's state
             // machine has it: riding, pressing or grinding, the glances
             // (`0x115D48`), then riding the flourish's coin

@@ -26,6 +26,9 @@ pub struct Seen {
     pub vel: Vec3,
     pub fwd: Vec3,
     pub up: Vec3,
+    /// The root's rotation (`+0x120`, `rot0`–`rot3`), when the trace has it
+    /// (the player's).
+    pub rot: Option<glam::Quat>,
     pub normal: Vec3,
     pub lean: f32,
     pub crouch: f32,
@@ -230,6 +233,8 @@ pub struct Row {
     pub vel: Vec3,
     pub fwd: Vec3,
     pub up: Vec3,
+    /// The root's rotation (`+0x120`), when the trace has it.
+    pub rot: Option<glam::Quat>,
     pub normal: Vec3,
     pub lean: f32,
     pub scale: f32,
@@ -342,6 +347,7 @@ impl Row {
             vel: self.vel,
             fwd: self.fwd,
             up: self.up,
+            rot: self.rot,
             normal: self.normal,
             lean: self.lean,
             crouch: self.crouch,
@@ -490,6 +496,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             vel: v3("vel")?,
             fwd: v3("fwd")?,
             up: v3("up")?,
+            rot: (|| -> Result<glam::Quat, Box<dyn Error>> { Ok(glam::Quat::from_xyzw(num("rot0")?, num("rot1")?, num("rot2")?, num("rot3")?)) })().ok(),
             normal: v3("normal")?,
             lean: num("lean0")?,
             scale: num("scale0")?,
@@ -570,6 +577,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                             vel: v3(&n("vel"))?,
                             fwd: v3(&n("fwd"))?,
                             up: v3(&n("up"))?,
+                            rot: None,
                             normal: v3(&n("normal"))?,
                             lean: num(&n("lean0"))?,
                             crouch: num(&n("crouch0"))?,
@@ -633,6 +641,12 @@ pub struct Options {
     pub alone: bool,
     /// Take the game's state where the port parts from it.
     pub resync: bool,
+    /// With `resync`, take it at every row on the snow (riding or pushing
+    /// off), so each row's gap is one step's (`ride-trace --every`).
+    pub every: bool,
+    /// Print rider k's gaps to the game's rows in floats (0 the player,
+    /// [`print_ulps`]; `ride-trace --ulps K`).
+    pub ulps: Option<usize>,
     /// The player's character when the trace has no style mask.
     pub rider: String,
     /// The step the board last left the ground, for a trace without it.
@@ -670,7 +684,7 @@ pub struct WorldCircuit {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None }
+        Options { from: None, alone: false, resync: false, every: false, ulps: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None }
     }
 }
 
@@ -691,6 +705,9 @@ pub struct Replay {
     /// How many other riders race with the player.
     pub others: usize,
     pub resync: bool,
+    /// [`Options::every`], [`Options::ulps`].
+    pub every: bool,
+    pub ulps: Option<usize>,
     scripts: crate::scripted::Scripts,
     map: pad::InputMap,
     buttons: pad::Buttons,
@@ -929,7 +946,7 @@ impl Replay {
         if opts.resync {
             race.draws = Some(Vec::new());
         }
-        let replay = Replay { rows, start, at: start, others, resync: opts.resync, scripts, map, buttons, offset, at_gate, go };
+        let replay = Replay { rows, start, at: start, others, resync: opts.resync, every: opts.every, ulps: opts.ulps, scripts, map, buttons, offset, at_gate, go };
         Ok((replay, race, world))
     }
 
@@ -1027,6 +1044,14 @@ impl Replay {
         // On a rail (grinding or crouching on it), with the trace's rail
         // step: the port takes it too, on its nearest rail.
         let on_rail = row.mode == 4 && matches!(row.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && race.racers[0].tricks.uber_grind.is_none();
+        if self.ulps == Some(0) {
+            print_ulps(row.tick, b, &row.seen());
+        }
+        // `--every`: on the snow, riding or pushing off, the game's state
+        // taken at every row, so each row's gap is one step's.
+        if self.every && self.resync && row.mode == 0 && b.grounded && matches!(row.state, 0 | 6) {
+            take_state(&mut race.racers[0].board, &row.seen());
+        }
         let inst = row.inst2[0];
         if let (true, true, true, Some(r)) = (apart, self.resync, on_rail, row.rail) {
             out.player.resynced = true;
@@ -1103,7 +1128,11 @@ impl Replay {
             let (dp, dv) = (b.pos.distance(o.seen.pos), b.vel.distance(o.seen.vel));
             let apart = dp > 1.0 || dv > 5.0 || mode != o.seen.mode;
             let r = &mut race.racers[k + 1];
-            let resynced = apart && self.resync && riding(r, &o.seen);
+            if self.ulps == Some(k + 1) {
+                print_ulps(row.tick, &r.board, &o.seen);
+            }
+            let every = self.every && o.seen.mode == 0 && r.board.grounded && matches!(o.seen.state, 0 | 6);
+            let resynced = (apart && riding(r, &o.seen) || every) && self.resync;
             if resynced {
                 r.board.clear_down();
                 take_state(&mut r.board, &o.seen);
@@ -1533,6 +1562,12 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
     (b.pos, b.vel, b.normal, b.up) = (s.pos, s.vel, s.normal, s.up);
     let frame_up = if s.mode == 1 { s.up } else { s.normal };
     b.heading = (s.fwd - frame_up * s.fwd.dot(frame_up)).normalize_or(s.fwd);
+    // On the ground and at the gate the frame as it stands (`+0x1B0`,
+    // `+0x120`), as [`take_state`] takes it.
+    if matches!(s.mode, 0 | 3) {
+        b.heading = s.fwd;
+        b.rot = s.rot.map(|q| (q, s.fwd, s.up));
+    }
     b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;
     (b.lean.value, b.time_scale, b.height) = (s.lean, s.scale, s.height);
     if s.state == 6 {
@@ -1576,6 +1611,25 @@ fn take_landing(b: &mut Board, row: &Row) {
 /// The game's state at a row, as far as the trace shows it, into the port's
 /// board (resyncing); the predictor starts again when put in the air (one
 /// already in the air goes on, as the game's does).
+/// `--ulps`: where a rider's values part from the game's row, by how many
+/// floats apart each lane is (bit patterns, signed: the port's less the
+/// game's), before any resync: the velocity, place and normal (`ULPS`),
+/// then the frame's forward and up and the ground's forward and side
+/// (`FRAME`).
+fn print_ulps(tick: u32, b: &Board, s: &Seen) {
+    let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
+    let d = |a: Vec3, g: Vec3| [key(a.x) - key(g.x), key(a.y) - key(g.y), key(a.z) - key(g.z)];
+    let (dv, dp, dn) = (d(b.vel, s.vel), d(b.pos, s.pos), d(b.normal, s.normal));
+    if dv != [0; 3] || dp != [0; 3] || dn != [0; 3] {
+        println!("ULPS {tick} state {} mode {} vel {dv:?} pos {dp:?} normal {dn:?}", s.state, s.mode);
+    }
+    let (df, du) = (d(b.heading, s.fwd), d(b.up, s.up));
+    let dg = s.hidden.ground.map(|[f, sd]| (d(b.ground_fwd, Vec3::from(f)), d(b.ground_side, Vec3::from(sd))));
+    if df != [0; 3] || du != [0; 3] || dg.is_some_and(|g| g != ([0; 3], [0; 3])) {
+        println!("FRAME {tick} state {} mode {} fwd {df:?} up {du:?} ground {dg:?}", s.state, s.mode);
+    }
+}
+
 fn take_state(b: &mut Board, r: &Seen) {
     let was_grounded = b.grounded;
     b.rail_off = None;
@@ -1591,6 +1645,13 @@ fn take_state(b: &mut Board, r: &Seen) {
     }
     let frame_up = if matches!(r.mode, 0 | 1) { r.up } else { normal };
     b.heading = (r.fwd - frame_up * r.fwd.dot(frame_up)).normalize_or(r.fwd);
+    // On the ground and frozen (at the gate) the heading is the frame's
+    // forward (`+0x1B0`) as it stands, with the root's rotation when the
+    // trace has it.
+    if matches!(r.mode, 0 | 3) {
+        b.heading = r.fwd;
+        b.rot = r.rot.map(|q| (q, r.fwd, r.up));
+    }
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
     if let Some(flag) = r.flag {
         // A stance taken from the game turns the ground's side with it, as

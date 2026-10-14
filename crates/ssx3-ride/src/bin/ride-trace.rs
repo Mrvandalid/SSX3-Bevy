@@ -18,7 +18,11 @@
 //! `--stats`, `--difficulty` and `--world-circuit` override its fields (for
 //! a trace recorded without one). `--show FROM-TO` prints, each compared tick in
 //! that range, the game's state, mode and layer-2 anim beside the port's
-//! board flags and air anim (id, time). The replay itself is
+//! board flags and air anim (id, time). `--ulps K` prints rider K's (0 the
+//! player) gaps to each row in floats (bit patterns apart, per lane:
+//! velocity, place, normal; the frame and the ground's axes), and `--every`
+//! resyncs every row on the snow, so each gap is one step's
+//! (`docs/traces.md`, *Bit by bit*). The replay itself is
 //! `ssx3_ride::replay`.
 
 use std::io::Write;
@@ -41,7 +45,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--every] [--ulps K] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO]";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
@@ -53,6 +57,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             *(if flag == "--resync" { &mut opts.resync } else { &mut opts.alone }) = true;
             continue;
         }
+        if flag == "--every" {
+            (opts.resync, opts.every) = (true, true);
+            continue;
+        }
         if flag == "--chop" {
             chop_rounding();
             continue;
@@ -60,6 +68,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let value = args.next().ok_or(usage)?;
         match flag.as_str() {
             "--from" => opts.from = Some(value.parse::<u32>()?),
+            "--ulps" => opts.ulps = Some(value.parse::<usize>()?),
             "--ticks" => ticks = value.parse()?,
             "--rider" => opts.rider = value,
             "--csv" => csv = Some(PathBuf::from(value)),

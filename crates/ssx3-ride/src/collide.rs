@@ -972,7 +972,10 @@ impl CollisionWorld {
             return None;
         }
         let cell = tri.v.iter().map(|&v| UVec2::new((v - base) % n, (v - base) / n)).fold(UVec2::MAX, UVec2::min);
-        Some((patch, (cell.as_vec2() + 0.5) / PATCH_CELLS as f32))
+        // i × 0.11111111 + 0.055555556 in the EE's arithmetic
+        // (`0x32B460`–`0x32B48C`, gp−0x2DC0, −0x2DBC).
+        let centre = |i: u32| crate::fpu::fadd(crate::fpu::mul(i as f32, 0.111_111_11), 0.055_555_556);
+        Some((patch, Vec2::new(centre(cell.x), centre(cell.y))))
     }
 
     /// The patch a terrain hit lies on (its id, `+0x150`) and the (u, v) an
@@ -1679,7 +1682,7 @@ fn patch_vu(p: &Patch, u: f32, v: f32) -> (Vec3, Vec3, Vec3) {
 /// triangle's point and normal). Returns (u, v, the point, the unit
 /// normal ∂P/∂u × ∂P/∂v by `vopmula`/`vopmsub` and `vrsqrt`).
 fn ray_patch(p: &Patch, origin: Vec3, seg: Vec3, mut u: f32, mut v: f32) -> Option<(f32, f32, Vec3, Vec3)> {
-    use crate::fpu::{add, div, mul, sqrt, sub};
+    use crate::fpu::{add, fadd, fdiv, fsub, mul, sub};
     let (mut point, mut tu, mut tv) = patch_vu(p, u, v);
     let (nx, ny, nz) = (-seg.x, -seg.y, -seg.z);
     for _ in 0..4 {
@@ -1687,22 +1690,22 @@ fn ray_patch(p: &Patch, origin: Vec3, seg: Vec3, mut u: f32, mut v: f32) -> Opti
         let (ux, uy, uz) = (tu.x, tu.y, tu.z);
         let (vx, vy, vz) = (tv.x, tv.y, tv.z);
         // In the instructions' order.
-        let c11 = sub(mul(vy, uz), mul(vz, uy));
-        let c7 = sub(mul(uy, nz), mul(uz, ny));
-        let c8 = sub(mul(ny, vz), mul(nz, vy));
-        let det = add(add(mul(vx, c7), mul(ux, c8)), mul(nx, c11));
-        let inv = div(1.0, det);
+        let c11 = fsub(mul(vy, uz), mul(vz, uy));
+        let c7 = fsub(mul(uy, nz), mul(uz, ny));
+        let c8 = fsub(mul(ny, vz), mul(nz, vy));
+        let det = fadd(fadd(mul(vx, c7), mul(ux, c8)), mul(nx, c11));
+        let inv = fdiv(1.0, det);
         if !inv.is_finite() {
             return None;
         }
-        let c6 = sub(mul(nx, uz), mul(nz, ux));
-        let c5 = sub(mul(ux, ny), mul(uy, nx));
-        let c1 = sub(mul(nx, vy), mul(ny, vx));
-        let [m0, m1, m3, m4, m6, m7] = [c7, c8, c6, sub(mul(vx, nz), mul(vz, nx)), c5, c1].map(|c| mul(c, inv));
-        let dv = add(add(mul(m0, e.x), mul(m3, e.y)), mul(m6, e.z));
-        let du = add(add(mul(m1, e.x), mul(m4, e.y)), mul(m7, e.z));
-        v = add(v, dv);
-        u = add(u, du);
+        let c6 = fsub(mul(nx, uz), mul(nz, ux));
+        let c5 = fsub(mul(ux, ny), mul(uy, nx));
+        let c1 = fsub(mul(nx, vy), mul(ny, vx));
+        let [m0, m1, m3, m4, m6, m7] = [c7, c8, c6, fsub(mul(vx, nz), mul(vz, nx)), c5, c1].map(|c| mul(c, inv));
+        let dv = fadd(fadd(mul(m0, e.x), mul(m3, e.y)), mul(m6, e.z));
+        let du = fadd(fadd(mul(m1, e.x), mul(m4, e.y)), mul(m7, e.z));
+        v = fadd(v, dv);
+        u = fadd(u, du);
         // The game's four `c.olt.s` tests, which a NaN passes.
         #[allow(clippy::manual_range_contains)]
         if v < 0.0 || 1.0 < v || u < 0.0 || 1.0 < u {
@@ -1711,7 +1714,7 @@ fn ray_patch(p: &Patch, origin: Vec3, seg: Vec3, mut u: f32, mut v: f32) -> Opti
         (point, tu, tv) = patch_vu(p, u, v);
     }
     let n = Vec3::new(sub(mul(tu.y, tv.z), mul(tv.y, tu.z)), sub(mul(tu.z, tv.x), mul(tv.z, tu.x)), sub(mul(tu.x, tv.y), mul(tv.x, tu.y)));
-    let q = div(1.0, sqrt(add(add(mul(n.x, n.x), mul(n.y, n.y)), mul(n.z, n.z))));
+    let q = crate::fpu::vrsqrt(add(add(mul(n.x, n.x), mul(n.y, n.y)), mul(n.z, n.z)));
     Some((u, v, point, Vec3::new(mul(n.x, q), mul(n.y, q), mul(n.z, q))))
 }
 

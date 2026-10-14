@@ -58,6 +58,10 @@ pub struct Path {
     pub bounds: [[f32; 3]; 2],
     /// Absolute points: the start, then one per step.
     pub points: Vec<Vec3>,
+    /// The steps as the file holds them (and the game keeps them, the
+    /// path's `+0x18`): a direction (unit in x and y, z the slope) and a
+    /// length along the ground.
+    pub steps: Vec<[f32; 4]>,
     /// `(type, value, start, end)`; start and end are distances along the path (cm).
     pub events: Vec<(u32, u32, f32, f32)>,
 }
@@ -125,13 +129,15 @@ fn path_body(r: &mut Reader, kind: u32, to_finish: f32) -> Result<Path> {
     let mut points = Vec::with_capacity(steps + 1);
     points.push(start);
     let mut p = start;
+    let mut kept = Vec::with_capacity(steps);
     for _ in 0..steps {
         let (x, y, z, len) = (r.f32_le()?, r.f32_le()?, r.f32_le()?, r.f32_le()?);
         p = [p[0] + x * len, p[1] + y * len, p[2] + z * len];
         points.push(p);
+        kept.push([x, y, z, len]);
     }
     let events = (0..events).map(|_| Ok((r.u32_le()?, r.u32_le()?, r.f32_le()?, r.f32_le()?))).collect::<Result<_>>()?;
-    Ok(Path { kind, to_finish, words: [0; 2], items: Vec::new(), bounds, points, events })
+    Ok(Path { kind, to_finish, words: [0; 2], items: Vec::new(), bounds, points, steps: kept, events })
 }
 
 #[cfg(test)]
