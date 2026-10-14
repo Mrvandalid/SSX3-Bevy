@@ -41,6 +41,7 @@ impl Plugin for GsPlugin {
             crate::gs_layer7::Layer7Plugin,
             crate::gs_sort::GsSortPlugin,
             crate::gs_layers::GsLayersPlugin,
+            crate::cable::CablePlugin,
         ));
     }
 }

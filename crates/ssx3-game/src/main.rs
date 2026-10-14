@@ -81,6 +81,7 @@
 
 mod anger;
 mod beam;
+mod cable;
 mod anim_viewer;
 mod canvas;
 mod cull;

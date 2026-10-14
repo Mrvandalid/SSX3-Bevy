@@ -2202,7 +2202,7 @@ fn draw_cables(
     instances: Query<&ScriptInstance>,
     mut cables: Query<(Entity, &ScriptCable, &mut Visibility)>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<crate::cable::CableMaterial>>,
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut spawned: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
 ) {
@@ -2229,26 +2229,13 @@ fn draw_cables(
                 continue;
             }
             let Some((colour, spline)) = line_of(*loc, *id) else { continue };
-            let mut pos = Vec::new();
-            let mut idx = Vec::new();
-            for seg in &spline.segments {
-                let base = pos.len() as u32;
-                pos.extend((0..10).map(|k| to_bevy(seg.eval(k as f32 / 9.0)).to_array()));
-                idx.extend((0..9).flat_map(|k| [base + k, base + k + 1]));
-            }
-            if idx.is_empty() {
-                continue;
-            }
-            spawned.insert((*loc, *id));
-            let n = pos.len();
-            let mut mesh = Mesh::new(PrimitiveTopology::LineList, RenderAssetUsages::default());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; n]);
-            mesh.insert_indices(Indices::U32(idx));
+            // Each segment a strip of its 10 points (`gfx_draw_cubic`).
+            let strips: Vec<Vec<[f32; 3]>> = spline.segments.iter().map(|seg| (0..10).map(|k| to_bevy(seg.eval(k as f32 / 9.0)).to_array()).collect()).collect();
+            let Some(mesh) = crate::cable::strip_mesh(&strips) else { continue };            spawned.insert((*loc, *id));
             // RGBAQ's R, G, B: the parameters' second to fourth × 128, the
             // GS's 8-bit values (0x80 is not full: the frame holds them as given).
             let byte = |x: f32| ((x * 128.0) as i32).clamp(0, 255) as f32 / 255.0;
-            let material = StandardMaterial { base_color: Color::srgb(byte(colour[1]), byte(colour[2]), byte(colour[3])), unlit: true, ..default() };
+            let material = crate::cable::CableMaterial { colour: Vec4::new(byte(colour[1]), byte(colour[2]), byte(colour[3]), 1.0) };
             commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(materials.add(material)), Transform::IDENTITY, Visibility::default(), ScriptCable { location: *loc, id: *id, stream: instances.iter().find(|i| i.location == *loc && i.id == *id).map(|i| i.stream) }));
         }
     }
