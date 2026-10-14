@@ -56,6 +56,23 @@ pub struct Rider {
 pub struct RiderLevel {
     pub level: u8,
     pub root: Entity,
+    /// The part's slot in the model: its file id.
+    pub slot: i16,
+}
+
+/// Whether a part's slot is shown: `rider_setup`'s state 6 and
+/// `rider_object_restart` (`0x123B48`) hide the cutscene parts' slots (5
+/// the head, 6 the eyes, 8 the hands, 9 the right hand's dummy, 11 the PDA)
+/// and show the in-game head and hands (4, 7); a cinematic's actor
+/// (`rider_reset_for_run` `0x123640`, `docs/code/nis.md`) shows 5, 6, 8 and
+/// 9 and hides 4 and 7 while it acts.
+pub fn slot_shown(slot: i16, acting: bool) -> bool {
+    match slot {
+        5 | 6 | 8 | 9 => acting,
+        4 | 7 => !acting,
+        11 => false,
+        _ => true,
+    }
 }
 
 /// A part with bones of its own (a file id other than 0's): its joints,
@@ -509,8 +526,11 @@ pub fn spawn_model(
     // (`texmgr_find`, by the name cut to four characters), each new name registered in a dynamic slot; taken
     // here as ascending in that order.
     let mut texture_ids: std::collections::HashMap<String, u16> = Default::default();
+    // The model's slots in their ids' order (`model_finish`'s sort).
+    let mut by_slot: Vec<(&mpf::Model, &[Option<mpf::Model>; 2])> = parts.iter().zip(&lower).collect();
+    by_slot.sort_by_key(|(m, _)| m.file_id);
     for level in 0..3 {
-        for (model, [middle, low]) in parts.iter().zip(&lower) {
+        for &(model, [middle, low]) in &by_slot {
             let model = match level {
                 0 => model,
                 1 => middle.as_ref().unwrap_or(model),
@@ -561,8 +581,8 @@ pub fn spawn_model(
             // A blended part twice: its failing pixels drawn after it.
             // Only the highest level shows until a race draws the rider
             // (`crate::in_view`).
-            let shown = if level == 0 { Visibility::Inherited } else { Visibility::Hidden };
-            let level = RiderLevel { level, root };
+            let shown = if level == 0 && slot_shown(model.file_id, false) { Visibility::Inherited } else { Visibility::Hidden };
+            let level = RiderLevel { level, root, slot: model.file_id };
             if let Some(failing) = failing {
                 let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone(), sort, level, shown)).id();
                 commands.entity(root).add_child(child);
@@ -1436,13 +1456,13 @@ impl Outfit {
 /// which is what the AI's bank, 2, holds from boot), each item's part file
 /// and its texture named by `bolt_texture_name` (`0x14B988`), the `$$$`
 /// filled from the other worn items of its kind. Head and hands come as
-/// cutscene parts (`…_nis`); the game loads them and hides their slots
-/// (`rider_setup`'s state 6: slots 5, 6, 8, 9, 11), and where its in-game
-/// head comes from in a character's own outfit isn't found (no worn item of
-/// a new career names `HeadA_H`): the port loads the in-game file beside
-/// each cutscene part instead, and leaves out the cutscene-only parts (eyes,
-/// the right-hand dummy, the PDA). The board's parts are the worn board
-/// items' (spawned on their own, [`board`]).
+/// cutscene parts (`…_nis`); the game loads them with the eyes and the
+/// right hand's dummy and hides their slots ([`slot_shown`]) but in a
+/// cinematic, and where its in-game head comes from in a character's own
+/// outfit isn't found (no worn item of a new career names `HeadA_H`): the
+/// port loads the in-game file beside each cutscene part too. The PDA (a
+/// board item, slot 11, which nothing shows) isn't drawn. The board's parts
+/// are the worn board items' (spawned on their own, [`board`]).
 fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit, String), String> {
     let data = std::fs::read(char_dir.join("BOLTPS2.DAT")).map_err(|e| format!("BOLTPS2.DAT: {e}"))?;
     let b = bolt::parse(&data).map_err(|e| e.to_string())?;
@@ -1471,10 +1491,11 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
             }
             continue;
         }
-        if file.contains("_eyes") || file.contains("_dummy") {
-            continue;
+        // A cutscene head or hands: the in-game file beside it first.
+        let in_game = file.replace("_nis.mpf", ".mpf");
+        if in_game != file && !file.contains("_eyes") && !file.contains("_dummy") && !parts.contains(&in_game) {
+            parts.push(in_game);
         }
-        let file = file.replace("_nis.mpf", ".mpf");
         if !parts.contains(&file) {
             parts.push(file);
         }

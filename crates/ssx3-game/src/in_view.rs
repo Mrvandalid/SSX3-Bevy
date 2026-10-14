@@ -296,10 +296,12 @@ fn decide(
     for (of, mut visibility) in &mut boards {
         visibility.set_if_neq(shown(of.0));
     }
-    // The model at the level `rider_draw` last drew it.
+    // The model at the level `rider_draw` last drew it, its slots shown as
+    // the cinematic's acting leaves them (`crate::rider::slot_shown`).
     for (part, mut visibility) in &mut levels {
         let Ok((index, _)) = riders.get(part.root) else { continue };
         let lod = in_view.1.get(index.0).map_or(0, |d| d.lod);
-        visibility.set_if_neq(if part.level == lod { Visibility::Inherited } else { Visibility::Hidden });
+        let acting = ride.cine.acting.get(index.0).is_some_and(Option::is_some);
+        visibility.set_if_neq(if part.level == lod && crate::rider::slot_shown(part.slot, acting) { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
