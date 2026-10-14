@@ -511,7 +511,7 @@ fn wav(path: &Path) -> Option<Arc<Pcm>> {
 /// grunts, the audio frames due (the speech tick, the takeoff retry), the
 /// stream's segments heard where their speakers are.
 #[allow(clippy::too_many_arguments)]
-fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>, mut timers: ResMut<audio::SoundTimers>, mut queue: ResMut<audio::CategoryQueue>) {
+fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>, mut timers: ResMut<audio::SoundTimers>, mut queue: ResMut<audio::CategoryQueue>, hud: Option<Res<crate::hud::GameHud>>) {
     let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
     let rs = &mut *rs;
     let Some(sp) = rs.speech.as_mut() else { return };
@@ -694,11 +694,16 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // Your finish still in (`audio_rider_finish` `0x286BC8`, the focused
     // rider, `Rider+0x480` clear): the PA's finish line in a race-like
     // event (`0x2A3DA0`) or the final heat (the `GameModeMan`'s heat above
-    // 2, here none to go), else its rider line; your place `[0x536130]`.
-    // (Split screen's race-over test isn't the port's.)
+    // 2, here none to go), else its rider line; your place `[0x536130]`
+    // as the results left it: written by their ranking
+    // (`results_rank_times`, `results_rank_scores`), which
+    // `rider_result_submit` runs before (at a human's finish with the race
+    // over: the HUD's `RaceInfo`), else 9 as the handler's set-up cleared
+    // it (`0x238C08`). (Split screen's race-over test isn't the port's.)
     let race_like = matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5);
     if ride.last.finished.contains(&0) && !you.dnf {
-        let place = you.place as i32;
+        let place = hud.as_ref().and_then(|h| h.flow.overlays.info.places.first().copied()).map_or(9, |p| p as i32);
+
         if race_like || !ride.heats_to_go() {
             // In the rival challenges, a timer for the rider's place line.
             if sp.pa_finish_line(&speaker(0), place, setup.event_type, now) {
