@@ -6,29 +6,59 @@
 //! hash), lit by the character's light set in `irr.dat` and the rim lobe
 //! toward its hips (`rider_view_draw` `0x19EEC0`), placed as the screen
 //! poses it (`rider_view_pose` `0x19F308`) and seen by the front end's
-//! camera. Each view is drawn by a camera of its own into a picture laid
-//! into the UI at its layer (21, or the view's `+0xC2C`), under that
-//! layer's items: `femodule_draw` draws the views into layer 21 before
-//! `ui_engine_draw` (stand-in: `docs/deviations.md`, *The front end*).
+//! camera. `femodule_draw` draws the views into the frame in layer 21's
+//! bucket (or the view's `+0xC2C`) before `ui_engine_draw`, and each
+//! view's attached emitters (`fx_attached_emitters_new_fe`: no rider, so
+//! no velocity and the normal up) after its model in the next layer's
+//! (`fx_attached_emitters_draw` `0x2F1DB0`: the view's layer + 1, 22 by
+//! default). Here the cameras draw in that order into the one frame: the
+//! front end's 2D camera for the layers below the bucket, the views'
+//! camera ([`ViewCamera`]), a 2D camera for the bucket's layer, the
+//! emitters' camera (the spray's pass, `crate::spray::MoreSprites`, tested
+//! against the views' depth) and a 2D camera for the layers above
+//! (`crate::frontend`'s `fit`, by [`ViewBucket`]), so the riders' blended
+//! parts blend with what is under them as the GS's do.
 
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, RenderTarget};
+use bevy::camera::ClearColorConfig;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::TextureUsages;
 use ssx3_formats::rider::afl;
+use ssx3_fx::attached::{self, Emitters};
+use ssx3_fx::spray::Bone;
 use ssx3_hud::rider_view::{self as rv, AnimCmd};
 use ssx3_ride::anim::{Clips, Motion};
 
 use crate::gs::RiderMaterial;
 use crate::rider::{BoardPose, Rider, RiderMaterials};
 
-/// Each view's own render layer (the terrain's views take 21 and 22).
+/// Each view's render layer (the terrain's views take 21 and 22); the
+/// views' camera sees both, as the game's one frame holds both.
 const LAYERS: [usize; 2] = [11, 12];
 
-/// The picture each view is drawn into: 4:3, as the UI's 640 × 480 that
-/// it is laid over (stretched with it).
-const PICTURE: UVec2 = UVec2::new(1280, 960);
+/// The views' camera's order: after the front end's 2D camera under the
+/// bucket (0), before the one for the bucket's layer (`ORDER + 1`); the
+/// emitters' after that (`ORDER + 2`), before the one over the rest
+/// (`ORDER + 3`; `crate::frontend`).
+pub const ORDER: isize = 1;
+
+/// The emitters' camera's render layer: nothing on it, the camera draws
+/// the spray pass's sprites alone.
+const EMITTERS_LAYER: usize = 13;
+
+/// The emitters' sprites' entry in `crate::spray::MoreSprites`.
+const SPRITES: &str = "fe_views";
+
+/// The views' camera: the front end's view, drawing into the frame.
+#[derive(Component)]
+pub struct ViewCamera;
+
+/// The UI layer whose bucket the views drawn this frame go into (the
+/// lowest of theirs; `None` when none is drawn): the front end's 2D
+/// cameras split there.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ViewBucket(pub Option<i32>);
 
 /// The step an `anim_controller_tick(1, …)` gives clips of update kinds
 /// 0–2: the step × 0.016666668 (gp−0x7F44).
@@ -47,8 +77,14 @@ struct Slot {
     clips: Clips,
     playing: Option<u16>,
     ended: bool,
-    camera: Entity,
-    picture: Entity,
+    /// Its attached emitters (`+0xC70`, `fx_attached_emitters_new_fe`, made
+    /// with each load) and whether the outfit's are to be synced (`+0xC74`
+    /// marked: at the load and as the view is dressed again).
+    emitters: Emitters,
+    sync: bool,
+    /// The emitters' body slots' joints ([`attached::BONES`], 0–21), found
+    /// by name once the model is in.
+    slot_joints: Option<[Option<Entity>; 22]>,
 }
 
 #[derive(Resource)]
@@ -57,11 +93,11 @@ pub struct RiderViews {
     bank: Vec<u8>,
     table: rv::AnimTable,
     irr: Option<ssx3_formats::irradiance::Irradiance>,
+    /// The outfit items' emitters (bytes 0x11–0x13, `BOLTPS2.DAT`).
+    bolt: Option<ssx3_formats::rider::bolt::Bolt>,
+    /// The views' camera and the emitters'.
+    cameras: [Entity; 2],
 }
-
-/// A view's picture in the UI.
-#[derive(Component)]
-struct ViewPicture;
 
 /// A controller with nothing on its track (`anim_controller_reset`).
 fn empty_clips() -> Clips {
@@ -85,35 +121,46 @@ fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y) * 100.0
 }
 
-fn setup(commands: &mut Commands, images: &mut Assets<Image>, root: &std::path::Path) -> RiderViews {
+fn setup(commands: &mut Commands, root: &std::path::Path) -> RiderViews {
+    // The views' camera, then the emitters' over the views' layer's
+    // items: its depth the views' (one per target: loaded, not cleared),
+    // which the spray's pass tests the emitters against.
+    let camera = |commands: &mut Commands, emitters: bool| {
+        let mut cam3d = Camera3d::default();
+        cam3d.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();
+        if emitters {
+            cam3d.depth_load_op = bevy::camera::Camera3dDepthLoadOp::Load;
+        }
+        let mut e = commands.spawn((
+            cam3d,
+            ViewCamera,
+            crate::gs::gs_compositing(),
+            Camera { is_active: false, order: if emitters { ORDER + 2 } else { ORDER }, clear_color: ClearColorConfig::None, ..default() },
+            Projection::custom(crate::projection::Clipped { fov: crate::views::vertical_fov(rv::FOV, 1), aspect_ratio: 4.0 / 3.0, near: rv::NEAR / 100.0, far: rv::FAR / 100.0, scale: [1.0; 2], pixel_aspect: 1.0 }),
+            Tonemapping::None,
+            Transform::default(),
+        ));
+        if emitters {
+            e.insert(RenderLayers::layer(EMITTERS_LAYER));
+        } else {
+            e.insert((RenderLayers::from_layers(&LAYERS), crate::spray::NoSprites));
+        }
+        e.id()
+    };
+    let cameras = [camera(commands, false), camera(commands, true)];
     let slots = (0..2)
-        .map(|k| {
-            let image = images.add(Image::new_target_texture(PICTURE.x, PICTURE.y, TextureFormat::Rgba8UnormSrgb, None));
-            let camera = commands
-                .spawn((
-                    Camera3d::default(),
-                    crate::gs::gs_compositing(),
-                    Camera { is_active: false, order: -2 + k as isize, clear_color: ClearColorConfig::Custom(Color::NONE), ..default() },
-                    RenderTarget::from(image.clone()),
-                    Projection::custom(crate::projection::Clipped { fov: crate::views::vertical_fov(rv::FOV, 1), aspect_ratio: 4.0 / 3.0, near: rv::NEAR / 100.0, far: rv::FAR / 100.0, scale: [1.0; 2], pixel_aspect: 1.0 }),
-                    Tonemapping::None,
-                    Transform::default(),
-                    RenderLayers::layer(LAYERS[k]),
-                ))
-                .id();
-            let picture = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::default(), Visibility::Hidden, ViewPicture)).id();
-            Slot { built: 0, dressed: 0, root: None, board: None, board_materials: Vec::new(), clips: empty_clips(), playing: None, ended: false, camera, picture }
-        })
+        .map(|_| Slot { built: 0, dressed: 0, root: None, board: None, board_materials: Vec::new(), clips: empty_clips(), playing: None, ended: false, emitters: Emitters::new(), sync: false, slot_joints: None })
         .collect();
     let exe = std::fs::read(root.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
     let table = exe.as_ref().and_then(rv::AnimTable::read).unwrap_or_default();
     let bank = std::fs::read(root.join("DATA/CHAR/ANM.BIG/data/char/fe.afl")).unwrap_or_default();
     // The light sets (`femodule_load`'s `irradiance_load(0x5041F8)`).
     let irr = std::fs::read(root.join("DATA/WORLDS/IRR.DAT")).ok().and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
+    let bolt = std::fs::read(root.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok());
     if table.names.is_empty() || bank.is_empty() || irr.is_none() {
         warn!("the rider views: the anim tables, fe.afl or irr.dat missing");
     }
-    RiderViews { slots, bank, table, irr }
+    RiderViews { slots, bank, table, irr, bolt, cameras }
 }
 
 /// An anim id's clip in `fe.afl` for a character (its style's variant,
@@ -158,13 +205,42 @@ fn end(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, character: i32,
     }
 }
 
+/// The emitters' input of a view (`fx_attached_emitters_new_fe`'s: no
+/// rider, so no velocity and the normal up; the model at scale 1): its
+/// body slots' bones as last posed (unit axes), the board's slots on the
+/// board's `board_childg`.
+fn emitter_input(joints: &[Option<Entity>; 22], board: Option<Entity>, globals: &Query<&GlobalTransform>) -> Option<attached::Input> {
+    let board = crate::spray::unit(crate::spray::bone(globals.get(board?).ok()?, Quat::IDENTITY, Vec3::ZERO));
+    let hips = joints[5].and_then(|e| globals.get(e).ok()).map_or(board[3], |g| crate::spray::game(g.translation()) * 100.0);
+    let bones: [Bone; 26] = std::array::from_fn(|k| match joints.get(k).copied().flatten().and_then(|e| globals.get(e).ok()) {
+        Some(g) => crate::spray::unit(crate::spray::bone(g, Quat::IDENTITY, Vec3::ZERO)),
+        None if k < 22 => [board[0], board[1], board[2], hips],
+        None => board,
+    });
+    Some(attached::Input { velocity: Vec3::ZERO, normal: Vec3::Z, bones, scale: Vec3::ONE })
+}
+
+/// The worn items' emitters (`fx_outfit_emitters_sync`: the record's worn
+/// items, `0x14D998`; a model dressed without a record's outfit wears the
+/// character's defaults).
+fn worn_emitters(bolt: Option<&ssx3_formats::rider::bolt::Bolt>, character: i32, outfit: &[i16]) -> Vec<(i8, [i8; 2])> {
+    let (Some(bolt), Ok(c)) = (bolt, u8::try_from(character)) else { return Vec::new() };
+    let ids: Vec<i16> = if outfit.is_empty() { bolt.defaults_of(c).collect() } else { outfit.to_vec() };
+    ids.iter().filter_map(|&id| bolt.item(c, id)).map(|i| (i.emitter, i.emitter_bones)).collect()
+}
+
 /// A mesh not yet on a render layer.
 type Unlayered = (With<Mesh3d>, Without<RenderLayers>);
 
+/// The effects' state the views' emitters share with the race's: the
+/// effects' generator, `rand_clock`, and the spray pass's sprites; and the
+/// bucket the views go into.
+type Effects<'w> = (ResMut<'w, crate::trail::Trails>, ResMut<'w, crate::rand_clock::RandClock>, ResMut<'w, crate::spray::MoreSprites>, ResMut<'w, ViewBucket>);
+
 /// After the front end's tick and draw: each view's model kept as the
 /// views ask (a character swapped in, dressed again), its anims played
-/// and stepped, posed and placed; the camera aimed; the light set; the
-/// pictures laid in.
+/// and stepped with its emitters, posed and placed; the camera aimed; the
+/// light set; the bucket the views go into.
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     mut commands: Commands,
@@ -179,16 +255,19 @@ pub fn update(
     mut visibility: Query<&mut Visibility>,
     mut cameras: Query<&mut Camera>,
     globals: Query<&GlobalTransform>,
+    names: Query<&Name>,
     unlayered: Query<(Entity, &ChildOf), Unlayered>,
+    (mut trails, mut clock, mut sprites, mut bucket): Effects,
 ) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     let Some(mut views) = views else {
-        let v = setup(&mut commands, &mut images, &fe.root);
+        let v = setup(&mut commands, &fe.root);
         commands.insert_resource(v);
         return;
     };
-    let RiderViews { slots, bank, table, irr } = &mut *views;
+    let RiderViews { slots, bank, table, irr, bolt, cameras: views_cameras } = &mut *views;
+    let views_cameras = *views_cameras;
     let Ok(bank) = afl::parse(bank) else { return };
     // The meshes spawned last frame put on their view's layer.
     for (e, parent) in &unlayered {
@@ -196,6 +275,8 @@ pub fn update(
             commands.entity(e).insert(RenderLayers::layer(LAYERS[k]));
         }
     }
+    let mut drawn_layers: Vec<i32> = Vec::new();
+    let mut fe_sprites = Vec::new();
     for (k, slot) in slots.iter_mut().enumerate() {
         let player = k as u8;
         let v = fe.fe.views().views[k].clone();
@@ -207,6 +288,14 @@ pub fn update(
                 commands.entity(e).despawn();
             }
             slot.board_materials.clear();
+            slot.slot_joints = None;
+            // A load makes the emitters anew (`0x2F15B8`, the board flag
+            // cleared); a load or a dressing marks the outfit's for the
+            // sync (`rider_view_dress_slots`).
+            if slot.built != v.built {
+                slot.emitters = Emitters::new();
+            }
+            slot.sync = true;
             slot.built = v.built;
             slot.dressed = v.dressed;
             if let Some(name) = usize::try_from(v.character).ok().and_then(|c| crate::frontend::RIDERS.get(c)) {
@@ -233,7 +322,16 @@ pub fn update(
             }
         }
         let v = fe.fe.views().views[k].clone();
-        // The controller's asks, then its steps.
+        if slot.slot_joints.is_none()
+            && let Some((rider, _)) = slot.root.and_then(|r| riders.get(r).ok())
+        {
+            let named = |name: &str| rider.joints.iter().copied().find(|&e| names.get(e).is_ok_and(|n| n.as_str().eq_ignore_ascii_case(name)));
+            slot.slot_joints = Some(std::array::from_fn(|i| named(attached::BONES[i])));
+        }
+        // The controller's asks, then its steps; each step of the view's
+        // tick (`rider_view_tick`) the attached emitters' step after the
+        // pose, then the outfit's (`fx_outfit_emitters_step`: the sync
+        // while marked).
         let (cmds, steps) = fe.fe.take_view_anims(player);
         for c in cmds {
             match c {
@@ -244,26 +342,35 @@ pub fn update(
                 AnimCmd::Play(id) => play(slot, table, &bank, id, v.character, &mut fe.rand),
             }
         }
+        let input = slot.slot_joints.as_ref().and_then(|j| emitter_input(j, slot.board, &globals));
         for _ in 0..steps {
             slot.clips.step(&bank, STEP, 1.0, &ssx3_ride::anim::Inputs::default());
             end(slot, table, &bank, v.character, &mut fe.rand);
+            if let Some(input) = &input {
+                slot.emitters.step(input, &mut trails.rand, &mut clock.0);
+            }
+            if slot.sync {
+                slot.emitters.wear(&worn_emitters(bolt.as_ref(), v.character, &v.outfit), &mut clock.0);
+                slot.sync = false;
+            }
         }
         // Drawn while shown, posed and not swapping (`rider_views_draw`,
         // `rider_view_draw`), with the screens.
         let drawn = fe.ui_drawn && v.shown && v.posed && v.swap_at < 0 && slot.root.is_some() && fe.fe.views().camera.target.is_some();
         let show = if drawn { Visibility::Inherited } else { Visibility::Hidden };
-        for e in [slot.root, slot.board, Some(slot.picture)].into_iter().flatten() {
+        for e in [slot.root, slot.board].into_iter().flatten() {
             if let Ok(mut vis) = visibility.get_mut(e) {
                 vis.set_if_neq(show);
             }
         }
-        if let Ok(mut c) = cameras.get_mut(slot.camera)
-            && c.is_active != drawn
-        {
-            c.is_active = drawn;
-        }
         if !drawn {
             continue;
+        }
+        drawn_layers.push(if v.layer >= 0 { v.layer } else { 21 });
+        // The emitters while the view is shown (`+0xCC8`), routine 162's
+        // bound of 64 pixels.
+        for (texture, additive, particles) in slot.emitters.particles() {
+            fe_sprites.extend(particles.iter().map(|p| crate::spray::Sprite::particle(p, texture, 64.0, additive)));
         }
         let Some(root) = slot.root else { continue };
         let Ok((rider, mats)) = riders.get(root) else { continue };
@@ -288,15 +395,10 @@ pub fn update(
         {
             *t = Transform::from_matrix(board_m);
         }
-        // The camera (`cam_object_look_at`): from the eye at the point,
-        // Z up, its fov the horizontal half angle.
-        let cam = fe.fe.views().camera;
-        if let (Some(at), Ok(mut t)) = (cam.target, transforms.get_mut(slot.camera)) {
-            *t = Transform::from_translation(crate::world::to_bevy(cam.eye)).looking_at(crate::world::to_bevy(at), Vec3::Y);
-        }
         // The light: the character's set (`lightset_add_scaled` × 1, white)
         // and the rim lobe toward the hips (`lightset_add_rotated` × 1),
         // seen from the eye, for the model and its board alike.
+        let cam = fe.fe.views().camera;
         if let Some(irr) = irr.as_ref() {
             let mut set = irr.get(irr.find(rv::light_set(v.character, v.trick_focus))).cloned().unwrap_or_else(crate::rider_light::neutral);
             let hips = rider.flap_bones[2].and_then(|i| rider.joints.get(i)).and_then(|&j| globals.get(j).ok()).map(|g| game(g.translation()));
@@ -309,21 +411,47 @@ pub fn update(
                 }
             }
         }
-        // The picture under its layer's items.
-        let layer = if v.layer >= 0 { v.layer } else { 21 };
-        if let Ok(mut t) = transforms.get_mut(slot.picture) {
-            t.translation = Vec3::new(0.0, 0.0, layer as f32 - 1e-3);
+    }
+    // The camera (`cam_object_look_at`): from the eye at the point, Z up,
+    // its fov the horizontal half angle; on while a view is drawn.
+    let any = !drawn_layers.is_empty();
+    let cam = fe.fe.views().camera;
+    for camera in views_cameras {
+        if let Ok(mut c) = cameras.get_mut(camera)
+            && c.is_active != any
+        {
+            c.is_active = any;
         }
+        if any
+            && let (Some(at), Ok(mut t)) = (cam.target, transforms.get_mut(camera))
+        {
+            *t = Transform::from_translation(crate::world::to_bevy(cam.eye)).looking_at(crate::world::to_bevy(at), Vec3::Y);
+        }
+    }
+    let split = drawn_layers.iter().copied().min();
+    if bucket.0 != split {
+        bucket.0 = split;
+    }
+    if fe_sprites.is_empty() {
+        sprites.0.remove(SPRITES);
+    } else {
+        sprites.0.insert(SPRITES, fe_sprites);
     }
 }
 
-/// The front end left: the views' models, cameras and pictures taken down.
-pub fn leave(mut commands: Commands, views: Option<Res<RiderViews>>) {
+/// The front end left: the views' models and camera taken down, their
+/// sprites gone from the spray's pass.
+pub fn leave(mut commands: Commands, views: Option<Res<RiderViews>>, mut sprites: ResMut<crate::spray::MoreSprites>, mut bucket: ResMut<ViewBucket>) {
+    bucket.0 = None;
+    sprites.0.remove(SPRITES);
     let Some(views) = views else { return };
     for s in &views.slots {
-        for e in [s.root, s.board, Some(s.camera), Some(s.picture)].into_iter().flatten() {
+        for e in [s.root, s.board].into_iter().flatten() {
             commands.entity(e).despawn();
         }
+    }
+    for e in views.cameras {
+        commands.entity(e).despawn();
     }
     commands.remove_resource::<RiderViews>();
 }

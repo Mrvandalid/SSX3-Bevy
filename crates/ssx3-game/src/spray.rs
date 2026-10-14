@@ -49,9 +49,12 @@ pub struct SprayPass;
 impl Plugin for SprayPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "spray.wgsl");
+        app.add_plugins(bevy::render::extract_component::ExtractComponentPlugin::<NoSprites>::default());
         app.init_race_resource::<Sprays>()
             .init_race_resource::<MoreSprites>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
+            // The front end's rider views draw their emitters through the pass too.
+            .add_systems(OnEnter(crate::mode::AppState::FrontEnd), load_art)
             .add_systems(FixedPostUpdate, step.after(crate::trail::step_trails).after(crate::ribbon::step_ribbons).in_set(SprayStep).run_if(crate::ride::riders_tick))
             .add_systems(FixedPostUpdate, step_attached.after(SprayStep).in_set(AttachedStep).run_if(crate::ride::riders_tick))
             .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::in_view::InViewSet)).in_set(crate::mode::RaceSystems));
@@ -201,7 +204,7 @@ struct Joints {
 
 /// A bone's matrix with unit axes (the first bone table's), the model's
 /// scale taken out.
-fn unit(b: Bone) -> Bone {
+pub(crate) fn unit(b: Bone) -> Bone {
     [b[0].normalize_or_zero(), b[1].normalize_or_zero(), b[2].normalize_or_zero(), b[3]]
 }
 
@@ -561,7 +564,27 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 }
 
 /// What the pass reads of a view.
-type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
+type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<NoSprites>);
+
+/// A 3D camera the pass leaves out: the front end's rider views' own,
+/// whose emitters a later camera draws over the views' layer
+/// (`crate::rider_view`).
+#[derive(Component, Clone, Copy)]
+pub(crate) struct NoSprites;
+
+impl bevy::render::sync_component::SyncComponent for NoSprites {
+    type Target = NoSprites;
+}
+
+impl bevy::render::extract_component::ExtractComponent for NoSprites {
+    type QueryData = ();
+    type QueryFilter = With<NoSprites>;
+    type Out = NoSprites;
+
+    fn extract_component(_: bevy::ecs::query::QueryItem<'_, '_, Self::QueryData>) -> Option<NoSprites> {
+        Some(NoSprites)
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipeline: Res<SprayPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
@@ -569,7 +592,10 @@ fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipe
         return;
     }
     let at = (view.entity(), 0);
-    let (extracted, target, depth, id, msaa, camera) = view.into_inner();
+    let (extracted, target, depth, id, msaa, camera, off) = view.into_inner();
+    if off {
+        return;
+    }
     let (Some(alpha), Some(additive)) = (pipeline_cache.get_render_pipeline(id.0[0]), pipeline_cache.get_render_pipeline(id.0[1])) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     // The view's matrix and its projection's x and y scales.

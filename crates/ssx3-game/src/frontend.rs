@@ -42,7 +42,8 @@ pub struct FrontendTick;
 impl Plugin for FrontendPlugin {
     fn build(&self, app: &mut App) {
         use crate::mode::AppState;
-        app.add_systems(OnEnter(AppState::FrontEnd), (load, enter).chain())
+        app.init_resource::<crate::rider_view::ViewBucket>()
+            .add_systems(OnEnter(AppState::FrontEnd), (load, enter).chain())
             .add_systems(OnExit(AppState::FrontEnd), leave)
             .add_systems(Update, (read_input, tick.in_set(FrontendTick), draw, crate::rider_view::update, fit).chain().run_if(in_state(AppState::FrontEnd)).run_if(not(resource_exists::<crate::mode::ModeHeld>)))
             .add_systems(OnExit(AppState::FrontEnd), crate::rider_view::leave)
@@ -116,6 +117,15 @@ impl Fe {
 
 #[derive(Component)]
 struct FeCamera;
+
+/// Which of the screens' layers a front-end 2D camera draws, around the
+/// rider views' (`fit`).
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum Band {
+    Under,
+    Bucket,
+    Over,
+}
 
 /// Where the front end resumes when it is entered again (gp−0x172C, which
 /// the lodge overlay's Yes sets to 39 and `femodule_first_state` reads).
@@ -246,12 +256,26 @@ fn load_progress(load: Option<ResMut<crate::mode::ModeLoad>>) {
 /// after a race the module again (`Frontend::reenter`); its 2D camera.
 fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate::mode::RaceSetup>>, career: Res<crate::save::Career>, resume: Option<Res<Resume>>, mut entered: Local<bool>) {
     commands.insert_resource(ClearColor(Color::BLACK));
-    commands.spawn((
-        Camera2d,
-        FeCamera,
-        Projection::Orthographic(OrthographicProjection { scaling_mode: ScalingMode::FixedVertical { viewport_height: 480.0 }, ..OrthographicProjection::default_2d() }),
-        Tonemapping::None,
-    ));
+    // The screens' items by layer around the rider views' buckets
+    // (`crate::rider_view::ViewBucket`): every layer while no view is drawn,
+    // else those below the views' layer; the views' layer (after the
+    // views); the rest (after the views' emitters).
+    for band in [Band::Under, Band::Bucket, Band::Over] {
+        let order = match band {
+            Band::Under => 0,
+            Band::Bucket => crate::rider_view::ORDER + 1,
+            Band::Over => crate::rider_view::ORDER + 3,
+        };
+        commands.spawn((
+            Camera2d,
+            FeCamera,
+            band,
+            crate::gs::gs_compositing(),
+            Camera { order, clear_color: if band == Band::Under { ClearColorConfig::Default } else { ClearColorConfig::None }, is_active: band == Band::Under, ..default() },
+            Projection::Orthographic(OrthographicProjection { scaling_mode: ScalingMode::FixedVertical { viewport_height: 480.0 }, ..OrthographicProjection::default_2d() }),
+            Tonemapping::None,
+        ));
+    }
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     // A tool's start: `SSX3_FE_AT=39` enters the front end at that state
@@ -361,9 +385,49 @@ fn leave(mut commands: Commands, fe: Option<ResMut<Fe>>, cameras: Query<Entity, 
 
 /// The 640 × 480 space over the display the options' screen mode is for
 /// (`crate::screen::fit_2d`): a change in Options → Game shows at once.
-fn fit(frame: Res<crate::present::Frame>, screen: Res<crate::screen::Screen>, mut cameras: Query<(&mut Camera, &mut Projection), With<FeCamera>>) {
-    for (mut c, mut p) in &mut cameras {
+///
+/// The rider views draw into the frame in their layer's bucket
+/// (`femodule_draw`: the views, then `ui_engine_draw`): with a view drawn
+/// the 2D camera under them keeps the items below that layer and the one
+/// over them the rest (each item sits at its layer's depth, `crate::canvas`,
+/// so the split is the planes'), and the views' camera takes the display's
+/// place as the screens do.
+#[allow(clippy::type_complexity)]
+fn fit(
+    frame: Res<crate::present::Frame>,
+    screen: Res<crate::screen::Screen>,
+    bucket: Res<crate::rider_view::ViewBucket>,
+    mut cameras: Query<(&mut Camera, &mut Projection, &GlobalTransform, &Band), (With<FeCamera>, Without<crate::rider_view::ViewCamera>)>,
+    mut views: Query<&mut Camera, With<crate::rider_view::ViewCamera>>,
+) {
+    /// The 2D cameras' reach either side of them (`default_2d`'s planes).
+    const REACH: f32 = 1000.0;
+    for (mut c, mut p, at, &band) in &mut cameras {
         crate::screen::fit_2d(&frame, &screen.display, &mut c, &mut p);
+        let on = band == Band::Under || bucket.0.is_some();
+        if c.is_active != on {
+            c.is_active = on;
+        }
+        // An item at layer L lies at L + its order × 1e-5 (`Canvas::draw`):
+        // a layer's items from just under L to just under L + 1. The
+        // planes take the depths from the camera.
+        let z = at.translation().z;
+        let edge = |l: i32| z - (l as f32 - 5e-6);
+        let (near, far) = match (bucket.0, band) {
+            (None, _) => (-REACH, REACH),
+            (Some(l), Band::Under) => (edge(l), z + REACH),
+            (Some(l), Band::Bucket) => (edge(l + 1), edge(l)),
+            (Some(l), Band::Over) => (z - REACH, edge(l + 1)),
+        };
+        let differs = matches!(&*p, Projection::Orthographic(o) if o.near != near || o.far != far);
+        if differs && let Projection::Orthographic(o) = &mut *p {
+            o.near = near;
+            o.far = far;
+        }
+    }
+    for mut c in &mut views {
+        let (at, size) = screen.display.picture(frame.at, frame.rect.max(UVec2::ONE));
+        crate::screen::set_viewport(&mut c, Some(bevy::camera::Viewport { physical_position: at, physical_size: size, ..default() }));
     }
 }
 
