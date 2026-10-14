@@ -78,6 +78,11 @@ pub enum Event {
     /// the view slot its camera doesn't use, radius 45,000 (gp−0x5178;
     /// `zones_view_set`).
     StreamStart,
+    /// States 1's and 10's leave (`gamestate_setup_leave` `0x234628`,
+    /// `gamestate_start_leave` `0x235740`): with one view, the view slot
+    /// its camera doesn't use turned off (the zone manager's `+0x240`), the
+    /// one [`Event::StreamArrival`] and [`Event::StreamStart`] turn on.
+    OtherViewOff,
     /// State 11's phase 1: the relocation over (`+0x1C8` cleared) and the
     /// event loaded (`section_load_event(…, event, 7)`: activated).
     LoadEvent,
@@ -1130,6 +1135,10 @@ impl Flow {
             // `gamestate_retry_leave` (`0x235DF8`): the loading text's bit
             // 3 cleared.
             13 => self.loadtext.hide(3),
+            // `gamestate_setup_leave` and `gamestate_start_leave`: with one
+            // view, the other slot's stream view off (their other parts
+            // are the race's).
+            1 | 10 => self.events.push(Event::OtherViewOff),
             _ => {}
         }
     }

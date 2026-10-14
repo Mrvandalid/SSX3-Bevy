@@ -1070,7 +1070,7 @@ pub fn tick(
             }
             // The event change's others (`in_place`); none without a ride
             // to change.
-            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart => {}
+            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart => {}
             // The transport's calls on the music (`music_set_next_event`,
             // `music_game_event(20, 1)`), made in its next tick.
             ssx3_hud::flow::Event::MusicNextEvent(event) => {
@@ -1971,6 +1971,13 @@ fn in_place(
             let cache = &mut stream.streaming.cache;
             cache.views[ARRIVAL_VIEW].on = true;
             cache.view_set(ARRIVAL_VIEW, ARRIVAL_RADIUS, at);
+            true
+        }
+        // States 1's and 10's leave: with one view, the other slot's off.
+        Event::OtherViewOff => {
+            if ride.second.is_none() {
+                stream.streaming.cache.views[ARRIVAL_VIEW].on = false;
+            }
             true
         }
         // State 13's phase 1: the view at the player's start point
