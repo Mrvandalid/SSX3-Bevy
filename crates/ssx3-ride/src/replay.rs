@@ -1674,6 +1674,10 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
     let (dv, dp, dn) = (d(b.vel, s.vel), d(b.pos, s.pos), d(normal, s.normal));
     if dv != [0; 3] || dp != [0; 3] || dn != [0; 3] {
         println!("ULPS {tick} state {} mode {} vel {dv:?} pos {dp:?} normal {dn:?}", s.state, s.mode);
+        if std::env::var_os("ULPS_VALUES").is_some() {
+            println!("     port vel {:?} normal {:?} height {:?} game vel {:?} normal {:?} height {:?}", b.vel, normal, b.height, s.vel, s.normal, s.height);
+            println!("     port lean {:?} {:?} brake {:?} crouch {:?} game lean {:?} {:?} brake {:?} {:?} crouch {:?} {:?}", b.lean.value, b.lean.target, b.brake.value, b.crouch.value, s.lean, s.hidden.lean, s.brake, s.hidden.brake, s.crouch, s.hidden.crouch);
+        }
     }
     let (df, du) = (d(b.heading, s.fwd), d(b.up, s.up));
     let dg = s.hidden.ground.map(|[f, sd]| (d(b.ground_fwd, Vec3::from(f)), d(b.ground_side, Vec3::from(sd))));

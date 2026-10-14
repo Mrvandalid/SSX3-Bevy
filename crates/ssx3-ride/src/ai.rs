@@ -377,6 +377,10 @@ pub struct Brain {
     nearest: Vec3,
     pub lateral: f32,
     pub target: Vec3,
+    /// The target as the path update copied it before choosing again
+    /// (`+0x4B0`, `0x1125A8`), which the steering aims read (`0x100610`):
+    /// on a tick that changes the path, the old path's.
+    aim_target: Vec3,
     /// The jump approached (strategy "jump"), if any; otherwise it cruises.
     jump: Option<Jump>,
     /// The last jump event found's start and end points (`+0xE50`,
@@ -566,6 +570,7 @@ impl Brain {
             nearest: board.pos,
             lateral: 0.0,
             target: board.pos,
+            aim_target: board.pos,
             jump: None,
             jump_points: (Vec3::ZERO, Vec3::ZERO),
             hold_to_end: false,
@@ -625,6 +630,7 @@ impl Brain {
             nearest: fresh.nearest,
             lateral: fresh.lateral,
             target: fresh.target,
+            aim_target: fresh.aim_target,
             frame: fresh.frame,
             tick: fresh.tick,
             past_finish: fresh.past_finish,
@@ -710,6 +716,7 @@ impl Brain {
     fn follow(&mut self, paths: &[AiPath], board: &Board) {
         self.s_prev = self.s;
         self.project(paths, board.pos);
+        self.aim_target = self.target;
         let p = &paths[self.path];
         // The game's path update runs after the physics, so on the last
         // step's tick.
@@ -721,6 +728,12 @@ impl Brain {
         } else if p.junction_in(self.s_prev, self.s) {
             self.choose(paths, board, None);
         }
+    }
+
+    /// `0x100610`: the steering's target (`+0x4B0`) pulled a tenth of the
+    /// way back to the path (the nearest point less the place).
+    fn aim(&self, board: &Board) -> Vec3 {
+        self.aim_target + (self.nearest - board.pos) * 0.1
     }
 
     /// `ai_steer` (`0x100348`): the stick toward `point`, from the angle to
@@ -809,7 +822,7 @@ impl Brain {
     /// into `CruiseTurn` ((int)(−steer × 31)): [`Brain::steer`] negated, as
     /// det-d's rider 2 shows (463–465, its fall leaning on into the turn).
     pub fn fall_steer(&self, board: &Board) -> f32 {
-        -Self::steer(board, self.target + (self.nearest - board.pos) * 0.1)
+        -Self::steer(board, self.aim(board))
     }
 
     /// Off a lip without a jump event (`ai_fall`, `0x10B590`, state 4): no
@@ -1044,7 +1057,7 @@ impl Brain {
         }
         let speed = board.speed();
         // `0x100610`: the target, pulled a tenth of the way back to the path.
-        let aim = self.target + (self.nearest - board.pos) * 0.1;
+        let aim = self.aim(board);
         if board.press != 0 {
             // A board press (state 1, `ai_press`, `0x10AD78`): it steers to
             // the target and, while a side event lies 50 cm ahead, holds the
@@ -1213,7 +1226,7 @@ impl Brain {
         // Against the path's direction at the rider (`+0x4CC`).
         let off = wrap(bearing(r.pos - board.pos) - bearing(self.target - self.nearest));
         let dist = r.pos.distance(board.pos);
-        let aim = self.target + (self.nearest - board.pos) * 0.1;
+        let aim = self.aim(board);
         if !revenge {
             if off.abs() > std::f32::consts::FRAC_PI_2 {
                 input.steer = Self::steer(board, aim);
@@ -1226,7 +1239,7 @@ impl Brain {
                         if r.path == Some(self.path) {
                             self.choose(paths, board, None);
                         }
-                        input.steer = Self::steer(board, self.target + (self.nearest - board.pos) * 0.1);
+                        input.steer = Self::steer(board, self.aim(board));
                         self.tuck(input, speed);
                     } else {
                         input.steer = 0.0;
