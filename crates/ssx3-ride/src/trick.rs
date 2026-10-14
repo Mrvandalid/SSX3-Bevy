@@ -250,10 +250,11 @@ pub fn grab_markers(grab: usize, kind: GrabKind, character: usize, level: u8, ra
     Some((f32::from(c.markers[1]) / 30.0 / rate, f32::from(c.markers[2]) / 30.0 / rate))
 }
 
-/// A grab anim's playback rate (`rider_trick_anim_rate`, `0x120038`): 1 +
-/// 0.29988 × the rider's tricks stat (`0x149690`).
+/// A grab anim's playback rate (`rider_trick_anim_rate`, `0x120038`): the
+/// rider's tricks stat (`0x149690`) × 0.29988325 (`gp−0x7960`) + 1, by
+/// `mul.s` and `add.s`.
 pub fn grab_rate(stats: &crate::stats::Stats) -> f32 {
-    1.0 + 0.29988 * stats.tricks()
+    crate::fpu::fadd(crate::fpu::mul(stats.tricks(), 0.299_883_25), 1.0)
 }
 
 /// How long the air state's exit, a stall's start and an Uber grind's
@@ -1366,7 +1367,7 @@ impl Tricks {
         let prewind = self.prewind.release();
         self.rotation.restart(prewind);
         self.rotation.stats = board.stats;
-        let rate = if prewind == [0.0; 2] { board.anim_rate } else { (1.0 + 0.50025916 * board.stats.spin()) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
+        let rate = if prewind == [0.0; 2] { board.anim_rate } else { air::spin_anim_rate(board.stats.spin(), self.rotation.rate) };
         let id = self.press.map_or_else(|| air::takeoff_anim(prewind, board.stance(), board.grind_stance()), |p| p.anim);
         // The grind stance has had its say: off a rail's crouch
         // (`state_crouch_input`, `0x12EA20`) across it the controller's

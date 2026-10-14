@@ -544,8 +544,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("    sub-clips game [{}] port {:?} anim lean {:.3} game {:.3}", g.join(", "), p, race.racers[0].anim.inputs.anim, row.hidden.lean_anim.map_or(f32::NAN, |l| l[0]));
             }
             if std::env::var_os("AIR_DEBUG").is_some() && let Some(g) = row.air {
-                let p: Vec<String> = race.racers[0].tricks.rotation.recorded().iter().map(|(_, v)| format!("{v:.3}")).collect();
-                let gs: Vec<String> = g.iter().map(|v| format!("{v:.3}")).collect();
+                let p: Vec<String> = race.racers[0].tricks.rotation.recorded().iter().map(|(_, v)| format!("{v:?}")).collect();
+                let gs: Vec<String> = g.iter().map(|v| format!("{v:?}")).collect();
                 println!("    AIR game [{}]
         port [{}] trick_boost {} speed_boost {}", gs.join(" "), p.join(" "), b.trick_boost, b.speed_boost);
             }
@@ -660,6 +660,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let (d, anim) = (b.pos - o.seen.pos, b.crash.map(|c| c.anim));
                 let drawn = ssx3_ride::crash::Axes::drawn(b.rail_model_heading(), b.up, b.drawn[0], b.drawn[1], b.drawn_share).up;
                 println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.6} game fwd {:.6} line {:.6?}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd, b.line_dir);
+                if std::env::var_os("INSTBITS").is_some() {
+                    println!("    other {}: exact drawn {:?} share {:?} rates {:?} game {:?} pitch {:?} game {:?} lean {:?} brake {:?} posed drawn up {:?}", k + 1, b.drawn, b.drawn_share, race.racers[k + 1].tricks.rotation.rate, o.seen.hidden.ground_spin, b.pitch, o.seen.hidden.pitch, b.lean.value, b.brake.value, b.drawn_up);
+                }
                 let x = &race.racers[k + 1];
                 println!("    other {}: air anim port {:?} (layer 2 clip {} at {:.4}) game anim {:?}; hips from the place port {:.2?} game {:.2?}", k + 1, x.tricks.air_anim.map(|a| a.id), x.anim.clips.current.clip, x.anim.clips.current.time, o.seen.anim, b.hips.map(|h| h.0 + b.pos - b.posed_at), o.hips.map(|h| h - o.seen.pos));
                 println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {} finish {:?} finished {:?} reset {} stall {} wobble {}", k + 1, b.riding_state,racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.crouch_air, b.press, b.finish.is_some(), race.racers[k + 1].finished, b.reset.is_some(), b.stall.is_some(), b.wobble.is_some());
@@ -687,16 +690,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // (its layers, `det-e.csv` on): layer clip time weight.
                 if o.layers.iter().flatten().any(Option::is_some) && let Some(lib) = race.anims.as_ref() {
                     let bank = lib.bank();
-                    let port: Vec<String> = race.racers[k + 1].anim.insts(lib, &bank).iter().map(|x| format!("{} {} {:.4} {:.3}", x.layer, x.clip, x.time, x.weight)).collect();
+                    let port: Vec<(u8, usize, f32, f32)> = race.racers[k + 1].anim.insts(lib, &bank).iter().map(|x| (x.layer, x.clip, x.time, x.weight)).collect();
                     let mut game = Vec::new();
                     for (l, layer) in o.layers.iter().enumerate() {
                         for inst in layer.iter().flatten() {
                             for sc in inst.clips.iter().filter(|c| c.4) {
-                                game.push(format!("{} {} {:.4} {:.3}", 3 - l, sc.0, sc.1, ssx3_ride::fpu::mul(inst.fade[0], sc.3)));
+                                game.push((3 - l as u8, sc.0 as usize, sc.1, ssx3_ride::fpu::mul(inst.fade[0], sc.3)));
                             }
                         }
                     }
-                    println!("    other {}: insts port [{}] game [{}]", k + 1, port.join(", "), game.join(", "));
+                    // Bit for bit, those the blender keeps (0.03 and over).
+                    let kept = |v: &[(u8, usize, f32, f32)]| v.iter().filter(|x| x.3 >= 0.03).map(|x| (x.0, x.1, x.2.to_bits(), x.3.to_bits())).collect::<Vec<_>>();
+                    let show = |v: &[(u8, usize, f32, f32)]| v.iter().map(|x| if std::env::var_os("INSTBITS").is_some() { format!("{} {} {:e} {:e}", x.0, x.1, x.2, x.3) } else { format!("{} {} {:.4} {:.3}", x.0, x.1, x.2, x.3) }).collect::<Vec<_>>().join(", ");
+                    println!("    other {}: insts {} port [{}] game [{}]", k + 1, if kept(&port) == kept(&game) { "same" } else { "apart" }, show(&port), show(&game));
                 }
                 if std::env::var_os("FULL").is_some() {
                     println!("    other {}: full pos port {:?} game {:?} vel port {:?} game {:?} normal port {:?} game {:?} height port {:?} game {:?}", k + 1, b.pos, o.seen.pos, b.vel, o.seen.vel, b.normal, o.seen.normal, b.height, o.seen.height);

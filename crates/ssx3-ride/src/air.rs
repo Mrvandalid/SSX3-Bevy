@@ -23,6 +23,11 @@ const FLIP_SPEED: f32 = 2.9997745;
 const SPIN_SLOWING: f32 = 0.79995173;
 const FLIP_SLOWING: f32 = 0.6399228;
 const SLOWEST: f32 = 2.9995594;
+/// A rotation's steps as the file holds them (`gp−0x734C`, `gp−0x7344`,
+/// `gp−0x74E4` …): π and 2π each a float above (0x40490FDC, 0x40C90FDC),
+/// which the targets add up.
+const HALF_TURN: f32 = f32::from_bits(0x4049_0FDC);
+const TURN: f32 = f32::from_bits(0x40C9_0FDC);
 /// From the takeoff (`0x133128`): the prewind's size × this, at least
 /// [`SPIN_SPEED`]; a flip turns at two thirds of it.
 const PREWIND_SPEED: f32 = 7.000385;
@@ -278,17 +283,18 @@ impl Rotation {
     /// `air_diagonal_share` (`0x135180`): from the rates, clamp(|(spin,
     /// flip)| × 0.1428493 − 0.3, 0, 0.7) × 1.4285715 × (1 − |atan2(|flip|,
     /// |spin|) − 45°| / 45°): 1 for a fast rotation along the diagonal. In
-    /// the EE's arithmetic (the length by `sqrt.s`).
+    /// the EE's arithmetic (the length by `sqrt.s`), op by op (`0x135180`).
     fn diagonal_share(&self) -> f32 {
         use crate::fpu::{fadd, fdiv, fsqrt, fsub, mul};
         let [s, f] = self.rate;
         let len = mul(fsqrt(fadd(mul(s, s), mul(f, f))), 0.142_849_3);
         let over = fsub(len, 0.3);
         let size = if 0.0 <= over { over.min(0.7) } else { 0.0 };
-        let off = fdiv(fsub(crate::fpu::atan2(f.abs(), s.abs()), FRAC_PI_4).abs(), FRAC_PI_4);
-        // The trace matches 1 - off without the add unit's operand cut
-        // (det-d tick 2332); the game's sub.s here takes 1.0 exactly.
-        mul(mul(size, 1.428_571_5), crate::fpu::sub(1.0, off))
+        // The eighth turn is the file's 0.78539824 (`gp−0x7364`), a float
+        // above π/4 rounded.
+        const EIGHTH: f32 = 0.785_398_24;
+        let off = fdiv(fsub(crate::fpu::atan2(f.abs(), s.abs()), EIGHTH).abs(), EIGHTH);
+        mul(mul(size, 1.428_571_5), fsub(1.0, off))
     }
 
     /// Each pose in the air (`air_apply_rotation`): the share moves toward
@@ -340,9 +346,10 @@ impl Rotation {
     }
 
     /// A new rotation (`0x135B30`): a half turn of spin and a whole flip in
-    /// the directions given, from wherever the adjustment had turned the rider.
+    /// the directions given, from wherever the adjustment had turned the
+    /// rider (the angle and the turn each `add.s` the adjustment).
     fn start(&mut self, direction: [f32; 2]) {
-        for (i, step) in [(0, PI), (1, TAU)] {
+        for (i, step) in [(0, HALF_TURN), (1, TURN)] {
             self.target[i] = if direction[i] > 0.0 {
                 step
             } else if direction[i] < 0.0 {
@@ -350,8 +357,8 @@ impl Rotation {
             } else {
                 0.0
             };
-            self.angle[i] += self.adjust[i];
-            self.turned[i] += self.adjust[i];
+            self.angle[i] = crate::fpu::fadd(self.angle[i], self.adjust[i]);
+            self.turned[i] = crate::fpu::fadd(self.turned[i], self.adjust[i]);
             self.adjust[i] = 0.0;
         }
     }
@@ -416,7 +423,7 @@ impl Rotation {
                     if self.angle == [0.0; 2] {
                         self.phase = Phase::Idle;
                     }
-                } else if (self.angle[0] - self.target[0]).abs() >= PI - STARTED || (self.angle[1] - self.target[1]).abs() >= TAU - STARTED {
+                } else if !(crate::fpu::fsub(self.angle[0], self.target[0]).abs() < crate::fpu::fsub(HALF_TURN, STARTED) && crate::fpu::fsub(self.angle[1], self.target[1]).abs() < crate::fpu::fsub(TURN, STARTED)) {
                     // Let go before it really started: it turns back.
                     if input == [0.0; 2] {
                         self.target = [0.0; 2];
@@ -428,11 +435,13 @@ impl Rotation {
             Phase::Turning if input == [0.0; 2] => {
                 // Let go: on to the target, or, once let go a while, to the
                 // nearest whole step ahead within 45°.
-                self.idle = crate::fpu::add(self.idle, dt);
+                // In the EE's arithmetic (`0x13386C`–`0x133948`).
+                use crate::fpu::{fadd, fsub};
+                self.idle = fadd(self.idle, dt);
                 let mut nearest = self.target;
-                for (i, step) in [(0, PI), (1, TAU)] {
-                    if (nearest[i] - self.angle[i]).abs() > step {
-                        nearest[i] += if nearest[i] < 0.0 { step } else { -step };
+                for (i, step) in [(0, HALF_TURN), (1, TURN)] {
+                    if step < fsub(nearest[i], self.angle[i]).abs() {
+                        nearest[i] = if nearest[i] < 0.0 { fadd(nearest[i], step) } else { fsub(nearest[i], step) };
                     }
                 }
                 let within = if self.idle > SETTLE_AFTER {
@@ -441,7 +450,7 @@ impl Rotation {
                 } else {
                     0.0
                 };
-                if (nearest[0] - self.angle[0]).abs() <= within && (nearest[1] - self.angle[1]).abs() <= within {
+                if fsub(nearest[0], self.angle[0]).abs() <= within && fsub(nearest[1], self.angle[1]).abs() <= within {
                     self.phase = Phase::Settling;
                 }
             }
@@ -452,18 +461,24 @@ impl Rotation {
                 for (held, d) in self.held.iter_mut().zip(input) {
                     *held = if d == 0.0 { 0.0 } else { crate::fpu::add(*held, dt) };
                 }
-                for (i, step, slowing) in [(0, PI, SPIN_SLOWING), (1, TAU, FLIP_SLOWING)] {
+                // In the EE's arithmetic (`0x1339AC`–`0x133B54`).
+                use crate::fpu::{fadd, fsub, mul};
+                for (i, step, slowing) in [(0, HALF_TURN, SPIN_SLOWING), (1, TURN, FLIP_SLOWING)] {
                     let t = self.target[i];
                     let after = if t == 0.0 { ADD_AFTER } else { 0.0 };
-                    if (self.angle[i] - t).abs() <= FRAC_PI_4 && self.held[i] > after {
-                        self.target[i] = if t != 0.0 {
-                            t + step.copysign(t)
-                        } else {
+                    if fsub(self.angle[i], t).abs() <= FRAC_PI_4 && self.held[i] > after {
+                        self.target[i] = if t == 0.0 {
                             self.extended = true;
-                            if input[i] >= 0.0 { step } else { -step }
+                            if input[i] < 0.0 { -step } else { step }
+                        } else if t < 0.0 {
+                            fsub(t, step)
+                        } else {
+                            fadd(t, step)
                         };
-                        if self.target[i].abs() > TAU {
-                            self.speed[i] = (self.speed[i] * slowing).max(SLOWEST);
+                        // Past a whole turn (`gp+0x1C34`, `+0x1C38`, set at
+                        // run time; a target of the file's 2π isn't past it).
+                        if self.target[i].abs() > TURN {
+                            self.speed[i] = mul(self.speed[i], slowing).max(SLOWEST);
                         }
                     }
                 }
@@ -635,7 +650,6 @@ impl Rotation {
         if now == Some(anim::WALL_TURN) {
             return None;
         }
-        let fast = 1.0 + 0.50025916 * self.stats.spin();
         let toward = |spin: f32, flip: f32| crate::fpu::atan2(flip, if switch { -spin } else { spin }).to_degrees();
         let (id, rate) = if self.adjust != [0.0; 2] {
             if current.is_some_and(|a| a.category() == 9) {
@@ -644,7 +658,7 @@ impl Rotation {
             (octant(toward(self.shares[0].value, self.shares[1].value), [0x129, 0x12A, 0x12B, 0x12C, 0x130, 0x12F, 0x12E, 0x12D]), None)
         } else if self.before == Phase::Idle && matches!(self.phase, Phase::Starting | Phase::Turning) {
             let id = octant(toward(self.input[0], self.input[1]), [0x10E, 0x112, 0x110, 0x111, 0x114, 0x10F, 0x113, 0x10D]);
-            (id, Some(fast * self.rate[0].max(self.rate[1]) / 7.0))
+            (id, Some(spin_anim_rate(self.stats.spin(), self.rate)))
         } else if self.phase == Phase::Starting && self.target == [0.0; 2] {
             (anim::IDLE, None)
         } else if self.phase == Phase::Turning {
@@ -679,16 +693,24 @@ impl Rotation {
             if now == Some(id) {
                 return None;
             }
+            // Op by op (`0x134A6C`–`0x134B78`): x = |angle − target| ×
+            // 0.15915492, the time |angle − target| ÷ max(x × far + (1 − x)
+            // × near, speed); the longer, halved while the trick boost runs
+            // (`+0x2EC`), × 1 ÷ (stat × 0.50025916 + 1).
+            use crate::fpu::{fadd as add, fdiv as div, fsub as sub, mul};
             let time = |i: usize| {
-                let left = (self.angle[i] - self.target[i]).abs();
-                let x = left / TAU;
-                left / self.speed[i].max(x * FINISH_FAR + (1.0 - x) * FINISH_NEAR)
+                let left = sub(self.angle[i], self.target[i]).abs();
+                let x = mul(left, 0.159_154_92);
+                div(left, add(mul(x, FINISH_FAR), mul(sub(1.0, x), FINISH_NEAR)).max(self.speed[i]))
             };
-            // Halved while the trick boost runs (`+0x2EC`).
-            let boost = if self.boosted { 0.500_062_47 } else { 1.0 };
-            let t = time(0).max(time(1)) / fast * boost;
+            let (spin, flip) = (time(0), time(1));
+            let mut t = if spin < flip { flip } else { spin };
+            if self.boosted {
+                t = mul(t, 0.500_062_47);
+            }
+            let t = mul(t, div(1.0, add(mul(self.stats.spin(), 0.500_259_16), 1.0)));
             let length = air_clip(id).map_or(0.0, |c| c.length());
-            (id, Some(if t > 0.001 { (length / t).min(2.0) } else { 2.0 }))
+            (id, Some(if 0.001 < t { div(length, t) } else { 2.0 }.min(2.0)))
         } else {
             let left = landing_in?;
             let length = air_clip(anim::LANDING).map_or(0.0, |c| c.length());
@@ -1014,11 +1036,33 @@ pub fn crouch_clip(prewind: [f32; 2], switch: bool, grind: u8) -> (usize, Option
         [0xFA, 0xFA, 0xFA, 0x108, 0x103],
         [0xF6, 0xFE, 0xFE, 0x108, 0x103],
     ];
-    const FRAMES: [u16; 23] = [41, 11, 10, 11, 12, 11, 11, 12, 11, 10, 10, 10, 11, 31, 9, 9, 9, 9, 30, 10, 10, 10, 10];
     let group = prewind_group(prewind, switch);
     let k = usize::from(CROUCHES[group][usize::from(grind.min(4))] - 0xF5);
-    let size = prewind[0].abs().max(prewind[1].abs());
-    (73 + k, (group > 0).then(|| size * f32::from(FRAMES[k] - 1) / 30.0))
+    (73 + k, (group > 0).then(|| prewind_time(73 + k, prewind)))
+}
+
+/// The anim rate of a spin's start or takeoff (`state_air_enter`,
+/// `0x13329C`; `state_air_input`, `0x13470C`): (stat × 0.50025916 + 1) ×
+/// the faster of the rotation's rates (`+0x2DC`, `+0x2E0`) × 0.1428493, by
+/// `mul.s`/`add.s` in that order.
+pub fn spin_anim_rate(stat: f32, rate: [f32; 2]) -> f32 {
+    use crate::fpu::{fadd, mul};
+    mul(mul(fadd(mul(stat, 0.500_259_16), 1.0), rate[1].max(rate[0])), 0.142_849_3)
+}
+
+/// A crouch's prewind pose's time (`anim_kind_prewind`, `0x104358`, update
+/// kind 7): the prewind's size × the clip's length (its sub-clip's `+0x10`,
+/// the frames less one × 1/30, as `anim::clip_length`); clips 73–95.
+pub fn prewind_time(clip: usize, prewind: [f32; 2]) -> f32 {
+    const FRAMES: [u16; 23] = [41, 11, 10, 11, 12, 11, 11, 12, 11, 10, 10, 10, 11, 31, 9, 9, 9, 9, 30, 10, 10, 10, 10];
+    let length = crate::fpu::mul(f32::from(FRAMES[clip - 73] - 1), crate::anim::FRAME_TIME);
+    crate::fpu::mul(prewind_size(prewind), length)
+}
+
+/// The prewind's size: the larger of its two values' sizes (`0x104378`).
+pub fn prewind_size(prewind: [f32; 2]) -> f32 {
+    let (a, b) = (prewind[1].abs(), prewind[0].abs());
+    if a < b { b } else { a }
 }
 
 /// The prewind (`Rider+0x2A4`, `+0x2B0`): while crouching, the D-pad's

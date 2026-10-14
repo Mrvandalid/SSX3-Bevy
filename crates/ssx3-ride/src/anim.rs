@@ -969,6 +969,9 @@ impl Clips {
             let step = crate::fpu::mul(f.playing.rate, dt_step);
             if let Some((clip, time, second)) = f.playing.driven.and_then(|key| crate::air::AirPlay::advance_fading(key, f.playing.clip, f.playing.time, f.playing.second, step, lean.air_tilt)) {
                 (f.playing.clip, f.playing.time, f.playing.second) = (clip, time, second);
+            } else if f.playing.driven.is_some_and(|key| key >> 16 == 0x2) {
+                // A crouch's prewind pose fading out: its update kind 7
+                // still holds it at the prewind ([`pick`] sets it).
             } else if let Some(looping) = f.playing.driven.and_then(plain_driven) {
                 // Fading, its owner gone: the instance plays on by its
                 // own update kind, one clip by the step.
@@ -1163,7 +1166,8 @@ pub fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
 /// game's instance goes on by its kind, from the step (`anim_track_advance`
 /// at its own rate). The other driven owners' kinds read the rider (the
 /// press's blends, the prewind's hold, the gate's rock, the grabs' starts
-/// and holds) and stay as they were left.
+/// and holds) and stay as they were left, but the crouch's prewind pose,
+/// which kind 7 holds at the prewind as the rider has it ([`pick`]).
 fn plain_driven(key: u32) -> Option<bool> {
     match key >> 16 {
         0x3 => crate::crash::clip(key as u16).map(|c| c.looping),
@@ -2056,6 +2060,12 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             *body = crate::lean::approach(*body, *body_target, 100.0 * dt);
         }
         {
+            // A crouch's prewind pose fading out under what plays now: its
+            // update kind 7 (`anim_kind_prewind`, `0x104358`) still holds
+            // it at the prewind as the rider has it, as the one playing.
+            for f in c.fading.iter_mut().filter(|f| f.playing.driven.is_some_and(|key| key >> 16 == 0x2)) {
+                f.playing.time = crate::air::prewind_time(f.playing.clip, tricks.prewind.value);
+            }
             *inputs = Inputs {
                 tilt: b.lean.value,
                 air_tilt: tricks.rotation.tilt(),
