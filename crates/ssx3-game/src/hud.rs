@@ -985,7 +985,7 @@ pub fn tick(
             // The replay ended before what the flow did after asking for it
             // (`replay_race_end`, then state 13: the loop's return frame
             // restored, then the race reset and the state entered).
-            ssx3_hud::flow::Event::ReplayEnd => crate::game_replay::race_end(replay.as_deref_mut(), &mut ride, scripts.as_deref_mut(), hud, music.as_deref_mut()),
+            ssx3_hud::flow::Event::ReplayEnd => crate::game_replay::race_end(replay.as_deref_mut(), &mut ride, scripts.as_deref_mut(), hud, music.as_deref_mut(), &mut career),
             ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons => hud.replay_events.push(e),
             // The race's save screens' work: a replay saved by the replay
             // (`crate::game_replay`), the rest on the card at once.

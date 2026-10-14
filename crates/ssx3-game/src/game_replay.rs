@@ -45,6 +45,9 @@ pub(crate) struct Snapshot {
     was_resetting: bool,
     /// The GameModule's states (`gamemodule_save_state`, `0x231338`).
     flow: Option<ssx3_hud::flow::States>,
+    /// The back end (`be_save`): the Mission interface's part of profile
+    /// 0's record of rider 0's character (`crate::save::Career::mission_save`).
+    back_end: Option<Vec<u8>>,
 }
 
 /// The race's replay, and the replay buttons pressed since the last tick.
@@ -143,12 +146,23 @@ struct Game<'a> {
     sounds: Vec<u32>,
     /// The replay's music started (true) or stopped, in order.
     music: Vec<bool>,
+    /// The career (the back end) and the player's name its profile goes by.
+    career: Option<(&'a mut crate::save::Career, String)>,
+}
+
+impl Game<'_> {
+    /// Rider 0's character, whose record the Mission interface saves.
+    fn character(&self) -> usize {
+        self.ride.race.racers.first().map_or(0, |r| r.board.character)
+    }
 }
 
 impl Host<Snapshot> for Game<'_> {
     fn save(&mut self) -> Snapshot {
+        let c = self.character();
+        let back_end = self.career.as_mut().and_then(|(career, name)| career.mission_save(name, c));
         let r = &*self.ride;
-        Snapshot { race: r.race.clone(), world: r.world.dynamics(), scripts: self.scripts.as_ref().map(|s| s.scripts.saved()), begun: r.begun, transition: r.transition, was_resetting: r.was_resetting, flow: self.flow.as_ref().map(|f| f.states()) }
+        Snapshot { race: r.race.clone(), world: r.world.dynamics(), scripts: self.scripts.as_ref().map(|s| s.scripts.saved()), begun: r.begun, transition: r.transition, was_resetting: r.was_resetting, flow: self.flow.as_ref().map(|f| f.states()), back_end }
     }
 
     fn restore(&mut self, s: &Snapshot) {
@@ -161,6 +175,10 @@ impl Host<Snapshot> for Game<'_> {
         (r.begun, r.transition, r.was_resetting) = (s.begun, s.transition, s.was_resetting);
         if let (Some(f), Some(st)) = (self.flow.as_deref_mut(), s.flow.as_ref()) {
             f.set_states(st);
+        }
+        let c = r.race.racers.first().map_or(0, |x| x.board.character);
+        if let (Some((career, name)), Some(b)) = (self.career.as_mut(), s.back_end.as_ref()) {
+            career.mission_load(name, c, b);
         }
         // Drawn from where it now is, not moved there between steps.
         r.prev = r.race.racers.iter().map(|x| x.board.clone()).collect();
@@ -266,7 +284,7 @@ fn buttons(k: &Keys) -> Buttons {
 /// game-state word holds the world (the pause menu, the replay menu's
 /// popup); the finish's request (`replay_finish` from the finish state's
 /// entry, `0x26F778`) first. Then the replay menu's view of it.
-pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, watch: Option<ResMut<Watch>>, mut music: Option<ResMut<crate::race_music::RaceMusic>>) {
+pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, watch: Option<ResMut<Watch>>, (mut music, career): (Option<ResMut<crate::race_music::RaceMusic>>, Option<ResMut<crate::save::Career>>)) {
     let (Some(mut replay), Some(mut ride), Some(mut hud)) = (replay, ride, hud) else { return };
     if trace.is_some() {
         return;
@@ -286,7 +304,8 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
         replay.replay.finish();
     }
     let hud = &mut *hud;
-    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new() };
+    let name = hud.player_name();
+    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new(), career: career.map(|c| (c.into_inner(), name)) };
     replay.replay.tick(&mut game, buttons(&keys));
     // The recording's first frame just taken: a saved replay takes over.
     if let Some(w) = watch.as_mut()
@@ -324,10 +343,11 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
 /// the flow made after it: the loop's return frame restored before the race
 /// is reset, as the game's order has it. The flow's own states stay those it
 /// went on to (the state entered after the end).
-pub(crate) fn race_end(replay: Option<&mut GameReplay>, ride: &mut crate::ride::Ride, scripts: Option<&mut crate::world::WorldScripts>, hud: &mut crate::hud::GameHud, music: Option<&mut crate::race_music::RaceMusic>) {
+pub(crate) fn race_end(replay: Option<&mut GameReplay>, ride: &mut crate::ride::Ride, scripts: Option<&mut crate::world::WorldScripts>, hud: &mut crate::hud::GameHud, music: Option<&mut crate::race_music::RaceMusic>, career: &mut crate::save::Career) {
     let Some(replay) = replay else { return };
     let states = hud.flow.states();
-    let mut game = Game { ride, scripts, flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new() };
+    let name = hud.player_name();
+    let mut game = Game { ride, scripts, flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new(), career: Some((career, name)) };
     replay.replay.race_end(&mut game);
     let (sounds, calls) = (game.sounds, game.music);
     hud.flow.set_states(&states);
@@ -357,7 +377,8 @@ pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crat
     let (Some(mut replay), Some(mut ride), Some(mut hud)) = (replay, ride, hud) else { return };
     let keys = std::mem::take(&mut replay.taken);
     let hud = &mut *hud;
-    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new() };
+    let name = hud.player_name();
+    let mut game = Game { ride: &mut ride, scripts: scripts.map(|s| s.into_inner()), flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new(), career: career.as_deref_mut().map(|c| (c, name)) };
     let r = &mut replay.replay;
     for e in std::mem::take(&mut hud.replay_events) {
         use ssx3_hud::flow::Event;
@@ -375,7 +396,7 @@ pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crat
                 r.buttons(&mut game, buttons(&keys));
             }
             Event::Card(ssx3_hud::memcard::Job::Save { slot, .. }) => {
-                if let (Some(career), Some(setup)) = (career.as_deref_mut(), setup.as_deref()) {
+                if let (Some((career, _)), Some(setup)) = (game.career.as_mut(), setup.as_deref()) {
                     save(r, game.ride, setup, career, slot);
                 }
             }

@@ -659,6 +659,24 @@ impl Career {
         Some(done)
     }
 
+    /// The back end as a replay frame keeps it (`be_save` from
+    /// `snapshot_save` `0x26D540`): of the fourteen interfaces only the
+    /// Mission and Aggression save anything (the others' `+0x1C` do
+    /// nothing), the Mission's being profile 0's record of rider 0's
+    /// character, its collectibles and challenge words; the rivalries are
+    /// the race's (`ssx3_ride::race::Race`). The profile made as a new
+    /// career's when there is none, as the collectibles make it.
+    pub fn mission_save(&mut self, name: &str, character: usize) -> Option<Vec<u8>> {
+        self.profile(name).map(|p| p.mission_record(character.min(9)))
+    }
+
+    /// A frame's back end put back (`be_load`).
+    pub fn mission_load(&mut self, name: &str, character: usize, bytes: &[u8]) {
+        if let Some(p) = self.profile(name) {
+            p.set_mission_record(character.min(9), bytes);
+        }
+    }
+
     /// The big challenges' words of `character` (`+0x118`, 88: what the
     /// back end's mission interface reads for rider 0), the profile made
     /// as a new career's when there is none (`charsave_reset`'s words).

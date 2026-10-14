@@ -28,6 +28,10 @@ pub use rewards::{Granted, RewardTables, Session};
 pub const BANK: usize = 0x9B50;
 /// A character's record in the bank.
 pub const RECORD: usize = 0xF88;
+
+/// A character record's Mission part (`mission_save`): the event records
+/// and the challenge words, `+0x004` to `+0x278`.
+pub const MISSION: std::ops::Range<usize> = 0x004..0x278;
 /// A profile save: the name (12), the bank, the slot's byte, the checksum
 /// (`0x152C18`).
 pub const PROFILE_SAVE: usize = 0x9B61;
@@ -496,6 +500,22 @@ impl Profile {
     /// collectables (`mission_collectible_found`, `0x153958`).
     pub fn collectible_masks(&self, c: usize) -> Vec<u64> {
         (0..23).map(|e| self.collectibles(c, e)).collect()
+    }
+
+    /// What the Mission interface writes of a character's record into a
+    /// replay frame (`mission_save` `0x154858`, through `be_save`): the 23
+    /// event records (0x114 bytes at `+0x004`) and the 88 challenge words
+    /// (0x160 at `+0x118`).
+    pub fn mission_record(&self, c: usize) -> Vec<u8> {
+        self.record(c)[MISSION].to_vec()
+    }
+
+    /// Those bytes read back (`mission_load` `0x154908`, `be_load`).
+    pub fn set_mission_record(&mut self, c: usize, bytes: &[u8]) {
+        if bytes.len() == MISSION.len() {
+            let at = RECORD * c;
+            self.bank[at + MISSION.start..at + MISSION.end].copy_from_slice(bytes);
+        }
     }
 
     /// A big challenge's word (`+0x118` + challenge × 4, 88 of them): bit 0
