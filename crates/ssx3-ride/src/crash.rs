@@ -195,8 +195,9 @@ pub(crate) struct Under {
     pub surface: u16,
     /// Past the finish (`Rider+0x470` running): counts as recovered.
     pub finished: bool,
-    /// The root bone's rotation in the world as the last pose had it.
-    pub root: Option<Quat>,
+    /// The hips bone's (`Rider+0x89C`, the model's root bone) place and
+    /// rotation in the world as the last pose had them.
+    pub root: Option<(Vec3, Quat)>,
     /// The board bone's place and rotation in the world as the last pose
     /// had them.
     pub board: Option<(Vec3, Quat)>,
@@ -248,10 +249,11 @@ pub struct Crash {
     /// board's launch: its velocity, spin and transform.
     pub saved_board: Option<(Vec3, Quat)>,
     pub board_launch: Option<(Vec3, Vec3, (Vec3, Quat))>,
-    /// The crash anim's share played and the root bone's rotation in the
-    /// world, saved while short of 0.95 of it (`crash_phase_anim`), which
-    /// the tumble's spin is launched from.
-    pub saved: Option<(f32, Quat)>,
+    /// The crash anim's share played (`+0x50`) and the hips bone's place
+    /// and rotation in the world (`+0x10`, `+0x20`), saved while short of
+    /// 0.95 of it (`crash_phase_anim`), which the tumble's spin is launched
+    /// from.
+    pub saved: Option<(f32, (Vec3, Quat))>,
     /// The recover difficulty (`Rider+0xB20`, the board's, set each step):
     /// which press the recover button adds.
     pub difficulty: u8,
@@ -428,7 +430,7 @@ impl Crash {
                     }
                     self.board_lost |= self.category() == 0x17;
                     self.spin = match (self.saved, root) {
-                        (Some((phase, was)), Some(q)) if phase < 1.0 => crate::fpu::vlen(turn(q, was, factor(phase))),
+                        (Some((phase, was)), Some(q)) if phase < 1.0 => crate::fpu::vlen(turn(q.1, was.1, factor(phase))),
                         _ => speed * 0.0125,
                     };
                     // `phys_tumble_launch` with the rider's own velocity:
@@ -885,7 +887,7 @@ mod tests {
             while c.phase == Phase::Crash {
                 // The board bone runs 1 cm a tick along x.
                 let board = Some((Vec3::new(step as f32, 0.0, 0.0), Quat::IDENTITY));
-                c.step(false, &Under { airborne: false, speed: 1000.0, normal: Vec3::Z, surface: 0, finished: false, root: Some(Quat::IDENTITY), board, anim_rate: controller }, &mut v, 1.0 / 60.0);
+                c.step(false, &Under { airborne: false, speed: 1000.0, normal: Vec3::Z, surface: 0, finished: false, root: Some((Vec3::ZERO, Quat::IDENTITY)), board, anim_rate: controller }, &mut v, 1.0 / 60.0);
                 step += 1;
                 assert!(step < 400);
             }

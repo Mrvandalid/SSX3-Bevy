@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use ssx3_formats::world::{World, names::Names};
 
 use crate::board::{Board, Tuning};
@@ -59,9 +59,10 @@ pub struct Seen {
 /// the root's transform (`+0x50`, saved while short of 0.95 of it), the hit
 /// flag and its velocity (`+0x54`, `+0x60`) and the recover meter
 /// (`+0x70`); the reset's (`machine+0x350`) kind not 0 (`+0x00`) and
-/// progress (`+0x04`); the finish's phase (`machine+0x360`). The other
-/// riders' columns hold the crash's phase and meter and the reset's
-/// progress only.
+/// progress (`+0x04`); the finish's phase (`machine+0x360`); and the
+/// transforms the crash anim saved (`+0x10`–`+0x4C`). The other riders'
+/// columns hold the crash's (its phase, meter, saved share, hit and
+/// transforms, from `det-f.csv` on) and the reset's progress only.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Objects {
     pub crash: Option<u32>,
@@ -71,6 +72,21 @@ pub struct Objects {
     pub reset_kind: Option<bool>,
     pub reset_progress: Option<f32>,
     pub finish: Option<u32>,
+    /// The hips' and `board_childg`'s world transforms saved in the crash
+    /// anim (`+0x10`–`+0x4C`: each a place with w 1, then a rotation x y z
+    /// w), when the trace has them (`crash_saved0`–`15`).
+    pub saved: Option<[f32; 16]>,
+}
+
+impl Objects {
+    /// The crash's saved transforms ([`Objects::saved`]): the hips' and
+    /// `board_childg`'s place and rotation, once a crash has saved them
+    /// (the places' w 1).
+    pub fn saved_transforms(&self) -> Option<((Vec3, Quat), (Vec3, Quat))> {
+        let s = self.saved.filter(|s| s[3] == 1.0)?;
+        let at = |k: usize| (Vec3::new(s[k], s[k + 1], s[k + 2]), Quat::from_xyzw(s[k + 4], s[k + 5], s[k + 6], s[k + 7]));
+        Some((at(0), at(8)))
+    }
 }
 
 /// A sub-clip of an instance: its clip (the key's high bits), time and
@@ -469,6 +485,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                 reset_kind: one("reset_kind").map(|k| k != 0.0),
                 reset_progress: one("reset_progress"),
                 finish: one("finish").map(|v| v as u32),
+                saved: (0..16).map(|k| num(&format!("{p}crash_saved{k}")).ok()).collect::<Option<Vec<_>>>().map(|v| std::array::from_fn(|k| v[k])),
             }
         };
         let mut samples = [[0.0; pad::VALUES]; 3];
@@ -1391,10 +1408,11 @@ fn take_uber_grind(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>,
 /// the crash anim (phase 0) from the share saved with the root (`+0x50`);
 /// else only if the port plays the same anim, its own time going on. On
 /// the ground in the ground tumble (phase 2), in the air in the air's (1),
-/// else as the port is (the tumble's own `+0x00` isn't recorded). What
-/// the trace lacks stays the port's: the tumble's spin (its `+0x30`), and
-/// the root's and board bone's transforms saved in the crash anim
-/// (`+0x10`–`+0x4C`), which the tumble's spin is launched from.
+/// else as the port is (the tumble's own `+0x00` isn't recorded). In the
+/// crash anim, the hips' and board bone's transforms it saved
+/// (`+0x10`–`+0x4C`) with their share (`+0x50`), which the tumble's spin is
+/// launched from, when the trace has them. What the trace lacks stays the
+/// port's: the tumble's spin (its `+0x30`).
 fn take_crash(b: &mut Board, s: &Seen, inst: Option<Instance>, begun: bool) -> bool {
     let o = &s.objects;
     let (Some(phase), Some(anim)) = (o.crash, s.anim) else { return false };
@@ -1435,6 +1453,12 @@ fn take_crash(b: &mut Board, s: &Seen, inst: Option<Instance>, begun: bool) -> b
     b.tumble_air = !grounded;
     if let Some(c) = b.crash.as_mut() {
         c.take_recorded(phase, o.recover.unwrap_or(c.recover), o.hit, time.map(|t| (anim, t)));
+        // In the crash anim, the transforms and share it saved
+        // (`crash_phase_anim`), which the tumble's spin and a lost board's
+        // launch are taken from.
+        if let (0, Some((hips, board)), Some(share)) = (phase, o.saved_transforms(), o.crash_share) {
+            (c.saved, c.saved_board) = (Some((share, hips)), Some(board));
+        }
     }
     true
 }
@@ -1451,7 +1475,8 @@ const SPHERE_BONES: [usize; 10] = [1, 5, 7, 9, 12, 14, 16, 17, 19, 20];
 /// 1 cm/s, the spring by 0.5 cm, the meter by 0.005, the stance flag, and
 /// the body (a sphere's bone over 5 cm from the game's, both from the
 /// rider's place), and the near set's rail segments (their count and ids,
-/// [`crate::rail::Rails::near_rails`]), each when the trace has it.
+/// [`crate::rail::Rails::near_rails`]), and the crash's saved transforms
+/// ([`crash_saved_apart`]), each when the trace has it.
 fn fields(race: &Race, row: &Row, rails: &crate::rail::Rails) -> Vec<&'static str> {
     let r = &race.racers[0];
     let b = &r.board;
@@ -1473,6 +1498,7 @@ fn fields(race: &Race, row: &Row, rails: &crate::rail::Rails) -> Vec<&'static st
         ("stance", row.flag.map(|f| f != b.stance())),
         ("body", b.body.filter(|_| row.bones.len() > SPHERE_BONES[9]).map(|body| SPHERE_BONES.iter().zip(body).any(|(&i, o)| (row.bones[i] - row.pos).distance(o) > 5.0))),
         ("near rails", row.near_rails.map(|g| rails.near_rails(&b.near) != Some(g))),
+        ("crash saved", crash_saved_apart(b, row.state, &row.objects)),
     ]
     .into_iter()
     .filter_map(|(name, apart)| apart.filter(|&a| a).map(|_| name))
@@ -1482,16 +1508,31 @@ fn fields(race: &Race, row: &Row, rails: &crate::rail::Rails) -> Vec<&'static st
 /// Another rider's pose parted from the game's: its posed board root by
 /// 2 cm (the lost board while it flies), and its body (any of its sphere
 /// tree's spheres over 5 cm from the game's, both from the rider's place),
-/// and its near set's rail segments, each when the trace has it.
+/// and its near set's rail segments, and its crash's saved transforms
+/// ([`crash_saved_apart`]), each when the trace has it.
 fn other_fields(b: &Board, o: &Other, rails: &crate::rail::Rails) -> Vec<&'static str> {
     [
         ("board root", o.board.zip(b.drawn_board_place()).map(|(g, p)| g.distance(p) > 2.0)),
         ("body", b.body.zip(o.tree).map(|(body, tree)| tree.iter().zip(body).any(|(g, p)| (*g - o.seen.pos).distance(p) > 5.0))),
         ("near rails", o.near_rails.map(|g| rails.near_rails(&b.near) != Some(g))),
+        ("crash saved", crash_saved_apart(b, o.seen.state, &o.seen.objects)),
     ]
     .into_iter()
     .filter_map(|(name, apart)| apart.filter(|&a| a).map(|_| name))
     .collect()
+}
+
+/// The crash's saved transforms parted from the game's, while both play
+/// the crash anim (the game's phase 0 in state 8, the port's
+/// [`crate::crash::Phase::Crash`]) and both have saved: the share by
+/// 0.001, the hips' and the board bone's places by 2 cm, their rotations
+/// by 0.01 (either sign); when the trace has them.
+fn crash_saved_apart(b: &Board, state: u32, o: &Objects) -> Option<bool> {
+    let (game, share) = (o.saved_transforms()?, o.crash_share?);
+    let c = b.crash.filter(|c| state == 8 && o.crash == Some(0) && c.phase == crate::crash::Phase::Crash)?;
+    let ((port_share, hips), board) = (c.saved?, c.saved_board?);
+    let apart = |p: (Vec3, Quat), g: (Vec3, Quat)| p.0.distance(g.0) > 2.0 || (p.1 - g.1).length().min((p.1 + g.1).length()) > 0.01;
+    Some((port_share - share).abs() > 0.001 || apart(hips, game.0) || apart(board, game.1))
 }
 
 /// A replay's partings by kind, the scoreboard (`ride-trace`, the trace
@@ -1683,6 +1724,18 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
     let dg = s.hidden.ground.map(|[f, sd]| (d(b.ground_fwd, Vec3::from(f)), d(b.ground_side, Vec3::from(sd))));
     if df != [0; 3] || du != [0; 3] || dg.is_some_and(|g| g != ([0; 3], [0; 3])) {
         println!("FRAME {tick} state {} mode {} fwd {df:?} up {du:?} ground {dg:?}", s.state, s.mode);
+    }
+    // In the crash anim, the transforms it saved (`SAVED`: the hips' place
+    // and rotation, the board bone's place and rotation, and the share).
+    if let (Some((gh, gb)), Some(share), Some(c)) = (s.objects.saved_transforms(), s.objects.crash_share, b.crash.filter(|c| c.phase == crate::crash::Phase::Crash))
+        && s.state == 8
+        && let (Some((ps, ph)), Some(pb)) = (c.saved, c.saved_board)
+    {
+        let q = |a: Quat, g: Quat| [key(a.x) - key(g.x), key(a.y) - key(g.y), key(a.z) - key(g.z), key(a.w) - key(g.w)];
+        let (a, b2, c2, d2) = (d(ph.0, gh.0), q(ph.1, gh.1), d(pb.0, gb.0), q(pb.1, gb.1));
+        if (a, b2, c2, d2) != ([0; 3], [0; 4], [0; 3], [0; 4]) || ps != share {
+            println!("SAVED {tick} share {} hips {a:?} {b2:?} board {c2:?} {d2:?}", key(ps) - key(share));
+        }
     }
 }
 

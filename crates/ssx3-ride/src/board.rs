@@ -3079,7 +3079,7 @@ impl Board {
             let press = input.recover;
             self.jump_held = input.jump;
             let mut vel = self.vel;
-            let root = self.posed_bones.map(|b| b.bones[0].1);
+            let root = self.hips_at.map(|h| h.0).zip(self.posed_bones.map(|b| b.bones[0].1));
             let board = self.board_world();
             let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished, root, board, anim_rate: self.anim_rate };
             crash.difficulty = self.recover_difficulty;

@@ -280,23 +280,26 @@ intimidator-zoe-race.csv	value: pitch	19	1
 intimidator-zoe-race.csv	value: speed cap	119	3
 intimidator-zoe-race.csv	value: spring	96	2
 intimidator-zoe-race.csv	value: surface	34	1
-det-e.csv	others: in another physics mode	4	4
-det-e.csv	others: value: board root	1421	295
-det-e.csv	others: value: body	894	116
-det-e.csv	others: value: near rails	3	1
-det-e.csv	others: within 10 cm	161	68
-det-e.csv	player: game mode 0, port 1, in state 0	1	1
-det-e.csv	player: over 10 cm, in state 0	1	1
-det-e.csv	player: over 10 cm, in state 9	1	1
-det-e.csv	player: within 10 cm, in state 0	13	11
-det-e.csv	player: within 10 cm, in state 3	7	5
-det-e.csv	player: within 10 cm, in state 8	3	2
-det-e.csv	random state	73	22
-det-e.csv	value: air normal	11	2
-det-e.csv	value: align	18	1
-det-e.csv	value: board root	117	30
-det-e.csv	value: body	149	26
-det-e.csv	value: crouch	112	4
-det-e.csv	value: height	4	4
-det-e.csv	value: lean	1	1
-det-e.csv	value: speed cap	11	4
+det-f.csv	others: in another physics mode	5	5
+det-f.csv	others: value: board root	1351	250
+det-f.csv	others: value: body	904	113
+det-f.csv	others: value: crash saved	84	11
+det-f.csv	others: value: near rails	3	1
+det-f.csv	others: within 10 cm	154	67
+det-f.csv	player: game mode 0, port 1, in state 0	1	1
+det-f.csv	player: over 10 cm, in state 0	1	1
+det-f.csv	player: over 10 cm, in state 3	1	1
+det-f.csv	player: over 10 cm, in state 9	1	1
+det-f.csv	player: within 10 cm, in state 0	12	12
+det-f.csv	player: within 10 cm, in state 3	5	4
+det-f.csv	player: within 10 cm, in state 8	4	2
+det-f.csv	random state	73	25
+det-f.csv	value: air normal	10	2
+det-f.csv	value: align	17	1
+det-f.csv	value: board root	130	29
+det-f.csv	value: body	161	27
+det-f.csv	value: crash saved	25	2
+det-f.csv	value: crouch	122	4
+det-f.csv	value: height	4	4
+det-f.csv	value: lean	1	1
+det-f.csv	value: speed cap	25	5
