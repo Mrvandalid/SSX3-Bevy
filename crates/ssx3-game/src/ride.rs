@@ -1480,9 +1480,19 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // Your rider's reset starts the screen's transition (state 9's entry,
     // for a human player); its clock runs a tick at a time.
     let resetting = ride.race.racers[0].board.reset.is_some();
+    // The view has one transition (`transition_start` replaces what it
+    // held): a cinematic's started since the reset's ends that, and the
+    // reset's ends a cinematic's.
+    if let (Some(f), Some(t)) = (&ride.cine.nis.fade, ride.transition)
+        && f.t < t
+    {
+        ride.transition = None;
+    }
     if resetting && !ride.was_resetting {
         ride.transition = Some(0.0);
+        ride.cine.nis.fade = None;
     } else if let Some(t) = ride.transition.as_mut() {
+
         *t += 1.0 / 60.0;
         if *t >= TRANSITION.0 + TRANSITION.1 + TRANSITION.2 {
             ride.transition = None;
