@@ -537,6 +537,10 @@ pub struct Board {
     /// model's turn across a rail, which the last pose had in its roots),
     /// and the model's frame as the last pose had it.
     pub crash_move: Option<u8>,
+    /// The root (`+0x110`, `+0x120`) as `rider_crash` leaves it before the
+    /// move: the lean baked in (`rider_lean`) and normalised
+    /// (`rider_sync_frame`), taken while the lean still stands.
+    pub crash_root: Option<(Vec3, Vec4)>,
     pub last_frame: Option<crate::pose::Frame>,
     /// This step's `rider_attack` found a punch or block playing (its
     /// return): the riding state then holds the stick within ±0.5, the
@@ -1440,6 +1444,7 @@ impl Board {
             fight: None,
             ollies: 0,
             crash_move: None,
+            crash_root: None,
             last_frame: None,
             attacking: false,
             fall_attacks: false,
@@ -1749,37 +1754,60 @@ impl Board {
     /// turn more, the spin easing off by 8.2 rad/s². Within 15° the spin
     /// stops; otherwise the board turns by what's left × 8.2 / (π/4) rad/s,
     /// at most 8.2, combined with the ordinary `turn`.
-    fn spin_on(&mut self, turn: f32, v: Vec3, fwd: Vec3, n: Vec3, dt: f32) -> f32 {
-        const RATE: f32 = 8.203049;
+    ///
+    /// Op by op (`0x13E710`–`0x13EA64`): the velocity's part in the ground
+    /// plane (`v − n (v · n)`, the VU0's), θ = atan2 of its dots with the
+    /// ground's side and forward as the last probe left them (`+0x3B0`,
+    /// `+0x3A0`; both negated with the stance flag); the wrap of π − θ by
+    /// (a × 0.15915494 + 0.5) floored (`cvt.w.s`, less 1 when above) ×
+    /// 6.2831855; the rate's share × (8.203049 / 0.78539824), held to
+    /// ±8.203049, × −dt; all in the EE's `add.s`/`mul.s`/`div.s`.
+    fn spin_on(&mut self, turn: f32, v: Vec3, n: Vec3, dt: f32) -> f32 {
+        use crate::fpu::{dot3, fadd, fdiv, fsub, mul, scale3, sub3};
+        const RATE: f32 = 8.203_049;
         let s = self.ground_spin;
         if s == 0.0 {
             return turn;
         }
-        let rel = v - n * v.dot(n);
-        let side = n.cross(fwd);
-        let sign = if self.stance() { -1.0 } else { 1.0 };
-        let theta = crate::fpu::atan2(sign * rel.dot(side), sign * rel.dot(fwd));
-        let mut left = if theta * s > 0.0 {
-            let a = PI - theta;
-            a - ((a / TAU) + 0.5).floor() * TAU
+        let rel = sub3(v, scale3(n, dot3(v, n)));
+        let (x, y) = (dot3(rel, self.ground_fwd), dot3(rel, self.ground_side));
+        let (x, y) = if self.stance() { (-x, -y) } else { (x, y) };
+        let theta = crate::fpu::atan2(y, x);
+        let mut left = if 0.0 < mul(theta, s) {
+            let a = fsub(PI, theta);
+            let k = fadd(mul(a, 0.159_154_94), 0.5);
+            let mut f = k.trunc();
+            if k < f {
+                f = fsub(f, 1.0);
+            }
+            fsub(a, mul(f, 6.283_185_5))
         } else {
             -theta
         };
-        if s.abs() > PI {
-            left += if left >= 0.0 { PI } else { -PI };
-            self.ground_spin = if s > RATE * dt { s - RATE * dt } else if s < -RATE * dt { s + RATE * dt } else { 0.0 };
+        if PI < s.abs() {
+            left = if left < 0.0 { fadd(left, -PI) } else { fadd(left, PI) };
+            let step = mul(RATE, dt);
+            self.ground_spin = if step < s {
+                fsub(s, step)
+            } else if s < -step {
+                fadd(s, step)
+            } else {
+                0.0
+            };
         }
-        if left.abs() < 0.26179942 {
+        if left.abs() < 0.261_799_42 {
             self.ground_spin = 0.0;
             return turn;
         }
-        let spin = -dt * (left * RATE / std::f32::consts::FRAC_PI_4).clamp(-RATE, RATE);
+        let rate = mul(left, fdiv(RATE, 0.785_398_24));
+        let rate = if -RATE <= rate { rate.min(RATE) } else { -RATE };
+        let spin = mul(-dt, rate);
         if spin < 0.0 && turn < 0.0 {
             turn.min(spin)
-        } else if spin > 0.0 && turn > 0.0 {
+        } else if 0.0 < spin && 0.0 < turn {
             turn.max(spin)
         } else {
-            turn + spin
+            fadd(turn, spin)
         }
     }
 
@@ -2144,6 +2172,10 @@ impl Board {
     /// drawn turns none. The transform that keeps what plays where it was
     /// (`anim_transform_roots`), in the model's units.
     pub fn move_for_crash(&mut self, s: (Vec3, Quat), stance: u8) -> Option<crate::anim::Root> {
+        let root = self.crash_root.take();
+        if !matches!(stance, 3 | 4) {
+            return self.move_for_crash_root(s, root);
+        }
         let mut f = self.last_frame?;
         // The pose taken with the rider's root as it is now (`rider_crash`
         // reads the root, `+0x110` and `+0x120`, and the model's local
@@ -2192,6 +2224,48 @@ impl Board {
         Some(keep)
     }
 
+    /// [`Board::move_for_crash`] off a rail, op by op in the VU0's
+    /// arithmetic (`0x10EDD4`–`0x10F168`): S's inverse (q̄_S, −(q̄_S · t_S));
+    /// q_D = q_H ⊗ q̄_S and t_D = q_H · S⁻¹.t + t_H, with H the hips' local
+    /// transform (its place × the model's scale lanes; turned round by the
+    /// stance flag's half turn of the roots, x and y negated and
+    /// (0, 0, 1, 0) ⊗ q); the root (`root`, as `rider_crash` left it after
+    /// `rider_lean`, else the frame as it stands) becomes (root.p + q · t_D,
+    /// q ⊗ q_D), then `rider_sync_frame`; what plays takes
+    /// (−(q̄_D · t_D), q̄_D) (`anim_transform_roots`).
+    fn move_for_crash_root(&mut self, s: (Vec3, Quat), root: Option<(Vec3, Vec4)>) -> Option<crate::anim::Root> {
+        use crate::fpu::{add3, quat_mul, quat_rotate, scale3};
+        let f = self.last_frame?;
+        let (p0, q0) = root.unwrap_or((self.pos, Vec4::from(self.frame_quat())));
+        let turned = self.stance();
+        let conj = |q: Vec4| Vec4::new(-q.x, -q.y, -q.z, q.w);
+        let s_inv = conj(Vec4::from(s.1));
+        let s_inv_t = scale3(quat_rotate(s_inv, s.0), -1.0);
+        let d = |ht: Vec3, hq: Vec4| (quat_mul(hq, s_inv), add3(quat_rotate(hq, s_inv_t), scale3(ht, f.scale)));
+        let (ht, hq) = (f.hips.0, Vec4::from(f.hips.1));
+        let (q_d, t_d) = if turned { d(Vec3::new(-ht.x, -ht.y, ht.z), quat_mul(Vec4::new(0.0, 0.0, 1.0, 0.0), hq)) } else { d(ht, hq) };
+        let rot = quat_mul(q0, q_d);
+        let pos = add3(quat_rotate(q0, t_d), p0);
+        // What plays takes D⁻¹; the port's instances hold no half turn
+        // of the stance flag (its frame does), so theirs is without it.
+        let (q_k, t_k) = if turned { d(ht, hq) } else { (q_d, t_d) };
+        let d_inv = conj(q_k);
+        let keep = crate::anim::Root { offset: scale3(quat_rotate(d_inv, t_k), -1.0), rot: Quat::from_vec4(d_inv) };
+        self.posed_at += pos - self.pos;
+        self.pos = pos;
+        self.sync_frame(Quat::from_vec4(rot));
+        if turned {
+            // The port's frame is the model's, turned round with the flag.
+            self.heading = -self.heading;
+        }
+        if !self.grounded {
+            self.normal = self.up;
+            self.predict();
+        }
+        (self.drawn, self.drawn_share) = ([0.0; 2], 0.0);
+        Some(keep)
+    }
+
     /// `rider_hit_wall` (`0x105D98`), in tumble mode: retain the rider's
     /// velocity after collision response for the crash state's next step.
     /// Object contact handles the airborne predictor restart separately.
@@ -2219,6 +2293,15 @@ impl Board {
         if self.physics_mode() == crate::camera::Mode::Air && !self.falling && !self.crouch_air {
             self.air_exit();
         }
+        // Then (off a rail) `rider_lean` on the root itself, about the
+        // board root bone's local place × the scale as the last blend left
+        // it (turned round with the stance flag, as the roots are), and
+        // `rider_sync_frame`, before the lean and the rest are cleared.
+        self.crash_root = (!matches!(self.grind_stance(), 3 | 4)).then(|| {
+            let pivot = self.bone.map(|b| if self.stance() { Vec3::new(-b.x, -b.y, b.z) } else { b });
+            let (p, q) = self.lean_root(self.pos, Vec4::from(self.frame_quat()), pivot);
+            (p, Vec4::from(sync_frame_of(Quat::from_vec4(q)).0))
+        });
         // `tumble_enter` (`0x136C40`) by the mode the crash came from.
         let from_ground = self.physics_mode() == crate::camera::Mode::Ground;
         self.crash_move = Some(self.grind_stance());
@@ -2579,16 +2662,24 @@ impl Board {
     /// along the ground's side (`+0x3B0` × (the size × (the lean × 45))).
     /// Without a pivot (or hips) the place's moves are left out.
     fn pose_root(&self, pivot: Option<(Vec3, Vec3)>) -> (Vec3, Vec4) {
+        let q = Vec4::from(self.frame_quat());
+        let p = self.pos;
+        let (p, q) = if self.drawn != [0.0; 2] { air_apply_rotation(p, q, pivot.map(|(_, h)| h), self.drawn, self.drawn_share) } else { (p, q) };
+        self.lean_root(p, q, pivot.map(|(b, _)| b))
+    }
+
+    /// `rider_lean` (`0x11FA10`) on a root's place and rotation, op by op:
+    /// the pitch and lean (each less twice the brake, down to 0) about the
+    /// board root's local place × the scale (`pivot`; the root moves by
+    /// q·b before the turns and by q′·(−b) after; none when both are 0),
+    /// then the stall's tilt, then the lean's shift along the ground's side
+    /// (`+0x3B0` × (the size × (the lean × 45))).
+    fn lean_root(&self, mut p: Vec3, mut q: Vec4, pivot: Option<Vec3>) -> (Vec3, Vec4) {
         use crate::fpu::{add3, fadd, fsub, mul, quat_mul, quat_rotate, scale3, sincos};
         let turn = |q: Vec4, axis: Vec3, half: f32| {
             let (s, c) = sincos(half);
             quat_mul(q, Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c))
         };
-        let mut q = Vec4::from(self.frame_quat());
-        let mut p = self.pos;
-        if self.drawn != [0.0; 2] {
-            (p, q) = air_apply_rotation(p, q, pivot.map(|(_, h)| h), self.drawn, self.drawn_share);
-        }
         let less = |v: f32| {
             let b = self.brake.value.abs();
             let d = fsub(v.abs(), fadd(b, b));
@@ -2602,12 +2693,12 @@ impl Board {
         };
         let (pitch, lean) = (less(self.pitch.value), less(self.lean.value));
         if lean != 0.0 || pitch != 0.0 {
-            if let Some((b, _)) = pivot {
+            if let Some(b) = pivot {
                 p = add3(p, quat_rotate(q, b));
             }
             q = turn(q, Vec3::X, mul(mul(pitch, 0.523_598_85), 0.5));
             q = turn(q, Vec3::Y, mul(mul(lean, 0.785_398_24), 0.5));
-            if let Some((b, _)) = pivot {
+            if let Some(b) = pivot {
                 p = add3(p, quat_rotate(q, scale3(b, -1.0)));
             }
         }
@@ -3767,10 +3858,10 @@ impl Board {
                 let (turn, most) = (mul(yaw, grip), mul(dt, 6.283_186));
                 let least = mul(dt, -6.283_186);
                 let turn = if least <= turn { turn.min(most) } else { least };
-                let turn = self.spin_on(turn, v, fwd, n, dt);
+                let turn = self.spin_on(turn, v, n, dt);
                 self.turn_frame(n, turn);
             } else {
-                let turn = self.spin_on(0.0, v, fwd, n, dt);
+                let turn = self.spin_on(0.0, v, n, dt);
                 self.turn_frame(n, turn);
             }
 
