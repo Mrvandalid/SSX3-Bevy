@@ -49,7 +49,7 @@ Each from the same camera in PCSX2 and the port (`--at`/`--look`, or the race ca
 | A frame of `intro.mpc` captured from PCSX2's output, against the port's decode of the same frame | *Movies*: the IPU's own rounding against the port's decoder |
 | The options' save, then *Save complete*; the delete and load questions: which button is lit, and what Cross does | *The front end*: the popups whose default item the game leaves at 0 (item 0 is the text field's pair) |
 | The character setup's outfit lists with two items at one place | *The riders' outfits*: the game's `qsort` order of equal places |
-| Snow Jam's start gate, the banners hanging over the stands: what shows through a banner's thin parts | *Rendering's small sums*: the stands and crowds behind a flag hidden where the flag's alpha passes, the opaque models below its texture going down after it (the port since 2026-10-14) |
+| Snow Jam's start gate, the banners hanging over the stands: what shows through a banner's thin parts | A check of the code's reading (no row: the port as the game's since 2026-10-14): the stands and crowds behind a flag hidden where the flag's alpha passes, the opaque models at or below its texture going down after it |
 
 ## 4. A sound compared
 
@@ -94,6 +94,8 @@ The fifth rendering round (2026-10-14): the second context's alpha test on a mod
 
 The riding-side round (2026-10-14): a Boost's push read live by native 59; the riders kept through native 68's event change, their paths started again (`race_paths_load`); the actors' near set refreshed one tick in three and every effect's `machine_reset` (a reset, a placing, a cinematic's begin and end); the solo hide and the start sequence's settling and deletion; the transport's `rider_restart` of the player. Left: the pad word by state (the port's riders have no state number to pack it by; the riding's), the intro's other phases.
 
+The sixth rendering round (2026-10-14): a blend past the source (an alpha over 0x80) blended in the shader in the GS's integers from a copy of the frame taken just before its draw (`gs_frame.rs`: Bevy's blended phase drawn in stretches only while such a draw is in view; none in the races looked at, and five forced at once cost under 0.5 ms; the former two-draw sum took Cd × (2 − As) where the GS takes Cd × (1 − As)); a flag grid's record before a model's of the same texture (the object groups drawn before the instance lists, `0x230630`; the list build files records as sent and the radix sort is stable). Settled from the evidence: within a draw the GPU blends the triangles in their order, so a mesh's order parts from the GS's only where it covers a pixel twice. Left of (a) here: those overlaps (a draw per triangle, 11,000 to 54,000 a frame).
+
 | Row | a | b | c | d | The (a) left, in short |
 |---|---|---|---|---|---|
 | Random numbers (outside riding) | 0 | 2 | 0 | 0 | |
@@ -102,7 +104,7 @@ The riding-side round (2026-10-14): a Boost's push read live by native 59; the r
 | The save | 1 | 0 | 0 | 2 | The block's crash losses (`trick+0x1A0`, its writers to read). (The rotations, tricks below 0x13, ratings, combos' tricks and pot, best sequence, and `0x12B180`'s bests and reset at an event's entry ported; `score_update_bests`, `charsave_set_best` were: d) |
 | Model lighting | 0 | 0 | 1 | 4 | (The lit instances' order as the draw asks: those their objects draw first, by their moving bounds and copies; the loaded locations' lights only, a location's closing clearing the boxes and re-picking: ported. The octree's other objects by the loaded locations: *Streaming*) |
 | The riders' outfits | 0 | 2 | 0 | 8 | (The points board's override name and money by the options' language ported; the player's override and the icons' archive were: d) |
-| Blending | 2 | 1 | 0 | 0 | A mesh's strips one by one; the carry by a frame read-back. (The sort key ported for the models, flag grids and riders; the sprites' and a rider's textures' ids: b) |
+| Blending | 1 | 1 | 0 | 1 | A mesh's overlaps with itself (a draw per triangle: 11,000 to 54,000 draws a frame on Snow Jam, left for that; within a draw the GPU keeps the game's order). (The carry blended in the shader from a copy of the frame, taken only before such a draw: ported, d. The sort key ported for the models, flag grids and riders; the sprites' and a rider's textures' ids: b) |
 | Rendering, open points | 0 | 0 | 0 | 5 | (The view box through the clip matrix's inverse, the instances drawn by their objects (moving bounds, no walk of the cell), the light points after the farthest flag-8 models, the camera triggers under the shared roots: ported) |
 | The cables | 0 | 0 | 0 | 1 | (Ported; retired) |
 | Models' environment maps | 0 | 0 | 0 | 3 | (The second context's alpha test on the map, its depth where it passes: ported; the batches one by one is *Blending*'s. A blended mesh's map as a draw of its own into the frame's values: ported; the writers of `+0x60` traced: the disc's box stays, ported; the PCSX2 read dropped) |
@@ -111,7 +113,7 @@ The riding-side round (2026-10-14): a Boost's push read live by native 59; the r
 | Screen and world effects | 0 | 5 | 0 | 14 | (A flake past the GS's 12.4 range or behind the eye: placed in the 12.4 coordinates, ported; its Z there taken as held at the 24-bit top, PCSX2's clamp: b. The tick's own pose: ported; `+0x884` is the hide before a rider's deletion, no appear delay: d) |
 | The plants' sway | 0 | 0 | 1 | 0 | (The frames since boot: no one state stands for them) |
 | Rider blend weights | 0 | 3 | 0 | 0 | (The model's slots hang on where the in-game head and hands come from, a PCSX2 read: b) |
-| Rendering's small sums | 1 | 0 | 0 | 1 | Which of a grid and a model of the same texture is made first (the instance lists against the flag manager's draw). (The flag grids among the opaque models by texture ported: d) |
+| Rendering's small sums | 0 | 0 | 0 | 2 | (The flag grids among the opaque models by texture, and on a tie the grid first, its record made before the instance lists': ported; retired) |
 | Effects, open points | 0 | 1 | 1 | 1 | (The render scales but `authentic`: the display's choice) |
 | The terrain's lists | 0 | 0 | 0 | 2 | |
 | Frame pacing | 0 | 0 | 1 | 0 | (Smoother than the game by choice) |
@@ -132,7 +134,7 @@ The riding-side round (2026-10-14): a Boost's push read live by native 59; the r
 | Movies | 0 | 1 | 2 | 1 | (The four-speaker mode is the IOP driver's DTS bitstream: c) |
 | The load screens | 0 | 1 | 1 | 2 | (The stages in `gamemodule_load`'s order, the riders' models with the riders' manager before 55 %, and the models' spawn over frames ported: d; the FEModule's files kept rather than read again behind FELoad: c) |
 | Multiplayer | 0 | 0 | 0 | 2 | (Each view's instances, riders and their level of detail ported; the flag-8 models', the shadows' and the riders' effects' draws per view ported) |
-| **Total** | **8** | **32** | **16** | **110** | |
+| **Total** | **6** | **32** | **16** | **112** | |
 
 The streaming and save round (2026-10-14): the collision and the octree's roots by the locations the race's load leaves loaded (`collide::from_world_in`, `world_roots_in`; `ride-sim` and `ride-trace` by `Streaming::race_locations`, their replays with those locations' scripts, the traces' partings fewer); a location's scripts taken up and dropped as it is loaded and let go (`race_location_loaded`, `race_location_unloaded`); native 68 in every mode; the run's statistics in full but the crash losses, and `0x12B180`'s bests at an event's entry. Left of (a) here: World Circuit's collision by its loaded locations, the roots' growth by block, the crash losses.
 

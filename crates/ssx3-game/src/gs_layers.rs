@@ -50,6 +50,15 @@ pub const RIDER_OPAQUE: f32 = -6.0e4;
 
 pub struct GsLayersPlugin;
 
+/// The layers' draws before Bevy's blended pass: the opaque models after
+/// the trails, the draws under the trails hidden from it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LayersSet;
+
+/// The hidden draws put back after Bevy's blended pass.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RestoreSet;
+
 impl Plugin for GsLayersPlugin {
     fn build(&self, app: &mut App) {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
@@ -57,10 +66,10 @@ impl Plugin for GsLayersPlugin {
             Core3d,
             (
                 hold_models.before(main_opaque_pass_3d),
-                (restore_models, models_pass).chain().after(crate::trail::TrailPass).before(main_transparent_pass_3d),
+                (restore_models, models_pass).chain().after(crate::trail::TrailPass).before(main_transparent_pass_3d).in_set(LayersSet),
                 under_trails_pass.after(main_opaque_pass_3d).before(crate::trail::TrailPass),
-                hide_under_trails.after(crate::trail::TrailPass).before(main_transparent_pass_3d),
-                restore_under_trails.after(main_transparent_pass_3d),
+                hide_under_trails.after(crate::trail::TrailPass).before(main_transparent_pass_3d).in_set(LayersSet),
+                restore_under_trails.after(main_transparent_pass_3d).in_set(RestoreSet),
             )
                 .in_set(Core3dSystems::MainPass),
         );

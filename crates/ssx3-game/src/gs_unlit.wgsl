@@ -4,15 +4,16 @@
 // channel, alpha too, at most 255; then the blend: 0 and 2 give Cs * As >> 7
 // to add to the frame or take off it (ALPHA modes 7 and 9), 1 blends by
 // As / 0x80 (mode 5), premultiplied: past 1 the blend carries past the
-// source, Cs over Cd x (2 - As) here and Cs x (As - 1) added by the carry's
-// draw (CARRY, `UnlitMaterial::carry`).
+// source, Cs x As - Cd x (As - 1), which the carry's draw makes from a copy
+// of the frame (CARRY, `UnlitMaterial::carry`, `gs_frame.rs`); the first
+// draw leaves such a pixel as it was.
 //
 // Each sprite faces the view drawing it, that view's camera as this frame
 // draws it (`gs.rs`, `sprite_corner`): each vertex the sprite's centre, its
 // normal the corner's offset along the view's right and up and its cap.
 
 #import bevy_pbr::{mesh_functions, forward_io::{Vertex, VertexOutput}, view_transformations::position_world_to_clip}
-#import bevy_pbr::mesh_view_bindings::view
+#import bevy_pbr::mesh_view_bindings::{view, view_transmission_texture}
 
 @vertex
 fn vertex(vertex: Vertex) -> VertexOutput {
@@ -78,10 +79,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         if (f <= 1.0) {
             discard;
         }
-        return vec4<f32>(m.rgb / 255.0 * (f - 1.0), 0.0);
+        // The GS's blend on the frame's integers: (Cs - Cd) x As >> 7 + Cd,
+        // floored, held to 0-255.
+        let cd = round(textureLoad(view_transmission_texture, vec2<i32>(floor(in.position.xy)), 0).rgb * 255.0);
+        let cv = clamp(cd + floor((m.rgb - cd) * m.a / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));
+        return vec4<f32>(cv / 255.0, 1.0);
 #else
         if (f > 1.0) {
-            return vec4<f32>(m.rgb / 255.0, f - 1.0);
+            return vec4<f32>(0.0);
         }
         return vec4<f32>(m.rgb / 255.0 * f, f);
 #endif

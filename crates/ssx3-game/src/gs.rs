@@ -42,6 +42,7 @@ impl Plugin for GsPlugin {
             crate::gs_layer7::Layer7Plugin,
             crate::gs_sort::GsSortPlugin,
             crate::gs_layers::GsLayersPlugin,
+            crate::gs_frame::GsFramePlugin,
             crate::cable::CablePlugin,
         ));
     }
@@ -122,8 +123,9 @@ pub fn fix(fade: f32) -> f32 {
 /// Cd − Cs × As. Under mode 5 the alpha can pass 0x80 (a vertex alpha past
 /// 1.0, or the textures `star`, `nois` and `env0`–`env3`, up to 0xFF), and
 /// the blend carries past the source as a model's does: the blended draw
-/// is premultiplied and its part past the source left to a second draw
-/// ([`UnlitMaterial::carry`], as [`ModelMaterial::carry`]).
+/// is premultiplied and its pixels past the source left to a second draw
+/// that reads the frame ([`UnlitMaterial::carry`], as
+/// [`ModelMaterial::carry`]).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(UnlitKey)]
 pub struct UnlitMaterial {
@@ -158,9 +160,9 @@ impl UnlitMaterial {
     }
 
     /// The second draw of a blended (mode 5) sprite whose alpha passes 0x80:
-    /// Cs × (As − 1) added where the first, premultiplied, handed over Cs
-    /// with alpha As − 1 (Cs + Cd × (2 − As)), so the two make the GS's
-    /// Cs × As − Cd × (As − 1) ([`ModelMaterial::carry`]). `None` for the
+    /// where it does, the first leaves the frame as it was and this one
+    /// blends in the shader from the frame's copy, the GS's
+    /// (Cs − Cd) × As >> 7 + Cd ([`ModelMaterial::carry`]). `None` for the
     /// other blends, whose alpha the shader applies itself.
     pub fn carry(&self) -> Option<Self> {
         (self.blend.x == 1).then(|| UnlitMaterial { carry: true, ..self.clone() })
@@ -208,17 +210,11 @@ impl Material for UnlitMaterial {
             0 => BlendOperation::Add,
             2 => BlendOperation::ReverseSubtract,
             _ => {
-                // Mode 5: premultiplied, As − 1 past 1; the carry's part
-                // added, the frame's alpha kept.
+                // Mode 5: premultiplied up to 1; past it the carry's draw,
+                // blended in the shader from the frame's copy
+                // (`crate::gs_frame`) and written as it is.
                 if let Some(target) = fragment.targets.first_mut().and_then(|t| t.as_mut()) {
-                    target.blend = Some(if key.carry {
-                        BlendState {
-                            color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
-                            alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
-                        }
-                    } else {
-                        BlendState::PREMULTIPLIED_ALPHA_BLENDING
-                    });
+                    target.blend = if key.carry { None } else { Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING) };
                 }
                 return Ok(());
             }
@@ -804,12 +800,13 @@ impl ModelMaterial {
     /// blends (Cs − Cd) × As >> 7 + Cd with As up to 0xFF, so past 0x80 the
     /// blend carries past the source, Cs × As − Cd × (As − 1) in 1.0s. A
     /// unorm target holds the shader's output to 1 and the GPU's blend
-    /// factors can't go negative, so the blended draw hands over Cs with
-    /// alpha As − 1 there (Cs + Cd × (2 − As)), and this draw adds
-    /// Cs × (As − 1) where As is past 1 (`CARRY`), drawn just after it
-    /// ([`CARRY_BIAS`]). Both adds are positive, so the frame's clamp after
-    /// each is the GS's clamp (COLCLAMP) at the end; only the frame's 8-bit
-    /// rounding between them differs. `None` for a material not blended.
+    /// factors can't go negative, so the blended draw leaves such a pixel as
+    /// it was (its depth written where it passes the test), and this draw,
+    /// just after it ([`CARRY_BIAS`]), blends it in the shader (`CARRY`):
+    /// the GS's integers, Cd read from a copy of the frame taken just before
+    /// it (`crate::gs_frame`), the product floored and the sum held to
+    /// 0–255 (COLCLAMP), written as it is. `None` for a material not
+    /// blended.
     pub fn carry(&self) -> Option<Self> {
         (self.blend && !self.layer7).then(|| ModelMaterial { carry: true, failing: false, ..self.clone() })
     }
@@ -969,15 +966,13 @@ impl Material for ModelMaterial {
                 target.write_mask = ColorWrites::empty();
             }
         } else if key.carry {
-            // The blend's part past the source, added; the frame's alpha
-            // kept, its depth not written.
+            // The blend past the source, made in the shader from the frame's
+            // copy (`crate::gs_frame`) and written as it is; its depth not
+            // written.
             fragment.shader_defs.push("PREMULTIPLIED".into());
             fragment.shader_defs.push("CARRY".into());
             if let Some(target) = target {
-                target.blend = Some(BlendState {
-                    color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
-                    alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
-                });
+                target.blend = None;
             }
             if let Some(depth) = descriptor.depth_stencil.as_mut() {
                 depth.depth_write_enabled = Some(false);
@@ -990,7 +985,7 @@ impl Material for ModelMaterial {
         } else if key.premultiplied {
             // Mode 5 (or 11), its map a draw of its own after it
             // ([`ModelMaterial::env_pass`]): the shader hands over T × As and
-            // As, premultiplied, As − 1 past 1 ([`ModelMaterial::carry`]).
+            // As, premultiplied; past 1 nothing ([`ModelMaterial::carry`]).
             fragment.shader_defs.push("PREMULTIPLIED".into());
             if let Some(target) = target {
                 target.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);

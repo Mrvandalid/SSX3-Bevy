@@ -5,7 +5,7 @@
 // environment map ("Models: the environment pass").
 
 #import bevy_pbr::{mesh_functions, view_transformations::{position_world_to_clip, position_world_to_view}}
-#import bevy_pbr::mesh_view_bindings::view
+#import bevy_pbr::mesh_view_bindings::{view, view_transmission_texture}
 
 struct ModelParams {
     uv_offset: vec2<f32>,
@@ -259,17 +259,22 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
 #ifdef PREMULTIPLIED
     // Mode 5 (As) or a faded draw's mode 11 (FIX), 0x80 being 1.0: up to
     // 1, T x f + E over Cd x (1 - f); past it the blend carries past the
-    // source (T x f - Cd x (f - 1)): T + E over Cd x (2 - f) here, and
-    // T x (f - 1) added by the carry's draw (`gs.rs`, `ModelMaterial::carry`).
+    // source, Cs x f - Cd x (f - 1), which the carry's draw makes from a
+    // copy of the frame (`gs.rs`, `ModelMaterial::carry`; `gs_frame.rs`):
+    // here such a pixel leaves the frame as it was, its depth written.
     let f = select(a / 128.0, params.fix.x, params.fix.x >= 0.0);
 #ifdef CARRY
     if (f <= 1.0) {
         discard;
     }
-    return vec4<f32>((rgb / 255.0) * (f - 1.0), 0.0);
+    // The GS's blend on the frame's integers: (Cs - Cd) x C >> 7 + Cd, the
+    // shift an arithmetic one (floor), held to 0-255 (COLCLAMP).
+    let cd = round(textureLoad(view_transmission_texture, vec2<i32>(floor(in.position.xy)), 0).rgb * 255.0);
+    let cv = clamp(cd + floor((rgb - cd) * round(f * 128.0) / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));
+    return vec4<f32>(cv / 255.0, 1.0);
 #else
     if (f > 1.0) {
-        return vec4<f32>(rgb / 255.0 + e / 255.0, f - 1.0);
+        return vec4<f32>(0.0);
     }
     return vec4<f32>((rgb / 255.0) * f + (e / 255.0), f);
 #endif
