@@ -62,6 +62,8 @@ Ported or fixed this round: the cheat codes' passes and outfit items; the charac
 
 Ported in the sound, scripts and cinematics round (2026-10-14): a Debounce as the instance's object, the particle lists in their wrappers' second pass; a mission's call on another location's run there and then; the crowd sequences' and speech segments' voice records; the PA's finish place from the results; one transition for the view; the library's ticks on the voices' clock; the speech channel's idle test as the driver answers it; the main stream's "wants data". Retired as inert on the disc: native 38 across locations, the events outside the missions, the algorithmic cameras, kind-7 end wipes, the 0x10 mark. The camera triggers' row has no (a) left.
 
+The second sound, scripts and cinematics round (2026-10-14): the streams through the EE's resampler and the IOP's raise, the mixer at the SPU's 48 kHz; the speech's and the main stream's played count as the passes post it; the Boosts, crash bags and slides where the game ticks them; a cinematic's own BIG asked for as it is wanted; banks 8 and 9 in the stream's order. Left of (a) in these rows: the library's thread (timers, sequencer), one EE mix for every stream, the state step before the world, and the streaming's (the octree's roots, group members past 64).
+
 Ported in the game-flow round (2026-10-14): World Circuit's retry (state 13, with the loading text's bit 3); each player's speech lines and the focus by place; the impacts heard in the rider's view; the draw policy's pairs for the audio frames with two players; the Give Up's finish in state 4; the movies' frame hold, first count and latency; the loading screens' overlay sound; the global save's whole options block; the boot's loading modes and card check screen (the autoload). Wording fixed: the screen mode in *The HUD* and *The front end*.
 
 The rendering rows' round (2026-10-14): the riders' spray, sparks and attached emitters seeded from `rand_clock`; the press's hold eased out for the effects; the lens's snow cleared at a placement and under a cue interval (and the screen tint off there), at view 1's offset; the authentic render scale one sample a pixel (the lens's read-back, the glow's shrink, the sparkles' bound the game's there); the riders' queries asking gp+0x788 when the game's do; the ground sampler's own texel addresses; a flag-8 model at key 0 after the snow; the riders' levels of detail; native 92's lightning; the sparkles' clip row with the window's scales; an actor's hidden flag; the in-view box at the tick; the shadows' affine coordinates; the snowflakes' VU rounding; and, settled from the code, the fog's layers, the terrain lists' order and removals, `GenericStreamPause`. The tick's own pose for the effects is shelved: the drawn rider and the riding's pose (`ssx3_ride::pose`) part by up to 1.5 m in the air for a stance-turned rider (the spin and flip against the stance turn), which comes first.
@@ -69,7 +71,7 @@ The rendering rows' round (2026-10-14): the riders' spray, sparks and attached e
 | Row | a | b | c | d | The (a) left, in short |
 |---|---|---|---|---|---|
 | Random numbers (outside riding) | 0 | 2 | 0 | 0 | |
-| Course scripts | 1 | 0 | 0 | 0 | The Boosts, slides and crash bags in group 1's list, the riders' pushes where it makes them (a Debounce in its object's place and the particle lists in their wrappers' second pass ported) |
+| Course scripts | 1 | 0 | 0 | 1 | A script's read of a rider's speed after a Boost's push in the same tick (the natives' rider state through the tick). (The Boosts and the bags' RollerModifiers in group 1's list, the slides after it as group 6's, a Debounce in its object's place and the particle lists in their wrappers' second pass ported) |
 | Course scripts, open points | 1 | 0 | 0 | 0 | The octree's roots with the streaming |
 | The save | 1 | 0 | 0 | 0 | The Score statistics in full |
 | Model lighting | 5 | 0 | 1 | 0 | The draw order (`0x37DD78`), moving bounds, the copies' order, a root's test, the loaded locations' lights |
@@ -90,20 +92,20 @@ The rendering rows' round (2026-10-14): the riders' spray, sparks and attached e
 | Sprites at the screen's edges | 1 | 0 | 0 | 0 | Two views' draw order |
 | The WorldPainter's queries | 1 | 0 | 0 | 2 | The ambience music's query |
 | Streaming | 6 | 0 | 0 | 0 | Only the event's locations; EA's reader; the held frame's picture (`GenericStreamPause` read: no view drawn; the swap's clear not followed); native 68 outside World Circuit; state 11's view; state 13's wait |
-| Sound effects | 2 | 4 | 1 | 0 | The timers and sequencer at the passes' own moments on the audio thread (counted on the voices' clock now); the kind-20 banks in the stream's order (with the streaming). (The records of kinds 2 and 3 ported; the bank's asynchronous load is the reader's timing: b) |
+| Sound effects | 1 | 4 | 1 | 1 | The timers and sequencer at the passes' own moments (the library's thread: needs a mixer-side voice list; counted on the voices' clock now). (The kind-20 banks in the stream's order and the records of kinds 2 and 3 ported; the bank's asynchronous load is the reader's timing: b) |
 | Sound, open points | 1 | 1 | 0 | 1 | The library's ticks at their own moments on the audio thread (their clock the voices' now) |
 | The race's flow | 0 | 1 | 1 | 0 | (`--ride` alone seats the fixed five: a viewer's) |
 | The back end | 2 | 1 | 0 | 0 | Free ride's ways into an event; a new heat's riders kept |
 | The challenges and collectibles | 3 | 1 | 2 | 3 | Past 64 members (with the streaming); the riders kept through the event change; a crash's post (the riding step's). (A mission's call ported; native 38 across locations and the events outside the missions can't differ on the disc: d; the queue's 32 written past: c) |
-| Music | 3 | 1 | 0 | 0 | The library's thread; the state step before the world; the EE's mixer (read to its voices' source objects; their resampling not). (EA's stream queue ported, `wants_data`; its buffering is the reader's) |
-| Speech | 1 | 1 | 0 | 1 | Where the request's played count moves. (The idle test as the driver answers and `[0x536130]`'s writers ported; the reader's timing: b) |
-| The cinematics (NIS) | 4 | 2 | 0 | 3 | The riders' own step through the intro and the near set's refresh (riding's); the effects' resets (effects'); the script's BIG as wanted. (One transition per view ported; no algorithmic camera, kind-7 end wipe nor 0x10 mark on the disc: d) |
+| Music | 3 | 1 | 0 | 1 | The library's thread; the state step before the world; one EE mix for every stream (the movie's and the loops' too), a part ended by its post. (The EE's resampler, the driver's raise and the played count by the passes ported for the main stream and the speech; EA's stream queue, `wants_data`; its buffering is the reader's) |
+| Speech | 0 | 1 | 0 | 2 | (The played count as the passes post it, a line current until its post, the idle test as the driver answers and `[0x536130]`'s writers ported; the reader's timing: b) |
+| The cinematics (NIS) | 3 | 2 | 0 | 4 | The riders' own step through the intro and the near set's refresh (riding's); the effects' resets (effects'). (A script's own BIG asked for as wanted, one transition per view ported; no algorithmic camera, kind-7 end wipe nor 0x10 mark on the disc: d) |
 | The HUD | 6 | 0 | 1 | 1 | The UI's tick and state step before the world; the loading text's bit 1 and its square's texture; the trick messages' pieces; the overlays left (Multiplayer's trick events'); `rider_restart`'s resets |
 | Replays | 3 | 0 | 1 | 0 | `snapshot_save`'s pieces; the pad word; the frames pooled |
 | The front end | 13 | 2 | 0 | 4 | The race given the setup and the event's kind; free ride's start and HUD; a popup's places again (`0x1C8A80` read 2026-10-14: the places `0x1C6278` kept as they loaded, as the port's; the texts' boxes, `0x1C7138`, and the glyphs, `0x1C9D18`, not ported); the outfit cache's timing; the rider views in their layer's bucket; the attached emitters; the music object from boot; a USB keyboard; the screen position; the card device's states; … |
 | Movies | 1 | 1 | 1 | 1 | The four-speaker mode |
 | The load screens | 3 | 1 | 0 | 0 | The stages in `gamemodule_load`'s order without a stall; the FEModule behind FELoad; `gamemodule_may_leave` |
 | Multiplayer | 1 | 0 | 0 | 0 | Each view's culling and level of detail |
-| **Total** | **84** | **29** | **11** | **36** | |
+| **Total** | **81** | **29** | **11** | **41** | |
 
 (The counts are of the clauses as each row words them; a long row's list runs together where one change would settle several.)
