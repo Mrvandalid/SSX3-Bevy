@@ -1152,7 +1152,15 @@ impl Race {
             // Likewise a rail caught from the air in the state step (the
             // fall's catch): its catch anim starts there.
             let caught = r.board.catch_anim.is_some_and(|(t, _)| t == 0.0);
-            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught {
+            // The fall's end (`state_fall`, `0x12F730`, its state step):
+            // with the lean, crouch and brake all 0, anim 0x11F (unless it or
+            // a category-9 anim plays) and the air state, so this tick's pose
+            // fades it in a step (det-d: the player at 969, rider 1 at 476).
+            let fall_idle = events.fall_ended && !r.tricks.air_anim.is_some_and(|a| a.id == crate::air::anim::IDLE || a.category() == 9);
+            if fall_idle {
+                r.tricks.air_anim = Some(crate::air::AirPlay::new(crate::air::anim::IDLE, r.board.anim_rate));
+            }
+            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle {
                 crate::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }
             crash_move(r, self.anims.as_deref());
