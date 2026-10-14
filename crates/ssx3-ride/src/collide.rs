@@ -953,7 +953,19 @@ impl CollisionWorld {
     /// `+0x60`), which the refine solves along; a unit direction serves
     /// but for the last bits.
     pub fn on_surface(&self, hit: &Hit, origin: Vec3, seg: Vec3) -> Hit {
-        self.patch_hit(hit, origin, seg).map_or(*hit, |(_, _, _, h)| h)
+        if let Some((_, _, _, h)) = self.patch_hit(hit, origin, seg) {
+            return h;
+        }
+        // The refine given up (a step past the patch's edge): the flat
+        // triangle's point and normal as `segquery_triangle` left them (the
+        // stored normal, the point start + d × the fraction).
+        match self.segquery_patch(hit.tri, origin, seg) {
+            Some((_, point, n)) => {
+                let facing = if crate::fpu::dot3(n, seg) > 0.0 { -n } else { n };
+                Hit { point, normal: facing, face_normal: facing, outward: n, ..*hit }
+            }
+            None => *hit,
+        }
     }
 
     /// The patch a terrain hit lies on and the centre of the grid cell its

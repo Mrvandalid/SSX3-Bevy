@@ -2421,25 +2421,30 @@ impl Board {
             // the pitch aims at 0 and the alignment at 1, but at 0 while a
             // landing, a flourish, the skate or the gate's push off plays,
             // both at 3/s.
+            // In the EE's arithmetic (`0x13EF28`–`0x13F118`): the rates
+            // dt × 3 (× the gap on powder), the speed by `vsqrt`.
+            use crate::fpu::{fadd, fsub, mul, vlen};
             let powder = matches!(self.surface, 2 | 3) && self.press == 0;
+            let rate = mul(dt, 3.0);
             if powder {
-                let target = surface::PITCH_POWDER.at(self.vel.length() * 0.036);
-                self.pitch.aim(target, 3.0 * dt * (self.pitch.value - target).abs());
+                let target = crate::fpu::curve(&surface::PITCH_POWDER.0, mul(vlen(self.vel), 0.036));
+                self.pitch.aim(target, mul(fsub(self.pitch.value, target).abs(), rate));
             } else {
-                self.pitch.aim(0.0, 3.0 * dt);
+                self.pitch.aim(0.0, rate);
             }
             let pushing = self.gate.is_some_and(|g| g.respawn.is_some_and(|r| r.is_some()));
             let aligned = !powder && !self.landing_plays() && self.flourish.is_none() && self.skate.is_none() && !pushing;
-            self.align.aim(if aligned { 1.0 } else { 0.0 }, 3.0 * dt);
-            // Step 16, the chatter: w = min(speed × 0.00036, 1) × (|lean| +
-            // |brake| + 0.1); the phase on by 2.65·w (wrapped at 2π); the
-            // raise w × 7.5 × cos(phase).
-            let w = (self.vel.length() * 0.000_36).min(1.0) * (self.lean.value.abs() + self.brake.value.abs() + 0.1);
-            self.chatter += w * 2.65;
-            if TAU <= self.chatter {
-                self.chatter -= TAU;
+            self.align.aim(if aligned { 1.0 } else { 0.0 }, rate);
+            // Step 16, the chatter: w = min(speed × 0.00036, 1) × ((|lean| +
+            // |brake|) + 0.1); the phase on by w × 2.65, less 6.283186
+            // (`gp−0x6FB0`) once at or past it; the raise w × (`math_cos`
+            // of the phase × 7.5).
+            let w = mul(mul(vlen(self.vel), 0.000_36).min(1.0), fadd(fadd(self.lean.value.abs(), self.brake.value.abs()), 0.1));
+            self.chatter = fadd(self.chatter, mul(w, 2.65));
+            if 6.283_186 <= self.chatter {
+                self.chatter = fsub(self.chatter, 6.283_186);
             }
-            self.raise = w * (self.chatter.cos() * 7.5);
+            self.raise = mul(w, mul(crate::fpu::cos(self.chatter), 7.5));
         }
         if before == crate::camera::Mode::Ground && after != crate::camera::Mode::Ground {
             self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
@@ -2562,7 +2567,7 @@ impl Board {
     /// along the ground's side (`+0x3B0` × (the size × (the lean × 45))).
     /// Without a pivot (or hips) the place's moves are left out.
     fn pose_root(&self, pivot: Option<(Vec3, Vec3)>) -> (Vec3, Vec4) {
-        use crate::fpu::{add3, dot3, fadd, fsub, mul, quat_mul, quat_rotate, scale3, sincos, sub, vrsqrt};
+        use crate::fpu::{add3, fadd, fsub, mul, quat_mul, quat_rotate, scale3, sincos};
         let turn = |q: Vec4, axis: Vec3, half: f32| {
             let (s, c) = sincos(half);
             quat_mul(q, Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c))
@@ -2570,16 +2575,7 @@ impl Board {
         let mut q = Vec4::from(self.frame_quat());
         let mut p = self.pos;
         if self.drawn != [0.0; 2] {
-            if let Some((_, h)) = pivot {
-                p = add3(p, quat_rotate(q, h));
-            }
-            q = turn(q, Vec3::Z, mul(-self.drawn[0], 0.5));
-            let share = self.drawn_share;
-            let axis = Vec3::new(sub(0.0, fsub(1.0, share)), sub(share, 0.0), 0.0);
-            q = turn(q, scale3(axis, vrsqrt(dot3(axis, axis))), mul(self.drawn[1], 0.5));
-            if let Some((_, h)) = pivot {
-                p = add3(p, quat_rotate(q, scale3(h, -1.0)));
-            }
+            (p, q) = air_apply_rotation(p, q, pivot.map(|(_, h)| h), self.drawn, self.drawn_share);
         }
         let less = |v: f32| {
             let b = self.brake.value.abs();
@@ -3447,7 +3443,7 @@ impl Board {
                 } else {
                     crate::lean::AnimAim::Lean
                 };
-                self.lean.ride_aims(steer, self.vel.length(), charging, anim, self.surface);
+                self.lean.ride_aims(steer, crate::fpu::vlen(self.vel), charging, anim, self.surface);
                 // While the turn round plays: riding, the anim lean and the
                 // brake aim at 0 at 1/30 a step (after the state's aims);
                 // crouching, the lean aims at 0. Then the values move.
@@ -3868,7 +3864,7 @@ impl Board {
                 ev.crouching = true;
                 if input.jump {
                     let turn = input.stick().clamp(-1.0, 1.0);
-                    self.lean.ride(turn, self.vel.length(), true, crate::lean::AnimAim::Rest, self.surface);
+                    self.lean.ride(turn, crate::fpu::vlen(self.vel), true, crate::lean::AnimAim::Rest, self.surface);
                     self.aim_crouch(1.0, 0.0, false);
                 } else {
                     self.crouch_air = false;
@@ -4345,14 +4341,16 @@ impl Board {
     /// root moves by the pivot's change; what the last pose placed stays
     /// where it is in the world (the model isn't moved: no `rider_move`).
     pub fn air_exit(&mut self) {
-        let [spin, flip] = self.drawn;
-        let rest = crate::crash::Axes::drawn(self.heading, self.up, 0.0, 0.0, 0.0);
-        let a = crate::crash::Axes::drawn(self.heading, self.up, spin, flip, self.exit_share);
-        let turn = if self.stance() { -1.0 } else { 1.0 };
+        // In the game's arithmetic (`air_apply_rotation` on `+0x110`,
+        // `+0x120`, then `rider_sync_frame`), the hips' local place turned
+        // with the stance's half turn of the roots, as the pose's; the
+        // share eased once more (`exit_share`).
         let h = self.hips_pivot;
-        let at = |a: &crate::crash::Axes, v: Vec3| (a.side * v.x + a.forward * v.y) * turn + a.up * v.z;
-        let d = at(&rest, h) - at(&a, h);
-        self.pos += d;
+        let h = if self.stance() { Vec3::new(-h.x, -h.y, h.z) } else { h };
+        let (p, q) = air_apply_rotation(self.pos, Vec4::from(self.frame_quat()), Some(h), self.drawn, self.exit_share);
+        let d = crate::fpu::sub3(p, self.pos);
+        self.pos = p;
+        self.sync_frame(Quat::from_vec4(q));
         self.posed_at += d;
         if let Some(body) = &mut self.body {
             body.iter_mut().for_each(|s| *s -= d);
@@ -4363,7 +4361,7 @@ impl Board {
         if let Some(f) = &mut self.last_frame {
             f.at -= d;
         }
-        (self.heading, self.up, self.normal) = (a.forward, a.up, a.up);
+        self.normal = self.up;
         (self.drawn, self.drawn_share) = ([0.0; 2], 0.0);
     }
 
@@ -5551,6 +5549,29 @@ fn ollie_keep(ground_time: f32) -> f32 {
 }
 
 /// `v` projected onto the plane with unit normal `n`, normalised; `None` if `v` is (nearly) along `n`.
+/// `air_apply_rotation` (`0x134DD0`) on a place and rotation, op by op:
+/// with the hips' place `h` (the bone's local place × the scale) the place
+/// += q·h; q ⊗= (0, 0, sin, cos)(−spin / 2) (the spin and its adjustment
+/// summed, `add.s`); q ⊗= (axis sin, cos)(flip / 2) about (−(1 − share),
+/// share, 0) made unit (`vrsqrt`); the place += q′·(−h).
+fn air_apply_rotation(mut p: Vec3, mut q: Vec4, h: Option<Vec3>, drawn: [f32; 2], share: f32) -> (Vec3, Vec4) {
+    use crate::fpu::{add3, dot3, fsub, mul, quat_mul, quat_rotate, scale3, sincos, sub, vrsqrt};
+    let turn = |q: Vec4, axis: Vec3, half: f32| {
+        let (s, c) = sincos(half);
+        quat_mul(q, Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c))
+    };
+    if let Some(h) = h {
+        p = add3(p, quat_rotate(q, h));
+    }
+    q = turn(q, Vec3::Z, mul(-drawn[0], 0.5));
+    let axis = Vec3::new(sub(0.0, fsub(1.0, share)), sub(share, 0.0), 0.0);
+    q = turn(q, scale3(axis, vrsqrt(dot3(axis, axis))), mul(drawn[1], 0.5));
+    if let Some(h) = h {
+        p = add3(p, quat_rotate(q, scale3(h, -1.0)));
+    }
+    (p, q)
+}
+
 pub fn flatten(v: Vec3, n: Vec3) -> Option<Vec3> {
     let f = v - n * v.dot(n);
     (f.length_squared() > 1e-8).then(|| f.normalize())

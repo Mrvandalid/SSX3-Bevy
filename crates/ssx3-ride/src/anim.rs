@@ -1337,7 +1337,37 @@ impl Anim {
                 xs.push(Instance { layer: 1, weight: r.weight(clip_length(&bank, r.clip)), pose: r.root.apply(pose, Quat::IDENTITY).0, mask: None });
             }
         }
-        xs.extend(c.layer().filter_map(|(w, p)| playing(p).map(|pose| Instance { layer: 2, weight: w, pose, mask: None })));
+        // Each motion's sub-clips as instances of their own, as the body's
+        // pose takes them (`anim_track_instances`, `anim_sub_weight`: the
+        // motion's weight × the sub-clip's, so a fading motion's sub-clip
+        // under 0.03 drops out of the blend on its own).
+        let subs = |p: &Playing| -> Vec<(f32, Vec3)> {
+            let at = |clip: usize, frame: f32| lib.board_at(&bank, clip, frame, p.mirror).map(|v| p.root.apply(v, Quat::IDENTITY).0);
+            let mut out = Vec::with_capacity(2);
+            let mut push = |w: f32, v: Option<Vec3>| out.extend(v.map(|v| (w, v)));
+            match p.blend {
+                None => {
+                    let a = frame_at(&bank, p.clip, p.time, p.looping).and_then(|f| at(p.clip, f));
+                    match p.second {
+                        Some((clip, time, w)) => {
+                            push(1.0 - w, a);
+                            push(w, frame_at(&bank, clip, time, true).and_then(|f| at(clip, f)));
+                        }
+                        None => push(1.0, a),
+                    }
+                }
+                Some(blend) => {
+                    let (first, second, w) = blend.pair(&self.inputs);
+                    let phase = (p.time / clip_length(&bank, first)).rem_euclid(1.0);
+                    push(w, at(first, phase * clip_length(&bank, first) * afl::FPS));
+                    push(1.0 - w, at(second, phase * clip_length(&bank, second) * afl::FPS));
+                }
+            }
+            out
+        };
+        for (w, p) in c.layer().filter(|(w, _)| *w >= 0.03) {
+            xs.extend(subs(p).into_iter().map(|(sub, pose)| Instance { layer: 2, weight: w * sub, pose, mask: None }));
+        }
         blend(&xs).or_else(|| if c.empty { Some(lib.rest) } else { playing(&c.current) })
     }
 }

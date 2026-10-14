@@ -364,7 +364,7 @@ impl Rotation {
     /// step, which takes back from the score (`+0x34`) what it turns.
     /// Whether it turned is [`Rotation::walled`].
     pub fn step_walled(&mut self, c: &AirControls, grabbing: bool, dt: f32, wall: &mut dyn FnMut() -> bool) -> bool {
-        let tick = dt * 60.0;
+
         self.walled = false;
         self.before = self.phase;
         let mut input = [c.spin, c.flip];
@@ -522,6 +522,14 @@ impl Rotation {
                 *v = 0.0;
             }
         }
+        // In the EE's arithmetic and order (`0x134010`–`0x1343D8`): each
+        // axis's step toward its goal ((|stick| × 0.5 + 0.5) × (the
+        // nearness × 0.049997117 for the spin, 0.050006095 for the flip),
+        // not scaled by the time), the rotation carried with it, then on
+        // toward its target by the rate × 0.016666668 (the rate itself
+        // takes the time scale).
+        use crate::fpu::{fadd, fdiv, fsub, mul};
+        const STEP: [f32; 2] = [0.049_997_117, 0.050_006_095];
         for (i, push) in stick.into_iter().enumerate() {
             let before = self.angle[i];
             // The flip's reach is 20° while the board is pressed (the
@@ -534,22 +542,26 @@ impl Rotation {
             } else {
                 self.adjust[i]
             };
-            let goal = if i == 1 && goal > 0.0 { goal.min(FRAC_PI_4) } else { goal };
-            let near = ((goal - self.adjust[i]).abs() * 10.0 / ADJUST).clamp(0.1, 1.0);
-            let adjust = approach(self.adjust[i], goal, (push.abs() * 0.5 + 0.5) * near * 0.05 * tick);
-            let carried = self.angle[i] + adjust - self.adjust[i];
+            let goal = if i == 1 && 0.0 < goal { goal.min(FRAC_PI_4) } else { goal };
+            let near = fdiv(mul(fsub(goal, self.adjust[i]).abs(), 10.0), ADJUST);
+            let near = if 0.1 <= near { near.min(1.0) } else { 0.1 };
+            let adjust = approach(self.adjust[i], goal, mul(fadd(mul(push.abs(), 0.5), 0.5), mul(near, STEP[i])));
+            let carried = fsub(fadd(self.angle[i], adjust), self.adjust[i]);
             if self.angle[i] < self.target[i] {
                 self.angle[i] = carried.min(self.target[i]);
-            } else if self.angle[i] > self.target[i] {
+            } else if self.target[i] < self.angle[i] {
                 self.angle[i] = carried.max(self.target[i]);
             }
             self.adjust[i] = adjust;
             let a = self.angle[i];
-            self.angle[i] = approach(a, self.target[i], self.rate[i] * dt);
-            self.turned[i] += self.angle[i] - a;
-            self.piece[i] += self.angle[i] - before;
-            // The tilt's share, a sixth of the way a tick at most.
-            self.shares[i].aim(self.adjust[i] / ADJUST, tick / 6.0);
+            self.angle[i] = approach(a, self.target[i], mul(self.rate[i], 0.016_666_668));
+            self.turned[i] = fadd(self.turned[i], fsub(self.angle[i], a));
+            self.piece[i] = fadd(self.piece[i], fsub(self.angle[i], before));
+        }
+        // The tilt's shares (`+0x290`–`+0x2A0`): the adjustment × 1/100°, a
+        // sixth of the way a tick at most.
+        for i in 0..2 {
+            self.shares[i].aim(mul(self.adjust[i], fdiv(1.0, ADJUST)), 0.166_666_67);
             self.shares[i].step();
         }
         started

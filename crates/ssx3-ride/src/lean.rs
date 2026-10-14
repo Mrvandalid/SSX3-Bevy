@@ -57,7 +57,10 @@ impl Lean {
         if charging {
             target = target.clamp(-CHARGING_LEAN, CHARGING_LEAN);
         }
-        self.aim(target * (speed / FULL_LEAN_SPEED).min(1.0), surface);
+        // `rider_aim_lean` (`0x113E80`): under 694.5388 cm/s the target ×
+        // the speed's share of it (`div.s`, `mul.s`).
+        let share = crate::fpu::fdiv(speed, FULL_LEAN_SPEED);
+        self.aim(if share < 1.0 { crate::fpu::mul(target, share) } else { target }, surface);
         match anim {
             AnimAim::Lean => (self.anim_target, self.anim_rate) = (self.value, ANIM_LEAN_STEP),
             AnimAim::Rest => (self.anim_target, self.anim_rate) = (0.0, ANIM_LEAN_STEP),
@@ -84,12 +87,15 @@ impl Lean {
     /// `0x113E80` without the speed scale: the target, and a rate that grows
     /// with the distance to it.
     pub(crate) fn aim(&mut self, target: f32, surface: u16) {
-        let mut rate = ((target - self.value).abs() * LEAN_RATE_GAIN).clamp(LEAN_RATE_MIN, LEAN_RATE_MAX);
+        // In the EE's arithmetic (`0x113EC8`–`0x113F30`).
+        use crate::fpu::{fsub, mul};
+        let rate = mul(fsub(target, self.value).abs(), LEAN_RATE_GAIN);
+        let mut rate = if LEAN_RATE_MIN <= rate { rate.min(LEAN_RATE_MAX) } else { LEAN_RATE_MIN };
         if crate::surface::is_powder(surface) {
-            rate *= POWDER_LEAN_RATE;
+            rate = mul(rate, POWDER_LEAN_RATE);
         }
         self.target = target;
-        self.rate = rate * (1.0 / 60.0);
+        self.rate = mul(rate, 0.016_666_668);
     }
 }
 
