@@ -167,7 +167,8 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
         out.color = light(vec3<f32>(n.x, -n.z, n.y));
     }
     if (params.env.y != 0u) {
-        out.env_uv = env_coordinates(n, (world_from_local * params.env_centre).xyz);
+        let centre = select((world_from_local * params.env_centre).xyz, params.env_centre.xyz, params.env.z != 0u);
+        out.env_uv = env_coordinates(n, centre);
     }
 #endif
     return out;

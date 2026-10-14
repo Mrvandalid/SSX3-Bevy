@@ -558,11 +558,15 @@ pub struct ModelParams {
     pub off: UVec4,
     /// The environment map ([`ModelMaterial::with_env`]): x its blend
     /// ([`EnvBlend`] as 0, 1, 2); y 1 for coordinates from the normals
-    /// (model flag 2), 0 for the mesh's own.
+    /// (model flag 2), 0 for the mesh's own; z 1 when [`Self::env_centre`]
+    /// is in the world's space.
     pub env: UVec4,
     /// The point the map is turned to face from (`gfx_draw_model`: the
-    /// centre of the instance's box, `+0x60`–`+0x74`) in the mesh's own
-    /// space (Bevy axes, metres), so that it moves with it; w 1.
+    /// centre of the instance's box, `+0x60`–`+0x74`), Bevy axes, metres;
+    /// w 1. An instance's own box never moves (nothing but its load writes
+    /// it), so for it the point is in the world's space (`env.z` 1); a
+    /// MultiSplineModifier's copy's box is its place ± a radius, so for a
+    /// copy it is the mesh's own origin.
     pub env_centre: Vec4,
     /// The mipmap's K / 16 ([`mip_k`]): x the texture's, y the environment
     /// map's; z, w the `hd-textures` mod's level offsets for them, added in
@@ -695,10 +699,12 @@ impl ModelMaterial {
         self.params.env.x != 0 && self.params.env.y != 0
     }
 
-    /// The point its environment map faces the camera from, in the mesh's own
-    /// space (Bevy axes, metres).
+    /// The point its environment map faces the camera from, in the world's
+    /// space (Bevy axes, metres): an instance's box's centre where the disc
+    /// put it, wherever the instance moves.
     pub fn set_env_centre(&mut self, centre: Vec3) {
         self.params.env_centre = centre.extend(1.0);
+        self.params.env.z = 1;
     }
 
     /// The second draw of an alpha-tested mesh: the pixels failing the test,

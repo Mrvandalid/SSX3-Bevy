@@ -737,8 +737,9 @@ pub(crate) fn lit_set(painter: Option<&world::painter::Painter>, irr: &ssx3_form
 
 /// `material` itself, or with `own` a copy of it. One whose environment map
 /// faces the camera ([`crate::gs::ModelMaterial::env_facing`]) gets a copy
-/// centred on `centre`, the instance's box's centre in the piece's own space
-/// (`gfx_draw_model`).
+/// centred on `centre`, the instance's box's centre in the world
+/// (`gfx_draw_model` reads `+0x60`–`+0x74`, which only the load writes for
+/// an instance: it stays where the disc put it as the instance moves).
 fn own_material(materials: &mut Assets<crate::gs::ModelMaterial>, material: &Handle<crate::gs::ModelMaterial>, own: bool, centre: Vec3) -> Handle<crate::gs::ModelMaterial> {
     match materials.get(material) {
         Some(m) if m.env_facing() => {
@@ -1042,10 +1043,10 @@ impl ModelSpawn {
             let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix), stream: inst.stream };
             let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
             // The centre of the instance's box, where its environment maps face
-            // the camera from, in the instance's own space (Bevy axes).
+            // the camera from, in the world (Bevy axes): the disc's box, which
+            // nothing moves.
             let (lo, hi) = inst.bounds;
-            let centre = (Vec3::from(lo) + Vec3::from(hi)) * 0.5;
-            let centre = (axes * game_matrix(&inst.matrix) * axes_inv).inverse().transform_point3(axes.transform_point3(centre));
+            let centre = axes.transform_point3((Vec3::from(lo) + Vec3::from(hi)) * 0.5);
             if animated {
                 let objects = by_object.entry(key).or_insert_with(|| {
                     let mut first = 0;
@@ -1062,13 +1063,7 @@ impl ModelSpawn {
                 let slots: Vec<Vec<usize>> = objects.iter().map(|(_, s)| s.clone()).collect();
                 let objects: Vec<ModelPieces> = objects
                     .iter()
-                    .map(|(ps, _)| ps)
-                    .enumerate()
-                    .map(|(k, ps)| {
-                        // In the object's space, at its rest pose.
-                        let centre = (axes * object_to_model(model, k) * axes_inv).inverse().transform_point3(centre);
-                        ps.iter().map(|(m, mat)| (m.clone(), own_material(builder.materials, mat, own_set, centre))).collect()
-                    })
+                    .map(|(ps, _)| ps.iter().map(|(m, mat)| (m.clone(), own_material(builder.materials, mat, own_set, centre))).collect())
                     .collect();
                 let root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst))).id();
                 if let Some(s) = Sways::of(inst) {
