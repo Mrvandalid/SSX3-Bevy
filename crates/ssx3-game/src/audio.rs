@@ -1623,9 +1623,13 @@ pub(crate) fn voices_resume(frame: &mut AudioFrame, audio: &mut Audio, timers: &
 pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, stream: Option<Res<crate::stream::WorldStream>>, mut frame: ResMut<AudioFrame>, mut timers: ResMut<SoundTimers>, mut audio: Audio) {
     frame.change = None;
     frame.resume_stops_speech = false;
-    if ride.is_none() {
-        return;
-    }
+    let Some(ride) = ride else { return };
+    // The draw policy (the game manager's `+0x34`, set by `gamemodule_tick`
+    // each tick, `docs/code/main.md`): draws in pairs of ticks with two
+    // players or more; with one, when the view's SkyBox value passes 0.9,
+    // which no record on the disc does.
+    let players = ride.race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count();
+    frame.pacing.policy = if players >= 2 { ssx3_audio::frame::Policy::Pairs } else { ssx3_audio::frame::Policy::Every };
     // The library's ticks since the last game tick, as the service's
     // passes ran them on the voices' clock (the output's frames, with
     // their phase: one service for every voice, `0x3C14F8`); counted off
