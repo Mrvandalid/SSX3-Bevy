@@ -25,7 +25,7 @@ use crate::crash::{Crash, Outcome, Under};
 use crate::lean::{Lean, Smoothed};
 use crate::rail::RailHit;
 use crate::stats::Stats;
-use crate::surface::{self, EDGE_HIGH, EDGE_LOW, KMH, SIDE_GRIP, TURN_DEGREES, TURN_GAIN};
+use crate::surface::{self, EDGE_HIGH, EDGE_LOW, SIDE_GRIP, TURN_DEGREES, TURN_GAIN};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tuning {
@@ -3074,37 +3074,49 @@ impl Board {
             b.fly(dt);
         }
         if self.grounded {
+            // Op by op in the game's arithmetic (`0x137D18`–`0x1381CC`).
+            use crate::fpu::{add3, curve, dot3, fadd, fdiv, fsub, mul, scale3, sub3, vlen, vrsqrt};
             let n = self.normal;
             let su = surface::surface(self.surface);
             let v = self.vel;
-            if crash.spin > 0.001 {
-                crash.spin += (v.length() * 0.0125 - crash.spin) * 5.0 * dt;
+            let s = crash.spin;
+            if 0.001 < s {
+                crash.spin = fadd(s, mul(mul(fsub(mul(vlen(v), 0.0125), s), 5.0), dt));
             }
             // The friction takes the velocity relative to the ground's
             // (`+0x3D0`) in the ground plane.
-            let rel = v - self.ground_vel;
-            let planar = rel - n * rel.dot(n);
-            let sp = planar.length();
-            let mut k = su.friction.at(sp * KMH) * 3.0 + 1.5;
+            let rel = sub3(v, self.ground_vel);
+            let planar = sub3(rel, scale3(n, dot3(rel, n)));
+            let sp = vlen(planar);
+            let mut k = fadd(mul(curve(&su.friction.0, mul(sp, 0.036)), 3.0), 1.5);
             // Without the board (`+0x150`) or in a sliding tumble.
             if sp < 1111.1111 && (crash.brakes() || self.lost_board.is_some()) {
-                let a = (1.0 - sp * 0.00090000004).powi(4);
-                k = a * 40.0 + (1.0 - a) * k;
+                let a = fsub(1.0, mul(sp, 0.000_900_000_04));
+                let a = mul(a, a);
+                let a = mul(a, a);
+                k = fadd(mul(a, 40.0), mul(fsub(1.0, a), k));
             }
-            let k = (k * (n.z + 0.3).clamp(0.0, 1.0)).min(1.0 / dt);
-            let target = self.pos + v * dt;
-            self.vel += (Vec3::NEG_Z * 1800.0 - planar * k) * dt;
-            let speed = self.vel.length();
-            if speed > 3333.3335 {
-                self.vel *= 3333.3335 / speed;
+            let flat = fadd(n.z, 0.3);
+            let flat = if 0.0 <= flat { flat.min(1.0) } else { 0.0 };
+            let most = fdiv(1.0, dt);
+            let k = mul(k, flat);
+            let k = if most < k { most } else { k };
+            // (0, 0, 1) × −1,800 + the planar velocity × −k.
+            let acc = add3(Vec3::new(-0.0, -0.0, -1800.0), scale3(planar, -k));
+            self.pos = add3(self.pos, scale3(v, dt));
+            self.vel = add3(v, scale3(acc, dt));
+            let speed = vlen(self.vel);
+            if 3333.3335 < speed {
+                self.vel = scale3(self.vel, fdiv(3333.3335, speed));
             }
             // `air_orient` of the rider's frame (its own up, not the
             // ground's) onto the ground's normal and toward the travel (the
-            // forward + 0.0036 × the velocity, normalised), at min(2 × the
-            // angle, 6.63) rad/s.
-            let aim = (self.heading + self.vel * 0.0036000002).normalize_or(self.heading);
-            (self.up, self.heading) = turn_frame(self.up, self.heading, n, Some(aim), 2.0, 6.6322517, dt);
-            self.pos = target;
+            // forward + 0.0036 × the velocity, `vrsqrt`), at min(2 × the
+            // angle, 6.63) rad/s × the time scale.
+            let aim = add3(self.heading, scale3(self.vel, 0.003_600_000_2));
+            let aim = scale3(aim, vrsqrt(dot3(aim, aim)));
+            self.air_orient_root(n, aim, fadd(self.time_scale, self.time_scale), mul(self.time_scale, 6.632_251_7));
+            let target = self.pos;
             // The probe (`tumble_probe`) along the ground's normal as it was.
             match self.tumble_probe(world, n) {
                 None => self.grounded = false,
@@ -3112,8 +3124,8 @@ impl Board {
                     let m = hit.outward;
                     // The surface's second spring length × the model's
                     // scale (record float 6 × `+0x140`).
-                    let depth = self.size() * su.spring[1];
-                    let d = (target - hit.point).dot(m);
+                    let depth = mul(self.size(), su.spring[1]);
+                    let d = dot3(sub3(target, hit.point), m);
                     // The height (`+0x454`), before the depth's correction:
                     // what the ground step's spring reads when the get-up
                     // hands over to riding.
@@ -3136,14 +3148,22 @@ impl Board {
                     // speed (the hit's `+0x20`); within the spring, of the
                     // rider's speed.
                     if d < -depth {
-                        self.vel -= m * self.vel.dot(m).min(0.0);
-                        self.pos -= m * (d + depth);
-                        self.puffs.push(PuffAsk { strength: ground.length(), place: hit.point, normal: m });
+                        let strength = vlen(ground);
+                        let vn = dot3(self.vel, m);
+                        if vn < 0.0 {
+                            self.vel = sub3(self.vel, scale3(m, vn));
+                        }
+                        self.pos = sub3(self.pos, scale3(m, fadd(d, depth)));
+                        self.puffs.push(PuffAsk { strength, place: hit.point, normal: m });
                     } else if d < 0.0 {
-                        self.puffs.push(PuffAsk { strength: self.vel.length(), place: hit.point, normal: m });
-                        self.vel += m * dt * (-2700.0 * d / depth - self.vel.dot(m));
+                        self.puffs.push(PuffAsk { strength: vlen(self.vel), place: hit.point, normal: m });
+                        let push = mul(dt, fsub(fdiv(mul(d, -2700.0), depth), dot3(self.vel, m)));
+                        self.vel = add3(self.vel, scale3(m, push));
                     } else if d > 10.0 {
-                        self.vel -= m * self.vel.dot(m).min(0.0);
+                        let vn = dot3(self.vel, m);
+                        if vn < 0.0 {
+                            self.vel = sub3(self.vel, scale3(m, vn));
+                        }
                         self.grounded = false;
                     }
                 }
@@ -3152,6 +3172,8 @@ impl Board {
             if !self.grounded {
                 self.predict();
             }
+            // The step ends with `rider_sync_frame` (`0x138610`).
+            self.sync_frame(self.frame_quat());
         } else {
             // The flight (`phys_tumble_air`): the landing searched on and
             // turned toward, as a jump's; the body's turn slows by 1.5/s.
@@ -4821,11 +4843,16 @@ impl Board {
     /// the ground the effects sample (`+0x430`, `+0xAAC`, `+0xAB0`:
     /// [`Board::ground_patch`]); with no hit it stays.
     fn tumble_probe(&mut self, world: &CollisionWorld, dir: Vec3) -> Option<crate::collide::Hit> {
+        // The ends in VU0's arithmetic (`0x1389A0`–`0x1389FC`): the root ∓
+        // dir × 200; the query's segment their difference (`0x32DBC8`).
+        use crate::fpu::{add3, scale3, sub3};
         let mut hits = Vec::new();
-        let from = self.pos - dir * 200.0;
-        world.near_segment_hits(&self.near, &mut self.segment_cache, from, dir, 400.0, &mut hits);
+        let from = sub3(self.pos, scale3(dir, 200.0));
+        let to = add3(self.pos, scale3(dir, 200.0));
+        let seg = sub3(to, from);
+        world.near_segment_hits_along(&self.near, &mut self.segment_cache, from, dir, 400.0, seg, &mut hits);
         let hit = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))))?;
-        self.ground_patch = world.patch_hit(&hit, from, dir).map(|(id, u, v, _)| (id, u, v));
+        self.ground_patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
         Some(hit)
     }
 

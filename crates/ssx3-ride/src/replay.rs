@@ -1052,6 +1052,11 @@ impl Replay {
         if self.every && self.resync && row.mode == 0 && b.grounded && matches!(row.state, 0 | 6) {
             take_state(&mut race.racers[0].board, &row.seen());
         }
+        // Tumbling with the port's crash too: the place, velocity and frame
+        // (and on the ground its normal), the crash's own state the port's.
+        if self.every && self.resync && row.mode == 2 && row.state == 8 && race.racers[0].board.crash.is_some() {
+            take_tumble(&mut race.racers[0].board, &row.seen());
+        }
         let inst = row.inst2[0];
         if let (true, true, true, Some(r)) = (apart, self.resync, on_rail, row.rail) {
             out.player.resynced = true;
@@ -1633,6 +1638,17 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
     if df != [0; 3] || du != [0; 3] || dg.is_some_and(|g| g != ([0; 3], [0; 3])) {
         println!("FRAME {tick} state {} mode {} fwd {df:?} up {du:?} ground {dg:?}", s.state, s.mode);
     }
+}
+
+/// `--every` while tumbling (physics mode 2, state 8) with the port's crash
+/// under way: the game's place, velocity and frame (its root rotation when
+/// the trace has it), and on the ground the ground's normal (`+0x370`), so
+/// each tumbling row's gap is one step's; the crash's phase, anim and spin
+/// stay the port's.
+fn take_tumble(b: &mut Board, r: &Seen) {
+    (b.pos, b.vel, b.up, b.heading) = (r.pos, r.vel, r.up, r.fwd);
+    b.rot = r.rot.or_else(|| Board::root_of_frame(r.fwd, r.up, ROOT_ULPS)).map(|q| (q, r.fwd, r.up));
+    b.normal = if b.grounded { r.normal } else { r.up };
 }
 
 fn take_state(b: &mut Board, r: &Seen) {
