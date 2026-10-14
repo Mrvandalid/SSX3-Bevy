@@ -967,6 +967,16 @@ pub struct Predictor {
     /// given up keeps the last landing's (the effects read it with status
     /// 1 or 3: the ground colour in the air).
     pub patch: Option<(u32, f32, f32)>,
+    /// The rider's own flight (`+0x70`, `+0x80`) and its time (`+0xA4`):
+    /// set where the search starts or starts again, stepped in whole 1/60 s
+    /// steps as the time now passes it (`air_predictor_step`), the rider's
+    /// place and velocity in the air taken from it.
+    pub flight_pos: Vec3,
+    pub flight_vel: Vec3,
+    pub flight_t: f32,
+    /// The flight set (a start, a restart or a resume); a predictor never
+    /// started takes the rider's own place and velocity as it first flies.
+    pub flying: bool,
 }
 
 /// A step of the flight (`air_substep`, `0x1139A0`, 1/60 s): the position
@@ -997,30 +1007,11 @@ fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning) -> f32 {
     speed
 }
 
-/// The rider's velocity through a step of the flight (`air_predictor_step`,
-/// `0x113648`, which writes the substep's velocity back to the rider's
-/// `+0x1E0`, in the riding air and the tumble's alike): `air_substep`'s
-/// drag and gravity, then held to the speed cap (3,333.33 cm/s), which a
-/// tumble falling from high reaches (trace 13 at 3323).
-fn flight_velocity(vel: &mut Vec3, t: &Tuning, dt: f32) {
-    if dt == 1.0 / 60.0 {
-        let mut place = Vec3::ZERO;
-        flight_substep(&mut place, vel, t);
-        return;
-    }
-    let g = if vel.z > 0.0 { t.gravity_rise } else { t.gravity_fall };
-    *vel += Vec3::new(-vel.x * t.air_drag, -vel.y * t.air_drag, -g) * dt;
-    let speed = vel.length();
-    if speed > t.speed_cap {
-        *vel *= t.speed_cap / speed;
-    }
-}
-
 impl Predictor {
     /// Started (`0x1135B8`: `0x113198` clears it, `0x113618` sets the
     /// search going from here).
     pub fn start(pos: Vec3, vel: Vec3) -> Self {
-        Predictor { pos, vel, normal: Vec3::Z, flags: 0xFFFF, ..Predictor::default() }
+        Predictor { pos, vel, normal: Vec3::Z, flags: 0xFFFF, flight_pos: pos, flight_vel: vel, flying: true, ..Predictor::default() }
     }
 
     /// For a replay resyncing in the air: the search as the game's stands,
@@ -1030,6 +1021,7 @@ impl Predictor {
     /// starts where the game's does.
     pub fn resume(&mut self, pos: Vec3, vel: Vec3, now: f32, time: f32, t: &Tuning) {
         (self.status, self.pos, self.vel, self.now, self.time) = (0, pos, vel, now, now);
+        (self.flight_pos, self.flight_vel, self.flight_t, self.flying) = (pos, vel, now, true);
         while self.time + 0.5 / 60.0 < time {
             self.time += 1.0 / 60.0;
             let z = self.pos.z;
@@ -1043,6 +1035,7 @@ impl Predictor {
     /// The search again from here (`0x113618`): searching, its time now.
     fn restart(&mut self, pos: Vec3, vel: Vec3) {
         (self.status, self.pos, self.vel, self.time) = (0, pos, vel, self.now);
+        (self.flight_pos, self.flight_vel, self.flying) = (pos, vel, true);
     }
 
     /// A stretch of the search (`0x113200`): the flight in 1/60 s steps
@@ -1137,7 +1130,43 @@ impl Predictor {
     /// search it starts again once (the second time, nothing); a landing
     /// passed 0.2 s ago without touching down is searched for again; while
     /// searching, a stretch, and more until the search is a tick ahead.
-    pub fn step(&mut self, dt: f32, world: &CollisionWorld, t: &Tuning, pos: Vec3, vel: Vec3) {
+    pub fn step(&mut self, dt: f32, world: &CollisionWorld, t: &Tuning, pos: Vec3, vel: Vec3) -> (Vec3, Vec3) {
+        self.search_step(dt, world, t, pos, vel);
+        if !self.flying {
+            (self.flight_pos, self.flight_vel, self.flight_t, self.flying) = (pos, vel, self.now, true);
+        }
+        let flown = self.fly(dt, t);
+        self.now = crate::fpu::fadd(self.now, dt);
+        flown
+    }
+
+    /// The flight's part (`0x113804`–`0x1138FC`): the time left, the time
+    /// now less the flight's plus the step (`sub.s`, `add.s`), flown in
+    /// whole 1/60 s steps (`air_substep`); over 0.01 of a step left, a step
+    /// more flown aside and the place and velocity its share (× 59.999996)
+    /// of the way to it (`vmulx`, `vadd`), else the flight's own.
+    fn fly(&mut self, dt: f32, t: &Tuning) -> (Vec3, Vec3) {
+        use crate::fpu::{add3, fadd, fsub, mul, scale3};
+        const STEP: f32 = 0.016_666_668;
+        let mut left = fadd(fsub(self.now, self.flight_t), dt);
+        while STEP <= left {
+            left = fsub(left, STEP);
+            flight_substep(&mut self.flight_pos, &mut self.flight_vel, t);
+            self.flight_t = fadd(self.flight_t, STEP);
+        }
+        if 0.01 < left {
+            let (mut p, mut v) = (self.flight_pos, self.flight_vel);
+            flight_substep(&mut p, &mut v, t);
+            let f = mul(left, 59.999_996);
+            let g = fsub(1.0, f);
+            (add3(scale3(p, f), scale3(self.flight_pos, g)), add3(scale3(v, f), scale3(self.flight_vel, g)))
+        } else {
+            (self.flight_pos, self.flight_vel)
+        }
+    }
+
+    /// [`Predictor::step`]'s search.
+    fn search_step(&mut self, dt: f32, world: &CollisionWorld, t: &Tuning, pos: Vec3, vel: Vec3) {
         if self.time > 60.0 {
             if self.status == 2 {
                 (self.status, self.point, self.dir, self.normal, self.surface) = (3, Vec3::ZERO, Vec3::X, Vec3::Z, 0xD);
@@ -1157,7 +1186,6 @@ impl Predictor {
                 }
             }
         }
-        self.now = crate::fpu::fadd(self.now, dt);
     }
 
     /// The time to the landing, or to how far the search has got
@@ -1936,10 +1964,10 @@ impl Board {
     }
 
     /// Riding switch (`rider_switch_if_backwards`, `0x114CC0`): the root
-    /// turns 180° about the up, then the stance switches.
+    /// turns 180° about the frame's up ((up, 0) ⊗ q in the VU0's order,
+    /// `rider_sync_frame`), then the stance switches.
     pub fn turn_round(&mut self) {
-        self.heading = Quat::from_axis_angle(self.normal, PI) * self.heading;
-        self.switch_stance();
+        self.half_turn();
     }
 
     /// `rider_switch_stance` (`0x115168`): the stance flag toggled (the
@@ -2344,7 +2372,7 @@ impl Board {
         // local place × the scale as the last blend left it (turned round
         // with the stance flag, as the roots are), and `rider_sync_frame`,
         // before the lean and the rest are cleared.
-        let pivot = self.bone.map(|b| if self.stance() { Vec3::new(-b.x, -b.y, b.z) } else { b });
+        let pivot = self.bone;
         let (p, q) = self.lean_root(self.pos, Vec4::from(self.frame_quat()), pivot);
         self.crash_root = Some((p, Vec4::from(sync_frame_of(Quat::from_vec4(q)).0)));
         // `tumble_enter` (`0x136C40`) by the mode the crash came from.
@@ -2366,7 +2394,9 @@ impl Board {
         // the normal taken away; from any other in the air, the flight
         // predicted (again from where the crash's move puts the rider).
         if from_ground {
-            self.vel -= self.normal * self.vel.dot(self.normal);
+            // By the VU0 (`0x136CF8`–`0x136D3C`).
+            use crate::fpu::{dot3, scale3, sub3};
+            self.vel = sub3(self.vel, scale3(self.normal, dot3(self.vel, self.normal)));
         } else {
             self.grounded = false;
             self.normal = self.up;
@@ -2509,7 +2539,7 @@ impl Board {
             // steps; the pitch it aims is zeroed by the rail's entry after.
             if self.caught_now && mode == Mode::Ground {
                 self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
-                self.align.aim(0.0, 0.05);
+                self.align.aim(0.0, 0.050_000_004);
             }
         }
         ev
@@ -2594,8 +2624,10 @@ impl Board {
         }
         if before == crate::camera::Mode::Ground && after != crate::camera::Mode::Ground {
             self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
-            self.pitch.aim(0.0, 0.05);
-            self.align.aim(0.0, 0.05);
+            // `ground_leave` (`0x13F410`): both at 0.050000004 a tick
+            // (gp−0x6FA8).
+            self.pitch.aim(0.0, 0.050_000_004);
+            self.align.aim(0.0, 0.050_000_004);
         }
         // The push off the gate enters mode 0 in the state step, before
         // the step's ground physics, and pays there.
@@ -3257,14 +3289,14 @@ impl Board {
             // The air's normal is the rider's frame, as it went up.
             self.normal = self.up;
             crash.spin *= 1.0 - 1.5 * dt;
-            let start = self.pos;
-            let moved = self.vel;
-            flight_velocity(&mut self.vel, t, dt);
-            self.predictor.step(dt, world, t, start, moved);
+            // The place and velocity the predictor's flight's
+            // (`air_predictor_step`).
+            let (start, moved) = (self.pos, self.vel);
+            let (place, vel) = self.predictor.step(dt, world, t, start, moved);
+            self.vel = vel;
             self.sync_prediction();
             self.tumble_orient(dt);
-            // `air_substep`'s place, rounded toward zero.
-            self.pos = crate::fpu::add3(start, crate::fpu::scale3(moved, dt));
+            self.pos = place;
         }
         // The body against the world comes in the post-step, after the
         // tick's pose (`tumble_post`).
@@ -4000,6 +4032,11 @@ impl Board {
                         // Crouching, the crouch state goes on in the air.
                         self.crouch_air = true;
                         ev.crouching = true;
+                    } else if wobbling {
+                        // Wobbling, the wobble goes on in the air
+                        // (`state_wobble` in physics mode 1) until its anim
+                        // ends, then the fall.
+                        ev.launched = true;
                     } else {
                         // Off the snow mid-press, the air state
                         // (`press_air`), not the fall.
@@ -4117,6 +4154,17 @@ impl Board {
                 }
                 self.crouch.step();
                 self.brake.step();
+            } else if self.wobble.is_some() {
+                // Wobbling in the air (`state_wobble`, physics mode 1): the
+                // lean and the crouch aimed at 0 (`rider_aim_lean(0)`,
+                // `rider_aim_crouch(0, 0)`), the anim lean at 0 at
+                // 0.033333335; then the values move.
+                self.lean.release(self.surface);
+                self.aim_crouch(0.0, 0.0, false);
+                (self.lean.anim_target, self.lean.anim_rate) = (0.0, 0.033_333_335);
+                self.lean.coast();
+                self.crouch.step();
+                self.brake.step();
             } else {
                 // The air state aims nothing: the lean, crouch and brake
                 // move on toward their last aims (a jump's: 0).
@@ -4169,16 +4217,18 @@ impl Board {
         self.ground_vel = Vec3::ZERO;
         // `air_substep`: position uses the old velocity; weaker gravity
         // rising, horizontal drag, then predictor search and orientation.
-        let start = self.pos;
-        let moved = self.vel;
-        flight_velocity(&mut self.vel, t, dt);
-        self.predictor.step(dt, world, t, start, moved);
+        // The place and velocity the predictor's own flight's
+        // (`air_predictor_step`): from where the search last started, so a
+        // change since that didn't start it again (the ground post-step's
+        // cap) goes.
+        let (start, moved) = (self.pos, self.vel);
+        let (place, vel) = self.predictor.step(dt, world, t, start, moved);
+        self.vel = vel;
         self.sync_prediction();
         self.orient_to_landing();
         // `rider_sync_frame` again at the step's end (`0x139C64`).
         self.sync_frame(self.frame_quat());
-        // `air_substep`'s place (`vmulx`, `vadd`), rounded toward zero.
-        self.pos = crate::fpu::add3(start, crate::fpu::scale3(moved, dt));
+        self.pos = place;
         // Touchdown and body walls run after this tick's pose.
         self.air_post = true;
     }
@@ -4199,10 +4249,10 @@ impl Board {
         }
         (self.charge, self.grounded) = (0.0, false);
         // The air's mode, set in the state step: `ground_leave` aims the
-        // pitch and the board's alignment at 0, at 0.05 a tick, before this
-        // tick's smoothing.
-        self.pitch.aim(0.0, 0.05);
-        self.align.aim(0.0, 0.05);
+        // pitch and the board's alignment at 0, at 0.050000004 a tick
+        // (gp−0x6FA8), before this tick's smoothing.
+        self.pitch.aim(0.0, 0.050_000_004);
+        self.align.aim(0.0, 0.050_000_004);
         self.predict();
     }
 
@@ -4519,7 +4569,8 @@ impl Board {
         let speed = vlen(self.vel);
         // Out of the air state (`state_air_exit`, from `air_touchdown` in
         // state 5): the drawn rotation into the frame, before the lift.
-        if !self.falling && !self.crouch_air {
+        // (Not the wobble's, state 3, nor the fall's or the crouch's.)
+        if !self.falling && !self.crouch_air && self.wobble.is_none() {
             self.air_exit();
         }
         // On a patch whose flags have bit 1 it's no landing but a fall back
@@ -5122,6 +5173,20 @@ impl Board {
         let e = fsub(mul(z, y), mul(w, x));
         let f = fadd(mul(z, x), mul(w, y));
         Some((xa, fadd(c, c), Vec3::new(fadd(f, f), fadd(e, e), fsub(1.0, fadd(s, s)))))
+    }
+
+    /// The frame's side and forward (`+0x1A0`, `+0x1B0`) as the last
+    /// `rider_sync_frame` left them, while the frame is still the one that
+    /// gave; else the forward as [`Board::frame_forward`] makes it and the
+    /// side from it.
+    pub fn frame_axes(&self) -> (Vec3, Vec3) {
+        match self.rot {
+            Some((_, h, u)) if h == self.heading && u == self.up => (self.frame_side(), h),
+            _ => {
+                let f = self.frame_forward();
+                (f.cross(self.up), f)
+            }
+        }
     }
 
     /// The frame's side (`+0x1A0`) as `rider_sync_frame` (`0x11E098`) makes
@@ -6479,10 +6544,9 @@ mod tests {
             assert!(ev.reset_over && ev.launched && !ev.respawn);
             assert!(!ev.falling && !ev.fall_ended && !ev.jumped && !ev.crouching);
             assert!(b.reset.is_none() && b.falling && b.air_post);
-            assert_eq!(b.pos, crate::fpu::add3(at, crate::fpu::scale3(vel, dt)));
-            let mut flown = vel;
-            flight_velocity(&mut flown, &t, dt);
-            assert_eq!(b.vel, flown);
+            // Half a step left of the flight's, under 0.01 s: the flight
+            // as it started (`air_predictor_step`).
+            assert_eq!((b.pos, b.vel), (at, vel));
             assert_eq!(b.air_time, dt);
             assert_eq!(b.predictor.now, dt);
             assert!(b.predictor.time > 0.0);

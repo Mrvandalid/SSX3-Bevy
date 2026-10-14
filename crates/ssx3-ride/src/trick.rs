@@ -1820,8 +1820,11 @@ impl Tricks {
             return Some(Landing::Wipeout);
         }
         // `rider_hit_wall`'s rules: nothing in a reset (state 9), and no
-        // crash or bump while handplanting (state 0xB).
-        if landing.is_none()
+        // crash or bump while handplanting (state 0xB). The body meets the
+        // wall after the touchdown whatever it did (`air_touchdown`'s end,
+        // `0x13A724`): after a clean landing its rules are the snow's, after
+        // a crash it only counts for the tumble.
+        if board.crash.is_none()
             && board.stall.is_none()
             && board.reset.is_none()
             && let Some(into) = events.wall

@@ -3,7 +3,7 @@
 //! give and the wobble or crash that follows.
 
 use crate::rand::Rand;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use glam::Vec3;
 
@@ -629,21 +629,25 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
         return;
     }
     // The physics frame's forward and side (`+0x1B0`, `+0x1A0`), which
-    // pitch with its up, not the heading in the ground's plane.
-    let fwd = board.frame_forward();
-    let anim = if n.dot(fwd) > std::f32::consts::FRAC_1_SQRT_2 {
+    // pitch with its up, not the heading in the ground's plane; the dots
+    // by the VU0, the spin's kick by `mul.s`/`add.s` (`0x108388`).
+    use crate::fpu::{dot3, fadd, mul, vlen};
+    let (side, fwd) = board.frame_axes();
+    let d = dot3(fwd, n);
+    let anim = if 0.707_106_77 < d {
         0x37
-    } else if n.dot(fwd) < -std::f32::consts::FRAC_1_SQRT_2 {
+    } else if d < -0.707_106_77 {
         0x38
     } else {
-        let side = fwd.cross(board.up);
-        let s = if board.stance() { -n.dot(side) } else { n.dot(side) };
-        if into < 1111.1111 && board.speed() > 1388.8889 && board.rail.is_none() {
+        let s = dot3(side, n);
+        let s = if board.stance() { -s } else { s };
+        if board.human && std::env::var_os("DBG_BUMP").is_some() { println!("DBGB n {n:?} side {side:?} fwd {fwd:?} s {s} into {into} flag {}", board.stance()); }
+        if into < 1111.1111 && 1388.8889 < vlen(board.vel) && board.rail.is_none() {
             let spin = board.ground_spin;
-            if spin.abs() < TAU {
+            if spin.abs() < 6.283_185_5 {
                 let r = rand.draw();
-                let k = if spin < 0.0 { -((r % 3) as f32) } else if spin > 0.0 { (r % 3) as f32 } else { (r % 5) as f32 - 2.0 };
-                board.ground_spin = spin + k * PI;
+                let (k, c) = if spin < 0.0 { ((r % 3) as f32, -PI) } else if 0.0 < spin { ((r % 3) as f32, PI) } else { ((r % 5) as f32 - 2.0, PI) };
+                board.ground_spin = fadd(spin, mul(k, c));
             }
             if s < 0.0 { 0x3A } else { 0x3C }
         } else if s < 0.0 {

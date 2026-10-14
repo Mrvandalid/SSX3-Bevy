@@ -1584,6 +1584,8 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
         b.switch = flag != b.goofy;
     }
     (b.pos, b.vel, b.normal, b.up) = (s.pos, s.vel, s.normal, s.up);
+    // The flight flies on from the place and velocity taken (`air_predictor_step`).
+    b.predictor.flying = false;
     let frame_up = if s.mode == 1 { s.up } else { s.normal };
     b.heading = (s.fwd - frame_up * s.fwd.dot(frame_up)).normalize_or(s.fwd);
     // On the ground and at the gate the frame as it stands (`+0x1B0`,
@@ -1663,6 +1665,8 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
 /// stay the port's.
 fn take_tumble(b: &mut Board, r: &Seen) {
     (b.pos, b.vel, b.up, b.heading) = (r.pos, r.vel, r.up, r.fwd);
+    // The flight flies on from the place and velocity taken (`air_predictor_step`).
+    b.predictor.flying = false;
     b.rot = r.rot.or_else(|| Board::root_of_frame(r.fwd, r.up, ROOT_ULPS)).map(|q| (q, r.fwd, r.up));
     b.normal = if b.grounded { r.normal } else { r.up };
 }
@@ -1677,6 +1681,8 @@ fn take_state(b: &mut Board, r: &Seen) {
     // is [`Board::rail_normal`].
     let normal = if matches!(r.mode, 0 | 1) { r.normal } else { r.up };
     (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
+    // The flight flies on from the place and velocity taken (`air_predictor_step`).
+    b.predictor.flying = false;
     if r.mode == 4 {
         b.rail_normal = r.normal;
     }
