@@ -20,7 +20,7 @@
 //! shadow overlays (`crate::shadow`) redraw patches and blend the same way;
 //! their meshes carry the patch index only with the mod on.
 //!
-//! **The textures** a patch may fade toward (`soft_seams::wanted`: 266 on
+//! **The textures** a patch may fade toward (`soft_seams::wanted`: 268 on
 //! the disc's world) sit in texture arrays, one per size (32², 64², 128 × 64
 //! and 128²; four bindings), each at its own size with its own levels
 //! (decoded from the world's blocks as the base textures are), so the
