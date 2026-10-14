@@ -152,9 +152,8 @@ fn game(v: Vec3) -> Vec3 {
     Vec3::new(v.x, -v.z, v.y)
 }
 
-/// Which racers are in view `v`, each drawn `alpha` of the way between its
-/// last two ticks.
-fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, occluders: &Occluders, hips: &[Option<Vec3>]) -> Vec<bool> {
+/// Which racers are in view `v`, each by its box as its last tick left it.
+fn visible(ride: &crate::ride::Ride, v: &View, occluders: &Occluders, hips: &[Option<Vec3>]) -> Vec<bool> {
     ride.race
         .racers
         .iter()
@@ -173,9 +172,10 @@ fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, occluders: &Occluders
                 let at = hips.get(k).copied().flatten().map_or(a.pos, |h| Vec3::new(h.x, h.y, a.pos.z));
                 return view::rider_visible(v, view::rider_bounds(at, side, forward, up), None) && !occluders.hides_rider(a.pos);
             }
-            // The rider's box (`rider_bounds`) about its root as drawn.
+            // The rider's box (`rider_bounds`, `+0x400`) as its last
+            // post-step left it: about its root at the tick.
             let b = &racer.board;
-            let root = ride.prev.get(k).map_or(b.pos, |p| p.pos.lerp(b.pos, alpha));
+            let root = b.pos;
             // The frame's side (`+0x1A0`), forward and up.
             let forward = b.frame_forward();
             let rider = view::rider_bounds(root, forward.cross(b.up), forward, b.up);
@@ -246,11 +246,11 @@ fn decide(
             *h = Some(game(g.translation()) * 100.0);
         }
     }
-    in_view.0 = visible(&ride, alpha, &v, &occluders.0, &hips);
+    in_view.0 = visible(&ride, &v, &occluders.0, &hips);
     // A rider's model is shared by both views' cameras: shown when it is in
     // either view (`riders_draw` runs for each view).
     if let Some((o, v2)) = &occluders.2 {
-        for (k, in2) in visible(&ride, alpha, v2, o, &hips).into_iter().enumerate() {
+        for (k, in2) in visible(&ride, v2, o, &hips).into_iter().enumerate() {
             in_view.0[k] |= in2;
         }
     }
@@ -274,7 +274,7 @@ fn decide(
             *last_race = race;
         }
         let race_occluders = |r: &View| curtains.as_ref().map(|c| pick(r, c, stream.as_deref())).unwrap_or_default();
-        last_race.as_ref().map_or_else(|| vec![false; in_view.0.len()], |r| visible(&ride, alpha, r, &race_occluders(r), &hips))
+        last_race.as_ref().map_or_else(|| vec![false; in_view.0.len()], |r| visible(&ride, r, &race_occluders(r), &hips))
     };
     if chasing {
         // Kept for a camera taking the chase camera's place.
