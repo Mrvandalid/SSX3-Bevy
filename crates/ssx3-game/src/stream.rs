@@ -150,7 +150,11 @@ pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crat
     }
     stream.held = !ticks;
     let mut scripts = scripts;
+    let before = stream.roots;
     location_scripts(&mut stream, scripts.as_mut().map(|s| &mut s.scripts), &mut ride.world);
+    if stream.roots != before {
+        crate::ride::set_roots(&mut ride, stream.roots);
+    }
     if let Some(mut roots) = roots
         && roots.0 != stream.roots
     {

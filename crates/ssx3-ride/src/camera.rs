@@ -2443,10 +2443,17 @@ impl Triggers {
     /// objects made, so the triggers it finds come in the order the world's
     /// tree gives them.
     pub fn with_roots(mut self, roots: ssx3_fx::octree::Roots) -> Self {
+        self.set_roots(roots);
+        self
+    }
+
+    /// [`Self::with_roots`] in place: the roots grown by a block streamed
+    /// in since (the triggers live in the world's one octree, whose roots
+    /// every block's filing grows).
+    pub fn set_roots(&mut self, roots: ssx3_fx::octree::Roots) {
         self.roots = Some(roots);
         let mask = self.mask;
         self.set_modes(mask);
-        self
     }
 
     /// Whether none is live.

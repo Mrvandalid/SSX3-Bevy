@@ -918,7 +918,7 @@ pub fn setup(
 /// already: the port keeps every location's collision and scripts): each
 /// location's course (its race line and start records), radar and camera
 /// triggers.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct EventWorld {
     /// The stream index's location names, by location.
     pub(crate) locations: Vec<String>,
@@ -952,6 +952,17 @@ impl EventWorld {
 /// as it rides, its paths started again on the new course
 /// (`Race::paths_load`, `race_paths_load` `0x12A340`), the clock and the
 /// camera kept. Whether it could: a location without a course stays put.
+/// The world's one octree's roots grown by a location streamed in
+/// (`crate::stream`): every camera trigger set filed under them again
+/// (theirs are entries of that octree).
+pub(crate) fn set_roots(ride: &mut Ride, roots: ssx3_fx::octree::Roots) {
+    let second = ride.second.as_mut().and_then(|s| s.triggers.as_mut());
+    let events = std::sync::Arc::make_mut(&mut ride.events);
+    for t in ride.triggers.iter_mut().chain(ride.triggers_start.iter_mut()).chain(events.triggers.values_mut()).chain(second) {
+        t.set_roots(roots);
+    }
+}
+
 pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> bool {
     let Some(course) = ride.events.courses.get(&location).cloned() else { return false };
     ride.location = location;
