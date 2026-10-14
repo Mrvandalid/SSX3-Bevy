@@ -44,6 +44,8 @@ pub struct Lighting {
     pub lights: light::WorldLights,
     /// Each light's location.
     pub locations: Vec<u8>,
+    /// The locations with lights, ascending.
+    lit: Vec<u8>,
     /// The world's one octree's roots.
     pub roots: ssx3_fx::octree::Roots,
     /// The locations whose lights are placed, in the order they loaded.
@@ -58,10 +60,13 @@ pub struct Lighting {
 impl Lighting {
     /// The world's `lights` (with their locations), none placed yet.
     pub fn new(irr: Irradiance, default: usize, roots: ssx3_fx::octree::Roots, lights: Vec<(u8, ssx3_formats::world::light::Light)>) -> Self {
-        let locations = lights.iter().map(|(l, _)| *l).collect();
+        let locations: Vec<u8> = lights.iter().map(|(l, _)| *l).collect();
+        let mut lit = locations.clone();
+        lit.sort_unstable();
+        lit.dedup();
         let mut lights = light::WorldLights::new(lights.into_iter().map(|(_, l)| l));
         lights.place(&roots, std::iter::empty());
-        Lighting { irr, default, lights, locations, roots, placed: Vec::new(), removals: 0, filled: false }
+        Lighting { irr, default, lights, locations, lit, roots, placed: Vec::new(), removals: 0, filled: false }
     }
 }
 
@@ -80,15 +85,12 @@ fn place_lights(lighting: Option<ResMut<Lighting>>, stream: Option<Res<crate::st
         Some(s) => matches!(s.streaming.cache.zone(usize::from(l)), Some(Zone::Loaded | Zone::Active | Zone::Leave | Zone::Leaving)),
         None => true,
     };
-    let mut locations: Vec<u8> = lighting.locations.clone();
-    locations.sort_unstable();
-    locations.dedup();
-    let kept: Vec<u8> = lighting.placed.iter().copied().filter(|&l| loaded(l)).collect();
-    let gone = kept.len() != lighting.placed.len();
-    let came: Vec<u8> = locations.into_iter().filter(|&l| loaded(l) && !kept.contains(&l)).collect();
-    if lighting.filled && !gone && came.is_empty() {
+    if lighting.filled && lighting.placed.iter().all(|&l| loaded(l)) && lighting.lit.iter().all(|l| !loaded(*l) || lighting.placed.contains(l)) {
         return;
     }
+    let kept: Vec<u8> = lighting.placed.iter().copied().filter(|&l| loaded(l)).collect();
+    let gone = kept.len() != lighting.placed.len();
+    let came: Vec<u8> = lighting.lit.iter().copied().filter(|&l| loaded(l) && !kept.contains(&l)).collect();
     let Lighting { lights, locations, roots, placed, removals, filled, .. } = &mut *lighting;
     *placed = kept.into_iter().chain(came).collect();
     let order: Vec<usize> = placed.iter().flat_map(|&p| locations.iter().enumerate().filter(move |&(_, &l)| l == p).map(|(i, _)| i)).collect();
