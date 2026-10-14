@@ -310,7 +310,7 @@ pub fn helpers(ssb_path: &Path, texture: i16) -> Result {
         }
         shown += 1;
         let events = s.instance_events.get(i.id.1 as usize).copied().flatten().and_then(|e| s.events.get(e as usize));
-        println!("  {:?} {} entry flags {:#x}, location {} page {}, event scripts {:?}", i.id, inst_names.get(&i.id).copied().unwrap_or("?"), s.instance_flags[i.id.1 as usize], i.stream.0, i.stream.1, events);
+        println!("  {:?} {} at ({:.0}, {:.0}, {:.0}) entry flags {:#x}, location {} page {}, event scripts {:?}", i.id, inst_names.get(&i.id).copied().unwrap_or("?"), i.matrix[3][0], i.matrix[3][1], i.matrix[3][2], s.instance_flags[i.id.1 as usize], i.stream.0, i.stream.1, events);
     }
     println!("{shown} instances with only texture {texture} have draw flag 1");
     let own = w.instances.iter().filter(|(l, i)| i.stream.0 == *l).count();
