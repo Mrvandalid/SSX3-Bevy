@@ -138,6 +138,16 @@ impl Ground {
         self.patches.get(k).map(|i| &i.patch)
     }
 
+    /// Every patch, in the order they were given.
+    pub fn patches(&self) -> impl ExactSizeIterator<Item = &Patch> {
+        self.patches.iter().map(|i| &i.patch)
+    }
+
+    /// Texture `id`'s block, as the world file holds it.
+    pub fn texture_block(&self, id: u32) -> Option<&[u8]> {
+        self.textures.get(&id).map(Vec::as_slice)
+    }
+
     /// The texture (decoded on first use) and its block's bytes.
     fn texture(&mut self, lightmap: bool, id: i16) -> Option<(&Texture, &[u8])> {
         let id = u32::try_from(id).ok()?;

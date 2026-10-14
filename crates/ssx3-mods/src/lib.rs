@@ -16,6 +16,7 @@ use ssx3_ride::board::Tuning;
 
 pub mod fine_terrain;
 pub mod hd_textures;
+pub mod soft_seams;
 mod options;
 
 pub use options::{ModOption, OptionKind, Options};
@@ -61,11 +62,15 @@ pub enum Mod {
     /// where its mapping (`ssx3-extract hd-match`) has one: the same
     /// pictures, sharper, each brought to the values the PS2's draw expects.
     HdTextures,
+    /// Where two terrain patches with different textures meet, each fades
+    /// into the other's texture over a band along the edge (and the
+    /// diagonal neighbour's at a corner): a gradient instead of a hard line.
+    SoftSeams,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 6] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures];
+    pub const ALL: [Mod; 7] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -76,6 +81,7 @@ impl Mod {
             Mod::FillWindow => "fill-window",
             Mod::FineTerrain => "fine-terrain",
             Mod::HdTextures => "hd-textures",
+            Mod::SoftSeams => "soft-seams",
         }
     }
 
@@ -88,6 +94,7 @@ impl Mod {
             Mod::FillWindow => "the 3D fills the window, any shape, no bars (Hor+); the HUD unstretched, its elements at the window's edges; the 2D screens 4:3 in the middle",
             Mod::FineTerrain => "the terrain tessellated finer near the camera: the same surfaces, smoother, and the trails' grooves shown on concave snow",
             Mod::HdTextures => "an HD texture pack (ssx3-hd-textures/, matched by ssx3-extract hd-match) in place of the PS2 textures it covers, loaded as they come into view",
+            Mod::SoftSeams => "the terrain's texture changes between patches faded into each other over a band, instead of a hard line",
         }
     }
 
@@ -99,6 +106,7 @@ impl Mod {
             Mod::FillWindow => Kind::Presentation,
             Mod::FineTerrain => Kind::Presentation,
             Mod::HdTextures => Kind::Presentation,
+            Mod::SoftSeams => Kind::Presentation,
         }
     }
 
@@ -107,6 +115,7 @@ impl Mod {
         match self {
             Mod::FineTerrain => &fine_terrain::OPTIONS,
             Mod::HdTextures => &hd_textures::OPTIONS,
+            Mod::SoftSeams => &soft_seams::OPTIONS,
             _ => &[],
         }
     }
