@@ -608,7 +608,7 @@ impl Plugin for RaceMusicPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<MusicSource>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
-            .add_systems(FixedUpdate, (tick.after(crate::ride_sound::tick).before(crate::hud::tick), flow_tick.after(crate::hud::tick)))
+            .add_systems(FixedUpdate, (tick.after(crate::ride_sound::tick).before(crate::hud::race_posts), flow_tick.after(crate::hud::race_posts)))
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_enter.after(crate::audio::fe_enter))
             .add_systems(OnExit(crate::mode::AppState::FrontEnd), fe_leave)
             .add_systems(Update, fe_tick.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)));
@@ -1007,14 +1007,51 @@ pub(crate) fn tick(
     }
 }
 
-/// After the HUD's tick (the state step and the script engine, whose
-/// calls on the music these are): the flow's calls made in the tick that
-/// makes them, as the game's are in its state step; a cinematic's stop
-/// (`nis_stop`, in the engine's tick); then the audio frame, if the draw
-/// runs one after this tick, and what it leaves (the big air's wind, the
-/// songs started).
+/// After the HUD's tick (`crate::hud::tick`, the state step) and the
+/// script engine's (`crate::hud::engine`), before the world (`crate::ride`'s
+/// race tick): the calls on the music made there, as the game's make them
+/// before its world. Before the race's enter (its first tick, in [`tick`])
+/// they wait for [`flow_tick`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn flow_calls(
+    ride: Option<Res<Ride>>,
+    rm: Option<ResMut<RaceMusic>>,
+    mixer: ResMut<Mixer>,
+    audio: Audio,
+    frame: Res<audio::AudioFrame>,
+    timers: ResMut<audio::SoundTimers>,
+    clock: ResMut<crate::rand_clock::RandClock>,
+    career: Res<crate::save::Career>,
+    sounds: ResMut<crate::ride_sound::RideSounds>,
+) {
+    if rm.as_ref().is_some_and(|rm| rm.entered) && ride.as_ref().is_some_and(|r| !r.is_added()) {
+        flow_step(true, ride, rm, mixer, audio, frame, timers, clock, career, sounds);
+    }
+}
+
+/// After the race's posts (`crate::hud::race_posts`): the calls left (the
+/// missions', and the flow's before the race's enter); a cinematic's stop (`nis_stop`, in the engine's tick);
+/// then the audio frame, if the draw runs one after this tick, and what it
+/// leaves (the big air's wind, the songs started).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn flow_tick(
+    ride: Option<Res<Ride>>,
+    rm: Option<ResMut<RaceMusic>>,
+    mixer: ResMut<Mixer>,
+    audio: Audio,
+    frame: Res<audio::AudioFrame>,
+    timers: ResMut<audio::SoundTimers>,
+    clock: ResMut<crate::rand_clock::RandClock>,
+    career: Res<crate::save::Career>,
+    sounds: ResMut<crate::ride_sound::RideSounds>,
+) {
+    flow_step(false, ride, rm, mixer, audio, frame, timers, clock, career, sounds);
+}
+
+/// [`flow_calls`] (`calls_only`) and [`flow_tick`].
+#[allow(clippy::too_many_arguments)]
+fn flow_step(
+    calls_only: bool,
     ride: Option<Res<Ride>>,
     rm: Option<ResMut<RaceMusic>>,
     mut mixer: ResMut<Mixer>,
@@ -1079,6 +1116,9 @@ pub(crate) fn flow_tick(
             MusicCall::CueSpeechSong => music.cue_speech_song(&mut timers.table, &mut draw),
             MusicCall::GameEvent(kind) => music.game_event(kind, false, ride.race.racers.len(), &mut timers.table, &mut draw, &mut io),
         }
+    }
+    if calls_only {
+        return;
     }
     // A cinematic stopped (`nis_stop` `0x27BCB8`, in the race's last
     // tick): `music_mountain_event_end`, the speech's `+0x6254` cleared.

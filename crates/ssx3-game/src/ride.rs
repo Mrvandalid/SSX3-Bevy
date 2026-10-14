@@ -507,16 +507,28 @@ impl Plugin for RidePlugin {
             .add_systems(Update, (reseat, sync_clips).chain().before(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .init_race_resource::<crate::ride_sound::RideSounds>()
-            // The race's tick, held while the camera's view isn't streamed in
+            // The race's tick in `gamemodule_tick`'s order: the pause, the UI
+            // and the state step (`crate::hud::tick`), the replay's tick,
+            // the script engine's, their calls on the music, the world (the race's step, its sounds),
+            // then what the riders' step posted (`crate::hud::race_posts`).
+            // Held while the camera's view isn't streamed in
             // (`crate::stream`); while a blocking load holds it, the HUD's
             // tick runs the state step alone.
-            .add_systems(FixedUpdate, (crate::hud::pause, crate::game_replay::tick, step, crate::ride_sound::tick).chain().in_set(RaceTick).run_if(crate::stream::race_ticks))
-            .add_systems(FixedUpdate, crate::hud::tick.after(crate::ride_sound::tick).in_set(RaceTick).run_if(crate::stream::state_steps))
+            .add_systems(
+                FixedUpdate,
+                (
+                    crate::hud::pause.run_if(crate::stream::race_ticks),
+                    (crate::hud::tick, crate::hud::game_state, crate::game_replay::after).chain().run_if(crate::stream::state_steps),
+                    (crate::game_replay::tick, crate::hud::engine, crate::race_music::flow_calls, step, crate::ride_sound::tick, crate::hud::race_posts).chain().run_if(crate::stream::race_ticks),
+                )
+                    .chain()
+                    .in_set(RaceTick),
+            )
             // The scripts' sound banks, loaded as their BIGs come in.
             .add_systems(FixedUpdate, crate::nis::load_sound_banks.before(crate::hud::tick))
             // The script engine's video player, after its tick in the HUD's.
             .init_race_resource::<crate::nis::NisMovie>()
-            .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::hud::tick).in_set(RaceTick).run_if(crate::stream::state_steps))
+            .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::hud::engine).in_set(RaceTick).run_if(crate::stream::state_steps))
             // The scripts' counters kept from race to race (`crate::nis::NisPlays`).
             .init_resource::<crate::nis::NisPlays>()
             .add_systems(FixedUpdate, (crate::nis::restore_plays.before(crate::hud::pause), crate::nis::keep_plays.after(crate::nis::movie_tick)))

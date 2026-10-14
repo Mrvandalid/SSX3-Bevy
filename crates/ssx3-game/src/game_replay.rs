@@ -112,8 +112,10 @@ pub(crate) struct GameReplayPlugin;
 impl Plugin for GameReplayPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<GameReplay>()
-            .add_systems(Update, read_keys.in_set(crate::mode::RaceSystems))
-            .add_systems(FixedUpdate, after.after(crate::hud::tick).in_set(crate::ride::RaceTick).run_if(crate::stream::state_steps));
+            // (`tick` and `after` run in `crate::ride`'s race tick: `after`
+            // right after the HUD's state step, whose calls on the replay
+            // it makes, then `tick`.)
+            .add_systems(Update, read_keys.in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -333,7 +335,7 @@ fn view(r: &Replay<Snapshot, Word>, hud: &mut crate::hud::GameHud, k: &Keys) {
 /// order (the race's reset and the countdown's enter reset it, the
 /// countdown's restarts it: `0x26EF50`, `0x26F4E0`); the replay camera's
 /// return to the chosen after 10 s (`cam_ctrl_update`'s end).
-fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, mut career: Option<ResMut<crate::save::Career>>, setup: Option<Res<crate::mode::RaceSetup>>, mut music: Option<ResMut<crate::race_music::RaceMusic>>) {
+pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, mut career: Option<ResMut<crate::save::Career>>, setup: Option<Res<crate::mode::RaceSetup>>, mut music: Option<ResMut<crate::race_music::RaceMusic>>) {
     let (Some(mut replay), Some(mut ride), Some(mut hud)) = (replay, ride, hud) else { return };
     let keys = std::mem::take(&mut replay.taken);
     let hud = &mut *hud;

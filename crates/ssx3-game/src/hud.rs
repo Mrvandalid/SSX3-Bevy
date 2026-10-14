@@ -33,16 +33,14 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (load, read_ui, fit, draw).chain().after(crate::rider::animate).in_set(crate::mode::RaceSystems))
-            .add_systems(FixedUpdate, game_state.after(tick).in_set(crate::ride::RaceTick));
+        app.add_systems(Update, (load, read_ui, fit, draw).chain().after(crate::rider::animate).in_set(crate::mode::RaceSystems));
     }
 }
 
 /// The GameModule's state as the riders' step reads it: racing (4), as
-/// this tick's state step left it for the next tick's world (the game
-/// steps the states before the world, `gamemodule_tick` step 4;
-/// `rider_time_limit` `0x125228` reads its `+0x214` for the Give Up).
-fn game_state(hud: Option<Res<GameHud>>, ride: Option<ResMut<crate::ride::Ride>>) {
+/// this tick's state step left it for the world (`gamemodule_tick` step
+/// 4; `rider_time_limit` `0x125228` reads its `+0x214` for the Give Up).
+pub(crate) fn game_state(hud: Option<Res<GameHud>>, ride: Option<ResMut<crate::ride::Ride>>) {
     if let (Some(hud), Some(mut ride)) = (hud, ride) {
         ride.race.game_racing = Some(hud.flow.state == 4);
     }
@@ -92,6 +90,12 @@ pub struct GameHud {
     /// This tick's buttons and directions ([`pause`] takes them before the
     /// race's step, [`tick`] after it).
     tick_input: Option<([bool; 4], [bool; 4])>,
+    /// The riders' countdown ended in the last step ([`race_posts`]), which
+    /// the next state step reads ([`tick`]).
+    started: bool,
+    /// This tick's `NISSkip` (Cross pressed), for the script engine's tick
+    /// ([`engine`]).
+    nis_skip: bool,
     /// The flow's events for the replay (`crate::game_replay`), which its
     /// tick takes after the HUD's.
     pub(crate) replay_events: Vec<ssx3_hud::flow::Event>,
@@ -327,6 +331,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         held: [false; 4],
         repeat: [0; 4],
         tick_input: None,
+        started: false,
+        nis_skip: false,
         missions,
         mission_hud: None,
         script,
@@ -614,11 +620,6 @@ pub fn pause(
     }
 }
 
-/// One game tick, after the race's step: the race's flow (`ssx3_hud::flow`:
-/// the overlays' part of the GameModule's tick, `0x20D018`; the UI
-/// engine's tick, `ui_engine_tick`; the state step; none of the last two on
-/// the tick [`pause`] opened the menu, before the step), what
-/// it asked of the race (a reset, the rivalries' decay, leaving), then the
 /// The rest of `audio_race_sound_reset` (`0x286ED8`) beside the riding
 /// sounds' part (`RideSounds::race_sound_reset`, `RideSounds::restart`):
 /// `takeoff_cue_clear`, the mix's duck released (`mix_duck(0.5, 1.0, 3)`)
@@ -634,7 +635,14 @@ fn sound_reset_rest(mixer: &mut crate::audio::Mixer, world: Option<&mut crate::w
     }
 }
 
-/// HUD's update (the UI engine's residents, after the overlays).
+/// One game tick's step 4 (`gamemodule_tick`, `0x2306A8`), before the
+/// world (the replay's tick, the script engine's, [`engine`], then the
+/// race's step): the race's flow (`ssx3_hud::flow`: the overlays' part,
+/// `0x20D018`; the UI engine's tick, `ui_engine_tick`; the state step,
+/// `gamemodule_state_step`; none of the last two on the tick [`pause`]
+/// opened the menu), what it asked of the race (a reset, the rivalries'
+/// decay, leaving), and the HUD's residents updated from the race as the
+/// last tick's world left it ([`race_posts`] takes what the step posted).
 #[allow(clippy::too_many_arguments)]
 pub fn tick(
     ride: Option<ResMut<crate::ride::Ride>>,
@@ -702,257 +710,23 @@ pub fn tick(
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
     let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: pressed[3], misc: false, r1: false, l1: false, cam: ui::Cam::default() };
-    // A trick event's results as each rider finishes (`score_results`,
-    // the handler's `+0x44`, from `rider_result_submit` before the run's
-    // submission): its score (`trick+0x198`) or its DNF; once the race is
-    // over the heat decided.
-    let race = &ride.race;
-    let over = race.results().is_some();
-    let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let finished = if replaying { Vec::new() } else { ride.last.finished.clone() };
-    let riding: Vec<bool> = race.racers.iter().map(|r| r.finished.is_none()).collect();
-    let scores: Vec<(i32, bool)> = race.racers.iter().map(|r| (r.tricks.score, r.dnf)).collect();
-    // What a rider still on the course would be given in the final
-    // (`rider_projected_score`): its score, the course's length and its
-    // distance left.
-    let projected: Vec<i32> = race.racers.iter().map(|r| ssx3_ride::event::projected_score(r.tricks.score, r.length, r.tracking.left)).collect();
-    let mut trick_results = Vec::new();
-    let mut meter = None;
     let you = ride.race.racers.first().map_or(4, |r| r.board.character);
     let player_name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
-    // `aggression_tally`'s `msg_aggression` (the setup's mode 0, World
-    // Circuit; not while a replay plays back).
-    if hud.flow.overlays.info.mode == 0 && !replaying {
-        career.aggression_messages(&player_name, you, &ride.last.aggression, &mut || clock.draw());
-    }
-    if let Some(t) = &mut ride.trick {
-        for &k in &finished {
-            let (score, dnf) = scores[k];
-            // World Circuit's freestyle difficulty drifts by `k`'s place.
-            let drift = t.event.result(k, score, dnf, over, &riding, |j| projected[j]);
-            career.drift(&player_name, you, 0, drift);
-            trick_results.push((k, t.event.results[k]));
-            // Once the race is over every path of `score_results` ends
-            // (`0x239730`) by setting the first human player's meter
-            // (`+0x40` → `+0x18` → `Rider+0x2F8`) by the place of the first
-            // slot with a profile (`newplayer_nth_used_slot(…, 0)`, yours):
-            // 0.7 first (gp−0x5164), 0.35 second (gp−0x5160), else empty.
-            if over && let Some(place) = t.event.reward_place {
-                meter = Some(match place {
-                    0 => 0.7,
-                    1 => 0.35,
-                    _ => 0.0,
-                });
-            }
-            // `rider_result_submit` once the event is done (`+0x9C`):
-            // `score_event_finished` for a rider with a profile (yours, slot
-            // 0), in World Circuit outside free ride.
-            if k == 0 && t.event.done && t.event.mode == 0 {
-                let medal = career.event_finished(&player_name, you, t.event.event as u8, t.event.event_type, t.event.places[0], t.event.results[0], &mut || clock.draw());
-                hud.flow.overlays.info.medal = medal;
-                if let Some(c) = career.map_career(you) {
-                    hud.flow.overlays.career = c;
-                }
-            }
-        }
-        let info = &mut hud.flow.overlays.info;
-        trick_info(info, &t.event);
-        info.player_out = dnf;
-    }
-    if let Some(m) = meter
-        && let Some(r) = ride.race.racers.iter_mut().find(|r| matches!(r.control, ssx3_ride::race::Control::Player))
-    {
-        r.tricks.meter = m;
-    }
-    // A challenge's results (`crate::challenge`), then, the event done
-    // (`+0x9C`), `score_event_finished` with NewRace's event as the run
-    // ended (`0x52FFF0`: where a peak challenge finished), the handler's
-    // place and result (the medal, the prize: `crate::save`).
-    let r = &mut *ride;
-    if let Some(c) = &mut r.challenge
-        && c.take_results(&r.race, r.last.finished.contains(&0), r.race.results().is_some(), &projected)
-    {
-        let race = &r.race;
-        let e = &c.event;
-        let name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
-        let event = u8::try_from(hud.flow.overlays.info.event_id).unwrap_or(0);
-        let medal = if e.done { career.event_finished(&name, you, event, e.event_type, e.places[0], e.results[0], &mut || clock.draw()) } else { None };
-        debug!("challenge (type {}): result {} place {} through {:?} medal {medal:?}", e.event_type, e.results[0], e.places[0], e.through);
-        let n = race.racers.len();
-        let info = &mut hud.flow.overlays.info;
-        info.places = e.places[..n].to_vec();
-        info.times = e.results[..n].to_vec();
-        info.dnf = e.dnf[..n].to_vec();
-        info.order = (0..n).map(|p| e.places[..n].iter().position(|&q| q == p).unwrap_or(p)).collect();
-        info.medal = medal;
-        if let Some(m) = career.map_career(you) {
-            hud.flow.overlays.career = m;
-        }
-        // The runs entered in the records take the handler's results
-        // (`0x536040`: a time challenge's time or 360,000, a points
-        // challenge's score).
-        for &k in &r.last.finished {
-            trick_results.push((k, e.results.get(k).copied().unwrap_or(0)));
-        }
-    }
-    // What the flow reads of the race, and the results as `race_results`
-    // took them at the finish that ended it (each rider's time, place and
-    // the order; `Race::taken`).
+    // `NISSkip`, which the script engine's tick reads ([`engine`]).
+    hud.nis_skip = pressed[1];
+    // The riders' step having ended the countdown (its last tick's posts,
+    // `race_posts`): what state 3's tick reads at 0.
+    let started = std::mem::take(&mut hud.started);
+    // What the flow reads of the race as the last tick's world left it.
     let race = &ride.race;
-    let results = race.taken.as_ref();
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), ..Default::default() };
+    let status = ssx3_hud::flow::Status { started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), ..Default::default() };
     let status = match stream.as_deref_mut() {
         Some(s) => change_status(s, status),
         None => status,
     };
-    // The riders past the line this step (`rider_finish`, `0x125108`, and
-    // its `0x238230`): each submitted (`score_submit`), unless the event's id
-    // is above 0x10, which enters a human player's run in the records; the
-    // others have no profile (2). Its result is its finish time in ticks.
-    let scored = hud.flow.overlays.info.event_id <= 0x10;
-    for &k in ride.last.finished.iter().filter(|_| scored && !replaying) {
-        let r = &race.racers[k];
-        let profile = race.racers[..k].iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count() as u32;
-        let profile = if matches!(r.control, ssx3_ride::race::Control::Player) { profile.min(1) } else { 2 };
-        let name = hud.flow.overlays.info.slot_name(&hud.strings, k);
-        let info = &hud.flow.overlays.info;
-        let run = ssx3_hud::records::Run {
-            profile,
-            character: r.board.character as u32,
-            name: &name,
-            event: info.event_id,
-            event_type: info.event_type,
-            kind: info.kind,
-            // The handler's result: a race's time in ticks, a trick
-            // event's score.
-            result: trick_results.iter().find(|&&(j, _)| j == k).map_or((r.finished.unwrap_or(0.0) * 60.0).round() as u32, |&(_, v)| v as u32),
-            humans: humans().count() as u32,
-            // `rules_any_set` (`0x14F880`): with any rule, no records.
-            rules: race.rules.any(),
-        };
-        hud.flow.overlays.records.submit(&run);
-        // `score_submit`'s copy of the trick object's statistics (0xAC
-        // bytes) for the profile, in the finish's step: the port keeps
-        // profile 0's (FELoad's `100QPStat`).
-        if profile == 0 && matches!(r.control, ssx3_ride::race::Control::Player) {
-            career.run_stats = Some((r.tricks.run_stats(), r.finished.unwrap_or(race.clock)));
-        }
-    }
-    if let (Some(results), None, None) = (results, &ride.trick, &ride.challenge) {
-        let info = &mut hud.flow.overlays.info;
-        info.order = results.iter().map(|&(k, _, _)| k).collect();
-        info.places = vec![0; race.racers.len()];
-        info.times = vec![0; race.racers.len()];
-        info.dnf = vec![false; race.racers.len()];
-        for (place, &(k, t, _)) in results.iter().enumerate() {
-            info.places[k] = place;
-            info.times[k] = (t * 60.0).round() as i32;
-        }
-    }
-    // World Circuit's heats: `race_results` as the results are taken (each
-    // slot's time, ranked; the heat decided; the race difficulty's drift),
-    // then `rider_result_submit`'s `score_event_finished` once the event is
-    // done (the medal, the prize: `crate::save`).
-    let taken_now = results.map(|r| r.iter().map(|&(k, t, _)| (k, (t * 60.0).round() as i32, race.racers[k].dnf)).collect::<Vec<_>>());
-    let you = race.racers.first().map_or(4, |r| r.board.character);
-    if let Some(h) = &mut ride.heats {
-        if let Some(taken) = taken_now.filter(|_| !h.taken) {
-            h.taken = true;
-            let mut times = vec![(0, false); taken.len()];
-            for &(k, t, dnf) in &taken {
-                times[k] = (t, dnf);
-            }
-            let drift = h.event.results(&times);
-            let e = &h.event;
-            let name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
-            let medal = career.heat_done(&name, you, h.id, h.event_type, e.done.then_some((e.places[0], e.results[0])), drift, &mut || clock.draw());
-            let n = times.len();
-            let info = &mut hud.flow.overlays.info;
-            info.order = e.order[..n].to_vec();
-            info.places = e.places[..n].to_vec();
-            info.times = e.results[..n].to_vec();
-            info.dnf = e.dnf[..n].to_vec();
-            info.medal = medal;
-            if let Some(c) = career.map_career(you) {
-                hud.flow.overlays.career = c;
-            }
-        }
-        let info = &mut hud.flow.overlays.info;
-        (info.mode, info.heat, info.next_heat) = (0, h.event.heat, h.event.next);
-    }
-    // The start volumes the riders' tick touched (native 67): a human
-    // rider's goes to `section_enter_event`, before the state step.
-    if replaying && let Some(s) = scripts.as_deref_mut() {
-        s.scripts.ride_states.clear();
-        s.scripts.collects.clear();
-        s.scripts.zones.clear();
-    }
-    // The section manager's event loaded (`+0x1BC`), which
-    // `section_enter_event` reads (22 from the reset without a stream).
-    let loaded = stream.as_ref().map_or(ssx3_fx::stream::NO_EVENT, |s| s.streaming.sections.event);
-    if let Some(s) = scripts.as_deref_mut() {
-        for (k, entry) in std::mem::take(&mut s.scripts.ride_states) {
-
-            if ride.race.racers.get(k).is_some_and(|r| matches!(r.control, ssx3_ride::race::Control::Player)) {
-                hud.flow.enter_event(entry, loaded);
-            }
-        }
-        // The streaming zones (native 68, `native_stream_zone` `0x301F38`),
-        // the scripts having checked the rider: modes 3 and 4 the game
-        // states (the transport map, the lodge); 0 and 2 the event's
-        // sections streamed or loaded with the change's kind, 5 the skies'
-        // swap allowed (the section manager's). Only in World Circuit, as
-        // [`ssx3_hud::flow::Flow::zone`]: a Quick Play race's world keeps
-        // the hubs' and links' volumes the game wouldn't have loaded.
-        // The collectables taken (native 39, `group_collect` `0x30B6C8`):
-        // the saved game's bit, then `rider_collectible_found` (`0x10F338`)
-        // with the race's current peak (`newrace_current_peak`) and its
-        // money (`econ_collectible_value` `0x1511E8`: 500, 1000 on peak 2,
-        // 2000 on peak 3): `trick_reward(3, …)`'s messages and pay, and
-        // `reward_collectible_found`.
-        let collects = std::mem::take(&mut s.scripts.collects);
-        for &(k, group, index) in &collects {
-            let event = hud.flow.overlays.info.event_id;
-            let peak = ssx3_hud::eventselect::EVENTS.get(event as usize).map_or(0, |e| usize::from(e.2));
-            let amount = match peak {
-                1 => 1000,
-                2 => 2000,
-                _ => 500,
-            };
-            if let Some(r) = ride.race.racers.get_mut(k) {
-                r.tricks.reward(3, amount);
-            }
-            career.collectible_found(&player_name, you, event + group, index, peak, amount as u32, &mut || clock.draw());
-        }
-        if !collects.is_empty() {
-            s.scripts.set_collected(&career.collected(you, hud.flow.overlays.info.event_id));
-        }
-        for (_, z) in std::mem::take(&mut s.scripts.zones) {
-            debug!("tick {}: native 68 {z:?}", hud.ticks);
-            match z.mode {
-                3 | 4 => {
-                    // Mode 3's sound (`0x2A4710`): the music's transport
-                    // mark for 30 s.
-                    if z.mode == 3
-                        && hud.flow.overlays.info.mode == 0
-                        && let Some(m) = music.as_deref_mut()
-                    {
-                        m.transport_zone(&mut timers.table);
-                    }
-                    hud.flow.zone(z.mode as u8);
-                }
-                _ if hud.flow.overlays.info.mode != 0 => {}
-                mode => {
-                    if let Some(st) = stream.as_deref_mut() {
-                        crate::stream::zone(&mut st.streaming, mode, z.order, z.kind);
-                    }
-                }
-            }
-        }
-    }
     // `section_enter_event`'s set-up, before the state step enters state 1:
     // the event's handler and riders made in place (`crate::ride::
     // enter_in_place`), NewRace's kind and type the volume's. Without a
@@ -1404,6 +1178,78 @@ pub fn tick(
             }
         }
     }
+    hud.hud.hide = hud.flow.overlays.hide;
+    // The songs started (message 5), "Press X to skip"'s test (the
+    // game-state word's bit 3: no state pushed), and the screen window the
+    // song box's draw reads (the screen mode's and the letterbox's,
+    // `crate::screen`), and a movie playing (the script engine's `+0x504`,
+    // its video player's playing).
+    if let Some(mut m) = music {
+        for song in std::mem::take(&mut m.song_starts) {
+            hud.hud.song_started(song);
+        }
+    }
+    // A message added since (`msgcenter_add`'s message 8 to the HUD): the
+    // mail flash.
+    let added = ssx3_hud::mail::added();
+    if added != hud.mail_seen {
+        hud.mail_seen = added;
+        hud.hud.mail_flash(true);
+    }
+    hud.hud.skippable = hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k)) && ride.cine.nis.skip_prompt();
+    let window = crate::screen::window_now(career.options, Some(&*ride), nis_movie.as_deref());
+    hud.hud.window_height = window.height;
+    hud.hud.window_top = window.top;
+    hud.hud.movie = nis_movie.as_ref().is_some_and(|m| m.playing());
+    let paused = hud.flow.overlays.paused();
+    let race = &ride.race;
+    // Split screen: the second player's view (`crate::views`).
+    let two = ride.second.is_some() && race.racers.len() > 1;
+    if two && hud.hud.second.is_none() {
+        hud.hud.second = Some(ssx3_hud::SecondView::default());
+    }
+    hud.hud.views = crate::views::count(&ride);
+    // GO (message 6 to the HUD, `gamestate_countdown_tick` at 0).
+    if started && !paused {
+        hud.hud.go();
+    }
+    let points = points_now(&ride, &hud.flow.overlays.info.characters);
+    let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
+    r.paused = paused;
+    r.challenge.clone_from(&hud.mission_hud);
+    // The HUD option (bits 30–31 of the options word).
+    hud.hud.option = career.options >> 30;
+    // `profile_hint_seen` with 1 and 2: your character's events started
+    // against the masks at `0x45A3E4` (the second view's rider has no
+    // profile in the port: `Hud::update_second` takes it as unseen).
+    let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+    hud.hud.hints_seen = career.events_done(you) & (0x0018_924C | 0x0021_A490) != 0;
+    hud.hud.update(&r, &p);
+    if two {
+        hud.hud.update_second(&player_now(&ride.race, 1, None));
+    }
+    hud.hud.update_song(&hud.assets, &r);
+}
+
+/// The script engine's tick (`scriptengine_tick`), after the state step
+/// and the replay's tick in `gamemodule_tick`, before the world's groups.
+#[allow(clippy::too_many_arguments)]
+pub fn engine(
+    ride: Option<ResMut<crate::ride::Ride>>,
+    hud: Option<ResMut<GameHud>>,
+    mut scripts: Option<ResMut<crate::world::WorldScripts>>,
+    mut sounds: ResMut<crate::ride_sound::RideSounds>,
+    mut clock: ResMut<crate::rand_clock::RandClock>,
+    mut audio: crate::audio::Audio,
+    mixer: Res<crate::audio::Mixer>,
+    mut music: Option<ResMut<crate::race_music::RaceMusic>>,
+    mut speech: Option<ResMut<crate::speech::RaceSpeech>>,
+    replay: Option<Res<crate::game_replay::GameReplay>>,
+) {
+    let replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
+    let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
+    let hud = &mut *hud;
+    let pressed = [false, std::mem::take(&mut hud.nis_skip)];
     // The script engine's tick (`scriptengine_tick`, after the state step
     // in `gamemodule_tick`), unless the game-state word holds it (flag 8:
     // any kind pushed, the screen before the race and the pause among
@@ -1576,7 +1422,278 @@ pub fn tick(
         }
         r.cine.cuts_seen = r.cine.nis.cuts;
     }
-    hud.hud.hide = hud.flow.overlays.hide;
+}
+
+/// What the riders' step posted, after it (`riders_tick` in the world's
+/// step of `gamemodule_tick`): each rider's result submitted as it finishes
+/// (`rider_finish`, `rider_result_submit`, `score_submit`), the results
+/// taken, what the scripts' natives asked (the start volumes, the
+/// collectables, the streaming zones), the missions' outputs, and the
+/// trick messages' slots (`trick_tick`'s end). The state step reads them on
+/// the next tick, before the world, as the game's does.
+#[allow(clippy::too_many_arguments)]
+pub fn race_posts(
+    ride: Option<ResMut<crate::ride::Ride>>,
+    hud: Option<ResMut<GameHud>>,
+    mut scripts: Option<ResMut<crate::world::WorldScripts>>,
+    mut clock: ResMut<crate::rand_clock::RandClock>,
+    mut audio: crate::audio::Audio,
+    mixer: Res<crate::audio::Mixer>,
+    mut music: Option<ResMut<crate::race_music::RaceMusic>>,
+    mut career: ResMut<crate::save::Career>,
+    mut stream: Option<ResMut<crate::stream::WorldStream>>,
+    mut timers: ResMut<crate::audio::SoundTimers>,
+    replay: Option<Res<crate::game_replay::GameReplay>>,
+) {
+    let replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
+    let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
+    let hud = &mut *hud;
+    // The countdown's end (the riders' manager's count at 0), which the
+    // next tick's state 3 reads.
+    hud.started |= ride.last.started;
+    // A trick event's results as each rider finishes (`score_results`,
+    // the handler's `+0x44`, from `rider_result_submit` before the run's
+    // submission): its score (`trick+0x198`) or its DNF; once the race is
+    // over the heat decided.
+    let race = &ride.race;
+    let over = race.results().is_some();
+    let dnf = race.racers.first().is_some_and(|r| r.dnf);
+    let finished = if replaying { Vec::new() } else { ride.last.finished.clone() };
+    let riding: Vec<bool> = race.racers.iter().map(|r| r.finished.is_none()).collect();
+    let scores: Vec<(i32, bool)> = race.racers.iter().map(|r| (r.tricks.score, r.dnf)).collect();
+    // What a rider still on the course would be given in the final
+    // (`rider_projected_score`): its score, the course's length and its
+    // distance left.
+    let projected: Vec<i32> = race.racers.iter().map(|r| ssx3_ride::event::projected_score(r.tricks.score, r.length, r.tracking.left)).collect();
+    let mut trick_results = Vec::new();
+    let mut meter = None;
+    let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+    let player_name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
+    // `aggression_tally`'s `msg_aggression` (the setup's mode 0, World
+    // Circuit; not while a replay plays back).
+    if hud.flow.overlays.info.mode == 0 && !replaying {
+        career.aggression_messages(&player_name, you, &ride.last.aggression, &mut || clock.draw());
+    }
+    if let Some(t) = &mut ride.trick {
+        for &k in &finished {
+            let (score, dnf) = scores[k];
+            // World Circuit's freestyle difficulty drifts by `k`'s place.
+            let drift = t.event.result(k, score, dnf, over, &riding, |j| projected[j]);
+            career.drift(&player_name, you, 0, drift);
+            trick_results.push((k, t.event.results[k]));
+            // Once the race is over every path of `score_results` ends
+            // (`0x239730`) by setting the first human player's meter
+            // (`+0x40` → `+0x18` → `Rider+0x2F8`) by the place of the first
+            // slot with a profile (`newplayer_nth_used_slot(…, 0)`, yours):
+            // 0.7 first (gp−0x5164), 0.35 second (gp−0x5160), else empty.
+            if over && let Some(place) = t.event.reward_place {
+                meter = Some(match place {
+                    0 => 0.7,
+                    1 => 0.35,
+                    _ => 0.0,
+                });
+            }
+            // `rider_result_submit` once the event is done (`+0x9C`):
+            // `score_event_finished` for a rider with a profile (yours, slot
+            // 0), in World Circuit outside free ride.
+            if k == 0 && t.event.done && t.event.mode == 0 {
+                let medal = career.event_finished(&player_name, you, t.event.event as u8, t.event.event_type, t.event.places[0], t.event.results[0], &mut || clock.draw());
+                hud.flow.overlays.info.medal = medal;
+                if let Some(c) = career.map_career(you) {
+                    hud.flow.overlays.career = c;
+                }
+            }
+        }
+        let info = &mut hud.flow.overlays.info;
+        trick_info(info, &t.event);
+        info.player_out = dnf;
+    }
+    if let Some(m) = meter
+        && let Some(r) = ride.race.racers.iter_mut().find(|r| matches!(r.control, ssx3_ride::race::Control::Player))
+    {
+        r.tricks.meter = m;
+    }
+    // A challenge's results (`crate::challenge`), then, the event done
+    // (`+0x9C`), `score_event_finished` with NewRace's event as the run
+    // ended (`0x52FFF0`: where a peak challenge finished), the handler's
+    // place and result (the medal, the prize: `crate::save`).
+    let r = &mut *ride;
+    if let Some(c) = &mut r.challenge
+        && c.take_results(&r.race, r.last.finished.contains(&0), r.race.results().is_some(), &projected)
+    {
+        let race = &r.race;
+        let e = &c.event;
+        let name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
+        let event = u8::try_from(hud.flow.overlays.info.event_id).unwrap_or(0);
+        let medal = if e.done { career.event_finished(&name, you, event, e.event_type, e.places[0], e.results[0], &mut || clock.draw()) } else { None };
+        debug!("challenge (type {}): result {} place {} through {:?} medal {medal:?}", e.event_type, e.results[0], e.places[0], e.through);
+        let n = race.racers.len();
+        let info = &mut hud.flow.overlays.info;
+        info.places = e.places[..n].to_vec();
+        info.times = e.results[..n].to_vec();
+        info.dnf = e.dnf[..n].to_vec();
+        info.order = (0..n).map(|p| e.places[..n].iter().position(|&q| q == p).unwrap_or(p)).collect();
+        info.medal = medal;
+        if let Some(m) = career.map_career(you) {
+            hud.flow.overlays.career = m;
+        }
+        // The runs entered in the records take the handler's results
+        // (`0x536040`: a time challenge's time or 360,000, a points
+        // challenge's score).
+        for &k in &r.last.finished {
+            trick_results.push((k, e.results.get(k).copied().unwrap_or(0)));
+        }
+    }
+    // The results as `race_results` took them at the finish that ended the
+    // race (each rider's time, place and the order; `Race::taken`).
+    let race = &ride.race;
+    let results = race.taken.as_ref();
+    let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
+    // The riders past the line this step (`rider_finish`, `0x125108`, and
+    // its `0x238230`): each submitted (`score_submit`), unless the event's id
+    // is above 0x10, which enters a human player's run in the records; the
+    // others have no profile (2). Its result is its finish time in ticks.
+    let scored = hud.flow.overlays.info.event_id <= 0x10;
+    for &k in ride.last.finished.iter().filter(|_| scored && !replaying) {
+        let r = &race.racers[k];
+        let profile = race.racers[..k].iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count() as u32;
+        let profile = if matches!(r.control, ssx3_ride::race::Control::Player) { profile.min(1) } else { 2 };
+        let name = hud.flow.overlays.info.slot_name(&hud.strings, k);
+        let info = &hud.flow.overlays.info;
+        let run = ssx3_hud::records::Run {
+            profile,
+            character: r.board.character as u32,
+            name: &name,
+            event: info.event_id,
+            event_type: info.event_type,
+            kind: info.kind,
+            // The handler's result: a race's time in ticks, a trick
+            // event's score.
+            result: trick_results.iter().find(|&&(j, _)| j == k).map_or((r.finished.unwrap_or(0.0) * 60.0).round() as u32, |&(_, v)| v as u32),
+            humans: humans().count() as u32,
+            // `rules_any_set` (`0x14F880`): with any rule, no records.
+            rules: race.rules.any(),
+        };
+        hud.flow.overlays.records.submit(&run);
+        // `score_submit`'s copy of the trick object's statistics (0xAC
+        // bytes) for the profile, in the finish's step: the port keeps
+        // profile 0's (FELoad's `100QPStat`).
+        if profile == 0 && matches!(r.control, ssx3_ride::race::Control::Player) {
+            career.run_stats = Some((r.tricks.run_stats(), r.finished.unwrap_or(race.clock)));
+        }
+    }
+    if let (Some(results), None, None) = (results, &ride.trick, &ride.challenge) {
+        let info = &mut hud.flow.overlays.info;
+        info.order = results.iter().map(|&(k, _, _)| k).collect();
+        info.places = vec![0; race.racers.len()];
+        info.times = vec![0; race.racers.len()];
+        info.dnf = vec![false; race.racers.len()];
+        for (place, &(k, t, _)) in results.iter().enumerate() {
+            info.places[k] = place;
+            info.times[k] = (t * 60.0).round() as i32;
+        }
+    }
+    // World Circuit's heats: `race_results` as the results are taken (each
+    // slot's time, ranked; the heat decided; the race difficulty's drift),
+    // then `rider_result_submit`'s `score_event_finished` once the event is
+    // done (the medal, the prize: `crate::save`).
+    let taken_now = results.map(|r| r.iter().map(|&(k, t, _)| (k, (t * 60.0).round() as i32, race.racers[k].dnf)).collect::<Vec<_>>());
+    let you = race.racers.first().map_or(4, |r| r.board.character);
+    if let Some(h) = &mut ride.heats {
+        if let Some(taken) = taken_now.filter(|_| !h.taken) {
+            h.taken = true;
+            let mut times = vec![(0, false); taken.len()];
+            for &(k, t, dnf) in &taken {
+                times[k] = (t, dnf);
+            }
+            let drift = h.event.results(&times);
+            let e = &h.event;
+            let name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
+            let medal = career.heat_done(&name, you, h.id, h.event_type, e.done.then_some((e.places[0], e.results[0])), drift, &mut || clock.draw());
+            let n = times.len();
+            let info = &mut hud.flow.overlays.info;
+            info.order = e.order[..n].to_vec();
+            info.places = e.places[..n].to_vec();
+            info.times = e.results[..n].to_vec();
+            info.dnf = e.dnf[..n].to_vec();
+            info.medal = medal;
+            if let Some(c) = career.map_career(you) {
+                hud.flow.overlays.career = c;
+            }
+        }
+        let info = &mut hud.flow.overlays.info;
+        (info.mode, info.heat, info.next_heat) = (0, h.event.heat, h.event.next);
+    }
+    // The start volumes the riders' tick touched (native 67): a human
+    // rider's goes to `section_enter_event`, before the state step.
+    if replaying && let Some(s) = scripts.as_deref_mut() {
+        s.scripts.ride_states.clear();
+        s.scripts.collects.clear();
+        s.scripts.zones.clear();
+    }
+    // The section manager's event loaded (`+0x1BC`), which
+    // `section_enter_event` reads (22 from the reset without a stream).
+    let loaded = stream.as_ref().map_or(ssx3_fx::stream::NO_EVENT, |s| s.streaming.sections.event);
+    if let Some(s) = scripts.as_deref_mut() {
+        for (k, entry) in std::mem::take(&mut s.scripts.ride_states) {
+
+            if ride.race.racers.get(k).is_some_and(|r| matches!(r.control, ssx3_ride::race::Control::Player)) {
+                hud.flow.enter_event(entry, loaded);
+            }
+        }
+        // The streaming zones (native 68, `native_stream_zone` `0x301F38`),
+        // the scripts having checked the rider: modes 3 and 4 the game
+        // states (the transport map, the lodge); 0 and 2 the event's
+        // sections streamed or loaded with the change's kind, 5 the skies'
+        // swap allowed (the section manager's). Only in World Circuit, as
+        // [`ssx3_hud::flow::Flow::zone`]: a Quick Play race's world keeps
+        // the hubs' and links' volumes the game wouldn't have loaded.
+        // The collectables taken (native 39, `group_collect` `0x30B6C8`):
+        // the saved game's bit, then `rider_collectible_found` (`0x10F338`)
+        // with the race's current peak (`newrace_current_peak`) and its
+        // money (`econ_collectible_value` `0x1511E8`: 500, 1000 on peak 2,
+        // 2000 on peak 3): `trick_reward(3, …)`'s messages and pay, and
+        // `reward_collectible_found`.
+        let collects = std::mem::take(&mut s.scripts.collects);
+        for &(k, group, index) in &collects {
+            let event = hud.flow.overlays.info.event_id;
+            let peak = ssx3_hud::eventselect::EVENTS.get(event as usize).map_or(0, |e| usize::from(e.2));
+            let amount = match peak {
+                1 => 1000,
+                2 => 2000,
+                _ => 500,
+            };
+            if let Some(r) = ride.race.racers.get_mut(k) {
+                r.tricks.reward(3, amount);
+            }
+            career.collectible_found(&player_name, you, event + group, index, peak, amount as u32, &mut || clock.draw());
+        }
+        if !collects.is_empty() {
+            s.scripts.set_collected(&career.collected(you, hud.flow.overlays.info.event_id));
+        }
+        for (_, z) in std::mem::take(&mut s.scripts.zones) {
+            debug!("tick {}: native 68 {z:?}", hud.ticks);
+            match z.mode {
+                3 | 4 => {
+                    // Mode 3's sound (`0x2A4710`): the music's transport
+                    // mark for 30 s.
+                    if z.mode == 3
+                        && hud.flow.overlays.info.mode == 0
+                        && let Some(m) = music.as_deref_mut()
+                    {
+                        m.transport_zone(&mut timers.table);
+                    }
+                    hud.flow.zone(z.mode as u8);
+                }
+                _ if hud.flow.overlays.info.mode != 0 => {}
+                mode => {
+                    if let Some(st) = stream.as_deref_mut() {
+                        crate::stream::zone(&mut st.streaming, mode, z.order, z.kind);
+                    }
+                }
+            }
+        }
+    }
     // The missions' asks of the riders and the career, their words written
     // back, and what the overlays and the HUD read of them.
     hud.mission_hud = None;
@@ -1661,36 +1778,8 @@ pub fn tick(
             });
         }
     }
-    // The songs started (message 5), "Press X to skip"'s test (the
-    // game-state word's bit 3: no state pushed), and the screen window the
-    // song box's draw reads (the screen mode's and the letterbox's,
-    // `crate::screen`), and a movie playing (the script engine's `+0x504`,
-    // its video player's playing).
-    if let Some(mut m) = music {
-        for song in std::mem::take(&mut m.song_starts) {
-            hud.hud.song_started(song);
-        }
-    }
-    // A message added since (`msgcenter_add`'s message 8 to the HUD): the
-    // mail flash.
-    let added = ssx3_hud::mail::added();
-    if added != hud.mail_seen {
-        hud.mail_seen = added;
-        hud.hud.mail_flash(true);
-    }
-    hud.hud.skippable = hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k)) && ride.cine.nis.skip_prompt();
-    let window = crate::screen::window_now(career.options, Some(&*ride), nis_movie.as_deref());
-    hud.hud.window_height = window.height;
-    hud.hud.window_top = window.top;
-    hud.hud.movie = nis_movie.as_ref().is_some_and(|m| m.playing());
     let paused = hud.flow.overlays.paused();
-    let race = &ride.race;
-    // Split screen: the second player's view (`crate::views`).
-    let two = ride.second.is_some() && race.racers.len() > 1;
-    if two && hud.hud.second.is_none() {
-        hud.hud.second = Some(ssx3_hud::SecondView::default());
-    }
-    hud.hud.views = crate::views::count(&ride);
+    let two = ride.second.is_some() && ride.race.racers.len() > 1;
     if !paused {
         // The step's messages into each player's slots, then the end of its
         // `trick_tick` (`trick_hud_tick` and the slots' clock).
@@ -1698,31 +1787,13 @@ pub fn tick(
         if two && let Some(v) = hud.hud.second.as_mut() {
             feed_player(&mut v.feed, &ride, 1);
         }
-        if ride.last.started {
-            hud.hud.go();
-        }
         // Riders put somewhere new (`rider_place`, on a reset or a teleport).
         for &k in ride.last.reset.iter().chain(&ride.last.placed) {
             hud.hud.progress.place(k);
         }
     }
-    let points = points_now(&ride, &hud.flow.overlays.info.characters);
-    let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
-    r.paused = paused;
-    r.challenge.clone_from(&hud.mission_hud);
-    // The HUD option (bits 30–31 of the options word).
-    hud.hud.option = career.options >> 30;
-    // `profile_hint_seen` with 1 and 2: your character's events started
-    // against the masks at `0x45A3E4` (the second view's rider has no
-    // profile in the port: `Hud::update_second` takes it as unseen).
-    let you = ride.race.racers.first().map_or(4, |r| r.board.character);
-    hud.hud.hints_seen = career.events_done(you) & (0x0018_924C | 0x0021_A490) != 0;
-    hud.hud.update(&r, &p);
-    if two {
-        hud.hud.update_second(&player_now(&ride.race, 1, None));
-    }
-    hud.hud.update_song(&hud.assets, &r);
 }
+
 
 /// Racer `k`'s step into a player's trick message slots
 /// (`trick_message`): its clean landing's name, its posts, then the end of
