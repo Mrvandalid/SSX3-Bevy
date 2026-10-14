@@ -38,7 +38,7 @@ pub struct SplashPlugin;
 impl Plugin for SplashPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "splash.wgsl");
-        app.init_race_resource::<SplashRequests>().add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.in_set(SplashTick).run_if(crate::ride::riders_tick));
+        app.init_race_resource::<SplashRequests>().add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.in_set(SplashTick).run_if(crate::ride::riders_tick)).add_systems(PostUpdate, cued_reset.in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSplash>()
@@ -97,6 +97,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
 /// ticks first.
 #[allow(clippy::too_many_arguments)]
 fn tick(
+    mut stepped: Local<Option<i64>>,
     ride: Option<Res<crate::ride::Ride>>,
     painters: Option<Res<Painters>>,
     cameras: Query<&Transform, crate::views::MainView>,
@@ -114,23 +115,48 @@ fn tick(
     }
     let views = crate::views::count(&ride);
     let lens = &mut *lens;
+    // A human player placed anew (`rider_place`) resets its camera's
+    // controller (`cam_ctrl_reset` `0x15CD60`), which clears that view's
+    // lens (`splash_clear_view` `0x2F3ED0`), before the riders' effects ask
+    // for drops; player k is racer k.
+    if stepped.replace(ride.race.tick) != Some(ride.race.tick) {
+        for (v, splash) in lens.splash[..views].iter_mut().enumerate() {
+            if ride.last.reset.contains(&v) || ride.last.placed.contains(&v) {
+                splash.clear();
+            }
+        }
+    }
     for (strength, place) in asked {
         for splash in &mut lens.splash[..views] {
             splash.request(strength, place);
         }
     }
+    let cued = ride.cine.nis.snow_off;
     let ride = Some(ride);
     if let Some(painters) = painters {
         let places = view_places(&ride, &cameras, &args);
         for (v, place) in places.into_iter().enumerate().take(views) {
             let Some((at, location)) = place else { continue };
             let weather = lens.query[v].at(painters.0.get(&location), at.0, at.1);
-            lens.splash[v].snowfall(weather[0]);
+            // b0 (`0x2EE170`): weather 0, but 0 while a cinematic's cue
+            // list holds an interval (gp+0xA88).
+            lens.splash[v].snowfall(if cued { 0.0 } else { weather[0] });
         }
     }
     for v in (0..views).rev() {
         let Some(eye) = eyes[v] else { continue };
         lens.splash[v].tick(eye, &mut trails.rand, &mut || clock.draw());
+    }
+}
+
+/// `splash_draw` (`0x2F3B50`) while a cinematic's cue list holds an
+/// interval (gp+0xA88, [`ssx3_ride::nis::Nis::snow_off`]): each view's
+/// lens reset (`0x2F36F0`) in place of its draw, each frame.
+fn cued_reset(ride: Option<Res<crate::ride::Ride>>, lens: Option<ResMut<Lens>>) {
+    let (Some(ride), Some(mut lens)) = (ride, lens) else { return };
+    if ride.cine.nis.snow_off {
+        let views = crate::views::count(&ride);
+        lens.splash[..views].iter_mut().for_each(ssx3_fx::splash::Splash::clear);
     }
 }
 
