@@ -275,6 +275,13 @@ pub struct VoiceSource {
 #[derive(Default)]
 struct SpuFlags {
     freed: AtomicBool,
+    /// The library's tick count when it let the voice go (`voice_free`'s
+    /// stamp, `+0x2C`), once [`SpuFlags::freed`].
+    freed_at: AtomicU32,
+    /// The play's group when it started more than one region
+    /// (`0x3BB0D8`, `+0x26`), and whether this region carries its mark
+    /// (`+0x27`: the last one started).
+    group: std::sync::OnceLock<(Arc<VoiceGroup>, bool)>,
     stolen: AtomicBool,
     /// The driver has keyed the channel on and its envelope isn't at 0
     /// (`SNDIOP_updatevoices` reads ENVX): not before the key-on, not once
@@ -285,15 +292,61 @@ struct SpuFlags {
     late: AtomicBool,
 }
 
+/// A play's regions started together (`0x3BB0D8`: `voice_new_group`'s
+/// byte on each, the mark on the last), for `voice_free` (`0x3BA0A0`).
+#[derive(Default)]
+struct VoiceGroup {
+    /// The members the library hasn't let go yet (state `+0x69` not 0).
+    live: AtomicU32,
+    /// The library's tick count at the latest member's free.
+    last_free: AtomicU32,
+}
+
+impl SpuFlags {
+    /// The library lets the voice go at its tick count `stamp`
+    /// (`voice_free`); once only.
+    fn free(&self, stamp: u32) {
+        if self.freed.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.freed_at.store(stamp, Ordering::Relaxed);
+        if let Some((g, _)) = self.group.get() {
+            g.last_free.fetch_max(stamp, Ordering::Relaxed);
+            g.live.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether its records are busy (`+0x69` not 0), and their stamp
+    /// (`+0x2C`; `taken` the take's). A freed voice that carries its group's
+    /// mark is held (state 2) while any other of the group plays, and is
+    /// let go with the last of them, at its stamp (`voice_free`).
+    fn state(&self, taken: u32) -> (bool, u32) {
+        if !self.freed.load(Ordering::Relaxed) {
+            return (true, taken);
+        }
+        match self.group.get() {
+            Some((g, true)) if g.live.load(Ordering::Relaxed) > 0 => (true, taken),
+            Some((g, true)) => (false, g.last_free.load(Ordering::Relaxed)),
+            _ => (false, self.freed_at.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+/// The library's tick count (`0x50A468`, raised by each library tick,
+/// `0x3B5140`) by the end of the output's frame `frame`: the ticks the
+/// service passes so far have run (`0x3B5090`, before the pass's frees,
+/// `0x3C14F8`), on the one clock.
+fn library_ticks_at(frame: u64) -> u32 {
+    (snd::passes_at(spu_samples_at(frame)) as u32).wrapping_mul(snd::TICK_HZ) / snd::ASSUMED_PASSES
+}
+
 /// The library's SPU voice records (`[0x50A4D8]`, the first 48): each
 /// region of a bank sound takes as many as its sample has channels
 /// (`voice_alloc` `0x3B9C00`, [`snd::voice_alloc`]), stealing older ones
 /// of lower priority when none are free, or doesn't play.
 #[derive(Resource, Default)]
 pub struct SpuVoices {
-    records: Vec<Option<(Weak<SpuFlags>, i8, u32)>>,
-    /// The library's time stamp (`0x50A468`).
-    stamp: u32,
+    records: Vec<Option<(Arc<SpuFlags>, i8, u32)>>,
 }
 
 impl SpuVoices {
@@ -308,31 +361,48 @@ impl SpuVoices {
             .records
             .iter()
             .map(|r| match r {
-                Some((w, priority, stamp)) => {
-                    let busy = w.upgrade().is_some_and(|f| !f.freed.load(Ordering::Relaxed));
-                    snd::VoiceRecord { busy, priority: *priority, stamp: *stamp }
+                Some((f, priority, taken)) => {
+                    let (busy, stamp) = f.state(*taken);
+                    snd::VoiceRecord { busy, priority: *priority, stamp }
                 }
                 None => snd::VoiceRecord { busy: false, priority: 0, stamp: 0 },
             })
             .collect();
         let taken = snd::voice_alloc(&view, n, priority)?;
         let flags = Arc::new(SpuFlags::default());
-        self.stamp = self.stamp.wrapping_add(1);
+        let stamp = library_ticks_at(output_frames());
         for i in taken {
             if view[i].busy
-                && let Some(f) = self.records[i].as_ref().and_then(|(w, ..)| w.upgrade())
+                && let Some((f, ..)) = self.records[i].as_ref()
             {
                 if log_on() {
                     info!("sound: voice {i} (priority {}) stolen at priority {priority}", view[i].priority);
                 }
                 f.stolen.store(true, Ordering::Relaxed);
+                f.free(stamp);
                 if f.sounding.load(Ordering::Relaxed) {
                     flags.late.store(true, Ordering::Relaxed);
                 }
             }
-            self.records[i] = Some((Arc::downgrade(&flags), priority, self.stamp));
+            self.records[i] = Some((flags.clone(), priority, stamp));
         }
         Some(flags)
+    }
+}
+
+/// A source dropped before it was mixed lets its voice go.
+impl Drop for VoiceSource {
+    fn drop(&mut self) {
+        if self.snd.get_mut().is_ok_and(|s| s.is_some()) {
+            self.spu.free(library_ticks_at(output_frames()));
+        }
+    }
+}
+
+/// An output stopped before the voice ended lets it go.
+impl Drop for VoiceDecoder {
+    fn drop(&mut self) {
+        self.free();
     }
 }
 
@@ -348,7 +418,7 @@ impl Decodable for VoiceSource {
         let region = snd.as_ref().map_or(0, snd::Voice::azimuth);
         let bent = self.ctrl.bend.load(Ordering::Relaxed);
         if ended {
-            self.spu.freed.store(true, Ordering::Relaxed);
+            self.spu.free(library_ticks_at(output_frames()));
         }
         VoiceDecoder {
             pcm: self.pcm.clone(),
@@ -492,7 +562,7 @@ impl VoiceDecoder {
     fn free(&mut self) {
         if !std::mem::replace(&mut self.freed, true) {
             self.ctrl.alive.fetch_sub(1, Ordering::Relaxed);
-            self.hold.freed.store(true, Ordering::Relaxed);
+            self.hold.free(library_ticks_at(self.frame.unwrap_or_else(output_frames)));
         }
     }
 
@@ -695,7 +765,15 @@ impl Slot {
                 voice.0.alive.fetch_add(1, Ordering::Relaxed);
                 Some(VoiceSource { pcm: pcm.clone(), ctrl: voice.0.clone(), spu, snd: Mutex::new(Some(v)) })
             })
-            .collect();
+            .collect::<Vec<VoiceSource>>();
+        // More than one region started: a group, the last one marked
+        // (`voice_new_group`; with one, none).
+        if sources.len() > 1 {
+            let group = Arc::new(VoiceGroup { live: AtomicU32::new(sources.len() as u32), last_free: AtomicU32::new(0) });
+            for (k, s) in sources.iter().enumerate() {
+                let _ = s.spu.group.set((group.clone(), k + 1 == sources.len()));
+            }
+        }
         (voice, sources)
     }
 
@@ -1043,8 +1121,9 @@ impl Audio<'_, '_> {
         let (voice, sources) = sound.start(&mut self.rand.0, &mut self.spu, master, level, velocity, key, bend, azimuth, pitch);
         if !spawn {
             voice.0.alive.store(0, Ordering::Relaxed);
+            let stamp = library_ticks_at(output_frames());
             for s in &sources {
-                s.spu.freed.store(true, Ordering::Relaxed);
+                s.spu.free(stamp);
             }
             return None;
         }
