@@ -1169,7 +1169,7 @@ impl Brain {
         // its controls (`0x100900`, `0x100938`); the jump strategy looks
         // for no rival.
         let rival_arm = self.jump.is_none() && self.strategy != Strategy::Cruise && self.rival.is_some();
-        if !rival_arm && !(self.jump.is_some() && jump_ahead.is_some()) {
+        if !(rival_arm || self.jump.is_some() && jump_ahead.is_some()) {
             self.find_rival(board, around);
         }
         match (self.jump, jump_ahead) {
