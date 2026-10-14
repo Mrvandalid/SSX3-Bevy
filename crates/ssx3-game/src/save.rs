@@ -26,7 +26,15 @@ pub struct SavePlugin;
 
 impl Plugin for SavePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Career>().add_systems(Update, (persist, submit).in_set(crate::mode::RaceSystems));
+        app.init_resource::<Career>().add_systems(Update, (persist, submit).in_set(crate::mode::RaceSystems)).add_systems(First, money_language);
+    }
+}
+
+/// The options word's language for the money on screen (`fe_format_money`
+/// reads the word's bits 22–24 each time).
+fn money_language(career: Res<Career>) {
+    if career.is_changed() {
+        ssx3_hud::charequip::set_money_language((career.options >> 22 & 7) as u8);
     }
 }
 

@@ -18,7 +18,7 @@
 //! `+0x200` `ps2sq`, `+0x204`… the boxes' textures (`checkbox`, `empty
 //! box`, `yell_dollar sign`).
 
-use crate::charequip::money_text;
+use crate::charequip::money;
 use crate::eventselect::printf;
 use crate::lodge::{BuyDesc, Text};
 use crate::ui::{self, Ctx, Screen};
@@ -126,7 +126,7 @@ impl Radio {
             if is("cost_answer") {
                 screen.set_text_raw(k, "");
             } else if is("you have_answer") {
-                screen.set_text_raw(k, &money_text(self.money, 0));
+                screen.set_text_raw(k, &money(self.money));
             }
             if !self.may_buy {
                 screen.set_drawn(k, false);
@@ -209,7 +209,7 @@ impl Radio {
     /// `0x1985E8`: `you have_answer` the money.
     fn show_money(&self, screen: &mut Screen) {
         if let Some(k) = screen.find_name("you have_answer") {
-            screen.set_text_raw(k, &money_text(self.money, 0));
+            screen.set_text_raw(k, &money(self.money));
         }
     }
 
@@ -261,7 +261,7 @@ impl Radio {
             screen.set_text_raw(k, "");
             Some(false)
         } else if self.owned_count() > FREE_SONGS - 1 {
-            screen.set_text_raw(k, &money_text(SONG_PRICE, 0));
+            screen.set_text_raw(k, &money(SONG_PRICE));
             self.may_buy.then_some(true)
         } else {
             screen.set_text_key(k, name_hash("kT_OVRCMNFree"));

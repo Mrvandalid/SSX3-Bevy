@@ -985,8 +985,8 @@ impl Map {
                 key(s, "HelpText", "kT_CMNHELPEarnCashEvChalColl");
                 set(s, "SPG_EarningsTitle", &printf(&st("kT_CMNPeakEarnGoal"), &[n]));
                 let goal = c.earnings[peak];
-                set(s, "SPG_EarningsGoal", &printf(&st("kT_CMNEarnNum"), &[crate::charequip::money_text(goal as i32, 0)]));
-                set(s, "SPG_Earnings", &printf(&st("kT_CMNYouEarnedNum"), &[crate::charequip::money_text(c.earned as i32, 0)]));
+                set(s, "SPG_EarningsGoal", &printf(&st("kT_CMNEarnNum"), &[crate::charequip::money(goal as i32)]));
+                set(s, "SPG_Earnings", &printf(&st("kT_CMNYouEarnedNum"), &[crate::charequip::money(c.earned as i32)]));
                 let done = goal <= c.earned;
                 set(s, "SPG_EarningsComp", &printf(&st("kT_CMNNumComplete"), &[usize::from(done).to_string(), "1".to_string()]));
                 draw(s, "SPG_Earningscheck", done);

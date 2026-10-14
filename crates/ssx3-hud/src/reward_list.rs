@@ -152,7 +152,7 @@ pub fn lines(ctx: &Ctx, log: &RewardLog, names: &RewardNames) -> Vec<String> {
     let st = |key: &str| ctx.strings.get(name_hash(key)).unwrap_or("").to_string();
     let mut out = Vec::new();
     if log.prize != 0 {
-        out.push(st("kT_CMNCashEarnedNum").replacen("%s", &crate::charequip::money_text(log.prize as i32, 0), 1).replacen("%S", &crate::charequip::money_text(log.prize as i32, 0), 1));
+        out.push(st("kT_CMNCashEarnedNum").replacen("%s", &crate::charequip::money(log.prize as i32), 1).replacen("%S", &crate::charequip::money(log.prize as i32), 1));
     }
     let mut counts = [[0u32; 8]; 32];
     let mut bits: [Vec<u32>; 8] = Default::default();

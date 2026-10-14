@@ -16,7 +16,7 @@
 //! 8-byte entries: the anim, a second anim, the name's index into
 //! `0x43CD60`, the price).
 
-use crate::charequip::money_text;
+use crate::charequip::money;
 use crate::lodge::{BuyDesc, Text};
 use crate::ui::{self, Ctx, Screen, flag};
 use ssx3_formats::lui::name_hash;
@@ -432,10 +432,10 @@ impl UberTricks {
     /// `0x184590`: `cost_num` the trick's price, `have_num` the money.
     fn show_cost(&self, screen: &mut Screen, slot: usize, t: usize) {
         if let Some(k) = find(screen, "cost_num") {
-            screen.set_text_raw(k, &money_text(self.price(slot, t), 0));
+            screen.set_text_raw(k, &money(self.price(slot, t)));
         }
         if let Some(k) = find(screen, "have_num") {
-            screen.set_text_raw(k, &money_text(self.money, 0));
+            screen.set_text_raw(k, &money(self.money));
         }
     }
 

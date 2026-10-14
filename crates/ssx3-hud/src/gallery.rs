@@ -6,7 +6,7 @@
 //! rest a question mark; an owned reward is viewed, one on this peak's lodge
 //! bought.
 
-use crate::charequip::{Picture, money_text};
+use crate::charequip::{Picture, money};
 use crate::eventselect::printf;
 use crate::lodge::{BuyDesc, Text};
 use crate::reward_list::RewardNames;
@@ -178,7 +178,7 @@ impl Gallery {
         } else if is("Page of text") || is("reward name") || is("reward cost") {
             screen.set_text_raw(k, "");
         } else if is("you have amount") {
-            screen.set_text_raw(k, &money_text(self.money, 0));
+            screen.set_text_raw(k, &money(self.money));
         } else {
             for r in 0..ROWS {
                 for c in 0..COLUMNS {
@@ -343,7 +343,7 @@ impl Gallery {
         }
         if let Some(k) = find(screen, "reward cost") {
             let cost = r.map_or(0, Reward::price);
-            let text = if cost < 1 || self.is_owned(i) { String::new() } else { money_text(cost, 0) };
+            let text = if cost < 1 || self.is_owned(i) { String::new() } else { money(cost) };
             screen.set_text_raw(k, &text);
         }
     }
@@ -514,7 +514,7 @@ impl Gallery {
         self.item_text(screen);
         self.help(screen, i);
         if let Some(k) = find(screen, "you have amount") {
-            screen.set_text_raw(k, &money_text(self.money, 0));
+            screen.set_text_raw(k, &money(self.money));
         }
         self.place_cursor(ctx, screen);
         i

@@ -1223,7 +1223,7 @@ impl Hud {
             if self.big_value > 0 {
                 let mut c = d.rec(59).argb;
                 c[0] *= fade;
-                d.text_ex(FontId::Hud, 59, crate::charequip::money_text(self.big_value, 0).as_bytes(), [s, s], [0.0, 0.0], Some(c), None);
+                d.text_ex(FontId::Hud, 59, crate::charequip::money(self.big_value).as_bytes(), [s, s], [0.0, 0.0], Some(c), None);
             }
         } else if self.big == BIG_NONE && race.to_start > 0 {
             let n = race.to_start / 60 + i32::from(race.to_start % 60 != 0);
@@ -1634,7 +1634,7 @@ impl Hud {
                 let (k, mut colour) = if p < COMBO_END_POP[0] { (wobble(p * COMBO_END_POP[1], WOBBLE), POP_PALE) } else { (1.0, d.rec(2).argb) };
                 let money;
                 let text = if s.id == id::MONEY_COMBO {
-                    money = crate::charequip::money_text(s.points, 0);
+                    money = crate::charequip::money(s.points);
                     money.as_bytes()
                 } else {
                     text
@@ -1656,14 +1656,14 @@ impl Hud {
             // points as money (`fe_format_money`, the race's English) in
             // `hudfont` at layout 1.
             id::COLLECT if vf & flags::FINISH != 0 && v.finish == 3 => {
-                let t = format!("Collect +{}", crate::charequip::money_text(s.points, 0));
+                let t = format!("Collect +{}", crate::charequip::money(s.points));
                 d.text(FontId::Hud, 1, t.as_bytes(), None);
             }
             // The character's money (25, `0x1EF898`, free ride's 0x100): as
             // money in `hudfont` at layout 56, popping green with the
             // points' pop as the score does.
             id::MONEY if vf & flags::MONEY != 0 => {
-                let t = crate::charequip::money_text(s.points, 0);
+                let t = crate::charequip::money(s.points);
                 if m.popping {
                     d.text_ex(hud, 56, t.as_bytes(), [m.pop, m.pop], [0.0, 0.0], Some(POP_GREEN), None);
                 } else {
@@ -1675,7 +1675,7 @@ impl Hud {
             // score (popping green at first), without its stars.
             id::MONEY_POINTS | id::MONEY_SEQUENCE if panels && vf & flags::FREE_RIDE_MONEY != 0 => {
                 d.shadow[hud as usize] = [0.0, 0.0];
-                let t = crate::charequip::money_text(s.points, 0);
+                let t = crate::charequip::money(s.points);
                 if LANDED_POP[0] <= p {
                     d.text_between(p, hud, 18, 56, t.as_bytes(), [1.0, 1.0], None);
                 } else {

@@ -379,7 +379,7 @@ impl Equip {
                 screen.set_drawn(k, false);
             }
         } else if is("1right") {
-            screen.set_text_raw(k, &money_text(self.money, 0));
+            screen.set_text_raw(k, &money(self.money));
         } else if is("2right") || is("points") {
             screen.set_text_raw(k, "");
         } else if ["helptext", "barandpoints", "overbar", "overbar2", "equip btm left", "largeshape"].iter().any(|n| is(n)) {
@@ -635,7 +635,7 @@ impl Equip {
         if let Some(k) = screen.find_name("2right") {
             screen.set_drawn(k, false);
             if let Some(item) = item.filter(|i| i.flags & 0x20 == 0) {
-                screen.set_text_raw(k, &money_text(price(item), 0));
+                screen.set_text_raw(k, &money(price(item)));
                 screen.set_drawn(k, true);
             }
         }
@@ -882,7 +882,7 @@ impl Equip {
         let Some(&id) = self.items.get(selected) else { return (false, None) };
         self.money = w.unlock(self.character, id, true);
         if let Some(k) = screen.find_name("1right") {
-            screen.set_text_raw(k, &money_text(self.money, 0));
+            screen.set_text_raw(k, &money(self.money));
         }
         self.items.remove(selected);
         let n = self.items.len() as i32;
@@ -910,6 +910,21 @@ impl Equip {
     pub fn in_boards(&self) -> bool {
         self.folders.last() == Some(&BOARDS)
     }
+}
+
+/// The options word's language (`0x535010` bits 22–24), which
+/// `fe_format_money` reads each time; the game sets it as its options
+/// change ([`set_money_language`]).
+static MONEY_LANGUAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Keeps the options word's language for [`money`].
+pub fn set_money_language(language: u8) {
+    MONEY_LANGUAGE.store(language, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A sum as `fe_format_money` writes it in the options' language.
+pub fn money(sum: i32) -> String {
+    money_text(sum, MONEY_LANGUAGE.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// `fe_format_money` (`0x198B28`): American (language 0) `$ 12,345`,
@@ -951,11 +966,11 @@ mod tests {
     /// `fe_format_money` by language.
     #[test]
     fn money_by_language() {
-        assert_eq!(money_text(12_345, 0), "$ 12,345");
-        assert_eq!(money_text(-1_234_567, 0), "$ -1,234,567");
+        assert_eq!(money(12_345), "$ 12,345");
+        assert_eq!(money(-1_234_567), "$ -1,234,567");
         assert_eq!(money_text(12_345, 1), "12 345 $");
         assert_eq!(money_text(999, 2), "$ 999");
-        assert_eq!(money_text(0, 0), "$ 0");
+        assert_eq!(money(0), "$ 0");
     }
 
     /// The preview's file beside the icons archive.

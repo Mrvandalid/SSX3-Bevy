@@ -7,7 +7,7 @@
 
 use ssx3_formats::lui::name_hash;
 
-use crate::charequip::money_text;
+use crate::charequip::money;
 use crate::ui::Screen;
 
 /// The stats in the screen's order (`0x477CF0`): acceleration, edging,
@@ -112,11 +112,11 @@ impl BuyDesc {
             self.question.set(screen, k);
         } else if is("cost_answer") {
             if self.credits <= 0 {
-                screen.set_text_raw(k, &money_text(self.cost, 0));
+                screen.set_text_raw(k, &money(self.cost));
             }
         } else if is("you have_answer") {
             if self.credits <= 0 {
-                screen.set_text_raw(k, &money_text(self.money, 0));
+                screen.set_text_raw(k, &money(self.money));
             }
         } else if is("credits remain") {
             if self.credits >= 1 {
@@ -209,14 +209,14 @@ impl BuyAttrib {
     /// `fe_buyattrib_show_cost` (`0x1F5288`): `AttributeCost` the cost.
     fn show_cost(&self, screen: &mut Screen) {
         if let Some(k) = screen.find_name("AttributeCost") {
-            screen.set_text_raw(k, &money_text(self.cost, 0));
+            screen.set_text_raw(k, &money(self.cost));
         }
     }
 
     /// `fe_buyattrib_show_money` (`0x1F52E8`): `CurrentMoney` the money.
     fn show_money(&self, screen: &mut Screen) {
         if let Some(k) = screen.find_name("CurrentMoney") {
-            screen.set_text_raw(k, &money_text(self.money, 0));
+            screen.set_text_raw(k, &money(self.money));
         }
     }
 
@@ -238,7 +238,7 @@ impl BuyAttrib {
     fn show_costs(&self, screen: &mut Screen) {
         for i in 0..7 {
             if let Some(k) = screen.find_name(&format!("cost{i}")) {
-                screen.set_text_raw(k, &money_text(stat_cost(self.levels[i] - 1), 0));
+                screen.set_text_raw(k, &money(stat_cost(self.levels[i] - 1)));
                 if self.levels[i] > 10 {
                     screen.set_drawn(k, false);
                 }

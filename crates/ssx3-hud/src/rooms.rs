@@ -11,7 +11,7 @@
 //! the medals; the outfit cache's files, `0x19DA48`) are asked for as
 //! [`Picture`]s and taken as in the tick after (`docs/deviations.md`).
 
-use crate::charequip::{Picture, money_text};
+use crate::charequip::{Picture, money};
 use crate::eventselect::{event_name, printf};
 use crate::reward_list::RewardNames;
 use crate::ui::{Ctx, Screen, flag};
@@ -215,7 +215,7 @@ fn goal_name(ctx: &Ctx, screen: &mut Screen, k: usize, t: &Tables, peak: usize, 
 fn goal_detail(ctx: &Ctx, screen: &mut Screen, k: usize, r: &Record, peak: usize, path: usize, goal: usize) {
     let key = |h: &str| ctx.strings.get(name_hash(h)).map(str::to_string);
     let text = match path {
-        3 => key("kT_CMNYouEarnedNum").map(|f| printf(&f, &[money_text(r.earned, 0)])),
+        3 => key("kT_CMNYouEarnedNum").map(|f| printf(&f, &[money(r.earned)])),
         2 => {
             let (n, all) = if goal == 0 { r.collectibles[peak.min(2)] } else { r.challenges[peak.min(2)] };
             key(if goal == 0 { "kT_CMNColllectNum" } else { "kT_CMNChalCompNum" }).map(|f| printf(&f, &[n.to_string(), all.to_string()]))
