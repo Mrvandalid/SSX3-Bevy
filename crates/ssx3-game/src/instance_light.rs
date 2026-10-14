@@ -190,13 +190,12 @@ pub fn light_instances(
             drawn.push((e, inst.listed, inst.id));
         }
     }
-    // Those whose drawing is their Object's (native 0 takes it from an
-    // instance drawn, flags 1 and 2).
+    // Those whose drawing is their object's (`Runtime::drawn_by_object`).
     let lit: Vec<(Listed, Option<ObjectDrawn>)> = drawn
         .iter()
         .map(|&(_, listed, (location, id))| {
             let rt = scripts.as_ref().and_then(|s| s.scripts.runtimes.get(&location));
-            let object = rt.filter(|rt| rt.objects.get(&id) == Some(&ssx3_script::world::ObjectKind::Object)).and_then(|rt| Some(ObjectDrawn { serial: rt.serial_of(id)?, moving: rt.moving_bounds(id) }));
+            let object = rt.filter(|rt| rt.drawn_by_object(id)).and_then(|rt| Some(ObjectDrawn { serial: rt.serial_of(id)?, moving: rt.moving_bounds(id) }));
             (listed, object)
         })
         .collect();

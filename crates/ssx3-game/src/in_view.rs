@@ -172,12 +172,12 @@ pub struct Occludable {
 /// dropped only when each view's occluders drop it (what one view's
 /// curtains hide lies behind the ground in that view).
 ///
-/// An instance its object moves (a motion modifier: on a spline, a magnet,
-/// a roller) is drawn by its object (`wrapper_draw_instance` `0x355D60`:
-/// the drawing is the object's once it has one), which tests its moving
-/// bounds against the view and asks no occluder (only a static one's
-/// sphere goes to `occluders_hide_sphere` `0x2D1D80`): the occluders leave
-/// it.
+/// An instance whose drawing is its object's (`Runtime::drawn_by_object`)
+/// is drawn by `wrapper_draw_instance` (`0x355D60`): moved (a motion
+/// modifier: on a spline, a magnet, a roller), its moving bounds go through
+/// the view's box test and no occluder; still, its sphere alone through the
+/// occluders (`occluders_hide_sphere` `0x2D1D80`), with no walk of its
+/// cell.
 fn occlude_instances(
     occluders: Res<ViewOccluders>,
     scripts: Option<Res<crate::world::WorldScripts>>,
@@ -188,12 +188,18 @@ fn occlude_instances(
     if occluders.0.is_empty() && second.is_none_or(Occluders::is_empty) {
         return;
     }
-    let moving = |s: Option<&crate::world::ScriptInstance>| s.is_some_and(|s| scripts.as_ref().and_then(|w| w.scripts.runtimes.get(&s.location)).is_some_and(|rt| rt.has_motion_modifier(s.id)));
+    // 0 the draw's lists' test, 1 its object's (a still one), 2 none.
+    let test = |s: Option<&crate::world::ScriptInstance>| match s.and_then(|s| scripts.as_ref().and_then(|w| w.scripts.runtimes.get(&s.location)).map(|rt| (rt, s.id))) {
+        Some((rt, id)) if rt.has_motion_modifier(id) => 2,
+        Some((rt, id)) if rt.drawn_by_object(id) => 1,
+        _ => 0,
+    };
     for (e, o, mut v, script) in &mut instances {
-        if *v == Visibility::Hidden || moving(script) {
+        let test = test(script);
+        if *v == Visibility::Hidden || test == 2 {
             continue;
         }
-        let hides = |occ: &Occluders| !occ.is_empty() && occ.hides_object(o.root, o.cell, o.sphere.truncate(), o.sphere.w);
+        let hides = |occ: &Occluders| !occ.is_empty() && if test == 1 { occ.hides_sphere(o.sphere.truncate(), o.sphere.w) } else { occ.hides_object(o.root, o.cell, o.sphere.truncate(), o.sphere.w) };
         match second {
             None => {
                 if hides(&occluders.0) {

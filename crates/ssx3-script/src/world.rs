@@ -1987,6 +1987,15 @@ impl Runtime {
         self.scripts.instance_events.get(id as usize).copied().flatten().and_then(|e| self.scripts.events.get(e as usize)).and_then(|e| e[k])
     }
 
+    /// Whether the instance is drawn and its drawing is its object's
+    /// (instance flag 2 off, 4 on: `wrapper_draw_instance` `0x355D60` draws
+    /// it in the object groups' draw): an Object (native 0, from an instance
+    /// with flags 1 and 2), an AnimObject or AnimTeeter (`anim_base_new`
+    /// `0x34D478`, from one with flag 1) or a Debounce that doesn't hide it.
+    pub fn drawn_by_object(&self, id: u32) -> bool {
+        self.drawn(id) && matches!(self.objects.get(&id), Some(ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Debounce))
+    }
+
     /// Whether the instance is drawn: the world's draw (`0x229FB8`, over
     /// the instance lists, `0x22A358`) takes only instances with flags 1
     /// and 2, so not one whose entry hasn't flag 1 (the triggers, timers,
