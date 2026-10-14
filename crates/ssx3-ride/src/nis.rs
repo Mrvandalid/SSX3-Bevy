@@ -1085,11 +1085,112 @@ pub struct ScriptCam {
     pub weight: f32,
     pub frame: Frame,
     pub angles: [f32; 3],
+    /// Its algorithm's jitter, made anew as it is activated.
+    pub jitter: Jitter,
 }
 
 impl Default for ScriptCam {
     fn default() -> Self {
-        ScriptCam { object: None, weight: 0.0, frame: Frame::IDENTITY, angles: [0.0; 3] }
+        ScriptCam { object: None, weight: 0.0, frame: Frame::IDENTITY, angles: [0.0; 3], jitter: Jitter::default() }
+    }
+}
+
+/// A script camera's jitter (`cam_jitter_init` `0x160060`, at the
+/// algorithm's `+0x74`, the subject's `+0x70`): two channels, the side and
+/// up (`cam_jitter_step_xy` `0x160098`, `cam_jitter_offset` `0x160298`) and
+/// the roll (`cam_jitter_step_roll` `0x1601A0`, `cam_jitter_roll`
+/// `0x160460`), each a strength, its targets (old and new, in [−1, 1),
+/// drawn from `rand_clock`), its time and its period. The offset is the
+/// time's share of the period × the targets' change, so a sawtooth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Jitter {
+    /// `+0x00`–`+0x08` the old side, up and roll targets, `+0x0C`–`+0x14`
+    /// the new.
+    old: [f32; 3],
+    new: [f32; 3],
+    /// `+0x18`, `+0x1C` the strengths; `+0x20`, `+0x24` the times;
+    /// `+0x28`, `+0x2C` the periods (side and up, roll).
+    strength: [f32; 2],
+    time: [f32; 2],
+    period: [f32; 2],
+}
+
+impl Default for Jitter {
+    /// `cam_jitter_init`: the periods 0.05 s, the times 1.05 (so the first
+    /// step with a strength draws), the rest 0.
+    fn default() -> Self {
+        Jitter { old: [0.0; 3], new: [0.0; 3], strength: [0.0; 2], time: [1.05; 2], period: [0.05; 2] }
+    }
+}
+
+/// A target from `rand_clock` (`0x317518`): its low 23 bits a float's
+/// mantissa in [1, 2), less 1 and 0.5, doubled.
+fn jitter_target(draw: &mut dyn FnMut() -> u32) -> f32 {
+    let f = (f32::from_bits(draw() & 0x7F_FFFF | 0x3F80_0000) - 1.0) - 0.5;
+    f + f
+}
+
+impl Jitter {
+    /// `cam_jitter_step_xy`: the strength taken; at 0 the time and the
+    /// targets 0; else past the period the new targets become the old and
+    /// two are drawn (side, then up), the time 0; else the time on 1/60.
+    pub fn step_xy(&mut self, strength: f32, draw: &mut dyn FnMut() -> u32) {
+        self.strength[0] = strength;
+        if strength == 0.0 {
+            self.time[0] = 0.0;
+            (self.old[0], self.old[1], self.new[0], self.new[1]) = (0.0, 0.0, 0.0, 0.0);
+        } else if self.period[0] < self.time[0] {
+            (self.old[0], self.old[1]) = (self.new[0], self.new[1]);
+            self.new[0] = jitter_target(draw);
+            self.new[1] = jitter_target(draw);
+            self.time[0] = 0.0;
+        } else {
+            self.time[0] += 0.016_666_668;
+        }
+    }
+
+    /// `cam_jitter_step_roll`: as the side and up's, but the new target is
+    /// drawn again until it differs from the old by at least 0.5.
+    pub fn step_roll(&mut self, strength: f32, draw: &mut dyn FnMut() -> u32) {
+        self.strength[1] = strength;
+        if strength == 0.0 {
+            (self.old[2], self.time[1], self.new[2]) = (0.0, 0.0, 0.0);
+        } else if self.period[1] < self.time[1] {
+            self.old[2] = self.new[2];
+            while (self.old[2] - self.new[2]).abs() < 0.5 {
+                self.new[2] = jitter_target(draw);
+            }
+            self.time[1] = 0.0;
+        } else {
+            self.time[1] += 0.016_666_668;
+        }
+    }
+
+    /// `cam_jitter_offset` for a camera of `yaw` and `pitch`: none at
+    /// strength 0; else along the side (sin y, −cos y, 0) and along a ×
+    /// the side, a = (cos p cos y, cos p sin y, −sin p), each by the time's
+    /// share of the period × its targets' change, × the strength × 10 (cm).
+    pub fn offset(&self, yaw: f32, pitch: f32) -> Vec3 {
+        if self.strength[0] == 0.0 {
+            return Vec3::ZERO;
+        }
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let a = Vec3::new(cp * cy, cp * sy, -sp);
+        let side = Vec3::new(sy, -cy, 0.0);
+        let up = a.cross(side);
+        let share = self.time[0] / self.period[0];
+        let off = side * (share * (self.new[0] - self.old[0])) + up * (share * (self.new[1] - self.old[1]));
+        off * (self.strength[0] * 10.0)
+    }
+
+    /// `cam_jitter_roll`: none at strength 0; else the strength × the
+    /// time's share of the period × 0.007853982 × the targets' change.
+    pub fn roll(&self) -> f32 {
+        if self.strength[1] == 0.0 {
+            return 0.0;
+        }
+        self.strength[1] * (self.time[1] / self.period[1]) * 0.007_853_982 * (self.new[2] - self.old[2])
     }
 }
 
@@ -1171,15 +1272,16 @@ pub struct Subject {
 /// `0x27C028`; the subject's nine), `subject` the rider a subject camera
 /// looks at.
 fn compute(kind: u8, ext: &CameraExt, cam: &ScriptCam, v: &[f32; 10], subject: Option<Subject>) -> Option<ScriptView> {
-    let (eye, look, fov) = match kind {
+    let (eye, look, fov, roll) = match kind {
         // Manual (`cam_scriptman_compute`, `0x1695E0`): the eye and the
-        // look-at in the camera's frame; the field of view v7 degrees. (Its
-        // yaw and pitch, the game's atan2 of the look-at from the eye, look
-        // the same way: the port keeps the two points.)
+        // look-at in the camera's frame; the roll v6 degrees plus the
+        // frame's, the field of view v7 degrees. (Its yaw and pitch, the
+        // game's atan2 of the look-at from the eye, look the same way: the
+        // port keeps the two points.)
         0 => {
             let eye = cam.frame.point(Vec3::new(v[0], v[1], v[2]));
             let look = cam.frame.point(Vec3::new(v[3], v[4], v[5]));
-            (eye, look, v[7] * DEG)
+            (eye, look, v[7] * DEG, v[6] * DEG + cam.angles[0])
         }
         // Target (`cam_scripttarget_compute`, `0x169E20`): the look-at in
         // the frame, the eye v3 back from it along the pitch v4 and yaw v5
@@ -1191,24 +1293,30 @@ fn compute(kind: u8, ext: &CameraExt, cam: &ScriptCam, v: &[f32; 10], subject: O
             let (sy, cy) = yaw.sin_cos();
             let (sp, cp) = pitch.sin_cos();
             let eye = look - Vec3::new(cp * cy, cp * sy, sp) * v[3];
-            (eye, look, v[7] * DEG)
+            (eye, look, v[7] * DEG, v[6] * DEG + cam.angles[0])
         }
         // Subject (`cam_scriptsubject_compute`, `0x16A580`): the eye v0–v2
         // in the frame; the look-at the rider's root moved along its
         // forward by v3 × the model's second scale and along its up by v4 ×
         // its first; the roll v5° plus the frame's, the field of view v6°,
-        // the jitters v7 and v8 (not applied, as the others' aren't).
+        // the jitters v7 and v8.
         2 => {
             let s = subject?;
             let eye = cam.frame.point(Vec3::new(v[0], v[1], v[2]));
             let look = s.root + s.forward * (v[3] * s.scale[1]) + s.up * (v[4] * s.scale[0]);
-            (eye, look, v[6] * DEG)
+            (eye, look, v[6] * DEG, v[5] * DEG + cam.angles[0])
         }
         // The algorithmic kind isn't ported (no cinematic the port plays
         // has it).
         _ => return None,
     };
-    Some(ScriptView { eye, look, fov, near: ext.near, far: ext.far, weight: cam.weight })
+    // The eye and quaternion (`cam_scriptman_eye_quat` `0x169898` and its
+    // twins): the jitter's offset by the yaw and pitch of the look-at from
+    // the eye, its roll added to the camera's.
+    let d = look - eye;
+    let (yaw, pitch) = (d.y.atan2(d.x), d.z.atan2(d.truncate().length()));
+    let jitter = cam.jitter.offset(yaw, pitch);
+    Some(ScriptView { eye, look, fov, near: ext.near, far: ext.far, weight: cam.weight, roll: roll + cam.jitter.roll(), jitter })
 }
 
 /// One of the two NIS players (`NISLists`, 0xCC bytes; `0x275A38`).
@@ -2438,6 +2546,7 @@ impl Nis {
             let c = &mut self.cams[cam];
             c.object = Some(k);
             c.weight = 1.0;
+            c.jitter = Jitter::default();
             c.place(&ext, own, places);
             self.stack.insert(0, cam);
             self.cuts += 1;
@@ -2675,6 +2784,27 @@ impl Nis {
                 compute(o.kind, &ext, cam, &v, s)
             })
             .collect()
+    }
+
+    /// The script controller's computes' jitter steps (`cam_jitter_step_xy`
+    /// and `cam_jitter_step_roll` at the end of each kind's compute), for
+    /// the cameras on it, newest first, before their views are taken
+    /// ([`Nis::views`]): the strengths the manual and target kinds' v8 and
+    /// v9, the subject's v7 and v8; the targets from `draw` (`rand_clock`).
+    pub fn cams_tick(&mut self, draw: &mut dyn FnMut() -> u32) {
+        let Some(ch) = self.active.or_else(|| (0..2).find(|&c| self.players[c].seq.is_some())) else { return };
+        let Some(seq) = self.players[ch].seq.as_ref() else { return };
+        for &c in &self.stack {
+            let cam = &mut self.cams[c];
+            let Some(k) = cam.object else { continue };
+            let (xy, roll) = match seq.script.objects[k].kind {
+                0 | 1 => (8, 9),
+                2 => (7, 8),
+                _ => continue,
+            };
+            cam.jitter.step_xy(seq.value(k, xy), draw);
+            cam.jitter.step_roll(seq.value(k, roll), draw);
+        }
     }
 
     /// The riders cast in the script playing, as their objects stand
@@ -3000,7 +3130,7 @@ mod tests {
     #[test]
     fn a_subject_camera_looks_at_its_rider() {
         let ext = camera_ext(2);
-        let cam = ScriptCam { object: Some(0), weight: 1.0, frame: Frame::IDENTITY, angles: [0.0; 3] };
+        let cam = ScriptCam { object: Some(0), weight: 1.0, frame: Frame::IDENTITY, angles: [0.0; 3], jitter: Jitter::default() };
         let s = Subject { root: Vec3::new(10.0, 20.0, 30.0), forward: Vec3::Y, up: Vec3::Z, scale: [0.5, 2.0] };
         let v = [1.0, 2.0, 3.0, 10.0, 100.0, 0.0, 35.0, 0.0, 0.0, 0.0];
         let view = compute(2, &CameraExt::parse(&ext).unwrap(), &cam, &v, Some(s)).unwrap();
@@ -3008,6 +3138,39 @@ mod tests {
         assert_eq!(view.look, Vec3::new(10.0, 40.0, 80.0));
         assert!((view.fov - 35.0 * DEG).abs() < 1e-6);
         assert!(compute(2, &CameraExt::parse(&ext).unwrap(), &cam, &v, None).is_none());
+    }
+
+    /// The jitter (`0x160060`–`0x160460`): the first step with a strength
+    /// draws (its time starts past the period), then the time runs on a
+    /// sixtieth a step until past 0.05 s; the offset and roll are the
+    /// time's share of the period × the targets' change; the roll's target
+    /// is drawn again until it moves by 0.5; a strength of 0 clears it.
+    #[test]
+    fn the_script_cameras_jitter_is_a_sawtooth() {
+        // Mantissas giving targets 2m − 1: 0.5 (m 0.75), 0.75 (0.875); the
+        // roll's 0.25 (0.625, within 0.5 of its old 0, so drawn again), −1
+        // (0); later −0.75 (0.125, within 0.5 of −1) and 0.75.
+        let target = |m: f32| ((1.0 + m).to_bits() & 0x7F_FFFF);
+        let mut draws = vec![target(0.75), target(0.875), target(0.625), target(0.0), target(0.125), target(0.875)].into_iter();
+        let mut draw = || draws.next().unwrap();
+        let mut j = Jitter::default();
+        j.step_xy(2.0, &mut draw);
+        j.step_roll(3.0, &mut draw);
+        assert_eq!((j.new, j.time), ([0.5, 0.75, -1.0], [0.0, 0.0]));
+        assert_eq!((j.offset(0.0, 0.0), j.roll()), (Vec3::ZERO, 0.0));
+        j.step_xy(2.0, &mut || unreachable!());
+        let share = 0.016_666_668 / 0.05;
+        // Yaw 0, pitch 0: the side −Y, a × the side −Z.
+        let off = j.offset(0.0, 0.0);
+        assert!((off - Vec3::new(0.0, -share * 0.5, -share * 0.75) * 20.0).length() < 1e-5, "{off}");
+        // The roll redraws until it has moved by 0.5.
+        j.time[1] = 0.0625;
+        j.step_roll(3.0, &mut draw);
+        assert_eq!((j.old[2], j.new[2]), (-1.0, 0.75));
+        j.time[1] = 0.025;
+        assert!((j.roll() - 3.0 * 0.5 * 0.007_853_982 * 1.75).abs() < 1e-7);
+        j.step_xy(0.0, &mut || unreachable!());
+        assert_eq!((j.offset(1.0, 0.5), j.time[0]), (Vec3::ZERO, 0.0));
     }
 
     /// `cCutSceneTransitionMan`: started back while easing in, the

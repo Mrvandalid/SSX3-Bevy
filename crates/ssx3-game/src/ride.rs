@@ -2004,10 +2004,22 @@ pub(crate) fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, scr
     let Some(c) = &ride.camera else { return };
     let a = fixed.overstep_fraction();
     let (eye, look) = (ride.cam_prev.0.lerp(c.view, a), ride.cam_prev.1.lerp(c.look, a));
+    // A script camera's roll turns the up about the view (`0x169898`: the
+    // camera's frame turned about its forward X by the roll before the
+    // pitch and yaw, its up toward its right for a positive roll).
+    let up = if c.scripted() && c.roll != 0.0 {
+        let forward = (look - eye).normalize_or_zero();
+        let right = forward.cross(Vec3::Z).normalize_or_zero();
+        let level = right.cross(forward);
+        let (s, k) = c.roll.sin_cos();
+        crate::world::to_bevy((level * k + right * s).to_array())
+    } else {
+        Vec3::Y
+    };
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     let scale = screen.scales();
     for (mut t, mut projection) in &mut cams {
-        *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+        *t = Transform::from_translation(eye).looking_at(look, up);
         crate::projection::set(&mut projection, crate::views::vertical_fov(c.fov, crate::views::count(&ride)), c.near / 100.0, c.far / 100.0);
         crate::projection::set_scale(&mut projection, scale);
     }

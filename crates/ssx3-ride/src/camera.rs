@@ -1646,6 +1646,9 @@ pub struct Camera {
     painted: FarQuery,
     /// The script controller selected (`cam_object_select` 3).
     script: bool,
+    /// The script camera's roll (radians) under the script controller, 0
+    /// under the chase controller (its orientation from the yaw and pitch).
+    pub roll: f32,
     /// `+0x28`: the camera a trigger last asked for, and its action
     /// (`+0x34`: a bound's), which the debug selector's 0x5D brings back.
     held: (u32, Option<camtrig::Bound>),
@@ -1660,7 +1663,9 @@ pub struct Camera {
 
 /// A script camera's view as its algorithm computes it (`docs/code/nis.md`):
 /// the camera, the look-at, the field of view (the horizontal half-angle),
-/// the planes it asks for and its object's weight (`ScriptObjCam+0x18`).
+/// the planes it asks for and its object's weight (`ScriptObjCam+0x18`);
+/// its roll (radians, its jitter's added) and its jitter's offset of the
+/// eye (cm), which its eye and quaternion take (`cam_scriptman_eye_quat`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScriptView {
     pub eye: Vec3,
@@ -1669,6 +1674,8 @@ pub struct ScriptView {
     pub near: f32,
     pub far: f32,
     pub weight: f32,
+    pub roll: f32,
+    pub jitter: Vec3,
 }
 
 impl Camera {
@@ -1690,6 +1697,7 @@ impl Camera {
             planes: ONE_PLAYER,
             painted: FarQuery::default(),
             script: false,
+            roll: 0.0,
             held: (0x3D, None),
             forced: 0x3D,
             replay_time: 0.0,
@@ -1756,6 +1764,7 @@ impl Camera {
     /// at once).
     pub fn restart(&mut self, t: &Target) {
         self.script = false;
+        self.roll = 0.0;
         self.flags = 0;
         self.stalled = false;
         self.create(self.chosen.id, 1.0, t);
@@ -1777,8 +1786,15 @@ impl Camera {
             return;
         }
         self.script = true;
-        let (mut eye, mut look) = (views[0].eye, views[0].look);
+        // One camera: its eye and quaternion as they are, the jitter's
+        // offset moving the eye (the orientation from the yaw, pitch and
+        // roll, so the look-at moves with it), the roll its own. More:
+        // averaged, the orientation rebuilt from the eye and look-at with
+        // no roll (`cam_object_update`).
+        let (mut eye, mut look) = (views[0].eye + views[0].jitter, views[0].look + views[0].jitter);
+        self.roll = views[0].roll;
         if views.len() > 1 {
+            (eye, look, self.roll) = (views[0].eye, views[0].look, 0.0);
             let mut sum = 0.0;
             for v in views.iter().filter(|v| ease(v.weight) > 1e-4) {
                 let w = ease(v.weight);

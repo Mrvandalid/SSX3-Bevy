@@ -1531,6 +1531,7 @@ pub fn tick(
         // Under the script controller the camera takes the cinematic's
         // cameras, with the WorldPainter of gp+0x788; a cut isn't drawn
         // between two places.
+        r.cine.nis.cams_tick(&mut || clock.draw());
         let views = r.cine.nis.views(&|k| crate::nis::subject(r, k));
         if let (false, Some(c)) = (views.is_empty(), r.camera.as_mut()) {
             let cut = !c.scripted() || r.cine.nis.cuts != r.cine.cuts_seen;
