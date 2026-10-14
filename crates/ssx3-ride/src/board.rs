@@ -1674,20 +1674,37 @@ impl Board {
     /// object with normal `n`: with t = up × n (normalised) and w = up × t
     /// (into it), the heading's angle θ from w toward t; it turns about the
     /// up away from the wall, at most 20° a call, until |θ| reaches 110°.
+    ///
+    /// Op by op (`0x1065CC`–`0x106808`): the up is the frame's (`+0x1C0`),
+    /// t by `vopmula`/`vopmsub` and `vrsqrt` (the zero vector staying zero:
+    /// the VU0's 1/√0 is its largest float), θ = atan2(forward · t,
+    /// forward · w) with the frame's forward (`+0x1B0`); the turn r goes
+    /// on the root's rotation on the right, q ⊗ (up × sin(−r/2), cos(−r/2))
+    /// (`math_sincos`), and every caller then `rider_sync_frame`s it,
+    /// which this does.
     pub fn wall_turn(&mut self, n: Vec3) {
-        let up = self.normal;
-        let t = up.cross(n).normalize_or_zero();
-        if t == Vec3::ZERO {
-            return;
-        }
-        let w = up.cross(t);
-        let theta = crate::fpu::atan2(self.heading.dot(t), self.heading.dot(w));
+        use crate::fpu::{atan2, cross3, dot3, fsub, mul, quat_mul, scale3, sincos, vrsqrt};
         const TURNED: f32 = 1.919_862_4;
         const STEP: f32 = 0.349_065_9;
-        let r = if theta > 0.0 { (TURNED - theta).clamp(0.0, STEP) } else { (-TURNED - theta).clamp(-STEP, 0.0) };
+        let up = self.up;
+        let t = cross3(up, n);
+        let tt = dot3(t, t);
+        let t = if tt == 0.0 { Vec3::ZERO } else { scale3(t, vrsqrt(tt)) };
+        let w = cross3(up, t);
+        let theta = atan2(dot3(self.heading, t), dot3(self.heading, w));
+        let r = if 0.0 < theta {
+            let f = fsub(TURNED, theta);
+            if 0.0 <= f { f.min(STEP) } else { 0.0 }
+        } else {
+            let f = fsub(-TURNED, theta);
+            if -STEP <= f { f.min(0.0) } else { -STEP }
+        };
+        let mut q = Vec4::from(self.frame_quat());
         if r != 0.0 {
-            self.heading = (Quat::from_axis_angle(up, -r) * self.heading).normalize();
+            let (s, c) = sincos(mul(-r, 0.5));
+            q = quat_mul(q, Vec4::new(mul(s, up.x), mul(s, up.y), mul(s, up.z), c));
         }
+        self.sync_frame(Quat::from_vec4(q));
     }
 
     /// The wall turn on the frame (`rider_wall_turn_check` turning,
@@ -5510,21 +5527,38 @@ impl Board {
                 // Riding, a wall leaning over is taken square to the ground;
                 // pushed out by 1.1 × the depth, the speed into it replaced
                 // by a bounce of max(5% of it, 27.8 cm/s).
+                // In the game's arithmetic (`0x13F5C8`–`0x13F7D0` on the
+                // ground, `0x13AB04`–`0x13AC38` in the air): the lean g · n
+                // (none at −0.9999 or less: no push), n made square by
+                // `vrsqrt`; the move (n × 1.1) × the depth; the speed into
+                // it i = (−n) · v (relative to its object's on the ground),
+                // from i ≥ 0 v += n × (i + max(i × 0.05, 27.777779)); then
+                // `rider_sync_frame`.
+                use crate::fpu::{add3, dot3, fadd, mul, scale3, sub3, vrsqrt};
                 let mut n = c.normal;
-                let lean = n.dot(self.normal);
-                if !air && (-0.9999..0.0).contains(&lean) {
-                    n = (n - self.normal * lean).normalize_or(n);
+                let lean = dot3(self.normal, n);
+                if !air && lean < -0.9999 {
+                    return;
                 }
-                self.rider_move(n * (c.depth * 1.1));
+                if !air && lean < 0.0 {
+                    let flat = sub3(n, scale3(self.normal, lean));
+                    n = scale3(flat, vrsqrt(dot3(flat, flat)));
+                }
+                self.rider_move(scale3(scale3(n, 1.1), c.depth));
                 // Riding, into it as it moves (`ground_body_collide` asks
                 // its `+0x154`; `air_body_collide` doesn't).
                 let moving = if air { Vec3::ZERO } else { world.motion(c.tri, c.copy, c.point) };
-                let into = (self.vel - moving).dot(n);
-                if into < 0.0 {
-                    self.vel += n * (-into + (-into * 0.05).max(27.777_779));
+                let away = dot3(scale3(n, -1.0), sub3(self.vel, moving));
+                if 0.0 <= away {
+                    let into = -away;
+                    let bounce = mul(away, 0.05);
+                    let bounce = if bounce < 27.777_779 { 27.777_779 } else { bounce };
+                    self.vel = add3(self.vel, scale3(n, fadd(away, bounce)));
                     // On the ground the rider turns off it (`rider_wall_turn`).
                     if !air {
                         self.wall_turn(n);
+                    } else {
+                        self.sync_frame(self.frame_quat());
                     }
                     // `rider_hit_wall`'s wall count; in the air the hit
                     // starts the landing's search again (`predictor_start`).
