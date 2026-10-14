@@ -651,7 +651,9 @@ impl Skeleton {
         // board root's, in that order ([`leaned_root`]).
         let (lean, stand) = (f.lean, f.stand);
         let axes = Mat3::from_cols(f.side, f.forward, f.up);
-        let h = pose.hips * f.scale;
+        // The hips' local place × the model's scale lanes (`mul.s`), as
+        // `air_apply_rotation` and the wall turn take it.
+        let h = crate::fpu::scale3(pose.hips, f.scale);
         let (root, rot) = leaned_root(f.rest, axes, lean, stand, board.root.0 * f.scale, h);
         let root = f.root + root;
         board.align_to(rot.transpose() * f.normal, f.align);

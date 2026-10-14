@@ -26,7 +26,7 @@ const SLOWEST: f32 = 2.9995594;
 /// From the takeoff (`0x133128`): the prewind's size × this, at least
 /// [`SPIN_SPEED`]; a flip turns at two thirds of it.
 const PREWIND_SPEED: f32 = 7.000385;
-const PREWIND_FLIP: f32 = 0.666667;
+const PREWIND_FLIP: f32 = 0.666_666_7;
 /// Pressing against the rotation slows it to this (rad/s), less with the stat.
 const AGAINST: f32 = 2.0001318;
 /// Let go (and nothing else held), a rotation finishes at least this fast:
@@ -229,13 +229,15 @@ impl Rotation {
         }
         r.phase = Phase::Starting;
         r.stick_turns = true;
+        // In the EE's arithmetic (`0x1331DC`–`0x133250`).
+        use crate::fpu::mul;
         let size = prewind[0].abs().max(prewind[1].abs());
         if prewind[0] != 0.0 {
-            r.speed[0] = SPIN_SPEED.max(size * PREWIND_SPEED);
+            r.speed[0] = mul(size, PREWIND_SPEED).max(SPIN_SPEED);
             r.rate[0] = r.speed[0];
         }
         if prewind[1] != 0.0 {
-            r.speed[1] = SPIN_SPEED.max(size * PREWIND_SPEED) * PREWIND_FLIP;
+            r.speed[1] = mul(mul(size, PREWIND_SPEED).max(SPIN_SPEED), PREWIND_FLIP);
             r.rate[1] = r.speed[1];
         }
         r.share = r.diagonal_share();
@@ -274,19 +276,24 @@ impl Rotation {
     }
 
     /// `air_diagonal_share` (`0x135180`): from the rates, clamp(|(spin,
-    /// flip)| / 7 − 0.3, 0, 0.7) / 0.7 × (1 − |atan2(|flip|, |spin|) − 45°| /
-    /// 45°): 1 for a fast rotation along the diagonal.
+    /// flip)| × 0.1428493 − 0.3, 0, 0.7) × 1.4285715 × (1 − |atan2(|flip|,
+    /// |spin|) − 45°| / 45°): 1 for a fast rotation along the diagonal. In
+    /// the EE's arithmetic (the length by `sqrt.s`).
     fn diagonal_share(&self) -> f32 {
-        let [s, f] = self.rate.map(f32::abs);
-        let size = ((s.hypot(f) / 7.0 - 0.3).clamp(0.0, 0.7)) / 0.7;
-        size * (1.0 - (crate::fpu::atan2(f, s) - FRAC_PI_4).abs() / FRAC_PI_4)
+        use crate::fpu::{fadd, fdiv, fsqrt, fsub, mul};
+        let [s, f] = self.rate;
+        let len = mul(fsqrt(fadd(mul(s, s), mul(f, f))), 0.142_849_3);
+        let over = fsub(len, 0.3);
+        let size = if 0.0 <= over { over.min(0.7) } else { 0.0 };
+        let off = fdiv(fsub(crate::fpu::atan2(f.abs(), s.abs()), FRAC_PI_4).abs(), FRAC_PI_4);
+        mul(mul(size, 1.428_571_5), fsub(1.0, off))
     }
 
     /// Each pose in the air (`air_apply_rotation`): the share moves toward
-    /// the rates' diagonal by a thirtieth of the gap.
+    /// the rates' diagonal by the gap × 0.033333335 (`gp−0x7384`).
     pub fn ease_share(&mut self) {
         let target = self.diagonal_share();
-        self.share = crate::lean::approach(self.share, target, (self.share - target).abs() / 30.0);
+        self.share = crate::lean::approach(self.share, target, crate::fpu::mul(crate::fpu::fsub(self.share, target).abs(), 0.033_333_335));
     }
 
     /// The drawn rotation: turned and adjusted. The game draws the spin about
@@ -294,7 +301,8 @@ impl Rotation {
     /// about its side turned toward the forward by [`Rotation::share`], the
     /// frame about the hips (`0x134DD0`, [`crate::crash::Axes::drawn`]).
     pub fn drawn(&self) -> [f32; 2] {
-        [self.turned[0] + self.adjust[0], self.turned[1] + self.adjust[1]]
+        // `air_apply_rotation` sums each by `add.s`.
+        [crate::fpu::fadd(self.turned[0], self.adjust[0]), crate::fpu::fadd(self.turned[1], self.adjust[1])]
     }
 
     /// The spin the landing leaves on the ground (`state_air_exit`): the spin
@@ -485,31 +493,34 @@ impl Rotation {
         // The rates: pressing against the rotation slows it; let go, it
         // finishes quicker, easing in over its last 45°. The rider's stat
         // speeds each of them up, and × 2 more while `Rider+0x2EC` runs.
-        let slow = 1.0 / (self.stats.spin() * 0.34949553 + 1.0);
-        let fast = self.stats.spin() * 0.50025916 + 1.0;
+        // In the EE's arithmetic and order (`0x133C68`–`0x133FE0`).
+        use crate::fpu::{fadd, fdiv, fsub, mul};
+        let slow = fdiv(1.0, fadd(mul(self.stats.spin(), 0.349_495_53), 1.0));
+        let fast = fadd(mul(self.stats.spin(), 0.500_259_16), 1.0);
         for i in 0..2 {
             let (t, a) = (self.target[i], self.angle[i]);
             self.rate[i] = if t == a {
                 0.0
-            } else if input[i] * t < 0.0 {
-                self.speed[i].min(slow * AGAINST) * fast
             } else {
-                let mut rate = self.speed[i];
-                if input[i] == 0.0 {
-                    let left = (a - t).abs();
+                let rate = if mul(input[i], t) < 0.0 {
+                    self.speed[i].min(mul(slow, AGAINST))
+                } else if input[i] == 0.0 {
+                    let gap = fsub(a, t);
+                    let mut rate = self.speed[i];
                     if input[1 - i] == 0.0 {
-                        let x = left / TAU;
-                        rate = rate.max(x * FINISH_FAR + (1.0 - x) * FINISH_NEAR);
+                        // 0.15915492 = 1/2π (`gp−0x7498`).
+                        let x = mul(gap.abs(), 0.159_154_92);
+                        rate = fadd(mul(x, FINISH_FAR), mul(fsub(1.0, x), FINISH_NEAR)).max(rate);
                     }
-                    let y = left / FRAC_PI_4;
-                    if y <= 1.0 {
-                        rate *= y * 0.8 + 0.2;
-                    }
-                }
-                rate * fast
+                    let y = fdiv(gap.abs(), FRAC_PI_4);
+                    if y <= 1.0 { mul(rate, fadd(mul(y, 0.8), 0.199_999_99)) } else { rate }
+                } else {
+                    self.speed[i]
+                };
+                mul(rate, fast)
             };
             if c.boosted {
-                self.rate[i] *= 1.999_750_3;
+                self.rate[i] = mul(self.rate[i], 1.999_750_3);
             }
         }
         self.boosted = c.boosted;
@@ -528,7 +539,6 @@ impl Rotation {
         // not scaled by the time), the rotation carried with it, then on
         // toward its target by the rate × 0.016666668 (the rate itself
         // takes the time scale).
-        use crate::fpu::{fadd, fdiv, fsub, mul};
         const STEP: [f32; 2] = [0.049_997_117, 0.050_006_095];
         for (i, push) in stick.into_iter().enumerate() {
             let before = self.angle[i];
@@ -1046,7 +1056,8 @@ impl Prewind {
                 0.0
             };
             self.target[i] = target;
-            self.rate[i] = pace * (target - self.value[i]).abs() * (1.0 / 60.0);
+            // `0x12ED94`–`0x12EDCC`: (pace × |gap|) × 0.016666668.
+            self.rate[i] = crate::fpu::mul(crate::fpu::mul(pace, crate::fpu::fsub(target, self.value[i]).abs()), 0.016_666_668);
         }
         self.coast();
     }
@@ -1084,16 +1095,27 @@ impl Prewind {
 /// then points at the nearest of eight directions, keeping its length, each
 /// held within ±1.
 fn snap8(v: [f32; 2], dead: f32) -> [f32; 2] {
+    // In the EE's arithmetic (`0x1158B8`): the length by `sqrt.s`, the
+    // angle by the inline atan2 round `math_atan`, the eighth n = (int)(the
+    // angle / 0.78539824 ± 0.5), n × 0.78539824 through `math_sincos`, each
+    // × the length held within ±1, under 0.001 0.
+    use crate::fpu::{fadd, fdiv, fsqrt, mul};
     let v = v.map(|x| if x.abs() <= dead { 0.0 } else { x });
-    let len = v[0].hypot(v[1]);
+    let len = fsqrt(fadd(mul(v[0], v[0]), mul(v[1], v[1])));
     if len == 0.0 {
         return v;
     }
-    let a = (crate::fpu::atan2(v[1], v[0]) / FRAC_PI_4).round() * FRAC_PI_4;
-    [a.cos(), a.sin()].map(|x| {
-        let x = (x * len).clamp(-1.0, 1.0);
+    const STEP: f32 = 0.785_398_24;
+    let angle = crate::fpu::atan2(v[1], v[0]);
+    let q = fdiv(angle, STEP);
+    let n = (if angle < 0.0 { fadd(q, -0.5) } else { fadd(q, 0.5) }) as i32;
+    let (s, c) = crate::fpu::sincos(mul(n as f32, STEP));
+    let held = |x: f32| {
+        let x = mul(x, len);
+        let x = if -1.0 <= x { x.min(1.0) } else { -1.0 };
         if x.abs() < 0.001 { 0.0 } else { x }
-    })
+    };
+    [held(c), held(s)]
 }
 
 #[cfg(test)]

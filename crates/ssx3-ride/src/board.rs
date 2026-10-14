@@ -1690,10 +1690,16 @@ impl Board {
     /// its hips' translation is the port's pose's turned by π with the
     /// stance flag.
     pub fn wall_turn_round(&mut self) {
-        let r = crate::crash::Axes::drawn(self.heading, self.up, 0.0, 0.0, 0.0);
-        let turn = if self.stance() { -1.0 } else { 1.0 };
+        // In the game's arithmetic (`0x115030`–`0x115120`): the hips' local
+        // place (the stance's half turn of the roots in it) with its height
+        // 0, × 2 (`vmulx`), turned by the root's rotation, added to the
+        // place; then `rider_sync_frame` on the rotation as it stands.
+        use crate::fpu::{add3, quat_rotate, scale3};
         let h = self.hips_pivot;
-        self.pos += (r.side * h.x + r.forward * h.y) * (2.0 * turn);
+        let h = if self.stance() { Vec3::new(-h.x, -h.y, 0.0) } else { Vec3::new(h.x, h.y, 0.0) };
+        let q = Vec4::from(self.frame_quat());
+        self.pos = add3(self.pos, quat_rotate(q, scale3(h, 2.0)));
+        self.sync_frame(Quat::from_vec4(q));
         self.switch_stance();
         self.predict();
     }

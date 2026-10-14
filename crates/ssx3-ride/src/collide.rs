@@ -1762,9 +1762,9 @@ const GRID_WEIGHTS: [[f32; 4]; 10] = [
 
 /// The patch's four rows (its stored coefficients, `+0x40` on, u³'s row
 /// first, each highest power of v first) each combined with v's weights
-/// `w` by `vmulax`, `vmadday`, `vmaddaz`, `vmaddw`: ((c₀ w₀ + c₁ w₁) + c₂ w₂)
-/// + c₃ w₃, rounded toward zero (the refine `0x32E468` and the grid's
-/// program at VU0 address 0 alike).
+/// `w` by `vmulax`, `vmadday`, `vmaddaz`, `vmaddw`, ((c₀ w₀ + c₁ w₁) +
+/// c₂ w₂) + c₃ w₃, rounded toward zero (the refine `0x32E468` and the
+/// grid's program at VU0 address 0 alike).
 fn patch_rows(p: &Patch, w: [f32; 4]) -> [Vec3; 4] {
     use crate::fpu::{add, mul};
     let c = |i: usize, j: usize| Vec3::from(p.coeffs[4 * i + j]);
