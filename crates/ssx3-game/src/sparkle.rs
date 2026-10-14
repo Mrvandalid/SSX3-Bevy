@@ -126,10 +126,13 @@ fn view_sparkles(terrain: &crate::trail::Terrain, lists: &ssx3_fx::patch_lists::
     let (right, up, forward) = (game(camera.right().into()), game(camera.up().into()), game(camera.forward().into()));
     // The game's 4:3 picture: y scale 1/tan(the vertical half-angle), x
     // three quarters of it on a view the frame's width (a half-width view's
-    // the same angle across, so twice that); then the guard band's.
+    // the same angle across, so twice that), each × the screen window's
+    // scale (`render_set_projection` `0x376798`, while its mode is 0–2: the
+    // widescreen modes' and the letterbox's); then the guard band's.
     let sy = 1.0 / (fov * 0.5).tan();
+    let [wx, wy] = crate::projection::scale(projection);
     let (gx, gy) = sparkle::guard_band(views);
-    let clip_z = sparkle::clip_z_row(right.z, up.z, forward.z, 0.75 * views as f32 * sy * gx, sy * gy, near, far);
+    let clip_z = sparkle::clip_z_row(right.z, up.z, forward.z, 0.75 * views as f32 * sy * wx * gx, sy * wy * gy, near, far);
     let light = sparkle::light_direction(&sparkle::sparkle_matrix(eye), clip_z);
     let mut points = Vec::new();
     for patch in lists.finest().filter_map(|f| terrain.0.patch(f.patch as usize)) {
