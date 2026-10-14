@@ -1375,6 +1375,13 @@ impl Tricks {
     /// The prewind's step while crouching (on the snow charging, or the
     /// crouch carried into the air).
     fn prewind_step(&mut self, board: &Board, events: &Events, input: &TrickInput) {
+        // The step that hands over to the crouch (the riding or grind
+        // state's `rider_rail_jump`) returns there: the crouch's own step,
+        // and its prewind, come from the next tick (`state_grind` step 3,
+        // `state_crouch_enter` only plays the anim by the prewind).
+        if board.crouch_entered {
+            return;
+        }
         if board.finish.is_none() && (board.grounded && board.charge > 0.0 || events.crouching) {
             if events.crouch_switched {
                 self.prewind.coast();
@@ -3447,6 +3454,8 @@ mod tests {
         for _ in 0..60 {
             let ev = b.step(&charge, &w, &t, DT);
             tricks.step(&mut b, &ev, &crouch, DT, &mut rand);
+            // The race takes the crouch's entry after the step.
+            b.crouch_entered = false;
         }
         fly(&w, b, tricks, air)
     }

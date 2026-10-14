@@ -21,6 +21,7 @@ pub mod multiplayer;
 pub mod nis;
 pub mod object;
 pub mod pad;
+pub mod pad_word;
 pub mod pose;
 pub mod press;
 pub mod race;

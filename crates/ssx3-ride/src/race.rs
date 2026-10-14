@@ -412,6 +412,12 @@ fn race_go(ticks: i64, delay: i32) -> bool {
     delay <= (ticks as f32 * 0.016_666_668) as i32
 }
 
+/// The gate's stick as the controls the port packs `GateAnticipate` from
+/// (the crouch less the brake).
+fn gate_input(stick: f32) -> Input {
+    Input { tuck: stick.max(0.0), brake: (-stick).max(0.0), ..Input::default() }
+}
+
 fn ai_gate(slot: usize, to_start: i64, stick: &mut f32, rand: &mut crate::rand::Rand) -> f32 {
     let (t, k) = (to_start as f32, slot as f32);
     if slot <= 3 && t < 33.0 - (k - 1.0) * 10.0 {
@@ -423,7 +429,7 @@ fn ai_gate(slot: usize, to_start: i64, stick: &mut f32, rand: &mut crate::rand::
             let v = crate::fpu::mul(crate::fpu::from_u32(rand.draw()), 0.01);
             *stick = if rand.draw() & 1 == 0 { -v } else { v };
         }
-        crate::fpu::pad_field(*stick)
+        *stick
     }
 }
 
@@ -921,7 +927,22 @@ impl Race {
     /// player in slot k (the players come first; a player past the inputs
     /// given rides with none).
     pub fn step_players(&mut self, world: &CollisionWorld, pads: &[(Input, TrickInput)]) -> RaceEvents {
-        let pad = |k: usize| pads.get(k).copied().unwrap_or_default();
+        self.step_words(world, &mut |k, state| pads.get(k).map_or([0, 0], |(i, t)| crate::pad_word::pack(state, i, t, false)))
+    }
+
+    /// The rider state (`rider_state`) of racer `k`, which its pad words
+    /// are packed by ([`crate::pad_word`]).
+    pub fn rider_state(&self, k: usize) -> u8 {
+        let r = &self.racers[k];
+        crate::pad_word::rider_state(&r.board, r.tricks.uber_grind.is_some())
+    }
+
+    /// [`Race::step`] with each human player's controller: `players(k,
+    /// state)` gives the pad words of the player in slot k for its rider's
+    /// state (`player_make_input`, `0x127998`, then `replay_pad`), asked
+    /// once a step as its controller runs; its state's step reads them
+    /// ([`crate::pad_word::unpack`]).
+    pub fn step_words(&mut self, world: &CollisionWorld, players: &mut dyn FnMut(usize, u8) -> crate::pad_word::Words) -> RaceEvents {
         let mut ev = RaceEvents::default();
         // The scripts' events posted since the last step (a restart's).
         ev.scripts.append(&mut self.posted);
@@ -987,11 +1008,17 @@ impl Race {
             // At the gate the riders rock on the stick ([`ai_gate`] for the
             // AI's).
             for (k, r) in self.racers.iter_mut().enumerate() {
-                let stick = match r.control {
-                    // `GateAnticipate`: the crouch less the brake, one field.
-                    Control::Player => crate::board::pad_field(pad(k).0.tuck - pad(k).0.brake),
-                    Control::Ai(ref mut brain) => ai_gate(k, to_start, &mut brain.desired, &mut self.rand),
+                // The controllers write the gate's word (state 6:
+                // `GateAnticipate`, bits 12–17), which its step reads.
+                let state = crate::pad_word::rider_state(&r.board, r.tricks.uber_grind.is_some());
+                let words = match r.control {
+                    Control::Player => players(k, state),
+                    Control::Ai(ref mut brain) => {
+                        let s = ai_gate(k, to_start, &mut brain.desired, &mut self.rand);
+                        crate::pad_word::pack(state, &gate_input(s), &TrickInput::default(), false)
+                    }
                 };
+                let stick = if state == 6 { crate::pad_word::gate_stick(words) } else { 0.0 };
                 r.board.gate_wait(stick, DT);
             }
             // The step the race starts the riders still wait at the gate
@@ -1067,10 +1094,22 @@ impl Race {
                 r.board.time_scale = crate::lean::approach(r.board.time_scale, target, 0.000_833_333_4);
             }
             let dt = DT * r.board.time_scale;
+            // The rider's state as its controller finds it (`rider_state`):
+            // the controller writes that state's fields and the state's
+            // step reads them (`rider_tick_state`, `0x121068`).
+            let state = crate::pad_word::rider_state(&r.board, r.tricks.uber_grind.is_some());
+            let on_rail = r.board.rail.is_some();
             let (input, trick_input) = match &mut r.control {
                 Control::Player => {
-                    let (player, tricks) = pad(k);
-                    sticks[k] = crate::board::pad_field(player.tuck - player.brake);
+                    let words = players(k, state);
+                    let (player, tricks, reset) = crate::pad_word::unpack(state, words, on_rail);
+                    // `ResetPath`, which the state's step takes.
+                    if reset && r.board.reset.is_none() {
+                        r.board.reset_from_input();
+                    }
+                    if state == 6 {
+                        sticks[k] = crate::pad_word::gate_stick(words);
+                    }
                     let uber = r.tricks.uber_grind.is_some();
                     let mut input = r.board.rider_rail_jump(player, uber);
                     // Boost works in the states that boost (in the air the
@@ -1089,8 +1128,12 @@ impl Race {
                     // The path is followed as every step.
                     (brain.tick, brain.past_finish) = (Some(tick), r.tracking.least <= 0.0);
                     brain.track(&self.course.ai, &r.board);
-                    sticks[k] = ai_gate(k, to_start, &mut brain.desired, &mut self.rand);
-                    (Input { tuck: 1.0, ..Input::default() }, TrickInput::default())
+                    // Back after a reset the port pushes forward at once.
+                    let s = if r.board.gate.is_some_and(|g| g.respawn.is_some()) { 1.0 } else { ai_gate(k, to_start, &mut brain.desired, &mut self.rand) };
+                    let words = crate::pad_word::pack(state, &gate_input(s), &TrickInput::default(), false);
+                    sticks[k] = crate::pad_word::gate_stick(words);
+                    let (input, tricks, _) = crate::pad_word::unpack(state, words, on_rail);
+                    (input, tricks)
                 }
                 Control::Ai(brain) => {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
@@ -1144,7 +1187,11 @@ impl Race {
                     if r.board.crash.is_some() {
                         (input.boost, input.recover) = (false, false);
                     }
-                    (input, trick_input)
+                    // The words its controller wrote, as the state's step
+                    // reads them.
+                    let words = crate::pad_word::pack(state, &input, &trick_input, false);
+                    let (input, tricks, _) = crate::pad_word::unpack(state, words, on_rail);
+                    (input, tricks)
                 }
             };
             // The direction the push heads along (`+0x4CC`) and whether the
@@ -1172,7 +1219,7 @@ impl Race {
             // machine has it: riding, pressing or grinding, the glances
             // (`0x115D48`), then riding the flourish's coin
             // (`state_ride_input`).
-            let quantized = input.pad_fields();
+            let quantized = input;
             // The rail catch (`rider_catch_rail`), first in the riding,
             // crouch, press, wobble and air states' steps (after the finish
             // and the reset): caught, the step goes no further, so no
@@ -1183,7 +1230,7 @@ impl Race {
             let caught = r.board.state_catch(world, &quantized);
             // Likewise the grind state's step that starts an Uber grind
             // (`rail_uber_check`, before its boost, reaction and glances).
-            let caught_now = r.board.caught_now || r.tricks.uber_starts(&r.board, &quantized, &trick_input.pad_fields());
+            let caught_now = r.board.caught_now || r.tricks.uber_starts(&r.board, &quantized, &trick_input);
             catches.push(caught);
             // Punches and blocks (`rider_attack`): late in the riding
             // state's input step, before its reaction and glances (not once
@@ -1195,7 +1242,7 @@ impl Race {
             // lets a held one go.
             let (left, right) = trick_input.attack_buttons();
             let b = &mut r.board;
-            b.leave_riding(!b.finish_pending() && b.riding(&quantized) && !r.tricks.press_starts(b, &quantized, &trick_input.pad_fields()));
+            b.leave_riding(!b.finish_pending() && b.riding(&quantized) && !r.tricks.press_starts(b, &quantized, &trick_input));
             b.attacking = if caught_now {
                 false
             } else if b.riding_state {
@@ -1289,7 +1336,7 @@ impl Race {
                 };
             }
             // As the states read them, through the pad's 6-bit fields.
-            inputs.push((input.pad_fields(), trick_input.pad_fields(), dt));
+            inputs.push((input, trick_input, dt));
         }
         // Then each rider's state and physics (`riders_tick`'s phases, each
         // for every rider before the next); every rider's anim time and pose
