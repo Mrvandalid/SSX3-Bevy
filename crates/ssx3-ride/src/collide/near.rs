@@ -41,6 +41,8 @@ const COARSE: u8 = 0;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PatchGrid {
     pub first_tri: u32,
+    /// The location whose block holds the patch.
+    pub location: u8,
 }
 
 /// The XY squares a box covers.
@@ -236,7 +238,9 @@ impl CollisionWorld {
     /// own box untested (`ssx3_fx::octree`).
     pub fn gather_near(&self, lo: Vec3, hi: Vec3, near: &mut NearSet) {
         near.gathered_at = self.removals;
-        let mut splines: Vec<SplineSegment> = self.spline_tree.near(lo, hi).into_iter().copied().collect();
+        // What a location let go filed has left the octree with its blocks
+        // (`chunkresolve_block_unloaded` `0x3AAFE8`; [`Self::set_location`]).
+        let mut splines: Vec<SplineSegment> = self.spline_tree.near(lo, hi).into_iter().filter(|s| !self.gone(s.spline.0)).copied().collect();
         splines.sort_unstable();
         splines.dedup();
         near.splines = Some(splines);
@@ -244,13 +248,16 @@ impl CollisionWorld {
         near.instances.clear();
         for cell in cells(lo, hi) {
             for &k in self.patch_bins.get(&cell).into_iter().flatten() {
+                if self.gone(self.patch_grids[k as usize].location) {
+                    continue;
+                }
                 let p = &self.patches[k as usize].1;
                 if meets((Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)), lo, hi) {
                     near.patches.push(k);
                 }
             }
             for &id in self.instance_bins.get(&cell).into_iter().flatten() {
-                if self.off.contains(&id) || matches!(self.gates.get(&id), Some(super::Gate::Moving(_))) {
+                if self.off.contains(&id) || self.gone(id.0) || matches!(self.gates.get(&id), Some(super::Gate::Moving(_))) {
                     continue;
                 }
                 if self.static_boxes.get(&id).is_some_and(|&b| meets(b, lo, hi)) {
@@ -261,6 +268,7 @@ impl CollisionWorld {
         for (&id, gate) in &self.gates {
             if let super::Gate::Moving(boxes) = gate
                 && !self.off.contains(&id)
+                && !self.gone(id.0)
             {
                 for (copy, &b) in boxes.iter().enumerate() {
                     if meets(b, lo, hi) {
@@ -277,11 +285,13 @@ impl CollisionWorld {
 
     /// Whether a query with the box `lo`–`hi` takes patch `k` from a near
     /// set (`world_segment_hits`): its flags `+0x0A` with 0x01 and 0x40
-    /// (0x40 marks every patch of an activated location, as every one here
-    /// is; flags 8 and 0xA never pass) and its box crossing the query's.
+    /// (0x40 marks every patch of an activated location,
+    /// `worldcache_location_mark_patches` from `zones_location_activate`,
+    /// [`Self::set_location`]; flags 8 and 0xA never pass) and its box
+    /// crossing the query's.
     fn patch_taken(&self, k: u32, lo: Vec3, hi: Vec3) -> bool {
         let p = &self.patches[k as usize].1;
-        (p.header[2] >> 16) & 1 != 0 && crosses((Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)), lo, hi)
+        (p.header[2] >> 16) & 1 != 0 && !self.inactive(self.patch_grids[k as usize].location) && crosses((Vec3::from(p.bounds_min), Vec3::from(p.bounds_max)), lo, hi)
     }
 
     /// Whether a query with the box `lo`–`hi` meets an instance's parts at

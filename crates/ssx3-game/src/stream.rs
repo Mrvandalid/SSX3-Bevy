@@ -38,12 +38,38 @@ pub struct WorldStream {
     /// The cache's changes when the terrain's and copies' visibility was
     /// last set.
     shown: Option<u64>,
-    /// Which locations were loaded (`zones_location_is_loaded`) as the
-    /// scripts last heard ([`location_scripts`]).
+    /// Which locations were loaded (`zones_location_is_loaded`) and which
+    /// active as the scripts and the collision last heard
+    /// ([`location_scripts`]).
     loaded: Vec<bool>,
+    active: Vec<bool>,
+    /// Per location, the boxes its blocks file in the world's one octree
+    /// (`ssx3_fx::octree::world_boxes_by_location`; [`WorldStream::set_world`]),
+    /// and the roots the locations loaded so far have grown.
+    boxes: std::sync::Arc<Vec<Vec<(Vec3, Vec3)>>>,
+    pub roots: ssx3_fx::octree::Roots,
 }
 
 impl WorldStream {
+    /// The world's boxes by location, and the roots the load's locations
+    /// grow (`octree_insert` as each block arrives).
+    pub fn set_world(&mut self, w: &ssx3_formats::world::World) {
+        let mut boxes = vec![Vec::new(); self.loaded.len()];
+        for (l, b) in ssx3_fx::octree::world_boxes_by_location(w) {
+            if let Some(v) = boxes.get_mut(usize::from(l)) {
+                v.push(b);
+            }
+        }
+        self.roots = ssx3_fx::octree::Roots::default().grown(boxes.iter().zip(&self.loaded).filter(|(_, on)| **on).flat_map(|(b, _)| b.iter().copied()));
+        self.boxes = std::sync::Arc::new(boxes);
+    }
+
+    /// Which locations are loaded (`zones_location_is_loaded`) and which
+    /// active (zone 6).
+    pub fn locations(&self) -> (Vec<bool>, Vec<bool>) {
+        (self.loaded.clone(), self.active.clone())
+    }
+
     /// The draw test's streaming half for an instance (`+0x7D`, `+0x7E`).
     pub fn instance_drawn(&self, (location, page): (u8, i16)) -> bool {
         self.streaming.cache.instance_drawn(location, page)
@@ -70,7 +96,8 @@ pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>, players
         None => streaming.cache.all_in(),
     }
     let loaded = (0..names.len()).map(|l| streaming.cache.location_is_loaded(l)).collect();
-    Some(WorldStream { streaming, held: false, blocking: false, undrawn: false, shown: None, loaded })
+    let active = (0..names.len()).map(|l| streaming.cache.zone(l) == Some(ssx3_fx::stream::Zone::Active)).collect();
+    Some(WorldStream { streaming, held: false, blocking: false, undrawn: false, shown: None, loaded, active, boxes: Default::default(), roots: Default::default() })
 }
 
 /// The events' orders (the events table's `+0x5C`, `0x43D550` + 100 ×
@@ -113,7 +140,7 @@ fn eyes(ride: &crate::ride::Ride) -> Option<Vec<Eye>> {
 /// The GameModule's tick, its streaming (`gamemodule_tick` `0x2306A8`):
 /// the world's tick, the sections', and whether the race ticks. Before the
 /// race camera is made (the race's first tick) nothing is held.
-pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>) {
+pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, roots: Option<ResMut<crate::world::WorldRoots>>) {
     let (Some(mut stream), Some(mut ride)) = (stream, ride) else { return };
     let Some(eyes) = eyes(&ride) else { return };
     stream.blocking = stream.streaming.blocking();
@@ -122,31 +149,64 @@ pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crat
         info!("streaming: the race {}", if ticks { "goes on" } else if stream.blocking { "is held: a blocking load" } else { "is held: a view isn't streamed in" });
     }
     stream.held = !ticks;
-    if let Some(mut scripts) = scripts {
-        location_scripts(&mut stream, &mut scripts.scripts, &mut ride.world);
+    let mut scripts = scripts;
+    location_scripts(&mut stream, scripts.as_mut().map(|s| &mut s.scripts), &mut ride.world);
+    if let Some(mut roots) = roots
+        && roots.0 != stream.roots
+    {
+        roots.0 = stream.roots;
     }
 }
 
-/// The scripts told of the locations that came and went in the world's
-/// tick: a location loaded gets its table (`race_location_loaded`
-/// `0x230420`, from the stream manager as its scripts' block arrives), one
-/// let go loses its scripts, objects and missions (`race_location_unloaded`
-/// `0x230350`, from `section_tick`), the collision brought in line.
-fn location_scripts(stream: &mut WorldStream, scripts: &mut ssx3_ride::scripted::Scripts, world: &mut ssx3_ride::collide::CollisionWorld) {
-    let cache = &stream.streaming.cache;
+/// The locations that came and went in the world's tick, and those
+/// activated. A location loaded has its blocks filed: the collision's
+/// (`chunkresolve_block_loaded` `0x3AA9B8`: the patches, instances and
+/// spline segments into the octree, growing its roots, which the scripts'
+/// reach walks from) and its scripts' table (`race_location_loaded`
+/// `0x230420`, as its scripts' block arrives); one let go has them leave
+/// (`chunkresolve_block_unloaded` `0x3AAFE8`, the roots kept) and loses its
+/// scripts, objects and missions (`race_location_unloaded` `0x230350`, from
+/// `section_tick`), the collision brought in line; one activated has its
+/// patches marked (`zones_location_activate`).
+fn location_scripts(stream: &mut WorldStream, mut scripts: Option<&mut ssx3_ride::scripted::Scripts>, world: &mut ssx3_ride::collide::CollisionWorld) {
     for l in 0..stream.loaded.len() {
-        let now = cache.location_is_loaded(l);
-        if now == stream.loaded[l] {
+        let cache = &stream.streaming.cache;
+        let (now, active) = (cache.location_is_loaded(l), cache.zone(l) == Some(ssx3_fx::stream::Zone::Active));
+        if (now, active) == (stream.loaded[l], stream.active[l]) {
             continue;
         }
-        stream.loaded[l] = now;
+        let was = stream.loaded[l];
+        (stream.loaded[l], stream.active[l]) = (now, active);
         let Ok(location) = u8::try_from(l) else { continue };
-        if now {
-            scripts.location_loaded(location);
-        } else {
-            scripts.location_unloaded(location, Some(world));
+        let started = std::time::Instant::now();
+        world.set_location(location, now, active);
+        if now && !was {
+            let roots = stream.roots.grown(stream.boxes.get(l).into_iter().flatten().copied());
+            if roots != stream.roots {
+                stream.roots = roots;
+                if let Some(s) = scripts.as_deref_mut() {
+                    s.set_roots(roots);
+                }
+                info!("streaming: location {l}'s blocks grew the octree's roots");
+            }
         }
-        debug!("streaming: location {l} {}", if now { "loaded: its scripts' table made" } else { "let go: its scripts dropped" });
+        if let Some(s) = scripts.as_deref_mut() {
+            if now && !was {
+                s.location_loaded(location);
+            } else if was && !now {
+                s.location_unloaded(location, Some(world));
+            }
+        }
+        info!(
+            "streaming: location {l} {} ({:.2} ms)",
+            match (was, now, active) {
+                (false, true, _) => "loaded: its blocks filed, its scripts' table made",
+                (true, false, _) => "let go: its blocks and scripts dropped",
+                (_, _, true) => "activated",
+                _ => "deactivated",
+            },
+            started.elapsed().as_secs_f64() * 1e3
+        );
     }
 }
 

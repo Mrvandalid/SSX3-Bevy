@@ -48,6 +48,11 @@ pub struct Scripts {
     pub group: Option<ssx3_script::world::Group>,
     /// What each location's scripts start from, for a restart.
     origins: std::sync::Arc<Vec<Origin>>,
+    /// Every instance's cell in the octree, and the octree's roots as the
+    /// blocks loaded so far have grown them: what the activation's reach
+    /// is made of ([`Scripts::set_roots`]).
+    reach_keys: std::sync::Arc<Vec<(u8, u32, ssx3_fx::octree::Key)>>,
+    roots: ssx3_fx::octree::Roots,
     /// The ride states the start volumes asked for (native 67) since last
     /// taken: the rider and the state's entry, for `section_enter_event`
     /// (the game's flow).
@@ -127,17 +132,15 @@ fn tick_roller(body: &mut ssx3_script::roller::Roller, at: ObjectId, world: Opti
 /// its own node when filed higher, or its octant's root when that is below
 /// 14. That node's cell grown by 0.2 of its side on every face is what a
 /// player's box must meet. The roots are the world's one octree's as
-/// everything filed in it makes them: the locations whose blocks are in
-/// memory, `loaded` (`ssx3_fx::octree::world_roots_in`), whose scripts are
-/// those that run.
-fn activation_reach(w: &World, loaded: impl Fn(u8) -> bool) -> HashMap<u8, HashMap<u32, (Vec3, Vec3)>> {
-    use ssx3_fx::octree::{Key, key};
-    let tree = ssx3_fx::octree::world_roots_in(w, &loaded);
+/// everything filed in it makes them: the locations whose blocks have been
+/// in memory (`ssx3_fx::octree::world_roots_in` at the load, grown as
+/// later ones arrive, [`Scripts::set_roots`]).
+fn activation_reach(keys: &[(u8, u32, ssx3_fx::octree::Key)], tree: &ssx3_fx::octree::Roots) -> HashMap<u8, HashMap<u32, (Vec3, Vec3)>> {
+    use ssx3_fx::octree::Key;
     // The level below which a node is taken whole.
     const WHOLE: i32 = 14;
     let mut out: HashMap<u8, HashMap<u32, (Vec3, Vec3)>> = HashMap::new();
-    for (location, inst) in &w.instances {
-        let k = key(Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1));
+    for &(location, id, k) in keys {
         let node = match tree.root_of(k) {
             Some(root) if root.level < WHOLE => root,
             _ if k.level < WHOLE => Key { level: WHOLE - 1, cell: k.cell.map(|c| c >> (WHOLE - 1 - k.level)) },
@@ -146,9 +149,15 @@ fn activation_reach(w: &World, loaded: impl Fn(u8) -> bool) -> HashMap<u8, HashM
         let side = f32::from_bits(((node.level + 127) as u32) << 23);
         let lo = Vec3::from(node.cell.map(|c| (c as f32 - 0.2) * side));
         let hi = Vec3::from(node.cell.map(|c| ((c + 1) as f32 + 0.2) * side));
-        out.entry(*location).or_default().insert(inst.id.1, (lo, hi));
+        out.entry(location).or_default().insert(id, (lo, hi));
     }
     out
+}
+
+/// Each instance's cell in the octree (`octree_key`), for
+/// [`activation_reach`].
+fn instance_keys(w: &World) -> Vec<(u8, u32, ssx3_fx::octree::Key)> {
+    w.instances.iter().map(|(location, inst)| (*location, inst.id.1, ssx3_fx::octree::key(Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1)))).collect()
 }
 
 impl Scripts {
@@ -183,7 +192,9 @@ impl Scripts {
     pub fn new_with_show(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32, collected: &ssx3_script::world::Collected, mut show: crate::rand::Rand) -> Self {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
-        let reach = activation_reach(w, &keep);
+        let keys = std::sync::Arc::new(instance_keys(w));
+        let roots = ssx3_fx::octree::world_roots_in(w, &keep);
+        let reach = activation_reach(&keys, &roots);
         let origins: Vec<Origin> = w
             .scripts
             .iter()
@@ -197,7 +208,7 @@ impl Scripts {
             .collect();
         let (mut serial, mut group) = (0, None);
         let runtimes = origins.iter().filter(|o| keep(o.location())).map(|o| (o.location(), o.start_with(&mut rand, &mut show, &mut serial, &mut group))).collect();
-        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins: std::sync::Arc::new(origins), ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new(), boost_riders: Vec::new() }
+        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins: std::sync::Arc::new(origins), ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new(), boost_riders: Vec::new(), reach_keys: keys, roots }
     }
 
     /// The saved game's collectables changed (one found): what a restart's
@@ -239,6 +250,25 @@ impl Scripts {
             ms.drop_location(location);
         }
         self.after_step(world);
+    }
+
+    /// The octree's roots grown by a block streamed in
+    /// (`octree_insert`, as `chunkresolve_block_loaded` files it): the
+    /// activation's walk (`0x144368`) starts from them, so each instance's
+    /// reach is made again when they change.
+    pub fn set_roots(&mut self, roots: ssx3_fx::octree::Roots) {
+        if roots == self.roots {
+            return;
+        }
+        self.roots = roots;
+        let reach = activation_reach(&self.reach_keys, &roots);
+        let of = |l: u8| std::sync::Arc::new(reach.get(&l).cloned().unwrap_or_default());
+        for o in std::sync::Arc::make_mut(&mut self.origins) {
+            o.reach = of(o.location());
+        }
+        for (l, rt) in &mut self.runtimes {
+            rt.reach = of(*l);
+        }
     }
 
     /// Whether a location's scripts are in (its table made).

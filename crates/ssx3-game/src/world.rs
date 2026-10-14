@@ -90,26 +90,34 @@ struct Parsed {
 }
 
 /// Reads and parses the world (`bam.ssb`) and its stream index.
-fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool, world_circuit: bool) -> Result<Parsed, String> {
+fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool) -> Result<Parsed, String> {
     let bytes = std::fs::read(&world_path).map_err(|e| format!("{world_path}: {e} (run ssx3-extract first, or pass --world)"))?;
     let w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).map_err(|e| format!("bam.ssb parses: {e:?}"))?;
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
     // What the draw test streams by (`crate::stream`): a race's event's
     // locations, looking round every location.
-    let stream = crate::stream::load(std::path::Path::new(&world_path), &bytes, location, players);
+    let mut stream = crate::stream::load(std::path::Path::new(&world_path), &bytes, location, players);
+    if let Some(s) = stream.as_mut() {
+        s.set_world(&w);
+    }
     let collision = location.filter(|_| collide).and_then(|_| {
         let ssb = std::path::Path::new(&world_path);
         let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
         let names = ssx3_formats::world::names::Names::parse(&read("psm")?, &read("phm")?).ok()?;
-        // Only the locations the race's load left loaded: the event's
-        // (`section_load_event`; their blocks alone are in memory). World
-        // Circuit's event changes stream others in, which its collision
-        // keeps for now (`docs/deviations.md`, *Streaming*).
-        let loaded: Option<Vec<bool>> = stream.as_ref().filter(|_| !world_circuit).map(|s| {
-            let cache = &s.streaming.cache;
-            (0..cache.index().locations.len()).map(|l| cache.location_is_loaded(l)).collect()
-        });
-        Some(ssx3_ride::collide::from_world_in(&w, &names, |l| loaded.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false))))
+        // Only the locations the race's load left loaded are in memory: the
+        // event's (`section_load_event`); those the stream brings in or lets
+        // go later (World Circuit's event changes, native 68) come and go
+        // from it as their blocks do (`crate::stream`'s tick).
+        Some(match stream.as_ref() {
+            Some(s) => {
+                let (loaded, active) = s.locations();
+                let started = std::time::Instant::now();
+                let world = ssx3_ride::collide::from_world_streamed(&w, &names, &loaded, &active);
+                info!("collision: every location's built in {:.0} ms", started.elapsed().as_secs_f64() * 1e3);
+                world
+            }
+            None => ssx3_ride::collide::from_world(&w, &names),
+        })
     });
     Ok(Parsed { w, stream, collision })
 }
@@ -190,16 +198,15 @@ fn load(mut l: Loader) {
     let (world_path, tracks, location, players) = (l.args.world.clone(), l.args.tracks.clone(), l.setup.location, crate::views::players(&l.args, &l.setup));
     // A trace's replay builds its own collision (`crate::trace_view`).
     let collide = l.args.trace.is_none();
-    let world_circuit = l.setup.mode() == 0;
     if let Some(mode_load) = l.mode_load.as_mut() {
         // `gamemodule_load`: the progress's rate, then its first target.
         mode_load.calls.push(Ease::Init(loading::GAME_RATE));
         mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[0]));
-        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide, world_circuit) });
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide) });
         l.commands.insert_race_resource(WorldLoad { parse: Some(task), staged: None, started });
         return;
     }
-    let parsed = parse(world_path, tracks, location, players, collide, world_circuit).unwrap_or_else(|e| panic!("{e}"));
+    let parsed = parse(world_path, tracks, location, players, collide).unwrap_or_else(|e| panic!("{e}"));
     let mut staged = begin(&mut l, parsed, None);
     while staged.stage != Stage::Done {
         stage(&mut l, &mut staged);
@@ -245,23 +252,16 @@ const MODEL_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 /// What the stages start from.
 fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) -> Staged {
     let Parsed { w, stream, collision } = parsed;
-    let loaded: Option<Vec<bool>> = stream.as_ref().map(|s| {
-        let cache = &s.streaming.cache;
-        (0..cache.index().locations.len()).map(|l| cache.location_is_loaded(l)).collect()
-    });
-    if let Some(stream) = stream {
-        l.commands.insert_race_resource(stream);
-    }
+    let loaded: Option<Vec<bool>> = stream.as_ref().map(|s| s.locations().0);
     // The world's one octree: every object's tree is filed under the roots
     // everything the loader files has grown: the locations the load left
     // loaded (a race's event's, `section_load_event`: only their blocks are
-    // in memory; looking round, every one). Those streamed in later grow
-    // the game's; the port's stay the load's (`docs/deviations.md`,
-    // *Course scripts, open points*).
-    let roots = match loaded.as_ref() {
-        Some(k) => ssx3_fx::octree::world_roots_in(&w, |l| k.get(usize::from(l)).copied().unwrap_or(false)),
-        None => ssx3_fx::octree::world_roots(&w),
-    };
+    // in memory; looking round, every one), grown by those streamed in
+    // later (`crate::stream`'s tick).
+    let roots = stream.as_ref().map_or_else(|| ssx3_fx::octree::world_roots(&w), |s| s.roots);
+    if let Some(stream) = stream {
+        l.commands.insert_race_resource(stream);
+    }
     l.commands.insert_race_resource(WorldRoots(roots));
     Staged { w, roots, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO, models: None, loaded, budget }
 }

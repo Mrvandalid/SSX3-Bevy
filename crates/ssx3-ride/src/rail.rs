@@ -220,6 +220,10 @@ pub struct Rails {
     off: std::collections::HashSet<usize>,
     /// The static rails by their spline, as built.
     by_spline: Arc<HashMap<(u8, u32), usize>>,
+    /// The locations whose blocks aren't in memory, a bit each: their
+    /// rails left the octree with them (`chunkresolve_block_unloaded`
+    /// `0x3AAFE8`, kind 8; [`crate::collide::CollisionWorld::set_location`]).
+    absent: u64,
 }
 
 impl Rails {
@@ -249,7 +253,7 @@ impl Rails {
             }
         }
         let by_spline = rails.iter().enumerate().filter_map(|(k, r)| Some((r.spline?, k))).collect();
-        Rails { rails: rails.into_iter().map(Arc::new).collect(), grid: Arc::new(grid), cubic_grid: Arc::new(cubic_grid), moving: HashMap::new(), owners: HashMap::new(), off: Default::default(), by_spline: Arc::new(by_spline) }
+        Rails { rails: rails.into_iter().map(Arc::new).collect(), grid: Arc::new(grid), cubic_grid: Arc::new(cubic_grid), moving: HashMap::new(), owners: HashMap::new(), off: Default::default(), by_spline: Arc::new(by_spline), absent: 0 }
     }
 
     /// The rail segments a near set's third list holds as a trace counts
@@ -262,7 +266,7 @@ impl Rails {
         let mut out = (0u32, 0u32);
         for seg in near.splines()? {
             let Some(&k) = self.by_spline.get(&seg.spline) else { continue };
-            if self.rails[k].flags & RAIL != 0 && !self.moving.contains_key(&k) && !self.off.contains(&k) {
+            if self.rails[k].flags & RAIL != 0 && !self.moving.contains_key(&k) && !self.off.contains(&k) && !self.gone(k) {
                 out = (out.0 + 1, out.1.wrapping_add(seg.spline.1 << 8 | u32::from(seg.spline.0)));
             }
         }
@@ -318,6 +322,28 @@ impl Rails {
         }
     }
 
+    /// Marks a location's blocks in memory or not ([`Self::gone`]).
+    pub fn set_location(&mut self, location: u8, loaded: bool) {
+        let bit = 1u64 << (location & 63);
+        if loaded {
+            self.absent &= !bit;
+        } else {
+            self.absent |= bit;
+        }
+    }
+
+    /// Every location's blocks out of memory, until
+    /// [`Self::set_location`] brings each in.
+    pub fn set_all_absent(&mut self) {
+        self.absent = u64::MAX;
+    }
+
+    /// Whether rail `k`'s location isn't in memory, so neither are its
+    /// segments in the octree.
+    fn gone(&self, k: usize) -> bool {
+        self.absent != 0 && self.absent >> (self.rails[k].location & 63) & 1 != 0
+    }
+
     /// The attached rail made of a spline, if one.
     pub fn attached(&self, spline: (u8, u32)) -> Option<usize> {
         self.moving.keys().copied().find(|&k| self.rails[k].spline == Some(spline))
@@ -340,7 +366,7 @@ impl Rails {
                 for &(r, i) in self.cubic_grid.get(&(x, y)).into_iter().flatten() {
                     let (r, i) = (r as usize, i as usize);
                     let rail = &self.rails[r];
-                    if self.moving.contains_key(&r) || self.off.contains(&r) || !seen.insert((r, i)) {
+                    if self.moving.contains_key(&r) || self.off.contains(&r) || self.gone(r) || !seen.insert((r, i)) {
                         continue;
                     }
                     if let (Some(near), Some(spline)) = (near, rail.spline)
@@ -360,13 +386,13 @@ impl Rails {
         for x in lo.0..=hi.0 {
             for y in lo.1..=hi.1 {
                 for &(r, i) in self.grid.get(&(x, y)).into_iter().flatten() {
-                    if !self.moving.contains_key(&(r as usize)) && !self.off.contains(&(r as usize)) && self.chord_near(r as usize, i as usize, near) {
+                    if !self.moving.contains_key(&(r as usize)) && !self.off.contains(&(r as usize)) && !self.gone(r as usize) && self.chord_near(r as usize, i as usize, near) {
                         self.segment_hit(r as usize, i as usize, p, radius, &mut best);
                     }
                 }
             }
         }
-        for &r in self.moving.keys().filter(|r| !self.off.contains(r)) {
+        for &r in self.moving.keys().filter(|r| !self.off.contains(r) && !self.gone(**r)) {
             for i in 0..self.rails[r].points.len().saturating_sub(1) {
                 self.segment_hit(r, i, p, radius, &mut best);
             }

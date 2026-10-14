@@ -362,6 +362,10 @@ impl Builder {
             rails: Rails::default(),
             stalls: Rails::default(),
             sections: Vec::new(),
+            absent: 0,
+            inactive: 0,
+            streamed: None,
+            filed: 0,
         }
     }
 }
@@ -476,6 +480,31 @@ pub struct CollisionWorld {
     /// (`+0x154`), kept by the scripts each tick
     /// ([`CollisionWorld::set_motion`]).
     motions: HashMap<ObjectId, ssx3_script::world::ObjectMotion>,
+    /// The locations whose blocks aren't in memory, a bit each: what they
+    /// filed has left the octree and the rail grid, so no query meets it
+    /// ([`CollisionWorld::set_location`]).
+    absent: u64,
+    /// The locations not activated, a bit each: their patches lack flag
+    /// 0x40, which the near set's queries ask for (`patch_taken`).
+    inactive: u64,
+    /// What each location files in the octree, for a world built of every
+    /// location whose blocks come and go ([`from_world_streamed`]).
+    streamed: Option<Arc<Streamed>>,
+    /// The locations whose spline segments are in [`Self::spline_tree`]
+    /// and whose boxes have grown its roots.
+    filed: u64,
+}
+
+/// Per location, what its blocks file in the world's one octree: every box
+/// (`ssx3_fx::octree::world_boxes_by_location`, which grow the roots), the
+/// spline segments with their boxes, and how many objects leave the octree
+/// when it goes (kinds 1, 3, 5, 6, 7 and 8, each counted by
+/// `chunkresolve_block_unloaded` `0x3AAFE8` before `octree_remove`).
+#[derive(Default)]
+struct Streamed {
+    boxes: Vec<Vec<(Vec3, Vec3)>>,
+    segments: Vec<Vec<(Vec3, Vec3, near::SplineSegment)>>,
+    objects: Vec<u32>,
 }
 
 /// The box a query must cross to meet a posed instance's parts, as
@@ -530,6 +559,8 @@ pub struct Dynamics {
     motions: HashMap<ObjectId, ssx3_script::world::ObjectMotion>,
     rails: Rails,
     stalls: Rails,
+    /// The locations absent and not activated (a streamed world's).
+    locations: (u64, u64),
 }
 
 impl CollisionWorld {
@@ -550,6 +581,7 @@ impl CollisionWorld {
             motions: self.motions.clone(),
             rails: self.rails.clone(),
             stalls: self.stalls.clone(),
+            locations: (self.absent, self.inactive),
         }
     }
 
@@ -574,6 +606,7 @@ impl CollisionWorld {
         self.motions.clone_from(&d.motions);
         self.rails.clone_from(&d.rails);
         self.stalls.clone_from(&d.stalls);
+        (self.absent, self.inactive) = d.locations;
     }
 }
 
@@ -667,11 +700,82 @@ impl CollisionWorld {
     /// Whether a query with the box `lo`-`hi` reaches the instance's parts
     /// at its place `copy` (0 its own, k a MultiSplineModifier's copy k).
     fn reaches(&self, instance: ObjectId, copy: u8, lo: Vec3, hi: Vec3) -> bool {
+        if self.gone(instance.0) {
+            return false;
+        }
         let crosses = |(a, b): (Vec3, Vec3)| a.x < hi.x && lo.x < b.x && a.y < hi.y && lo.y < b.y && a.z < hi.z && lo.z < b.z;
         match self.gates.get(&instance) {
             None => true,
             Some(Gate::Placed) => self.static_boxes.get(&instance).is_none_or(|b| crosses(*b)),
             Some(Gate::Moving(boxes)) => boxes.get(usize::from(copy)).is_some_and(|b| crosses(*b)),
+        }
+    }
+
+    /// The triangles binned in the squares the box `lo`–`hi` covers, but
+    /// those of a location whose blocks aren't in memory.
+    fn grid_each(&self, lo: Vec2, hi: Vec2, mut f: impl FnMut(u32)) {
+        if self.absent == 0 {
+            return self.grid.for_each(lo, hi, f);
+        }
+        self.grid.for_each(lo, hi, |i| {
+            if !self.gone(self.tris[i as usize].location) {
+                f(i);
+            }
+        });
+    }
+
+    /// Whether a location's blocks aren't in memory
+    /// ([`Self::set_location`]).
+    pub(crate) fn gone(&self, location: u8) -> bool {
+        self.absent >> (location & 63) & 1 != 0
+    }
+
+    /// Whether a location isn't activated (its patches without flag 0x40).
+    pub(crate) fn inactive(&self, location: u8) -> bool {
+        self.inactive >> (location & 63) & 1 != 0
+    }
+
+    /// A location's blocks in memory or let go, activated or not (in the
+    /// stream's tick, as its zone moves): at load (`chunkresolve_block_loaded`
+    /// `0x3AA9B8`) its patches, instances and spline segments are filed in
+    /// the octree, growing its roots, and its rails in the grid; at unload
+    /// (`chunkresolve_block_unloaded` `0x3AAFE8`) they leave it, each removal
+    /// counted ([`Self::removals`]: every near set gathered again), the
+    /// roots kept; activated (`zones_location_activate` `0x3A9528`), its
+    /// patches take flag 0x40, which the near set's queries ask for. Only a
+    /// world built by [`from_world_streamed`] files anything here; any
+    /// world leaves the location's content out of every query while it's
+    /// gone.
+    pub fn set_location(&mut self, location: u8, loaded: bool, active: bool) {
+        let bit = 1u64 << (location & 63);
+        let was = self.absent & bit == 0;
+        if loaded {
+            self.absent &= !bit;
+        } else {
+            self.absent |= bit;
+        }
+        if loaded && active {
+            self.inactive &= !bit;
+        } else {
+            self.inactive |= bit;
+        }
+        self.rails.set_location(location, loaded);
+        self.stalls.set_location(location, loaded);
+        let Some(s) = self.streamed.clone() else { return };
+        let l = usize::from(location);
+        if loaded && self.filed & bit == 0 {
+            // Filed once: the segments a later load files again sit in the
+            // same cells, and the roots never shrink.
+            self.filed |= bit;
+            for &(lo, hi) in s.boxes.get(l).into_iter().flatten() {
+                self.spline_tree.make_cell(lo, hi);
+            }
+            for &(lo, hi, seg) in s.segments.get(l).into_iter().flatten() {
+                self.spline_tree.insert(lo, hi, seg);
+            }
+        }
+        if was && !loaded {
+            self.removals = self.removals.wrapping_add(s.objects.get(l).copied().unwrap_or(0));
         }
     }
 
@@ -852,7 +956,7 @@ impl CollisionWorld {
     /// brought to where it is).
     fn ray_hits(&self, origin: Vec3, dir: Vec3, max_t: f32, keep: impl Fn(u8) -> bool, out: &mut Vec<Hit>) {
         let end = origin + dir * max_t;
-        self.grid.for_each(origin.truncate().min(end.truncate()), origin.truncate().max(end.truncate()), |i| {
+        self.grid_each(origin.truncate().min(end.truncate()), origin.truncate().max(end.truncate()), |i| {
             let f = self.tris[i as usize].flags;
             if f & MOVED != 0 || !keep(f) {
                 return;
@@ -1161,7 +1265,7 @@ impl CollisionWorld {
         let group_range = |k: usize| (self.groups.get(k).copied().unwrap_or(0), self.groups.get(k + 1).copied().unwrap_or(self.tris.len() as u32));
         let r = Vec2::splat(radius);
         let mut seen = Vec::new();
-        self.grid.for_each(centre.truncate() - r, centre.truncate() + r, |i| {
+        self.grid_each(centre.truncate() - r, centre.truncate() + r, |i| {
             if self.tris[i as usize].flags & (NOT_SOLID | MOVED) == 0 {
                 seen.push(group_of(i));
             }
@@ -1199,7 +1303,7 @@ impl CollisionWorld {
         out.clear();
         let mut seen = Vec::new();
         let r = Vec2::splat(radius);
-        self.grid.for_each(centre.truncate() - r, centre.truncate() + r, |i| {
+        self.grid_each(centre.truncate() - r, centre.truncate() + r, |i| {
             if keep(self.tris[i as usize].flags) {
                 seen.push(i);
             }
@@ -1279,7 +1383,7 @@ impl CollisionWorld {
         let (lo, hi) = if spheres.is_empty() { (centre - Vec3::splat(radius), centre + Vec3::splat(radius)) } else { (lo, hi) };
         let r = Vec2::splat(radius);
         let mut seen = Vec::new();
-        self.grid.for_each(centre.truncate() - r, centre.truncate() + r, |i| {
+        self.grid_each(centre.truncate() - r, centre.truncate() + r, |i| {
             let f = self.tris[i as usize].flags;
             if f & MOVED == 0 && keep_flags(f) {
                 seen.push(i);
@@ -1825,7 +1929,7 @@ fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
     let quads = (0..n as u32).flat_map(|j| (0..n as u32).map(move |i| j * row + i));
     // In the game's order: by rows of v, the far triangle of each quad first.
     let tris = quads.flat_map(|a| [[a + 1, a + row + 1, a + row], [a, a + 1, a + row]]);
-    b.patch_grids.push(near::PatchGrid { first_tri: b.tris.len() as u32 });
+    b.patch_grids.push(near::PatchGrid { first_tri: b.tris.len() as u32, location });
     b.group();
     b.add_mesh(&positions, None, tris, (p.header[2] & 0xFFFF) as u16, location, 0);
 }
@@ -1997,6 +2101,56 @@ pub fn from_world_in(w: &World, names: &names::Names, keep: impl Fn(u8) -> bool)
     world
 }
 
+/// The collision of every location, of which only those `loaded` holds
+/// are in memory and only those `active` holds activated: a world whose
+/// blocks come and go as the game streams them
+/// ([`CollisionWorld::set_location`], from the stream's tick; World
+/// Circuit's event changes, native 68). The octree and the rail grid hold
+/// what the loaded locations filed, its roots grown by them alone.
+pub fn from_world_streamed(w: &World, names: &names::Names, loaded: &[bool], active: &[bool]) -> CollisionWorld {
+    let mut world = from_world(w, names);
+    let count = loaded.len().max(1 + w.patches.iter().map(|(l, _)| usize::from(*l)).max().unwrap_or(0));
+    assert!(count <= 64, "{count} locations: the masks hold 64");
+    let mut s = Streamed { boxes: vec![Vec::new(); count], segments: vec![Vec::new(); count], objects: vec![0; count] };
+    for (l, b) in ssx3_fx::octree::world_boxes_by_location(w) {
+        if let Some(v) = s.boxes.get_mut(usize::from(l)) {
+            v.push(b);
+        }
+    }
+    for (location, id, spline) in &w.splines {
+        if let Some(v) = s.segments.get_mut(usize::from(*location)) {
+            for (k, seg) in spline.segments.iter().enumerate() {
+                v.push((Vec3::from(seg.bounds.0), Vec3::from(seg.bounds.1), near::SplineSegment { spline: (*location, *id), segment: k as u16 }));
+            }
+        }
+    }
+    let mut count_in = |l: u8, n: usize| {
+        if let Some(c) = s.objects.get_mut(usize::from(l)) {
+            *c += n as u32;
+        }
+    };
+    w.patches.iter().for_each(|(l, _)| count_in(*l, 1));
+    w.instances.iter().for_each(|(l, _)| count_in(*l, 1));
+    w.particle_instances.iter().for_each(|(l, _)| count_in(*l, 1));
+    w.lights.iter().filter(|(_, x)| ssx3_fx::light::placed(x)).for_each(|(l, _)| count_in(*l, 1));
+    w.halos.iter().for_each(|(l, _)| count_in(*l, 1));
+    w.splines.iter().for_each(|(l, _, sp)| count_in(*l, sp.segments.len()));
+    world.streamed = Some(Arc::new(s));
+    world.spline_tree = ssx3_fx::octree::Octree::default();
+    world.filed = 0;
+    world.absent = u64::MAX;
+    world.inactive = u64::MAX;
+    world.rails.set_all_absent();
+    world.stalls.set_all_absent();
+    for l in 0..count {
+        let on = loaded.get(l).copied().unwrap_or(false);
+        if on {
+            world.set_location(l as u8, true, active.get(l).copied().unwrap_or(false));
+        }
+    }
+    world
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2019,6 +2173,21 @@ mod tests {
         assert!((up.t - 150.0).abs() < 1e-3 && up.normal.z < -0.99, "{up:?}");
         assert!(w.raycast(Vec3::new(10.0, 20.0, 500.0), Vec3::NEG_Z, 300.0).is_none());
         assert!(w.raycast(Vec3::new(900.0, 20.0, 500.0), Vec3::NEG_Z, 1000.0).is_none());
+    }
+
+    #[test]
+    fn a_location_let_go_leaves_every_query() {
+        let mut w = plane(100.0, 1000.0).build(300.0);
+        let (from, removals) = (Vec3::new(10.0, 20.0, 500.0), w.removals());
+        w.set_location(0, false, false);
+        assert!(w.raycast(from, Vec3::NEG_Z, 1000.0).is_none());
+        let mut out = Vec::new();
+        w.overlap_sphere(Vec3::new(10.0, 20.0, 100.0), 50.0, &mut out);
+        assert!(out.is_empty());
+        // Only a streamed world counts what leaves its octree.
+        assert_eq!(w.removals(), removals);
+        w.set_location(0, true, true);
+        assert!(w.raycast(from, Vec3::NEG_Z, 1000.0).is_some());
     }
 
     #[test]

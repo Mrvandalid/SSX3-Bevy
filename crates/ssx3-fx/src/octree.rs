@@ -397,6 +397,17 @@ impl Roots {
         tree.roots()
     }
 
+    /// These roots grown as `octree_insert` grows them for every box of
+    /// `boxes` (a block streamed in later; none ever shrinks, as
+    /// `octree_remove`, `0x327F80`, never frees a root).
+    pub fn grown(&self, boxes: impl IntoIterator<Item = (Vec3, Vec3)>) -> Self {
+        let mut tree: Octree<()> = Octree::with_roots(self);
+        for (lo, hi) in boxes {
+            tree.make_cell(lo, hi);
+        }
+        tree.roots()
+    }
+
     /// The key of the root whose octant holds `k`, if it has one.
     pub fn root_of(&self, k: Key) -> Option<Key> {
         self.0[octant(k)]
@@ -450,30 +461,34 @@ pub fn world_boxes(w: &ssx3_formats::world::World) -> Vec<(Vec3, Vec3)> {
 
 /// [`world_boxes`] of the locations `keep` takes.
 pub fn world_boxes_in(w: &ssx3_formats::world::World, keep: impl Fn(u8) -> bool) -> Vec<(Vec3, Vec3)> {
+    world_boxes_by_location(w).into_iter().filter(|(l, _)| keep(*l)).map(|(_, b)| b).collect()
+}
+
+/// [`world_boxes`], each with the location whose block files it.
+pub fn world_boxes_by_location(w: &ssx3_formats::world::World) -> Vec<(u8, (Vec3, Vec3))> {
     let v = Vec3::from;
     let mut out = Vec::new();
-    let k = |l: &u8| keep(*l);
-    out.extend(w.patches.iter().filter(|(l, _)| k(l)).map(|(_, p)| (v(p.bounds_min), v(p.bounds_max))));
-    out.extend(w.instances.iter().filter(|(l, _)| k(l)).map(|(_, i)| (v(i.bounds.0), v(i.bounds.1))));
-    out.extend(w.particle_instances.iter().filter(|(l, _)| k(l)).map(|(_, p)| (v(p.bounds.0), v(p.bounds.1))));
-    out.extend(w.lights.iter().filter(|(l, x)| k(l) && crate::light::placed(x)).map(|(_, l)| (v(l.bounds[0]), v(l.bounds[1]))));
-    out.extend(w.halos.iter().filter(|(l, _)| k(l)).map(|(_, h)| {
+    out.extend(w.patches.iter().map(|(l, p)| (*l, (v(p.bounds_min), v(p.bounds_max)))));
+    out.extend(w.instances.iter().map(|(l, i)| (*l, (v(i.bounds.0), v(i.bounds.1)))));
+    out.extend(w.particle_instances.iter().map(|(l, p)| (*l, (v(p.bounds.0), v(p.bounds.1)))));
+    out.extend(w.lights.iter().filter(|(_, x)| crate::light::placed(x)).map(|(l, x)| (*l, (v(x.bounds[0]), v(x.bounds[1])))));
+    out.extend(w.halos.iter().map(|(l, h)| {
         let size = crate::lens::glow_kind(h.flags).map_or(0.0, |k| k.size);
-        (v(h.position) - Vec3::splat(size), v(h.position) + Vec3::splat(size))
+        (*l, (v(h.position) - Vec3::splat(size), v(h.position) + Vec3::splat(size)))
     }));
-    for (_, _, s) in w.splines.iter().filter(|(l, _, _)| k(l)) {
-        out.extend(s.segments.iter().map(|seg| (v(seg.bounds.0), v(seg.bounds.1))));
+    for (l, _, s) in &w.splines {
+        out.extend(s.segments.iter().map(|seg| (*l, (v(seg.bounds.0), v(seg.bounds.1)))));
     }
     let places: std::collections::HashMap<ssx3_formats::world::model::ObjectId, [f32; 3]> = w.instances.iter().map(|(_, i)| (i.id, [i.matrix[3][0], i.matrix[3][1], i.matrix[3][2]])).collect();
-    for (_, t) in w.sound_triggers.iter().filter(|(l, _)| k(l)) {
+    for (l, t) in &w.sound_triggers {
         for e in t.entries.iter().filter(|e| !e.volumes.is_empty()) {
             if let Some(at) = e.instance.and_then(|i| places.get(&i)) {
                 let (lo, hi) = ssx3_formats::world::sndtrig::bounds_about(&e.volumes, *at);
-                out.push((v(lo), v(hi)));
+                out.push((*l, (v(lo), v(hi))));
             }
         }
     }
-    for (_, t) in w.camera_triggers.iter().filter(|(l, _)| k(l)) {
+    for (l, t) in &w.camera_triggers {
         for trig in t.triggers.iter().filter(|t| t.modes & 2 != 0) {
             let (pos, k) = (v(trig.volume.at.pos), trig.volume.at.scale);
             // The largest scale (`0x173230`).
@@ -484,7 +499,7 @@ pub fn world_boxes_in(w: &ssx3_formats::world::World, keep: impl Fn(u8) -> bool)
             } else {
                 k[2]
             };
-            out.push((pos - Vec3::splat(r), pos + Vec3::splat(r)));
+            out.push((*l, (pos - Vec3::splat(r), pos + Vec3::splat(r))));
         }
     }
     out
