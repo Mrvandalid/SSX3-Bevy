@@ -6,8 +6,10 @@
 //! the screen, half a side the point's size at its depth, MODULATEd by its
 //! colour and fade, blended (Cs − Cd) × As + Cd, depth-tested GREATER
 //! without writing it: on the game's layer 7 in the sorted bucket with the
-//! depth key 0x3FF, so after the depth fog and before the flag-8 models
-//! (`crate::gs_layer7`, whose nearer keys come after), the falling snow,
+//! depth key 0x3FF, so after the depth fog and the flag-8 models at that
+//! key (`crate::gs_layer7`'s far band: the models' kind 3 outranks the
+//! default state's kind 0 the points' state keeps) and before the nearer
+//! ones, the falling snow,
 //! the strips and the sprites. They share the falling snow's pipeline
 //! (`crate::snow::sprites_pass`).
 
@@ -37,6 +39,7 @@ impl Plugin for PointsPlugin {
             points_pass
                 .in_set(Core3dSystems::PostProcess)
                 .after(crate::fog::FogPass)
+                .after(crate::gs_layer7::Layer7FarPass)
                 .before(crate::gs_layer7::Layer7Pass)
                 .before(crate::snow::SnowPass)
                 .before(crate::glow::GlowPass)

@@ -52,10 +52,14 @@ impl Plugin for Layer7Plugin {
             .add_systems(
                 Core3d,
                 (
-                    layer7_pass::<false>.in_set(Core3dSystems::PostProcess).in_set(Layer7Pass).after(FogPass).before(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Models)),
+                    // Key 0x3FF (400 m or more away): before the light
+                    // points' records at that key (kind 3's rank above
+                    // theirs, the default state's kind 0).
+                    layer7_pass::<FAR>.in_set(Core3dSystems::PostProcess).in_set(Layer7FarPass).after(FogPass).before(Layer7Pass).before(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Models)),
+                    layer7_pass::<MID>.in_set(Core3dSystems::PostProcess).in_set(Layer7Pass).after(FogPass).before(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Models)),
                     // A mesh whose key is 0 goes with the strips (kind 3),
                     // after the snow (kind 5).
-                    layer7_pass::<true>
+                    layer7_pass::<NEAR>
                         .in_set(Core3dSystems::PostProcess)
                         .after(crate::snow::SnowPass)
                         .before(crate::ribbon::RibbonPass)
@@ -70,6 +74,25 @@ impl Plugin for Layer7Plugin {
 /// sprites' (`crate::spray`) follow it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Layer7Pass;
+
+/// The flag-8 models at the farthest key (0x3FF), before the light points
+/// (`crate::points`) and [`Layer7Pass`].
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Layer7FarPass;
+
+/// The passes' bands of the sorted bucket's depth key: 0x3FF, 1–0x3FE, 0.
+const FAR: u8 = 0;
+const MID: u8 = 1;
+const NEAR: u8 = 2;
+
+/// A depth key's band.
+fn band(key: u32) -> u8 {
+    match key {
+        0 => NEAR,
+        0x3FF.. => FAR,
+        _ => MID,
+    }
+}
 
 /// The render layer the flag-8 pieces are put on: no camera has it, so
 /// Bevy's own passes leave them to this one.
@@ -302,24 +325,26 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 type Layer7View = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static Layer7PipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
 /// The flag-8 meshes of this view whose object's depth key (`gfx_draw_model`,
-/// `crate::gs_sort::depth_key`) is 0 (`NEAR`: within 39 cm of the eye, or
-/// behind it), which the draw records' sort puts at key 0 with the strips
-/// (kind 3, by texture) after the snow, or the others, which go before the
-/// snow's and the strips' key-0 records (their buckets' keys above 0).
+/// `crate::gs_sort::depth_key`) is in the band `BAND`: 0 ([`NEAR`]: within
+/// 39 cm of the eye, or behind it), which the draw records' sort puts at
+/// key 0 with the strips (kind 3, by texture) after the snow; 0x3FF
+/// ([`FAR`]), with the light points' records, before them by the kind's
+/// rank; or the others ([`MID`]), after the light points and before the
+/// snow's and the strips' key-0 records.
 #[allow(clippy::too_many_arguments)]
-fn layer7_pass<const NEAR: bool>(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
+fn layer7_pass<const BAND: u8>(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if layer7.vertices.is_empty() {
         return;
     }
-    let at = (view.entity(), u32::from(NEAR));
+    let at = (view.entity(), u32::from(BAND));
     let (extracted, target, depth, id, msaa, camera) = view.into_inner();
     let eye = extracted.world_from_view.translation();
     let forward = extracted.world_from_view.forward();
-    let near = |origin: Vec3| crate::gs_sort::depth_key((origin - eye).dot(*forward), false) == 0;
+    let in_band = |origin: Vec3| band(crate::gs_sort::depth_key((origin - eye).dot(*forward), false)) == BAND;
     // The runs this pass draws, a texture's neighbours joined.
     let mut runs: Vec<(AssetId<Image>, std::ops::Range<u32>)> = Vec::new();
     for (texture, origin, range) in &layer7.runs {
-        if near(*origin) != NEAR {
+        if !in_band(*origin) {
             continue;
         }
         match runs.last_mut() {
