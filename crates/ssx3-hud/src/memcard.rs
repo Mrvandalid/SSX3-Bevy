@@ -8,10 +8,11 @@
 //! card dialogs*).
 //!
 //! The memory card manager (`MCManager`, `docs/code/saves-2.md`) is the
-//! game's ([`Manager`]: its states, waits and callbacks), over a stand-in
-//! for the PS2 card device (`docs/deviations.md`, *The front end*): one
-//! card, in port 1, a good one, formatted and with room, never busy and
-//! never failing, its reads and writes done at once on the port's card
+//! game's ([`Manager`]: its states, waits and callbacks), and so are the
+//! PS2 card device's states under it ([`Device`]), over the port's card
+//! file (`docs/deviations.md`, *The front end*): one card, in port 1, a
+//! good one, formatted and with room, never failing, each of the device's
+//! calls through by its next poll, the reads and writes done on the card
 //! file ([`Job`]).
 //!
 //! [frontend-online.md]: ../../../docs/code/frontend-online.md
@@ -149,9 +150,9 @@ pub enum Call {
 }
 
 /// The memory card manager (`MCManager`, [saves-2.md], read 2026-10-12)
-/// over a stand-in for the PS2 card device: one card, in port 1, a PS2
-/// card, formatted, usable and with room, never busy and never failing,
-/// its slots the card file's ([`CardView`]). So of its states only those
+/// over the PS2 card device ([`Device`], 2026-10-14): one card, in port 1,
+/// a PS2 card, formatted, usable and with room, never failing, its slots
+/// the card file's ([`CardView`]). So of its states only those
 /// a good card reaches run: the scan at the start (0x31–0x36, then 2's
 /// wait), the check (3, 6), ready (7 with a job, 0x1D without), the save
 /// (9, 0xD–0x13, 0x37), the load (0x1F–0x23) and the delete (0x18–0x1B);
@@ -161,6 +162,8 @@ pub enum Call {
 /// [saves-2.md]: ../../../docs/code/saves-2.md
 #[derive(Debug, Clone)]
 pub struct Manager {
+    /// `+0x434`: the card device.
+    pub device: Device,
     /// `+0x428`: the port in use.
     pub port: usize,
     /// `+0x130`: the state.
@@ -190,9 +193,181 @@ pub struct Manager {
     holds: bool,
 }
 
+/// The PS2 card device (`cPS2MemCard`, `memcard_ps2_create` `0x2C1FF0`,
+/// [worldpainter-2.md] *The PS2 memory card device*): every operation a
+/// chain of states, each entered with its libmc call (`memcard_enter`
+/// `0x2C45E8`) and moved on by the poll once the call is through
+/// (`memcard_poll` `0x2C5300`, each manager tick). The port's card is the
+/// card file, so each call is taken as through by the next poll (the
+/// card's own time: none) and as succeeding: a PS2 card, formatted, every
+/// save on it whole. A return to idle asks the port's state again
+/// (`getinfo`), which the next poll takes in.
+///
+/// [worldpainter-2.md]: ../../../docs/code/worldpainter-2.md
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Device {
+    /// `+0x04`: the state (0 idle).
+    pub state: u8,
+    /// `+0x40`: a `getinfo` in flight.
+    getinfo: bool,
+    /// `+0x28`: the slot the scan checks.
+    checking: usize,
+    /// The slots the scan's listing named (a directory whose name ends in
+    /// the slot's digit), checked in turn.
+    named: Vec<bool>,
+}
+
+impl Device {
+    /// `memcard_busy` (`0x2C4E68`, `+0x5C`): a state other than 0, or a
+    /// `getinfo` in flight.
+    pub fn busy(&self) -> bool {
+        self.state != 0 || self.getinfo
+    }
+
+    /// `memcard_enter` (`0x2C45E8`) for the states the manager's work
+    /// reaches: a state without a call of its own (idle, the scan's and
+    /// the delete's and the directory's first) asks `getinfo` unless one
+    /// is in flight; 3 asks it always; 7 starts the check of the first
+    /// named slot (8: `icon.sys` opened), none staying in 7.
+    fn enter(&mut self, state: u8) {
+        self.state = state;
+        match state {
+            3 => self.getinfo = true,
+            0 | 5 | 0x13 | 0x14 if !self.getinfo => self.getinfo = true,
+            7 => {
+                self.checking = 0;
+                if let Some(k) = self.named.iter().position(|&n| n) {
+                    self.checking = k;
+                    self.state = 8;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Back to idle at the poll's end (`memcard_enter(0)` for any state
+    /// but 0).
+    fn idle(&mut self) {
+        if self.state != 0 {
+            self.enter(0);
+        }
+    }
+
+    /// `memcard_select_port` (`0x2C41A8`, `+0x2C`): state 3, unless busy
+    /// (the port then kept for later; the port's is always the one).
+    pub fn select_port(&mut self) {
+        if !self.busy() {
+            self.enter(3);
+        }
+    }
+
+    /// `memcard_scan_wide` (`0x2C3EC0`, `+0x3C`): the listing of the kind's
+    /// saves, state 5.
+    pub fn scan(&mut self) {
+        self.enter(5);
+    }
+
+    /// `memcard_delete_slot` (`0x2C4108`, `+0x54`): state 0x13.
+    pub fn delete_slot(&mut self) {
+        self.enter(0x13);
+    }
+
+    /// `memcard_make_save_dir_wide` (`0x2C42A0`, `+0x11C`): state 0x14.
+    pub fn make_dir(&mut self) {
+        self.enter(0x14);
+    }
+
+    /// `memcard_write_wide` (`0x2C42F8`, `+0x12C`): state 0x15.
+    pub fn write(&mut self) {
+        self.enter(0x15);
+    }
+
+    /// `memcard_write_done` (`0x2C4470`, `+0x154`): the part written (0x34).
+    pub fn write_done(&self) -> bool {
+        self.state == 0x34
+    }
+
+    /// `memcard_close_file` (`0x2C4490`, `+0x15C`): state 0x18.
+    pub fn close_file(&mut self) {
+        self.enter(0x18);
+    }
+
+    /// `memcard_read_slot` (`0x2C4528`, `+0xEC`): state 0x1B.
+    pub fn read(&mut self) {
+        self.enter(0x1B);
+    }
+
+    /// `memcard_read_done` (`0x2C45A8`, `+0xFC`): the part read (0x35).
+    pub fn read_done(&self) -> bool {
+        self.state == 0x35
+    }
+
+    /// `memcard_load_close` (`0x2C45C8`, `+0x104`): state 0x1E.
+    pub fn load_close(&mut self) {
+        self.enter(0x1E);
+    }
+
+    /// `memcard_poll` (`0x2C5300`, `+0x1C`): a `getinfo` in flight taken
+    /// in, then the state's call through and the next entered: the
+    /// scan's listing (5 → 6) names the slots holding a save, each checked
+    /// (8 open `icon.sys`, 10 read it, 9 close, 0xB the save file's size,
+    /// 0xC the icon's), then the room scanned (7); the delete's (0x13 →
+    /// 0x36 the save file, 0x37 → 0x3A `ssx1.ico`, `icon.sys`, 0x3B the
+    /// directory); the directory's (0x14 → 0x24 made, 0x25–0x27 `icon.sys`
+    /// created, written, closed, 0x28 the icon read from the host,
+    /// 0x29–0x2B `ssx1.ico` created, written, closed); the write's (0x15 →
+    /// 0x16 created, 0x17 written, 0x34 held); the read's (0x1B → 0x1C
+    /// opened, 0x1D read, 0x35 held); the closes (0x18, 0x1E). What ends
+    /// goes back to idle.
+    pub fn poll(&mut self, card: &CardView, bind: Bind) {
+        self.getinfo = false;
+        let next = match self.state {
+            // `getinfo`'s state: on to 4, and idle the same poll.
+            3 => None,
+            5 => Some(6),
+            6 => {
+                self.named = (0..bind.files().min(6)).map(|i| card.file(bind, i).is_some()).collect();
+                Some(7)
+            }
+            8 => Some(10),
+            10 => Some(9),
+            9 => Some(0x0B),
+            0x0B => Some(0x0C),
+            // The slot checked (a whole save: neither bad nor corrupt);
+            // the next named one, else the room scanned (`memcard_room_scan`).
+            0x0C => match (self.checking + 1..self.named.len()).find(|&k| self.named[k]) {
+                Some(k) => {
+                    self.checking = k;
+                    Some(8)
+                }
+                None => None,
+            },
+            0x13 => Some(0x36),
+            0x36 => Some(0x37),
+            0x37 => Some(0x3A),
+            0x3A => Some(0x3B),
+            0x14 => Some(0x24),
+            0x24..=0x2A => Some(self.state + 1),
+            0x15 => Some(0x16),
+            0x16 => Some(0x17),
+            0x17 => Some(0x34),
+            0x1B => Some(0x1C),
+            0x1C => Some(0x1D),
+            0x1D => Some(0x35),
+            // Held until the manager asks the next.
+            0x34 | 0x35 => return,
+            _ => None,
+        };
+        match next {
+            Some(s) => self.enter(s),
+            None => self.idle(),
+        }
+    }
+}
+
 impl Default for Manager {
     fn default() -> Manager {
-        Manager { port: 0, state: 0, light: true, wait: 0, job: false, second: false, slot: 0, started: false, scan: false, scan_in: 0, title: None, can_save: false, can_load: false, holds: false }
+        Manager { device: Device::default(), port: 0, state: 0, light: true, wait: 0, job: false, second: false, slot: 0, started: false, scan: false, scan_in: 0, title: None, can_save: false, can_load: false, holds: false }
     }
 }
 
@@ -275,23 +450,52 @@ impl Manager {
                 self.second = false;
             }
             2 => self.wait = 90,
-            // A scan pending (the port in use selected).
-            3 | 0x31 => self.scan = true,
+            // Unless the device is busy or a scan is pending: the port in
+            // use selected (the device's `+0x2C`), a scan pending.
+            3 => {
+                if !self.device.busy() && !self.scan {
+                    self.device.select_port();
+                    self.scan = true;
+                }
+            }
+            // `+0xC8` cleared; the port selected (`mc_select_port`); a scan
+            // pending.
+            0x31 => {
+                self.device.select_port();
+                self.scan = true;
+            }
+            // The device's listing with the search pattern
+            // (`memcard_scan_wide`).
+            6 => self.device.scan(),
             0x0D | 0x23 => self.wait = 0,
-            0x0E | 0x18 => self.second = true,
+            // The slot's old save deleted (`memcard_delete_slot`).
+            0x0E => {
+                self.second = true;
+                self.device.delete_slot();
+            }
+            // The directory and the icon made (`memcard_make_save_dir_wide`).
+            0x0F => self.device.make_dir(),
+            0x18 => self.second = true,
+            // `+0x00`: the save's data built and written (`mc_write_wide`,
+            // the device's `+0x12C`).
             0x11 => {
                 out.push(Call::WriteStart);
+                self.device.write();
                 self.wait = 60;
             }
             0x19 => {
                 self.second = true;
                 self.wait = 60;
+                self.device.delete_slot();
                 out.push(Call::Delete);
             }
             0x1B => self.second = false,
+            // `+0x18`: the slot read whole (`mc_read_slot`, the device's
+            // `+0xEC`).
             0x20 => {
                 self.wait = 60;
                 out.push(Call::ReadStart);
+                self.device.read();
             }
             0x37 => out.push(Call::NameExists),
             _ => {}
@@ -303,6 +507,14 @@ impl Manager {
             // The port found; the base's `+0x90` (`0x1D81A8`): with one
             // port, port 0, a card there: taken, state 0x36.
             0x32 => self.state = 0x36,
+            // The device busy: 0x35; else the listing.
+            0x33 => {
+                if self.device.busy() {
+                    self.state = 0x35;
+                } else {
+                    self.device.scan();
+                }
+            }
             // The base's `+0x94` (`0x1D83F0`): its result 1, state 2.
             0x34 => {
                 out.push(Call::Listed);
@@ -316,25 +528,35 @@ impl Manager {
     pub fn tick(&mut self, w: &mut Wants, card: &CardView, bind: Bind) -> Vec<Call> {
         let mut out = Vec::new();
         if self.light {
-            self.tick_light(&mut out);
+            self.tick_light(card, bind, &mut out);
         } else {
             self.tick_states(w, card, bind, &mut out);
         }
         out
     }
 
-    /// `mcman_tick_light` (`0x23D538`): the device idle, a pending scan
-    /// taken; the full tick back and, outside the scan's states, state 3;
-    /// then 0x31, 0x33 and 0x36 step.
-    fn tick_light(&mut self, out: &mut Vec<Call>) {
-        self.scan = false;
-        self.light = false;
-        if !matches!(self.state, 0x31..=0x34 | 0x36) {
-            self.set_state(3, out);
+    /// `mcman_tick_light` (`0x23D538`): the device polled; a pending scan
+    /// waits for the device, then is taken; with the device idle, the full
+    /// tick back and, outside the scan's states, state 3; then 0x31, 0x33
+    /// and 0x36 step.
+    fn tick_light(&mut self, card: &CardView, bind: Bind, out: &mut Vec<Call>) {
+        self.device.poll(card, bind);
+        if self.scan {
+            if self.device.busy() {
+                return;
+            }
+            self.scan = false;
         }
+        if !self.device.busy() {
+            self.light = false;
+            if !matches!(self.state, 0x31..=0x34 | 0x36) {
+                self.set_state(3, out);
+            }
+        }
+        let idle = !self.device.busy();
         match self.state {
-            0x31 => self.set_state(0x32, out),
-            0x33 => self.set_state(0x34, out),
+            0x31 if idle => self.set_state(0x32, out),
+            0x33 if idle => self.set_state(0x34, out),
             0x36 => self.state36(out),
             _ => {}
         }
@@ -350,14 +572,16 @@ impl Manager {
         }
     }
 
-    /// `mcman_tick_states` (`0x23D6B0`): nothing in state 1; the slot's
-    /// answers in 7 and 0x1D; a pending scan taken (the next in 5 ticks);
-    /// every 5 ticks in the waiting states a scan of the port; then the
-    /// state's step.
+    /// `mcman_tick_states` (`0x23D6B0`): nothing in state 1; the device
+    /// polled; the slot's answers in 7 and 0x1D; with the device idle a
+    /// pending scan taken (the next in 5 ticks); every 5 ticks in the
+    /// waiting states, the device idle, a scan of the port (its select);
+    /// then the state's step.
     fn tick_states(&mut self, w: &mut Wants, card: &CardView, bind: Bind, out: &mut Vec<Call>) {
         if self.state == 1 {
             return;
         }
+        self.device.poll(card, bind);
         self.can_save = false;
         self.can_load = false;
         self.holds = false;
@@ -367,16 +591,18 @@ impl Manager {
             self.can_load = self.present() && holds;
             self.holds = self.state == 7 && holds;
         }
-        if self.scan {
+        if self.scan && !self.device.busy() {
             self.scan = false;
             self.scan_in = 5;
         }
         if matches!(self.state, 7 | 0x16 | 0x14 | 0x1D | 4 | 0x17 | 0x18 | 9 | 10) {
             self.scan_in -= 1;
-            if !self.scan && self.scan_in < 1 {
+            if !self.scan && self.scan_in < 1 && !self.device.busy() {
+                self.device.select_port();
                 self.scan = true;
             }
         }
+        let idle = !self.device.busy();
         match self.state {
             2 => {
                 let w0 = self.wait;
@@ -385,21 +611,22 @@ impl Manager {
                     self.set_state(3, out);
                 }
             }
-            // `mc_check_card` (`0x23E418`): a good card, formatted: 6.
-            3 => self.set_state(6, out),
-            // `mc_state6` (`0x23EAD8`): the wait; then with a job 7, else
-            // 0x1D.
+            // `mc_check_card` (`0x23E418`): once idle, a good card,
+            // formatted: 6.
+            3 if idle => self.set_state(6, out),
+            // `mc_state6` (`0x23EAD8`): the wait, idle; then with a job 7,
+            // else 0x1D.
             6 => {
                 let w0 = self.wait;
                 self.wait -= 1;
-                if w0 > 0 {
+                if w0 > 0 || !idle {
                     return;
                 }
                 self.set_state(if self.job { 7 } else { 0x1D }, out);
             }
             7 => self.ready(w, card, bind, out),
-            // Overwrite?: agreed, the save; back, idle.
-            9 => {
+            // Overwrite?: idle: agreed, the save; back, idle.
+            9 if idle => {
                 if w.overwrite {
                     self.set_state(0x0D, out);
                 } else if w.take_back() {
@@ -409,19 +636,23 @@ impl Manager {
             // The save: the slot's old save deleted first, then the
             // directory made and written.
             0x0D => self.set_state(if Manager::holds_save(card, bind, self.slot) { 0x0E } else { 0x0F }, out),
-            0x0E => self.set_state(0x0F, out),
-            0x0F => self.set_state(0x10, out),
+            // Deleted, idle: the directory; made, idle: the write.
+            0x0E | 0x0F if idle => self.set_state(self.state + 1, out),
             0x10 => self.set_state(0x11, out),
-            // `mc_state11` (`0x23F450`): written whole at the enter: the
-            // file closed, 0x12.
+            // `mc_state11` (`0x23F450`): the wait; once the device's part is
+            // written (`memcard_write_done`), written whole: the file
+            // closed (`mc_close_file`), 0x12.
             0x11 => {
                 self.wait -= 1;
-                self.set_state(0x12, out);
+                if self.device.write_done() {
+                    self.device.close_file();
+                    self.set_state(0x12, out);
+                }
             }
-            // `mc_state12` (`0x23FA90`): the wait out, saved.
+            // `mc_state12` (`0x23FA90`): the wait out and idle, saved.
             0x12 => {
                 self.wait -= 1;
-                if self.wait < 1 {
+                if self.wait < 1 && idle {
                     out.push(Call::SaveDone);
                     self.set_state(0x13, out);
                 }
@@ -435,48 +666,55 @@ impl Manager {
                     self.give_up(out);
                 }
             }
-            0x19 => self.set_state(0x1A, out),
-            // `mc_state1a` (`0x240738`): the wait out, 0x1B.
+            0x19 if idle => self.set_state(0x1A, out),
+            // `mc_state1a` (`0x240738`): the wait out, idle: 0x1B.
             0x1A => {
                 if self.wait < 1 {
-                    self.set_state(0x1B, out);
+                    if idle {
+                        self.set_state(0x1B, out);
+                    }
                 } else {
                     self.wait -= 1;
                 }
             }
-            0x1B => {
+            0x1B if idle => {
                 out.push(Call::Deleted);
                 self.set_state(6, out);
             }
             0x1D => self.load_check(w, out),
             0x1F => self.set_state(0x20, out),
-            // `mc_state20` (`0x240008`): read whole at the enter: checked,
-            // 0x21.
+            // `mc_state20` (`0x240008`): the wait; once the device's part is
+            // read (`memcard_read_done`), read whole: checked, the file
+            // closed (`mc_load_close`), 0x21.
             0x20 => {
                 self.wait -= 1;
-                out.push(Call::Check);
-                self.set_state(0x21, out);
+                if self.device.read_done() {
+                    out.push(Call::Check);
+                    self.device.load_close();
+                    self.set_state(0x21, out);
+                }
             }
-            // `mc_state21` (`0x2404A8`), `mc_state22` (`0x23FDD8`).
+            // `mc_state21` (`0x2404A8`), `mc_state22` (`0x23FDD8`): the
+            // wait out, idle.
             0x21 => {
                 self.wait -= 1;
-                if self.wait < 1 {
+                if self.wait < 1 && idle {
                     self.set_state(0x22, out);
                 }
             }
             0x22 => {
-                if self.wait < 1 {
+                if self.wait < 1 && idle {
                     self.set_state(0x23, out);
                     out.push(Call::Loaded);
                 } else {
                     self.wait -= 1;
                 }
             }
-            0x31 => self.set_state(0x32, out),
-            0x33 => self.set_state(0x34, out),
-            // 0x35, a scan waiting for the device: 0x33 once idle (here
-            // always).
-            0x35 => self.set_state(0x33, out),
+            // Once idle: 0x32, 0x34; 0x35, a scan waiting for the device,
+            // 0x33.
+            0x31 if idle => self.set_state(0x32, out),
+            0x33 if idle => self.set_state(0x34, out),
+            0x35 if idle => self.set_state(0x33, out),
             0x36 => self.state36(out),
             // `mc_state37` (`0x23E298`): back, the card checked again.
             0x37 if w.take_back() => self.set_state(3, out),
@@ -2003,7 +2241,7 @@ mod tests {
             }
         }
         ticks.retain(|t| t.1 != Call::Scanned);
-        assert_eq!(ticks, [(2, Call::ScanStart), (2, Call::Found), (3, Call::Listed)]);
+        assert_eq!(ticks, [(3, Call::ScanStart), (3, Call::Found), (7, Call::Listed)]);
         assert_eq!(m.state, 0x1D);
         m.slot = 2;
         m.begin_search();
@@ -2019,7 +2257,7 @@ mod tests {
         }
         let at = |c: Call| ticks.iter().find(|t| t.1 == c).map(|t| t.0);
         let (write, done) = (at(Call::WriteStart).unwrap(), at(Call::SaveDone).unwrap());
-        assert!((66..=70).contains(&write), "{write}");
+        assert!((76..=80).contains(&write), "{write}");
         assert_eq!(done - write, 60);
         let card = CardView { profiles: [Some("MARCUS".into()), None, None, None, None, None], ..CardView::default() };
         m.title = Some("MARCUS".into());
@@ -2063,7 +2301,7 @@ mod tests {
         assert!(*end > 300, "{end}");
         let seen = run(&CardView::default());
         assert_eq!(seen.len(), 1, "{seen:?}");
-        assert!(seen[0].0 > 90 && seen[0].0 < 110, "{seen:?}");
+        assert!(seen[0].0 > 100 && seen[0].0 < 120, "{seen:?}");
     }
 
     #[test]
