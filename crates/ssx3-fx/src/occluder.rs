@@ -115,9 +115,10 @@ fn side(level: i32) -> f32 {
 
 /// The box the view's draw tests the curtains' boxes against
 /// (`occluder_select`'s second argument): the GameModule's draw
-/// (`0x22AFF8`, `0x22B900`–`0x22BBD0`) grows it point by point from points
-/// its VU0 macro code makes from the view; which points is not read. Taken
-/// here as the frustum's eight corners, at the near and far planes.
+/// (`0x22AFF8`, `0x22B458`–`0x22BBD0`) grows it from the frustum's eight
+/// corners: (±w, ±w, ∓w, w) at w = the near and the far plane through the
+/// clip matrix's inverse (`mat4_inverse`). Made here from the view's axes
+/// and tangents, which comes to the same points but for rounding.
 pub fn view_box(view: &View) -> (Vec3, Vec3) {
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for d in [view.near, view.far] {
