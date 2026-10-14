@@ -63,14 +63,14 @@ fn draw_beams(
     riders: Query<(&crate::shadow::ShadowCaster, &crate::ride::RacerIndex)>,
     globals: Query<&GlobalTransform>,
     mut draws: ResMut<crate::ribbon::EffectDraws>,
-    (args, setup, stream): (Res<crate::Args>, Option<Res<crate::mode::RaceSetup>>, Option<Res<crate::stream::WorldStream>>),
+    (setup, stream): (Option<Res<crate::mode::RaceSetup>>, Option<Res<crate::stream::WorldStream>>),
 ) {
     let Some(ride) = ride else { return };
     let race = &ride.race;
     let players = race.racers.iter().filter(|r| r.board.human).count() as u32;
     let views = ride.second.as_ref().map_or(1, |s| s.views) as u32;
     let cameras = [mains.iter().next(), seconds.iter().next()];
-    let event_type = setup.as_deref().and_then(|s| s.event(&args)).map_or(0, |(_, _, ty)| ty);
+    let event_type = setup.as_deref().and_then(|s| s.event()).map_or(0, |(_, _, ty)| ty);
     let event_kind = stream.as_ref().map(|s| s.streaming.sections.event as u32);
     for (v, camera) in cameras.into_iter().enumerate() {
         let Some(camera) = camera else { continue };

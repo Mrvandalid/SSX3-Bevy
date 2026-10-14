@@ -897,7 +897,7 @@ fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands, replay: Opti
         match ssx3_save::replay::ReplaySetup::from_bytes(&file.back_end) {
             Some(s) => {
                 info!("the front end starts a saved replay (location {:?}, {:?})", s.location, s.rider);
-                commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, frontend: s.frontend, arrive: false, rand: s.rand.map(|x| ssx3_ride::rand::Rand { x }) });
+                commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, viewer: s.frontend.is_none(), frontend: s.frontend, rider2: None, arrive: false, rand: s.rand.map(|x| ssx3_ride::rand::Rand { x }) });
                 commands.insert_resource(crate::game_replay::Watch(Some(file)));
                 return;
             }
@@ -932,7 +932,7 @@ pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crat
         }
     };
     info!("the race: {rider} at {} ({}, location {location})", setup.event_name(), setup.course());
-    crate::mode::RaceSetup { location: Some(location), rider: Some(rider), frontend: Some(setup.clone()), arrive: false, rand: None }
+    crate::mode::RaceSetup { location: Some(location), rider: Some(rider), frontend: Some(setup.clone()), viewer: false, rider2: None, arrive: false, rand: None }
 }
 
 

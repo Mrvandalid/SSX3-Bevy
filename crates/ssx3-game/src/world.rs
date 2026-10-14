@@ -356,9 +356,9 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     // snapshots have them); World Circuit its kind, 0 and its type, where
     // the challenge group keeps its collectables but those the saved game
     // has found (native 38).
-    let event = setup.event(args);
+    let event = setup.event();
     let (modes, collected) = match event {
-        Some((event, kind, ty)) if setup.location.is_some() && setup.mode(args) == 0 => {
+        Some((event, kind, ty)) if setup.location.is_some() && setup.mode() == 0 => {
             let you = setup.rider.as_deref().map(crate::rider::base_of).and_then(ssx3_ride::board::character).unwrap_or(4);
             ([i32::from(kind), 0, i32::from(ty)], l.career.collected(you, i32::from(event)))
         }
@@ -368,13 +368,13 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     // The scripts' show draws on its own generator seeded from a draw of
     // `rand_clock`: as unrepeatable as the game's one stream.
     let show = ssx3_script::rand::Rand::seeded(l.clock.draw());
-    let mut spawn = ModelSpawn::new(w, &s.roots, irr, s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
+    let mut spawn = ModelSpawn::new(w, &s.roots, irr, s.default_set, (modes, show), &collected, setup.rules().race, &skies);
     // Only the loaded locations' scripts (`wscript_tables_make` `0x3087C8`:
     // a table for each location in state 2 or more with its scripts): a
     // race's event's sections. World Circuit keeps every location's, as the
     // event changes it streams bring others in (whose tables the game makes
     // as their blocks arrive, `race_location_loaded` `0x230420`).
-    if setup.location.is_some() && setup.mode(args) != 0 {
+    if setup.location.is_some() && setup.mode() != 0 {
         spawn.scripted = s.loaded.clone();
     }
     // The sky of the event riding the location (Snow Jam's when the
@@ -422,28 +422,28 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(args, setup, &you, race_rng, career));
     // World Circuit's race: handler 1, its riders seated from the race's
     // generator (`crate::ride::race_event`).
-    let heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(args, setup, &you, race_rng));
+    let heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(setup, &you, race_rng));
     // A challenge's handler (`crate::challenge`): the peak challenges, the
     // player alone; the rival points challenge, the rival beside.
     let challenge = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::challenge::challenge_event(args, setup, &you, career));
     // Free ride (handler 2, `0x23B048`): the player alone (`+0x10` 0).
-    let free_ride = setup.event(args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
+    let free_ride = setup.event().is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
     // Quick Play's race: handler 1's seats (`crate::ride::quick_play_riders`).
-    let quick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::quick_play_riders(args, setup, &you, &mut race_rng));
+    let quick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::quick_play_riders(setup, &you, &mut race_rng));
     let names: Vec<String> = match &trace {
         Some(t) => crate::trace_view::racer_names(&t.rows, &you),
         // Multiplayer's race (handler 8): the two players, then the four AI
         // riders `gmhandler_mp_seat` seats (`crate::views::mp_riders`).
-        None if trick.is_none() && heats.is_none() && !free_ride && crate::views::players(args, setup) == 2 => crate::views::mp_riders(&you, &setup.rider2(args), race_rng),
+        None if trick.is_none() && heats.is_none() && !free_ride && crate::views::players(args, setup) == 2 => crate::views::mp_riders(&you, &setup.rider2(), race_rng),
         // Multiplayer's trick event (handler 9): the two players alone.
-        None if trick.as_ref().is_some_and(|t| t.event.multiplayer.is_some()) => vec![you.clone(), setup.rider2(args)],
+        None if trick.as_ref().is_some_and(|t| t.event.multiplayer.is_some()) => vec![you.clone(), setup.rider2()],
         None if challenge.is_some() => challenge.as_ref().map(|c| c.riders(&you)).unwrap_or_default(),
         None if quick.is_some() => quick.unwrap_or_default(),
         None => crate::ride::event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride),
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
     s.trace = trace.is_some();
-    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(args), trick, heats, challenge, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take()) {
+    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take()) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

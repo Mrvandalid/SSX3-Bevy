@@ -863,7 +863,7 @@ pub(crate) fn tick(
     frame: Res<audio::AudioFrame>,
     mut timers: ResMut<audio::SoundTimers>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
-    (career, setup, args): (Res<crate::save::Career>, Option<Res<crate::mode::RaceSetup>>, Res<Args>),
+    (career, setup): (Res<crate::save::Career>, Option<Res<crate::mode::RaceSetup>>),
 ) {
     let Some(ride) = ride else { return };
     let timers = &mut *timers;
@@ -920,8 +920,8 @@ pub(crate) fn tick(
         // handler gives its own).
         if ride.trick.is_none()
             && let Some(s) = setup.as_deref()
-            && s.mode(&args) == 0
-            && let Some((event, kind, ty)) = s.event(&args)
+            && s.mode() == 0
+            && let Some((event, kind, ty)) = s.event()
         {
             circuit_setup(&mut music.setup, event, kind, ty);
         }

@@ -94,8 +94,8 @@ impl Challenge {
 /// challenge (its first event, `+0x68`, for the peak challenges), the
 /// back country's run time for the rival points challenge.
 pub(crate) fn challenge_event(args: &crate::Args, setup: &crate::mode::RaceSetup, you: &str, career: &crate::save::Career) -> Option<Challenge> {
-    let (event, kind, event_type) = setup.event(args)?;
-    if !matches!(kind, 5 | 6) || setup.mode(args) != 0 {
+    let (event, kind, event_type) = setup.event()?;
+    if !matches!(kind, 5 | 6) || setup.mode() != 0 {
         return None;
     }
     let mut ev = ChallengeEvent::new(event_type)?;

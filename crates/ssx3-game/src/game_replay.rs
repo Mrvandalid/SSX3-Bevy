@@ -102,7 +102,7 @@ pub(crate) fn watch_from_args(args: &crate::Args, commands: &mut Commands) -> bo
         return false;
     };
     info!("watching replay {n}: location {:?}, {:?}", s.location, s.rider);
-    commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, frontend: s.frontend, arrive: false, rand: s.rand.map(|x| ssx3_ride::rand::Rand { x }) });
+    commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, viewer: s.frontend.is_none(), frontend: s.frontend, rider2: None, arrive: false, rand: s.rand.map(|x| ssx3_ride::rand::Rand { x }) });
     commands.insert_resource(Watch(Some(file)));
     true
 }

@@ -185,7 +185,7 @@ pub(crate) fn runs_as_trick(kind: u8) -> bool {
 /// volume): you, the event's rival (`location_rival`) and the characters
 /// seated, the AI's scores drawn from `rng` (the race's generator).
 pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand, career: &crate::save::Career) -> Option<Trick> {
-    let (event, kind, event_type) = setup.event(args)?;
+    let (event, kind, event_type) = setup.event()?;
     if !runs_as_trick(kind) {
         return None;
     }
@@ -207,11 +207,11 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
     // the rival in slot 1, the final's first three done) or Quick Play's.
     // Multiplayer's: handler 9, the two players (`crate::views::players`).
     let mut ev = if crate::views::players(args, setup) == 2 {
-        let second = setup.rider2(args);
+        let second = setup.rider2();
         let c2 = ssx3_ride::board::character(crate::rider::base_of(&second)).unwrap_or(4) as i32;
         ssx3_ride::event::TrickEvent::multiplayer(kind, event_type, i32::from(event), [(seat.character, seat.character_override), (c2, crate::rider::override_of(&second))])
     } else {
-        ssx3_ride::event::TrickEvent::new(setup.mode(args), kind, event_type, i32::from(event))
+        ssx3_ride::event::TrickEvent::new(setup.mode(), kind, event_type, i32::from(event))
     };
     ev.setup(&table, &seat, &mut rng);
     Some(Trick { event: ev, table, seat, rng })
@@ -261,9 +261,9 @@ fn seated_riders(event: &ssx3_ride::event::RaceEvent) -> Vec<String> {
 /// generator and the qualifier's seats, `gmhandler_seat_heat`), its five AI
 /// riders seated beside you; the restart and the retry keep them. The
 /// handler's results aren't kept (the race's own results stand for them).
-pub(crate) fn quick_play_riders(args: &Args, setup: &crate::mode::RaceSetup, you: &str, rng: &mut ssx3_ride::rand::Rand) -> Option<Vec<String>> {
-    let (event, kind, _) = setup.event(args)?;
-    if kind != ssx3_ride::event::kind::RACE || setup.mode(args) != 1 {
+pub(crate) fn quick_play_riders(setup: &crate::mode::RaceSetup, you: &str, rng: &mut ssx3_ride::rand::Rand) -> Option<Vec<String>> {
+    let (event, kind, _) = setup.event()?;
+    if kind != ssx3_ride::event::kind::RACE || setup.mode() != 1 {
         return None;
     }
     let character = ssx3_ride::board::character(crate::rider::base_of(you)).unwrap_or(4);
@@ -287,12 +287,12 @@ fn seat_rider(board: &mut ssx3_ride::board::Board, name: &str) {
 /// World Circuit's race (the set-up's mode 0, kind 0): handler 1 made
 /// (`gamemode_select`, `gmhandler_reset`) and set up for its first heat
 /// (`gmhandler_heats_setup`), the riders seated from the race's generator.
-pub(crate) fn race_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand) -> Option<Heats> {
-    let (event, kind, event_type) = setup.event(args)?;
+pub(crate) fn race_event(setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx3_ride::rand::Rand) -> Option<Heats> {
+    let (event, kind, event_type) = setup.event()?;
     // The rival time challenge (kind 5, type 4): handler 5, you against the
     // location's rival in one heat (`gmhandler_rival_time_setup`).
     let rival = kind == 5 && event_type == 4;
-    if !(kind == ssx3_ride::event::kind::RACE || rival) || setup.mode(args) != 0 {
+    if !(kind == ssx3_ride::event::kind::RACE || rival) || setup.mode() != 0 {
         return None;
     }
     let character = ssx3_ride::board::character(crate::rider::base_of(you)).unwrap_or(4);
@@ -1019,8 +1019,8 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
 pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::RaceSetup, career: &crate::save::Career) -> bool {
     let Some(you) = ride.names.first().cloned() else { return false };
     let trick = trick_event(args, setup, &you, ride.race_rng, career);
-    let heats = race_event(args, setup, &you, ride.race_rng);
-    let free_ride = setup.event(args).is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
+    let heats = race_event(setup, &you, ride.race_rng);
+    let free_ride = setup.event().is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
     let names = event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride);
     let riders: Vec<&str> = names.iter().map(String::as_str).collect();
     let countdown = has_countdown(free_ride, None, heats.as_ref());

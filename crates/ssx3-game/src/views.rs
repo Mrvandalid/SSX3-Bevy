@@ -85,8 +85,8 @@ pub(crate) fn mp_riders(you: &str, rider2: &str, mut rng: Rand) -> Vec<String> {
 /// (handler 8) and trick events (handler 9) (a trace's replay is one
 /// player's), else one.
 pub(crate) fn players(args: &crate::Args, setup: &crate::mode::RaceSetup) -> usize {
-    let race = setup.event(args).is_none_or(|e| e.1 == ssx3_ride::event::kind::RACE || crate::ride::runs_as_trick(e.1));
-    if setup.players(args) == 2 && args.trace.is_none() && race { 2 } else { 1 }
+    let race = setup.event().is_none_or(|e| e.1 == ssx3_ride::event::kind::RACE || crate::ride::runs_as_trick(e.1));
+    if setup.players() == 2 && args.trace.is_none() && race { 2 } else { 1 }
 }
 
 /// Player 2's side of the race (`crate::ride::Ride::second`): its camera

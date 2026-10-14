@@ -252,8 +252,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     // kind and type (a race's are taken as a race's, whatever the event's
     // kind).
     if let Some(s) = setup.as_deref() {
-        info.mode = s.mode(&args);
-        if let Some((_, kind, ty)) = s.event(&args).filter(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE || (matches!(e.1, 5 | 6) && info.mode == 0)) {
+        info.mode = s.mode();
+        if let Some((_, kind, ty)) = s.event().filter(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE || (matches!(e.1, 5 | 6) && info.mode == 0)) {
             (info.kind, info.event_type) = (kind, ty);
         }
     }
@@ -1854,16 +1854,10 @@ fn feed_player(feed: &mut ssx3_hud::Feed, ride: &crate::ride::Ride, k: usize, mo
     feed.tick(&ssx3_hud::feed::Rider { money, ..feed_rider(you) });
 }
 
-/// The race's setup as the front end's (NewRace and NewPlayer): the front
-/// end's, else the command line's: its mode (`--circuit`) and event
-/// (`--event`), with its rider's character.
+/// The race's setup (NewRace and NewPlayer: `crate::mode::RaceSetup`'s,
+/// the command line's without one), for the next race to be given.
 fn front_setup(args: &crate::Args, setup: Option<&crate::mode::RaceSetup>) -> ssx3_hud::frontend::Setup {
-    setup.and_then(|s| s.frontend.clone()).unwrap_or_else(|| {
-        let character = setup.and_then(|s| s.rider.as_deref()).and_then(|r| crate::frontend::RIDERS.iter().position(|&x| x == r)).unwrap_or(4) as u8;
-        let (event, kind, event_type) = setup.and_then(|s| s.event(args)).unwrap_or((0, 0, 0));
-        let mode = setup.map_or(1, |s| s.mode(args));
-        ssx3_hud::frontend::Setup { mode, characters: [character, 4], event, kind, event_type, ..Default::default() }
-    })
+    setup.and_then(|s| s.frontend.clone()).or_else(|| crate::mode::RaceSetup::from_args(args).frontend).unwrap_or_default()
 }
 
 /// What the flow reads of the section manager's event change: the

@@ -148,18 +148,30 @@ fn race_fade(frame: Option<Res<crate::audio::AudioFrame>>, mut fade: ResMut<Mode
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RaceSystems;
 
-/// What a race is built from: the course, the player's character and, from
-/// the front end, the rest of its setup (NewRace and NewPlayer,
-/// `ssx3_hud::frontend::Setup`; of it the race reads the rules,
-/// [`RaceSetup::rules`]).
+
+/// What a race is built from: the course, the player's character and the
+/// race setup it reads (NewRace and NewPlayer's live copies, `0x52FFB0` and
+/// `0x535520`, with the rules at `0x5302B8`: `ssx3_hud::frontend::Setup`).
+/// The front end commits its setup before the race is entered; a race
+/// started from the command line is given one as the front end would
+/// commit it (`--event`, `--event-type`, `--circuit`, `--players`,
+/// `--rider`, `--rider2`, `--rules`), so the race reads the same setup
+/// either way and nothing of the command line past it.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct RaceSetup {
     /// The location raced (`--ride`); none for the viewer of the mountain.
     pub location: Option<u8>,
     /// The player's rider, or the viewer's (a file-name prefix: `--rider`).
     pub rider: Option<String>,
-    /// The front end's setup, when the race comes from it.
+    /// The race setup (always one: a command line's when the race isn't
+    /// the front end's).
     pub frontend: Option<ssx3_hud::frontend::Setup>,
+    /// A bare `--ride` (no `--event`): the viewer's race, which runs no
+    /// event (the fixed five seated) whatever the setup's event says.
+    pub viewer: bool,
+    /// Player 2's rider when the command line names one outside the ten
+    /// (`--rider2`).
+    pub rider2: Option<String>,
     /// Arrived by World Circuit's transport (the port's stand-in for the
     /// streamed event: `ssx3_hud::flow::Flow::arrive`), placed as state 15
     /// places the player.
@@ -170,7 +182,8 @@ pub struct RaceSetup {
 
 impl RaceSetup {
     /// The setup of the command line (`--ride`, `--rider`; `--event`'s
-    /// course when `--ride` names none).
+    /// course when `--ride` names none), with its NewRace committed as
+    /// the front end's would be ([`RaceSetup::command_line`]).
     pub fn from_args(args: &crate::Args) -> RaceSetup {
         let location = args.ride.or_else(|| {
             let code = ssx3_hud::eventselect::EVENTS.get(usize::from(args.event?))?.1;
@@ -178,62 +191,82 @@ impl RaceSetup {
             let names = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok())?;
             names.iter().position(|n| n.eq_ignore_ascii_case(code)).map(|k| k as u8)
         });
-        RaceSetup { location, rider: args.rider.clone(), frontend: None, arrive: false, rand: None }
+        let character = |r: Option<&str>| r.and_then(|r| crate::frontend::RIDERS.iter().position(|&x| x == r)).map(|k| k as u8);
+        let rider2 = args.rider2.clone().filter(|r| character(Some(r)).is_none());
+        RaceSetup {
+            location,
+            rider: args.rider.clone(),
+            frontend: Some(RaceSetup::command_line(args, character(args.rider.as_deref()).unwrap_or(4), character(Some(args.rider2.as_deref().unwrap_or(crate::views::RIDER2))).unwrap_or(3))),
+            viewer: args.event.is_none(),
+            rider2,
+            arrive: false,
+            rand: None,
+        }
+    }
+
+    /// NewRace and NewPlayer as the command line sets them: the mode
+    /// (Multiplayer with `--players 2`, World Circuit with `--circuit`, else
+    /// Quick Play), the event, its type (`--event-type`, else
+    /// `newrace_type_of_event`) and kind (the transport map's entry for the
+    /// event and type, which gives the peak challenges' 5 and 6 that
+    /// `0x1458C8` leaves 0; else `0x1458C8`'s), the two players'
+    /// characters and the rules.
+    fn command_line(args: &crate::Args, you: u8, second: u8) -> ssx3_hud::frontend::Setup {
+        let mode = if args.players == 2 { 2 } else { u8::from(!args.circuit) };
+        let (event, kind, event_type) = match args.event {
+            Some(event) => {
+                let ty = args.event_type.unwrap_or_else(|| ssx3_hud::overlay::event_type_of_event(u32::from(event)));
+                let entry = ssx3_hud::eventselect::RACE.iter().flatten().chain(ssx3_hud::eventselect::FREESTYLE.iter().flatten()).find(|e| e.event == event && e.event_type == ty);
+                let kind = entry.map_or_else(|| ssx3_hud::overlay::kind_of_event_type(u32::from(ty)), |e| e.kind);
+                (event, kind, ty)
+            }
+            None => (0, 0, 0),
+        };
+        let r = args.rules;
+        let rules = ssx3_hud::frontend::Rules { flags: r.flags, race: r.race, head_start: r.head_start, second: r.second, hole: r.hole, ahead: r.ahead };
+        ssx3_hud::frontend::Setup { mode, characters: [you, second], event, kind, event_type, rules, ..Default::default() }
+    }
+
+    /// The setup read (NewRace's live copy); a fresh one's for a setup
+    /// made without (none in the port's ways in).
+    fn newrace(&self) -> std::borrow::Cow<'_, ssx3_hud::frontend::Setup> {
+        match &self.frontend {
+            Some(s) => std::borrow::Cow::Borrowed(s),
+            None => std::borrow::Cow::Owned(ssx3_hud::frontend::Setup { mode: 1, ..Default::default() }),
+        }
     }
 
     /// The event raced: its index in the events table, its kind and its
-    /// type (`Setup::event`, `kind`, `event_type`; `--event`'s by
-    /// `newrace_type_of_event` and `0x1458C8`); none for a bare `--ride`.
-    pub fn event(&self, args: &crate::Args) -> Option<(u8, u8, u8)> {
-        match &self.frontend {
-            Some(fe) => Some((fe.event, fe.kind, fe.event_type)),
-            None => {
-                let event = args.event?;
-                let ty = args.event_type.unwrap_or_else(|| ssx3_hud::overlay::event_type_of_event(u32::from(event)));
-                // The transport map's entry for the event and type gives
-                // its kind (the peak challenges' 5 and 6, which `0x1458C8`
-                // leaves 0); else `0x1458C8`'s.
-                let entry = ssx3_hud::eventselect::RACE.iter().flatten().chain(ssx3_hud::eventselect::FREESTYLE.iter().flatten()).find(|e| e.event == event && e.event_type == ty);
-                let kind = entry.map_or_else(|| ssx3_hud::overlay::kind_of_event_type(u32::from(ty)), |e| e.kind);
-                Some((event, kind, ty))
-            }
-        }
+    /// type (NewRace's `+0x40`, `+0x48`, `+0x4A`); none for the viewer's
+    /// race.
+    pub fn event(&self) -> Option<(u8, u8, u8)> {
+        let s = self.newrace();
+        (!self.viewer).then_some((s.event, s.kind, s.event_type))
     }
 
-    /// The set-up's mode (`0x535611`): the front end's, else World Circuit
-    /// (0) with `--circuit`, else Quick Play (1).
-    pub fn mode(&self, args: &crate::Args) -> u8 {
-        match &self.frontend {
-            Some(fe) => fe.mode,
-            // `--players 2`: Multiplayer.
-            None if args.players == 2 => 2,
-            None => u8::from(!args.circuit),
-        }
+    /// The set-up's mode (`0x535611`).
+    pub fn mode(&self) -> u8 {
+        self.newrace().mode
     }
 
     /// The human players: two in Multiplayer (mode 2, `crate::views`).
-    pub fn players(&self, args: &crate::Args) -> usize {
-        if self.mode(args) == 2 { 2 } else { 1 }
+    pub fn players(&self) -> usize {
+        if self.mode() == 2 { 2 } else { 1 }
     }
 
-    /// Player 2's rider: the front end's second character, else `--rider2`
-    /// (Mac by default).
-    pub fn rider2(&self, args: &crate::Args) -> String {
-        match &self.frontend {
-            Some(fe) => crate::frontend::RIDERS[usize::from(fe.characters[1]).min(9)].to_string(),
-            None => args.rider2.clone().unwrap_or_else(|| crate::views::RIDER2.to_string()),
-        }
+    /// Player 2's rider: the setup's second character (or `--rider2`'s
+    /// rider outside the ten).
+    pub fn rider2(&self) -> String {
+        self.rider2.clone().unwrap_or_else(|| crate::frontend::RIDERS[usize::from(self.newrace().characters[1]).min(9)].to_string())
     }
 
-    /// The race's rules (`0x5302B8`–`0x5302D4`): the front end's rules
-    /// screen's, else the command line's (`--rules`).
-    pub fn rules(&self, args: &crate::Args) -> ssx3_ride::rules::Rules {
-        match &self.frontend {
-            Some(fe) => ssx3_ride::rules::Rules { flags: fe.rules.flags, race: fe.rules.race, head_start: fe.rules.head_start, second: fe.rules.second, hole: fe.rules.hole, ahead: fe.rules.ahead },
-            None => args.rules,
-        }
+    /// The race's rules (`0x5302B8`–`0x5302D4`).
+    pub fn rules(&self) -> ssx3_ride::rules::Rules {
+        let r = self.newrace().rules;
+        ssx3_ride::rules::Rules { flags: r.flags, race: r.race, head_start: r.head_start, second: r.second, hole: r.hole, ahead: r.ahead }
     }
 }
+
 
 /// Counts the races entered (the first is 1).
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
