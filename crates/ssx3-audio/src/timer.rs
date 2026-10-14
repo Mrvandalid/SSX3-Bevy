@@ -167,7 +167,15 @@ impl Clock {
         self.ticks += u64::from(n);
         n
     }
+
+    /// `n` library ticks the service's wakes ran, counted on the voices'
+    /// clock (the output's frames) rather than off the game's ticks.
+    pub fn advance(&mut self, n: u32) -> u32 {
+        self.ticks += u64::from(n);
+        n
+    }
 }
+
 
 #[cfg(test)]
 mod tests {

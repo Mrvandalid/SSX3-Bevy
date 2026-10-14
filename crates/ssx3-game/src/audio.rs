@@ -1358,6 +1358,9 @@ pub struct SoundTimers {
     pub table: ssx3_audio::timer::Timers,
     pub clock: ssx3_audio::timer::Clock,
     pub passes: u32,
+    /// The library's tick count on the voices' clock at the last game
+    /// tick (none before the race's first).
+    seen: Option<u32>,
 }
 
 /// The sound object's category queue ([`ssx3_audio::queue`]) and the
@@ -1625,7 +1628,20 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
     if ride.is_none() {
         return;
     }
-    timers.passes = timers.clock.tick();
+    // The library's ticks since the last game tick, as the service's
+    // passes ran them on the voices' clock (the output's frames, with
+    // their phase: one service for every voice, `0x3C14F8`); counted off
+    // the game's ticks only without an output (offline).
+    let frames = output_frames();
+    timers.passes = if frames > 0 {
+        let now = library_ticks_at(frames);
+        let n = timers.seen.map_or(0, |s| now.wrapping_sub(s));
+        timers.seen = Some(now);
+        timers.clock.advance(n)
+    } else {
+        timers.clock.tick()
+    };
+
     // `mode_base_tick` (`0x231D08`), early in every GameModule tick.
     frame.fade.tick();
     let black = frame.fade.black();
