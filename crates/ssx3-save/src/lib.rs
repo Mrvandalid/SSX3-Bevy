@@ -274,6 +274,37 @@ fn put(d: &mut [u8], o: usize, v: u32) {
     d[o..o + 4].copy_from_slice(&v.to_le_bytes());
 }
 
+/// The set-up `score_update_bests` reads: the event's id (the event
+/// record's `+0x00`), the type (`0x52FFFA`) and the kind (`0x52FFF8`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BestsAt {
+    pub event: u32,
+    pub event_type: u8,
+    pub kind: u8,
+}
+
+/// The levels' thresholds by slot (`0x440AD0`, three shorts each).
+const BEST_LEVELS: [[i32; 3]; 8] = [[2500, 12000, 30000], [3, 5, 8], [5, 8, 9], [3, 6, 10], [5, 8, 10], [5, 8, 10], [1500, 5000, 10000], [10, 20, 100]];
+
+/// `score_best_level` (`0x155400`): the level a value reaches in slot
+/// `l` (3 at or past the third threshold, else 2 or 1 at or past the
+/// second or first, else 0), kept at `+0xBB8` + l when higher.
+fn best_level(r: &mut [u8], l: usize, v: i32) {
+    let t = BEST_LEVELS[l];
+    let level = if v >= t[2] {
+        3
+    } else if v >= t[1] {
+        2
+    } else if v >= t[0] {
+        1
+    } else {
+        0
+    };
+    if (r[0xBB8 + l] as i8) < level {
+        r[0xBB8 + l] = level as u8;
+    }
+}
+
 fn name_bytes(name: &str) -> [u8; 12] {
     let mut out = [0; 12];
     let n = name.len().min(12);
@@ -393,6 +424,25 @@ impl Profile {
     pub fn result(&self, c: usize, slot: usize) -> (u8, u8, u8, u32) {
         let r = &self.record(c)[0xAD0 + 8 * slot..];
         (r[0], r[1], r[2], word(r, 4))
+    }
+
+    /// `charsave_set_best` (`0x1524D0`): the run's value as the result
+    /// record's best (`+4`, unsigned) when there is a record (`slot` from
+    /// `result_slot`, 26 none), the value isn't 0, and none is held or it
+    /// beats it: lower in types 0, 4 and 6–8, higher in the others. True
+    /// when kept (`score_submit` puts it at the Score's `+0x10` + profile × 4).
+    pub fn set_best(&mut self, c: usize, slot: usize, event_type: u8, value: u32) -> bool {
+        if slot >= 26 || value == 0 {
+            return false;
+        }
+        let o = RECORD * c + 0xAD0 + 8 * slot + 4;
+        let held = word(&self.bank, o);
+        let lower = matches!(event_type, 0 | 4 | 6..=8);
+        if held != 0 && !(if lower { value < held } else { held < value }) {
+            return false;
+        }
+        put(&mut self.bank, o, value);
+        true
     }
 
     /// A new career (`+0x000` set by `charsave_reset`): World Circuit then
@@ -679,6 +729,65 @@ impl Profile {
     pub fn career_bests(&self, c: usize) -> [(u32, u32); 10] {
         let r = self.record(c);
         std::array::from_fn(|i| (word(r, 0xDE4 + 8 * i), word(r, 0xDE8 + 8 * i)))
+    }
+
+    /// `score_update_bests` (`0x155490`), World Circuit's (the caller
+    /// checks the mode): character `c`'s ten bests (`+0xDE4` + i × 8: the
+    /// value, then the event's id, 0x16 as 0) from the run's statistics,
+    /// each taken when at or above the best held (signed), its level
+    /// raised (`score_best_level`); in free ride (type 12) only the last
+    /// two. 0 knockdowns (level 3), 1 Ubers, 2 Ubers at trick level 6 or
+    /// more (5), 3 Uber grinds (4), 4 the best combo (7), 5–7 the longest
+    /// stall, rail and air time rounded (`+ 0.5`, truncated; levels 1, 0,
+    /// 2); 8 a race's time (whole seconds, above 0, with the set-up's type
+    /// 0, the lower kept, 0 as none); 9 a trick event's score (above 0, in
+    /// types 1–3 or kind 6; level 6 by the score ÷ 100). Then `+0xE34`, the
+    /// best combo again. `time` and `score` −1 for none
+    /// (`score_update_bests_wc`'s call).
+    pub fn update_bests(&mut self, c: usize, s: &ssx3_ride::trick::RunStats, at: BestsAt, score: i32, time: i32) {
+        let event = if at.event == 0x16 { 0 } else { at.event };
+        let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
+        let round = |v: f32| (v + 0.5) as i32;
+        let start = if at.event_type == 12 { 8 } else { 0 };
+        for i in start..10 {
+            let o = 0xDE4 + 8 * i;
+            let held = word(r, o) as i32;
+            let (value, level) = match i {
+                0 => (s.knockdowns as i32, Some(3)),
+                1 => (s.uber_tricks as i32, None),
+                2 => (s.high_ubers as i32, Some(5)),
+                3 => (s.uber_grinds as i32, Some(4)),
+                4 => (s.best_combo as i32, Some(7)),
+                5 => (round(s.longest_stall), Some(1)),
+                6 => (round(s.longest_rail), Some(0)),
+                7 => (round(s.longest_air), Some(2)),
+                8 => {
+                    if time > 0 && at.event_type == 0 && (held == 0 || time <= held) {
+                        put(r, o, time as u32);
+                        put(r, o + 4, event);
+                    }
+                    continue;
+                }
+                _ => {
+                    if score > 0 && ((1..=3).contains(&at.event_type) || at.kind == 6) && held <= score {
+                        put(r, o, score as u32);
+                        put(r, o + 4, event);
+                        best_level(r, 6, score / 100);
+                    }
+                    continue;
+                }
+            };
+            if held <= value {
+                put(r, o, value as u32);
+                put(r, o + 4, event);
+                if let Some(l) = level {
+                    best_level(r, l, value);
+                }
+            }
+        }
+        if word(r, 0xE34) as i32 <= s.best_combo as i32 {
+            put(r, 0xE34, s.best_combo);
+        }
     }
 
     /// The milestones granted, a bit each (`+0xF28`, 32;
@@ -1042,6 +1151,45 @@ mod tests {
 
     fn tables() -> CareerTables {
         CareerTables { stats: [[5; 7]; 10], challenges: [(1, 0); 88], outfits: Vec::new(), trick_counts: [0; 15] }
+    }
+
+    /// `score_update_bests`: the bests taken at or above the held, their
+    /// levels by the thresholds; a race's time the lower; free ride only the
+    /// last two; `charsave_set_best` by the type's direction.
+    #[test]
+    fn career_bests() {
+        let mut p = Profile::new_career("A", &tables());
+        let s = ssx3_ride::trick::RunStats { knockdowns: 6, uber_tricks: 2, best_combo: 12, longest_rail: 12_499.5, longest_air: 7.4, ..Default::default() };
+        let race = BestsAt { event: 3, event_type: 0, kind: 0 };
+        p.update_bests(1, &s, race, -1, 200);
+        p.update_bests(1, &s, race, -1, 210);
+        let b = p.career_bests(1);
+        assert_eq!(b[0], (6, 3));
+        assert_eq!(b[1], (2, 3));
+        assert_eq!(b[4], (12, 3));
+        assert_eq!(b[6].0, 12_500);
+        assert_eq!(b[7].0, 7);
+        assert_eq!(b[8], (200, 3));
+        assert_eq!(b[9], (0, 0));
+        // Rail 12,500 cm level 2, knockdowns 6 level 2, combo 12 level 1,
+        // air 7 s level 1.
+        assert_eq!(p.best_levels(1), [2, 0, 1, 2, 0, 0, 0, 1]);
+        // Free ride (type 12): only the time and score; a trick score.
+        let more = ssx3_ride::trick::RunStats { knockdowns: 9, ..s };
+        p.update_bests(1, &more, BestsAt { event: 0x16, event_type: 12, kind: 4 }, 6000, -1);
+        assert_eq!(p.career_bests(1)[0].0, 6);
+        p.update_bests(1, &more, BestsAt { event: 5, event_type: 1, kind: 1 }, 6000, -1);
+        assert_eq!(p.career_bests(1)[9], (6000, 5));
+        assert_eq!(p.best_levels(1)[6], 0);
+        p.update_bests(1, &more, BestsAt { event: 5, event_type: 1, kind: 1 }, 600_000, -1);
+        assert_eq!(p.best_levels(1)[6], 2);
+        // The event's best: a race's lower, a trick event's higher.
+        assert!(p.set_best(1, 12, 0, 200));
+        assert!(!p.set_best(1, 12, 0, 201));
+        assert!(p.set_best(1, 12, 0, 190));
+        assert!(p.set_best(1, 17, 1, 500));
+        assert!(!p.set_best(1, 17, 1, 400));
+        assert!(!p.set_best(1, 26, 1, 900));
     }
 
     /// The lodge's purchases: stats and money written, the earnings kept;

@@ -46,7 +46,7 @@ fn parse_rows(d: &[u8]) -> Vec<[Entry; 5]> {
 
 /// A run's time in ticks to the whole seconds it's kept in (the float at
 /// gp−0x6DEC, `0x49BC84`; `cvt.w.s`, truncated).
-const TICK_SECONDS: f32 = 0.016666668;
+pub const TICK_SECONDS: f32 = 0.016666668;
 
 /// What `score_submit` is told of a run and reads round it.
 #[derive(Debug, Clone, Copy)]

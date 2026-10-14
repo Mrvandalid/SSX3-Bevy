@@ -552,8 +552,19 @@ pub struct RunStats {
     pub wipeouts: u32,
     /// `+0x2C`: riders punched into a crash (`trick_knockdown`, `0x119400`).
     pub knockdowns: u32,
+    /// `+0x1C`: Ubers ended at a trick level of 6 or more (each scored
+    /// sequence's `trick+0x58`, which `trick_end` counts).
+    pub high_ubers: u32,
     /// `+0x48`: seconds tricks were held in scored sequences.
     pub grab_time: f32,
+    /// `+0x50`–`+0x5C`: the longest of the scored sequences' air time
+    /// (`trick+0x30`, s), trick held (`+0x48`, s), rail (`+0x24`, cm) and
+    /// stall (`+0x78`, s), each kept as the larger (`trick_sequence_end`;
+    /// `score_update_bests` reads three of them).
+    pub longest_air: f32,
+    pub longest_hold: f32,
+    pub longest_rail: f32,
+    pub longest_stall: f32,
     /// `+0x88`: the most tricks in a combo paid (`trick_combo_end`).
     pub best_combo: u32,
     /// `+0xA0` (the trick object's `+0x19C`): the bonus paid with each
@@ -628,6 +639,11 @@ pub struct Tricks {
     used: u128,
     grabs: Vec<usize>,
     ubers: u8,
+    /// Of those, the ones ended at a trick level of 6 or more
+    /// (`trick+0x58`), and the longest trick held this sequence
+    /// (`trick+0x48`): `trick_end`'s, for the run's statistics.
+    high_ubers: u8,
+    longest_hold: f32,
     /// The Ubers landed so far (`trick+0x114`, each scored jump's added).
     ubers_total: u32,
     /// The run's other statistics (`trick+0xFC`…, [`RunStats`]), and the
@@ -993,7 +1009,7 @@ impl Tricks {
                 Some(crate::stall::Event::Ended) => {
                     if let Some(piece) = self.stall.take() {
                         self.bonus += piece.bonus;
-                        let (l, _) = self.score_jump(board, Some(piece.kind), 0);
+                        let (l, _) = self.score_jump(board, Some((piece.kind, piece.time)), 0);
                         let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
@@ -1219,7 +1235,7 @@ impl Tricks {
             if let Some(off) = &mut board.rail_off {
                 off.1 = piece.anim;
             }
-            let (points, _) = self.pay_piece(piece.acc(), piece.bonus);
+            let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist);
             self.rail_to = true;
             let name = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched).name();
             landing = Some(Landing::Clean(points, name));
@@ -1607,8 +1623,17 @@ impl Tricks {
         }
         if id >= FIRST_UBER {
             self.ubers += 1;
+            // `Rider+0x2F4`, the trick level, 6 or more (`+0x58`).
+            if self.level >= 6 {
+                self.high_ubers += 1;
+            }
         }
-        // Its time held into the sequence's (`+0x44` += `+0x40`).
+        // The longest held (`+0x48`, kept as the larger) and its time held
+        // into the sequence's (`+0x44` += `+0x40`).
+        let held = self.held_for.unwrap_or(0.0);
+        if held > self.longest_hold {
+            self.longest_hold = held;
+        }
         self.held_total = crate::fpu::add(self.held_total, self.held_for.unwrap_or(0.0));
         (self.held, self.held_for, self.hold_next) = (None, None, 0);
     }
@@ -1925,7 +1950,9 @@ impl Tricks {
 
     /// Scores a landed jump, or one ended by a stall of that kind
     /// (`rider_land_tricks`, `trick_sequence_end`); with the meter's gain.
-    fn score_jump(&mut self, board: &Board, stall: Option<u8>, press: u8) -> (Landing, f32) {
+    fn score_jump(&mut self, board: &Board, stall: Option<(u8, f32)>, press: u8) -> (Landing, f32) {
+        let stall_time = stall.map_or(0.0, |s| s.1);
+        let stall = stall.map(|s| s.0);
         // The named combination's bonus joins the points; the repeats are
         // counted among the last ten (`trick_repeats`, `0x1190F0`).
         let mut descriptor = self.descriptor(self.rotation.piece, board, stall.is_none(), press);
@@ -1995,6 +2022,8 @@ impl Tricks {
             // `+0x110`: the sequences scored; `+0x19C` their bonus.
             self.stats.sequences += 1;
             self.stats.bonus_points += extra;
+            let rail = self.rail.map_or(-1.0, |p| p.dist);
+            self.sequence_stats(rail, stall_time);
         }
         // Landed on a rail or into a press, the combo's timer waits
         // (`trick_sequence_end` returns before it with `trick_land`'s rail
@@ -2016,6 +2045,21 @@ impl Tricks {
         (Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name())), gain)
     }
 
+    /// A scored sequence's part of the run's statistics in
+    /// `trick_sequence_end` (`0x11A228`): its Ubers at a trick level of 6
+    /// or more (`+0x118` += `+0x58`), and the longest air time, trick held,
+    /// rail (cm; −1 without one, as `+0x24` is cleared) and stall
+    /// (`+0x14C`–`+0x158`, each the larger, the old kept on a tie).
+    fn sequence_stats(&mut self, rail: f32, stall: f32) {
+        self.stats.high_ubers += u32::from(self.high_ubers);
+        let s = &mut self.stats;
+        for (best, v) in [(&mut s.longest_air, self.air), (&mut s.longest_hold, self.longest_hold), (&mut s.longest_rail, rail), (&mut s.longest_stall, stall)] {
+            if *best < v {
+                *best = v;
+            }
+        }
+    }
+
     /// `trick_sequence_end` (`0x11A228`) for a sequence that ends in a
     /// rail, a press or an Uber grind (from `trick_takeoff_end`, the press's
     /// end, `trick_uber_grind_end`): with the rail kind, the press or the
@@ -2026,7 +2070,7 @@ impl Tricks {
     /// (`+0x1C`) and the milestones; with points so far, the landing's
     /// message (0x23, 2.5 s) and the pop, the run's statistics; the score,
     /// the combo and the meter gain it. The points and the points so far.
-    fn pay_piece(&mut self, acc: f32, milestones: u32) -> (u32, u32) {
+    fn pay_piece(&mut self, acc: f32, milestones: u32, rail: f32) -> (u32, u32) {
         self.posts.extend([1, 2, 4].into_iter().chain(msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
         let base = self.points_so_far(acc);
         let extra = points_of(std::mem::take(&mut self.extra));
@@ -2041,6 +2085,7 @@ impl Tricks {
             self.stats.grab_time = crate::fpu::add(self.stats.grab_time, self.held_total);
             self.stats.sequences += 1;
             self.stats.bonus_points += extra;
+            self.sequence_stats(rail, 0.0);
         }
         self.score = self.score.wrapping_add(points as i32);
         self.combo_add(base);
@@ -2196,13 +2241,14 @@ impl Tricks {
             // its spins and milestones paid) or left, and the bonus `+0x1C`.
             let mut acc = u.carried + u.held * UBER_GRIND_ACC;
             let mut bonus = u.carried_bonus;
+            let rail = self.rail.map_or(-1.0, |p| p.dist);
             if let Some(piece) = self.rail.as_mut() {
                 acc += piece.acc();
                 bonus += std::mem::take(&mut piece.bonus);
                 piece.paid = piece.dist;
                 piece.spin = 0.0;
             }
-            let (points, base_points) = self.pay_piece(acc, bonus);
+            let (points, base_points) = self.pay_piece(acc, bonus, rail);
             // `trick_uber_grind_end` (`0x119958`): an Uber and an Uber
             // grind more (`+0x54`, `+0x74`), which its `trick_sequence_end`
             // adds to the run's (`+0x114`, `+0x11C`) when it scores.
@@ -2549,7 +2595,7 @@ impl Tricks {
     /// after which the jump's name starts "Nose/Tail Press To").
     fn press_end(&mut self, board: &Board, takeoff: bool) -> Option<Landing> {
         let piece = self.press_piece.take()?;
-        let (points, _) = self.pay_piece(piece.acc(), piece.bonus);
+        let (points, _) = self.pay_piece(piece.acc(), piece.bonus, self.rail.map_or(-1.0, |p| p.dist));
         if takeoff {
             self.press_to = piece.kind;
         }

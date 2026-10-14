@@ -78,7 +78,7 @@ The third game-flow round (2026-10-14): the UI's tick and the state step before 
 | Random numbers (outside riding) | 0 | 2 | 0 | 0 | |
 | Course scripts | 1 | 0 | 0 | 1 | A script's read of a rider's speed after a Boost's push in the same tick (the natives' rider state through the tick). (The Boosts and the bags' RollerModifiers in group 1's list, the slides after it as group 6's, a Debounce in its object's place and the particle lists in their wrappers' second pass ported) |
 | Course scripts, open points | 1 | 0 | 0 | 0 | The octree's roots with the streaming |
-| The save | 1 | 0 | 0 | 0 | The Score statistics in full |
+| The save | 1 | 0 | 0 | 1 | The Score statistics' other fields (rotations, tricks by id, ratings, pots, best sequence) and `0x12B180`'s bests at an event's entry. (`score_update_bests`, `charsave_set_best` ported: d) |
 | Model lighting | 4 | 0 | 1 | 0 | The draw order (`0x37DD78`), moving bounds, the copies' order, the loaded locations' lights. (A root's test: the one octree's roots) |
 | The riders' outfits | 4 | 2 | 0 | 4 | The points board's name, the player's override, the icons' archive, money by language. (The cutscene parts drawn as their slots are shown and the board at the rider's level ported; the board placed rather than skinned is the same picture: d) |
 | Blending | 2 | 1 | 0 | 0 | A mesh's strips one by one; the carry by a frame read-back. (The sort key ported for the models, flag grids and riders; the sprites' and a rider's textures' ids: b) |

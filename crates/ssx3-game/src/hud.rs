@@ -1588,6 +1588,17 @@ pub fn race_posts(
         // profile 0's (FELoad's `100QPStat`).
         if profile == 0 && matches!(r.control, ssx3_ride::race::Control::Player) {
             career.run_stats = Some((r.tricks.run_stats(), r.finished.unwrap_or(race.clock)));
+            // In World Circuit (`0x52FFF9` 0) the career's bests and the
+            // character's best for the event (the port's one profile).
+            if hud.flow.overlays.info.mode == 0 {
+                let lower = run.kind == 0 || run.kind == 5;
+                let value = if lower { (run.result as f32 * ssx3_hud::records::TICK_SECONDS) as i32 } else { run.result as i32 };
+                let event = if run.event == 0x16 { 0 } else { run.event };
+                let slot = hud.flow.overlays.records.slot(event, run.event_type);
+                let at = ssx3_save::BestsAt { event: run.event as u32, event_type: run.event_type, kind: run.kind };
+                let stats = r.tricks.run_stats();
+                career.submit_bests(&name, r.board.character, &stats, at, value, lower, slot);
+            }
         }
     }
     if let (Some(results), None, None) = (results, &ride.trick, &ride.challenge) {

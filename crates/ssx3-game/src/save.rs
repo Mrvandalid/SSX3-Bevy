@@ -367,6 +367,22 @@ impl Career {
     /// words (`0x1E1F00`) and, outside the rival challenges, the
     /// reminders of the back country's (`0x1E1598`); `draw` is
     /// `rand_clock`.
+    /// `score_submit`'s World Circuit part (`0x154B28`) for the career's
+    /// profile: `score_update_bests_wc` (the bests from the run's
+    /// statistics), then `score_update_bests` with the run's value as a
+    /// time (`lower`: a race's or time challenge's whole seconds) or a
+    /// score, then `charsave_set_best` for the event's result record
+    /// (`slot`). Whether that best was kept (the Score's `+0x10`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_bests(&mut self, name: &str, character: usize, stats: &ssx3_ride::trick::RunStats, at: ssx3_save::BestsAt, value: i32, lower: bool, slot: usize) -> bool {
+        let c = character.min(9);
+        let Some(p) = self.profile(name) else { return false };
+        p.update_bests(c, stats, at, -1, -1);
+        let (score, time) = if lower { (-1, value) } else { (value, -1) };
+        p.update_bests(c, stats, at, score, time);
+        p.set_best(c, slot, at.event_type, value as u32)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn event_finished(&mut self, name: &str, character: usize, event: u8, event_type: u8, place: usize, result: i32, draw: &mut dyn FnMut() -> u32) -> Option<u8> {
         let c = character.min(9);

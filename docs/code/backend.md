@@ -162,6 +162,8 @@ Three banks at `0x4A66A8` (profile 0, profile 1, and a third used for the other 
 
 The other two bests are the fastest race time and `+0x18`.
 
+Read in full 2026-10-14 (ported: `ssx3_save::Profile::update_bests`, `Career::submit_bests`, from the finish's step in `ssx3-game`'s `hud.rs`). Only in World Circuit (`0x52FFF9` 0) and for a profile below 3; the record is `0x4A66A8` + profile × 0x9B50 + character × 0xF88; the event noted is the event record's id (`0x43D550` + `0x52FFF0` × 100; 0x16 as 0). The ten slots at `+0xDE4` + i × 8 (value, event), each taken when the held value is at or below the new (signed `slt`): 0 knockdowns `+0x2C` (level 3), 1 Ubers `+0x18`, 2 the high-level Ubers `+0x1C` (level 5), 3 Uber grinds `+0x20` (level 4), 4 the best combo `+0x88` (level 7), 5 the longest stall `+0x5C`, 6 the longest rail `+0x58`, 7 the longest air `+0x50` (the floats + 0.5 truncated; levels 1, 0, 2); 8 the time (the 4th argument: above 0, the set-up's type `0x52FFFA` 0, and none held or at or under it); 9 the score (the 3rd: above 0, in types 1–3 or kind `0x52FFF8` 6; level 6 by score ÷ 100). In free ride (type 12) the loop starts at 8. Then `+0xE34` = the best combo when at or above it. `score_best_level` compares the full value with the shorts (3 at the third, else the highest of the first two met + 1, else 0) and keeps the larger at `+0xBB8` + slot (signed byte). `score_submit` runs `score_update_bests_wc` (`−1`, `−1`) first and then `score_update_bests` with its value as the time (kinds 0, 5: whole seconds) or the score. `charsave_set_best` (`0x1524D0`): with a result record and a value not 0, the record's `+4` takes it when 0 or beaten (lower in types 0, 4 and 6–8, higher in the others, unsigned); it returns 1 then, which `score_submit` keeps at the Score's `+0x10` + profile × 4.
+
 **The run's statistics** (read 2026-10-11, in part). The block is the trick object's `+0xFC`–`+0x1A7` (0xAC bytes; cleared with `+0x18C` = −1 by `0x1175B8` as each rider is set up, `0x12B180`), copied by `score_submit`; FELoad's `100QPStat` shows seven of them ([gameflow.md](gameflow.md), *The loading screens*). By the block's offset (the trick object's less 0xFC):
 
 | Block | Trick | What | Written by |
@@ -185,7 +187,7 @@ The other two bests are the fastest race time and `+0x18`.
 | `+0x90`, `+0x94` | `+0x18C`, `+0x190` | the best sequence's points and its descriptor | `trick_sequence_end` |
 | `+0x9C`–`+0xA4` | `+0x198`–`+0x1A0` | the run's score; the bonuses; the points lost to crashes | above, [tricks.md](tricks.md) |
 
-`trick_sequence_end` adds to them only with points (`trick_points_so_far` > 0) and not once the race is over. Ported (`ssx3_ride::trick::RunStats`, `Tricks::run_stats`): the seven `100QPStat` shows; `ssx3-game`'s `save.rs` keeps them as the player's finish submits them (`Career::run_stats`).
+`trick_sequence_end` adds to them only with points (`trick_points_so_far` > 0) and not once the race is over. Ported (`ssx3_ride::trick::RunStats`, `Tricks::run_stats`): the seven `100QPStat` shows, and since 2026-10-14 the bests' (`+0x1C` from `trick_end`'s `+0x58`: an Uber ended at `Rider+0x2F4` 6 or more; `+0x50`–`+0x5C`; `trick_end`'s `+0x48`, the longest held); `ssx3-game`'s `save.rs` keeps them as the player's finish submits them (`Career::run_stats`).
 
 ## Money (Econ, id 11)
 
