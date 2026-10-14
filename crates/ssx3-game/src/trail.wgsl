@@ -130,39 +130,31 @@ fn face_drawn(in: Out, sample: u32) -> bool {
 #endif
 }
 
-// A triangle's place as a depth (exact in an f32 below 2^24).
-fn order(triangle: u32) -> f32 {
-    return f32(triangle + 1u) * exp2(-24.0);
+// A triangle's place in two halves of 11 bits (exact in f16 and through
+// the blend's products by 0 and 1).
+fn place(triangle: u32) -> vec2<f32> {
+    return vec2<f32>(f32(triangle >> 11u), f32(triangle & 0x7FFu));
 }
 
 #ifdef ORDER
-#ifdef MULTISAMPLED
-@group(3) @binding(0) var scene_depth: texture_depth_multisampled_2d;
-#else
-@group(3) @binding(0) var scene_depth: texture_depth_2d;
-#endif
-
-// The first of the fixup layer's triangles at each sample whose alpha
-// (texel × vertex) of 0x80 or more marks the frame's alpha for those after
-// it: kept by the depth test (LESS) of its place, among those passing the
-// scene's depth test (GEQUAL) where no face drew.
+// The fixup layer's triangles in turn as the GS takes them: each tested
+// GEQUAL against the depth the scene and its earlier triangles wrote (a
+// copy of the view's, written here), where no face drew; the first whose
+// alpha (texel × vertex) of 0x80 or more marks the frame's alpha for those
+// after it (DATE) is kept by the blend (src × (1 − Ad) + dst × Ad, Ad 1
+// once marked), its place in r and g.
 @fragment
-fn fixup_order(in: Out, @builtin(sample_index) sample: u32) -> @builtin(frag_depth) f32 {
-#ifdef MULTISAMPLED
-    let scene = textureLoad(scene_depth, vec2<i32>(in.position.xy), i32(sample));
-#else
-    let scene = textureLoad(scene_depth, vec2<i32>(in.position.xy), 0);
-#endif
-    if (in.past_far > 0.0 || face_drawn(in, sample) || in.position.z < scene || modulate(in).a < 1.0) {
+fn fixup_order(in: Out, @builtin(sample_index) sample: u32) -> @location(0) vec4<f32> {
+    if (in.past_far > 0.0 || face_drawn(in, sample)) {
         discard;
     }
-    return order(in.triangle);
+    return vec4<f32>(place(in.triangle), 0.0, select(0.0, 1.0, modulate(in).a >= 1.0));
 }
 #else
 #ifdef MULTISAMPLED
-@group(3) @binding(0) var first_mark: texture_depth_multisampled_2d;
+@group(3) @binding(0) var first_mark: texture_multisampled_2d<f32>;
 #else
-@group(3) @binding(0) var first_mark: texture_depth_2d;
+@group(3) @binding(0) var first_mark: texture_2d<f32>;
 #endif
 
 // The footprint where no face drew (DATE, DATM 0) nor an earlier triangle
@@ -174,7 +166,9 @@ fn fixup(in: Out, @builtin(sample_index) sample: u32) -> @location(0) vec4<f32> 
 #else
     let first = textureLoad(first_mark, vec2<i32>(in.position.xy), 0);
 #endif
-    if (in.past_far > 0.0 || face_drawn(in, sample) || order(in.triangle) > first) {
+    let here = place(in.triangle);
+    let after = here.x > first.x || (here.x == first.x && here.y > first.y);
+    if (in.past_far > 0.0 || face_drawn(in, sample) || (first.a > 0.5 && after)) {
         discard;
     }
     return modulate(in);

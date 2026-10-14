@@ -90,7 +90,7 @@ The fifth game-flow round (2026-10-14): the trick messages the riding step posts
 | Rendering, open points | 0 | 0 | 0 | 5 | (The view box through the clip matrix's inverse, the instances drawn by their objects (moving bounds, no walk of the cell), the light points after the farthest flag-8 models, the camera triggers under the shared roots: ported) |
 | The cables | 0 | 0 | 0 | 1 | (Ported; retired) |
 | Models' environment maps | 1 | 0 | 0 | 1 | A target in the GS's values. (The writers of `+0x60` traced: the disc's box stays, ported; the PCSX2 read dropped) |
-| Board trails | 1 | 0 | 0 | 3 | The fix-up layer's first mark against its own depth writes. (The tick's own pose: ported with the riding's pose fix) |
+| Board trails | 0 | 0 | 0 | 4 | (The fix-up layer's triangles against the depth its earlier ones wrote: ported; the tick's own pose: ported with the riding's pose fix) |
 | Sparkles | 0 | 1 | 0 | 1 | |
 | Screen and world effects | 1 | 4 | 0 | 13 | A flake behind the eye or past the GS's 12.4 range. (The tick's own pose: ported; `+0x884` is the hide before a rider's deletion, no appear delay: d) |
 | The plants' sway | 0 | 0 | 1 | 0 | (The frames since boot: no one state stands for them) |
