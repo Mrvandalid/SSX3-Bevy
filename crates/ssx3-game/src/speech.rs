@@ -121,16 +121,21 @@ impl Deck {
         }
     }
 
-    /// The time left (ms) of everything queued.
-    fn time_queued(&self) -> f32 {
-        self.queue.iter().enumerate().map(|(k, s)| (s.frames as f64 - if k == 0 { self.pos } else { 0.0 }) as f32 / s.rate as f32 * 1000.0).sum()
+    /// What the game asks of the stream: its requests (the segments
+    /// queued), whether the front one sounds (its voice in its format: not
+    /// while it waits for the next pass to restart the voice) and its time
+    /// left (`sstream_request_status`: its samples left × 1000 / its rate,
+    /// truncated), 0 when it doesn't sound.
+    fn state(&self) -> StreamState {
+        let front = self.queue.front();
+        let playing = front.is_some_and(|s| self.format == Some(s.format()));
+        let left_ms = match front {
+            Some(s) if playing && s.rate > 0 => ((s.frames as f64 - self.pos).max(0.0) as u64 * 1000 / u64::from(s.rate)) as f32,
+            _ => 0.0,
+        };
+        StreamState { queued: front.is_some(), requests: self.queue.len(), playing, left_ms, speaker: front.map(|s| s.speaker) }
     }
 
-    /// What the game asks of the stream.
-    fn state(&self) -> StreamState {
-        let queued = !self.queue.is_empty();
-        StreamState { queued, playing: queued, left_ms: self.time_queued(), speaker: self.queue.front().map(|s| s.speaker) }
-    }
 
     /// `speech_stop` (`0x2B0ED8` → the stream stopped): everything dropped.
     fn stop(&mut self) {

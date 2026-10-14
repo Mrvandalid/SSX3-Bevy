@@ -322,7 +322,13 @@ impl Default for Dj {
 pub struct StreamState {
     /// Something is queued (the stream's state isn't 0).
     pub queued: bool,
-    /// It is sounding, with this much left of all it holds (ms).
+    /// Its requests (`streams_queued_count` `0x2AAB30`: the segments
+    /// queued, the one sounding among them; 0 taken as 1 when `queued`).
+    pub requests: usize,
+    /// It is sounding (`streams_is_playing` `0x2AAD50`), with this much
+    /// left of the request sounding (`stream_ms_left` `0x2A9E30`: the
+    /// current request's in state 2, its samples left × 1000 / its rate,
+    /// `sstream_request_status` `0x3B7790`; 0 otherwise).
     pub playing: bool,
     pub left_ms: f32,
     /// The speaker of the segment sounding (its voice's `+0x80`).
@@ -331,9 +337,10 @@ pub struct StreamState {
 
 impl StreamState {
     /// `speech_channel_idle` (`0x2AFFB8`, and `speech_channel_free`): nothing
-    /// queued, or sounding with less than half a second left.
+    /// queued, or one request alone, sounding with less than half a second
+    /// left (its ms truncated to an int).
     pub fn idle(&self) -> bool {
-        !self.queued || (self.playing && self.left_ms < IDLE_LEFT_MS)
+        !self.queued || (self.requests <= 1 && self.playing && ((self.left_ms as i32) as f32) < IDLE_LEFT_MS)
     }
 }
 
@@ -1397,6 +1404,19 @@ impl Speech {
 mod tests {
     use super::*;
 
+    /// `speech_channel_idle`: one request alone sounding under half a
+    /// second (its ms truncated); two queued never.
+    #[test]
+    fn the_channel_is_idle_on_its_last_request() {
+        let one = StreamState { queued: true, requests: 1, playing: true, left_ms: 499.9, speaker: None };
+        assert!(one.idle());
+        assert!(!StreamState { left_ms: 500.0, ..one }.idle());
+        assert!(!StreamState { requests: 2, left_ms: 100.0, ..one }.idle());
+        assert!(!StreamState { playing: false, left_ms: 0.0, ..one }.idle());
+        assert!(StreamState::default().idle());
+    }
+
+
     #[test]
     fn categories_by_name() {
         assert_eq!(category_by_name("DJ_Event_Intro_eng", true), cat::DJ);
@@ -1655,7 +1675,8 @@ mod tests {
         assert!(said(&mut s).is_empty());
         s.fe_rider_line(3, false, 1, &idle, 10);
         assert_eq!(said(&mut s), [format!("0x20bc [{}]", speaker_code(3, 0))]);
-        let busy = StreamState { queued: true, playing: true, left_ms: 2000.0, speaker: Some(3) };
+        let busy = StreamState { queued: true, requests: 1, playing: true, left_ms: 2000.0, speaker: Some(3) };
+
         s.fe_rider_line(3, true, 0, &busy, 10);
         assert!(said(&mut s).is_empty());
         s.fe_rider_line(3, true, 0, &idle, 10);
