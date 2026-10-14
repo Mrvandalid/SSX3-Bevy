@@ -498,6 +498,7 @@ fn tick(
     mut next: ResMut<NextState<crate::mode::AppState>>,
     mut career: ResMut<crate::save::Career>,
     mut fe_music: Option<ResMut<crate::race_music::FeMusic>>,
+    mut position: ResMut<crate::screen::Position>,
 ) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
@@ -730,9 +731,11 @@ fn tick(
                     career.card_job(&fe.strings, &job);
                     career_views(fe, &career);
                 }
-                // The screen position: kept in the options block (the
-                // picture isn't moved: no CRT's overscan to correct).
+                // The screen position given the graphics manager (the
+                // picture moved, `crate::screen::Position`), kept in the
+                // options block when the popup keeps it.
                 Request::ScreenPosition { x, y, kept } => {
+                    position.set_if_neq(crate::screen::Position { x, y });
                     if kept {
                         career.screen_pos = (x, y);
                     }

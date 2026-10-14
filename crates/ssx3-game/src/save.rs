@@ -111,8 +111,8 @@ pub struct Career {
     /// cheat character select set it: 0 the character's own.
     pub cheat_character: u32,
     /// The screen position: the options block's bytes 6 (x) and 5 (y),
-    /// which the options' screen position popup sets (not applied to the
-    /// picture: `docs/deviations.md`).
+    /// which the options' screen position popup sets (the picture moved by
+    /// them: `crate::screen::Position`).
     pub screen_pos: (i8, i8),
     /// The rest of the live options block (`0x535298`, 0x288 bytes) as the
     /// global save takes it whole (`save_settings_build`): the word and the

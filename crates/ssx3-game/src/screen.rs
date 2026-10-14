@@ -166,6 +166,45 @@ impl Screen {
     }
 }
 
+/// The graphics manager's screen position (`+0x64`, `0x393B08`: its first
+/// two words, x and y, as floats), which the frame swap (`gfx_frame_swap`,
+/// `0x382630`) puts in the GS's DISPLAY1: DX = 8x + 666 of the display's
+/// 2560 clocks, DY = 75 − 2y of its 512 lines (the PAL branch; the 480p
+/// one, `+0x5A4C`, isn't the port's). So the TV shows the picture moved by
+/// x/320 of its width to the right and y/256 of its height up, the edges
+/// it leaves black and what passes them cut off.
+///
+/// Set from the options block's bytes 6 and 5 by `game_screen_apply`
+/// (`0x228C50`: the boot, the settings' load, the game options' refill:
+/// whenever [`crate::save::Career::screen_pos`] changes here), and live by
+/// the screen position popup as it moves and when it's dropped
+/// (`fe_screenpos_update`, `fe_optgame_child_news`).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct Position {
+    pub x: i8,
+    pub y: i8,
+}
+
+impl Position {
+    /// The picture's shift on a display, as shares of its width (right)
+    /// and height (up): the frame's 512 lines over the part the display
+    /// shows (mode 1's band zoomed as the set zooms the signal).
+    pub fn shift(&self, display: &Display) -> Vec2 {
+        Vec2::new(f32::from(self.x) * 8.0 / 2560.0, f32::from(self.y) * 2.0 / 512.0 / display.height)
+    }
+}
+
+/// The screen position follows the options block's (`game_screen_apply`)
+/// whenever that changes.
+fn follow_screen_pos(career: Option<Res<crate::save::Career>>, mut kept: Local<Option<(i8, i8)>>, mut position: ResMut<Position>) {
+    let Some(career) = career else { return };
+    if *kept != Some(career.screen_pos) {
+        *kept = Some(career.screen_pos);
+        let (x, y) = career.screen_pos;
+        position.set_if_neq(Position { x, y });
+    }
+}
+
 /// The renderer's screen window now: the screen mode's (the options word's,
 /// or 0 while a cinematic's movie plays, `nis_video_play`) as far into the
 /// letterbox as it is.
@@ -282,8 +321,9 @@ pub struct ScreenPlugin;
 impl Plugin for ScreenPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Screen>()
+            .init_resource::<Position>()
             .add_systems(Startup, spawn_mask)
-            .add_systems(RunFixedMainLoop, update_screen.in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop).before(crate::present::update_frame))
+            .add_systems(RunFixedMainLoop, (follow_screen_pos, update_screen).in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop).before(crate::present::update_frame))
             .add_systems(PostUpdate, place_mask.before(bevy::transform::TransformSystems::Propagate));
     }
 }

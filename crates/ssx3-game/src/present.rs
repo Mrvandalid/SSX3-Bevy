@@ -75,11 +75,16 @@ pub struct Frame {
     pub kept: Option<Handle<Image>>,
     /// The target's pixels' shape as shown (width over height).
     pub pixel_aspect: f32,
+    /// The screen position's shift of the picture on the display, shares
+    /// of its width (right) and height (up) ([`crate::screen::Position`]):
+    /// while it isn't 0 the picture is drawn into an image even at 1.0 and
+    /// shown moved, the screen's mask cutting what leaves the display.
+    pub shift: Vec2,
 }
 
 impl Default for Frame {
     fn default() -> Frame {
-        Frame { size: UVec2::ONE, at: UVec2::ZERO, rect: UVec2::ONE, shown_at: UVec2::ZERO, shown: UVec2::ONE, image: None, nearest: false, kept: None, pixel_aspect: 1.0 }
+        Frame { size: UVec2::ONE, at: UVec2::ZERO, rect: UVec2::ONE, shown_at: UVec2::ZERO, shown: UVec2::ONE, image: None, nearest: false, kept: None, pixel_aspect: 1.0, shift: Vec2::ZERO }
     }
 }
 
@@ -163,7 +168,7 @@ pub fn update_frame(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut images: ResMut<Assets<Image>>,
     mut frame: ResMut<Frame>,
-    (stream, mut hold): (Option<Res<crate::stream::WorldStream>>, Local<Hold>),
+    (stream, mut hold, position): (Option<Res<crate::stream::WorldStream>>, Local<Hold>, Res<crate::screen::Position>),
 ) {
     let Ok(window) = windows.single() else { return };
     let size = window.physical_size().max(UVec2::ONE);
@@ -173,6 +178,7 @@ pub fn update_frame(
     let ((shown_at, shown), height) = if on_display { (screen.display.rect(size), screen.display.height) } else { ((UVec2::ZERO, size), 1.0) };
     let scale = settings.map(|s| s.effective().render_scale).unwrap_or_default();
     let undrawn = on_display && stream.is_some_and(|s| s.undrawn);
+    let shift = if on_display { position.shift(&screen.display) } else { Vec2::ZERO };
     let mut next = match (&*hold, undrawn) {
         // Held: the kept frame shown, the cameras on the spare.
         (Hold::Kept(kept, spare), true) => {
@@ -183,11 +189,11 @@ pub fn update_frame(
             Frame { image: Some(spare), kept: kept.image.clone(), ..(**kept).clone() }
         }
         _ => {
-            // At 1.0 a held frame is drawn into an image of the display's
-            // size in the window.
-            let picture = picture_size(scale, shown, height).or_else(|| undrawn.then_some(shown.max(UVec2::ONE)));
+            // At 1.0 a held or moved frame is drawn into an image of the
+            // display's size in the window.
+            let picture = picture_size(scale, shown, height).or_else(|| (undrawn || shift != Vec2::ZERO).then_some(shown.max(UVec2::ONE)));
             match picture {
-                None => Frame { size, at: shown_at, rect: shown, shown_at, shown, image: None, nearest: false, kept: None, pixel_aspect: 1.0 },
+                None => Frame { size, at: shown_at, rect: shown, shown_at, shown, image: None, nearest: false, kept: None, pixel_aspect: 1.0, shift },
                 Some(p) => {
                     let nearest = scale == RenderScale::Authentic;
                     let image = match &frame.image {
@@ -195,7 +201,7 @@ pub fn update_frame(
                         _ => target_image(&mut images, p, nearest),
                     };
                     let shape = |v: UVec2| v.x.max(1) as f32 / v.y.max(1) as f32;
-                    Frame { size: p, at: UVec2::ZERO, rect: p, shown_at, shown, image: Some(image), nearest, kept: None, pixel_aspect: shape(shown) / shape(p) }
+                    Frame { size: p, at: UVec2::ZERO, rect: p, shown_at, shown, image: Some(image), nearest, kept: None, pixel_aspect: shape(shown) / shape(p), shift }
                 }
             }
         }
@@ -304,7 +310,8 @@ fn present(
             m.texture = Some(image.clone());
         }
         let (at, shown) = (frame.shown_at.as_vec2(), frame.shown.as_vec2());
-        let centre = Vec3::new(at.x + shown.x * 0.5 - size.x as f32 * 0.5, size.y as f32 * 0.5 - (at.y + shown.y * 0.5), 0.0);
+        let moved = frame.shift * shown;
+        let centre = Vec3::new(at.x + shown.x * 0.5 - size.x as f32 * 0.5 + moved.x, size.y as f32 * 0.5 - (at.y + shown.y * 0.5) + moved.y, 0.0);
         let want = Transform::from_translation(centre).with_scale(shown.extend(1.0));
         if *t != want {
             *t = want;
