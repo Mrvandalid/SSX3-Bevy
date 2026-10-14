@@ -1291,7 +1291,8 @@ impl Brain {
     /// tumbling (mode 2), clears in the air (1), and otherwise counts while
     /// 10 m or more from its path (`+0x4C8`), clearing nearer; in the air a
     /// flight past 30 s on the predictor's clock presses `ResetPath` at
-    /// once; else past 222 ticks, not crashed and with no rival, it does.
+    /// once; else past 222 ticks it does: in the crash state (8) whatever
+    /// the rival, elsewhere with no rival (`+0xE70` < 0).
     /// (The facing counter `+0xE78` acts only on a rail, mode 4, which
     /// neither state reaches.)
     pub fn wants_reset(&mut self, board: &Board) -> bool {
@@ -1306,7 +1307,9 @@ impl Brain {
             }
             _ => self.off_count = if self.lateral >= 1000.0 { self.off_count + 1 } else { 0 },
         }
-        self.off_count > 222 && board.crash.is_none() && self.rival.is_none()
+        // Past 222: in the crash state (8) at once, elsewhere only with no
+        // rival (`+0xE70` < 0).
+        self.off_count > 222 && (board.crash.is_some() || self.rival.is_none())
     }
 
     /// `0x10C0A8`: tuck, fully below 30 km/h, else at 0.97 (none with skill
