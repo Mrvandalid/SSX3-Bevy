@@ -77,7 +77,7 @@ Read already in [ui.md](ui.md) (*The rewards' list*): `ov_rewards_setup` `0x1FF5
 - [ui.md](ui.md)'s rows `0x1E5BC8`–`0x1E6688` (skim), `0x1E8968`–`0x1E8F18` (skim) and `0x1FF5D8`–`0x1FFFC0` (skim) contradict the readings in [events.md](events.md), [challenges.md](challenges.md) and its own *The rewards' list*; the code map took the rows.
 - [multiplayer.md](multiplayer.md): `ov_mpstandings_setup` is fully read now: its fill (`0x1E9008`) is empty.
 - [ui.md](ui.md)'s id table gives 18 and 19 as "save the replay"; 19 saves the settings and records (`title_Save Records`, the save job of kind 2), opened by the top times' Save Records.
-- `ssx3_hud::overlay` calls `0x1FD368` the rival challenge screen's start; it is its transition in (`+0x3C`, filled on the first call).
+- `0x1FD368` is the rival challenge screen's transition in (`+0x3C`, filled on the first call), not its start; `ssx3_hud::overlay` runs it so since 2026-10-14.
 
 ## For the port
 

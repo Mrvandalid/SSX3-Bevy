@@ -371,7 +371,7 @@ enum Kind {
     /// Before a race (8, `40race_pre`, vtable `0x472490`).
     PreRace,
     /// Before a challenge (0x14, `68rival_pre`, vtable `0x472208`:
-    /// `ov_rival_pre_setup` `0x1FD2B0`, its start `0x1FD368`, events
+    /// `ov_rival_pre_setup` `0x1FD2B0`, its transition in `0x1FD368`, events
     /// `0x1FDBD0`, answers `0x1FDBC0`).
     RivalPre,
     /// Before a Multiplayer trick event (21, `50multifs_pre`).
@@ -2017,6 +2017,15 @@ impl Overlays {
             }
             return false;
         }
+        // `ov_rivalpre_transition_in` (`0x1FD368`), entering anew: the
+        // challenge's texts (its `name` first set to the player's record's
+        // name, which the wrapped line then replaces). Never done.
+        if let Kind::RivalPre = s.kind {
+            if s.again {
+                self.rival_pre_texts(ctx, s);
+            }
+            return false;
+        }
         if let Kind::Standings(st) = &mut s.kind {
             if std::mem::take(&mut st.fill) {
                 self.standings_fill(ctx, s);
@@ -2101,10 +2110,6 @@ impl Overlays {
             && let (Kind::RewardList(Some(r)), Some(screen)) = (&s.kind, s.screens.get_mut(s.main))
         {
             r.fill(screen, 0);
-        }
-        // `0x1FD368`: the challenge's texts.
-        if let Kind::RivalPre = s.kind {
-            self.rival_pre_start(ctx, s);
         }
         // `0x2085A0`: after the base's, the map's start (`0x200B08`): the
         // level shown, its menu the only one active.
@@ -2437,7 +2442,7 @@ impl Overlays {
         }
     }
 
-    /// The challenge's screen's start (`0x1FD368`), by the type: `title2`
+    /// The challenge's screen's transition in (`0x1FD368`), by the type: `title2`
     /// the event's name with `%s - %s` and `kT_cmnRaceCaps` (4), `%s - Jam`
     /// (5) or the peak challenge's name (6–11, `peak_challenge_name`);
     /// `title1` `kT_TITLERivalChallenge`; `name` wrapped, the rival's first
@@ -2458,7 +2463,7 @@ impl Overlays {
     /// `kT_OVRCMNScoreToBeatColon` and the target (`+0x7C`),
     /// `kT_HELPMakeWayDnSlope`, and `kT_HELPBeatPostedScore` or
     /// `…ScorePass` the same way.
-    fn rival_pre_start(&mut self, ctx: &Ctx, s: &mut State) {
+    fn rival_pre_texts(&mut self, ctx: &Ctx, s: &mut State) {
         if s.screens.is_empty() {
             return;
         }
