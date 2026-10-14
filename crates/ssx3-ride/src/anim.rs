@@ -1517,6 +1517,8 @@ impl Anim {
 /// channels, its translation scaled by the record's fourth vector).
 pub struct Library {
     data: Vec<u8>,
+    /// The bank's header and clips, parsed once.
+    head: afl::Head,
     rest: Vec3,
     mirror: (usize, Vec3),
     /// The skeleton every rider shares (`crate::pose`), for the body's
@@ -1537,11 +1539,11 @@ impl Library {
         });
         let bones = skeleton.and_then(|b| mpf::parse(b).ok()).and_then(|m| m.into_iter().find(|m| m.file_id == 0 && !m.bones.is_empty())).map(|m| m.bones);
         let model = bones.as_deref().zip(binding_bones.as_deref()).and_then(|(b, d)| crate::model::Model::new(b, d));
-        let skeleton = {
+        let (skeleton, head) = {
             let bank = afl::parse(&afl_data).ok()?;
-            bones.map(|b| crate::pose::Skeleton::new(b, binding_bones.as_deref(), Some(&bank)))
+            (bones.map(|b| crate::pose::Skeleton::new(b, binding_bones.as_deref(), Some(&bank))), bank.head())
         };
-        Some(Library { data: afl_data, rest, mirror, skeleton, model })
+        Some(Library { data: afl_data, head, rest, mirror, skeleton, model })
     }
 
     /// From the extracted `DATA/CHAR` folder: the bank, the board's
@@ -1676,7 +1678,7 @@ impl Library {
     }
 
     pub fn bank(&self) -> afl::Bank<'_> {
-        afl::parse(&self.data).expect("checked in Library::new")
+        afl::Bank::with_head(&self.data, &self.head)
     }
 
     /// `board_rootg`'s place in one clip at `frame`.

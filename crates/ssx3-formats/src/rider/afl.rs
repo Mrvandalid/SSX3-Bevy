@@ -44,12 +44,35 @@ impl Marker {
     }
 }
 
+#[derive(Clone)]
 pub struct Bank<'a> {
     data: &'a [u8],
     pointers: usize,
     markers: usize,
     curves: usize,
-    pub clips: Vec<Clip>,
+    pub clips: std::sync::Arc<[Clip]>,
+}
+
+/// A parsed bank's header and clip records, to bind to its data again
+/// without parsing it ([`Bank::head`], [`Bank::with_head`]).
+#[derive(Clone, Debug)]
+pub struct Head {
+    pointers: usize,
+    markers: usize,
+    curves: usize,
+    clips: std::sync::Arc<[Clip]>,
+}
+
+impl<'a> Bank<'a> {
+    /// Its header and clips.
+    pub fn head(&self) -> Head {
+        Head { pointers: self.pointers, markers: self.markers, curves: self.curves, clips: self.clips.clone() }
+    }
+
+    /// The bank `head` was taken from, bound to its `data` again.
+    pub fn with_head(data: &'a [u8], head: &Head) -> Self {
+        Bank { data, pointers: head.pointers, markers: head.markers, curves: head.curves, clips: head.clips.clone() }
+    }
 }
 
 pub fn parse(data: &[u8]) -> Result<Bank<'_>> {
@@ -74,7 +97,7 @@ pub fn parse(data: &[u8]) -> Result<Bank<'_>> {
         let marker_count = r.u16_le()?;
         clips.push(Clip { hash, first_pointer, channels, segments, frames, segment_frames, first_marker, marker_count });
     }
-    Ok(Bank { data, pointers, markers, curves, clips })
+    Ok(Bank { data, pointers, markers, curves, clips: clips.into() })
 }
 
 impl Bank<'_> {
