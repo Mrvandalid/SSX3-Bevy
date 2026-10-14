@@ -412,16 +412,17 @@ fn trick_info(info: &mut ssx3_hud::overlay::RaceInfo, e: &ssx3_ride::event::Tric
 }
 
 /// What the HUD reads of a trick event (a points event): your banked
-/// score, the results and the order, your slot (0) and your character's
-/// name (`charDB`'s full name, whose first three letters the board draws:
-/// every one begins with the first name kept here). The view's bonus is the
+/// score, the results and the order, your slot (0) and your name as
+/// `rider_character_record` (`0x14EE58`) gives it: an override seat's own
+/// (10–29, `0x43F638`), else its character's (`charDB`'s, whose first three
+/// letters the board draws). The view's bonus is the
 /// first run's in heat 2 only, which Quick Play never runs: 0.
 fn points_now(ride: &crate::ride::Ride, characters: &[String]) -> Option<ssx3_hud::Points> {
     let e = &ride.trick.as_ref()?.event;
     let you = ride.race.racers.first()?;
     let n = e.slots();
     let bonus = if e.heat == 2 { e.rows[0][0] } else { 0 };
-    Some(ssx3_hud::Points { score: you.tricks.score, bonus, results: e.results[..n].to_vec(), order: e.order[..n].to_vec(), slot: 0, name: characters.get(you.board.character).cloned().unwrap_or_default() })
+    Some(ssx3_hud::Points { score: you.tricks.score, bonus, results: e.results[..n].to_vec(), order: e.order[..n].to_vec(), slot: 0, name: ssx3_hud::overlay::first_name(characters, you.board.character, e.overrides[0]) })
 }
 
 /// The `GameModeMan`'s `+0x7C` when its `+0x8C` is set: a points
