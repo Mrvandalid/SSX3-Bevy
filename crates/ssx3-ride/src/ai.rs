@@ -221,6 +221,18 @@ enum Strategy {
 }
 
 /// An angle wrapped to ±π.
+/// An angle wrapped to [−π, π) as the strategies take it in the EE's
+/// arithmetic: a − ⌊a × 0.15915494 + 0.5⌋ × 6.2831855 (`mul.s`, `add.s`,
+/// `cvt.w.s` less 1 when that rounded up, `mul.s`, `sub.s`; `gp−0x7FA8`,
+/// `gp−0x7FA4`).
+fn wrap_ee(a: f32) -> f32 {
+    use crate::fpu::{fadd, fsub, mul};
+    let x = fadd(mul(a, 0.159_154_94), 0.5);
+    let k = x as i32 as f32;
+    let k = if x < k { fsub(k, 1.0) } else { k };
+    fsub(a, mul(k, std::f32::consts::TAU))
+}
+
 fn wrap(a: f32) -> f32 {
     a - ((a / std::f32::consts::TAU) + 0.5).floor() * std::f32::consts::TAU
 }
@@ -1221,18 +1233,26 @@ impl Brain {
     fn rival_strategy(&mut self, paths: &[AiPath], board: &Board, around: &Around, input: &mut Input) {
         let Some((i, revenge)) = self.rival else { return };
         let Some(r) = around.riders.get(i).copied().flatten() else { return };
-        let speed = board.speed();
-        let theirs = r.vel.length();
-        // Against the path's direction at the rider (`+0x4CC`).
-        let off = wrap(bearing(r.pos - board.pos) - bearing(self.target - self.nearest));
-        let dist = r.pos.distance(board.pos);
+        // The speeds by the VU0 (`vsqrt` of the velocities' dot).
+        let (speed, theirs) = (crate::fpu::vlen(board.vel), crate::fpu::vlen(r.vel));
+        // The rival's row (`Rider+0x00`, 0x24 bytes a rider): its bearing
+        // (`+0x0C`) against the path's direction (`+0x4CC`), wrapped by
+        // `mul.s`/`cvt.w.s`/`sub.s` (`0x100FD8`–`0x101074`), and its
+        // distance (`+0x08`), as `riders_rows_tick` left them (every sixth
+        // tick); without rows, from the riders' places now.
+        let (off, dist) = match around.rows {
+            Some(rows) => (wrap_ee(crate::fpu::fsub(rows[i].bearing, self.path_angle())), rows[i].distance),
+            None => (wrap(bearing(r.pos - board.pos) - bearing(self.target - self.nearest)), r.pos.distance(board.pos)),
+        };
         let aim = self.aim(board);
+        // The quarter turn a float over π/2 (`gp−0x7FA0`, `gp−0x7FB4`).
+        const QUARTER: f32 = 1.570_796_5;
         if !revenge {
-            if off.abs() > std::f32::consts::FRAC_PI_2 {
+            if off.abs() > QUARTER {
                 input.steer = Self::steer(board, aim);
                 if speed < theirs { Self::hurry(input, speed) } else { self.tuck(input, speed) }
             } else {
-                let window = if dist == 0.0 { std::f32::consts::FRAC_PI_2 } else { crate::fpu::atan(crate::fpu::div(150.0, dist)) };
+                let window = if dist == 0.0 { std::f32::consts::FRAC_PI_2 } else { crate::fpu::atan(crate::fpu::fdiv(150.0, dist)) };
                 if off.abs() <= window && theirs < speed {
                     // Overtaking an AI rider: another path if they share it.
                     if !r.player {
@@ -1254,7 +1274,7 @@ impl Brain {
                 self.strategy = Strategy::Revenge;
             }
         } else {
-            if off.abs() > std::f32::consts::FRAC_PI_2 {
+            if off.abs() > QUARTER {
                 input.steer = Self::steer(board, aim);
                 if dist > 200.0 && theirs < speed {
                     input.brake = 1.0;

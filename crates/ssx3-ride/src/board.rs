@@ -3701,6 +3701,9 @@ impl Board {
                 // before this step's physics.
                 self.skate = None;
                 self.landing_clip = None;
+                // The prewind takes layer 2 from a turn round (0x15) still
+                // playing too: the states' holds go by the anim current.
+                self.turning = None;
                 self.lean.rest_anim();
                 self.lean.coast();
                 self.crouch.step();
@@ -3719,6 +3722,12 @@ impl Board {
                 } else {
                     crate::lean::AnimAim::Lean
                 };
+                // `state_ride_input` aims the lean (`rider_aim_lean`,
+                // `0x113E80`) before its anim part turns the stance round
+                // (`rider_switch_if_backwards` at `0x1318EC`), whose switch
+                // negates the target: the port turns round first, so the
+                // stick's aim is taken the other way round on that step.
+                let steer = if switched { -steer } else { steer };
                 self.lean.ride_aims(steer, crate::fpu::vlen(self.vel), charging, anim, self.surface);
                 // While the turn round plays: riding, the anim lean and the
                 // brake aim at 0 at 1/30 a step (after the state's aims);
@@ -3750,7 +3759,15 @@ impl Board {
                 let crouch = if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) };
                 let braking = self.brake.value != 0.0;
                 let brake = if charging { 0.0 } else { input.brake.clamp(0.0, 1.0) };
-                self.aim_crouch_at(crouch, brake, self.vel.dot(fwd) < 0.0, lean_before);
+                if switched {
+                    // `rider_aim_crouch` (`0x113F88`) also comes before the
+                    // switch: backwards then, the lean unswitched, its brake
+                    // target negated by the switch after.
+                    self.aim_crouch_at(crouch, brake, true, -lean_before);
+                    self.brake.target = -self.brake.target;
+                } else {
+                    self.aim_crouch_at(crouch, brake, self.vel.dot(fwd) < 0.0, lean_before);
+                }
                 if self.turning.is_some() && !charging {
                     self.brake.aim(0.0, 1.0 / 30.0);
                 }
