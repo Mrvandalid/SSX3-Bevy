@@ -376,7 +376,6 @@ impl Player for Out<'_, '_, '_> {
         }
         *self.next += 1;
         self.sequences.insert(*self.next, SeqPlaying { handle, spatial: Spatial::unattenuated(), volume: s.volume, at: Vec3::from(s.at), cat: s.cat, sent: -1, sent_azimuth: None, sent_pitch: ssx3_audio::snd::PITCH_UNSENT, stopped: false, view: s.view.min(1), _record: record });
-
         Some(*self.next)
     }
 

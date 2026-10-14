@@ -1190,7 +1190,6 @@ pub fn azimuth_int(radians: f32) -> i32 {
 /// sound object started (`voice_start` `0x2ACD08`), which its pause and
 /// resume walk; a crowd sequence's and a speech segment's (kinds 2 and 3)
 /// by a marker ([`Audio::claim_record`]).
-
 #[derive(Resource, Default)]
 pub struct VoiceRecords(Vec<Weak<VoiceCtrl>>);
 
@@ -1212,7 +1211,6 @@ impl VoiceRecords {
     }
 
     fn live(&mut self) -> impl Iterator<Item = Voice> + '_ {
-
         self.0.retain(|w| w.strong_count() > 0);
         self.0.iter().filter_map(Weak::upgrade).map(Voice).filter(Voice::playing)
     }
@@ -1772,7 +1770,6 @@ mod tests {
 
     #[test]
     fn the_pause_walks_the_records() {
-
         let pitch = |voice: &Voice| f32::from_bits(voice.0.pitch.load(Ordering::Relaxed));
         let mut records = VoiceRecords::default();
         let make = |level: i32| {

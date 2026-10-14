@@ -1416,7 +1416,6 @@ mod tests {
         assert!(StreamState::default().idle());
     }
 
-
     #[test]
     fn categories_by_name() {
         assert_eq!(category_by_name("DJ_Event_Intro_eng", true), cat::DJ);
@@ -1676,7 +1675,6 @@ mod tests {
         s.fe_rider_line(3, false, 1, &idle, 10);
         assert_eq!(said(&mut s), [format!("0x20bc [{}]", speaker_code(3, 0))]);
         let busy = StreamState { queued: true, requests: 1, playing: true, left_ms: 2000.0, speaker: Some(3) };
-
         s.fe_rider_line(3, true, 0, &busy, 10);
         assert!(said(&mut s).is_empty());
         s.fe_rider_line(3, true, 0, &idle, 10);

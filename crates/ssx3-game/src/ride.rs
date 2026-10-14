@@ -1492,7 +1492,6 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         ride.transition = Some(0.0);
         ride.cine.nis.fade = None;
     } else if let Some(t) = ride.transition.as_mut() {
-
         *t += 1.0 / 60.0;
         if *t >= TRANSITION.0 + TRANSITION.1 + TRANSITION.2 {
             ride.transition = None;

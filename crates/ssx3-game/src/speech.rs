@@ -136,7 +136,6 @@ impl Deck {
         StreamState { queued: front.is_some(), requests: self.queue.len(), playing, left_ms, speaker: front.map(|s| s.speaker) }
     }
 
-
     /// `speech_stop` (`0x2B0ED8` → the stream stopped): everything dropped.
     fn stop(&mut self) {
         self.queue.clear();
@@ -708,7 +707,6 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     let race_like = matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5);
     if ride.last.finished.contains(&0) && !you.dnf {
         let place = hud.as_ref().and_then(|h| h.flow.overlays.info.places.first().copied()).map_or(9, |p| p as i32);
-
         if race_like || !ride.heats_to_go() {
             // In the rival challenges, a timer for the rider's place line.
             if sp.pa_finish_line(&speaker(0), place, setup.event_type, now) {
@@ -1095,7 +1093,6 @@ mod tests {
 
     fn seg(frames: usize, rate: u32) -> Queued {
         Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0, _record: None }
-
     }
 
     /// A line in another format waits for the next service pass after the
