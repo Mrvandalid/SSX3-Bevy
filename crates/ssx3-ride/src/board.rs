@@ -2666,18 +2666,40 @@ impl Board {
     /// forward (2xy − 2zw, 1 − 2z² − 2x², 2yz + 2xw), up (2zx + 2yw,
     /// 2yz − 2xw, 1 − 2x² − 2y²), each product of 2q's lanes.
     pub fn sync_frame(&mut self, q: Quat) {
-        use crate::fpu::{add, mul, sub};
-        let v = Vec4::from(q);
-        let d = add(add(add(mul(v.x, v.x), mul(v.y, v.y)), mul(v.z, v.z)), mul(v.w, v.w));
-        let k = crate::fpu::vrsqrt(d);
-        let (x, y, z, w) = (mul(v.x, k), mul(v.y, k), mul(v.z, k), mul(v.w, k));
-        let (x2, y2, z2) = (add(x, x), add(y, y), add(z, z));
-        let (xx, yy, zz) = (mul(x2, x), mul(y2, y), mul(z2, z));
-        let (xw, yw, zw) = (mul(x2, w), mul(y2, w), mul(z2, w));
-        let (yz, zx, xy) = (mul(y, z2), mul(z, x2), mul(x, y2));
-        self.heading = Vec3::new(sub(xy, zw), sub(sub(1.0, zz), xx), add(yz, xw));
-        self.up = Vec3::new(add(zx, yw), sub(yz, xw), sub(sub(1.0, xx), yy));
-        self.rot = Some((Quat::from_xyzw(x, y, z, w), self.heading, self.up));
+        let (q, heading, up) = sync_frame_of(q);
+        (self.heading, self.up) = (heading, up);
+        self.rot = Some((q, heading, up));
+    }
+
+    /// The root's rotation a frame was made from: of the rotations within
+    /// `ulps` floats a lane of the one the axes make, the nearest (fewest
+    /// floats in all) that `rider_sync_frame` turns into exactly that
+    /// forward and up, as it leaves it (normalised). For a replay that has the frame but not the
+    /// rotation (`replay`'s other riders): the step then turns the root the
+    /// game turned, where the axes' own rotation sits a float off.
+    pub fn root_of_frame(fwd: Vec3, up: Vec3, ulps: i32) -> Option<Quat> {
+        let q0 = Vec4::from(Quat::from_mat3(&glam::Mat3::from_cols(fwd.cross(up), fwd, up)).normalize());
+        let nudge = |v: f32, n: i32| f32::from_bits((v.to_bits() as i32).wrapping_add(if v < 0.0 { -n } else { n }) as u32);
+        let r = -ulps..=ulps;
+        let mut best: Option<(i32, Quat)> = None;
+        for a in r.clone() {
+            for b in r.clone() {
+                for c in r.clone() {
+                    for d in r.clone() {
+                        let far = a.abs() + b.abs() + c.abs() + d.abs();
+                        if best.is_some_and(|(f, _)| f <= far) {
+                            continue;
+                        }
+                        let q = Quat::from_xyzw(nudge(q0.x, a), nudge(q0.y, b), nudge(q0.z, c), nudge(q0.w, d));
+                        let (q, h, u) = sync_frame_of(q);
+                        if h.to_array().map(f32::to_bits) == fwd.to_array().map(f32::to_bits) && u.to_array().map(f32::to_bits) == up.to_array().map(f32::to_bits) {
+                            best = Some((far, q));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, q)| q)
     }
 
     /// The game's board normal (`+0x390`) at a resync; on the snow the
@@ -5566,7 +5588,23 @@ fn ollie_keep(ground_time: f32) -> f32 {
     }
 }
 
-/// `v` projected onto the plane with unit normal `n`, normalised; `None` if `v` is (nearly) along `n`.
+/// `rider_sync_frame` ([`Board::sync_frame`]): the rotation as it stores
+/// it (normalised), and the forward and up it makes.
+fn sync_frame_of(q: Quat) -> (Quat, Vec3, Vec3) {
+    use crate::fpu::{add, mul, sub};
+    let v = Vec4::from(q);
+    let d = add(add(add(mul(v.x, v.x), mul(v.y, v.y)), mul(v.z, v.z)), mul(v.w, v.w));
+    let k = crate::fpu::vrsqrt(d);
+    let (x, y, z, w) = (mul(v.x, k), mul(v.y, k), mul(v.z, k), mul(v.w, k));
+    let (x2, y2, z2) = (add(x, x), add(y, y), add(z, z));
+    let (xx, yy, zz) = (mul(x2, x), mul(y2, y), mul(z2, z));
+    let (xw, yw, zw) = (mul(x2, w), mul(y2, w), mul(z2, w));
+    let (yz, zx, xy) = (mul(y, z2), mul(z, x2), mul(x, y2));
+    let heading = Vec3::new(sub(xy, zw), sub(sub(1.0, zz), xx), add(yz, xw));
+    let up = Vec3::new(add(zx, yw), sub(yz, xw), sub(sub(1.0, xx), yy));
+    (Quat::from_xyzw(x, y, z, w), heading, up)
+}
+
 /// `air_apply_rotation` (`0x134DD0`) on a place and rotation, op by op:
 /// with the hips' place `h` (the bone's local place × the scale) the place
 /// += q·h; q ⊗= (0, 0, sin, cos)(−spin / 2) (the spin and its adjustment

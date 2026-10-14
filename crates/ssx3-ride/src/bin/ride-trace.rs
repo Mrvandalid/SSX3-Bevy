@@ -314,6 +314,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let worst = d.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or((0, 0.0), |(i, v)| (i, *v));
                 let world = b.pos + port[0] - row.bones[0];
                 println!("    pose: mean {:.1} cm, hips (side, forward, up) ({:.1}, {:.1}, {:.1}), worst bone {} {:.1} cm, hips in the world {:.1} cm", d.iter().sum::<f32>() / d.len() as f32, miss.dot(side), miss.dot(b.heading), miss.dot(b.normal), worst.0, worst.1, world.length());
+                if std::env::var_os("CLIPS").is_some() {
+                    let c = &race.racers[0].anim.clips;
+                    println!("    layer 2: current {:?} weight {} fade in {}; fading {:?}", c.current, c.weight, c.fade_in, c.fading);
+                }
                 if std::env::var_os("BONES").is_some() {
                     let d: Vec<String> = d.iter().map(|v| format!("{v:.0}")).collect();
                     println!("    bones: {}", d.join(" "));
@@ -602,7 +606,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let (d, anim) = (b.pos - o.seen.pos, b.crash.map(|c| c.anim));
                 let drawn = ssx3_ride::crash::Axes::drawn(b.rail_model_heading(), b.up, b.drawn[0], b.drawn[1], b.drawn_share).up;
                 println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.6} game fwd {:.6} line {:.6?}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd, b.line_dir);
-                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {} finish {:?} finished {:?} reset {} stall {} wobble {}", k + 1, b.riding_state, racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.crouch_air, b.press, b.finish.is_some(), race.racers[k + 1].finished, b.reset.is_some(), b.stall.is_some(), b.wobble.is_some());
+                let x = &race.racers[k + 1];
+                println!("    other {}: air anim port {:?} (layer 2 clip {} at {:.4}) game anim {:?}; hips from the place port {:.2?} game {:.2?}", k + 1, x.tricks.air_anim.map(|a| a.id), x.anim.clips.current.clip, x.anim.clips.current.time, o.seen.anim, b.hips.map(|h| h.0 + b.pos - b.posed_at), o.hips.map(|h| h - o.seen.pos));
+                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {} finish {:?} finished {:?} reset {} stall {} wobble {}", k + 1, b.riding_state,racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.crouch_air, b.press, b.finish.is_some(), race.racers[k + 1].finished, b.reset.is_some(), b.stall.is_some(), b.wobble.is_some());
                 println!(
                     "    other {}: lean port {:.4} game {:.4} (aim {:.4}/{:.4} game {:?}) crouch {:.4}/{:.4} brake {:.4}/{:.4} cap {:.2} game {:?}",
                     k + 1,

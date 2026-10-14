@@ -1548,6 +1548,11 @@ fn lead(r: &Row) -> u32 {
     (r.slot + 30 - r.tick % 30) % 30
 }
 
+/// How far (floats a lane) a resync looks for the root's rotation that made
+/// a row's frame, where the trace hasn't the rotation
+/// ([`Board::root_of_frame`]).
+const ROOT_ULPS: i32 = 3;
+
 /// The game's state at a row into a board, to start from: position,
 /// velocity, frame, lean, time scale, height; at the gate (state 6, mode 3)
 /// on the ground, with the rock as the game has it; the step count (the
@@ -1566,7 +1571,7 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
     // `+0x120`), as [`take_state`] takes it.
     if matches!(s.mode, 0 | 3) {
         b.heading = s.fwd;
-        b.rot = s.rot.map(|q| (q, s.fwd, s.up));
+        b.rot = s.rot.or_else(|| Board::root_of_frame(s.fwd, s.up, ROOT_ULPS)).map(|q| (q, s.fwd, s.up));
     }
     b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;
     (b.lean.value, b.time_scale, b.height) = (s.lean, s.scale, s.height);
@@ -1650,7 +1655,7 @@ fn take_state(b: &mut Board, r: &Seen) {
     // trace has it.
     if matches!(r.mode, 0 | 3) {
         b.heading = r.fwd;
-        b.rot = r.rot.map(|q| (q, r.fwd, r.up));
+        b.rot = r.rot.or_else(|| Board::root_of_frame(r.fwd, r.up, ROOT_ULPS)).map(|q| (q, r.fwd, r.up));
     }
     (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
     if let Some(flag) = r.flag {
