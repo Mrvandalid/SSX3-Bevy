@@ -698,11 +698,21 @@ impl Flow {
         self.request = Some((10, 0));
     }
 
+    /// `race_reset` (`0x230170`): the race's reset ([`Event::Reset`]: the
+    /// scripts, the replay, the race, the HUD's message 7, the sounds),
+    /// and its `scriptengine_reset` (`0x278708`): both cinematic channels
+    /// stopped (`nis_stop_both`).
+    fn race_reset(&mut self, nis: &mut dyn Cinematics) {
+        self.events.push(Event::Reset);
+        nis.stop(0);
+        nis.stop(1);
+    }
+
     /// `0x230298`: the race reset (`0x230170`, the handler set up again,
     /// every rider's reward value cleared), then state 1 with parameter 2
     /// at once (`audio_race_restart` after).
     fn restart_in_place(&mut self, nis: &mut dyn Cinematics) {
-        self.events.push(Event::Reset);
+        self.race_reset(nis);
         self.request = Some((1, 2));
         self.step(&Status::default(), nis);
     }
@@ -989,7 +999,7 @@ impl Flow {
             // phase 0, its ticks 0.
             13 => {
                 self.events.push(Event::MissionAbort);
-                self.events.push(Event::Reset);
+                self.race_reset(nis);
                 let info = &self.overlays.info;
                 if matches!(info.kind, 5 | 6) || info.mode != 0 {
                     self.phase = 3;
@@ -1028,7 +1038,7 @@ impl Flow {
                     self.target = self.transport_event;
                 }
                 if self.target == self.current_event() {
-                    self.events.push(Event::Reset);
+                    self.race_reset(nis);
                 }
                 match param {
                     0 => {
@@ -1060,7 +1070,7 @@ impl Flow {
                 self.arrive = false;
                 let info = &mut self.overlays.info;
                 (info.kind, info.event_type) = (4, 12);
-                self.events.push(Event::Reset);
+                self.race_reset(nis);
                 self.events.push(Event::Teleport);
             }
             _ => {}
