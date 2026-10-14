@@ -557,19 +557,7 @@ impl Music {
         // Radio mode 2: the peak's ambience (`Peak1Amb`–`Peak3Amb`, mix 8,
         // tag 0x65–0x67, no volume by the tick, intensity 127).
         if self.setup.radio_mode == 2 {
-            let peak = crate::speech::event_peak(self.setup.event_kind);
-            let (name, tag) = match peak {
-                1 => ("Peak1Amb", 0x65),
-                2 => ("Peak2Amb", 0x66),
-                _ => ("Peak3Amb", 0x67),
-            };
-            self.play_named(name, draw, out);
-            if let Some(s) = self.song.as_mut() {
-                s.tag = tag;
-                s.category = cat::AMBIENT;
-                s.tick_volume = false;
-            }
-            self.set_intensity(127);
+            self.start_ambient(crate::speech::event_peak(self.setup.event_kind), draw, out);
             return;
         }
         self.owner = -1;
@@ -586,6 +574,39 @@ impl Music {
         let cue = if flag && past_16 { 0x24 } else { cue };
         self.cue(cue);
         self.ramp = 0;
+    }
+
+    /// `music_start_race`'s radio mode 2 with a peak (−1 there takes the
+    /// event's): that peak's ambience.
+    fn start_ambient(&mut self, peak: u32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        let (name, tag) = match peak {
+            1 => ("Peak1Amb", 0x65),
+            2 => ("Peak2Amb", 0x66),
+            _ => ("Peak3Amb", 0x67),
+        };
+        self.play_named(name, draw, out);
+        if let Some(s) = self.song.as_mut() {
+            s.tag = tag;
+            s.category = cat::AMBIENT;
+            s.tick_volume = false;
+        }
+        self.set_intensity(127);
+    }
+
+    /// `music_zone_ambience` (`0x289720`, radio mode 2, for the focused
+    /// rider): the Ambience layer's value under it: −1 and 33 nothing; 31
+    /// Peak 1's ambience (`music_start_race` with peak 1) unless tag 0x65
+    /// plays, 32 Peak 2's unless 0x66; any other a cue to the song
+    /// (`music_cue`, the player's `+0x24`).
+    pub fn zone_ambience(&mut self, value: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        let tag = self.song.as_ref().map_or(-1, |s| s.tag);
+        match value {
+            -1 | 33 => {}
+            31 if tag != 0x65 => self.start_ambient(1, draw, out),
+            32 if tag != 0x66 => self.start_ambient(2, draw, out),
+            31 | 32 => {}
+            n => self.cue(n),
+        }
     }
 
     /// A peak's hub song (`Peak1`, `Peak2`, `Peak3` by the peak 1, 2 or
@@ -1979,6 +2000,19 @@ mod tests {
     /// (timer kind 1, the constructor's `+0x5790`), and after 2 s (forced:
     /// the DJ is on) the request for the hub song, which the next audio
     /// frame starts: Peak1 for a race event, tag 1, cue 12, intensity 127.
+    /// The Ambience layer's values: −1 and 33 nothing, others a cue.
+    #[test]
+    fn the_ambience_zone_cues_the_song() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.start_race(0, false, false, &mut || 0, &mut out);
+        m.zone_ambience(-1, &mut || 0, &mut out);
+        m.zone_ambience(33, &mut || 0, &mut out);
+        assert_eq!(m.last_cue, 0);
+        m.zone_ambience(26, &mut || 0, &mut out);
+        assert_eq!(m.last_cue, 26);
+    }
+
     #[test]
     fn zone_11_goes_to_the_hub_song() {
         let mut m = music();

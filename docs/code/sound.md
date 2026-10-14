@@ -668,7 +668,7 @@ A sequence at tempo 100 steps once a library tick: a note held 2,000 ticks lasts
 | `0x3B4000`–`0x3C0000` | — | skim | EA's sound driver, host side (library). |
 | `0x285AC0` | `sound_focus_rider` | read | (−1) the local human rider (`+0x874` and `+0x87C` set) in the best place (lowest `+0xEC`), else the first; (−2) the first such; (n ≥ 0) the rider of view n; while blocked, the GameModule's `+0x40` record's `+0x18`. |
 | `0x2880D8`, `0x288098`, `0x2884D0` | `mix_apply`, `mix_level`, `mix_ramp_start` | ported | A `mix.inf` mix onto the option ramps (*Categories and the mix*). |
-| `0x2899C0`, `0x289720`, `0x289710` | `music_zone_mix`, `music_zone_ambience`, `music_ambient_mode` | read (the mix ported) | The Mix and Ambience layers; radio mode 2. |
+| `0x2899C0`, `0x289720`, `0x289710` | `music_zone_mix`, `music_zone_ambience`, `music_ambient_mode` | read (ported: the mix, and 2026-10-14 the ambience, `Music::zone_ambience`) | The Mix and Ambience layers; radio mode 2. The ambience's other values go to the player's `+0x24`, `music_cue` (the value kept in a1 through the call); 31 and 32 call `music_start_race(sound, 0, 0, peak, 0)` with peak 1 or 2. |
 | `0x28CA70`, `0x28CB20` | `music_start_side`, `music_finish_cam` | read (the start side ported, `Music::start_side`, 2026-10-12) | `pktrans` at the start side; `chartune` and a rider's cue at the finish camera. |
 | `0x286BC8` | `audio_rider_finish` | read | Cheer, loops stopped, cue 10 or 0x24, PA and DJ lines. |
 | `0x29D408` | `music_challenge_end` | ported | Cues 0x21, 0x22, 0x26 by the challenge's kind (`big_challenge_music` `0x154810`: the record's `+0x22`); event 8; `+0x5FD0`, `+0x5FD4` (`Music::challenge_end`). |

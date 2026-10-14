@@ -301,6 +301,8 @@ pub struct RaceMusic {
     /// leaves as they are.
     zone: (i32, i32),
     mix_zone: i32,
+    /// The Ambience query's object (`+0x5FA0`), as the others.
+    ambience: i32,
     /// The place-line timers run out (`rider_place_line_timer`), by rider.
     place_lines: Vec<i32>,
     wind: Option<Voice>,
@@ -651,6 +653,7 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Musi
         finished: false,
         zone: (-1, -1),
         mix_zone: -1,
+        ambience: -1,
         place_lines: Vec::new(),
         wind: None,
         song_starts: Vec::new(),
@@ -970,6 +973,18 @@ pub(crate) fn tick(
         music.zone(rm.zone.0, rm.zone.1, &mut timers.table, &mut draw, &mut io);
         // `mix_apply` takes a negative index as 0.
         mixer.0.apply(rm.mix_zone);
+    }
+    // The Ambience layer, asked the same way, only in radio mode 2
+    // (`music_ambient_mode` `0x289710`): `music_zone_ambience`.
+    if music.setup.radio_mode == 2 {
+        let (x, y) = (you.board.pos.x, you.board.pos.y);
+        let painter = ride.painters.get(&ride.race.painter.location);
+        rm.ambience = match painter.and_then(|p| p.layer(setting::AMBIENCE)).and_then(|l| l.record(x, y)) {
+            None => -1,
+            Some(r) if r.kind as usize == setting::AMBIENCE => r.int(1).unwrap_or(-1),
+            Some(_) => rm.ambience,
+        };
+        music.zone_ambience(rm.ambience, &mut draw, &mut io);
     }
     // PATH's passes.
     rm.ticks += 1;
