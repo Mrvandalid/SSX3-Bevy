@@ -190,7 +190,7 @@ impl Setup {
     }
 
     /// `music_mode_allows_cues` (`0x28D688`): radio modes 0, 1 and 3.
-    fn allows_cues(&self) -> bool {
+    pub fn allows_cues(&self) -> bool {
         matches!(self.radio_mode, 0 | 1 | 3)
     }
 }

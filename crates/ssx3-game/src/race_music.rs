@@ -890,26 +890,29 @@ pub(crate) fn tick(
     // snaps every answer, so a restart of the queries changes nothing for
     // them): the WorldPainter gp+0x788's record of the query's type at your
     // (x, y); one of another type leaves the object as it was; no block, no
-    // layer or no record, the defaults (−1).
-    let (x, y) = (you.board.pos.x, you.board.pos.y);
-    let painter = ride.painters.get(&ride.race.painter.location);
-    let under = |kind: usize| -> Option<Option<&ssx3_formats::world::painter::Record>> {
-        let r = painter?.layer(kind)?.record(x, y)?;
-        Some((r.kind as usize == kind).then_some(r))
-    };
-    rm.zone = match under(setting::MUSIC) {
-        None => (-1, -1),
-        Some(Some(r)) => (r.int(1).unwrap_or(-1), r.int(2).unwrap_or(-1)),
-        Some(None) => rm.zone,
-    };
-    rm.mix_zone = match under(setting::MIX) {
-        None => -1,
-        Some(Some(r)) => r.int(1).unwrap_or(-1),
-        Some(None) => rm.mix_zone,
-    };
-    music.zone(rm.zone.0, rm.zone.1, &mut timers.table, &mut draw, &mut io);
-    // `mix_apply` takes a negative index as 0.
-    mixer.0.apply(rm.mix_zone);
+    // layer or no record, the defaults (−1). Both are asked and handed on
+    // only in a radio mode that takes cues (`music_mode_allows_cues`).
+    if music.setup.allows_cues() {
+        let (x, y) = (you.board.pos.x, you.board.pos.y);
+        let painter = ride.painters.get(&ride.race.painter.location);
+        let under = |kind: usize| -> Option<Option<&ssx3_formats::world::painter::Record>> {
+            let r = painter?.layer(kind)?.record(x, y)?;
+            Some((r.kind as usize == kind).then_some(r))
+        };
+        rm.zone = match under(setting::MUSIC) {
+            None => (-1, -1),
+            Some(Some(r)) => (r.int(1).unwrap_or(-1), r.int(2).unwrap_or(-1)),
+            Some(None) => rm.zone,
+        };
+        rm.mix_zone = match under(setting::MIX) {
+            None => -1,
+            Some(Some(r)) => r.int(1).unwrap_or(-1),
+            Some(None) => rm.mix_zone,
+        };
+        music.zone(rm.zone.0, rm.zone.1, &mut timers.table, &mut draw, &mut io);
+        // `mix_apply` takes a negative index as 0.
+        mixer.0.apply(rm.mix_zone);
+    }
     // PATH's passes.
     rm.ticks += 1;
     let now = (rm.ticks * 1000 / 60) as u32 + 1000;
