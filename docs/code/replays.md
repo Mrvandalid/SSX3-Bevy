@@ -14,6 +14,28 @@ The GameModule's `Replay` (`+0x28`, 0x688 bytes; built by `replay_new` `0x26ECE0
 
 **Other fields**: `+0x3B0` the frame list (head, tail, count), `+0x3BC` the free list; `+0x3C8` the recording's tick, `+0x3CC` the last (the ticks recorded), `+0x3D0` the frame saved as a play-back started (the "return" frame, also on the list), `+0x484` the play-back's tick, `+0x488` the frame played from; `+0x494` two per-player records of 0xB4 bytes; `+0x18` a kept frame every so many ticks (0: none); `+0x1C`/`+0x20` `ReplayStepSlow`'s delay and toggle; `+0x28` the player whose buttons it reads; `+0x604` advanced this tick; `+0x608` a saved replay; `+0x60C` the finish's request; `+0x610` held; `+0x614` a countdown (counted down each tick, nothing else read); `+0x618` the command; `+0x61C` looping; `+0x620` quiet (a request's play-back); `+0x624` the request; `+0x630` the replay camera chosen; `+0x634` the quiet starts' count (mod 9); `+0x63C`, `+0x640` the save's buffers.
 
+## The pad word (`player_make_input`, `0x127998`; read in full 2026-10-14)
+
+The machine's controller `+0x0C` (`0x457F38`) builds two words each tick from its input (`+0xDF0`) **by the rider's state** (`rider_state` of `+0x18`): cleared, then the state's fields; a test is `input_test(i)`, one bit; a value is `input_value(i)` × 31 cut toward zero, a 6-bit field (`& 0x3F`, two's complement). Bit 12 is action 0x2E (`ResetPath`) in every state with fields but 6 and 10. By state (word 0 bits, then word 1):
+
+| State | Word 0 | Word 1 |
+|---|---|---|
+| 0 riding | 13 test 0x19, 14 0x11, 15 0x12, 16 0x13, 17 0x14, 18 5, 19 6; 20–25 value 0, 26–31 value 1 (not masked) | 0–5 value 2, 6–11 value 3 |
+| 1 press | 13 test 0x13, 14 0x14, 16 0x11, 15 0x12, 17 0x16; 24–29 value 0x17, 18–23 value 0 | 0–5 value 3, 6–11 value 4 |
+| 2 | 13 test 0x12, 14 0x14; 15–20 value 8, 21–26 value 9 | 0–5 value 7, 6–11 value 0x17 |
+| 3 | 13 test 0x13, 14 0x14; 15–20 value 0, 21–26 value 0x17 | — |
+| 4 fall | 13 test 0x19, 14 5, 15 6; byte 2 `player_grab_index`; 24–29 value 0 | 0–5 value 1 |
+| 5 air | 13 test 0x19, 14 0x15, 15 0xC; byte 2 `player_grab_index`; 24–29 value 0xE | 0–5 value 0xF, 6–11 value 10, 12–17 value 0xB, 18–19 `BoardPress` (value 3: −1 below −0.5, 1 above 0.5, else 0) |
+| 6 | 12–17 value 0x1A (no 0x2E) | — |
+| 7 grind | 13 test 0x11, 14 0x12, 15 0x13, 16 0x14; 17–24 `0x127848` (the trick button, byte); 25–30 value 0x17 | 0–5 value 0xD, 6–11 value 3 |
+| 8 | 13 test 0x10 | — |
+| 10 | 12–17 value 0 (no 0x2E) | — |
+| 0xB stall | 13 test 0x19; 14–19 value 0x18 | — |
+| 0xC Uber grind | 13 test 0x13, 14 0x14; 15–22 `0x127848`; 23–28 value 0x17 | — |
+| 9, others | nothing | — |
+
+Then, with a channel (`+0xDF8`), `replay_pad`. The riding states read their input from these words (state 7's in [rails.md](rails.md), state 5's `BoardPress` in [presses.md](presses.md)), so the port's channel can hold the word only once the riding step reads its input from it: the port's riders read `Input` and `TrickInput` (quantized as the word's fields, `pad_fields`), whatever their state.
+
 ## Recording
 
 `replay_reset` (`0x26EF50`; state 1's enter, state 3's enter, state 11's, the start's side sequence, `race_reset`) clears everything into state 10, empties the channels and gives every frame back; `replay_restart` (`0x26F4E0`; state 1's leave, state 3's enter, state 10's leave, the challenges) makes 10 into 11.
