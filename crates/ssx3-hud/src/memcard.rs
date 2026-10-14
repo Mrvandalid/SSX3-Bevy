@@ -140,6 +140,12 @@ pub enum Call {
     Found,
     /// `+0x94` (`0x1D83F0`): the port listed.
     Listed,
+    /// `+0xAC` (from `mc_scan_start` `0x241EA8`, in state 0x36): a scan of
+    /// the card begins.
+    ScanStart,
+    /// `+0xA4` (in state 0x1D, `mc_load_check` `0x2401A8`, with no scan
+    /// pending): the card scanned.
+    Scanned,
 }
 
 /// The memory card manager (`MCManager`, [saves-2.md], read 2026-10-12)
@@ -220,6 +226,14 @@ impl Manager {
         self.port = 0;
         self.scan = true;
         self.state = 2;
+    }
+
+    /// `mc_reset` (`0x23FA30`): the file slot none (here 0), state 0, the
+    /// light tick.
+    pub fn reset(&mut self) {
+        self.slot = 0;
+        self.state = 0;
+        self.set_light(true);
     }
 
     /// `mc_set_tick_mode` (`0x23D448`): mode 1 also a 60-tick wait.
@@ -327,9 +341,10 @@ impl Manager {
     }
 
     /// `mc_state36` (`0x23E1F8`): the port's card there: a scan
-    /// (`mc_scan_start`: state 0x33) and `+0x98`.
+    /// (`mc_scan_start`: its callback `+0xAC`, state 0x33) and `+0x98`.
     fn state36(&mut self, out: &mut Vec<Call>) {
         if self.present() {
+            out.push(Call::ScanStart);
             self.set_state(0x33, out);
             out.push(Call::Found);
         }
@@ -459,6 +474,9 @@ impl Manager {
             }
             0x31 => self.set_state(0x32, out),
             0x33 => self.set_state(0x34, out),
+            // 0x35, a scan waiting for the device: 0x33 once idle (here
+            // always).
+            0x35 => self.set_state(0x33, out),
             0x36 => self.state36(out),
             // `mc_state37` (`0x23E298`): back, the card checked again.
             0x37 if w.take_back() => self.set_state(3, out),
@@ -496,11 +514,13 @@ impl Manager {
     }
 
     /// `mc_load_check` (`0x2401A8`, state 0x1D): nothing while a scan is
-    /// pending; a load wanted of a loadable slot, 0x1F; back, idle.
+    /// pending; the callback `+0xA4`; a load wanted of a loadable slot,
+    /// 0x1F; back, idle.
     fn load_check(&mut self, w: &mut Wants, out: &mut Vec<Call>) {
         if self.scan {
             return;
         }
+        out.push(Call::Scanned);
         if w.load {
             if self.can_load {
                 self.set_state(0x1F, out);
@@ -880,7 +900,7 @@ impl Base {
                 }
                 // `0x1D7CB0` (step 23): `kT_FENameAlreadyExists`, Continue.
                 Call::NameExists => self.dialog(0x17, text("kT_FENameAlreadyExists"), Buttons::Continue, 0, out),
-                Call::Found | Call::Listed => {}
+                Call::Found | Call::Listed | Call::ScanStart | Call::Scanned => {}
             }
         }
     }
@@ -1425,6 +1445,278 @@ impl SaveRace {
     }
 }
 
+/// The memory card check at start-up (`cFEStateMemCard`, 0x248 bytes,
+/// `fe_startcard_new` `0x186A78`, vtable `0x46B1B0`; `docs/code/frontend.md`,
+/// *At start-up*), which StartScreen pushes on its UI engine
+/// (`startscreen_load` `0x232A60`): the card's files counted kind by kind,
+/// then the settings loaded when there are any and the newest profile
+/// after them (or alone), with `@loadanim` on `exclam` and the manager's
+/// status in `mc messages`; then the FEModule asked for
+/// (`game_new_femodule`, [`Out::Finish`]). Its questions (no card,
+/// unformatted, no space: `fe_startcard_no_card` and the others) can't come
+/// with the stand-in card.
+#[derive(Debug, Clone)]
+pub struct StartCard {
+    pub base: Base,
+    /// gp−0x1C34: the phase (0–2 the scans of the settings, the profiles
+    /// and the replays, 3 scanned, 4 the settings' load, 5 the profile's).
+    phase: u8,
+    /// `+0x22C`: a bit per kind with no file (0 the profiles, 1 the
+    /// settings, 2 the replays); `+0x238` its copy once scanned.
+    missing: u32,
+    scanned: u32,
+    /// `+0x234`: the scans' result acted on.
+    acted: bool,
+    /// gp−0x1C3C: the profile to load (the newest file, else 0).
+    newest: usize,
+    /// `+0x1AC`: done (the FEModule asked for once).
+    done: bool,
+}
+
+impl Default for StartCard {
+    fn default() -> Self {
+        StartCard::new()
+    }
+}
+
+/// An owner that hears nothing (the start-up check takes no input:
+/// `0x187C80` answers 0).
+struct Deaf;
+
+impl Owner for Deaf {
+    fn element_event(&mut self, _: &Ctx, _: &mut Screen, _: usize, _: u32) {}
+
+    fn menu_query(&mut self, _: usize, _: u32, _: u8) -> u32 {
+        0
+    }
+}
+
+/// `@loadanim`'s mode on `exclam` (`0x39F818(…, 9, 0, 0)`).
+const LOADANIM_MODE: u8 = 9;
+
+impl StartCard {
+    /// `fe_startcard_new`: the base bound to the settings (kind 2), the
+    /// phase 0, the profile 0, the masks all set, nothing acted on, its
+    /// step 0x1A.
+    pub fn new() -> StartCard {
+        let mut base = Base::new(Bind::Settings);
+        base.step = 0x1A;
+        StartCard { base, phase: 0, missing: u32::MAX, scanned: u32::MAX, acted: false, newest: 0, done: false }
+    }
+
+    /// `fe_startcard_setup` (`0x186BC0`), the screen `06cAutoload` loaded
+    /// and its thread 0 played by the caller: `mc messages` hidden.
+    pub fn setup(&self, screen: &mut Screen) {
+        drawn(screen, "mc messages", false);
+    }
+
+    /// `fe_startcard_update` (`0x186C60`): the base's update
+    /// (`fe_memcard_update` with this state's methods: its callbacks, its
+    /// finish `0x187558`, its rows `0x187718`; no busy message, its
+    /// `+0x204` being 1), then, with the manager idle or the result 6,
+    /// `exclam`'s anim stopped (`0x39F888`) and `mc messages` hidden.
+    /// `newest` is the device's newest profile file (`+0x8C`), `jobs` the
+    /// loads for the card file.
+    pub fn update(&mut self, ctx: &Ctx, screen: &mut Screen, card: &CardView, newest: Option<usize>) -> Vec<Out> {
+        let mut out = Vec::new();
+        let owner = &mut Deaf;
+        let b = &mut self.base;
+        if !b.started {
+            b.manager.start();
+            b.list = 1;
+            b.started = true;
+            b.file_list(ctx, screen, owner, 1);
+            let mut calls = Vec::new();
+            b.manager.set_state(0x31, &mut calls);
+            self.calls(ctx, screen, card, newest, calls, &mut out);
+        }
+        let b = &mut self.base;
+        if b.result != 6 || (b.loading && !b.manager.idle()) {
+            let calls = b.manager.tick(&mut b.wants, card, b.bind);
+            self.calls(ctx, screen, card, newest, calls, &mut out);
+        }
+        let b = &mut self.base;
+        match b.result {
+            0 if b.list != 1 => b.file_list(ctx, screen, owner, 1),
+            2 => b.result = 1,
+            6 if b.may_finish() => self.finish(ctx, screen, &mut out),
+            _ => {}
+        }
+        self.rows(ctx, screen);
+        if self.base.manager.idle() || self.base.result == 6 {
+            if let Some(k) = screen.find_name("exclam") {
+                screen.stop_anim(k);
+            }
+            drawn(screen, "mc messages", false);
+        }
+        out
+    }
+
+    /// The manager's callbacks: this state's (`+0xA4`, `+0x94`, `+0xAC`)
+    /// over the base's, and the load's end by `+0x144` (`0x1D86E8`, the
+    /// result 6) where the base would ask Continue (`0x1D6810` with
+    /// `+0x204` set).
+    fn calls(&mut self, ctx: &Ctx, screen: &mut Screen, card: &CardView, newest: Option<usize>, calls: Vec<Call>, out: &mut Vec<Out>) {
+        for c in calls {
+            match c {
+                // `fe_startcard_begin` (`0x1872A0`): phase 0, every kind
+                // missing, nothing acted on, `mc_begin` of the settings.
+                Call::ScanStart => {
+                    self.phase = 0;
+                    self.missing = u32::MAX;
+                    self.acted = false;
+                    self.base.manager.begin();
+                }
+                // `fe_startcard_msg_cleared` (`0x1871F0`): the base's
+                // `0x1D83F0`, then the phase's step.
+                Call::Listed => {
+                    self.base.calls(ctx, screen, &mut Deaf, card, vec![Call::Listed], out);
+                    self.step(card, newest);
+                }
+                Call::Scanned => self.scanned_now(ctx, screen, out),
+                Call::Loaded => {
+                    self.base.wants.load = false;
+                    self.base.loaded = true;
+                    self.base.busy = false;
+                    self.base.result = 6;
+                }
+                c => self.base.calls(ctx, screen, &mut Deaf, card, vec![c], out),
+            }
+        }
+    }
+
+    /// `fe_startcard_step` (`0x187AA8`): the files the last scan found
+    /// clear its kind's bit; phase 0 (the settings) then the profiles'
+    /// scan, phase 1 (the profiles: the newest file taken, in the first
+    /// port) then the replays', phase 2 (the replays) and 3 the mask kept
+    /// (`+0x238`) and the scans' result not yet acted on.
+    fn step(&mut self, card: &CardView, newest: Option<usize>) {
+        let found = |bind: Bind| (0..bind.files()).any(|i| card.file(bind, i).is_some());
+        let mut calls = Vec::new();
+        match self.phase {
+            0 => {
+                if found(Bind::Settings) {
+                    self.missing &= !2;
+                }
+                self.base.manager.begin();
+                self.base.manager.set_state(0x33, &mut calls);
+                self.phase = 1;
+                self.base.bind = Bind::Profile;
+            }
+            1 => {
+                if found(Bind::Profile) {
+                    self.missing &= !1;
+                }
+                if self.base.manager.port == 0 {
+                    self.newest = newest.unwrap_or(0);
+                }
+                self.base.manager.begin();
+                self.base.manager.set_state(0x33, &mut calls);
+                self.phase = 2;
+                self.base.bind = Bind::Replay;
+            }
+            2 | 3 => {
+                if self.phase == 2 {
+                    if found(Bind::Replay) {
+                        self.missing &= !4;
+                    }
+                    self.phase = 3;
+                }
+                if self.base.manager.port == 0 {
+                    self.scanned = self.missing;
+                }
+                self.acted = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// `fe_startcard_scanned` (`0x187000`): once, the card having room
+    /// (the stand-in's always has), the next load (`0x1872E0`).
+    fn scanned_now(&mut self, ctx: &Ctx, screen: &mut Screen, out: &mut Vec<Out>) {
+        if self.acted {
+            return;
+        }
+        self.acted = true;
+        if self.scanned & 2 == 0 {
+            self.base.manager.port = 0;
+            self.load(ctx, screen, Bind::Settings);
+        } else if self.scanned & 1 != 0 {
+            self.finished(out);
+        } else {
+            self.base.manager.port = 0;
+            self.load(ctx, screen, Bind::Profile);
+        }
+    }
+
+    /// `fe_startcard_load_settings` (`0x187990`, phase 4: the settings'
+    /// file) or `fe_startcard_load_profile` (`0x187820`, phase 5: the
+    /// newest profile file): the result 5, the base's kind and file,
+    /// `mc_begin`, the manager's state 0x35, `@loadanim` on `exclam`, a
+    /// load wanted (`0x1D9350`), busy.
+    fn load(&mut self, ctx: &Ctx, screen: &mut Screen, bind: Bind) {
+        let b = &mut self.base;
+        b.result = 5;
+        b.bind = bind;
+        (self.phase, b.chosen) = if bind == Bind::Settings { (4, 0) } else { (5, self.newest) };
+        b.manager.begin();
+        if bind == Bind::Profile {
+            b.manager.slot = self.newest;
+        }
+        b.manager.set_state(0x35, &mut Vec::new());
+        if let Some(k) = screen.find_name("exclam") {
+            screen.animate(ctx, k, name_hash("@loadanim"), LOADANIM_MODE);
+        }
+        b.wants.load = true;
+        b.busy = true;
+    }
+
+    /// `fe_startcard_finish` (`0x187558`, at the result 6 once the manager
+    /// is idle): not once done; after the settings with a profile file on
+    /// the card, the manager reset (`mc_reset`) and the profile's load;
+    /// else done.
+    fn finish(&mut self, ctx: &Ctx, screen: &mut Screen, out: &mut Vec<Out>) {
+        if self.done {
+            return;
+        }
+        if self.phase == 4 && self.scanned & 1 == 0 {
+            self.base.manager.reset();
+            self.load(ctx, screen, Bind::Profile);
+        } else {
+            self.finished(out);
+        }
+    }
+
+    /// `fe_startcard_done` (`0x187388`): the result 6, and the first time
+    /// the FEModule asked for (`game_new_femodule`).
+    fn finished(&mut self, out: &mut Vec<Out>) {
+        self.base.result = 6;
+        if !self.done {
+            out.push(Out::Finish(6));
+        }
+        self.done = true;
+    }
+
+    /// Whether the FEModule has been asked for.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// `fe_startcard_rows` (`0x187718`): `mc messages` the manager's status
+    /// (`mc_status_text`), shown, in its scans' and loads' states (0x1F–
+    /// 0x22, 0x31–0x36, 2, 3, 6), else hidden.
+    fn rows(&mut self, ctx: &Ctx, screen: &mut Screen) {
+        let Some(k) = screen.find_name("mc messages") else { return };
+        if matches!(self.base.manager.state, 0x1F..=0x22 | 0x31..=0x36 | 2 | 3 | 6) {
+            let text = self.base.status(ctx);
+            screen.set_text_wrapped(ctx, k, &text);
+            screen.set_drawn(k, true);
+        } else {
+            screen.set_drawn(k, false);
+        }
+    }
+}
+
 impl Base {
     /// `0x1D6A28` (step 2):`kT_POPUP200CreateEdit`, Yes and No, Yes
     /// highlighted.
@@ -1710,7 +2002,8 @@ mod tests {
                 ticks.push((t, c));
             }
         }
-        assert_eq!(ticks, [(2, Call::Found), (3, Call::Listed)]);
+        ticks.retain(|t| t.1 != Call::Scanned);
+        assert_eq!(ticks, [(2, Call::ScanStart), (2, Call::Found), (3, Call::Listed)]);
         assert_eq!(m.state, 0x1D);
         m.slot = 2;
         m.begin_search();
@@ -1736,6 +2029,41 @@ mod tests {
             seen.extend(m.tick(&mut w, &card, Bind::Profile));
         }
         assert_eq!((seen, m.state), (vec![Call::NameExists], 0x37));
+    }
+
+    /// The start-up check: the three scans, then the settings' load, then
+    /// the newest profile's, then the FEModule; on an empty card, the
+    /// FEModule once scanned.
+    #[test]
+    fn the_start_up_check_loads_the_settings_then_the_newest_profile() {
+        let font = crate::font::tests::font();
+        let strings = crate::ui::Strings::default();
+        let lui = ssx3_formats::lui::Lui::default();
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&font, &font] };
+        let run = |card: &CardView| {
+            let mut screen = Screen::default();
+            let mut s = StartCard::new();
+            let mut seen = Vec::new();
+            for t in 0..3000 {
+                for o in s.update(&ctx, &mut screen, card, Some(2)) {
+                    seen.push((t, o));
+                }
+                if s.done() {
+                    break;
+                }
+            }
+            seen
+        };
+        let card = CardView { settings: Some("OPTIONS".into()), profiles: [None, None, Some("A".into()), None, None, None], ..CardView::default() };
+        let seen = run(&card);
+        let jobs: Vec<_> = seen.iter().filter_map(|(_, o)| if let Out::Job(j) = o { Some(*j) } else { None }).collect();
+        assert_eq!(jobs, [Job::Load { bind: Bind::Settings, slot: 0 }, Job::Load { bind: Bind::Profile, slot: 2 }]);
+        let (end, last) = seen.last().unwrap();
+        assert_eq!(last, &Out::Finish(6));
+        assert!(*end > 300, "{end}");
+        let seen = run(&CardView::default());
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].0 > 90 && seen[0].0 < 110, "{seen:?}");
     }
 
     #[test]

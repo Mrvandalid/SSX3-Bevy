@@ -974,6 +974,12 @@ impl Screen {
         }
     }
 
+    /// `0x39F888`: the element's anim destroyed (`+0x0C` cleared), what it
+    /// last applied kept.
+    pub fn stop_anim(&mut self, k: usize) {
+        self.elements[k].anim = None;
+    }
+
     /// `0x39F818`: an anim put on an element in a mode from a frame
     /// (`0x396FB8`: mode 0 keeps the frame it started on, mode 2 runs from
     /// its end).

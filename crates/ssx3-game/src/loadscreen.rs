@@ -37,6 +37,17 @@ impl Plugin for LoadScreenPlugin {
     }
 }
 
+/// An owner that hears nothing (StartScreen's card check takes no input).
+struct Deaf;
+
+impl ui::Owner for Deaf {
+    fn element_event(&mut self, _: &ui::Ctx, _: &mut ui::Screen, _: usize, _: u32) {}
+
+    fn menu_query(&mut self, _: usize, _: u32, _: u8) -> u32 {
+        0
+    }
+}
+
 /// The hint counter (gp−0x4D8), kept for the session.
 #[derive(Resource, Default)]
 struct Hints(u8);
@@ -48,6 +59,22 @@ enum Mode {
     Pre { leaving: bool },
     /// cGameLoadScreen or FELoad.
     Screen,
+    /// The boot's first mode, PreStartScreen (`prestart_new` `0x232318`,
+    /// its tick `0x232338`): the indicator fading in, InitLoadScreen asked
+    /// for at once; it may leave at once (`0x232468`).
+    PreStart,
+    /// InitLoadScreen (vtable `0x47D340`; its load the resident data,
+    /// `ssx_game_load_resident`, which the port's start-up has done): the
+    /// indicator in, StartScreen asked for (`initload_tick` `0x2324C0`);
+    /// its may-leave (`0x232610`) sets `+0x08`, the indicator fading out,
+    /// and lets go at alpha 0.
+    InitLoad { leaving: bool },
+    /// StartScreen (vtable `0x47D220`, `startscreen_load` `0x232A60`):
+    /// `data/ui/su` on its own UI engine with the memory card check
+    /// (`cFEStateMemCard`, [`ssx3_hud::memcard::StartCard`]), which asks for
+    /// the FEModule once done; its tick the mode base's then the UI's
+    /// (`0x232BF0`), its may-leave the mode base's (`0x232BD0`).
+    Start,
 }
 
 /// What the loading screen's UI engine reads.
@@ -83,6 +110,9 @@ pub struct Loading {
     /// The indicator's image and sprite.
     sprite: Option<Entity>,
     lag: f32,
+    /// StartScreen's card check on its screen (`06cAutoload`), on the
+    /// boot's way (PreStartScreen, InitLoadScreen, StartScreen).
+    start: Option<(ssx3_hud::memcard::StartCard, ui::Screen)>,
     /// The overlay music's sound asked for (`music_overlay_sound`, as the
     /// screen enters) or stopped (`music_overlay_sound_stop`, as it
     /// leaves), and its voice (the sound object's `+0x62A8`).
@@ -109,7 +139,15 @@ impl Loading {
             lag: 0.0,
             sound: None,
             voice: None,
+            start: None,
         }
+    }
+
+    /// The boot's way to the front end (`main.md`, *The modes*):
+    /// PreStartScreen, InitLoadScreen, StartScreen with the card check,
+    /// then the FEModule.
+    pub fn boot() -> Loading {
+        Loading { mode: Mode::PreStart, ..Loading::new(false) }
     }
 
     /// The front end's way to a race: PreGameLoadScreen first.
@@ -353,7 +391,7 @@ fn run(
     setup: Option<Res<crate::mode::RaceSetup>>,
     mut mode_load: Option<ResMut<ModeLoad>>,
     mut hints: ResMut<Hints>,
-    career: Res<crate::save::Career>,
+    mut career: ResMut<crate::save::Career>,
     mut images: ResMut<Assets<Image>>,
     (frame, screen): (Res<crate::present::Frame>, Res<crate::screen::Screen>),
     mut projections: Query<(&mut Camera, &mut Projection)>,
@@ -370,8 +408,8 @@ fn run(
         }
     }
     let loaded = match loading.mode {
-        Mode::Pre { .. } => true,
-        Mode::Screen => *state.get() == target && mode_load.as_ref().is_none_or(|l| l.done),
+        Mode::Pre { .. } | Mode::PreStart | Mode::InitLoad { .. } => true,
+        Mode::Screen | Mode::Start => *state.get() == target && mode_load.as_ref().is_none_or(|l| l.done),
     };
     let (mode, base, indicator) = (&mut loading.mode, &mut loading.base, &loading.indicator);
     let step = loading.switch.step(loading.next, loaded, loading.now, |progress| match mode {
@@ -382,11 +420,56 @@ fn run(
         }
         // `loadscreen_may_leave` (`0x231C60`): at 100 %, then the base's.
         Mode::Screen => progress.done() && base.may_leave(),
+        Mode::PreStart => true,
+        Mode::InitLoad { leaving } => {
+            *leaving = true;
+            indicator.gone()
+        }
+        Mode::Start => base.may_leave(),
     });
     match (step, loading.mode) {
         (Step::Load, Mode::Pre { .. }) => load_screen(loading, &args, setup.as_deref(), &career, &mut hints, &mut images),
+        // InitLoadScreen's swap in: the mode asked for no further.
+        (Step::Swap, Mode::PreStart) => {
+            loading.mode = Mode::InitLoad { leaving: false };
+            loading.next = false;
+        }
+        // StartScreen's load (`startscreen_load`): `data/ui/su`, and the
+        // card check pushed (`fe_startcard_new`, its setup `0x186BC0`:
+        // `06cAutoload` with its thread 0, `mc messages` hidden).
+        (Step::Load, Mode::InitLoad { .. }) => {
+            let root = extracted(&args);
+            match load_ui(&root, &mut images, "SU", &mut loading.canvas, career.options >> 22 & 7) {
+                Some(ui) => {
+                    let check = ui.lui.screen("06cAutoload").map(|data| {
+                        let ctx = ui::Ctx { lui: &ui.lui, strings: &ui.strings, fonts: [&ui.fonts[0], &ui.fonts[1]] };
+                        let mut screen = ui::Screen::new(&ctx, &data);
+                        screen.play(0, false);
+                        let check = ssx3_hud::memcard::StartCard::new();
+                        check.setup(&mut screen);
+                        (check, screen)
+                    });
+                    loading.start = check;
+                    loading.ui = Some(ui);
+                }
+                None => warn!("the start screen: no SU.LUI"),
+            }
+        }
+        // StartScreen's enter (`0x232B70`): its ticks from 0, the clear
+        // colour black.
+        (Step::Swap, Mode::InitLoad { .. }) => {
+            loading.mode = Mode::Start;
+            loading.next = false;
+            loading.base = ModeBase::default();
+            // Without its screen the check can't run: the card loaded at
+            // once and the FEModule asked for.
+            if loading.start.is_none() {
+                career.startup_load();
+                loading.next = true;
+            }
+        }
         // The module's load: its state entered, held till this screen goes.
-        (Step::Load, Mode::Screen) => {
+        (Step::Load, Mode::Screen | Mode::Start) => {
             commands.insert_resource(ModeHeld);
             if loading.to_race {
                 commands.insert_resource(ModeLoad::default());
@@ -400,6 +483,14 @@ fn run(
             loading.mode = Mode::Screen;
             loading.next = true;
             loading.sound = Some(true);
+        }
+        (Step::Swap, Mode::Start) => {
+            commands.remove_resource::<ModeHeld>();
+            commands.remove_resource::<Loading>();
+            for e in loading.canvas.entities().chain(loading.camera).chain(loading.sprite) {
+                commands.entity(e).despawn();
+            }
+            return;
         }
         // The module enters: the loading modes taken down, the overlay
         // music's sound stopped over 1 s (`gameloadscreen_leave`
@@ -438,9 +529,32 @@ fn run(
         match &mut loading.mode {
             // `0x232868`, `0x232940`: the indicator, and the next loading
             // screen asked for at once (none pending: the swap clears it).
-            Mode::Pre { leaving } => {
+            Mode::Pre { leaving } | Mode::InitLoad { leaving } => {
                 loading.indicator.tick(*leaving);
                 loading.next = true;
+            }
+            Mode::PreStart => {
+                loading.indicator.tick(false);
+                loading.next = true;
+            }
+            // `startscreen_tick`: the mode base's tick, then the UI
+            // engine's: the card check's update (its loads done on the
+            // card file, its end asking for the FEModule) and the screen.
+            Mode::Start => {
+                loading.base.tick();
+                if let (Some(ui), Some((check, screen))) = (&loading.ui, loading.start.as_mut()) {
+                    let ctx = ui::Ctx { lui: &ui.lui, strings: &ui.strings, fonts: [&ui.fonts[0], &ui.fonts[1]] };
+                    let view = career.card_view(&ui.strings);
+                    let newest = career.newest_profile();
+                    for out in check.update(&ctx, screen, &view, newest) {
+                        match out {
+                            ssx3_hud::memcard::Out::Job(job) => career.card_job(&ui.strings, &job),
+                            ssx3_hud::memcard::Out::Finish(_) => loading.next = true,
+                            _ => {}
+                        }
+                    }
+                    screen.tick(&ctx, &mut Deaf);
+                }
             }
             // `0x2332E0`, `0x233948`: the UI's tick, then the base's.
             Mode::Screen => {
@@ -465,12 +579,23 @@ fn run(
         let ctx = ui::Ctx { lui: &ui.lui, strings: &ui.strings, fonts: [&ui.fonts[0], &ui.fonts[1]] };
         screen.draw(&ctx, &mut out);
     }
+    // StartScreen's draw (`0x232C80`): the UI engine unless at the fade's
+    // full black.
+    if loading.mode == Mode::Start
+        && !loading.base.black()
+        && let (Some(ui), Some((_, screen))) = (&loading.ui, loading.start.as_mut())
+    {
+        let ctx = ui::Ctx { lui: &ui.lui, strings: &ui.strings, fonts: [&ui.fonts[0], &ui.fonts[1]] };
+        screen.draw(&ctx, &mut out);
+    }
     loading.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials);
     if let Some(e) = loading.sprite
         && let Ok((mut sprite, mut transform, mut visibility)) = sprites.get_mut(e)
     {
         let (centre, half, alpha) = loading.indicator.sprite();
-        let shown = matches!(loading.mode, Mode::Pre { .. }) && alpha > 0.0;
+        // The plain modes' draws (`prestart_draw`, `initload_draw`
+        // `0x232588`, PreGameLoad's and PreFELoad's): the indicator.
+        let shown = matches!(loading.mode, Mode::Pre { .. } | Mode::PreStart | Mode::InitLoad { .. }) && alpha > 0.0;
         *visibility = if shown { Visibility::Visible } else { Visibility::Hidden };
         sprite.custom_size = Some(Vec2::new(half[0] * 2.0, half[1] * 2.0));
         sprite.color = Color::srgba(1.0, 1.0, 1.0, alpha);

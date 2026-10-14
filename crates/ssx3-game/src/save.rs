@@ -139,7 +139,7 @@ impl FromWorld for Career {
             }
             t
         });
-        let mut career = Career {
+        let career = Career {
             card,
             // With each character's new-career outfit from the outfit data.
             tables: exe.as_ref().and_then(ssx3_save::CareerTables::read).map(|t| match std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
@@ -173,7 +173,6 @@ impl FromWorld for Career {
             options_block: boot_options_block(),
             replay: None,
         };
-        career.startup_load();
         career
     }
 }
@@ -191,7 +190,7 @@ impl Career {
     /// always there, formatted and with room, so the check's questions (no
     /// card, unformatted, no space) never come (`docs/deviations.md`, *The
     /// save*).
-    fn startup_load(&mut self) {
+    pub fn startup_load(&mut self) {
         if self.path.is_none() {
             return;
         }
@@ -199,6 +198,11 @@ impl Career {
         if let Some(slot) = self.card.newest_profile() {
             self.load_profile(slot);
         }
+    }
+
+    /// The device's newest profile file (`+0x8C`, `0x2C6220`).
+    pub fn newest_profile(&self) -> Option<usize> {
+        self.card.newest_profile()
     }
 
     /// `save_global_load` (`0x152C20`) of the card's settings: the options

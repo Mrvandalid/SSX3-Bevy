@@ -243,8 +243,18 @@ impl Plugin for ModePlugin {
     }
 }
 
-/// The first mode: the front end with `--frontend`, else the race.
-fn first_mode(args: Res<crate::Args>, mut commands: Commands, mut next: ResMut<NextState<AppState>>) {
+/// The first mode: with `--frontend` the boot's loading modes and card
+/// check (`crate::loadscreen`, `Loading::boot`) then the front end (straight
+/// to it, the card loaded at once, with `SSX3_MOVIES=0`, a tool's start:
+/// `docs/deviations.md`, *Tools only*), else the race.
+fn first_mode(args: Res<crate::Args>, mut commands: Commands, mut next: ResMut<NextState<AppState>>, mut career: ResMut<crate::save::Career>) {
+    if args.frontend && std::env::var("SSX3_MOVIES").ok().is_none_or(|v| v != "0") {
+        commands.insert_resource(RaceSetup::from_args(&args));
+        commands.insert_resource(crate::loadscreen::Loading::boot());
+        next.set(AppState::Loading);
+        return;
+    }
+    career.startup_load();
     if crate::game_replay::watch_from_args(&args, &mut commands) {
         next.set(AppState::Race);
         return;
