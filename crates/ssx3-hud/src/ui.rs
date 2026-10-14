@@ -164,6 +164,9 @@ pub struct Text {
     /// `+0x74` bit 4 (vtable `+0xCC`, `0x3A59F8`): passed over, it draws
     /// in its greyed colour (`+0x88`, [`GREYED`]).
     pub greyed: bool,
+    /// `+0x88`: that colour ([`GREYED`] as made; a screen may set its own:
+    /// [`Screen::set_greyed_argb`]).
+    pub greyed_argb: [f32; 4],
 }
 
 /// A scrolling text's fields (0xD0 bytes, `ui_scrolltext_new` `0x3A0C98`,
@@ -518,7 +521,7 @@ impl Screen {
                 // `0x39A650`: the directions up, down, left, right.
                 MENU => Data::Menu(Menu { flags: 0, up: 0, down: 1, left: 2, right: 3, selected: 0, count: 0, shown: 0, first: 0, focus: None, pending: 0xFF }),
                 ICON => Data::Icon(Icon { flags: 0, loaded: None, texture: None }),
-                TEXT => Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new(), greyed: false }),
+                TEXT => Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new(), greyed: false, greyed_argb: GREYED }),
                 VECTOR => Data::Vector(Vector { indexed: false, indices: Vec::new(), points: Vec::new(), colours: Vec::new() }),
                 PROGRESS => Data::Progress(Progress { back: None, bar: None, value: 0, max: 0 }),
                 SLIDER => Data::Slider(Slider {
@@ -1589,6 +1592,13 @@ impl Screen {
 
     /// Greyed (a text's vtable `+0xCC`, `0x3A59F8`; a list box's `+0xC4`,
     /// `0x3A5258`): drawn in [`GREYED`] while passed over.
+    /// A text's greyed colour (its `+0x88`).
+    pub fn set_greyed_argb(&mut self, k: usize, argb: [f32; 4]) {
+        if let Data::Text(t) = &mut self.elements[k].data {
+            t.greyed_argb = argb;
+        }
+    }
+
     pub fn set_greyed(&mut self, k: usize, on: bool) {
         match &mut self.elements[k].data {
             Data::Text(t) => t.greyed = on,
@@ -1736,7 +1746,7 @@ fn draw_icon(e: &Element, icon: &Icon, at: [f32; 2], out: &mut Output) {
 /// scale) placed by its alignment at its place plus the offset; lines 3
 /// pixels apart; in its colour, with its shadow.
 fn draw_text(ctx: &Ctx, e: &Element, t: &Text, at: [f32; 2], out: &mut Output) {
-    let argb = if e.is(flag::SKIP) && t.greyed { GREYED } else { e.argb };
+    let argb = if e.is(flag::SKIP) && t.greyed { t.greyed_argb } else { e.argb };
     draw_lines(ctx, e, t.font, t.shadow, argb, &t.lines, at, out);
 }
 
@@ -2225,7 +2235,7 @@ mod tests {
         let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&font, &font] };
         let mut root = Element::new(GROUP, 0, Data::Group);
         root.children.push(1);
-        let mut text = Element::new(TEXT, 1, Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new(), greyed: false }));
+        let mut text = Element::new(TEXT, 1, Data::Text(Text { font: 0, shadow: None, key: 0, lines: Vec::new(), greyed: false, greyed_argb: GREYED }));
         text.parent = Some(0);
         text.set(flag::WRAP, true);
         let mut s = Screen { frames: Vec::new(), elements: vec![root, text], threads: Vec::new(), next_thread: 0 };

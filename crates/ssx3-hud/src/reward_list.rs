@@ -134,6 +134,9 @@ const HEADERS: [&str; 32] = [
 const KIND_LABELS: [&str; 9] = ["kT_REWTrophy", "kT_REWMedal", "", "kT_REWPoster", "kT_REWTradeCard", "kT_REWArt", "kT_REWVideo", "kT_REWToy", "kT_REWCheatChar"];
 
 /// The list's indent (`0x470058`).
+/// A greyed line's colour (`0x1FFD50`'s `+0x88`: A 1, then gp−0x553C,
+/// −0x5538, −0x5534), ARGB.
+const LINE_GREYED: [f32; 4] = [1.0, 0.396_078_47, 0.721_568_64, 0.788_235_37];
 const INDENT: &str = "      ";
 
 /// The lines `0x1FF800` gives, in order (it is asked one line at a time,
@@ -287,8 +290,8 @@ impl RewardList {
             screen.set_text_raw(k, self.lines.get(first + i).map_or("", String::as_str));
             if self.lines.len() < 10 {
                 // Its greyed colour (`+0x88`) (1, 0.39607847, 0.72156864,
-                // 0.78823537), gp−0x553C…−0x5534; the port's texts grey
-                // with the one colour (`docs/deviations.md`).
+                // 0.78823537), gp−0x553C…−0x5534.
+                screen.set_greyed_argb(k, LINE_GREYED);
                 screen.set_greyed(k, true);
                 screen.elements[k].set(flag::SKIP, true);
             }
