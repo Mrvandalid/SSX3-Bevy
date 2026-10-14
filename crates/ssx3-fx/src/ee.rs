@@ -22,6 +22,14 @@ pub fn sub(a: f32, b: f32) -> f32 {
     chop(f64::from(a) - f64::from(b))
 }
 
+/// `a ÷ b` as the EE computes it (rounded toward zero).
+pub fn div(a: f32, b: f32) -> f32 {
+    let r = chop(f64::from(a) / f64::from(b));
+    // The double's quotient may round up onto a single: step back if the
+    // product passes the dividend (exact in a double).
+    if r.is_finite() && r != 0.0 && (f64::from(r) * f64::from(b)).abs() > f64::from(a).abs() { f32::from_bits(r.to_bits() - 1) } else { r }
+}
+
 /// The game's sin (`math_sin`, `0x31BA28`; `docs/code/system.md`): x
 /// brought within π/4 of n·π/2 (n = x × 2/π ± 0.5, truncated), the odd
 /// polynomial on even n and the even one on odd n, negated when n has bit
