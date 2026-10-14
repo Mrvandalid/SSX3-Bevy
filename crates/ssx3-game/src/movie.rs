@@ -414,12 +414,15 @@ pub struct Boot {
     /// The `skip-movies` mod's seam: every movie may be skipped (false, the
     /// game's, unless the mod is on).
     pub skip_any: bool,
+    /// The options word's language is 0 (bits 22–24 of `0x535010`), as the
+    /// intro's choice reads it when it starts.
+    pub english: bool,
 }
 
 impl Default for Boot {
     fn default() -> Self {
         let on = std::env::var("SSX3_MOVIES").ok().is_none_or(|v| v != "0");
-        Boot { pending: if on { 7 } else { 0 }, playing: None, skippable: false, after: false, dj_owed: true, skip_any: false }
+        Boot { pending: if on { 7 } else { 0 }, playing: None, skippable: false, after: false, dj_owed: true, skip_any: false, english: true }
     }
 }
 
@@ -435,7 +438,8 @@ pub enum BootTick {
 impl Boot {
     /// The movie for the lowest pending bit: 1 the EA logo, 2 THX, 4 the
     /// intro, `intro_dj.mpc` when the language is English (bits 22–24 of
-    /// `0x535010` 0; the port's) and the DJ's intro is owed, else
+    /// `0x535010` 0, [`Boot::english`]) and the DJ's intro is owed (asked
+    /// only then, so it stays owed past an intro in another language), else
     /// `intro.mpc`; only the intro may be skipped. The bit is cleared.
     fn choose(&mut self) -> Option<(&'static str, bool)> {
         let bit = self.pending & self.pending.wrapping_neg();
@@ -443,7 +447,7 @@ impl Boot {
         match bit {
             1 => Some(("eabig.mpc", false)),
             2 => Some(("thx.mpc", false)),
-            4 => Some((if std::mem::take(&mut self.dj_owed) { "intro_dj.mpc" } else { "intro.mpc" }, true)),
+            4 => Some((if self.english && std::mem::take(&mut self.dj_owed) { "intro_dj.mpc" } else { "intro.mpc" }, true)),
             _ => None,
         }
     }
@@ -513,6 +517,12 @@ mod tests {
         assert_eq!(b.pending, 0);
         b.pending |= 4;
         assert_eq!(b.choose(), Some(("intro.mpc", true)));
+        // In French the DJ's intro stays owed for an English intro later.
+        let mut b = Boot { pending: 4, english: false, ..Boot::default() };
+        assert_eq!(b.choose(), Some(("intro.mpc", true)));
+        b.english = true;
+        b.pending = 4;
+        assert_eq!(b.choose(), Some(("intro_dj.mpc", true)));
     }
 
     #[test]

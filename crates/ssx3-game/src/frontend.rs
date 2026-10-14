@@ -474,6 +474,7 @@ fn tick(
         let audible = args.screenshot.is_none();
         let movies = fe.root.join("DATA/MOVIES");
         fe.boot.skip_any = crate::mods::on(&args, crate::mods::Mod::SkipMovies);
+        fe.boot.english = career.options >> 22 & 7 == 0;
         if fe.boot.tick(&movies, now_ms, audible, pressed.iter().any(|b| b[0] || b[2]), &mut commands, &mut images, &mut sources) == crate::movie::BootTick::Hold {
             continue;
         }
