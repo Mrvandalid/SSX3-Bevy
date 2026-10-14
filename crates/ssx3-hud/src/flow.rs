@@ -133,6 +133,11 @@ pub enum Event {
     /// parameter 1: the port leaves free ride for the event's race
     /// (`docs/deviations.md`).
     EnterEvent { kind: u8, event_type: u8 },
+    /// `section_enter_event`'s `0x12B180` before NewRace changes: each
+    /// rider's run statistics into the career bests
+    /// (`score_update_bests_wc`, with no time or score) and cleared
+    /// (`trick_stats_reset`), the set-up's type and kind still free ride's.
+    RunBests { kind: u8, event_type: u8 },
     /// `music_next_song` (`0x28F808`, the session overlay's Yes): the
     /// race's music on to its next song.
     NextSong,
@@ -512,6 +517,7 @@ impl Flow {
         if info.mode != 0 || info.kind != 4 || (14..=16).contains(&loaded) || entry == 1 || self.state != 4 {
             return;
         }
+        self.events.push(Event::RunBests { kind: info.kind, event_type: info.event_type });
         let (kind, event_type) = match entry {
             2 => (0, 0),
             3 => (1, 1),
@@ -2320,7 +2326,7 @@ mod tests {
         // Riding into the start volume again: the race.
         f.events.clear();
         f.enter_event(2, 0);
-        assert_eq!(f.events, [Event::EnterEvent { kind: 0, event_type: 0 }]);
+        assert_eq!(f.events, [Event::RunBests { kind: 4, event_type: 12 }, Event::EnterEvent { kind: 0, event_type: 0 }]);
     }
 
     #[test]

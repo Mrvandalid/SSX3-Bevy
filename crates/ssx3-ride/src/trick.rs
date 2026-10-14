@@ -583,6 +583,26 @@ pub struct RunStats {
     pub longest_stall: f32,
     /// `+0x88`: the most tricks in a combo paid (`trick_combo_end`).
     pub best_combo: u32,
+    /// `+0x00`, `+0x04`: the spins' and flips' degrees, each scored
+    /// sequence's spin and flip total (`trick+0x34`, `+0x38`, rad) in
+    /// degrees (× 57.295776, truncated) to the nearest 180, made positive
+    /// and summed (`trick_sequence_end`).
+    pub spin_degrees: i32,
+    pub flip_degrees: i32,
+    /// `+0x08`: tricks ended with ids below 0x13 (each scored sequence's
+    /// `trick+0x4C`, which `trick_end` counts; 0x13–0x22 go to `+0x50`,
+    /// which isn't summed).
+    pub grabs: u32,
+    /// `+0x38`: the tricks in the combos paid (`trick_combo_end`).
+    pub combo_tricks: u32,
+    /// `+0x70` + rating × 4: the scored sequences by their points' rating
+    /// (`trick_rating` of the points so far, 0–5).
+    pub by_rating: [u32; 6],
+    /// `+0x8C`: the largest combo pot paid (`trick_combo_end`).
+    pub largest_pot: u32,
+    /// `+0x90`, `+0x94`: the best sequence's points so far and its
+    /// descriptor (`+0x90` −1 for none, `0x1175B8`; taken when beaten).
+    pub best_sequence: Option<(u32, Descriptor)>,
     /// `+0xA0` (the trick object's `+0x19C`): the bonus paid with each
     /// scored sequence (`trick_bonus_points`, `trick+0x1C`), summed
     /// (`trick_sequence_end`); the missions' `rider_predicate` kind 17.
@@ -663,6 +683,9 @@ pub struct Tricks {
     /// (`trick+0x48`): `trick_end`'s, for the run's statistics.
     high_ubers: u8,
     longest_hold: f32,
+    /// The tricks ended this sequence with ids below 0x13 (`trick+0x4C`,
+    /// `trick_end`).
+    grab_ends: u8,
     /// The Ubers landed so far (`trick+0x114`, each scored jump's added).
     ubers_total: u32,
     /// The run's other statistics (`trick+0xFC`…, [`RunStats`]), and the
@@ -1236,7 +1259,7 @@ impl Tricks {
                 off.1 = piece.anim;
             }
             let named = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched);
-            let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist, named);
+            let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist, named, [piece.spin, 0.0]);
             self.rail_to = true;
             landing = Some(Landing::Clean(points, named.name()));
         }
@@ -1683,6 +1706,9 @@ impl Tricks {
         if self.grabs.last() != Some(&id) && self.grabs.len() < 3 {
             self.grabs.push(id);
         }
+        if id < 0x13 {
+            self.grab_ends += 1;
+        }
         if id >= FIRST_UBER {
             self.ubers += 1;
             // `Rider+0x2F4`, the trick level, 6 or more (`+0x58`).
@@ -1704,8 +1730,15 @@ impl Tricks {
     /// keeps the spin with a goofy rider's sign flipped); `press` the
     /// landing's (`trick_land`'s press: "To Nose Press", "To Tail Press").
     fn descriptor(&self, piece: [f32; 2], board: &Board, landed: bool, press: u8) -> Option<Descriptor> {
+        let (d, counts) = self.descriptor_words(piece, board, landed, press);
+        counts.then_some(d)
+    }
+
+    /// [`Tricks::descriptor`]'s buffer whether or not there is one
+    /// ([`Descriptor::words`]).
+    fn descriptor_words(&self, piece: [f32; 2], board: &Board, landed: bool, press: u8) -> (Descriptor, bool) {
         let spin = if board.goofy { -piece[0] } else { piece[0] };
-        Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs, rail_to: self.rail_to, to_rail: landed && board.rail.is_some(), press_to: self.press_to, to_press: press })
+        Descriptor::words(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs, rail_to: self.rail_to, to_rail: landed && board.rail.is_some(), press_to: self.press_to, to_press: press })
     }
 
     /// `trick_repeats` (`0x1190F0`): with a late rotation (`trick+0x08`,
@@ -1764,6 +1797,9 @@ impl Tricks {
             self.score = self.score.wrapping_add(pot as i32);
             // The longest combo paid, for the results (`+0x184`).
             self.stats.best_combo = self.stats.best_combo.max(tricks);
+            // Its tricks (`+0x134`) and the largest pot (`+0x188`).
+            self.stats.combo_tricks += tricks;
+            self.stats.largest_pot = self.stats.largest_pot.max(pot);
             // Its message, 1.5 s, and the pop; in World Circuit's free ride
             // money instead (`trick_reward(2, min(pot / 500, 20))`).
             if self.free_ride_money {
@@ -2052,9 +2088,11 @@ impl Tricks {
         let stall = stall.map(|s| s.0);
         // The named combination's bonus joins the points; the repeats are
         // counted among the last ten (`trick_repeats`, `0x1190F0`).
-        let mut descriptor = self.descriptor(self.rotation.piece, board, stall.is_none(), press);
+        let (mut words, counts) = self.descriptor_words(self.rotation.piece, board, stall.is_none(), press);
+        let mut descriptor = counts.then_some(words);
         if let Some(kind) = stall {
             descriptor = Some(descriptor.unwrap_or_default().with_stall(kind));
+            words = descriptor.unwrap_or_default();
         }
         // `trick_sequence_end` (`0x11A228`) takes off the jump's messages
         // and, with points, posts the named combination's bonus.
@@ -2114,6 +2152,7 @@ impl Tricks {
             self.stats.bonus_points += extra;
             let rail = self.rail.map_or(-1.0, |p| p.dist);
             self.sequence_stats(rail, stall_time);
+            self.sequence_record(base, words, self.rotation.piece);
         }
         // Landed on a rail or into a press, the combo's timer waits
         // (`trick_sequence_end` returns before it with `trick_land`'s rail
@@ -2150,6 +2189,24 @@ impl Tricks {
         }
     }
 
+    /// The rest of a scored sequence's part in `trick_sequence_end`
+    /// (`0x11A228`): its rating counted (`+0x16C` + rating × 4), the best
+    /// sequence's points so far and descriptor (`+0x18C`, `+0x190`) when
+    /// beaten, the spin and flip totals (`trick+0x34`, `+0x38`) in degrees
+    /// to the nearest 180, made positive, into `+0xFC` and `+0x100`, and
+    /// the tricks below 0x13 (`+0x104` += `+0x4C`).
+    fn sequence_record(&mut self, points: u32, descriptor: Descriptor, [spin, flip]: [f32; 2]) {
+        let s = &mut self.stats;
+        s.by_rating[rating(points) as usize] += 1;
+        if s.best_sequence.is_none_or(|(best, _)| best < points) {
+            s.best_sequence = Some((points, descriptor));
+        }
+        let degrees = |r: f32| crate::trick_name::to_half_turns((r * 57.295_776) as i32).abs();
+        s.spin_degrees = s.spin_degrees.wrapping_add(degrees(spin));
+        s.flip_degrees = s.flip_degrees.wrapping_add(degrees(flip));
+        s.grabs += u32::from(self.grab_ends);
+    }
+
     /// `trick_sequence_end` (`0x11A228`) for a sequence that ends in a
     /// rail, a press or an Uber grind (from `trick_takeoff_end`, the press's
     /// end, `trick_uber_grind_end`): with the rail kind, the press or the
@@ -2160,7 +2217,7 @@ impl Tricks {
     /// (`+0x1C`) and the milestones; with points so far, the landing's
     /// message (0x23, 2.5 s) and the pop, the run's statistics; the score,
     /// the combo and the meter gain it. The points and the points so far.
-    fn pay_piece(&mut self, acc: f32, milestones: u32, rail: f32, name: Descriptor) -> (u32, u32) {
+    fn pay_piece(&mut self, acc: f32, milestones: u32, rail: f32, name: Descriptor, rotation: [f32; 2]) -> (u32, u32) {
         self.posts.extend([1, 2, 4].into_iter().chain(msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
         let base = self.points_so_far(acc);
         // With points so far, the name (no repeats counted).
@@ -2180,6 +2237,7 @@ impl Tricks {
             self.stats.sequences += 1;
             self.stats.bonus_points += extra;
             self.sequence_stats(rail, 0.0);
+            self.sequence_record(base, name, rotation);
         }
         self.score = self.score.wrapping_add(points as i32);
         self.combo_add(base);
@@ -2343,6 +2401,8 @@ impl Tricks {
             let mut acc = u.carried + u.held * UBER_GRIND_ACC;
             let mut bonus = u.carried_bonus;
             let rail = self.rail.map_or(-1.0, |p| p.dist);
+            // The rail's spins so far are `trick+0x34` at the end.
+            let rotation = [self.rail.map_or(0.0, |p| p.spin), 0.0];
             if let Some(piece) = self.rail.as_mut() {
                 acc += piece.acc();
                 bonus += std::mem::take(&mut piece.bonus);
@@ -2350,7 +2410,7 @@ impl Tricks {
                 piece.spin = 0.0;
             }
             let named = Descriptor::uber_grind(u.from, u.which as u8 + 1);
-            let (points, base_points) = self.pay_piece(acc, bonus, rail, named);
+            let (points, base_points) = self.pay_piece(acc, bonus, rail, named, rotation);
             // `trick_uber_grind_end` (`0x119958`): an Uber and an Uber
             // grind more (`+0x54`, `+0x74`), which its `trick_sequence_end`
             // adds to the run's (`+0x114`, `+0x11C`) when it scores.
@@ -2702,7 +2762,7 @@ impl Tricks {
     fn press_end(&mut self, board: &Board, takeoff: bool) -> Option<Landing> {
         let piece = self.press_piece.take()?;
         let named = Descriptor::press(piece.kind, piece.spin, piece.time, piece.on_rail);
-        let (points, _) = self.pay_piece(piece.acc(), piece.bonus, self.rail.map_or(-1.0, |p| p.dist), named);
+        let (points, _) = self.pay_piece(piece.acc(), piece.bonus, self.rail.map_or(-1.0, |p| p.dist), named, [piece.spin, 0.0]);
         if takeoff {
             self.press_to = piece.kind;
         }
@@ -2784,6 +2844,13 @@ impl Tricks {
     /// copies at the finish).
     pub fn run_stats(&self) -> RunStats {
         RunStats { uber_tricks: self.ubers_total, ..self.stats }
+    }
+
+    /// `trick_stats_reset` (`0x1175B8`): the run's statistics cleared (the
+    /// 0xAC bytes from `trick+0xFC`, the Ubers' total among them, and the
+    /// best sequence's points −1).
+    pub fn stats_reset(&mut self) {
+        (self.stats, self.ubers_total) = (RunStats::default(), 0);
     }
 
     /// What the HUD's feed (`trick_hud_tick`) reads of the sequence: its
@@ -3168,7 +3235,20 @@ mod tests {
         t.trick_end(0);
         let s = t.run_stats();
         assert_eq!((s.knockdowns, s.best_combo), (1, 3));
+        assert_eq!((s.combo_tricks, s.largest_pot), (5, 500));
         assert_eq!(t.held_total, 0.5);
+        assert_eq!(t.grab_ends, 1);
+        // A sequence's record: 2,600 points rate 2; a spin of 1.4 turns
+        // (504°) is 540, a flip of −0.4 turns (−144°) −180, both positive.
+        let d = Descriptor([1, 2]);
+        t.sequence_record(2_600, d, [1.4 * TAU, -0.4 * TAU]);
+        t.sequence_record(900, Descriptor([3, 4]), [0.0, 0.0]);
+        let s = t.run_stats();
+        assert_eq!((s.spin_degrees, s.flip_degrees, s.grabs), (540, 180, 2));
+        assert_eq!(s.by_rating, [1, 0, 1, 0, 0, 0]);
+        assert_eq!(s.best_sequence, Some((2_600, d)));
+        t.stats_reset();
+        assert_eq!(t.run_stats(), RunStats::default());
     }
 
     /// In World Circuit's free ride a combo pays money (`trick_combo_end`'s

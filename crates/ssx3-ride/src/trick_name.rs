@@ -40,7 +40,7 @@ pub struct Jump<'a> {
 }
 
 /// Degrees to the nearest multiple of 180 (halves away from zero).
-fn to_half_turns(degrees: i32) -> i32 {
+pub(crate) fn to_half_turns(degrees: i32) -> i32 {
     let rem = degrees % 180;
     if rem < -90 {
         degrees - rem - 180
@@ -155,6 +155,14 @@ const COMBOS: [(u32, u32, [u32; 7]); 24] = [
 impl Descriptor {
     /// `0x11A8C8` for a jump: `None` for a plain one (no rotation, no grab).
     pub fn of(j: &Jump) -> Option<Self> {
+        let (d, counts) = Self::words(j);
+        counts.then_some(d)
+    }
+
+    /// `0x11A8C8`'s buffer, written whether or not the jump has a
+    /// descriptor (it is cleared first, then filled: `trick_sequence_end`
+    /// keeps it as the run's best sequence either way), and whether it has.
+    pub fn words(j: &Jump) -> (Self, bool) {
         let spin = if j.switched { -j.spin } else { j.spin };
         let spin = to_half_turns((spin.to_degrees()) as i32);
         let flip = to_half_turns((j.flip.to_degrees()) as i32);
@@ -187,7 +195,7 @@ impl Descriptor {
         };
         w[0] |= prefix << 7;
         if row > 28 || col > 10 {
-            return Some(Descriptor([1 << 22, 0]));
+            return (Descriptor([1 << 22, 0]), true);
         }
         let rotation = u32::from(ROTATION_TABLE[row as usize][col as usize]);
         w[0] |= rotation << 22;
@@ -245,7 +253,7 @@ impl Descriptor {
                 _ => w[1] |= 0xC00,
             }
         }
-        (half > 0 || flips > 0 || grabs > 0).then_some(Descriptor(w))
+        (Descriptor(w), half > 0 || flips > 0 || grabs > 0)
     }
 
     /// A rail's descriptor (`trick_descriptor`, its rail branch): the grind

@@ -168,7 +168,7 @@ Read in full 2026-10-14 (ported: `ssx3_save::Profile::update_bests`, `Career::su
 
 | Block | Trick | What | Written by |
 |---|---|---|---|
-| `+0x00`, `+0x04` | `+0xFC`, `+0x100` | the spins' and flips' degrees, each scored sequence's rotation rounded to 180° | `trick_sequence_end` |
+| `+0x00`, `+0x04` | `+0xFC`, `+0x100` | the spins' and flips' degrees: each scored sequence's `trick+0x34` and `+0x38` (rad; `trick_descriptor` has negated them in place for a switch start and a kind-4 rail) × 57.295776 (gp−0x79F0, `0x49B080`), truncated, to the nearest 180 (a remainder below −90 or above 90 away from zero, else dropped), made positive | `trick_sequence_end` |
 | `+0x08` | `+0x104` | tricks ended with ids below 0x13 (`+0x4C`; 0x13–0x22 go to `+0x50`, not summed) | `trick_sequence_end` |
 | `+0x0C` | `+0x108` | **handplants**: `trick_stall_end`'s `+0x80` | `trick_sequence_end` |
 | `+0x14` | `+0x110` | sequences scored | `trick_sequence_end` |
@@ -178,16 +178,18 @@ Read in full 2026-10-14 (ported: `ssx3_save::Profile::update_bests`, `Career::su
 | `+0x28` | `+0x124` | **wipeouts**: `trick_crash` (`0x119B08`) without a knocker | `trick_crash` |
 | `+0x2C` | `+0x128` | **knockdowns**: riders this one punched into a crash (`trick_knockdown` `0x119400`, from `rivalry_punch_crash`) | `trick_knockdown` |
 | `+0x30` | `+0x12C` | knocked down by a rider (`trick_crash` with one) | `trick_crash` |
-| `+0x38` | `+0x134` | tricks in the combos paid | `trick_combo_end` |
+| `+0x38` | `+0x134` | tricks in the combos paid (`+0x9C` added when it pays) | `trick_combo_end` |
 | `+0x48` | `+0x144` | **seconds tricks were held**: each scored sequence's `+0x44` (`trick_end` adds each trick's `+0x40`, the time held; `trick_sequence_reset` clears it) | `trick_sequence_end` |
 | `+0x50`–`+0x5C` | `+0x14C`–`+0x158` | the longest of a sequence's `+0x30`, `+0x48` (the longest trick held), `+0x24` (the rail's distance) and `+0x78` (the stall's time), kept as the larger | `trick_sequence_end` |
-| `+0x70`… | `+0x16C` + rating × 4 | sequences by their rating (`0x119310`) | `trick_sequence_end` |
+| `+0x70`… | `+0x16C` + rating × 4 | sequences by the rating (`0x119310`, 0–5) of their points so far | `trick_sequence_end` |
 | `+0x88` | `+0x184` | **the best combo**: the most tricks in a combo paid | `trick_combo_end` (`0x117718`) |
-| `+0x8C` | `+0x188` | the largest combo pot paid | `trick_combo_end` |
-| `+0x90`, `+0x94` | `+0x18C`, `+0x190` | the best sequence's points and its descriptor | `trick_sequence_end` |
+| `+0x8C` | `+0x188` | the largest combo pot paid (taken when above) | `trick_combo_end` |
+| `+0x90`, `+0x94` | `+0x18C`, `+0x190` | the best sequence's points so far (signed, −1 at the reset) and its 8-byte descriptor, taken when above: `trick_descriptor`'s buffer, cleared and filled whether or not it returns one | `trick_sequence_end` |
 | `+0x9C`–`+0xA4` | `+0x198`–`+0x1A0` | the run's score; the bonuses; the points lost to crashes | above, [tricks.md](tricks.md) |
 
-`trick_sequence_end` adds to them only with points (`trick_points_so_far` > 0) and not once the race is over. Ported (`ssx3_ride::trick::RunStats`, `Tricks::run_stats`): the seven `100QPStat` shows, and since 2026-10-14 the bests' (`+0x1C` from `trick_end`'s `+0x58`: an Uber ended at `Rider+0x2F4` 6 or more; `+0x50`–`+0x5C`; `trick_end`'s `+0x48`, the longest held); `ssx3-game`'s `save.rs` keeps them as the player's finish submits them (`Career::run_stats`).
+`trick_sequence_end` adds to them only with points (`trick_points_so_far` > 0) and not once the race is over. `trick_end` (`0x1197D8`) counts a trick ended with an id below 0x13 in `+0x4C`, 0x13–0x22 in `+0x50`, from 0x23 an Uber in `+0x54` (and `+0x58` at a trick level of 6 or more). Ported (`ssx3_ride::trick::RunStats`, `Tricks::run_stats`): the seven `100QPStat` shows, and since 2026-10-14 the bests' (`+0x1C` from `trick_end`'s `+0x58`: an Uber ended at `Rider+0x2F4` 6 or more; `+0x50`–`+0x5C`; `trick_end`'s `+0x48`, the longest held) and the rest of the block but the crash losses (`+0x00`–`+0x08`, `+0x38`, `+0x70`–`+0x84`, `+0x8C`–`+0x94`: `Tricks::sequence_record`; `trick_stats_reset` `0x1175B8` as `Tricks::stats_reset`); `ssx3-game`'s `save.rs` keeps them as the player's finish submits them (`Career::run_stats`).
+
+**At an event's entry from free ride** (`0x12B180`, read 2026-10-14; from `section_enter_event` before NewRace's kind and type change): for each of the riders' manager's riders (`+0x28`, count `+0x78`), `score_update_bests_wc(rider index, its trick object's +0xFC)` (`0x154AC8`: with the mode `0x52FFF9` 0 and the rider's profile below 2, `score_update_bests(rider, block, −1, −1)`), then `trick_stats_reset`. In free ride's type (12) `score_update_bests` starts at slot 8 and has no time or score, so only `+0xE34`, the best combo, can change. Ported: `ssx3_hud::flow::Event::RunBests`, taken before the state step (`ssx3-game`'s `hud.rs`, `Career::update_bests_wc`).
 
 ## Money (Econ, id 11)
 

@@ -405,6 +405,16 @@ impl Career {
     /// time (`lower`: a race's or time challenge's whole seconds) or a
     /// score, then `charsave_set_best` for the event's result record
     /// (`slot`). Whether that best was kept (the Score's `+0x10`).
+    /// `score_update_bests_wc` (`0x154AC8`) alone for the career's
+    /// profile: the bests from the run's statistics with no time or score
+    /// (`section_enter_event`'s `0x12B180`; the caller checks World
+    /// Circuit).
+    pub fn update_bests_wc(&mut self, name: &str, character: usize, stats: &ssx3_ride::trick::RunStats, at: ssx3_save::BestsAt) {
+        if let Some(p) = self.profile(name) {
+            p.update_bests(character.min(9), stats, at, -1, -1);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn submit_bests(&mut self, name: &str, character: usize, stats: &ssx3_ride::trick::RunStats, at: ssx3_save::BestsAt, value: i32, lower: bool, slot: usize) -> bool {
         let c = character.min(9);

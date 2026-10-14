@@ -742,6 +742,23 @@ pub fn tick(
     // loop below).
     let mut later = Vec::new();
     for e in std::mem::take(&mut hud.flow.events) {
+        // `0x12B180` first: each rider's run statistics into the career
+        // bests (`score_update_bests_wc`: World Circuit, which the entry
+        // is, and a profile below 2, the port's player; no time or score,
+        // so in free ride's type only `+0xE34`, the best combo), then
+        // cleared (`trick_stats_reset`).
+        if let ssx3_hud::flow::Event::RunBests { kind, event_type } = e {
+            let event = hud.flow.overlays.info.event_id as u32;
+            for (k, r) in ride.race.racers.iter_mut().enumerate() {
+                if k == 0 && matches!(r.control, ssx3_ride::race::Control::Player) {
+                    let name = hud.flow.overlays.info.slot_name(&hud.strings, k);
+                    let at = ssx3_save::BestsAt { event, event_type, kind };
+                    career.update_bests_wc(&name, r.board.character, &r.tricks.run_stats(), at);
+                }
+                r.tricks.stats_reset();
+            }
+            continue;
+        }
         let ssx3_hud::flow::Event::EnterEvent { kind, event_type } = e else {
             later.push(e);
             continue;
@@ -1099,6 +1116,8 @@ pub fn tick(
             // (`section_enter_event`) when it couldn't be set up in place
             // (above): its race loaded (state 10, then 1 with parameter 1,
             // as a World Circuit event's load goes).
+            // Taken before the state step.
+            ssx3_hud::flow::Event::RunBests { .. } => {}
             ssx3_hud::flow::Event::EnterEvent { kind, event_type } => leave_for(&args, &mut setup, &mut commands, &mut next, false, |fe| (fe.kind, fe.event_type) = (kind, event_type)),
             // The finish's leave: the chase camera on the chosen at once.
             ssx3_hud::flow::Event::CameraRecreate => {
