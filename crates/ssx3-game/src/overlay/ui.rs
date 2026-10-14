@@ -24,7 +24,6 @@ use super::{Intent, Overlay, OverlayCamera, Shown};
 use crate::display::{self, FrameCap};
 use crate::settings::Settings;
 
-const DIM: Color = Color::srgba(0.0, 0.0, 0.0, 0.5);
 /// Opaque: the race doesn't show through the panel. (At 0.97 it did,
 /// faintly: before the overlay had a picture of its own, the dim was
 /// drawn again each frame over the last and the panel sat on black.)
@@ -111,11 +110,11 @@ pub fn build(
     let mut clicks = Vec::new();
     let mut shown = Vec::new();
     let look = overlay.look;
-    // The panel's ground (`Settings::overlay`): opaque when solid, its
-    // see-through opacity otherwise; the strip a little more opaque.
+    // The panel's ground (`Settings::overlay`), as opaque as it says; the
+    // strip a little more.
     let colour = settings.overlay;
-    let panel = colour.color(if look == Shown::Solid { 1.0 } else { colour.see_through() });
-    let strip_ground = colour.color((colour.see_through() + 0.1).min(1.0));
+    let panel = colour.color(colour.opacity());
+    let strip_ground = colour.color((colour.opacity() + 0.1).min(1.0));
     // The focused setting, for the strip (`Shown::Mini`).
     let focused: Option<View> = if mods_tab { col_views[nav.focus].get(nav.pick[nav.focus]).map(|(_, v)| v.clone()) } else { views.get(picked).map(|(_, v)| v.clone()) };
     let mut root = ctx.build_immediate_root("ssx3-settings-overlay");
@@ -133,7 +132,7 @@ pub fn build(
                     align_items: if look == Shown::Mini { AlignItems::FlexEnd } else { AlignItems::Center },
                     ..default()
                 },
-                BackgroundColor(if look == Shown::Solid { DIM } else { NONE }),
+                BackgroundColor(NONE),
                 UiTargetCamera(cam),
                 GlobalZIndex(i32::MAX - 1),
             )
@@ -663,8 +662,8 @@ fn strip(ui: &mut Imm<CapsUi>, tab: Tab, focused: Option<&View>, ground: Color) 
 fn footer(ui: &mut Imm<CapsUi>, tab: Tab, status: &str) {
     ui.ch_id("footer").on_spawn_insert(|| Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.3), margin: UiRect::top(vmin(0.6)), ..default() }).add(|ui| {
         let keys = match tab {
-            Tab::Mods => "Up / Down: move   Right: next column, or change   Left: change, or back   Enter, Cross: switch   Backspace, Circle: back   F2, R3: see-through, minimised   Esc: close",
-            _ => "Up / Down: move    Left / Right: change    Enter, Cross: switch    F2, R3: see-through, minimised    Esc, Circle: close",
+            Tab::Mods => "Up / Down: move   Right: next column, or change   Left: change, or back   Enter, Cross: switch   Backspace, Circle: back   F2, R3: minimise   Esc: close",
+            _ => "Up / Down: move    Left / Right: change    Enter, Cross: switch    F2, R3: minimise    Esc, Circle: close",
         };
         text(ui, "keys", keys, SMALL, MUTED);
         if !status.is_empty() {

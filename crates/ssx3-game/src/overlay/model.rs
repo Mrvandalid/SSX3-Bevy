@@ -17,16 +17,19 @@ pub enum Tab {
     Display,
     Mods,
     Debug,
+    /// The overlay's own look: its colour and opacity.
+    Overlay,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Display, Tab::Mods, Tab::Debug];
+    pub const ALL: [Tab; 4] = [Tab::Display, Tab::Mods, Tab::Debug, Tab::Overlay];
 
     pub fn name(self) -> &'static str {
         match self {
             Tab::Display => "display",
             Tab::Mods => "mods",
             Tab::Debug => "debug",
+            Tab::Overlay => "overlay",
         }
     }
 
@@ -35,6 +38,7 @@ impl Tab {
             Tab::Display => "Display",
             Tab::Mods => "Mods",
             Tab::Debug => "Debug",
+            Tab::Overlay => "Overlay",
         }
     }
 
@@ -91,13 +95,10 @@ impl Row {
                 Row::Cap,
                 Row::Scale,
                 Row::AuthenticRate,
-                Row::OverlayHue,
-                Row::OverlaySaturation,
-                Row::OverlayLightness,
-                Row::OverlayOpacity,
             ],
             Tab::Mods => packs_column(Pack::members),
             Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
+            Tab::Overlay => vec![Row::OverlayHue, Row::OverlaySaturation, Row::OverlayLightness, Row::OverlayOpacity],
         }
     }
 
@@ -478,10 +479,10 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             not_yet: None,
         },
         Row::AuthenticRate => plain("Authentic 50 Hz rate", on_off(d.authentic_rate), Some(d.authentic_rate), "One picture per 50 Hz frame, as the PAL game draws.", When::Live),
-        Row::OverlayHue => plain("Overlay colour: hue", format!("{} deg", s.overlay.hue), None, "This panel's colour, around the colour wheel.", When::Live),
-        Row::OverlaySaturation => plain("Overlay colour: saturation", format!("{}%", s.overlay.saturation), None, "How strong the panel's colour is: 0 is grey.", When::Live),
-        Row::OverlayLightness => plain("Overlay colour: lightness", format!("{}%", s.overlay.lightness), None, "How light the panel is: low keeps the text readable.", When::Live),
-        Row::OverlayOpacity => plain("Overlay see-through opacity", format!("{}%", s.overlay.opacity), None, "How opaque the panel is when see-through (F2): lower shows more of the picture.", When::Live),
+        Row::OverlayHue => plain("Hue", format!("{} deg", s.overlay.hue), None, "This panel's colour, around the colour wheel.", When::Live),
+        Row::OverlaySaturation => plain("Saturation", format!("{}%", s.overlay.saturation), None, "How strong the panel's colour is: 0 is grey.", When::Live),
+        Row::OverlayLightness => plain("Lightness", format!("{}%", s.overlay.lightness), None, "How light the panel is: low keeps the text readable.", When::Live),
+        Row::OverlayOpacity => plain("Opacity", format!("{}%", s.overlay.opacity), None, "How opaque the panel is: lower shows more of the picture behind it.", When::Live),
         Row::Original => {
             let on = mods_on(s).is_faithful();
             let flags = !s.flag_mods.is_faithful();
@@ -783,7 +784,7 @@ mod tests {
         // Original game has no mods: the focus stays on the packs.
         assert!(mods.is_empty() && options.is_empty());
         assert_eq!(Tab::from_name("Mods"), Some(Tab::Mods));
-        assert_eq!(Tab::Display.step(-1), Tab::Debug);
+        assert_eq!(Tab::Display.step(-1), Tab::Overlay);
         nav.focus = MODS;
         columns(&mut nav);
         assert_eq!(nav.focus, PACKS);

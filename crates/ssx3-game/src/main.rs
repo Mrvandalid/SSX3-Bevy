@@ -12,7 +12,7 @@
 //!           [--settings <file> | --no-settings] [--window windowed|borderless|fullscreen]
 //!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
 //!           [--render-scale 1.0|authentic] [--authentic-rate on|off]
-//!           [--overlay display|mods|debug] [--debug race-line,splines,…|all]
+//!           [--overlay display|mods|debug|overlay] [--debug race-line,splines,…|all]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,

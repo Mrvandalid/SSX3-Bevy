@@ -71,8 +71,8 @@ pub struct Settings {
     pub overlay: OverlayColour,
 }
 
-/// The settings overlay's panel colour, as HSL, and how opaque it is when
-/// see-through (`overlay::Shown::Clear`; the strip a little more).
+/// The settings overlay's panel colour, as HSL, and how opaque it is (the
+/// strip a little more).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlayColour {
     /// Degrees, 0-350 by 10.
@@ -86,9 +86,9 @@ pub struct OverlayColour {
 }
 
 impl Default for OverlayColour {
-    /// The panel's dark blue (sRGB 0.03, 0.045, 0.08), 75% when see-through.
+    /// The panel's dark blue (sRGB 0.03, 0.045, 0.08), 85% opaque.
     fn default() -> Self {
-        OverlayColour { hue: 220, saturation: 45, lightness: 6, opacity: 75 }
+        OverlayColour { hue: 220, saturation: 45, lightness: 6, opacity: 85 }
     }
 }
 
@@ -98,8 +98,8 @@ impl OverlayColour {
         bevy::color::Color::hsla(f32::from(self.hue), f32::from(self.saturation) / 100.0, f32::from(self.lightness) / 100.0, a)
     }
 
-    /// Its see-through opacity, 0-1.
-    pub fn see_through(self) -> f32 {
+    /// Its opacity, 0-1.
+    pub fn opacity(self) -> f32 {
         f32::from(self.opacity) / 100.0
     }
 }
@@ -273,7 +273,7 @@ impl Settings {
              # The game's picture rate: one picture per 50 Hz frame.\n\
              authentic_rate = {}\n\
              \n\
-             # The settings overlay's colour (HSL: hue 0-359, saturation 0-100, lightness 0-50) and its see-through opacity (30-100).\n\
+             # The settings overlay's colour (HSL: hue 0-359, saturation 0-100, lightness 0-50) and its opacity (30-100).\n\
              [overlay]\n\
              hue = {}\n\
              saturation = {}\n\

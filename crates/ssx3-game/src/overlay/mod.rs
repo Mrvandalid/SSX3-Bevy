@@ -61,15 +61,13 @@ pub enum Intent {
     Look,
 }
 
-/// How the overlay is drawn (F2, R3 cycle them; kept for the run), so the
-/// picture behind it can be watched while a setting changes.
+/// How the overlay is drawn (F2, R3 switch; kept for the run): the panel,
+/// or a strip so the picture behind can be watched while a setting changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Shown {
-    /// The panel over a dimmed picture.
+    /// The panel, as opaque as the setting says (`Settings::overlay`).
     #[default]
     Solid,
-    /// No dimming, the panel's ground half transparent.
-    Clear,
     /// A strip at the bottom: the tab, the focused setting and its value;
     /// the keys still move and change it.
     Mini,
@@ -78,8 +76,7 @@ pub enum Shown {
 impl Shown {
     pub fn next(self) -> Shown {
         match self {
-            Shown::Solid => Shown::Clear,
-            Shown::Clear => Shown::Mini,
+            Shown::Solid => Shown::Mini,
             Shown::Mini => Shown::Solid,
         }
     }
@@ -103,7 +100,7 @@ pub struct Overlay {
     pub tab: Tab,
     pub look: Shown,
     /// The row picked on each tab (the mods tab's are in `mods`).
-    pub row: [usize; 3],
+    pub row: [usize; 4],
     /// The mods tab's focused column and picks.
     pub mods: model::ModsNav,
     /// The last save's outcome.

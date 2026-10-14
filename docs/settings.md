@@ -47,11 +47,11 @@ fps_cap = 0              # pictures a second at most; 0 = no cap
 render_scale = 1.0       # 1.0 = the window's resolution, 0.25-4.0, or "authentic"
 authentic_rate = false   # one picture per 50 Hz frame, as the game draws
 
-[overlay]                # the settings overlay's own colour (HSL) and see-through opacity
+[overlay]                # the settings overlay's own colour (HSL) and opacity
 hue = 220
 saturation = 45
 lightness = 6
-opacity = 75
+opacity = 85
 
 [debug]                  # the port's own drawings and readouts: all off by default
 race_line = false        # the race line, red
@@ -73,7 +73,7 @@ frame_graph = false      # the last 240 frames' times
 | `display.fps_cap` | 0 (none) or 10–1000 (also `"none"`) | 0 | `--fps-cap N\|none` | live |
 | `display.render_scale` | 0.25–4.0, `"native"` (1.0) or `"authentic"` | 1.0 | `--render-scale` | live ([below](#the-render-scale)) |
 | `display.authentic_rate` | `true`, `false` | `false` | `--authentic-rate on\|off` | live |
-| `overlay.hue`, `.saturation`, `.lightness`, `.opacity` | 0–359°; 0–100%; 0–50%; 30–100% (the overlay's rows step 10°, 5%, 1%, 5%) | 220, 45, 6, 75 (the panel's dark blue) | none | live: the panel is its own preview |
+| `overlay.hue`, `.saturation`, `.lightness`, `.opacity` | 0–359°; 0–100%; 0–50%; 30–100% (the Overlay tab's rows step 10°, 5%, 1%, 5%) | 220, 45, 6, 85 (the panel's dark blue) | none | live: the panel is its own preview |
 | `debug.*` | `true`, `false` | `false` (all) | `--debug race-line,splines,…\|all` (joins the file's; `--bones` is `bones`) | live |
 
 - **Bad entries:** an unknown key, a value of the wrong type or out of range, or an unknown mod name is warned about on stderr (`warning: settings <path>: …`) and left at its default; a file that isn't TOML is warned about and read as the defaults. Nothing in the file stops the game from starting.
@@ -105,9 +105,9 @@ The mouse works too: a click on a tab, a row (as Cross; on the Mods tab it picks
 
 **Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate. All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
 
-**The overlay's colour** is a setting (`[overlay]`, `settings::OverlayColour`): hue, saturation and lightness, and the opacity the see-through look uses (the strip takes 10% more), as the Display tab's last four rows, applied to the panel each frame so it shows the change as it's made. Rows rather than bevy_immediate's colour picker (Bevy's feathers widgets: a colour plane and sliders), which is mouse-only and needs features the port doesn't build.
+**The Overlay tab** (`[overlay]`, `settings::OverlayColour`): the panel's colour as hue, saturation and lightness, and its opacity (30–100%, 85 by default; the strip takes 10% more), applied each frame so the panel shows a change as it's made; below 100% the picture shows through, so there is no separate see-through look (and no dimming). Rows rather than bevy_immediate's colour picker (Bevy's feathers widgets: a colour plane and sliders), which is mouse-only and needs features the port doesn't build.
 
-**Looks** (`overlay::Shown`): F2, or R3 on a pad, cycles how the overlay is drawn, so the picture behind it can be watched while a setting changes: *solid* (the panel over a dimmed picture, as it opens), *see-through* (no dimming, the panel's ground 75% opaque) and *minimised* (a strip at the bottom with the tab, the focused setting and its value, which the keys still move and change). The look lasts for the run; a script's key is `look` (`SSX3_OVERLAY_KEYS`).
+**Minimised** (`overlay::Shown`): F2, or R3 on a pad, switches between the panel and a strip at the bottom with the tab, the focused setting and its value, which the keys still move and change, so the picture behind can be watched while a setting changes. It lasts for the run; a script's key is `look` (`SSX3_OVERLAY_KEYS`).
 
 **Mods tab:** three columns, as a file browser's (`model::columns`, `model::mods_press`; the panel takes 94% of the window's width and 92% of its height for them). **Left, the packs:** *Original game (all mods off)* at the top, then each pack no other pack holds, a pack it holds under it, indented (a row of its own, under each pack holding it, so it can be switched alone), and last *Other mods*, the mods in no pack. A pack's row shows `[x]` and "on" with all its mods on, `[ ]` and "off" with none, `[-]` and "partly on (n of m)" with some, and what it is for; its switch (Cross, Enter, a click on its box) turns all of them on, or with all on, off. **Middle, the picked pack's mods:** each with its box, its kind and when it applies. A pack held by another is flattened into it: the outer pack's column lists the inner one's mods too, once each, marked "through <pack>" (a fourth column for one level of nesting reads worse than the mark, and the inner pack has its own row on the left). *Original game*'s column is empty, and says so. **Right, the rest of the window: the picked mod's details and settings:** its box and name, on or off, its kind, when a change applies, its summary, the packs it is in ("through" the inner pack when it came that way), then its options ([mods.md](mods.md), *Options*): each a row with `<` value `>`, what it does and when it applies; shown whether the mod is on or off (the values are kept, and used while it's on), "This mod has no settings." when it has none. With no mod picked (*Original game*) it shows the pack's row. **Keys:** Up and Down move in the focused column (wrapping). Right moves the focus one column right (from a pack into its mods, from a mod into its settings, even when it has none: they say so); in the settings it steps the picked option on, and Left steps it back, at its first value too (a list wraps, a range holds at its end): Circle (Backspace) leaves the settings. Elsewhere Left, Circle and Backspace move the focus one column left; at the packs, Circle and Backspace close the overlay, as on the other tabs, and Left does nothing. Cross (Enter) switches the focused row: a pack (all its mods), a mod, or in the settings the next value. Cross stays the switch, as on the other tabs, rather than also moving into a pack: Right does that, so a pack is switched without leaving its column. The focused column has a lit edge and ground and its picked row is lit; a picked row in another column is shown fainter. Each column keeps its pick while the focus is elsewhere; picking another row starts the columns right of it at their tops. The picks last for the run (not kept in the file); a column scrolls to keep its picked row in view. The file keeps a pack held whole by its name (`model::canonical`). Presentation mods apply at once (their seams read the run's mods each frame: the HUD's draw, the boot movies' skip); gameplay mods apply from the next race (the race's constants are made as it's set up). A `--trace` run can't switch a gameplay mod on; a mod `--mod` named is on for the run whatever the file says (shown fixed). The window's title and the race's top-right label follow. (Until 2026-10-13 the tab was a tree, each pack's mods under it, folded with Left and Right.)
 
@@ -115,7 +115,7 @@ The mouse works too: a click on a tab, a row (as Cross; on the Mods tab it picks
 
 A change is saved at once (`Settings::save`, the footer says where; a run with no file says it isn't saved), put on the window (`display::apply_primary`) and on the run's mods (`Args::mods`).
 
-**Never in the faithful runs.** A `--trace`, `--screenshot` or `--frames` run doesn't open it (F1 does nothing) unless asked: `--overlay display`, `--overlay mods` or `--overlay debug` opens it
+**Never in the faithful runs.** A `--trace`, `--screenshot` or `--frames` run doesn't open it (F1 does nothing) unless asked: `--overlay display`, `--overlay mods`, `--overlay debug` or `--overlay overlay` opens it
  from the start on that tab (for pictures of it), and `SSX3_OVERLAY_KEYS=frame:key,…` presses its keys at those frames (`open`, `close`, `toggle`, `up`, `down`, `left`, `right`, `confirm`, `back`, `tab`, `prevtab`), a tool's, for checking it. Test it with `--settings <scratch file>`, never the real one:
 
 ```text
