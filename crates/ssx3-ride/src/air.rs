@@ -10,7 +10,7 @@
 //! the spin into the board's heading, as the air state's exit does
 //! (`0x134CB0`).
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::lean::{Smoothed, approach};
 use crate::stats::Stats;
@@ -28,6 +28,10 @@ const SLOWEST: f32 = 2.9995594;
 /// which the targets add up.
 const HALF_TURN: f32 = f32::from_bits(0x4049_0FDC);
 const TURN: f32 = f32::from_bits(0x40C9_0FDC);
+/// The eighth turn the air state measures by (`gp+0x1C20`, `+0x1C3C`, set
+/// by `riding_tables_init` from `gp−0x6E5C`; `air_diagonal_share`'s
+/// `gp−0x7364`): 0x3F490FDC, a float above π/4.
+const EIGHTH_TURN: f32 = f32::from_bits(0x3F49_0FDC);
 /// From the takeoff (`0x133128`): the prewind's size × this, at least
 /// [`SPIN_SPEED`]; a flip turns at two thirds of it.
 const PREWIND_SPEED: f32 = 7.000385;
@@ -290,10 +294,7 @@ impl Rotation {
         let len = mul(fsqrt(fadd(mul(s, s), mul(f, f))), 0.142_849_3);
         let over = fsub(len, 0.3);
         let size = if 0.0 <= over { over.min(0.7) } else { 0.0 };
-        // The eighth turn is the file's 0.78539824 (`gp−0x7364`), a float
-        // above π/4 rounded.
-        const EIGHTH: f32 = 0.785_398_24;
-        let off = fdiv(fsub(crate::fpu::atan2(f.abs(), s.abs()), EIGHTH).abs(), EIGHTH);
+        let off = fdiv(fsub(crate::fpu::atan2(f.abs(), s.abs()), EIGHTH_TURN).abs(), EIGHTH_TURN);
         mul(mul(size, 1.428_571_5), fsub(1.0, off))
     }
 
@@ -446,7 +447,7 @@ impl Rotation {
                 }
                 let within = if self.idle > SETTLE_AFTER {
                     self.target = nearest;
-                    FRAC_PI_4
+                    EIGHTH_TURN
                 } else {
                     0.0
                 };
@@ -466,7 +467,7 @@ impl Rotation {
                 for (i, step, slowing) in [(0, HALF_TURN, SPIN_SLOWING), (1, TURN, FLIP_SLOWING)] {
                     let t = self.target[i];
                     let after = if t == 0.0 { ADD_AFTER } else { 0.0 };
-                    if fsub(self.angle[i], t).abs() <= FRAC_PI_4 && self.held[i] > after {
+                    if fsub(self.angle[i], t).abs() <= EIGHTH_TURN && self.held[i] > after {
                         self.target[i] = if t == 0.0 {
                             self.extended = true;
                             if input[i] < 0.0 { -step } else { step }
@@ -529,7 +530,7 @@ impl Rotation {
                         let x = mul(gap.abs(), 0.159_154_92);
                         rate = fadd(mul(x, FINISH_FAR), mul(fsub(1.0, x), FINISH_NEAR)).max(rate);
                     }
-                    let y = fdiv(gap.abs(), FRAC_PI_4);
+                    let y = fdiv(gap.abs(), EIGHTH_TURN);
                     if y <= 1.0 { mul(rate, fadd(mul(y, 0.8), 0.199_999_99)) } else { rate }
                 } else {
                     self.speed[i]
@@ -569,7 +570,7 @@ impl Rotation {
             } else {
                 self.adjust[i]
             };
-            let goal = if i == 1 && 0.0 < goal { goal.min(FRAC_PI_4) } else { goal };
+            let goal = if i == 1 && 0.0 < goal { goal.min(EIGHTH_TURN) } else { goal };
             let near = fdiv(mul(fsub(goal, self.adjust[i]).abs(), 10.0), ADJUST);
             let near = if 0.1 <= near { near.min(1.0) } else { 0.1 };
             let adjust = approach(self.adjust[i], goal, mul(fadd(mul(push.abs(), 0.5), 0.5), mul(near, STEP[i])));
@@ -1259,7 +1260,7 @@ mod tests {
         assert!((r.drawn()[0] - PI).abs() < 1e-4, "{:?}", r.drawn());
         // Forward, a flip adjusts to 45° only.
         run(&mut r, AirControls { adjust: [0.0, 1.0], ..AirControls::default() }, 2.0, |_| false);
-        assert!((r.adjust[1] - FRAC_PI_4).abs() < 1e-4, "{:?}", r.adjust);
+        assert!((r.adjust[1] - std::f32::consts::FRAC_PI_4).abs() < 1e-4, "{:?}", r.adjust);
     }
 
     #[test]
