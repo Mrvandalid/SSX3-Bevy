@@ -521,11 +521,14 @@ struct State {
     child: bool,
     children: u8,
     screens: Vec<Screen>,
+    /// Not set up yet: what a state's constructor sets holds for its first
+    /// setup only (the character select's `+0x54`).
+    made: bool,
 }
 
 impl State {
     fn new(kind: Kind) -> State {
-        State { kind, phase: 2, again: true, active: false, drawn: true, destroy: false, child: false, children: 0, screens: Vec::new() }
+        State { kind, phase: 2, again: true, active: false, drawn: true, destroy: false, child: false, children: 0, screens: Vec::new(), made: true }
     }
 }
 
@@ -1173,6 +1176,7 @@ impl Frontend {
                 2 => {
                     set_up = true;
                     self.setup(ctx, &mut s);
+                    s.made = false;
                     s.phase = 4;
                     if s.child {
                         self.stack.insert(i, s);
@@ -1472,10 +1476,12 @@ impl Frontend {
             }
             // `fe_charselect_setup` (`0x1811B8`): `08sel_char`; the camera
             // and the player's rider view (`crate::rider_view`; the anim to
-            // start is the constructor's `+0x54`, set here each setup).
+            // start is the constructor's `+0x54`, `fe_charselect_new`, so
+            // only on the first setup: a select set up again after the
+            // options goes on with its anim).
             Kind::CharSelect { player } => {
                 self.load(ctx, s, "08sel_char", true);
-                self.core.views.select_setup(player, true);
+                self.core.views.select_setup(player, s.made);
             }
             // `0x199278`: `12equ_char` with its thread 0; the rider view's
             // layer, anim and pose, the camera, the music's screen 2.
