@@ -1285,8 +1285,8 @@ pub struct AudioFrame {
     /// The GameModule's mode base (`+0x04` its fade, `mode_base_tick`
     /// `0x231D08` each tick): at full black the draw stops before the
     /// audio frame. Black as the race enters, clear after its first tick;
-    /// it climbs back only as the mode is let go (`gamemodule_may_leave`),
-    /// which the port's race doesn't ask (it leaves at once).
+    /// it climbs back only as the mode is let go (`gamemodule_may_leave`,
+    /// [`AudioFrame::may_leave`], `crate::mode::RaceLeave`).
     fade: ssx3_hud::loading::ModeBase,
     count: u64,
     dt: f32,
@@ -1308,6 +1308,19 @@ pub struct AudioFrame {
 }
 
 impl AudioFrame {
+    /// `gamemodule_may_leave` (`0x230E88`)'s test of the mode base
+    /// (`mode_base_may_leave`): leaving from now, yes once its fade is back
+    /// at 0.2 (`GenericStreamPause`'s `+0x1C`, the other test, is always 1).
+    pub fn may_leave(&mut self) -> bool {
+        self.fade.may_leave()
+    }
+
+    /// The mode's fade as `mode_fade_draw` draws it (its black quad's
+    /// alpha; at 1 the GameModule's draw stops, `0x22B0E4`).
+    pub fn fade(&self) -> f32 {
+        self.fade.fade()
+    }
+
     /// The frame's time, if one has come since `seen` (which then takes it).
     pub fn take(&self, seen: &mut u64) -> Option<f32> {
         (self.count > *seen).then(|| {

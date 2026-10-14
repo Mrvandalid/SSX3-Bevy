@@ -610,10 +610,16 @@ impl Flow {
                     self.events.push(Event::ReplayEnd);
                     self.set_state(13, 0, true, race, nis);
                 }
-                Request::Leave => self.events.push(Event::Leave),
+                Request::Leave => {
+                    self.race_leave();
+                    self.events.push(Event::Leave);
+                }
                 Request::Save => self.events.push(Event::Save),
                 Request::Camera(player, id) => self.events.push(Event::Camera(player, id)),
-                Request::NextEvent(c) => self.events.push(Event::NextEvent(c)),
+                Request::NextEvent(c) => {
+                    self.race_leave();
+                    self.events.push(Event::NextEvent(c));
+                }
                 Request::Transport(en) => self.transport_chosen(en),
                 // Mode 3's Back at the peaks: state 14 goes on where it is.
                 Request::Stay => {
@@ -630,6 +636,7 @@ impl Flow {
                         self.done = true;
                     }
                     if r == Request::Lodge {
+                        self.race_leave();
                         self.events.push(Event::Lodge);
                     }
                 }
@@ -698,6 +705,15 @@ impl Flow {
         self.events.push(Event::Reset);
         self.request = Some((1, 2));
         self.step(&Status::default(), nis);
+    }
+
+    /// `race_leave` (`0x230478`)'s part in the race: the replay ended
+    /// (`replay_race_end`) and state 6 asked for (not at once), whose enter
+    /// asks for state 10 (`gamestate_restart_enter`, `0x233A38`); the race
+    /// runs on until the GameModule may leave (`ssx3-game`'s `RaceLeave`).
+    fn race_leave(&mut self) {
+        self.events.push(Event::ReplayEnd);
+        self.request = Some((6, 0));
     }
 
     /// `gamemodule_set_state` (`0x231240`): the request kept; with `now` a
@@ -869,9 +885,12 @@ impl Flow {
             11 => 10,
             14 => 4,
             15 => 10,
+            6 => 8,
             _ => 0,
         };
         match state {
+            // `gamestate_restart_enter` (`0x233A38`): state 10 asked for.
+            6 => self.request = Some((10, 0)),
             // `gamestate_start_enter` (`0x235498`) outside World Circuit:
             // with no cinematic playing, channel 1 starts, else channel 0,
             // without the start transition's fade in (`0x278C90` with 0, 1).
@@ -1743,6 +1762,23 @@ mod tests {
         fn queue(&mut self, ch: usize, situation: u32, flags: u32) {
             self.0.push(format!("queue {ch} {situation:#x} {flags}"));
         }
+    }
+
+    /// `race_leave`: the replay ended, state 6 asked for (not at once),
+    /// whose enter asks for the start (10), as the race runs on until the
+    /// GameModule may leave.
+    #[test]
+    fn the_leave_restarts_through_state_6() {
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 1, ..info() };
+        f.state = 4;
+        f.race_leave();
+        assert_eq!((f.events.as_slice(), f.state), ([Event::ReplayEnd].as_slice(), 4));
+        let mut nis = Log::default();
+        f.step(&Status::default(), &mut nis);
+        assert_eq!(f.state, 6);
+        f.step(&Status::default(), &mut nis);
+        assert_eq!(f.state, 10);
     }
 
     #[test]

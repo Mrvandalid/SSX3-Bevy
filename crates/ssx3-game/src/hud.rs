@@ -1213,22 +1213,25 @@ pub fn tick(
             // `cam_ctrl_choose`: the player's chosen camera, which the chase
             // controller takes at once (`crate::ride::step_camera`).
             ssx3_hud::flow::Event::Camera(player, id) => choices.0.0[player.min(1)] = id,
-            ssx3_hud::flow::Event::Leave => {
-                commands.insert_resource(crate::loadscreen::Loading::to_front_end());
-                next.set(crate::mode::AppState::Loading);
-            }
+            // `race_leave(…, 0)`: PreFELoad the next mode, the race left
+            // once its may-leave lets it go (`crate::mode::RaceLeave`).
+            ssx3_hud::flow::Event::Leave => crate::mode::RaceLeave::ask(&mut commands, crate::loadscreen::Loading::to_front_end),
             // The lodge overlay's Yes: the front end resumes at the lodge
             // (gp−0x172C = 39, which FELoad and `femodule_first_state` read).
             ssx3_hud::flow::Event::Lodge => {
                 commands.insert_resource(crate::frontend::Resume::LODGE);
-                commands.insert_resource(crate::loadscreen::Loading::into_lodge());
-                next.set(crate::mode::AppState::Loading);
+                crate::mode::RaceLeave::ask(&mut commands, crate::loadscreen::Loading::into_lodge);
             }
             // The map's choice (Next Event): written into NewRace
             // (`Setup::choose`), and the race left for that one
             // (`race_leave(…, 1)`): PreGameLoad, cGameLoadScreen and the
             // GameModule again (`crate::loadscreen`).
-            ssx3_hud::flow::Event::NextEvent(c) => leave_for(&args, &mut setup, &mut commands, &mut next, false, |fe| fe.choose(c)),
+            ssx3_hud::flow::Event::NextEvent(c) => {
+                set_up_next(&args, &mut setup, &mut commands, false, |fe| fe.choose(c));
+                // `race_leave(…, 1)`: the race left once its may-leave lets
+                // it go (`crate::mode::RaceLeave`).
+                crate::mode::RaceLeave::ask(&mut commands, crate::loadscreen::Loading::to_race);
+            }
             // `rider_mark_dnf` (`0x1253D0`): the player's rider not finished
             // yet marked DNF (its `+0x480`).
             ssx3_hud::flow::Event::GiveUp => {
@@ -1881,11 +1884,19 @@ fn in_place(
     }
 }
 
-/// The race left for another made from its setup (NewRace and NewPlayer,
-/// changed by `change`), as `race_leave(…, 1)` leaves it: PreGameLoad,
-/// cGameLoadScreen and the GameModule again (`crate::loadscreen`); with
+/// The race made again from its setup (NewRace and NewPlayer, changed by
+/// `change`) through PreGameLoad, cGameLoadScreen and the GameModule
+/// (`crate::loadscreen`), left at once: the port's stand-ins for the
+/// streamed event changes (`docs/deviations.md`, *The front end*); with
 /// `arrive`, placed as the transport's state 15 places the player.
 fn leave_for(args: &crate::Args, setup: &mut Option<ResMut<crate::mode::RaceSetup>>, commands: &mut Commands, next: &mut NextState<crate::mode::AppState>, arrive: bool, change: impl FnOnce(&mut ssx3_hud::frontend::Setup)) {
+    set_up_next(args, setup, commands, arrive, change);
+    commands.insert_resource(crate::loadscreen::Loading::to_race());
+    next.set(crate::mode::AppState::Loading);
+}
+
+/// The next race's setup (NewRace and NewPlayer, changed by `change`).
+fn set_up_next(args: &crate::Args, setup: &mut Option<ResMut<crate::mode::RaceSetup>>, commands: &mut Commands, arrive: bool, change: impl FnOnce(&mut ssx3_hud::frontend::Setup)) {
     let mut fe = front_setup(args, setup.as_deref());
     change(&mut fe);
     let mut race = crate::frontend::race_setup(args, &fe);
@@ -1894,8 +1905,6 @@ fn leave_for(args: &crate::Args, setup: &mut Option<ResMut<crate::mode::RaceSetu
         Some(s) => **s = race,
         None => commands.insert_resource(race),
     }
-    commands.insert_resource(crate::loadscreen::Loading::to_race());
-    next.set(crate::mode::AppState::Loading);
 }
 
 /// The finish waits for every human player to slow to this, cm/s

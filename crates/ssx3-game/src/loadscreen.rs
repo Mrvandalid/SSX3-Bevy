@@ -14,7 +14,9 @@
 //! over frames ([`ModeLoad`]: the world parsed on a thread, then a stage a
 //! frame, `crate::world`), setting the progress as the GameModule's load
 //! does, so the screen ticks and draws while it runs; the front end's
-//! `OnEnter` loads in one frame.
+//! `OnEnter` loads in one frame (its resources kept after the first), and
+//! its progress calls, the FEModule's, take a frame each
+//! (`crate::frontend`).
 
 use crate::canvas::{Canvas, CanvasItem, Shapes, Sprites};
 use crate::mode::{AppState, ModeHeld, ModeLoad};
@@ -393,7 +395,7 @@ fn run(
     mut hints: ResMut<Hints>,
     mut career: ResMut<crate::save::Career>,
     mut images: ResMut<Assets<Image>>,
-    (frame, screen): (Res<crate::present::Frame>, Res<crate::screen::Screen>),
+    (frame, screen, mut fade): (Res<crate::present::Frame>, Res<crate::screen::Screen>, ResMut<crate::mode::ModeFade>),
     mut projections: Query<(&mut Camera, &mut Projection)>,
     (mut sprites, mut shapes, mut meshes, mut materials): (Sprites, Shapes, ResMut<Assets<Mesh>>, ResMut<Assets<ColorMaterial>>),
 ) {
@@ -471,9 +473,7 @@ fn run(
         // The module's load: its state entered, held till this screen goes.
         (Step::Load, Mode::Screen | Mode::Start) => {
             commands.insert_resource(ModeHeld);
-            if loading.to_race {
-                commands.insert_resource(ModeLoad::default());
-            }
+            commands.insert_resource(ModeLoad::default());
             next_state.set(target);
         }
         // cGameLoadScreen's or FELoad's enter (`0x233138`, `0x2337A0`): the
@@ -486,6 +486,7 @@ fn run(
         }
         (Step::Swap, Mode::Start) => {
             commands.remove_resource::<ModeHeld>();
+            commands.remove_resource::<ModeLoad>();
             commands.remove_resource::<Loading>();
             for e in loading.canvas.entities().chain(loading.camera).chain(loading.sprite) {
                 commands.entity(e).despawn();
@@ -571,6 +572,9 @@ fn run(
     if let Some((mut c, mut p)) = loading.camera.and_then(|c| projections.get_mut(c).ok()) {
         crate::screen::fit_2d(&frame, &screen.display, &mut c, &mut p);
     }
+    // `mode_fade_draw` in cGameLoadScreen's, FELoad's and StartScreen's
+    // draws; the plain modes draw none.
+    fade.0 = if matches!(loading.mode, Mode::Screen | Mode::Start) { loading.base.fade() } else { 0.0 };
     let mut out = ui::Output::default();
     if loading.mode == Mode::Screen
         && !loading.base.black()

@@ -156,6 +156,13 @@ pub enum Ease {
 pub const GAME_RATE: f32 = 13.2;
 pub const GAME_TARGETS: [f32; 4] = [43.5, 55.0, 93.0, 99.0];
 
+/// The FEModule's load (`femodule_load`, `0x1A1EF8`): the rate, set first,
+/// and its targets: at the start, after the outfit tables and the strings,
+/// after the UI (`data/ui/fe`), and after the anims, the outfit cache, the
+/// rider views and the camera.
+pub const FE_RATE: f32 = 3.5;
+pub const FE_TARGETS: [f32; 4] = [20.0, 50.0, 75.0, 99.0];
+
 /// What `main_loop`'s switch did this pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {

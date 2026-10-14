@@ -45,7 +45,8 @@ impl Plugin for FrontendPlugin {
         app.add_systems(OnEnter(AppState::FrontEnd), (load, enter).chain())
             .add_systems(OnExit(AppState::FrontEnd), leave)
             .add_systems(Update, (read_input, tick.in_set(FrontendTick), draw, crate::rider_view::update, fit).chain().run_if(in_state(AppState::FrontEnd)).run_if(not(resource_exists::<crate::mode::ModeHeld>)))
-            .add_systems(OnExit(AppState::FrontEnd), crate::rider_view::leave);
+            .add_systems(OnExit(AppState::FrontEnd), crate::rider_view::leave)
+            .add_systems(Update, load_progress.run_if(in_state(AppState::FrontEnd)));
     }
 }
 #[derive(Resource)]
@@ -206,6 +207,27 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         video: None,
         ui_drawn: false,
     });
+}
+
+/// `femodule_load`'s calls on the load's progress (`0x1A1EF8`, the game
+/// manager's `+0x38`): the rate 3.5, then its four targets, as its
+/// loading screen (FELoad, or StartScreen at boot) ticks. The port's
+/// resources are loaded (or kept from the first load) by [`load`] at once,
+/// so each of the load's steps takes a frame (`docs/deviations.md`, *The
+/// load screens*).
+fn load_progress(load: Option<ResMut<crate::mode::ModeLoad>>) {
+    use ssx3_hud::loading::{Ease, FE_RATE, FE_TARGETS};
+    let Some(mut load) = load else { return };
+    if load.done {
+        return;
+    }
+    let stage = usize::from(load.stage);
+    if stage == 0 {
+        load.calls.push(Ease::Init(FE_RATE));
+    }
+    load.calls.push(Ease::Target(FE_TARGETS[stage]));
+    load.stage += 1;
+    load.done = stage + 1 == FE_TARGETS.len();
 }
 
 /// The FEModule entered (`femodule_enter`): the first time as loaded, and
@@ -750,11 +772,15 @@ pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crat
 }
 
 
-/// The screens drawn (`femodule_draw`'s `ui_engine_draw`, `crate::canvas`);
-/// nothing but black at the mode's fade's full black (`mode_fade_draw`).
-fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mut shapes: Shapes, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<ColorMaterial>>) {
+/// The screens drawn (`femodule_draw`'s `ui_engine_draw`, `crate::canvas`)
+/// under the mode's fade (`mode_fade_draw`, `crate::mode::ModeFade`);
+/// nothing but black at its full black.
+fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mut shapes: Shapes, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<ColorMaterial>>, mut fade: ResMut<crate::mode::ModeFade>) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
+    // `mode_fade_draw` first, on layer 31: under a movie's picture (drawn
+    // on that layer after it) and the pending movie's black.
+    fade.0 = if fe.boot.covers() { 0.0 } else { fe.mode.fade() };
     let mut out = ui::Output::default();
     // `femodule_draw`: the frame after a movie counted down; while a boot
     // movie plays, its picture alone (`crate::movie`), black while one is

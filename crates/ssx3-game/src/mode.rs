@@ -58,13 +58,90 @@ pub struct ModeHeld;
 
 /// The next mode's load running over frames while the loading screen
 /// before it ticks and draws (`main_loop`'s phase 1; inserted with
-/// [`ModeHeld`] for the race, whose load is `crate::world`'s): the calls
+/// [`ModeHeld`]; the race's load is `crate::world`'s, the front end's
+/// `crate::frontend`'s): the calls
 /// its stages make on the progress (the game manager's `+0x38`), which the
 /// loading screen applies, and whether it is done (the platform's `+0x54`).
 #[derive(Resource, Default)]
 pub struct ModeLoad {
     pub calls: Vec<ssx3_hud::loading::Ease>,
     pub done: bool,
+    /// The load's stage (the front end's, `crate::frontend`).
+    pub stage: u8,
+}
+
+/// The race left (`race_leave`, `0x230478`: PreFELoad or PreGameLoad the
+/// next mode) while it is still the current mode: `main_loop`'s switch
+/// loads the next (a pass), sees it done (a pass), then asks the
+/// GameModule's may-leave each pass (`gamemodule_may_leave`, `0x230E88`:
+/// the mode base's fade back at 0.2, twelve ticks;
+/// [`crate::audio::AudioFrame::may_leave`]) before the swap. The race ticks
+/// and draws meanwhile, under its fade ([`ModeFade`]).
+#[derive(Resource)]
+pub struct RaceLeave {
+    /// The loading modes to enter (`crate::loadscreen`).
+    next: fn() -> crate::loadscreen::Loading,
+    passes: u32,
+}
+
+impl RaceLeave {
+    /// `race_leave`'s next mode asked for; a second ask while one is
+    /// pending changes only the mode (`game_set_next_mode` stores it, the
+    /// switch's phase going on).
+    pub fn ask(commands: &mut Commands, next: fn() -> crate::loadscreen::Loading) {
+        commands.queue(move |world: &mut World| match world.get_resource_mut::<RaceLeave>() {
+            Some(mut l) => l.next = next,
+            None => world.insert_resource(RaceLeave { next, passes: 0 }),
+        });
+    }
+}
+
+/// A pass of `main_loop`'s switch while the race is left (after the
+/// frame's ticks, so before the next pass's).
+fn race_leave_pass(mut commands: Commands, leave: Option<ResMut<RaceLeave>>, frame: Option<ResMut<crate::audio::AudioFrame>>, mut next: ResMut<NextState<AppState>>) {
+    let (Some(mut leave), Some(mut frame)) = (leave, frame) else { return };
+    leave.passes += 1;
+    if leave.passes > 2 && frame.may_leave() {
+        debug!("the race may leave: {} passes", leave.passes);
+        commands.insert_resource((leave.next)());
+        commands.remove_resource::<RaceLeave>();
+        next.set(AppState::Loading);
+    }
+}
+
+/// The mode base's fade as the current mode draws it (`mode_fade_draw`,
+/// `0x231D50`: a black quad over the screen at alpha min(timer × 5, 1), on
+/// layer 31, the last drawn; the race's draw, the FEModule's,
+/// cGameLoadScreen's, FELoad's and StartScreen's): written by the mode
+/// each frame it draws, 0 by the plain modes.
+#[derive(Resource, Default)]
+pub struct ModeFade(pub f32);
+
+/// The fade's quad: the UI's node over every camera.
+#[derive(Component)]
+struct ModeFadeQuad;
+
+fn spawn_mode_fade(mut commands: Commands) {
+    commands.spawn((
+        ModeFadeQuad,
+        Node { width: Val::Percent(100.0), height: Val::Percent(100.0), position_type: PositionType::Absolute, ..default() },
+        BackgroundColor(Color::NONE),
+        GlobalZIndex(i32::MAX),
+    ));
+}
+
+fn draw_mode_fade(fade: Res<ModeFade>, mut quads: Query<&mut BackgroundColor, With<ModeFadeQuad>>) {
+    let colour = Color::srgba(0.0, 0.0, 0.0, fade.0);
+    for mut c in &mut quads {
+        if c.0 != colour {
+            c.0 = colour;
+        }
+    }
+}
+
+/// The race's draw (`0x22AFF8`) under its mode base's fade.
+fn race_fade(frame: Option<Res<crate::audio::AudioFrame>>, mut fade: ResMut<ModeFade>) {
+    fade.0 = frame.map_or(0.0, |f| f.fade());
 }
 
 /// The race's frame systems, which run only in [`AppState::Race`].
@@ -239,7 +316,11 @@ impl Plugin for ModePlugin {
         app.configure_sets(RunFixedMainLoop, RunFixedMainLoopSystems::FixedMainLoop.run_if(in_state(AppState::Race)).run_if(not(resource_exists::<ModeHeld>)))
             .add_systems(Startup, first_mode)
             .add_systems(StateTransition, enter_race.after(StateTransitionSystems::ExitSchedules).before(StateTransitionSystems::EnterSchedules))
-            .add_systems(OnExit(AppState::Race), leave_race);
+            .add_systems(OnExit(AppState::Race), leave_race)
+            .init_resource::<ModeFade>()
+            .add_systems(Startup, spawn_mode_fade)
+            .add_systems(Update, (race_leave_pass, race_fade).in_set(RaceSystems))
+            .add_systems(PostUpdate, draw_mode_fade);
     }
 }
 
