@@ -34,6 +34,7 @@ use bevy::camera::{NormalizedRenderTarget, RenderTarget, ScalingMode, Viewport};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
+use bevy::render::view::Msaa;
 use bevy::render::render_resource::TextureFormat;
 use bevy::sprite_render::AlphaMode2d;
 use bevy::window::{PrimaryWindow, WindowRef};
@@ -171,10 +172,10 @@ fn retarget(
     mut commands: Commands,
     frame: Res<Frame>,
     primary: Query<Entity, With<PrimaryWindow>>,
-    mut cameras: Query<(Entity, &Camera, &mut RenderTarget, &mut Projection, Has<OnFrame>, Has<crate::views::SecondView>), Without<Presenter>>,
+    mut cameras: Query<(Entity, &Camera, &mut RenderTarget, &mut Projection, &mut Msaa, Has<OnFrame>, Has<crate::views::SecondView>), Without<Presenter>>,
 ) {
     let primary = primary.iter().next();
-    for (e, camera, mut target, mut projection, on_frame, second) in &mut cameras {
+    for (e, camera, mut target, mut projection, mut msaa, on_frame, second) in &mut cameras {
         let on_window = matches!(target.normalize(primary), Some(NormalizedRenderTarget::Window(w)) if Some(w.entity()) == primary);
         let ours = on_frame || (on_window && camera.order < ORDER);
         if ours {
@@ -198,6 +199,10 @@ fn retarget(
         }
         if ours || second {
             crate::projection::set_pixel_aspect(&mut projection, frame.pixel_aspect);
+            // The GS's frame has one sample a pixel: at the authentic scale
+            // the passes see it as the game's do (each pixel's own depth
+            // and colour); else the port's four.
+            msaa.set_if_neq(if frame.nearest { Msaa::Off } else { Msaa::Sample4 });
         }
     }
 }

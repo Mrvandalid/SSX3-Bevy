@@ -121,7 +121,7 @@ What the game draws in its frame (the 3D, every pass on it, the riders and effec
 |---|---|---|
 | `1.0` (default) | the window itself, as before: no extra image, no copy | — |
 | another number (0.5, 0.75, 1.5, 2.0, …) | an image the display's size in the window × the scale (at most 8192 a side) | linear filtering (above 1.0, supersampling: smoother edges) |
-| `authentic` | the PS2's frame buffer: 512 wide, 512 high (mode 1's band of it, 384), stretched onto the display's 4:3 or 16:9 | nearest texel: the game's pixels, blocky |
+| `authentic` | the PS2's frame buffer: 512 wide, 512 high (mode 1's band of it, 384), stretched onto the display's 4:3 or 16:9, one sample a pixel (no MSAA, as the GS draws: the passes' depth tests and the lens's read-back see each pixel's own) | nearest texel: the game's pixels, blocky |
 
 Every camera of the game's on the window (order below 999) is moved onto one image (`present::Frame`) and shares it as it shared the window: the views' viewports, the second player's view and the 640 × 480 spaces are set in the image's pixels, and a camera of the port's own (order 999, before the screen's mask) draws the image opaque over the display's place. The 3D projections take the aspect as shown when the image's pixels aren't square (`projection::Clipped::pixel_aspect`: 512 × 512 shown at 4:3). The scale is read each frame: a change in the overlay shows at once, and a resized window gets a new image the same frame. The viewers (`--follow`, `--anim`) are scaled too, over the whole window.
 
