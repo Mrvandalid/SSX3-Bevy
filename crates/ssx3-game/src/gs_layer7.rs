@@ -190,9 +190,9 @@ fn extract(
             }
         };
         // The depth key's point: the object's origin (`gfx_draw_model`).
-        let origin = match point {
-            Some(&crate::gs_sort::SortPoint::Object(local)) => transform.transform_point(local),
-            _ => transform.translation(),
+        let origin = match point.and_then(crate::gs_sort::SortPoint::object) {
+            Some(local) => transform.transform_point(local),
+            None => transform.translation(),
         };
         let (_, list, ends) = &mut by_texture[run];
         match mesh.indices() {

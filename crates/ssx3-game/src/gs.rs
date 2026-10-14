@@ -82,9 +82,10 @@ const FB_ONLY_BIAS: f32 = 0.01;
 const CARRY_BIAS: f32 = 0.02;
 
 /// How much farther (metres) a blended draw of the opaque bucket sorts
-/// ([`ModelMaterial::unsorted`]): before every depth-sorted draw, after the
-/// sky ([`SkyMaterial`]).
-const UNSORTED_BIAS: f32 = -1.0e5;
+/// ([`ModelMaterial::unsorted`]): the riders' opaque parts' band (layer 4's
+/// opaque bucket in the blended phase), where `crate::gs_sort` orders them
+/// by kind and texture: a flag grid (kind 3) before the riders (kind 6).
+const UNSORTED_BIAS: f32 = crate::gs_layers::RIDER_OPAQUE;
 
 /// How much farther (metres) a draw of the alpha-tested bucket sorts
 /// ([`ModelMaterial::tested`]): after the opaque bucket's blended draws

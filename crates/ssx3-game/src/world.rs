@@ -733,7 +733,27 @@ fn own_material(materials: &mut Assets<crate::gs::ModelMaterial>, material: &Han
 /// object's depth key (`crate::gs_sort`); the alpha-tested bucket's are
 /// blended too but drawn before it, unsorted ([`crate::gs::ModelState::tested`]).
 fn sorted(materials: &Assets<crate::gs::ModelMaterial>, material: &Handle<crate::gs::ModelMaterial>) -> bool {
-    materials.get(material).is_some_and(|m| m.blend && !m.layer7 && !m.tested)
+    materials.get(material).is_some_and(|m| m.blend && !m.layer7)
+}
+
+/// A mesh's two textures by its model's material slot (−1 none): the
+/// material's texture and its second (`+0x02`), which `gfx_draw_model` sets
+/// on every mesh's state (`docs/code/render.md`, *Models*).
+fn slot_textures(w: &world::World, model: &world::model::Model, slot: usize) -> (i16, i16) {
+    let id = model.materials.get(slot);
+    (id.and_then(|id| w.materials.get(id)).copied().unwrap_or(-1), id.and_then(|id| w.material_env.get(id)).copied().unwrap_or(-1))
+}
+
+/// A world model's piece's place in the draw records' order
+/// (`crate::gs_sort`): its object's origin `at`, its textures, and the
+/// instance's place in the world's list with the piece's in its model.
+fn sort_point(at: Vec3, textures: (i16, i16), instance: usize, piece: usize) -> crate::gs_sort::SortPoint {
+    crate::gs_sort::SortPoint::model(crate::gs_sort::SortAt::Object(at), crate::gs_sort::texture_bits(textures.0, textures.1), piece_order(instance, piece))
+}
+
+/// A piece's place among the records of one state and texture.
+fn piece_order(instance: usize, piece: usize) -> u32 {
+    ((instance as u32) << 12) | (piece as u32).min(0xFFF)
 }
 
 /// A mesh's material, alpha-tested its failing pixels'
@@ -892,7 +912,7 @@ pub(crate) struct ModelSpawn {
     /// Static models' pieces baked, with each piece's object and slot.
     baked: std::collections::HashMap<PiecesKey, (ModelPieces, Vec<usize>, Vec<usize>)>,
     /// Animated models' pieces per object, in the object's own space.
-    by_object: std::collections::HashMap<PiecesKey, Vec<ModelPieces>>,
+    by_object: std::collections::HashMap<PiecesKey, Vec<(ModelPieces, Vec<usize>)>>,
     /// Each instance's rest pose, for its copies.
     built: std::collections::HashMap<(u8, u32), ModelPieces>,
     tree: ssx3_fx::octree::Octree<u32>,
@@ -1014,14 +1034,16 @@ impl ModelSpawn {
                         .objects
                         .iter()
                         .map(|obj| {
-                            let pieces = builder.object(model, obj, Mat4::IDENTITY, &shade, first).into_iter().map(|(p, _)| p).collect();
+                            let pieces: (ModelPieces, Vec<usize>) = builder.object(model, obj, Mat4::IDENTITY, &shade, first).into_iter().unzip();
                             first += obj.meshes.len();
                             pieces
                         })
                         .collect()
                 });
+                let slots: Vec<Vec<usize>> = objects.iter().map(|(_, s)| s.clone()).collect();
                 let objects: Vec<ModelPieces> = objects
                     .iter()
+                    .map(|(ps, _)| ps)
                     .enumerate()
                     .map(|(k, ps)| {
                         // In the object's space, at its rest pose.
@@ -1034,6 +1056,7 @@ impl ModelSpawn {
                     commands.entity(root).insert(s);
                 }
                 let mut entities = Vec::with_capacity(model.objects.len());
+                let mut n = 0;
                 for (k, obj) in model.objects.iter().enumerate() {
                     let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
                     let mut e = commands.spawn((Transform::from_matrix(axes * local * axes_inv), Visibility::default()));
@@ -1041,11 +1064,13 @@ impl ModelSpawn {
                         e.insert(ScriptObject { location: inst.id.0, id: inst.id.1, model: inst.model, object: k });
                     }
                     e.with_children(|c| {
-                        for (mesh, material) in &objects[k] {
+                        for (j, (mesh, material)) in objects[k].iter().enumerate() {
                             let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
                             if sorted(builder.materials, material) {
-                                piece.insert(crate::gs_sort::SortPoint::Object(Vec3::ZERO));
+                                let textures = slots[k].get(j).map_or((-1, -1), |&s| slot_textures(w, model, s));
+                                piece.insert(sort_point(Vec3::ZERO, textures, order, n));
                             }
+                            n += 1;
                         }
                     });
                     entities.push(e.id());
@@ -1077,11 +1102,12 @@ impl ModelSpawn {
                 for (n, (mesh, material)) in pieces.iter().enumerate() {
                     let object = objects_of[n];
                     let from_model = ssx3_script::world::object_to_model(model, object).inverse();
-                    let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model }));
+                    let textures = slot_textures(w, model, slots_of[n]);
+                    let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model, textures, order: piece_order(order, n) }));
                     culled(&mut piece);
                     if sorted(builder.materials, material) {
                         // The object's origin in the instance's space (Bevy axes).
-                        piece.insert(crate::gs_sort::SortPoint::Object((axes * object_to_model(model, object)).w_axis.truncate()));
+                        piece.insert(sort_point((axes * object_to_model(model, object)).w_axis.truncate(), textures, order, n));
                     }
                 }
             });
@@ -1188,6 +1214,10 @@ struct Piece {
     /// The model material slot its mesh uses (`usize::MAX`: unknown).
     slot: usize,
     from_model: Mat4,
+    /// Its material's two textures ([`slot_textures`]).
+    textures: (i16, i16),
+    /// Its place in the draw records' order (`crate::gs_sort::SortPoint`).
+    order: u32,
 }
 
 /// A piece showing the crowds' flipbook: its own material, kept.
@@ -1365,7 +1395,8 @@ fn shatter(scripts: Option<Res<WorldScripts>>, mut instances: Query<(&ScriptInst
 #[derive(Component)]
 struct Faded {
     original: Handle<crate::gs::ModelMaterial>,
-    sort_added: bool,
+    /// The sort point it had before (none: it had none).
+    sort_before: Option<crate::gs_sort::SortPoint>,
 }
 
 /// A faded piece's depth pre-pass or its blend's part past the source
@@ -1386,7 +1417,7 @@ fn fade_pieces(
     mut commands: Commands,
     scripts: Option<Res<WorldScripts>>,
     instances: Query<(&ScriptInstance, &Children)>,
-    mut pieces: Query<(Entity, &Piece, &Mesh3d, &mut MeshMaterial3d<crate::gs::ModelMaterial>, Option<&Faded>, Option<&Children>, &mut Visibility, Has<crate::gs_sort::SortPoint>), Without<FadeHelper>>,
+    mut pieces: Query<(Entity, &Piece, &Mesh3d, &mut MeshMaterial3d<crate::gs::ModelMaterial>, Option<&Faded>, Option<&Children>, &mut Visibility, Option<&crate::gs_sort::SortPoint>), Without<FadeHelper>>,
     helpers: Query<&MeshMaterial3d<crate::gs::ModelMaterial>, With<FadeHelper>>,
     mut materials: ResMut<Assets<crate::gs::ModelMaterial>>,
     mut fading: Local<bool>,
@@ -1401,7 +1432,8 @@ fn fade_pieces(
     for (inst, children) in &instances {
         let alpha = scripts.scripts.runtimes.get(&inst.location).and_then(|rt| rt.mesh_anims.get(&inst.id)).filter(|m| m.flying()).map(|m| m.alpha()).filter(|&a| a != 1.0);
         for c in children {
-            let Ok((e, piece, mesh, mut material, faded, helper_children, mut vis, has_sort)) = pieces.get_mut(*c) else { continue };
+            let Ok((e, piece, mesh, mut material, faded, helper_children, mut vis, sort_before)) = pieces.get_mut(*c) else { continue };
+            let sort_before = sort_before.copied();
             let helper_handles = || helper_children.into_iter().flatten().filter_map(|h| helpers.get(*h).ok().map(|m| m.0.clone()));
             match (alpha, faded) {
                 (Some(alpha), Some(_)) => {
@@ -1423,15 +1455,14 @@ fn fade_pieces(
                     if own.carry {
                         // The texture's own carry gives way to the fade's.
                         *vis = Visibility::Hidden;
-                        commands.entity(e).insert(Faded { original, sort_added: false });
+                        commands.entity(e).insert(Faded { original, sort_before });
                         continue;
                     }
                     material.0 = materials.add(own.faded(alpha, false));
-                    let point = crate::gs_sort::SortPoint::Object((axes * piece.from_model.inverse()).w_axis.truncate());
-                    commands.entity(e).insert(Faded { original, sort_added: !has_sort });
-                    if !has_sort {
-                        commands.entity(e).insert(point);
-                    }
+                    // Sorted by its object's origin (mode 11), whatever its bucket was.
+                    let at = (axes * piece.from_model.inverse()).w_axis.truncate();
+                    let point = crate::gs_sort::SortPoint::model(crate::gs_sort::SortAt::Object(at), crate::gs_sort::texture_bits(piece.textures.0, piece.textures.1), piece.order);
+                    commands.entity(e).insert((Faded { original, sort_before }, point));
                     if !own.failing {
                         let prepass = materials.add(own.faded(alpha, true));
                         let carry = own.faded(alpha, false).carry().map(|m| materials.add(m));
@@ -1450,9 +1481,10 @@ fn fade_pieces(
                     }
                     let mut piece = commands.entity(e);
                     piece.remove::<Faded>();
-                    if f.sort_added {
-                        piece.remove::<crate::gs_sort::SortPoint>();
-                    }
+                    match f.sort_before {
+                        Some(p) => piece.insert(p),
+                        None => piece.remove::<crate::gs_sort::SortPoint>(),
+                    };
                     for h in helper_children.into_iter().flatten().filter(|h| helpers.contains(**h)) {
                         commands.entity(*h).despawn();
                     }
@@ -1874,7 +1906,7 @@ fn wave_flags(
     mut commands: Commands,
     scripts: Option<Res<WorldScripts>>,
     instances: Query<(Entity, &ScriptInstance, &Children)>,
-    mut pieces: Query<(&MeshMaterial3d<crate::gs::ModelMaterial>, &mut Visibility), (With<Piece>, Without<FlagGrid>)>,
+    mut pieces: Query<(&MeshMaterial3d<crate::gs::ModelMaterial>, &mut Visibility, &Piece), Without<FlagGrid>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut model_materials: ResMut<Assets<crate::gs::ModelMaterial>>,
     race_epoch: Res<crate::mode::RaceEpoch>,
@@ -1953,8 +1985,12 @@ fn wave_flags(
         // The quad's material, its failing pixels' when alpha-tested and
         // its blend's part past the source.
         let mut materials: Vec<Handle<crate::gs::ModelMaterial>> = Vec::new();
+        let mut sort = None;
         for c in children {
-            if let Ok((m, mut v)) = pieces.get_mut(*c) {
+            if let Ok((m, mut v, piece)) = pieces.get_mut(*c) {
+                // The opaque bucket's (no depth key), kind 3, the quad
+                // material's texture alone.
+                sort.get_or_insert(crate::gs_sort::SortPoint::model(crate::gs_sort::SortAt::Unkeyed, crate::gs_sort::texture_bits(piece.textures.0, -1), piece.order));
                 if !materials.contains(&m.0) {
                     materials.push(m.0.clone());
                 }
@@ -1981,7 +2017,10 @@ fn wave_flags(
         }
         commands.entity(e).with_children(|c| {
             for material in materials {
-                c.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material), FlagGrid, crate::mesh_changes::DynamicMesh));
+                let mut grid = c.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material), FlagGrid, crate::mesh_changes::DynamicMesh));
+                if let Some(sort) = sort {
+                    grid.insert(sort);
+                }
             }
         });
     }

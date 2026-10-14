@@ -42,9 +42,11 @@ use std::ops::Range;
 /// the terrain shadow's −9 × 10⁵, the riders' opaque parts' [`RIDER_OPAQUE`].
 const SPLIT: f32 = -8.5e5;
 
-/// The riders' opaque parts' depth bias: first of layer 4 in the blended
-/// phase (the game's opaque bucket before its sorted one), after the split.
-pub const RIDER_OPAQUE: f32 = -8.0e5;
+/// Layer 4's opaque bucket's depth bias in the blended phase (the riders'
+/// opaque parts, the flag grids): first of layer 4 there, after the split,
+/// before the tested bucket's (`crate::gs`). Small enough that a pass's
+/// hundredths on it survive in an f32 (`crate::gs_sort`).
+pub const RIDER_OPAQUE: f32 = -6.0e4;
 
 pub struct GsLayersPlugin;
 

@@ -504,6 +504,25 @@ pub fn spawn_model(
     let leveled = parts.iter().zip(&lower).flat_map(|(model, [middle, low])| {
         [(0u8, model), (1, middle.as_ref().unwrap_or(model)), (2, low.as_ref().unwrap_or(model))]
     });
+    // The textures' ids for the draw records' order (`crate::gs_sort`):
+    // `model_finish` looks the materials up level by level, part by part
+    // (`texmgr_find`, by the name cut to four characters), each new name registered in a dynamic slot; taken
+    // here as ascending in that order.
+    let mut texture_ids: std::collections::HashMap<String, u16> = Default::default();
+    for level in 0..3 {
+        for (model, [middle, low]) in parts.iter().zip(&lower) {
+            let model = match level {
+                0 => model,
+                1 => middle.as_ref().unwrap_or(model),
+                _ => low.as_ref().unwrap_or(model),
+            };
+            for name in &model.materials {
+                let n = texture_ids.len() as u16;
+                texture_ids.entry(name.chars().take(4).collect()).or_insert(n);
+            }
+        }
+    }
+    let mut order = 0u32;
     for (level, model) in leveled {
         for m in &model.meshes {
             let slot = model.materials.get(m.material).cloned().unwrap_or_default();
@@ -536,7 +555,9 @@ pub fn spawn_model(
             // in view, so the parts opt out.
             let cull = bevy::camera::visibility::NoFrustumCulling;
             // Every part sorts by the root bone (`crate::gs_sort`).
-            let sort = crate::gs_sort::SortPoint::Rider(joints.first().copied().unwrap_or(root));
+            let texture = crate::gs_sort::texture_bits(texture_ids.get(&slot.chars().take(4).collect::<String>()).map_or(-1, |&t| t as i16), -1);
+            let sort = crate::gs_sort::SortPoint::rider(joints.first().copied().unwrap_or(root), texture, order);
+            order += 1;
             // A blended part twice: its failing pixels drawn after it.
             // Only the highest level shows until a race draws the rider
             // (`crate::in_view`).
