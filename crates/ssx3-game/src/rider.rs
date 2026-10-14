@@ -249,31 +249,23 @@ impl Rider {
         self.model_matrix(joint, locals).map_or(Quat::IDENTITY, |m| m.to_scale_rotation_translation().1)
     }
 
-    /// The game's pose on the board after the clip (`rider_pose`), against
-    /// the drawn frame (the board's frame with the air's spin and flip about
-    /// the hips, as the caller draws it): the root as `rider_lean` and
-    /// `air_apply_rotation` make it (`ssx3_ride::pose::leaned_root`), `lean`
-    /// (the pitch and lean, about the board root's local place) and `stand`
-    /// (the handplant's tilt, about the root) before `air` (the drawn
-    /// rotation, about the hips' local place `hips`), all in the model's
-    /// frame (model units); aligns the board to the ground's normal
-    /// (`normal`, in the frame before those turns) with weight `align` and
-    /// raises it along it by `raise` (model units: the chatter's, times the
-    /// weight, when positive), and holds the feet to it with the leg IK.
-    /// Returns the tilt, a model-space matrix applied under the drawn frame;
-    /// the sideways shift that goes with it is world space, left to the
-    /// caller.
+    /// The game's pose on the board after the clip (`rider_pose`), in the
+    /// model's frame (model units): `lean` (about the board root's local
+    /// place) and `stand` (about the root) as `rider_lean` turns the root,
+    /// for a caller whose frame leaves them out (the anim viewer; riding
+    /// draws the tick's root, `crate::ride::pose`, which has them, and
+    /// passes none); aligns the board to the ground's normal (`normal`, in
+    /// the frame before those turns) with weight `align`, moves it by
+    /// `raise` (in that frame: the chatter's lift along `+0x370`), lowers it
+    /// by the body's bump absorption, and holds the feet to it with the leg
+    /// IK. Returns the tilt, a model-space matrix applied under the frame.
     #[allow(clippy::too_many_arguments)]
-    pub fn pose_on_board(&self, board: &mut BoardPose, lean: Quat, stand: Quat, air: Quat, hips: Vec3, normal: Vec3, align: f32, raise: f32, absorb: f32, ik: f32, locals: &mut Query<&mut Transform>) -> Mat4 {
+    pub fn pose_on_board(&self, board: &mut BoardPose, lean: Quat, stand: Quat, normal: Vec3, align: f32, raise: Vec3, absorb: f32, ik: f32, locals: &mut Query<&mut Transform>) -> Mat4 {
         let p = board.root.0;
-        let leaned = lean * stand;
-        let rot = leaned * air;
-        let at = air.inverse() * (p - lean * p + leaned * hips - rot * hips - hips + air * hips);
-        let tilt = Mat4::from_rotation_translation((air.inverse() * rot).normalize(), at);
-        // The ground normal, in the turned model space.
-        let n = rot.inverse() * normal;
-        board.align_to(n, align);
-        board.root.0 += n * raise;
+        let rot = lean * stand;
+        let tilt = Mat4::from_rotation_translation(rot.normalize(), p - lean * p);
+        board.align_to(rot.inverse() * normal, align);
+        board.root.0 += rot.inverse() * raise;
         // The body's bump absorption lifts the body, not the board
         // (`rider_pose`'s two roots): the board sits that much lower in the
         // model, which the caller lifts by it.

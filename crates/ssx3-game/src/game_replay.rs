@@ -163,8 +163,6 @@ impl Host<Snapshot> for Game<'_> {
         // Drawn from where it now is, not moved there between steps.
         r.prev = r.race.racers.iter().map(|x| x.board.clone()).collect();
         r.prev_inputs = r.race.racers.iter().map(|x| x.anim.inputs).collect();
-        r.prev_turns = r.race.racers.iter().map(|x| crate::ride::turns(&x.board)).collect();
-        r.ups = r.race.racers.iter().map(|x| crate::ride::dir_to_bevy(x.board.normal)).collect();
         r.last = ssx3_ride::race::RaceEvents::default();
         r.pilot = None;
     }

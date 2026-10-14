@@ -561,8 +561,6 @@ pub struct Ride {
     /// Each racer's anim inputs at the last step, which the drawn pose
     /// takes between the steps as it does the position.
     pub(crate) prev_inputs: Vec<ssx3_ride::anim::Inputs>,
-    /// Each racer's drawn spin, flip and flip-axis share at the last step.
-    pub(crate) prev_turns: Vec<[f32; 3]>,
     /// The last step's events and your input to it (for the sounds,
     /// `crate::ride_sound`).
     pub(crate) last: RaceEvents,
@@ -570,8 +568,6 @@ pub struct Ride {
     /// distances).
     pub(crate) shakes: Vec<f32>,
     pub(crate) last_input: Input,
-    /// The drawn up vector per racer (Bevy space), eased so triangle edges don't jitter the riders.
-    pub(crate) ups: Vec<Vec3>,
     /// The game's AI drives your rider while on (T, `--auto`).
     pub(crate) auto: bool,
     pub(crate) pilot: Option<Brain>,
@@ -815,11 +811,9 @@ pub fn setup(
     commands.insert_race_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
         prev_inputs: race.racers.iter().map(|r| r.anim.inputs).collect(),
-        prev_turns: race.racers.iter().map(|r| turns(&r.board)).collect(),
         last: RaceEvents::default(),
         shakes: Vec::new(),
         last_input: Input::default(),
-        ups: race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect(),
         world,
         race,
         location,
@@ -928,8 +922,6 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> 
     }
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
-    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
-    ride.ups = ride.race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect();
     ride.last = RaceEvents::default();
     ride.transition = None;
     ride.was_resetting = false;
@@ -971,8 +963,6 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
     ride.race = race;
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
-    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
-    ride.ups = ride.race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect();
     ride.last = RaceEvents::default();
     ride.transition = None;
     ride.was_resetting = false;
@@ -1026,8 +1016,6 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     ride.free_ride = free_ride;
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
-    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
-    ride.ups = ride.race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect();
     ride.last = RaceEvents::default();
     ride.transition = None;
     ride.was_resetting = false;
@@ -1371,7 +1359,6 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     };
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
-    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
     let input2 = input.2;
     ride.sticks = [input.1.adjust[0], input.1.adjust[1], input.1.press[0]];
     // Split screen follows the race's state (`gameviews_split_update`,
@@ -1658,8 +1645,6 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
     ride.race = race;
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
-    ride.prev_turns = ride.race.racers.iter().map(|r| turns(&r.board)).collect();
-    ride.ups = ride.race.racers.iter().map(|r| dir_to_bevy(r.board.normal)).collect();
     ride.last = RaceEvents::default();
     ride.last_input = Input::default();
     ride.shakes.clear();
@@ -1844,76 +1829,55 @@ fn toggles(
     }
 }
 
-/// Racer `k`'s pose between the last two steps, in Bevy space: feet, nose
-/// direction and up.
-/// The drawn spin, flip and flip-axis share: the board's, as the step left
-/// them (`Board::drawn`: what the race poses with, cleared as the air's exit
-/// or a crash puts them into the frame, and turned with a wall turn), not
-/// the tricks' copy, a step behind at those.
-pub(crate) fn turns(b: &Board) -> [f32; 3] {
-    [-b.drawn[0], b.drawn[1], b.drawn_share]
+/// A board's model root as the tick posed it (`rider_pose`, `0x11EB98`:
+/// `Board::last_frame`, the frame [`ssx3_ride::pose::Skeleton::posed`]
+/// made after the step): its place (cm, game space; the bump absorption's
+/// lift left out, which the drawing makes in the model) and its rotation
+/// with the turn the game makes in the model's root bones taken back out
+/// (the stance flag's half turn, a rail's quarter: `anim_turn_roots`), so
+/// the board's own frame, the air's spin and flip (`air_apply_rotation`)
+/// and the lean's (`rider_lean`) on the right, as the game's matrix
+/// (`+0x160`); and that turn. Before any pose, the same made from the
+/// board's frame ([`ssx3_ride::pose::leaned_root`] about its last root
+/// bone).
+fn posed_root(x: &Board) -> (Vec3, Quat, f32) {
+    let f = x.pose_frame();
+    let z = Quat::from_rotation_z(-f.root_turn);
+    match x.last_frame {
+        Some(p) => (x.posed_at + p.at, (p.rot * z).normalize(), f.root_turn),
+        None => {
+            let (at, rot) = ssx3_ride::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, x.bone.unwrap_or(Vec3::ZERO), x.hips_pivot);
+            (x.pos + f.shift + at, (Quat::from_mat3(&rot) * z).normalize(), f.root_turn)
+        }
+    }
 }
 
-/// A racer as drawn between its last two steps: the feet (Bevy space) and
-/// the model's nose and up. Each step's drawn frame (the board's frame, the
-/// stance flag's and a rail's turn, the air's spin and flip about the hips)
-/// is built whole and the two are blended (the place lerped, the rotation
-/// slerped), so a spin turns smoothly and a stance switch or a touchdown,
-/// which move the turns between the frame and the spin and keep the model
-/// where it was, don't jump.
-pub(crate) fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Vec3, Vec3) {
-    let racer = &ride.race.racers[k];
-    let (a, b) = (&ride.prev[k], &racer.board);
-    // On rails, crashed, stalled, at the gate or resetting, the eased up for
-    // both (`place_visuals`).
-    let free = b.rail.is_none() && b.crash.is_none() && b.stall.is_none() && b.gate.is_none() && b.reset.is_none();
-    let up = |x: &Board| if free { dir_to_bevy(x.up) } else { ride.ups[k] };
-    let frame = |x: &Board, [spin, flip, share]: [f32; 3]| {
-        let up = up(x);
-        let nose = dir_to_bevy(x.heading);
-        let nose = (nose - up * nose.dot(up)).normalize_or(nose);
-        // Across a rail the model faces the board's nose, a quarter from the
-        // frame (`rail_face`: +90Â° in grind stance 3, âˆ’90Â° in 4).
-        let turn = match x.rail.map(|g| g.stance) {
-            Some(3) => std::f32::consts::FRAC_PI_2,
-            Some(4) => -std::f32::consts::FRAC_PI_2,
-            _ => 0.0,
-        };
-        let feet = crate::world::to_bevy(x.pos.to_array());
-        let (feet, nose, up) = trick_frame(feet, nose, up, spin, flip, share, x.stance(), turn, x.hips_pivot * 0.01);
-        (feet, Quat::from_mat3(&Mat3::from_cols(nose.cross(up).normalize_or(Vec3::X), nose, up)).normalize())
-    };
-    let (fa, qa) = frame(a, ride.prev_turns.get(k).copied().unwrap_or_default());
-    let (fb, qb) = frame(b, turns(b));
+/// Racer `k`'s model root as drawn between its last two ticks, in Bevy
+/// space: its place and its rotation (columns the model's X side, Y nose
+/// and Z up), the tick's own ([`posed_root`]) with the place lerped and the
+/// rotation before the root bones' turn slerped, then turned by the last
+/// tick's root turn, which the game makes in the model's root bones at
+/// once (a stance switch keeps the model where it was).
+pub(crate) fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Quat) {
+    let b = &ride.race.racers[k].board;
+    let a = ride.prev.get(k).unwrap_or(b);
+    let ((pa, qa, _), (pb, qb, turn)) = (posed_root(a), posed_root(b));
     let qa = if qa.dot(qb) < 0.0 { -qa } else { qa };
-    let q = qa.slerp(qb, alpha);
-    (fa.lerp(fb, alpha), q * Vec3::Y, q * Vec3::Z)
+    let q = qa.slerp(qb, alpha) * Quat::from_rotation_z(turn);
+    // Game space (Z up) to Bevy's (Y up).
+    let to_bevy = Quat::from_mat3(&Mat3::from_cols(Vec3::X, Vec3::NEG_Z, Vec3::Y));
+    (crate::world::to_bevy(pa.lerp(pb, alpha).to_array()), (to_bevy * q).normalize())
 }
-
-
 
 fn place_visuals(
-    time: Res<Time>,
     fixed: Res<Time<Fixed>>,
-    ride: Option<ResMut<Ride>>,
+    ride: Option<Res<Ride>>,
     mut riders: Query<(Entity, &Rider, &RacerIndex, &mut BoardPose)>,
     mut transforms: Query<&mut Transform>,
     boards: Query<(Entity, &BoardVisual)>,
 ) {
-    let Some(mut ride) = ride else { return };
-    // The drawn up is the board's own (`Board::up`): riding, eased toward
-    // the ground as the game's step 13; in the air, the frame the air step
-    // turns toward the landing; as the game draws its frame. On rails,
-    // crashed, stalled, at the gate or resetting the board's normal, eased
-    // toward so its changes don't jump.
-    let k = 1.0 - (-time.delta_secs() * 12.0).exp();
+    let Some(ride) = ride else { return };
     let alpha = fixed.overstep_fraction();
-    for i in 0..ride.ups.len() {
-        let b = &ride.race.racers[i].board;
-        let target = dir_to_bevy(b.up);
-        let free = b.rail.is_none() && b.crash.is_none() && b.stall.is_none() && b.gate.is_none() && b.reset.is_none();
-        ride.ups[i] = if free { target } else { ride.ups[i].lerp(target, k).normalize_or(Vec3::Y) };
-    }
     let mut board_at = vec![None; ride.race.racers.len()];
     for (root, rider, index, mut board) in &mut riders {
         // A racer a cinematic drives: its model at its root in its frame
@@ -1929,37 +1893,30 @@ fn place_visuals(
             board_at[index.0] = Some(base * board.board_matrix(&rider.board_bind));
             continue;
         }
-        let (feet, nose, up) = pose(&ride, index.0, alpha);
+        // As the game draws a rider: at its world matrix (`+0x160`–`+0x190`),
+        // which `rider_pose` (`docs/code/rider.md`) wrote after the tick's
+        // physics: the root's frame (`+0x120`), turned in the air by the
+        // drawn spin and flip about the hips (`air_apply_rotation`), then by
+        // the lean and pitch about the board's root bone (`rider_lean`), and
+        // shifted sideways by the lean, moved with the post-step's pushes
+        // ([`pose`], the tick's own frame). Model space is cm with Z up: +Y
+        // the nose, +X the toe side of a regular stance; the stance flag's
+        // half turn and a rail's quarter are in the model's root bones. The
+        // board bones come from the clip, aligned to the board's normal
+        // (`+0x390`, in every state: 0x11EE08) by the alignment weight
+        // (`+0x2BC`) and raised by the chatter; the legs reach the board by
+        // IK; the body is lifted by its bump absorption (`+0x2C8`) along the
+        // model's up, the board left where it is.
+        let (at, q) = pose(&ride, index.0, alpha);
         let racer = &ride.race.racers[index.0];
-        // Model space is cm with Z up. In the riding clips the left foot leads
-        // along +Y (`ssx3-extract rider-stances`), so +Y is the nose and the
-        // rider faces +X, the toe side of a regular stance.
-        let side = nose.cross(up);
-        let size = racer.board.size();
-        let axes = Mat3::from_cols(side, nose, up) * (0.01 * size);
-        // As the game poses a rider (`docs/code/rider.md`, `rider_pose`): the
-        // root is the board's frame at the physics position; the lean tilts the
-        // rider about the board's root bone and shifts it sideways, before
-        // the air's drawn rotation turns it about the hips; the board bones
-        // come from the clip, aligned to the ground (the board's alignment
-        // weight, `Rider+0x2BC`); the legs reach the board by IK. The turns
-        // are the physics pose's (`Board::pose_frame`: the lean and the pitch
-        // less twice the brake and the handplant's tilt, in the model's frame
-        // turned round with the stance flag and across a rail).
         let b = &racer.board;
-        let f = b.pose_frame();
-        let air = Quat::from_mat3(&(f.rest.transpose() * f.drawn)).normalize();
-        // `rider_pose` aligns the board to `+0x390` in every state (0x11EE08).
-        let normal = b.board_normal;
-        let raise = b.raise.max(0.0) * b.align.value / size;
-        // The body's bump absorption (`Rider+0x2C8`, `ssx3_ride::anim::Anim::body`)
-        // along the leaned model's up, the board left where it is.
+        let size = b.size();
+        let (_, plain, turn) = posed_root(b);
+        let model = (plain * Quat::from_rotation_z(turn)).inverse();
+        let raise = if b.align.value != 0.0 && 0.0 < b.raise { model * b.normal * (b.raise * b.align.value / size) } else { Vec3::ZERO };
         let absorb = racer.anim.body / size;
-        let tilt = rider.pose_on_board(&mut board, f.lean, f.stand, air, b.hips_pivot / size, f.rest.transpose() * normal, b.align.value, raise, absorb, b.ik_weight, &mut transforms);
-        // The lean's sideways shift, along the board's side in the ground's
-        // plane (`+0x3B0`).
-        let shift = dir_to_bevy(f.shift) * 0.01;
-        let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), (feet + shift).extend(1.0)) * tilt * Mat4::from_translation(Vec3::Z * absorb);
+        rider.pose_on_board(&mut board, Quat::IDENTITY, Quat::IDENTITY, model * b.board_normal, b.align.value, raise, absorb, b.ik_weight, &mut transforms);
+        let base = Mat4::from_scale_rotation_translation(Vec3::splat(0.01 * size), q, at) * Mat4::from_translation(Vec3::Z * absorb);
         if let Ok(mut t) = transforms.get_mut(root) {
             *t = Transform::from_matrix(base);
         }
@@ -1981,28 +1938,6 @@ fn place_visuals(
             *t = Transform::from_matrix(*m);
         }
     }
-}
-
-/// Spins and flips turn the drawn rider and board, not the physics
-/// (`ssx3_ride::trick`), as `air_apply_rotation` turns the model's root: the
-/// spin about the board's up axis, then the flip about the spun side axis
-/// (nose down for a front flip) turned toward the nose by the air state's
-/// diagonal share, the whole frame about the hips (`hips`: their place in the
-/// model, in metres along the model's side, nose and up), so the feet swing
-/// round them. With the stance flag (goofy, or regular riding switch), the
-/// model is drawn turned round on the board, as the game turns its
-/// controller's root (`rider_switch_stance`, `rider_place`), with its clips
-/// mirrored.
-#[allow(clippy::too_many_arguments)]
-fn trick_frame(feet: Vec3, nose: Vec3, up: Vec3, spin: f32, flip: f32, share: f32, stance: bool, turn: f32, hips: Vec3) -> (Vec3, Vec3, Vec3) {
-    let rest = Quat::from_axis_angle(up, turn + if stance { std::f32::consts::PI } else { 0.0 }) * nose;
-    let nose = Quat::from_axis_angle(up, spin) * rest;
-    let side = nose.cross(up).normalize_or(Vec3::X);
-    let flip = Quat::from_axis_angle((nose * share - side * (1.0 - share)).normalize_or(-side), flip);
-    // The hips in the model's axes (X side, Y nose, Z up), before and after.
-    let at = |nose: Vec3, up: Vec3| nose.cross(up) * hips.x + nose * hips.y + up * hips.z;
-    let (nose_d, up_d) = (flip * nose, flip * up);
-    (feet + at(rest, up) - at(nose_d, up_d), nose_d, up_d)
 }
 
 /// The chase camera between its last two steps: the game's view and
