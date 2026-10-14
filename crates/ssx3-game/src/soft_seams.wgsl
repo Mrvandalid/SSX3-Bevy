@@ -7,10 +7,13 @@
 #define_import_path ssx3::soft_seams
 
 // The table (`ssx3_mods::soft_seams::table`): words 0..4 on, the width's
-// bits, where the layers start, unused; then 8 words a patch (its
-// lightmap rectangle x, y, w, h; its neighbours' layers, two u16 to a word:
-// edges v = 0, u = 1, v = 1, u = 0, then corners P00, P10, P01, P11; 0xFFFF
-// none); then 2 words a layer (its K / 16; its array, levels and place).
+// bits, where the layers start, and 1 when the neighbours are sampled with
+// their own mappings carried over; then 72 words a patch (its lightmap
+// rectangle x, y, w, h; its neighbours' layers, two u16 to a word: edges
+// v = 0, u = 1, v = 1, u = 0, then corners P00, P10, P01, P11; 0xFFFF none;
+// then each neighbour's mapping carried over the patch, its UVs at the
+// patch's corners P00, P10, P01, P11); then 2 words a layer (its K / 16;
+// its array, levels and place).
 @group(#{MATERIAL_BIND_GROUP}) @binding(9) var<storage, read> seams: array<u32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(10) var seam_array_0: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(11) var seam_array_1: texture_2d_array<f32>;
@@ -23,6 +26,21 @@ const NONE: u32 = 0xFFFFu;
 // Neighbour slot `k` (0..8) of the patch whose words start at `r`.
 fn seam_slot(r: u32, k: u32) -> u32 {
     return (seams[r + 4u + k / 2u] >> (16u * (k & 1u))) & 0xFFFFu;
+}
+
+// The coordinates neighbour slot `k` is sampled at, at (pu, pv) on the
+// patch: its mapping carried over (bilinear over the patch's corners, as
+// the patch's own UVs are) with `neighbour_mapping`, else the patch's own.
+fn seam_uv(r: u32, k: u32, uv: vec2<f32>, pu: f32, pv: f32) -> vec2<f32> {
+    if seams[3] == 0u {
+        return uv;
+    }
+    let m = r + 8u + 8u * k;
+    let c00 = vec2<f32>(bitcast<f32>(seams[m]), bitcast<f32>(seams[m + 1u]));
+    let c10 = vec2<f32>(bitcast<f32>(seams[m + 2u]), bitcast<f32>(seams[m + 3u]));
+    let c01 = vec2<f32>(bitcast<f32>(seams[m + 4u]), bitcast<f32>(seams[m + 5u]));
+    let c11 = vec2<f32>(bitcast<f32>(seams[m + 6u]), bitcast<f32>(seams[m + 7u]));
+    return mix(mix(c00, c10, pu), mix(c01, c11, pu), pv);
 }
 
 // Layer `id`'s texel at `uv`, at the GS's level for `depth` cm from its own
@@ -52,7 +70,7 @@ fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth
     if seams[0] == 0u {
         return t;
     }
-    let r = 4u + 8u * patch_id;
+    let r = 4u + 72u * patch_id;
     let rect = vec4<f32>(bitcast<f32>(seams[r]), bitcast<f32>(seams[r + 1u]), bitcast<f32>(seams[r + 2u]), bitcast<f32>(seams[r + 3u]));
     // `Patch::lightmap_uv`: (x + v w, y + u h).
     let pu = clamp((uv_b.y - rect.y) / rect.w, 0.0, 1.0);
@@ -65,20 +83,23 @@ fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth
     }
     let high_u = pu >= 0.5;
     let high_v = pv >= 0.5;
-    let nu = seam_slot(r, select(3u, 1u, high_u));
-    let nv = seam_slot(r, select(0u, 2u, high_v));
-    let nd = seam_slot(r, 4u + select(0u, 1u, high_u) + select(0u, 2u, high_v));
+    let su = select(3u, 1u, high_u);
+    let sv = select(0u, 2u, high_v);
+    let sd = 4u + select(0u, 1u, high_u) + select(0u, 2u, high_v);
+    let nu = seam_slot(r, su);
+    let nv = seam_slot(r, sv);
+    let nd = seam_slot(r, sd);
     var tu = t;
     var tv = t;
     var td = t;
     if fu > 0.0 && nu != NONE {
-        tu = seam_texel(nu, uv, depth);
+        tu = seam_texel(nu, seam_uv(r, su, uv, pu, pv), depth);
     }
     if fv > 0.0 && nv != NONE {
-        tv = seam_texel(nv, uv, depth);
+        tv = seam_texel(nv, seam_uv(r, sv, uv, pu, pv), depth);
     }
     if fu > 0.0 && fv > 0.0 && nd != NONE {
-        td = seam_texel(nd, uv, depth);
+        td = seam_texel(nd, seam_uv(r, sd, uv, pu, pv), depth);
     }
     // The colour only: the alpha stays the patch's own, the environment
     // pass's mask (the kickers' low alpha keeps their shine faint; a

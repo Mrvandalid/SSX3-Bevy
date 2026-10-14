@@ -374,6 +374,13 @@ fn apply_writes(gpu: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>, mut p
 mod tests {
     use super::*;
 
+    /// The shader steps through the table by the patch's words.
+    #[test]
+    fn the_shader_knows_the_table() {
+        assert!(include_str!("soft_seams.wgsl").contains(&format!("{}u * patch_id", soft_seams::WORDS)));
+        assert!(include_str!("soft_seams.wgsl").contains(&format!("let r = {}u", soft_seams::HEADER)));
+    }
+
     #[test]
     fn resampling_averages() {
         // 2 × 2 to 1 × 1: the mean, rounded.
