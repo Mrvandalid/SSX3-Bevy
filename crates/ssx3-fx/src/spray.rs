@@ -17,6 +17,8 @@
 use glam::{Vec3, Vec4};
 use ssx3_script::particle::{DynamicEmitter, Particle, ParticleParams};
 
+use ssx3_script::rand::Rand;
+
 use crate::trail::FxRand;
 
 /// The step (s): every rule ticks its emitter with 1/60 (the gp slots
@@ -251,19 +253,17 @@ pub struct Emitter {
 
 impl Emitter {
     /// A ring set up from its record (`dynemitter_setup`): a flipbook
-    /// starts on a random frame. `on` as given.
-    pub(crate) fn new(params: ParticleParams, seed: u32, on: bool) -> Self {
-        let mut ring = DynamicEmitter::coloured(params, seed);
-        if params.frames >= 2.0 {
-            ring.flip = (params.frames as i32) as f32 * f32::from_bits(0x3F80_0000 | (ring.seed & 0x7F_FFFF)).fract();
-        }
+    /// starts on a random frame ([`setup_flip`]). `on` as given.
+    pub(crate) fn new(params: ParticleParams, clock: &mut Rand, on: bool) -> Self {
+        let mut ring = DynamicEmitter::coloured(params, 0);
+        setup_flip(&mut ring, clock);
         Emitter { on, ring, velocity: Vec3::ZERO, colour: Vec4::ONE }
     }
 
     /// `dynemitter_tick_coloured` (`0x371300`) then `dynemitter_tick`
-    /// (`0x370C10`): nothing while off; else the next slot, seeded when it
-    /// emits.
-    pub(crate) fn tick(&mut self, place: Vec3, velocity: Option<Vec3>, colour: Option<Vec4>, emit: bool) {
+    /// (`0x370C10`): nothing while off; else the next slot, seeded from
+    /// `rand_clock` when it emits.
+    pub(crate) fn tick(&mut self, place: Vec3, velocity: Option<Vec3>, colour: Option<Vec4>, emit: bool, clock: &mut Rand) {
         if !self.on {
             return;
         }
@@ -274,7 +274,7 @@ impl Emitter {
             self.colour = c;
         }
         self.ring.stopped = !emit;
-        self.ring.tick_at(place, self.velocity, self.colour, DT);
+        self.ring.tick_drawing(place, self.velocity, self.colour, DT, &mut || clock.draw());
     }
 
     /// Slots with a particle in them (`+0x1E0`).
@@ -344,6 +344,14 @@ pub struct Output {
     pub splash: Option<(f32, Vec3)>,
 }
 
+/// `dynemitter_setup` (`0x370908`)'s flipbook: with two frames or more it
+/// starts on frame count × a `rand_clock` fraction (the draw's low 23 bits
+/// as the mantissa of a float in [1, 2), less 1), else on 0.
+pub(crate) fn setup_flip(ring: &mut DynamicEmitter, clock: &mut Rand) {
+    let frames = ring.params.frames as i32;
+    ring.flip = if frames < 2 { 0.0 } else { frames as f32 * (f32::from_bits(0x3F80_0000 | (clock.draw() & 0x7F_FFFF)) - 1.0) };
+}
+
 /// The effects' generator's next value less 1 (gp+0xA24).
 pub(crate) fn r(rand: &mut FxRand) -> f32 {
     rand.0 = FxRand::step(rand.0);
@@ -352,11 +360,12 @@ pub(crate) fn r(rand: &mut FxRand) -> f32 {
 
 impl Spray {
     /// `fx_spray_init` and its reset (`0x2DF0D8`): the records, the rings
-    /// (`dynemitter_setup` on each), the puffs' alpha 0.5. `seed` picks the
-    /// rings' own seeds (the game takes them from `rand_clock`).
-    pub fn new(player: bool, seed: u32) -> Self {
+    /// (`dynemitter_setup` on each in turn, `fx_spray_setup_rings`: a
+    /// flipbook's first frame from `clock`, `rand_clock`), the puffs' alpha
+    /// 0.5.
+    pub fn new(player: bool, clock: &mut Rand) -> Self {
         let records = records(player);
-        let emitters = records.iter().enumerate().map(|(k, rec)| Emitter::new(rec.params, seed.wrapping_mul(0x9E37_79B9).wrapping_add((k as u32).wrapping_mul(0x6F4A_7C15)), false)).collect();
+        let emitters = records.iter().map(|rec| Emitter::new(rec.params, clock, false)).collect();
         Spray { emitters, records, player, lod: None, last_speed: 0.0, puff: Puff::default(), puff_alpha: 0.5, body_snow: 0.0, board_snow: 0.0, breath: Breath::default(), body_bone: 0, driven: None }
     }
 
@@ -405,7 +414,7 @@ impl Spray {
     }
 
     /// A step (`fx_spray_step`).
-    pub fn step(&mut self, i: &Input, rand: &mut FxRand) -> Output {
+    pub fn step(&mut self, i: &Input, rand: &mut FxRand, clock: &mut Rand) -> Output {
         let mut out = Output::default();
         // The press's direction (`+0x12C`): toward the nose for the nose
         // presses and the pivots 0x25 and 0x26, by the stance.
@@ -447,28 +456,28 @@ impl Spray {
         let colour = Vec4::new(ground[1] * 2.0, ground[2] * 2.0, ground[3] * 2.0, 1.0);
         let m = Measures { e, speed, direction, down, press, colour };
         if self.emitters[1].on {
-            self.carve(i, &m, rec, rand);
+            self.carve(i, &m, rec, rand, clock);
         }
         if self.emitters[3].on {
-            self.dust(i, &m, rec, rand);
+            self.dust(i, &m, rec, rand, clock);
         }
         if self.emitters[0].on {
-            self.plume(i, &m, rec, rand);
+            self.plume(i, &m, rec, rand, clock);
         }
         if self.emitters[4].on {
-            self.breathe(i, &m, rand);
+            self.breathe(i, &m, rand, clock);
         }
         if self.emitters[5].on {
-            out.splash = self.landing_puffs(i, &m, rec, rand);
+            out.splash = self.landing_puffs(i, &m, rec, rand, clock);
         }
         if self.emitters[7].on {
-            self.side_curtain(i, &m, rec, rand);
+            self.side_curtain(i, &m, rec, rand, clock);
         }
         if self.emitters[9].on {
-            self.body_snow(i, &m);
+            self.body_snow(i, &m, clock);
         }
         if self.emitters[8].on {
-            self.clumps(i, &m, rec, rand);
+            self.clumps(i, &m, rec, rand, clock);
         }
         out
     }
@@ -496,7 +505,7 @@ impl Spray {
     }
 
     /// `fx_spray_carve` (emitters 2 and 1).
-    fn carve(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand) {
+    fn carve(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand, clock: &mut Rand) {
         const ORDER: [usize; 2] = [2, 1];
         // A burst at a pending puff no landing asked for.
         if self.puff.strength > 55.555557 && !self.puff.landing {
@@ -517,14 +526,14 @@ impl Spray {
                 let y = r(rand) * 1000.0 + -500.0;
                 let z = r(rand) * 500.0;
                 let v = (self.puff.normal * 1200.0 + Vec3::new(x, y, z)) * (a * b) + i.velocity * 0.75;
-                self.emitters[k].tick(place, Some(v), Some(m.colour), true);
+                self.emitters[k].tick(place, Some(v), Some(m.colour), true, clock);
             }
             return;
         }
         let on = rec.carve[0] > 0.01 || rec.carve[1] > 0.01;
         if !m.down || !on {
             for k in ORDER {
-                self.emitters[k].tick(i.board[3], Some(Vec3::ZERO), None, false);
+                self.emitters[k].tick(i.board[3], Some(Vec3::ZERO), None, false, clock);
             }
             return;
         }
@@ -551,7 +560,7 @@ impl Spray {
                 let z = r(rand) * 200.0;
                 i.velocity * 0.8 + i.normal * 1100.0 * f + Vec3::new(x, y, z) * f
             };
-            self.emitters[emitter].tick(place, Some(v), Some(m.colour), emit);
+            self.emitters[emitter].tick(place, Some(v), Some(m.colour), emit, clock);
         }
     }
 
@@ -573,7 +582,7 @@ impl Spray {
 
     /// `fx_spray_dust` (emitter 3): grey dust off the board, by the carve
     /// and the brake and how fast (20–80 km/h).
-    fn dust(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand) {
+    fn dust(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand, clock: &mut Rand) {
         if m.down && r(rand) < rec.dust {
             let place = Self::jitter(i, m.press, i.board[3] + i.board[1] * 15.0, rand);
             let a = (i.side.dot(m.direction).abs() * 1.5).min(1.0);
@@ -582,29 +591,29 @@ impl Spray {
             let fast = clamp01((m.speed * 0.036 - 20.0) * DT);
             let emit = r(rand) < k * fast;
             let v = self.factor_velocity(3, i, m.speed, Self::edge_side(i, m.e));
-            self.emitters[3].tick(place, Some(v), Some(m.colour), emit);
+            self.emitters[3].tick(place, Some(v), Some(m.colour), emit, clock);
         } else {
-            self.emitters[3].tick(i.board[3], None, None, false);
+            self.emitters[3].tick(i.board[3], None, None, false, clock);
         }
     }
 
     /// `fx_spray_powder_plume` (emitter 0): every step on the ground above
     /// 222.2 cm/s on a surface with word 22, unless an outfit's emitter
     /// rides the board (`Rider+0x88C`'s `+0xA0`).
-    fn plume(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand) {
+    fn plume(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand, clock: &mut Rand) {
         if !m.down || m.speed <= 222.22223 || !rec.plume || i.board_emitter {
-            self.emitters[0].tick(i.board[3], None, None, false);
+            self.emitters[0].tick(i.board[3], None, None, false, clock);
             return;
         }
         let place = Self::jitter(i, m.press, i.board[3] + i.board[1] * 15.0, rand);
         let f = self.records[0].factors;
         let v = i.velocity * f[0] + i.normal * f[1] + i.normal * f[2] * m.speed;
-        self.emitters[0].tick(place, Some(v), Some(m.colour), true);
+        self.emitters[0].tick(place, Some(v), Some(m.colour), true, clock);
     }
 
     /// `fx_spray_breath` (emitter 4): puffs from the mouth while exhaling,
     /// below 1111.1 cm/s, the colder and the more tired the stronger.
-    fn breathe(&mut self, i: &Input, m: &Measures, rand: &mut FxRand) {
+    fn breathe(&mut self, i: &Input, m: &Measures, rand: &mut FxRand, clock: &mut Rand) {
         let h = i.head;
         // The head's matrix × (−3, 0, 4, 1).
         let mouth = h[0] * -3.0 + h[1] * 0.0 + h[2] * 4.0 + h[3];
@@ -614,9 +623,9 @@ impl Spray {
         match emit {
             Some(strength) => {
                 let v = self.factor_velocity(4, i, m.speed, Vec3::ZERO) + h[1] * 150.0;
-                self.emitters[4].tick(mouth, Some(v), Some(Vec4::new(1.0, 1.0, 1.0, strength)), true);
+                self.emitters[4].tick(mouth, Some(v), Some(Vec4::new(1.0, 1.0, 1.0, strength)), true, clock);
             }
-            None => self.emitters[4].tick(mouth, None, None, false),
+            None => self.emitters[4].tick(mouth, None, None, false, clock),
         }
     }
 
@@ -656,11 +665,11 @@ impl Spray {
     /// place while its strength lasts, decaying a step; the big one (on a
     /// surface with word 25, above 277.8) asks for lens splashes. The snow
     /// on the body builds with it.
-    fn landing_puffs(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand) -> Option<(f32, Vec3)> {
+    fn landing_puffs(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand, clock: &mut Rand) -> Option<(f32, Vec3)> {
         let p = self.puff;
         if p.strength <= 27.777779 || !rec.puffs {
-            self.emitters[6].tick(i.board[3], None, None, false);
-            self.emitters[5].tick(i.board[3], None, None, false);
+            self.emitters[6].tick(i.board[3], None, None, false, clock);
+            self.emitters[5].tick(i.board[3], None, None, false, clock);
             self.puff.strength = 0.0;
             return None;
         }
@@ -697,8 +706,8 @@ impl Spray {
         let v = v * if p.landing { 0.3 } else { 0.4 };
         let target = if p.landing { 0.5 } else { 1.0 };
         self.puff_alpha = if self.puff_alpha < target { target } else { self.puff_alpha * 0.8 + target * 0.19999999 };
-        self.emitters[emit].tick(place, Some(v), Some(m.colour.with_w(self.puff_alpha)), true);
-        self.emitters[idle].tick(p.place, None, None, false);
+        self.emitters[emit].tick(place, Some(v), Some(m.colour.with_w(self.puff_alpha)), true, clock);
+        self.emitters[idle].tick(p.place, None, None, false, clock);
         self.puff.strength = if p.strength >= 83.333336 { p.strength * if self.player { rec.decay } else { rec.decay * 0.4 } } else { 0.0 };
         splash
     }
@@ -706,12 +715,12 @@ impl Spray {
     /// `fx_spray_side_curtain` (emitter 7): a sheet of snow thrown up from
     /// above the board while it slides sideways on a surface with word 20,
     /// not in a press. (Its side throw is multiplied by 0.)
-    fn side_curtain(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand) {
+    fn side_curtain(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand, clock: &mut Rand) {
         let across = (i.side.dot(m.direction).abs() * 2.0).min(1.0);
         let g = ((m.speed - 416.6667) / 1250.0).min(1.0);
         let chance = r(rand);
         if !m.down || ((i.lean.abs() + across) - 0.1) * g * g < chance * 0.4 || !rec.curtain || m.press.abs() >= 0.2 {
-            self.emitters[7].tick(i.board[3], None, None, false);
+            self.emitters[7].tick(i.board[3], None, None, false, clock);
             return;
         }
         let h = r(rand) + 0.5;
@@ -721,29 +730,29 @@ impl Spray {
         let slip = (i.velocity - forward * m.speed) * 0.3;
         let f = self.records[7].factors;
         let v = i.velocity * f[0] + i.normal * f[1] + i.normal * f[2] * m.speed + slip;
-        self.emitters[7].tick(place, Some(v), Some(m.colour), true);
+        self.emitters[7].tick(place, Some(v), Some(m.colour), true, clock);
     }
 
     /// `fx_spray_body_snow` (emitter 9): while snow is on the body and the
     /// rider moves, one body bone in turn sheds it.
-    fn body_snow(&mut self, i: &Input, m: &Measures) {
+    fn body_snow(&mut self, i: &Input, m: &Measures, clock: &mut Rand) {
         if self.body_snow > 0.0 && m.speed > 83.333336 {
             let colour = m.colour.with_w(clamp01(self.body_snow * 1.5));
             let v = i.velocity * self.records[9].factors[0];
-            self.emitters[9].tick(i.body[self.body_bone], Some(v), Some(colour), true);
+            self.emitters[9].tick(i.body[self.body_bone], Some(v), Some(colour), true, clock);
             self.body_bone = (self.body_bone + 1) % BODY_BONES.len();
             if i.mode != Mode::Tumble {
                 self.body_snow = (self.body_snow - DT).max(0.0);
             }
         } else {
-            self.emitters[9].tick(i.hips, None, None, false);
+            self.emitters[9].tick(i.hips, None, None, false, clock);
         }
     }
 
     /// `fx_spray_board_clumps` (emitter 8): snow builds on the board while
     /// it rides a surface with word 23, and falls off in clumps once it
     /// leaves it (not falling fast, nor below 277.8 cm/s).
-    fn clumps(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand) {
+    fn clumps(&mut self, i: &Input, m: &Measures, rec: &SurfaceSpray, rand: &mut FxRand, clock: &mut Rand) {
         let building = m.down && rec.clumps >= 0.01;
         self.board_snow = if building { (self.board_snow + 0.010000001).min(rec.clumps) } else { (self.board_snow - DT).max(0.0) };
         let keep = (m.down || i.velocity.z >= -3333.3335) && m.speed >= 277.77777;
@@ -758,9 +767,9 @@ impl Spray {
             let f = self.records[8].factors;
             let v = i.velocity * f[0] + i.board[1] * f[1] + i.board[1] * f[2] * m.speed;
             let place = Self::jitter(i, m.press, i.board[3], rand);
-            self.emitters[8].tick(place, Some(v), Some(m.colour.with_w(a)), true);
+            self.emitters[8].tick(place, Some(v), Some(m.colour.with_w(a)), true, clock);
         } else {
-            self.emitters[8].tick(i.board[3], None, None, false);
+            self.emitters[8].tick(i.board[3], None, None, false, clock);
         }
     }
 
@@ -827,7 +836,7 @@ mod tests {
 
     #[test]
     fn the_rings_hold_a_life_of_steps() {
-        let s = Spray::new(true, 1);
+        let s = Spray::new(true, &mut Rand::seeded(1));
         let slots: Vec<usize> = s.emitters.iter().map(|e| e.ring.slots.len()).collect();
         assert_eq!(slots, [36, 60, 60, 60, 27, 60, 60, 36, 48, 24]);
         assert_eq!(records(true)[5].params.size_end, 170.0);
@@ -836,27 +845,27 @@ mod tests {
 
     #[test]
     fn a_carve_throws_spray_and_the_air_stops_it() {
-        let mut s = Spray::new(true, 7);
+        let mut s = Spray::new(true, &mut Rand::seeded(7));
         let mut rand = FxRand::default();
         let mut i = rider(2000.0);
         i.lean = 1.0;
         for _ in 0..60 {
-            s.step(&i, &mut rand);
+            s.step(&i, &mut rand, &mut Rand::seeded(9));
         }
         let carved = seeded(&s, 2);
         assert!(carved > 20, "{carved}");
         assert_eq!(seeded(&s, 0), 36, "the plume emits every step");
         // An outfit's emitter on the board stops it.
-        let mut flamed = Spray::new(true, 7);
+        let mut flamed = Spray::new(true, &mut Rand::seeded(7));
         let mut fire = rider(2000.0);
         fire.board_emitter = true;
         for _ in 0..10 {
-            flamed.step(&fire, &mut rand);
+            flamed.step(&fire, &mut rand, &mut Rand::seeded(9));
         }
         assert_eq!(seeded(&flamed, 0), 0);
         i.mode = Mode::Air;
         for _ in 0..60 {
-            s.step(&i, &mut rand);
+            s.step(&i, &mut rand, &mut Rand::seeded(9));
         }
         assert_eq!(seeded(&s, 2), 0);
     }
@@ -864,13 +873,13 @@ mod tests {
     #[test]
     fn a_landing_puffs_on_snow_but_not_on_ice() {
         for (surface, puffs) in [(0, true), (4, false)] {
-            let mut s = Spray::new(true, 3);
+            let mut s = Spray::new(true, &mut Rand::seeded(3));
             let mut rand = FxRand::default();
             let mut i = rider(2000.0);
             i.surface = surface;
-            s.step(&i, &mut rand);
+            s.step(&i, &mut rand, &mut Rand::seeded(9));
             i.velocity.x = 1000.0;
-            s.step(&i, &mut rand);
+            s.step(&i, &mut rand, &mut Rand::seeded(9));
             assert_eq!(seeded(&s, 6) > 0, puffs, "surface {surface}");
             if puffs {
                 // Half the fall (60 000 cm/s²), decayed once by word 26.
@@ -882,12 +891,12 @@ mod tests {
 
     #[test]
     fn a_clean_landing_bursts_the_carve_spray() {
-        let mut s = Spray::new(true, 5);
+        let mut s = Spray::new(true, &mut Rand::seeded(5));
         let mut rand = FxRand::default();
         let i = rider(1500.0);
         s.request_puff(1500.0, Vec3::new(500.0, 0.0, 0.0), Vec3::Z, false);
         assert_eq!(s.puff.strength, 3000.0);
-        s.step(&i, &mut rand);
+        s.step(&i, &mut rand, &mut Rand::seeded(9));
         assert_eq!((seeded(&s, 1), seeded(&s, 2)), (1, 1));
         // Too near the last puff, a stronger request is refused.
         s.puff.strength = 10.0;
@@ -912,9 +921,9 @@ mod tests {
         let mut i = rider(2000.0);
         i.lean = 1.0;
         let (start, mut plain, mut follow) = (FxRand::default(), FxRand::default(), FxRand::default());
-        Spray::new(true, 4).step(&i, &mut plain);
+        Spray::new(true, &mut Rand::seeded(4)).step(&i, &mut plain, &mut Rand::seeded(9));
         i.wake = Some(w);
-        Spray::new(true, 4).step(&i, &mut follow);
+        Spray::new(true, &mut Rand::seeded(4)).step(&i, &mut follow, &mut Rand::seeded(9));
         // On snow: the carve's two emitters (two for the place, one for the
         // gate, three for the wake each), the dust's chance, the plume's
         // place, the curtain's chance.
@@ -922,7 +931,7 @@ mod tests {
         // Ice (surface 4) doesn't follow the wake.
         i.surface = 4;
         let mut ice = FxRand::default();
-        Spray::new(true, 4).step(&i, &mut ice);
+        Spray::new(true, &mut Rand::seeded(4)).step(&i, &mut ice, &mut Rand::seeded(9));
         assert_eq!(draws(start, ice), 8);
     }
 
@@ -946,13 +955,13 @@ mod tests {
     #[test]
     fn the_breath_shows_in_the_cold_only() {
         for (temperature, shows) in [(10.0, true), (25.0, false)] {
-            let mut s = Spray::new(true, 9);
+            let mut s = Spray::new(true, &mut Rand::seeded(9));
             let mut rand = FxRand::default();
             let mut i = rider(0.0);
             i.temperature = temperature;
             let mut puffs = 0;
             for _ in 0..120 {
-                s.step(&i, &mut rand);
+                s.step(&i, &mut rand, &mut Rand::seeded(9));
                 let ring = &s.emitters[4].ring;
                 puffs += usize::from(ring.slots[(ring.head + 1) % ring.slots.len()].2.is_some());
             }
@@ -964,14 +973,14 @@ mod tests {
 
     #[test]
     fn a_far_rider_keeps_only_the_big_puffs() {
-        let mut s = Spray::new(false, 2);
+        let mut s = Spray::new(false, &mut Rand::seeded(2));
         let mut i = rider(2000.0);
         i.lod = 2;
-        s.step(&i, &mut FxRand::default());
+        s.step(&i, &mut FxRand::default(), &mut Rand::seeded(9));
         let on: Vec<bool> = s.emitters.iter().map(|e| e.on).collect();
         assert_eq!(on, [false, false, false, false, false, true, false, false, false, false]);
         i.lod = 0;
-        s.step(&i, &mut FxRand::default());
+        s.step(&i, &mut FxRand::default(), &mut Rand::seeded(9));
         let on: Vec<bool> = s.emitters.iter().map(|e| e.on).collect();
         assert_eq!(on, [true, false, false, false, false, true, true, false, false, false]);
     }

@@ -223,14 +223,17 @@ fn step(
     joints: Query<(&Name, &GlobalTransform)>,
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut found: Local<crate::mode::Fresh<std::collections::HashMap<Entity, Joints>>>,
+    mut clock: ResMut<crate::rand_clock::RandClock>,
 ) {
     let found = found.get(&race_epoch);
     let (Some(ride), Some(_)) = (ride, art) else { return };
     let racers = &ride.race.racers;
     if sprays.riders.len() != racers.len() {
         // A player's rider (`C+0x870` ≥ 0): your racer.
-        sprays.riders = (0..racers.len()).map(|k| (Spray::new(k == 0, 0x5EED_0000 + k as u32), WeatherQuery::default())).collect();
-        sprays.attached = (0..racers.len()).map(|k| (Emitters::new(0xA77A_0000 + k as u32), None, false)).collect();
+        // Their rings set up as each rider's are made (`fx_spray_init`),
+        // drawing on `rand_clock` (`dynemitter_setup`).
+        sprays.riders = (0..racers.len()).map(|k| (Spray::new(k == 0, &mut clock.0), WeatherQuery::default())).collect();
+        sprays.attached = (0..racers.len()).map(|_| (Emitters::new(), None, false)).collect();
     }
     let mut slot_bones = std::collections::HashMap::new();
     // Each racer's bones as last drawn.
@@ -352,24 +355,24 @@ fn step(
             };
         }
         // A big puff asks for snow on the lens (`crate::splash`).
-        lens.0.extend(spray.step(&input, rand).splash);
+        lens.0.extend(spray.step(&input, rand, &mut clock.0).splash);
     }
 }
 
 /// The riders' tick phase 12 (`0x120E88`): each racer's attached emitters
 /// (`fx_attached_emitters_step`), then its outfit's (`fx_outfit_emitters_step`:
 /// the first tick puts the outfit's emitters on, which step from the next).
-fn step_attached(ride: Option<Res<crate::ride::Ride>>, outfits: Option<Res<OutfitEmitters>>, mut trails: ResMut<crate::trail::Trails>, mut sprays: ResMut<Sprays>) {
+fn step_attached(ride: Option<Res<crate::ride::Ride>>, outfits: Option<Res<OutfitEmitters>>, mut trails: ResMut<crate::trail::Trails>, mut sprays: ResMut<Sprays>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(ride) = ride else { return };
     let rand = &mut trails.rand;
     for (k, (emitters, input, worn)) in sprays.attached.iter_mut().enumerate() {
         let Some(racer) = ride.race.racers.get(k) else { continue };
         if let Some(input) = input.take() {
-            emitters.step(&input, rand);
+            emitters.step(&input, rand, &mut clock.0);
         }
         if !*worn {
             let items = outfits.as_ref().and_then(|o| o.0.get(racer.board.character));
-            emitters.wear(items.map_or(&[][..], Vec::as_slice));
+            emitters.wear(items.map_or(&[][..], Vec::as_slice), &mut clock.0);
             *worn = true;
         }
     }

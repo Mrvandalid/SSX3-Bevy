@@ -13,8 +13,9 @@ use glam::{Vec3, Vec4};
 use ssx3_script::particle::{DynamicEmitter, Particle, ParticleParams};
 
 use crate::ribbon::noise_fractal;
-use crate::spray::{Bone, DT, r};
+use crate::spray::{Bone, DT, r, setup_flip};
 use crate::trail::FxRand;
+use ssx3_script::rand::Rand;
 
 /// The bone slots an emitter rides (`0x2F1FF0`, by name into the
 /// container's `+0x04`; the last four `board_childg`, searched in the
@@ -115,19 +116,22 @@ pub struct Attached {
 }
 
 impl Attached {
-    /// The ring set up from its type's record (vtable `0x487B58` `+0x1C`).
-    fn new(kind: usize, bone: usize, seed: u32) -> Self {
-        Attached { kind, bone, ring: DynamicEmitter::new(self::kind(kind).params, 0, Vec3::ZERO, seed), velocity: Vec3::ZERO, phase: 0.0 }
+    /// The ring set up from its type's record (vtable `0x487B58` `+0x1C`,
+    /// `dynemitter_setup`: a flipbook's first frame from `rand_clock`).
+    fn new(kind: usize, bone: usize, clock: &mut Rand) -> Self {
+        let mut ring = DynamicEmitter::new(self::kind(kind).params, 0, Vec3::ZERO, 0);
+        setup_flip(&mut ring, clock);
+        Attached { kind, bone, ring, velocity: Vec3::ZERO, phase: 0.0 }
     }
 
-    /// `dynemitter_tick` (`0x370C10`): the next slot, seeded when it
-    /// emits.
-    fn tick(&mut self, place: Vec3, velocity: Option<Vec3>, emit: bool) {
+    /// `dynemitter_tick` (`0x370C10`): the next slot, seeded from
+    /// `rand_clock` when it emits.
+    fn tick(&mut self, place: Vec3, velocity: Option<Vec3>, emit: bool, clock: &mut Rand) {
         if let Some(v) = velocity {
             self.velocity = v;
         }
         self.ring.stopped = !emit;
-        self.ring.tick_at(place, self.velocity, Vec4::ONE, DT);
+        self.ring.tick_drawing(place, self.velocity, Vec4::ONE, DT, &mut || clock.draw());
     }
 }
 
@@ -154,14 +158,18 @@ pub struct Emitters {
     /// teleport (`0x2F1728`). The spray's plume reads it a tick later.
     pub on_board: bool,
     outfit: [(i32, usize, usize); OUTFIT_SLOTS],
-    /// Seeds for the rings (the game's slots take `rand_clock`'s).
-    seed: u32,
+}
+
+impl Default for Emitters {
+    fn default() -> Self {
+        Emitters::new()
+    }
 }
 
 impl Emitters {
     /// None worn (`fx_attached_emitters_new`, `0x2EC708`).
-    pub fn new(seed: u32) -> Self {
-        Emitters { slots: Default::default(), on_board: false, outfit: [(-1, 0, 0); OUTFIT_SLOTS], seed }
+    pub fn new() -> Self {
+        Emitters { slots: Default::default(), on_board: false, outfit: [(-1, 0, 0); OUTFIT_SLOTS] }
     }
 
     /// `fx_outfit_emitters_sync` (`0x2EC9E0`, run in phase 12 when the
@@ -171,7 +179,7 @@ impl Emitters {
     /// by type and bone or added (`0x2EC8E8`, `0x2EC950`); a type from 0x32
     /// adds two, t − 0x32 and t − 0x31. The outfit's slots no item kept
     /// are removed (`0x2F1F40`).
-    pub fn wear(&mut self, items: &[(i8, [i8; 2])]) {
+    pub fn wear(&mut self, items: &[(i8, [i8; 2])], clock: &mut Rand) {
         let mut kept = [false; OUTFIT_SLOTS];
         for &(t, bones) in items {
             if t == -1 {
@@ -184,10 +192,10 @@ impl Emitters {
                 let (t, b) = (i32::from(t), b as usize);
                 let mut kind = t;
                 if t > 0x31 {
-                    kept[self.find_or_add((t - 0x32) as usize, b)] = true;
+                    kept[self.find_or_add((t - 0x32) as usize, b, clock)] = true;
                     kind = t - 0x31;
                 }
-                kept[self.find_or_add(kind as usize, b)] = true;
+                kept[self.find_or_add(kind as usize, b, clock)] = true;
             }
         }
         for (slot, keep) in self.outfit.iter_mut().zip(kept) {
@@ -203,15 +211,14 @@ impl Emitters {
     /// The outfit's slot holding `kind` on `bone`, else the first free one
     /// given a new emitter (the container's first free slot, or −1 past its
     /// ten); slot 0 when all fifteen are taken.
-    fn find_or_add(&mut self, kind: usize, bone: usize) -> usize {
+    fn find_or_add(&mut self, kind: usize, bone: usize, clock: &mut Rand) -> usize {
         if let Some(k) = self.outfit.iter().position(|&(i, t, b)| i != -1 && t == kind && b == bone) {
             return k;
         }
         let Some(k) = self.outfit.iter().position(|s| s.0 == -1) else { return 0 };
         let index = match self.slots.iter().position(Option::is_none) {
             Some(i) if kind < TYPES.len() && bone < BONES.len() => {
-                self.seed = self.seed.wrapping_mul(0x9E37_79B9).wrapping_add(0x6F4A_7C15);
-                self.slots[i] = Some(Attached::new(kind, bone, self.seed));
+                self.slots[i] = Some(Attached::new(kind, bone, clock));
                 i as i32
             }
             _ => -1,
@@ -228,7 +235,7 @@ impl Emitters {
     /// [`Emitters::on_board`]) × the model's scale in the bone's axes; with
     /// the rider's velocity, the normal and the speed by its factors, plus
     /// its own velocity in the bone's axes.
-    pub fn step(&mut self, i: &Input, rand: &mut FxRand) {
+    pub fn step(&mut self, i: &Input, rand: &mut FxRand, clock: &mut Rand) {
         self.on_board = false;
         let speed = i.velocity.length();
         for e in self.slots.iter_mut().flatten() {
@@ -271,9 +278,9 @@ impl Emitters {
                 if t.velocity != Vec3::ZERO {
                     v += turn(t.velocity);
                 }
-                e.tick(place, Some(v), true);
+                e.tick(place, Some(v), true, clock);
             } else {
-                e.tick(place, None, false);
+                e.tick(place, None, false, clock);
             }
         }
     }
@@ -317,28 +324,28 @@ mod tests {
 
     #[test]
     fn an_outfit_wears_one_emitter_a_type_and_bone() {
-        let mut e = Emitters::new(1);
+        let mut e = Emitters::new();
         // The Flaming Board and Smoking Board: each names the board twice.
-        e.wear(&[(4, [25, 25]), (5, [25, 25]), (-1, [-1, -1])]);
+        e.wear(&[(4, [25, 25]), (5, [25, 25]), (-1, [-1, -1])], &mut Rand::seeded(5));
         let worn: Vec<(usize, usize)> = e.slots.iter().flatten().map(|a| (a.kind, a.bone)).collect();
         assert_eq!(worn, [(4, 25), (5, 25)]);
         // A pair type: t − 0x32 and t − 0x31.
-        let mut p = Emitters::new(1);
-        p.wear(&[(0x33, [10, -1])]);
+        let mut p = Emitters::new();
+        p.wear(&[(0x33, [10, -1])], &mut Rand::seeded(5));
         let worn: Vec<(usize, usize)> = p.slots.iter().flatten().map(|a| (a.kind, a.bone)).collect();
         assert_eq!(worn, [(1, 10), (2, 10)]);
         // Taking the smoke off removes its emitter, the flame's stays.
-        e.wear(&[(4, [25, -1])]);
+        e.wear(&[(4, [25, -1])], &mut Rand::seeded(5));
         let worn: Vec<(usize, usize)> = e.slots.iter().flatten().map(|a| (a.kind, a.bone)).collect();
         assert_eq!(worn, [(4, 25)]);
     }
 
     #[test]
     fn a_board_emitter_draws_twice_and_marks_the_board() {
-        let mut e = Emitters::new(3);
-        e.wear(&[(4, [25, -1])]);
+        let mut e = Emitters::new();
+        e.wear(&[(4, [25, -1])], &mut Rand::seeded(5));
         let mut rand = FxRand::default();
-        e.step(&input(1000.0), &mut rand);
+        e.step(&input(1000.0), &mut rand, &mut Rand::seeded(9));
         assert!(e.on_board);
         let mut copy = FxRand::default();
         let (a, b) = (r(&mut copy), r(&mut copy));
@@ -351,14 +358,14 @@ mod tests {
         assert!((place - want).length() < 1e-3, "{place} {want}");
         assert_eq!(vel, Vec3::new(1250.0, 0.0, 0.0));
         // Above 140 km/h it stops emitting.
-        let mut e2 = Emitters::new(3);
-        e2.wear(&[(4, [25, -1])]);
-        e2.step(&input(140.0 * KMH + 1.0), &mut rand);
+        let mut e2 = Emitters::new();
+        e2.wear(&[(4, [25, -1])], &mut Rand::seeded(5));
+        e2.step(&input(140.0 * KMH + 1.0), &mut rand, &mut Rand::seeded(9));
         assert_eq!(seeded(e2.slots[0].as_ref().unwrap()), 0);
         // A hand's emitter leaves the board's flag clear.
-        let mut h = Emitters::new(3);
-        h.wear(&[(2, [10, 15])]);
-        h.step(&input(100.0), &mut rand);
+        let mut h = Emitters::new();
+        h.wear(&[(2, [10, 15])], &mut Rand::seeded(5));
+        h.step(&input(100.0), &mut rand, &mut Rand::seeded(9));
         assert!(!h.on_board);
     }
 }

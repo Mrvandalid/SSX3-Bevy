@@ -1,7 +1,9 @@
 //! `rand_clock` (`0x317518`, its state at `0x4FEA18`; `docs/code/system.md`,
 //! *Random numbers*): the game's second generator, seeded once at boot
 //! from the console's clock and drawn by everything cosmetic: the camera's
-//! shake, the lightning, the snow on the lens and in the air, the HUD, and
+//! shake, the lightning, the snow on the lens and in the air, the riders'
+//! spray, sparks and attached emitters (their rings' flipbook frames and
+//! slot seeds, the sparks' block seeds), the HUD, and
 //! the sound object (`sound_rand` `0x2ADC88`: the race's song, the crash
 //! impacts, the grunts, the DJ's banter, the speech library's seed, the
 //! world triggers' random infos and the crowd's picks). One state for all

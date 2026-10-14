@@ -37,11 +37,11 @@ pub struct SparksStep;
 struct RiderSparks(Vec<Sparks>);
 
 /// The riders' tick phase 11's sparks step (`fx_sparks_step`).
-fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::Trails>, mut sparks: ResMut<RiderSparks>, riders: Query<(&RacerIndex, &BoardPose, &GlobalTransform), With<Rider>>) {
+fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::Trails>, mut sparks: ResMut<RiderSparks>, mut clock: ResMut<crate::rand_clock::RandClock>, riders: Query<(&RacerIndex, &BoardPose, &GlobalTransform), With<Rider>>) {
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
     if sparks.0.len() != racers.len() {
-        sparks.0 = (0..racers.len()).map(|k| Sparks::new(0x5BA2_0000 + k as u32)).collect();
+        sparks.0 = (0..racers.len()).map(|_| Sparks::new(&mut clock.0)).collect();
     }
     // Each racer's board bone (`board_childg`) as last drawn.
     let mut boards = vec![None; racers.len()];
@@ -70,7 +70,7 @@ fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::T
             ground: colours.get(k).map_or(ssx3_fx::ground::OFF_TERRAIN, |c| c.0),
             trick_timer: racer.tricks.level_timer,
         };
-        sparks.0[k].step(&input, rand);
+        sparks.0[k].step(&input, rand, &mut clock.0);
     }
 }
 

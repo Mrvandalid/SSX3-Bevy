@@ -206,6 +206,20 @@ impl Emitter {
             x ^= x << 5;
             x & 0x7F_FFFF
         });
+        Emitter { seed, ..Emitter::seeded(params, frame, seeds) }
+    }
+
+    /// An emitter whose nine seeds are drawn by `draw` in the order
+    /// `emitter_seeds` (`0x36C7F8`) draws them from `rand_clock`
+    /// (`0x317518`): each the draw's low 23 bits, the mantissa of a float
+    /// in [1, 2) (the blocks `+0x38`–`+0x48`, then `+0x50`–`+0x5C`).
+    pub fn drawing(params: ParticleParams, frame: Mat4, draw: &mut impl FnMut() -> u32) -> Self {
+        let seeds = std::array::from_fn(|_| draw() & 0x7F_FFFF);
+        Emitter::seeded(params, frame, seeds)
+    }
+
+    fn seeded(params: ParticleParams, frame: Mat4, seeds: [u32; 9]) -> Self {
+        let seed = seeds[0];
         let forever = params.duration < 0.0;
         let left = if forever { -1.0 } else { params.duration + params.longest() };
         let clock = if forever { params.longest() * params.time_scale } else { 0.0 };
@@ -391,15 +405,24 @@ impl DynamicEmitter {
     /// slot's colour (`dynemitter_tick_coloured` `0x371300`: each channel
     /// × 255 into a byte; `dynemitter_tick` `0x370C10`).
     pub fn tick_at(&mut self, place: Vec3, velocity: Vec3, colour: Vec4, dt: f32) {
+        let mut rng = self.rng;
+        self.tick_drawing(place, velocity, colour, dt, &mut || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        });
+        self.rng = rng;
+    }
+
+    /// [`DynamicEmitter::tick_at`] with the slot's seed drawn by `draw`, as
+    /// `dynemitter_tick` draws it from `rand_clock` (`0x317518`) while it
+    /// emits: the draw's low 23 bits, the mantissa of a float in [1, 2).
+    pub fn tick_drawing(&mut self, place: Vec3, velocity: Vec3, colour: Vec4, dt: f32, draw: &mut impl FnMut() -> u32) {
         if let Some(t) = &mut self.tints {
             t[self.head] = (colour * 255.0).clamp(Vec4::ZERO, Vec4::splat(255.0)).floor() / 255.0;
         }
-        let seed = (!self.stopped).then(|| {
-            self.rng ^= self.rng << 13;
-            self.rng ^= self.rng >> 17;
-            self.rng ^= self.rng << 5;
-            self.rng & 0x7F_FFFF
-        });
+        let seed = (!self.stopped).then(|| draw() & 0x7F_FFFF);
         self.slots[self.head] = (place, velocity, seed);
         self.head = self.head.checked_sub(1).unwrap_or(self.slots.len() - 1);
         let p = &self.params;

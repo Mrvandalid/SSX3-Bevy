@@ -15,6 +15,7 @@ use ssx3_script::particle::{Emitter as Block, Particle, ParticleParams};
 
 use crate::spray::{Bone, Emitter, r};
 use crate::trail::FxRand;
+use ssx3_script::rand::Rand;
 
 /// The step (s): the sparks' slide (1 / the frame rate, 60) and the dust's
 /// ticks (gp−0x3C74, gp−0x3C70: 0.016666668).
@@ -79,7 +80,7 @@ const UBER_HOT: Vec4 = Vec4::new(255.0, 0.0, 255.0, 102.0);
 /// nothing, spread 7.5), `emitter_lives` (0.1–0.194 s), the per-birth offset
 /// cleared and the clock at 0; each step sets the velocity (400 cm/s up,
 /// spreads of 600 on each axis), the colours and the shape.
-fn spark_block(seed: u32) -> Block {
+fn spark_block(clock: &mut Rand) -> Block {
     let (shortest, longest) = (0.1f32, 0.194f32);
     let params = ParticleParams {
         count: 30,
@@ -106,7 +107,7 @@ fn spark_block(seed: u32) -> Block {
         frames: 1.0,
         frame_rate: 0.0,
     };
-    let mut block = Block::new(params, Mat4::IDENTITY, seed);
+    let mut block = Block::drawing(params, Mat4::IDENTITY, &mut || clock.draw());
     // `emitter_timing`'s birth interval from the 0.4 s cycle, not the
     // lives; `emitter_set_clock(0)`.
     block.interval = 0.4 * 1.5 / 30.0;
@@ -155,12 +156,14 @@ pub struct Sparks {
 
 impl Sparks {
     /// `fx_sparks_init` and `fx_sparks_reset` (everything off, the place at
-    /// the origin). `seed` picks the dust ring's and the block's seeds (the
-    /// game draws them from its own generator).
-    pub fn new(seed: u32) -> Self {
+    /// the origin): the block's nine seeds (`emitter_seeds`) and then the
+    /// dust's flipbook frame (`dynemitter_setup`) drawn from `clock`
+    /// (`rand_clock`), in that order.
+    pub fn new(clock: &mut Rand) -> Self {
+        let block = spark_block(clock);
         Sparks {
-            dust: Emitter::new(dust_record(), seed.wrapping_mul(0x9E37_79B9) ^ 0x51A7, true),
-            block: spark_block(seed.wrapping_mul(0x6F4A_7C15) ^ 0x5A4C),
+            dust: Emitter::new(dust_record(), clock, true),
+            block,
             place: Vec3::ZERO,
             sparking: false,
             flashing: false,
@@ -170,7 +173,7 @@ impl Sparks {
     }
 
     /// A step (`fx_sparks_step`).
-    pub fn step(&mut self, i: &Input, rand: &mut FxRand) {
+    pub fn step(&mut self, i: &Input, rand: &mut FxRand, clock: &mut Rand) {
         // The sparks' clock slides on whether they show or not.
         self.block.tick(DT);
         self.sparking = false;
@@ -202,9 +205,9 @@ impl Sparks {
             let k = r(rand);
             let velocity = (i.velocity * 1.2 + throw) - throw * (k + k);
             let emit = r(rand) < chance;
-            self.dust.tick(place, Some(velocity), Some(colour), emit);
+            self.dust.tick(place, Some(velocity), Some(colour), emit, clock);
         } else {
-            self.dust.tick(place, None, None, false);
+            self.dust.tick(place, None, None, false, clock);
         }
         if self.sparking {
             let p = &mut self.block.params;
@@ -274,12 +277,12 @@ mod tests {
 
     #[test]
     fn a_metal_rail_sparks_and_flashes() {
-        let mut s = Sparks::new(1);
+        let mut s = Sparks::new(&mut Rand::seeded(1));
         let mut rand = FxRand::default();
         let i = rider(1500.0, 7, true);
         let mut flashes = 0;
         for _ in 0..200 {
-            s.step(&i, &mut rand);
+            s.step(&i, &mut rand, &mut Rand::seeded(9));
             assert!(s.sparking && !s.dusting);
             flashes += usize::from(s.flashing);
         }
@@ -294,37 +297,37 @@ mod tests {
         }
         // The same rail ridden without grinding (a ledge of metal): sparks,
         // no flashes.
-        s.step(&rider(1500.0, 7, false), &mut rand);
+        s.step(&rider(1500.0, 7, false), &mut rand, &mut Rand::seeded(9));
         assert!(s.sparking && !s.flashing);
     }
 
     #[test]
     fn snow_grinds_throw_dust_and_slow_riders_nothing() {
-        let mut s = Sparks::new(2);
+        let mut s = Sparks::new(&mut Rand::seeded(2));
         let mut rand = FxRand::default();
         for _ in 0..240 {
-            s.step(&rider(1666.6667, 0, true), &mut rand);
+            s.step(&rider(1666.6667, 0, true), &mut rand, &mut Rand::seeded(9));
         }
         assert!(s.dusting && !s.sparking);
         // A slot in ten at 60 km/h, over a ring of 4 s.
         let n = seeded(&s);
         assert!((10..50).contains(&n), "{n}");
         assert_eq!(s.dust.ring.slots.len(), 240);
-        s.step(&rider(200.0, 0, true), &mut rand);
+        s.step(&rider(200.0, 0, true), &mut rand, &mut Rand::seeded(9));
         assert!(!s.dusting && !s.sparking && !s.flashing);
         assert!(s.dust_particles().is_some());
     }
 
     #[test]
     fn the_trick_timer_turns_the_sparks_magenta() {
-        let mut s = Sparks::new(3);
+        let mut s = Sparks::new(&mut Rand::seeded(3));
         let mut rand = FxRand::default();
         let mut i = rider(1000.0, 8, false);
         i.trick_timer = 5.0;
-        s.step(&i, &mut rand);
+        s.step(&i, &mut rand, &mut Rand::seeded(9));
         assert_eq!(s.block.params.colours[0], UBER_COLD / 128.0);
         i.trick_timer = 0.0;
-        s.step(&i, &mut rand);
+        s.step(&i, &mut rand, &mut Rand::seeded(9));
         assert_eq!(s.block.params.colours[1], HOT / 128.0);
     }
 }
