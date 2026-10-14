@@ -149,10 +149,16 @@ impl Plugin for HdPlugin {
                 spent,
             )
                 .chain()
+                .in_set(HdSet)
                 .run_if(active),
         );
     }
 }
+
+/// The mod's systems: after them the frame's swaps are in place
+/// ([`Touched::swapped`]; the `soft-seams` mod follows them).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct HdSet;
 
 /// The mod's systems' time (`SSX3_HD=1` logs it): when this frame's began,
 /// their total since the last log and the longest frame of it, in µs.
@@ -251,9 +257,16 @@ struct Hd {
 /// The images put in place or back this frame, by their level offset, for
 /// [`touch`], and the materials waiting for it.
 #[derive(Resource, Default)]
-struct Touched {
+pub(crate) struct Touched {
     now: HashMap<AssetId<Image>, f32>,
     queued: usize,
+}
+
+impl Touched {
+    /// The images put in place or back this frame.
+    pub(crate) fn swapped(&self) -> impl Iterator<Item = AssetId<Image>> + '_ {
+        self.now.keys().copied()
+    }
 }
 
 fn log_on() -> bool {

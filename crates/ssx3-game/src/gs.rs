@@ -25,6 +25,7 @@ pub struct GsPlugin;
 
 impl Plugin for GsPlugin {
     fn build(&self, app: &mut App) {
+        bevy::shader::load_shader_library!(app, "soft_seams.wgsl");
         embedded_asset!(app, "gs_terrain.wgsl");
         embedded_asset!(app, "gs_terrain_vertex.wgsl");
         embedded_asset!(app, "gs_model.wgsl");
@@ -302,6 +303,21 @@ pub struct TerrainMaterial {
     /// shared by every terrain material.
     #[storage(7, read_only)]
     pub hidden: Handle<bevy::render::storage::ShaderBuffer>,
+    /// The `soft-seams` mod's table (`crate::soft_seams`), shared by every
+    /// terrain material: its first word 0 (the mod off) leaves the texel as
+    /// it is.
+    #[storage(9, read_only)]
+    pub seams: Handle<ShaderBuffer>,
+    /// The mod's texture arrays (none with it off: the fallback, unread).
+    #[texture(10, dimension = "2d_array")]
+    #[sampler(14)]
+    pub seam_0: Option<Handle<Image>>,
+    #[texture(11, dimension = "2d_array")]
+    pub seam_1: Option<Handle<Image>>,
+    #[texture(12, dimension = "2d_array")]
+    pub seam_2: Option<Handle<Image>>,
+    #[texture(13, dimension = "2d_array")]
+    pub seam_3: Option<Handle<Image>>,
 }
 
 /// Each terrain vertex's patch, its index among the world's patches, for
@@ -352,26 +368,40 @@ impl Material for TerrainMaterial {
     }
 
     /// The vertices' patch index ([`ATTRIBUTE_PATCH`]) at location 8, when
-    /// the mesh has it, for the shader's [`TerrainMaterial::hidden`] test.
+    /// the mesh has it, for the shader's [`TerrainMaterial::hidden`] test
+    /// and the `soft-seams` mod's seam.
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
         if layout.0.contains(ATTRIBUTE_PATCH) {
-            let mut attributes = vec![Mesh::ATTRIBUTE_POSITION.at_shader_location(0)];
-            if layout.0.contains(Mesh::ATTRIBUTE_NORMAL) {
-                attributes.push(Mesh::ATTRIBUTE_NORMAL.at_shader_location(1));
-            }
-            if layout.0.contains(Mesh::ATTRIBUTE_UV_0) {
-                attributes.push(Mesh::ATTRIBUTE_UV_0.at_shader_location(2));
-            }
-            if layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
-                attributes.push(Mesh::ATTRIBUTE_UV_1.at_shader_location(3));
-            }
-            attributes.push(ATTRIBUTE_PATCH.at_shader_location(8));
-            descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
             descriptor.vertex.shader_defs.push("TERRAIN_PATCH".into());
+            patch_index(descriptor, layout)?;
         }
         Ok(())
     }
+}
+
+/// A terrain mesh's vertices with their patch index ([`ATTRIBUTE_PATCH`])
+/// at location 8, and `PATCH_INDEX` for both shaders: the vertex shader
+/// passes the index on (`gs_terrain_vertex.wgsl`) for the `soft-seams` mod's
+/// seam in the fragment shaders (`soft_seams.wgsl`).
+fn patch_index(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) -> Result<(), SpecializedMeshPipelineError> {
+    let mut attributes = vec![Mesh::ATTRIBUTE_POSITION.at_shader_location(0)];
+    if layout.0.contains(Mesh::ATTRIBUTE_NORMAL) {
+        attributes.push(Mesh::ATTRIBUTE_NORMAL.at_shader_location(1));
+    }
+    if layout.0.contains(Mesh::ATTRIBUTE_UV_0) {
+        attributes.push(Mesh::ATTRIBUTE_UV_0.at_shader_location(2));
+    }
+    if layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
+        attributes.push(Mesh::ATTRIBUTE_UV_1.at_shader_location(3));
+    }
+    attributes.push(ATTRIBUTE_PATCH.at_shader_location(8));
+    descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
+    descriptor.vertex.shader_defs.push("PATCH_INDEX".into());
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push("PATCH_INDEX".into());
+    }
+    Ok(())
 }
 
 /// Terrain patches drawn once more per rider shadow reaching them
@@ -400,6 +430,21 @@ pub struct TerrainShadowMaterial {
     #[texture(7)]
     #[sampler(8)]
     pub env: Option<Handle<Image>>,
+    /// The `soft-seams` mod's table (`crate::soft_seams`), shared by every
+    /// terrain material: its first word 0 (the mod off) leaves the texel as
+    /// it is.
+    #[storage(9, read_only)]
+    pub seams: Handle<ShaderBuffer>,
+    /// The mod's texture arrays (none with it off: the fallback, unread).
+    #[texture(10, dimension = "2d_array")]
+    #[sampler(14)]
+    pub seam_0: Option<Handle<Image>>,
+    #[texture(11, dimension = "2d_array")]
+    pub seam_1: Option<Handle<Image>>,
+    #[texture(12, dimension = "2d_array")]
+    pub seam_2: Option<Handle<Image>>,
+    #[texture(13, dimension = "2d_array")]
+    pub seam_3: Option<Handle<Image>>,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
@@ -447,7 +492,12 @@ impl Material for TerrainShadowMaterial {
         false
     }
 
-    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+    /// The patch index too where the overlay's mesh has it (the
+    /// `soft-seams` mod on, `crate::shadow`).
+    fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        if layout.0.contains(ATTRIBUTE_PATCH) {
+            patch_index(descriptor, layout)?;
+        }
         descriptor.primitive.cull_mode = None;
         if let Some(fragment) = descriptor.fragment.as_mut() {
             for target in fragment.targets.iter_mut().flatten() {

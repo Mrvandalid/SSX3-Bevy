@@ -89,7 +89,8 @@ fn cast(
     ride: Option<Res<crate::ride::Ride>>,
     atlas: Option<Res<Atlas>>,
     terrain: Option<Res<crate::trail::Terrain>>,
-    looks: Option<Res<TerrainLooks>>,
+    // The `soft-seams` mod's table and arrays (`crate::soft_seams`).
+    (looks, seams): (Option<Res<TerrainLooks>>, Option<Res<crate::soft_seams::Seams>>),
     tess: Option<Res<crate::tess::TerrainTess>>,
     riders: Query<(&ShadowCaster, &crate::ride::RacerIndex)>,
     boards: Query<(&BoardShadow, &crate::rider_light::BoardOf, &GlobalTransform)>,
@@ -103,7 +104,10 @@ fn cast(
     in_view: Res<crate::in_view::InView>,
 ) {
     let overlays = overlays.get(&race_epoch);
-    let (Some(ride), Some(atlas), Some(terrain), Some(looks), Some(tess)) = (ride, atlas, terrain, looks, tess) else { return };
+    let (Some(ride), Some(atlas), Some(terrain), Some(looks), Some(tess), Some(seams)) = (ride, atlas, terrain, looks, tess, seams) else { return };
+    // With the mod on, the overlays' vertices carry their patch for its seam.
+    let blend = seams.on();
+    let arrays = seams.arrays();
     if !passes.on(crate::passes::Pass::Shadows) {
         for (_, (entity, _, _)) in overlays.entities.drain() {
             commands.entity(entity).despawn();
@@ -200,12 +204,19 @@ fn cast(
         // The patches as the terrain's cells have them this frame: the same
         // vertices and cuts, so the depths match the terrain's exactly.
         let mut m = mesh::MeshData::default();
+        let mut owner = Vec::new();
         for &i in &patches {
             if let Some(p) = terrain.0.patch(i) {
                 tess.fine.append(&mut m, i, p, tess.lod(i), env.is_some());
+                if blend {
+                    owner.resize(m.positions.len(), i as u32);
+                }
             }
         }
-        let bevy_mesh = crate::tess::terrain_mesh(m, env.is_some());
+        let mut bevy_mesh = crate::tess::terrain_mesh(m, env.is_some());
+        if blend {
+            bevy_mesh.insert_attribute(crate::gs::ATTRIBUTE_PATCH, owner);
+        }
         let off = UVec4::new(u32::from(!passes.on(crate::passes::Pass::Lightmap)), u32::from(!passes.on(crate::passes::Pass::Env)), 0, 0);
         let params = TerrainShadowParams { clamp: params.clamp, env: params.env, off, mask: UVec4::new(key.1, 0, 0, 0), texture, lod: params.lod };
         match overlays.entities.get(&key) {
@@ -213,11 +224,15 @@ fn cast(
                 let _ = meshes.insert(mesh_handle, bevy_mesh);
                 if let Some(mut mat) = materials.get_mut(material) {
                     mat.params = params;
+                    if mat.seam_0 != arrays[0] {
+                        crate::soft_seams::SeamBindings::set_arrays(&mut *mat, arrays.clone());
+                    }
                 }
             }
             None => {
                 let mesh_handle = meshes.add(bevy_mesh);
-                let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone() });
+                let [seam_0, seam_1, seam_2, seam_3] = arrays.clone();
+                let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone(), seams: seams.buffer.clone(), seam_0, seam_1, seam_2, seam_3 });
                 let entity = commands.spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(material.clone()), crate::mesh_changes::DynamicMesh)).id();
                 overlays.entities.insert(key, (entity, mesh_handle, material));
             }

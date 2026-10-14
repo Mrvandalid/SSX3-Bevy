@@ -1,0 +1,84 @@
+// The `soft-seams` mod (docs/mods.md; `soft_seams.rs`, `ssx3_mods::soft_seams`):
+// a terrain patch's texel faded toward its neighbours' textures near its
+// edges and corners. Imported by `gs_terrain.wgsl` and
+// `gs_terrain_shadow.wgsl`, which bind these at 9 to 14. With the mod off
+// the table's first word is 0 and the texel is returned as it is.
+
+#define_import_path ssx3::soft_seams
+
+// The table (`ssx3_mods::soft_seams::table`): words 0..4 on, the width's
+// bits, where the layers start, unused; then 8 words a patch (its
+// lightmap rectangle x, y, w, h; its neighbours' layers, two u16 to a word:
+// edges v = 0, u = 1, v = 1, u = 0, then corners P00, P10, P01, P11; 0xFFFF
+// none); then 2 words a layer (its K / 16; its array, levels and place).
+@group(#{MATERIAL_BIND_GROUP}) @binding(9) var<storage, read> seams: array<u32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(10) var seam_array_0: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(11) var seam_array_1: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(12) var seam_array_2: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(13) var seam_array_3: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(14) var seam_sampler: sampler;
+
+const NONE: u32 = 0xFFFFu;
+
+// Neighbour slot `k` (0..8) of the patch whose words start at `r`.
+fn seam_slot(r: u32, k: u32) -> u32 {
+    return (seams[r + 4u + k / 2u] >> (16u * (k & 1u))) & 0xFFFFu;
+}
+
+// Layer `id`'s texel at `uv`, at the GS's level for `depth` cm from its own
+// K and levels (as `gs_lod`), on the GS's 0..255 integers.
+fn seam_texel(id: u32, uv: vec2<f32>, depth: f32) -> vec4<f32> {
+    let at = seams[2] + 2u * id;
+    let k = bitcast<f32>(seams[at]);
+    let info = seams[at + 1u];
+    let levels = (info >> 4u) & 15u;
+    let layer = info >> 8u;
+    let lod = clamp(log2(max(depth, 1.0)) + k, 0.0, f32(levels - 1u));
+    var t: vec4<f32>;
+    switch info & 15u {
+        case 0u: { t = textureSampleLevel(seam_array_0, seam_sampler, uv, layer, lod); }
+        case 1u: { t = textureSampleLevel(seam_array_1, seam_sampler, uv, layer, lod); }
+        case 2u: { t = textureSampleLevel(seam_array_2, seam_sampler, uv, layer, lod); }
+        default: { t = textureSampleLevel(seam_array_3, seam_sampler, uv, layer, lod); }
+    }
+    return round(t * 255.0);
+}
+
+// The texel `t` (0..255) of patch `patch_id` at texture coordinates `uv` and
+// lightmap coordinates `uv_b`, `depth` cm away, faded toward its
+// neighbours' (`ssx3_mods::soft_seams`, *The weights*): the result rounded
+// to the GS's integers.
+fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth: f32) -> vec4<f32> {
+    if seams[0] == 0u {
+        return t;
+    }
+    let r = 4u + 8u * patch_id;
+    let rect = vec4<f32>(bitcast<f32>(seams[r]), bitcast<f32>(seams[r + 1u]), bitcast<f32>(seams[r + 2u]), bitcast<f32>(seams[r + 3u]));
+    // `Patch::lightmap_uv`: (x + v w, y + u h).
+    let pu = clamp((uv_b.y - rect.y) / rect.w, 0.0, 1.0);
+    let pv = clamp((uv_b.x - rect.x) / rect.z, 0.0, 1.0);
+    let width = bitcast<f32>(seams[1]);
+    let fu = 0.5 * (1.0 - smoothstep(0.0, width, min(pu, 1.0 - pu)));
+    let fv = 0.5 * (1.0 - smoothstep(0.0, width, min(pv, 1.0 - pv)));
+    if fu <= 0.0 && fv <= 0.0 {
+        return t;
+    }
+    let high_u = pu >= 0.5;
+    let high_v = pv >= 0.5;
+    let nu = seam_slot(r, select(3u, 1u, high_u));
+    let nv = seam_slot(r, select(0u, 2u, high_v));
+    let nd = seam_slot(r, 4u + select(0u, 1u, high_u) + select(0u, 2u, high_v));
+    var tu = t;
+    var tv = t;
+    var td = t;
+    if fu > 0.0 && nu != NONE {
+        tu = seam_texel(nu, uv, depth);
+    }
+    if fv > 0.0 && nv != NONE {
+        tv = seam_texel(nv, uv, depth);
+    }
+    if fu > 0.0 && fv > 0.0 && nd != NONE {
+        td = seam_texel(nd, uv, depth);
+    }
+    return round(t * ((1.0 - fu) * (1.0 - fv)) + tu * (fu * (1.0 - fv)) + tv * ((1.0 - fu) * fv) + td * (fu * fv));
+}

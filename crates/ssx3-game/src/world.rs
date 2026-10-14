@@ -622,6 +622,9 @@ fn spawn_terrain(
     // The patches the frame's lists leave out (`crate::tess`), shared by
     // every group's material.
     let hidden = buffers.add(crate::tess::hidden_buffer(w.patches.len()));
+    // The `soft-seams` mod's table, empty until the mod is on
+    // (`crate::soft_seams`), shared by every group's material.
+    let seams = crate::soft_seams::Seams::new(buffers);
     // Grouped by texture, lightmap, the clamp and environment flags and the
     // environment pass's texture (the patch's `+0x1A4`; -1 without the pass).
     let mut groups: std::collections::BTreeMap<TerrainKey, Vec<Numbered>> = Default::default();
@@ -647,7 +650,7 @@ fn spawn_terrain(
         }
         let with_normals = env.is_some();
         looks.groups.insert((texture_id, lightmap_id, flags, env_id), (texture.clone(), lightmap.clone(), params, env.clone()));
-        let material = materials.add(TerrainMaterial { params, texture, lightmap, env, hidden: hidden.clone() });
+        let material = materials.add(TerrainMaterial { params, texture, lightmap, env, hidden: hidden.clone(), seams: seams.buffer.clone(), seam_0: None, seam_1: None, seam_2: None, seam_3: None });
         // One mesh per cell of the group's patches, so that those past the
         // far plane or out of view are culled whole (the game culls each
         // patch against the frustum), and per location and leaf page, which
@@ -666,6 +669,7 @@ fn spawn_terrain(
         }
     }
     commands.insert_race_resource(looks);
+    commands.insert_race_resource(seams);
     info!("terrain: {} meshes", cells_built.len());
     commands.insert_race_resource(crate::tess::TerrainTess::new(roots, cells_built, w.patches.iter().map(|(_, p)| p), hidden));
     vertices

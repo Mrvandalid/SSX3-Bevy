@@ -6,6 +6,7 @@
 
 #import bevy_pbr::mesh_view_bindings::view
 #import bevy_pbr::view_transformations::position_world_to_view
+#import ssx3::soft_seams::soft_seams
 
 // As `gs_terrain_vertex.wgsl` makes it.
 struct TerrainVertexOutput {
@@ -16,6 +17,9 @@ struct TerrainVertexOutput {
     @location(3) uv_b: vec2<f32>,
     @location(4) @interpolate(perspective, centroid) past_far: f32,
     @location(5) @interpolate(linear) world_affine: vec4<f32>,
+#ifdef PATCH_INDEX
+    @location(6) @interpolate(flat) patch_id: u32,
+#endif
 }
 
 struct TerrainShadowParams {
@@ -67,7 +71,13 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
     let half = 0.5 / size;
     let clamped = clamp(in.uv, half, 1.0 - half);
     let uv = select(in.uv, clamped, params.clamp.xy != vec2<u32>(0u));
-    let t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+    var t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+#ifdef PATCH_INDEX
+    // The `soft-seams` mod's seam: the neighbours' textures faded in
+    // near the patch's edges (`soft_seams.wgsl`; t as it is with the
+    // mod off).
+    t = soft_seams(in.patch_id, t, in.uv, in.uv_b, depth);
+#endif
     let lm_half = 0.5 / vec2<f32>(textureDimensions(lightmap));
     let l = round(textureSample(lightmap, lightmap_sampler, clamp(in.uv_b, lm_half, 1.0 - lm_half)) * 255.0);
     var c = clamp(floor((t.rgb - l.rgb) * l.a / 128.0), vec3<f32>(0.0), vec3<f32>(255.0));
