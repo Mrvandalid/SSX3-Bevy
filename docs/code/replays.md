@@ -104,6 +104,7 @@ Ported 2026-10-11 (`ssx3_ride::camera::Manual`, `Relative`; [camera.md](camera.m
 | `0x26ECE0`, `0x26EDB0`, `0x26EEA8` | `replay_new`, `replay_destroy`, `replay_setup` | read, ported | Built (16 frame streams, the lists, state 15), destroyed (a play-back stopped first), set up (frames of 0x14000, ten; `+0x18` 0; state 10 and reset). |
 | `0x26EF50`, `0x26F4E0`, `0x26F778`, `0x270418`, `0x2703E0` | `replay_reset`, `replay_restart`, `replay_finish`, `replay_race_end`, `replay_ask_loop` | read, ported | Above (`Replay::reset`, `restart`, `finish`, `race_end`, `ask_loop`). |
 | `0x26F1D0` | `replay_tick` | read, ported | `Replay::tick`. |
+| `0x26FEC8` | `replay_frame_evict` | read | The pool run dry (`replay_frame_alloc` with the free count `+0x3C4` below 1): a cursor (`+0x3AC`, from the list's head) walked twice over the list for a frame whose next is neither kept (`+0x1E`) nor the return frame (`+0x1F`), that next freed (`replay_frame_free`). Never reached: a recording holds the first frame, one unkept frame of the last 60th tick (given back before the next is taken), the return frame and the finish's, four of the ten. |
 | `0x26D488`, `0x26D468`, `0x26FE58`, `0x270260`, `0x26FF60` | `replay_take_frame`, `replay_frames_append`, `replay_frame_alloc`, `replay_free_unkept`, `replay_frame_free` | read, ported | A frame taken and listed; the unkept given back. |
 | `0x26E170`, `0x26E3C8`, `0x26E2F8`, `0x26E190`, `0x26E1B8`, `0x26E1E0`, `0x26E250`, `0x26E290` | `replay_find_frame`, `frame_list_find`, `frame_list_append`, `replay_frame_after`, `replay_frame_before`, `replay_relocate`, `replay_frame_on`, `replay_frame_back` | read, ported | The frame list. |
 | `0x270020`, `0x2700A0`, `0x270118`, `0x26D8B0` | `replay_seek_to`, `replay_seek_last`, `replay_step`, `replay_frame_restore` | read, ported | Seeks and the tick's advance. |
@@ -128,7 +129,7 @@ Ported 2026-10-11 (`ssx3_ride::camera::Manual`, `Relative`; [camera.md](camera.m
 ## Open
 
 - Where the menu items' `+0x18` (Save replay 0, Exit replay 1, Continue 2) is set: no replay-menu code writes it; the port takes their places.
-- `0x173358`'s last call (the algorithm's `+0x10` interface, its `+0x2C`), `0x271610` (named the serializer earlier; no caller from the save's steps was found), the object at gp−0x848's `+0x7C` and `+0x20` (taken as the human players and the race's words), the request `+0x624`'s setter and `+0x3D4`, `+0x610`'s and `+0x614`'s setters, `0x26FEC8` (the pool run dry).
+- `0x173358`'s last call (the algorithm's `+0x10` interface, its `+0x2C`), `0x271610` (named the serializer earlier; no caller from the save's steps was found), the object at gp−0x848's `+0x7C` and `+0x20` (taken as the human players and the race's words), the request `+0x624`'s setter and `+0x3D4`, `+0x610`'s and `+0x614`'s setters.
 - `gamemodule_save_state`'s two objects (`+0x70`, `+0x74`) and the states' saves other than the set-up's, the countdown's and the finish's.
 - After the replay menu's Exit replay, the standings came back with the cross icon on two items (Next event and Replay) in one render (2026-10-11): not looked into.
 - Which of the game's code checks the replay's state while it plays back besides those named above (the sounds' `0x26FFA8` callers, `0x244D38`).
