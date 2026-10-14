@@ -696,13 +696,13 @@ mod tests {
         let mut s = Settings::default();
         let run = Run::default();
         let other = Row::Group(Group::Other, 0);
-        assert_eq!(Group::Other.mods(), BTreeSet::from([Mod::NoHud, Mod::LowGravity]));
+        assert_eq!(Group::Other.mods(), BTreeSet::from([Mod::NoHud, Mod::LowGravity, Mod::SoftSeams]));
         change(Row::Mod(Mod::NoHud, None), &mut s, run, 0);
         let v = view(other, &s, run);
-        assert_eq!((v.on, v.partly, v.value.as_str()), (Some(false), true, "partly on (1 of 2)"));
+        assert_eq!((v.on, v.partly, v.value.as_str()), (Some(false), true, "partly on (1 of 3)"));
         assert_eq!(v.when, When::NextRace);
         change(other, &mut s, run, 0);
-        assert_eq!(s.mods, ["no-hud", "low-gravity"]);
+        assert_eq!(s.mods, ["no-hud", "low-gravity", "soft-seams"]);
         let v = view(other, &s, run);
         assert_eq!((v.on, v.partly), (Some(true), false));
         change(other, &mut s, run, 0);
@@ -858,6 +858,6 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams]);
     }
 }

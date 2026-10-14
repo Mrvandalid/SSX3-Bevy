@@ -269,7 +269,7 @@ impl Touched {
     }
 }
 
-fn log_on() -> bool {
+pub(crate) fn log_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SSX3_HD").is_some())
 }

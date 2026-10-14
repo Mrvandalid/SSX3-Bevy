@@ -302,6 +302,8 @@ fn follow_hd(seams: Option<Res<Seams>>, touched: Res<crate::hd::Touched>, images
     if !touched.is_changed() {
         return;
     }
+    let before = writes.0.len();
+    let mut layers = 0;
     for id in touched.swapped() {
         let Some(layer) = built.handles.get(&id).and_then(|t| built.layers.get(t)) else { continue };
         let (Some(image), Some(array)) = (images.get(id), built.arrays[layer.array as usize].as_ref()) else { continue };
@@ -330,6 +332,10 @@ fn follow_hd(seams: Option<Res<Seams>>, touched: Res<crate::hd::Touched>, images
             }
             writes.0.push(SeamWrite { image: array.id(), layer: layer.index, level: l, width: tw, height: th, data });
         }
+        layers += 1;
+    }
+    if layers > 0 && crate::hd::log_on() {
+        info!("soft-seams: {layers} layers made again from the images put in place ({} writes)", writes.0.len() - before);
     }
 }
 

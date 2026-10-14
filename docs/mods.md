@@ -34,6 +34,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `low-gravity` | gameplay | Half the gravity in the air, rising and falling alike: longer, higher jumps. | `ssx3_mods::ModSet::tuning`, used by `ride.rs`'s `setup` |
 | `fine-terrain` | presentation | The terrain's patches tessellated finer near the camera than the game's grids ([below](#fine-terrain)): the same surfaces sampled more often, so outlines are smoother and the board trails' grooves show on concave snow (halfpipe walls, gullies), where the game's coarse triangles lie above the surface the board rides and hide them. Options: detail, fade distance. | `ssx3_mods::fine_terrain`; `ssx3-game` `tess.rs`, `tessellate` |
 | `hd-textures` | presentation | A third-party HD texture pack ([below](#hd-textures)) drawn in place of the PS2 textures its mapping covers: the riders, the boards, the world's textures, the menus' and loading screens' pictures, some effects. Each HD image is brought to the values the PS2 texture's draw expects, made off the frame as it comes into view, and held to a memory budget. Options: the pack's folder, ambiguous matches, the budget. | `ssx3_mods::hd_textures`; `ssx3-game` `hd.rs`, `hd::add` at each upload |
+| `soft-seams` | presentation | Where two terrain patches with different textures meet, each fades into the other's texture over a band along the edge, and into the diagonal neighbour's at a corner ([below](#soft-seams)): a gradient instead of the hard line the game draws (43% of the edges two patches share change texture, mostly snow meeting snow). Options: the band's width, snow only. | `ssx3_mods::soft_seams`; `ssx3-game` `soft_seams.rs`, `soft_seams.wgsl` |
 
 ## Packs
 
@@ -44,6 +45,8 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | `qol` | `skip-movies` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
 | `res` | `fill-window` | Resolution: the picture made for any window and display. Presentation mods only. |
 | `visual` | `fine-terrain`, `hd-textures` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
+
+`soft-seams` stays out of `visual`: it draws something the game never does (two textures mixed where the game shows one or the other), a new look rather than the game's drawn more finely.
 
 `fine-terrain` stays out of `res`: `res` fits the picture to the window, which any display wants, while finer terrain costs vertices and memory a weak machine may not have to spare (a few MB more at 4×, about 10 at 8×, and little frame time on a desktop GPU) and is a matter of taste. Someone who wants both turns on `res,visual`.
 
@@ -63,6 +66,8 @@ Seams so far:
 | The 2D spaces' shape on the display | `screen.rs`: `Display::space`, `Display::picture`, `edge_shift` (nothing when `Display::fill` is off); `hud.rs`, `draw` | `fill-window` |
 | A terrain patch's grid as the camera moves | `tess.rs`, `tessellate`: `FineTerrain::lod` over `Lod::of` (the cells built from `FineCache`, which holds nothing with the mod off) | `fine-terrain` |
 | A PS2 texture's upload | `hd::add` (`hd::add_effect` for the effects' passes; `canvas::image_keyed`, `canvas::ssh_images` for the 2D): `images.add` and one flag read with the mod off. Its uses: the world's materials' `lod.z`, `lod.w` (0 without it) added to the GS's level in `gs_model.wgsl`, `gs_terrain.wgsl`, `gs_terrain_shadow.wgsl` and `gs_layer7`; the 2D sprites' rectangles through `canvas::texel_rect` (`hd::texel_scale`, 1 without it) | `hd-textures` |
+| A terrain texel as the patch's first pass samples it | `gs_terrain.wgsl`, `gs_terrain_shadow.wgsl`: `soft_seams(…)` (`soft_seams.wgsl`), which returns the texel as it is while the table's first word is 0 (the mod off: the table is then 16 bytes of zeros and the arrays the fallback image, never read); the vertices' patch index passed on to the fragment (`PATCH_INDEX`); the shadow overlays' meshes carry it only with the mod on (`shadow.rs`) | `soft-seams` |
+| An image put in place by `hd-textures` | `hd::HdSet`, `hd::Touched::swapped`, read by `soft_seams::follow_hd` | `soft-seams` |
 
 ## Options
 
@@ -78,6 +83,8 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `hd-textures` | `ambiguous` | a switch: also use the best DDS of an ambiguous match | on |
 | `hd-textures` | `snow` | a switch: use the pack's snow (its category Snow; [below](#snow)) | on |
 | `hd-textures` | `budget` | 256–8192 MB, by 256: the HD images' memory at most | 2048 |
+| `soft-seams` | `width` | 5–50% of the patch, by 5: how far the neighbour's texture fades in (half at the edge, gone at this distance; 50%: to the patch's middle) | 25 |
+| `soft-seams` | `snow_only` | a switch: only snow fades into snow ([below](#which-textures-are-snow)) | on |
 
 Besides numbers (`OptionKind::Choice`, `OptionKind::Range`) an option may be a switch (`OptionKind::Switch`: 1 or 0, `true` or `false` in the file, on and off in the overlay) or a text (`OptionKind::Text { default }`, kept apart in `Options::text`, `Options::set_text`; the overlay shows it and leaves it to the file).
 
@@ -170,6 +177,28 @@ The option `overrides` (default `textures-override/`, found as the pack is) name
 How to: extract the texture's PNG (or take it from `extracted/`), paint over it at any size (the coordinates are normalised: a larger image is sharper, nothing else), save it under the folder at the same relative path, and run with the mod on. Names match without case; a `.dds` wins over a `.png` of the same name. A PNG (any colour type) is uploaded uncompressed with its levels made by halving; a DDS (BC1, BC2, BC3, BC7, with or without levels, made where it has none) goes as it is when it needs no change. **Keep the extracted PNG's values:** colours as the PNG has them (the riders' are stored at half brightness and lit at up to 2×: paint them as dark as the extracted PNG, not as bright as they look in the game), and the alpha with the PNG's meaning (0–255 for 0–1; a board's alpha is its gloss mask, a tree's its cut-out); the mod scales the alpha to the GS's 0–0x80 where the game draws raw values, as for the pack. The folder is read when the mod first loads in a run (and again when the option names another).
 
 **With an AI upscaler:** `tools/upscale_textures.sh` prepares world textures for any 4× upscaler and turns its results into overrides: a sky's eight wall panels as one panorama padded so its wrap is continuous (`sky-prep`, `sky-finish`: the wrap seam crossfaded, cut back into the panels), a tiling texture as 3×3 copies so its edges wrap (`tile-prep`, `tile-finish`), or one texture (`finish`). Each result is tone-matched (the original's colours and shading, resized, with only the upscale's detail above them: upscalers push contrast and saturation) and optionally blurred (a backdrop's depth of field: the skies were done at blur 2), with the original's alpha resized, since upscalers drop it.
+
+## soft-seams
+
+**What it changes.** The game draws each patch with its own texture and nothing of its neighbours', so where the texture changes the line between two patches shows (`ssx3-extract world-seams`, [formats/world.md](formats/world.md), *Seams between patches*: of 54,366 shared edges 43.4% change texture, nearly all snow meeting other snow, `tex/12` with 11, 13, 65, 66 …). Across 99% of those changes the two patches' corner UVs agree up to whole repeats: they share one continuous mapping, so the neighbour's texture sampled with the patch's own UVs lines up with the neighbour's own drawing of it. The mod mixes it in near the edge; nothing is remapped.
+
+**The weights** (`ssx3_mods::soft_seams`; a fragment's (u, v) on its patch, w the option `width` as a fraction): `f(d) = ½ (1 − smoothstep(0, w, d))` of the distance to the nearer edge across u (`fu`) and across v (`fv`). The patch's own texel takes `(1 − fu)(1 − fv)`, the neighbour across the nearer u edge `fu (1 − fv)`, across the nearer v edge `(1 − fu) fv`, the diagonal neighbour at that corner `fu fv`. On a shared edge each side gives the same mix, half its own and half the other's, so the colour is continuous across the seam; at a corner where four patches meet each takes a quarter. The texels are the GS's integers (each sampled and rounded as the base texel is) and the mix is rounded back to them; the lightmap pass, the environment pass (the mixed alpha is its mask) and the rest are as without the mod.
+
+**The neighbours** (`Around::find`, once per race): edges matched by their corners' positions to 2 cm (corners P00, P10, P01, P11; edges v = 0, u = 1, v = 1, u = 0), an edge shared by exactly two patches; a corner's diagonal neighbour where four patches meet, the patch's two edges there both shared, and one patch left over. On the disc's world: 30,644 patches, 108,732 edge and 73,146 corner neighbours. A neighbour fades in when the textures differ, neither patch is clamped (CLAMP_1: sampled past its edge the texture would repeat where the game's stops), the mapping continues (the UVs at the shared corners equal up to whole repeats), and, with `snow_only`, both textures are snow; any other neighbour gives its weight to the patch's own texel. Where patches meet at a T (an edge against two shorter ones) no neighbour is found and the seam stays.
+
+### Which textures are snow
+
+`is_snow`, from the texture's first level: its mean colour's lowest channel at least 96 of 255 and its saturation (the channels' spread over the highest) at most 0.25, bright and nearly grey. The terrain's snow is white to pale blue (the lightmap shades it); rock, ice, wood, the fences and the markings are darker or coloured. Of the 266 textures a patch can fade toward, 254 pass (the 12 that don't, rock, ice and markings: 27, 94, 106, 210, 280, 307, 346, 437, 442, 445, 507, 543); with `snow_only` 21,103 patches fade, without it 21,314.
+
+### How it's drawn
+
+`ssx3-game` `soft_seams.rs`; no material or draw call added. *No new vertex data:* the fragment's (u, v) comes from the lightmap coordinates the vertices already carry (`Patch::lightmap_uv` is `(x + v·w, y + u·h)` on the patch's lightmap rectangle, which the table holds), its patch from the index the terrain's vertices carry for the hidden test, so the game's grids and `fine-terrain`'s are covered alike. *The table* (a storage buffer every terrain material binds): on, the width, then per patch its lightmap rectangle and its eight neighbours' layers, then per layer its K and level count; written again in place (same size, no material touched) when the mod or an option changes. *The textures:* the 266 in texture arrays by size (128², 64², 128 × 64, 32²: four bindings), decoded from the world's blocks as the base textures are, each layer at its own size with its own levels (where a texture has fewer than its array, the rest are made by halving and never sampled), so the neighbour is sampled at the GS's level from its own K and level count, as the base texel is. 22 MB of GPU memory; built when the mod is first on in a race (130 ms, once). Arrays by size rather than one size for all: no texture is resampled, and the 64² and 32² ones don't take 128²'s memory.
+
+**With `hd-textures`.** When that mod puts an image in place, or back, under a texture with a layer, the layer is made again from it (`follow_hd`): the image's smallest level at least the layer's size, averaged down to it, each level written over the layer on the GPU in place. The fade then shows the HD image's colours at the PS2 texture's resolution (the base texel stays the HD image's own). A block-compressed HD image (one that goes to the GPU as it is) keeps the PS2 layer; an image already in place when `soft-seams` is switched on mid-race shows its PS2 layer until it is next swapped.
+
+**Cost** (2026-10-14, RTX 5080, release, Snow Jam `--ride 8 --auto --vsync off`, 6,000 frames, `SSX3_FPS`, two runs each): median frame 4.96–5.08 ms off, 5.17–5.39 ms on; the worst frame of each second after the start 12.1–12.4 ms either way. With the mod off the draw is the game's: the same pixels as before the mod (`--follow 8`, with and without models, compared pixel by pixel against the commit before it).
+
+**Checks.** Snow Jam near the start, where `tex/66` meets 12, 11 and 65 (`--follow 8 --no-models --at -1356,-2280,-138 --look -1348,-2293,-153`): off, the streaked snow ends on a straight line; on, it fades into its neighbours over a quarter of the patch, the corners without a point; the same with `hd-textures`. A full race with the mod on (`--ride 8 --auto --frames 14000`) runs through.
 
 ## Adding a mod
 
