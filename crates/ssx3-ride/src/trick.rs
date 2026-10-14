@@ -584,6 +584,9 @@ pub struct RunStats {
 
 #[derive(Debug, Clone, Default)]
 pub struct Tricks {
+    /// This tick's jump already entered the air state in the state step
+    /// ([`Tricks::state_takeoff`]).
+    pub took_off: bool,
     /// The drawn rider's rotation about the board's up axis from the travel
     /// direction (rad, clockwise from above negative), and about its side
     /// axis (positive a front flip, nose down): the air state's
@@ -1065,14 +1068,8 @@ impl Tricks {
             self.rotation.restart([0.0; 2]);
             self.air_anim = Some(AirPlay::new(air::anim::IDLE, board.anim_rate));
         }
-        if board.finish.is_none() && (board.grounded && board.charge > 0.0 || events.crouching) {
-            if events.crouch_switched {
-                self.prewind.coast();
-            } else if board.turning.is_some() || board.landing_plays() {
-                self.prewind.settle();
-            } else {
-                self.prewind.crouch(input.spin, input.flip, board.rail.is_some());
-            }
+        if !self.took_off {
+            self.prewind_step(board, events, input);
         }
         // Off the ground without a jump: the fall state (4) first, no air
         // tricks; once it gives way, the air state with its idle. Off the
@@ -1139,21 +1136,8 @@ impl Tricks {
             board.grabbing = false;
             return Some(landing);
         }
-        let takeoff = events.jumped;
-        if takeoff {
-            self.switched = board.switch;
-            let prewind = self.prewind.release();
-            self.rotation.restart(prewind);
-            self.rotation.stats = board.stats;
-            // The takeoff anim by the prewind's direction, at the prewound
-            // rotation's pace (`state_air_enter`); out of a press, its own
-            // (`press_ollie`).
-            // (With none it keeps the controller's, `anim_start_clip`.)
-            let rate = if prewind == [0.0; 2] { board.anim_rate } else { (1.0 + 0.50025916 * board.stats.spin()) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
-            let id = self.press.map_or_else(|| air::takeoff_anim(prewind, board.stance(), board.grind_stance()), |p| p.anim);
-            // The grind stance has had its say.
-            board.grind_kept = 0;
-            self.air_anim = Some(AirPlay::new(id, rate));
+        if events.jumped && !std::mem::take(&mut self.took_off) {
+            self.take_off(board);
         }
         // The air state steps in the state step (`Tricks::state_input`).
         // The fall's own steps: an anim from the rail's way off plays on.
@@ -1261,6 +1245,9 @@ impl Tricks {
         // On the snow the grind stance is gone (the touchdown's
         // `rail_off_stance`).
         if board.grounded && board.rail.is_none() {
+            // Across a rail the root turns back a quarter, what plays with
+            // it (`rail_off_stance` on the snow).
+            board.rail_off_roots(board.grind_kept, true);
             board.grind_kept = 0;
         }
         if board.grounded {
@@ -1339,6 +1326,56 @@ impl Tricks {
     /// eases toward the rates' diagonal by a thirtieth of the gap, and the
     /// rotation is then drawn with the eased share, so the board takes it
     /// before the pose.
+    /// A jump taken in the state step (the crouch's ollie, out of a press:
+    /// `state_crouch_input`, `press_ollie`): the air state's entry there
+    /// (`state_air_enter`), its takeoff anim started before this tick's
+    /// pose; [`Tricks::step`] then leaves it.
+    pub fn state_takeoff(&mut self, board: &mut Board, events: &Events, input: &TrickInput) -> bool {
+        if !events.jumped || self.took_off {
+            return false;
+        }
+        // The crouch's last prewind step comes first (`state_crouch_input`:
+        // `snap_to_eight`, then the anim by the prewind).
+        self.prewind_step(board, events, input);
+        self.take_off(board);
+        self.took_off = true;
+        true
+    }
+
+    /// The prewind's step while crouching (on the snow charging, or the
+    /// crouch carried into the air).
+    fn prewind_step(&mut self, board: &Board, events: &Events, input: &TrickInput) {
+        if board.finish.is_none() && (board.grounded && board.charge > 0.0 || events.crouching) {
+            if events.crouch_switched {
+                self.prewind.coast();
+            } else if board.turning.is_some() || board.landing_plays() {
+                self.prewind.settle();
+            } else {
+                self.prewind.crouch(input.spin, input.flip, board.rail.is_some());
+            }
+        }
+    }
+
+    /// The air state's entry at a jump: the prewind released into the
+    /// rotation, the takeoff anim by the prewind's direction at the prewound
+    /// rotation's pace (`state_air_enter`); out of a press, its own
+    /// (`press_ollie`). (With none it keeps the controller's,
+    /// `anim_start_clip`.)
+    fn take_off(&mut self, board: &mut Board) {
+        self.switched = board.switch;
+        let prewind = self.prewind.release();
+        self.rotation.restart(prewind);
+        self.rotation.stats = board.stats;
+        let rate = if prewind == [0.0; 2] { board.anim_rate } else { (1.0 + 0.50025916 * board.stats.spin()) * self.rotation.rate[0].max(self.rotation.rate[1]) / 7.0 };
+        let id = self.press.map_or_else(|| air::takeoff_anim(prewind, board.stance(), board.grind_stance()), |p| p.anim);
+        // The grind stance has had its say: off a rail's crouch
+        // (`state_crouch_input`, `0x12EA20`) across it the controller's
+        // root is none again, what plays keeping its turn.
+        board.rail_off_roots(board.grind_kept, false);
+        board.grind_kept = 0;
+        self.air_anim = Some(AirPlay::new(id, rate));
+    }
+
     pub fn pose_step(&mut self, board: &mut Board) {
         // `rider_pose` turns the root by the drawn rotation in state 5,
         // whatever it is (`air_apply_rotation`, `0x11EBE4`).
@@ -2210,7 +2247,14 @@ impl Tricks {
             }
             let from = g.stance;
             let slot = match from { 4 => 0, 3 => 1, 2 => 2, _ => 3 };
-            // The rider faces across the rail, as grind stance 3 (`0x136268`).
+            // The rider faces across the rail, as grind stance 3 (`0x136268`):
+            // the controller's root set to stance 3's quarter
+            // (`math_sincos(π/4)` about Z; from 3 as it is), from 2 the
+            // stance flag cleared; what plays keeps its own.
+            if from != 3 {
+                let turned = (from == 2).then_some(false);
+                board.anim_roots.push(crate::anim::RootOp { flag: board.stance(), turn: None, controller: crate::anim::Root::turn(-FRAC_PI_2), turned });
+            }
             if from == 2 && board.stance() {
                 board.switch = !board.switch;
             }
@@ -2302,6 +2346,7 @@ impl Tricks {
                 if let Some(id) = air::rail_off_anim(board.grind_stance()) {
                     self.air_anim = Some(AirPlay::new(id, board.anim_rate));
                 }
+                board.rail_off_roots(board.grind_stance(), false);
                 (board.rail_off, board.grind_kept) = (None, 0);
             }
             return Some(Landing::Clean(points, name));
@@ -2387,6 +2432,9 @@ impl Tricks {
             if board.grounded || board.rail.is_some() || !free || self.press.is_some() {
                 board.rail_off = None;
             } else if !spin.is_some_and(|(anim, t)| t < f32::from(RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0) {
+                // `rail_off_stance` in the air: across the rail the
+                // controller's root back to none.
+                board.rail_off_roots(stance, false);
                 (board.rail_off, board.grind_kept) = (None, 0);
                 if let Some(id) = air::rail_off_anim(stance) {
                     self.air_anim = Some(AirPlay::new(id, board.anim_rate));
@@ -2642,24 +2690,32 @@ impl Tricks {
     fn rail_spin(&mut self, board: &mut Board, negative: bool) {
         let (Some(g), Some(piece)) = (board.rail.as_mut(), self.rail.as_mut()) else { return };
         // (next stance, anim, the stance flag after, if it changes)
-        let (stance, anim, flag) = match (negative, g.stance) {
-            (true, 1) => (3, 0x31, None),
-            (true, 3) => (2, 0x33, Some(true)),
-            (true, 2) => (4, 0x35, Some(false)),
-            (true, _) => (1, 0x36, None),
-            (false, 1) => (4, 0x32, None),
-            (false, 4) => (2, 0x36, Some(true)),
-            (false, 2) => (3, 0x34, Some(false)),
-            (false, _) => (1, 0x33, None),
+        // (next stance, anim, the stance flag after, if it sets it, and the
+        // controller's root: `math_sincos(−a / 2)` about Z, [`Root::turn`])
+        use crate::anim::Root;
+        use std::f32::consts::PI;
+        let (stance, anim, flag, root) = match (negative, g.stance) {
+            (true, 1) => (3, 0x31, None, Root::turn(-FRAC_PI_2)),
+            (true, 3) => (2, 0x33, Some(true), Root::turn(PI)),
+            (true, 2) => (4, 0x35, Some(false), Root::turn(FRAC_PI_2)),
+            (true, _) => (1, 0x36, None, Root::turn(0.0)),
+            (false, 1) => (4, 0x32, None, Root::turn(FRAC_PI_2)),
+            (false, 4) => (2, 0x36, Some(true), Root::turn(PI)),
+            (false, 2) => (3, 0x34, Some(false), Root::turn(-FRAC_PI_2)),
+            (false, _) => (1, 0x33, None, Root::turn(0.0)),
         };
         g.stance = stance;
         piece.kind = stance;
         piece.spin += if negative { -FRAC_PI_2 } else { FRAC_PI_2 };
         piece.anim = Some((anim, 0.0));
-        if let Some(flag) = flag
-            && board.stance() != flag
-        {
-            board.switch = !board.switch;
+        // The controller's root set (what plays keeps its own); through
+        // stance 2 the stance flag and the controller's mirror set as said,
+        // the grind blend (`+0x238`, `+0x240`) negated whatever they were.
+        board.anim_roots.push(crate::anim::RootOp { flag: board.stance(), turn: None, controller: root, turned: flag });
+        if let Some(flag) = flag {
+            if board.stance() != flag {
+                board.switch = !board.switch;
+            }
             board.grind_lean.value = -board.grind_lean.value;
             board.grind_lean.target = -board.grind_lean.target;
         }

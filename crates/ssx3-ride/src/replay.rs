@@ -1050,6 +1050,16 @@ impl Replay {
         let on_rail = row.mode == 4 && matches!(row.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && race.racers[0].tricks.uber_grind.is_none();
         if self.ulps == Some(0) {
             print_ulps(row.tick, b, &row.seen());
+            // On a rail, the rail step's own values too (`RAIL`: direction,
+            // time, tilt, share, yaw, the balance and the grind blend).
+            if let (Some(g), Some(rr)) = (b.rail, row.rail.as_ref()) {
+                let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
+                let d = |a: f32, g: f32| key(a) - key(g);
+                let gaps = [d(g.dir.x, rr.dir.x), d(g.dir.y, rr.dir.y), d(g.dir.z, rr.dir.z), d(g.time, rr.time), d(g.tilt, rr.tilt), d(g.share, rr.share), d(g.yaw, rr.yaw), d(b.balance.value, rr.balance[0]), d(b.grind_lean.value, rr.blend[0])];
+                if gaps != [0; 9] || u32::from(g.stance) != rr.stance {
+                    println!("RAIL {} stance {} game {} dir/time/tilt/share/yaw/balance/blend {gaps:?}", row.tick, g.stance, rr.stance);
+                }
+            }
         }
         // `--every`: on the snow, riding or pushing off, the game's state
         // taken at every row, so each row's gap is one step's.
@@ -1633,7 +1643,9 @@ fn take_landing(b: &mut Board, row: &Row) {
 fn print_ulps(tick: u32, b: &Board, s: &Seen) {
     let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
     let d = |a: Vec3, g: Vec3| [key(a.x) - key(g.x), key(a.y) - key(g.y), key(a.z) - key(g.z)];
-    let (dv, dp, dn) = (d(b.vel, s.vel), d(b.pos, s.pos), d(b.normal, s.normal));
+    // On a rail the game's normal is the ground's (`+0x370`, the rail's up).
+    let normal = if s.mode == 4 { b.rail_normal } else { b.normal };
+    let (dv, dp, dn) = (d(b.vel, s.vel), d(b.pos, s.pos), d(normal, s.normal));
     if dv != [0; 3] || dp != [0; 3] || dn != [0; 3] {
         println!("ULPS {tick} state {} mode {} vel {dv:?} pos {dp:?} normal {dn:?}", s.state, s.mode);
     }

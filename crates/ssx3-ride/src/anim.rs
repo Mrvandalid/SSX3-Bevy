@@ -982,7 +982,36 @@ impl Clips {
     }
 }
 
+/// A change a state step makes to the anim controller's roots: the stance
+/// flag's half turn as the flag then stood ([`Clips::follow_stance`]),
+/// then every playing motion's root turned (`anim_turn_roots`, `0x311870`,
+/// [`Root::turn`]) by `turn`, then the controller's own root (`+0x30`,
+/// `+0x40`) set to `controller`: `rail_face`'s quarter across a rail
+/// (grind stances 3 and 4), `rail_off_stance`'s and the rail ollie's way
+/// back (`0x115640`, `0x12E9B8`), an Uber grind's and a rail spin's
+/// (`0x136268`, `0x132060`). Those last set the stance flag themselves,
+/// what plays not turned: `turned`, the flag the roots now stand for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RootOp {
+    pub flag: bool,
+    pub turn: Option<f32>,
+    pub controller: Root,
+    pub turned: Option<bool>,
+}
+
 impl Clips {
+    /// [`RootOp`] on what plays and the controller.
+    pub fn apply(&mut self, op: RootOp) {
+        self.follow_stance(op.flag);
+        if let Some(a) = op.turn {
+            self.transform_roots(Root::turn(a));
+        }
+        self.root = op.controller;
+        if let Some(t) = op.turned {
+            self.turned = t;
+        }
+    }
+
     /// The stance flag's half turn in the roots (`rider_switch_stance`):
     /// when the flag isn't as the roots were last turned for, what plays
     /// and the controller's root turn by π (`anim_turn_roots`), so each
@@ -1638,9 +1667,7 @@ impl Library {
     /// Every bone of a rider's model as [`Library::body`] poses it, as
     /// offsets from its board's position.
     pub fn bones(&self, anim: &Anim, b: &Board) -> Option<Vec<Vec3>> {
-        if !matches!(b.grind_stance(), 3 | 4)
-            && let Some(e) = self.pose_exact(&mut anim.clone(), b, false)
-        {
+        if let Some(e) = self.pose_exact(&mut anim.clone(), b, false) {
             return Some(e.world.iter().take(crate::model::BODY).map(|w| w.0.truncate() - b.pos).collect());
         }
         let skeleton = self.skeleton.as_ref()?;

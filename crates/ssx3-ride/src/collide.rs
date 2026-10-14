@@ -1289,7 +1289,17 @@ impl CollisionWorld {
         seen.dedup();
         // The tree in the last part's frame met (`0x32F308`).
         let mut local: Option<LocalQuery> = None;
+        // (A triangle the bound can't reach by a centimetre, in the host's
+        // floats, meets nothing in the game's either: passed over before the
+        // emulated arithmetic.)
+        let out_of_reach = |i: u32| {
+            let [a, b, c] = self.corners(i);
+            centre.distance_squared(closest_on_triangle(centre, a, b, c)) > (radius + 1.0) * (radius + 1.0)
+        };
         for i in seen {
+            if out_of_reach(i) {
+                continue;
+            }
             if let Some((k, mesh, t)) = self.local(i) {
                 if local.as_ref().is_none_or(|l| l.0 != k) {
                     let lb = mesh.frame.sphere_into(bound);
@@ -1300,6 +1310,23 @@ impl CollisionWorld {
                 if *meets
                     && let Some((point, normal, depth)) = mesh.contact(t, ls, *lb, reference) {
                     keep(Contact::new(point, normal, depth, i));
+                }
+                continue;
+            }
+            // A patch's flat triangle as `patch_segment_hit` hands it over:
+            // the grid's corners and their normal (`0x329C88`, in the
+            // game's arithmetic, [`exact::one_sided`]); a thin one none.
+            if self.patch_index(i).is_some() {
+                // (A floor by a clear margin in the host's floats is one in
+                // the game's too.)
+                let floor = self.patch_corners(i).is_some_and(|[p0, p1, p2]| (p0 - p1).cross(p1 - p2).normalize_or_zero().dot(reference) > 0.801);
+                if !floor
+                    && let (Some([a, b, c]), Some(n)) = (self.patch_corners(i), self.patch_normal(i))
+                    && crate::fpu::dot3(n, reference) <= 0.8
+                    && let Some((push, foot)) = exact::one_sided(a, b, c, n, spheres, bound)
+                {
+                    let (depth, normal) = exact::unit(push);
+                    keep(Contact::new(foot, normal, depth, i));
                 }
                 continue;
             }

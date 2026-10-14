@@ -8,7 +8,7 @@
 //! something in its AI holds back that isn't read yet.)
 
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 
 use crate::board::{Board, Input, Tuning};
 use crate::collide::{CollisionWorld, RESET};
@@ -1073,8 +1073,6 @@ impl Race {
             let r = &mut self.racers[k];
             let phase = r.board.finish.map(|f| f.phase);
             // The press state, its start and the rail spins, in the state step.
-            let (uber, forward) = (r.tricks.uber_grind.is_some(), r.board.model_forward());
-            let grind_stance = r.board.rail.map(|g| g.stance);
             // The rail catch made first in its state step (above), and the
             // jump landed on to the rail there (`rider_catch_rail` calls
             // `rider_land_tricks`; the air state's exit turns the frame
@@ -1098,17 +1096,12 @@ impl Race {
             if let Some(t) = r.tricks.layer2_stop.take() {
                 r.anim.clips.stop = Some(t);
             }
-            // An Uber grind's start turns the controller's root alone
-            // (`state_uber_grind_enter`): what plays keeps facing as it did
-            // while the frame turns across the rail. So does a rail spin
-            // (`rail_spin`, `0x132060`: the controller's root set to the new
-            // grind stance's turn, then its anim started; the instances
-            // playing keep theirs).
-            let spun = grind_stance.is_some_and(|s| r.board.rail.is_some_and(|g| g.stance != s));
-            if !uber && r.tricks.uber_grind.is_some() || spun && r.tricks.uber_grind.is_none() {
-                let (up, now) = (r.board.up, r.board.model_forward());
-                let turn = forward.cross(now).dot(up).atan2(forward.dot(now));
-                r.anim.clips.transform_roots(crate::anim::Root { offset: Vec3::ZERO, rot: Quat::from_rotation_z(-turn) });
+            // An Uber grind's start and a rail spin set the controller's root
+            // alone (`state_uber_grind_enter`, `rail_spin` `0x132060`): what
+            // plays keeps its own, the anim they start takes the new one
+            // ([`Board::anim_roots`]).
+            for op in r.board.anim_roots.drain(..) {
+                r.anim.clips.apply(op);
             }
             // The anims' picks again (`crate::anim`), as the states make
             // them in the state step: after the tricks' part of it, before
@@ -1136,6 +1129,9 @@ impl Race {
             // post-step's touchdown gains.
             r.tricks.meter_tick(r.board.checked_airborne, r.board.gate.is_some(), &self.trick_tuning, dt);
             events.take_catch(&caught);
+            // A jump in the state step enters the air state there, its
+            // takeoff anim before the pose.
+            let took_off = r.tricks.state_takeoff(&mut r.board, &events, &trick_input);
             post_ollies(&mut ev, k, &mut r.board);
             if held && race_go(-to_start, r.tricks.rules.start_delay) {
                 r.board.start();
@@ -1203,7 +1199,15 @@ impl Race {
             // `crash_phase_ground`'s anims): this tick's pose fades it in a
             // step (det-d: the player's tumble 0x170 at 2134, 0.07 of it).
             let crash_moved = crash_anim.is_some() && r.board.crash.is_some() && r.board.crash.map(|c| c.anim) != crash_anim;
-            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved {
+            // The roots' changes the state step made come before the anims
+            // it starts (`rail_face` before `state_grind_enter`).
+            for op in r.board.anim_roots.drain(..) {
+                r.anim.clips.apply(op);
+            }
+            // The crouch entered on a rail (the grind state's jump) starts
+            // its anim in the state step likewise.
+            let crouched = std::mem::take(&mut r.board.rail_crouched);
+            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || took_off {
                 crate::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }
             crash_move(r, self.anims.as_deref());
@@ -1717,15 +1721,17 @@ fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32, plac
 
 /// A rider's anims stepped and posed (`anim_controller_tick` and
 /// `rider_pose`): in the game's arithmetic ([`crate::anim::Library::pose_exact`],
-/// [`Board::take_pose`]) but across a rail's grind stance (3, 4: the
-/// port's frame holds that turn, not the anims' roots), where the port's
-/// own pose stands in ([`crate::pose::Skeleton::body`]). `placing`:
-/// `rider_place`'s pose, in state 0xD.
+/// [`Board::take_pose`]), the roots' changes of the tick's state steps
+/// taken first ([`Board::anim_roots`]); without the model the port's own
+/// pose ([`crate::pose::Skeleton::body`]). `placing`: `rider_place`'s
+/// pose, in state 0xD.
 pub fn pose_rider(board: &mut Board, anim: &mut crate::anim::Anim, anims: Option<&crate::anim::Library>, dt: f32, placing: bool) {
+    for op in board.anim_roots.drain(..) {
+        anim.clips.apply(op);
+    }
     if let Some(lib) = anims {
         anim.advance(&lib.bank(), dt);
-        if !matches!(board.grind_stance(), 3 | 4)
-            && let Some(spheres) = lib.skeleton.as_ref().and_then(|s| s.spheres)
+        if let Some(spheres) = lib.skeleton.as_ref().and_then(|s| s.spheres)
             && let Some(e) = lib.pose_exact(anim, board, placing)
         {
             let absorb = if placing { 0.0 } else { anim.body };
@@ -1762,19 +1768,26 @@ pub fn pose_rider(board: &mut Board, anim: &mut crate::anim::Anim, anims: Option
 /// crash anim's first frame, what plays kept in place
 /// ([`Board::move_for_crash`]); without the anims, none.
 fn crash_move(r: &mut Racer, anims: Option<&crate::anim::Library>) {
-    let Some(stance) = r.board.crash_move.take() else { return };
+    if r.board.crash_move.take().is_none() {
+        return;
+    }
     let (Some(lib), Some(crash)) = (anims, r.board.crash) else { return };
     let Some(clip) = crate::crash::clip(crash.anim) else { return };
+    // The roots' changes so far (a crash across a rail turns them back
+    // first, `rider_crash`).
+    for op in r.board.anim_roots.drain(..) {
+        r.anim.clips.apply(op);
+    }
     // S as the game samples it, the stance's half turn in the roots as in
-    // H (off a rail; across one the port's frame holds the turn).
-    let s = if matches!(stance, 3 | 4) || lib.model.is_none() {
+    // H.
+    let s = if lib.model.is_none() {
         lib.root_at(clip.clip, 0.0, r.board.stance())
     } else {
         r.anim.clips.follow_stance(r.board.stance());
         r.anim.clips.mirror = r.board.stance();
         lib.part_root(&r.anim.clips, clip.clip, 0.0)
     };
-    if let Some(keep) = s.and_then(|s| r.board.move_for_crash(s, stance)) {
+    if let Some(keep) = s.and_then(|s| r.board.move_for_crash(s)) {
         r.anim.clips.transform_roots(keep);
     }
 }
