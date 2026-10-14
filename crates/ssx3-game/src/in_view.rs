@@ -171,13 +171,26 @@ pub struct Occludable {
 /// In split screen an instance is shared by both views' cameras: it is
 /// dropped only when each view's occluders drop it (what one view's
 /// curtains hide lies behind the ground in that view).
-fn occlude_instances(occluders: Res<ViewOccluders>, mut split: ResMut<SplitDraw>, mut instances: Query<(Entity, &Occludable, &mut Visibility), Without<crate::cull::Listed>>) {
+///
+/// An instance its object moves (a motion modifier: on a spline, a magnet,
+/// a roller) is drawn by its object (`wrapper_draw_instance` `0x355D60`:
+/// the drawing is the object's once it has one), which tests its moving
+/// bounds against the view and asks no occluder (only a static one's
+/// sphere goes to `occluders_hide_sphere` `0x2D1D80`): the occluders leave
+/// it.
+fn occlude_instances(
+    occluders: Res<ViewOccluders>,
+    scripts: Option<Res<crate::world::WorldScripts>>,
+    mut split: ResMut<SplitDraw>,
+    mut instances: Query<(Entity, &Occludable, &mut Visibility, Option<&crate::world::ScriptInstance>), Without<crate::cull::Listed>>,
+) {
     let second = occluders.2.as_ref().map(|(o, _)| o);
     if occluders.0.is_empty() && second.is_none_or(Occluders::is_empty) {
         return;
     }
-    for (e, o, mut v) in &mut instances {
-        if *v == Visibility::Hidden {
+    let moving = |s: Option<&crate::world::ScriptInstance>| s.is_some_and(|s| scripts.as_ref().and_then(|w| w.scripts.runtimes.get(&s.location)).is_some_and(|rt| rt.has_motion_modifier(s.id)));
+    for (e, o, mut v, script) in &mut instances {
+        if *v == Visibility::Hidden || moving(script) {
             continue;
         }
         let hides = |occ: &Occluders| !occ.is_empty() && occ.hides_object(o.root, o.cell, o.sphere.truncate(), o.sphere.w);

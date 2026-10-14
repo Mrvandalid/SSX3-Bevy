@@ -2106,7 +2106,7 @@ impl Runtime {
     /// Whether the instance's object has a motion modifier (the
     /// ModifierBlock's first slot: a Spline, MultiSpline, Position, Parent,
     /// Roller, Magnet or slide-following modifier).
-    fn has_motion_modifier(&self, id: u32) -> bool {
+    pub fn has_motion_modifier(&self, id: u32) -> bool {
         self.spline_movers.contains_key(&id)
             || self.splines_moving.contains_key(&id)
             || self.magnets.contains_key(&id)
