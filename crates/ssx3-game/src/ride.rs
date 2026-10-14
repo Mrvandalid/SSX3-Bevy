@@ -612,6 +612,9 @@ pub struct Ride {
     /// distances).
     pub(crate) shakes: Vec<f32>,
     pub(crate) last_input: Input,
+    /// The reset button pressed (R): your pad word's `ResetPath` at the
+    /// next tick, which the replay records with it.
+    pub(crate) reset_asked: bool,
     /// The game's AI drives your rider while on (T, `--auto`).
     pub(crate) auto: bool,
     pub(crate) pilot: Option<Brain>,
@@ -878,6 +881,7 @@ pub fn setup(
         last: RaceEvents::default(),
         shakes: Vec::new(),
         last_input: Input::default(),
+        reset_asked: false,
         world,
         race,
         location,
@@ -1433,9 +1437,10 @@ fn read_input(
 }
 
 /// Your rider back on the line where you've got to: the reset button
-/// (`ResetPath`, state 9: placed half way through, the camera reset then).
+/// (`ResetPath`, state 9: placed half way through, the camera reset then),
+/// in your next pad word.
 fn respawn(ride: &mut Ride) {
-    ride.race.reset(0);
+    ride.reset_asked = true;
 }
 
 /// The riders' events in a step for the missions (`docs/code/scripts.md`,
@@ -1615,59 +1620,59 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }
     let (pad0, tricks0) = (input.0, input.1);
-    let mut word = match ride.pilot.as_mut() {
-        _ if playing => Default::default(),
+    // The controls the players' controllers pack (`player_make_input`): a
+    // play-back's words come from its channels instead.
+    let reset = std::mem::take(&mut ride.reset_asked);
+    let first = match ride.pilot.as_mut() {
+        _ if playing => None,
         Some(p) => {
             let mut w = pilot_input(p, &mut ride.pilot_rand, &ride.race, 0);
+            w.2 |= reset;
             if let Some(s) = scripts.as_deref() {
                 let touched: Vec<u32> = ride.last.touches.iter().filter(|(k, _, _)| *k == 0).map(|(_, x, _)| x.instance.1 << 8 | u32::from(x.instance.0)).collect();
                 pilot_toward(&mut w.0, pilot_to.get_or_insert_with(pilot_targets), &touched, &ride.race.racers[0].board, &s.scripts);
             }
-            w
+            Some(w)
         }
         // `WipeoutRecover` is Square pressed: the boost button's edge.
-        None => (Input { recover: pad0.boost && !*boost_was, ..pad0 }, tricks0, false),
+        None => Some((Input { recover: pad0.boost && !*boost_was, ..pad0 }, tricks0, reset)),
     };
-    // The replay's channel (`0x26CEA0` from `player_make_input`): recorded
-    // while recording, the recorded word in its place while playing back.
-    if let Some(w) = replay.as_deref_mut().and_then(|r| r.replay.pad(0, &word)) {
-        word = w;
-    }
-    let (input, tricks, reset) = word;
-    if reset {
-        ride.race.reset(0);
-    }
-    *boost_was = input.boost;
+    *boost_was = pad0.boost;
     // Player 2's, the same way (`--auto` drives both).
     let second = match ride.second.as_deref_mut() {
         Some(s) => {
             if !playing && ride.auto && s.pilot.is_none() && ride.race.clock >= 0.0 {
                 s.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[1].board, 1));
             }
-            let mut word = match s.pilot.as_mut() {
-                _ if playing => Default::default(),
-                Some(p) => pilot_input(p, &mut s.pilot_rand, &ride.race, 1),
-                None => (Input { recover: input2.0.boost && !s.boost_was, ..input2.0 }, input2.1, false),
+            let controls = match s.pilot.as_mut() {
+                _ if playing => None,
+                Some(p) => Some(pilot_input(p, &mut s.pilot_rand, &ride.race, 1)),
+                None => Some((Input { recover: input2.0.boost && !s.boost_was, ..input2.0 }, input2.1, false)),
             };
-            if let Some(w) = replay.as_deref_mut().and_then(|r| r.replay.pad(1, &word)) {
-                word = w;
-            }
-            s.boost_was = word.0.boost;
-            Some(word)
+            s.boost_was = input2.0.boost;
+            controls
         }
         None => None,
     };
-    let second = second.map(|(i, t, reset)| {
-        if reset {
-            ride.race.reset(1);
-        }
-        (i, t)
-    });
     ride.race.scripted = scripts.is_some();
-    let ev = match second {
-        Some(pad) => ride.race.step_players(&ride.world, &[(input, tricks), pad]),
-        None => ride.race.step(&ride.world, &input, &tricks),
-    };
+    // Each player's controller as the riders' tick runs it: the words of
+    // its rider's state, then the replay's channel (`replay_pad`,
+    // `0x26CEA0`): recorded while recording, the recorded words in their
+    // place while playing back.
+    let mut channels = replay.as_deref_mut();
+    let on_rail = ride.race.racers[0].board.rail.is_some();
+    let mut yours = (0, [0, 0]);
+    let ev = ride.race.step_words(&ride.world, &mut |k, state| {
+        let controls = if k == 0 { first } else { second };
+        let words = controls.map_or([0, 0], |(i, t, reset)| ssx3_ride::pad_word::pack(state, &i, &t, reset));
+        let words = channels.as_mut().and_then(|r| r.replay.pad(k, &words)).unwrap_or(words);
+        if k == 0 {
+            yours = (state, words);
+        }
+        words
+    });
+    // Your controls as your rider's state read them.
+    let input = ssx3_ride::pad_word::unpack(yours.0, yours.1, on_rail).0;
     // Your rider's reset starts the screen's transition (state 9's entry,
     // for a human player); its clock runs a tick at a time.
     let resetting = ride.race.racers[0].board.reset.is_some();
@@ -1780,7 +1785,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
 /// button, balances on a rail by its tilt, and resets the rider when its
 /// air tricks ask (the reset returned with the input, as a player's pad
 /// word carries `ResetPath`, so a replay records it).
-fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &Race, k: usize) -> crate::game_replay::Word {
+fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &Race, k: usize) -> (Input, TrickInput, bool) {
     let you = &race.racers[k];
     let (mut input, tricks) = p.input(&race.course.ai, &you.board, rand);
     input.boost &= you.board.crash.is_none();

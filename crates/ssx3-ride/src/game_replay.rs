@@ -38,8 +38,8 @@ const HOLD_TICKS: i32 = 180;
 
 /// One player's recorded pad words (`0x26CE90`–`0x26D200`): runs of equal
 /// words, each word (8 bytes) with its run's length in its low 12 bits
-/// (`player_make_input` leaves them clear). The port records its own
-/// input value in place of the packed word ([`docs/deviations.md`]).
+/// (`player_make_input` leaves them clear; [`crate::pad_word::Words`] for
+/// the race's players).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Channel<T> {
     /// `+0x0C` the entries and `+0x00` their count.
@@ -891,100 +891,26 @@ impl<S, T: Clone + PartialEq + Default> Replay<S, T> {
     }
 }
 
-/// A recorded word as the card holds it (the game's 8-byte entry: the
-/// packed pad word, its run's length in the low 12 bits; the port's own
-/// word in its place).
-pub trait WordBytes: Sized {
-    fn put(&self, out: &mut Vec<u8>);
-    fn get(b: &mut &[u8]) -> Option<Self>;
-}
-
-fn take<const N: usize>(b: &mut &[u8]) -> Option<[u8; N]> {
-    let (h, t) = b.split_first_chunk::<N>()?;
-    *b = t;
-    Some(*h)
-}
-
-fn put_f32(out: &mut Vec<u8>, v: f32) {
-    out.extend_from_slice(&v.to_le_bytes());
-}
-
-fn get_f32(b: &mut &[u8]) -> Option<f32> {
-    take::<4>(b).map(f32::from_le_bytes)
-}
-
-fn get_u8(b: &mut &[u8]) -> Option<u8> {
-    take::<1>(b).map(|x| x[0])
-}
-
-/// The port's player word: its input, its trick input and a reset asked.
-impl WordBytes for (crate::board::Input, crate::trick::TrickInput, bool) {
-    fn put(&self, out: &mut Vec<u8>) {
-        let (i, t, reset) = self;
-        for v in [i.steer, i.tuck, i.brake, i.charge_turn.unwrap_or(0.0)] {
-            put_f32(out, v);
-        }
-        let bits = u8::from(i.jump) | u8::from(i.charge_turn.is_some()) << 1 | u8::from(i.boost) << 2 | u8::from(i.recover) << 3 | u8::from(i.plant) << 4 | u8::from(*reset) << 5 | u8::from(i.jump_pressed.is_some()) << 6 | u8::from(i.jump_pressed == Some(true)) << 7;
-        out.push(bits);
-        for v in [t.spin, t.flip, t.adjust[0], t.adjust[1], t.press[0], t.press[1]] {
-            put_f32(out, v);
-        }
-        let (a, b) = t.attack.map_or((false, false), |[a, b]| (a, b));
-        let bits = u8::from(t.tweak) | u8::from(t.ollie) << 1 | u8::from(t.attack.is_some()) << 2 | u8::from(a) << 3 | u8::from(b) << 4;
-        out.extend_from_slice(&[t.grabs, bits, t.air_press as u8]);
-    }
-
-    fn get(b: &mut &[u8]) -> Option<Self> {
-        let (steer, tuck, brake, charge) = (get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?);
-        let bits = get_u8(b)?;
-        let input = crate::board::Input {
-            steer,
-            tuck,
-            brake,
-            jump: bits & 1 != 0,
-            charge_turn: (bits & 2 != 0).then_some(charge),
-            boost: bits & 4 != 0,
-            recover: bits & 8 != 0,
-            plant: bits & 16 != 0,
-            jump_pressed: (bits & 64 != 0).then_some(bits & 128 != 0),
-        };
-        let reset = bits & 32 != 0;
-        let (spin, flip, a0, a1, p0, p1) = (get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?, get_f32(b)?);
-        let [grabs, bits, air] = take::<3>(b)?;
-        let trick = crate::trick::TrickInput {
-            spin,
-            flip,
-            adjust: [a0, a1],
-            grabs,
-            tweak: bits & 1 != 0,
-            press: [p0, p1],
-            ollie: bits & 2 != 0,
-            air_press: air as i8,
-            attack: (bits & 4 != 0).then_some([bits & 8 != 0, bits & 16 != 0]),
-        };
-        Some((input, trick, reset))
-    }
-}
-
-/// A channel's entries as bytes: each run's length (two bytes) and its
-/// word.
-pub fn runs_to_bytes<T: WordBytes>(runs: &[(u16, T)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (n, w) in runs {
-        out.extend_from_slice(&n.to_le_bytes());
-        w.put(&mut out);
+/// A channel's entries as the game keeps them (`0x26CFD8`, and so the
+/// card's replay file): 8 bytes each, the pad words
+/// ([`crate::pad_word::Words`]) with the run's length in the first's low 12
+/// bits, which `player_make_input` leaves clear.
+pub fn runs_to_bytes(runs: &[(u16, crate::pad_word::Words)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(runs.len() * 8);
+    for (n, [a, b]) in runs {
+        out.extend_from_slice(&(a & !0xFFF | u32::from(*n) & 0xFFF).to_le_bytes());
+        out.extend_from_slice(&b.to_le_bytes());
     }
     out
 }
 
 /// [`runs_to_bytes`] read back; none when they don't parse.
-pub fn runs_from_bytes<T: WordBytes>(mut b: &[u8]) -> Option<Vec<(u16, T)>> {
-    let mut runs = Vec::new();
-    while !b.is_empty() {
-        let n = u16::from_le_bytes(take::<2>(&mut b)?);
-        runs.push((n, T::get(&mut b)?));
+pub fn runs_from_bytes(b: &[u8]) -> Option<Vec<(u16, crate::pad_word::Words)>> {
+    if !b.len().is_multiple_of(8) {
+        return None;
     }
-    Some(runs)
+    let word = |k: usize| u32::from_le_bytes([b[k], b[k + 1], b[k + 2], b[k + 3]]);
+    Some((0..b.len() / 8).map(|e| ((word(e * 8) & 0xFFF) as u16, [word(e * 8) & !0xFFF, word(e * 8 + 4)])).collect())
 }
 
 #[cfg(test)]
@@ -1021,7 +947,7 @@ mod tests {
         use crate::trick::TrickInput;
         use glam::Vec3;
 
-        type Word = (Input, TrickInput);
+        type Word = crate::pad_word::Words;
         struct Game<'a> {
             race: Race,
             world: &'a CollisionWorld,
@@ -1034,7 +960,7 @@ mod tests {
                 self.race = s.clone();
             }
         }
-        fn input(t: u32) -> Word {
+        fn input(t: u32) -> (Input, TrickInput) {
             let steer = [0.0, 1.0, -1.0, 0.5][(t / 45 % 4) as usize];
             let jump = t % 200 > 180;
             (Input { steer, tuck: if t % 300 < 150 { 1.0 } else { 0.0 }, jump, ..Default::default() }, TrickInput::default())
@@ -1054,9 +980,11 @@ mod tests {
         let mut recorded = Vec::new();
         for t in 0..900u32 {
             r.tick(&mut g, Buttons::default());
-            let word = input(t);
-            let (i, k) = r.pad(0, &word).unwrap_or(word);
-            g.race.step(g.world, &i, &k);
+            let (i, k) = input(t);
+            g.race.step_words(g.world, &mut |_, state| {
+                let word = crate::pad_word::pack(state, &i, &k, false);
+                r.pad(0, &word).unwrap_or(word)
+            });
             recorded.push(g.race.racers.iter().map(|x| x.board.pos).collect::<Vec<_>>());
         }
         assert!(recorded[899][0].distance(recorded[1][0]) > 10_000.0 && r.last == 899);
@@ -1069,8 +997,7 @@ mod tests {
         for (t, want) in recorded.iter().enumerate().skip(1).take(r.last as usize - 1) {
             r.tick(&mut g, Buttons::default());
             assert!(!r.frozen());
-            let (i, k) = r.pad(0, &Word::default()).unwrap();
-            g.race.step(g.world, &i, &k);
+            g.race.step_words(g.world, &mut |_, _| r.pad(0, &Word::default()).unwrap());
             let got: Vec<Vec3> = g.race.racers.iter().map(|x| x.board.pos).collect();
             assert_eq!(&got, want, "tick {t}");
         }

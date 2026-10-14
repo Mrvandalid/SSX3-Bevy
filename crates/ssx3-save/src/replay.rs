@@ -386,7 +386,7 @@ mod tests {
     use ssx3_ride::race::Race;
     use ssx3_ride::trick::TrickInput;
 
-    type Word = (Input, TrickInput, bool);
+    type Word = ssx3_ride::pad_word::Words;
 
     struct Game<'a> {
         race: Race,
@@ -402,7 +402,7 @@ mod tests {
         }
     }
 
-    fn input(t: u32) -> Word {
+    fn input(t: u32) -> (Input, TrickInput, bool) {
         let steer = [0.0, 1.0, -1.0, 0.5][(t / 45 % 4) as usize];
         let i = Input { steer, tuck: if t % 300 < 150 { 1.0 } else { 0.0 }, jump: t % 200 > 180, charge_turn: (t % 97 < 10).then_some(-0.25), ..Default::default() };
         let k = TrickInput { spin: if t % 400 > 390 { 1.0 } else { 0.0 }, grabs: (t / 50 % 3) as u8, attack: t.is_multiple_of(7).then_some([true, false]), ..Default::default() };
@@ -439,9 +439,11 @@ mod tests {
         let mut recorded = Vec::new();
         for t in 0..900u32 {
             r.tick(&mut g, Buttons::default());
-            let word = input(t);
-            let (i, k, _) = r.pad(0, &word).unwrap_or(word);
-            g.race.step(g.world, &i, &k);
+            let (i, k, reset) = input(t);
+            g.race.step_words(g.world, &mut |_, state| {
+                let word = ssx3_ride::pad_word::pack(state, &i, &k, reset);
+                r.pad(0, &word).unwrap_or(word)
+            });
             recorded.push(g.race.racers.iter().map(|x| x.board.pos).collect::<Vec<_>>());
         }
         r.finish();
@@ -496,8 +498,7 @@ mod tests {
         assert_eq!(r.state, 1);
         for (t, want) in recorded.iter().enumerate().skip(1).take(r.last as usize - 1) {
             r.tick(&mut g, Buttons::default());
-            let (i, k, _) = r.pad(0, &Word::default()).unwrap();
-            g.race.step(g.world, &i, &k);
+            g.race.step_words(g.world, &mut |_, _| r.pad(0, &Word::default()).unwrap());
             let got: Vec<Vec3> = g.race.racers.iter().map(|x| x.board.pos).collect();
             assert_eq!(&got, want, "tick {t}");
         }

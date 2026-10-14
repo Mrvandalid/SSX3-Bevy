@@ -30,9 +30,9 @@ use ssx3_save::replay::{NO_FRAME, ReplayFile, ReplaySetup, SavedFrame, StartFram
 
 use crate::mode::RaceApp;
 
-/// A player's recorded word: the input, the trick input, and a reset asked
-/// (the pad word's `ResetPath`, which the autopilot's air tricks ask).
-pub(crate) type Word = (Input, TrickInput, bool);
+/// A player's recorded pad words (`player_make_input`'s, by the rider's
+/// state: `ssx3_ride::pad_word`).
+pub(crate) type Word = ssx3_ride::pad_word::Words;
 
 /// The game as a frame holds it.
 #[derive(Clone)]
