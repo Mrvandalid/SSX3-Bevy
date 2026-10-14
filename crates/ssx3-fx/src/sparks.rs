@@ -172,6 +172,16 @@ impl Sparks {
         }
     }
 
+    /// `fx_sparks_reset` (`0x2DA7A0`, from `machine_reset`): the sparks,
+    /// flashes and dust off (`+0x70`–`+0x78`), the place at the origin
+    /// (`+0x10`); its two render states set again (the draw's own here).
+    pub fn reset(&mut self) {
+        self.sparking = false;
+        self.flashing = false;
+        self.dusting = false;
+        self.place = Vec3::ZERO;
+    }
+
     /// A step (`fx_sparks_step`).
     pub fn step(&mut self, i: &Input, rand: &mut FxRand, clock: &mut Rand) {
         // The sparks' clock slides on whether they show or not.

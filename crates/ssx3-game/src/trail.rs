@@ -168,11 +168,17 @@ pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Opti
 /// (`crate::sparks`), which share the effects' generator. The corners come
 /// from the bones the tick posed (`crate::ribbon`'s, as the wake's), at the
 /// tick's position; a racer not yet drawn isn't stepped.
-pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<Res<crate::ribbon::Ribbons>>, mut trails: ResMut<Trails>) {
+pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<Res<crate::ribbon::Ribbons>>, mut trails: ResMut<Trails>, mut seen: Local<Vec<u32>>) {
     use ssx3_ride::camera::Mode;
     let (Some(ride), Some(ribbons)) = (ride, ribbons) else { return };
     let racers = &ride.race.racers;
     fit(&mut trails, racers.len());
+    // A machine reset clears the track (`fx_trail_reset`).
+    for k in crate::ride::machine_resets(&ride, &mut seen) {
+        if let Some(t) = trails.trails.get_mut(k) {
+            *t = Trail::default();
+        }
+    }
     let Trails { trails, colours, rand, .. } = &mut *trails;
     for (k, ((trail, racer), colour)) in trails.iter_mut().zip(racers).zip(colours.iter()).enumerate() {
         let b = &racer.board;

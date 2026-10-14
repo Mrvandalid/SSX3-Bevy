@@ -369,11 +369,26 @@ impl Spray {
         Spray { emitters, records, player, lod: None, last_speed: 0.0, puff: Puff::default(), puff_alpha: 0.5, body_snow: 0.0, board_snow: 0.0, breath: Breath::default(), body_bone: 0, driven: None }
     }
 
-    /// The emitters chosen again at the next step (`fx_spray_reset`'s
-    /// `fx_spray_lod`, `0x2DF0D8`, as `machine_reset` runs it): what a
-    /// cinematic's begin does (`rider_reset_for_run` sets `+0xAC4` first).
-    pub fn choose_again(&mut self) {
-        self.lod = None;
+    /// `fx_spray_reset` (`0x2DF0D8`, from `machine_reset`): the puffs'
+    /// alpha 0.5 (`+0x120`), the snow on the body and board (`+0x04`,
+    /// `+0x10`), the speed last step (`+0x74`), the exhaustion (`+0x1C`),
+    /// the body bone (`+0x78`) and the puff pending (`+0xE0`) cleared
+    /// (`+0x90`–`+0x9C`, the step's colour, it writes again before reading;
+    /// `+0x80` and `+0x12C` likewise), and the emitters chosen at once for
+    /// the level of detail `lod` (`fx_spray_lod`), the breath near for one
+    /// its interface drives (`interface`: `C+0xAC4` as the reset runs, set
+    /// by a cinematic's begin before it and cleared by `rider_restart`
+    /// after its own). (The records again when `C+0x870`'s sign changed,
+    /// which a rider's never does.)
+    pub fn reset(&mut self, lod: u8, interface: bool) {
+        self.puff_alpha = 0.5;
+        self.board_snow = 0.0;
+        self.last_speed = 0.0;
+        self.body_snow = 0.0;
+        self.breath.exhaustion = 0.0;
+        self.body_bone = 0;
+        self.puff.strength = 0.0;
+        self.switch(lod, interface);
     }
 
     /// Which emitters run at a level of detail (`fx_spray_lod`, `0x2E2278`):
@@ -382,10 +397,10 @@ impl Spray {
     /// when they were chosen); at 1 the plume
     /// and the puffs, the carve, dust, curtain and clumps a player's; far
     /// (2) the big puffs and a player's small ones.
-    fn switch(&mut self, lod: u8) {
+    fn switch(&mut self, lod: u8, interface: bool) {
         let p = self.player;
         let on: [bool; 10] = match lod {
-            0 => [true, p, p, p, p || self.driven.is_some(), true, true, p, p, p],
+            0 => [true, p, p, p, p || interface, true, true, p, p, p],
             1 => [true, p, p, p, false, true, true, p, p, false],
             _ => [false, false, false, false, false, true, p, false, false, false],
         };
@@ -450,7 +465,7 @@ impl Spray {
         }
         self.last_speed = speed;
         if self.lod != Some(i.lod) {
-            self.switch(i.lod);
+            self.switch(i.lod, self.driven.is_some());
         }
         let ground = i.ground;
         let colour = Vec4::new(ground[1] * 2.0, ground[2] * 2.0, ground[3] * 2.0, 1.0);

@@ -676,7 +676,7 @@ pub fn tick(
     // state step alone (`0x2306A8`): nothing else of the race or the HUD.
     if stream.as_ref().is_some_and(|s| s.held) {
         let Some(stream) = stream.as_deref_mut() else { return };
-        let status = change_status(stream, ssx3_hud::flow::Status::default());
+        let status = change_status(stream, ssx3_hud::flow::Status { hiding: crate::ride::hiding(&ride, frame.frames()), ..Default::default() });
         let r = &mut *ride;
         let starts = crate::nis::starts(&r.race);
         let players = r.race.racers.iter().filter(|x| matches!(x.control, ssx3_ride::race::Control::Player)).count();
@@ -687,7 +687,7 @@ pub fn tick(
         hud.flow.step_held(&status, &mut calls);
         stream.streaming.side_done = hud.flow.side_done();
         for e in std::mem::take(&mut hud.flow.events) {
-            if !in_place(&e, &mut ride, hud, Some(&mut *stream), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), &args, &mut commands) {
+            if !in_place(&e, &mut ride, hud, Some(&mut *stream), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), &args, &mut commands, frame.frames()) {
                 debug!("held: {e:?} left for the next tick");
                 hud.flow.events.push(e);
             }
@@ -730,7 +730,7 @@ pub fn tick(
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let status = ssx3_hud::flow::Status { started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), ..Default::default() };
+    let status = ssx3_hud::flow::Status { started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), hiding: crate::ride::hiding(&ride, frame.frames()), ..Default::default() };
     let status = match stream.as_deref_mut() {
         Some(s) => change_status(s, status),
         None => status,
@@ -952,7 +952,7 @@ pub fn tick(
         }
     }
     for e in std::mem::take(&mut hud.flow.events) {
-        if in_place(&e, &mut ride, hud, stream.as_deref_mut(), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), &args, &mut commands) {
+        if in_place(&e, &mut ride, hud, stream.as_deref_mut(), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), &args, &mut commands, frame.frames()) {
             continue;
         }
         match e {
@@ -1075,7 +1075,7 @@ pub fn tick(
             ssx3_hud::flow::Event::AiAnew => crate::ride::ai_anew(&mut ride, &career),
             // The event change's others (`in_place`); none without a ride
             // to change.
-            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart => {}
+            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart | ssx3_hud::flow::Event::RidersHide | ssx3_hud::flow::Event::RidersDelete | ssx3_hud::flow::Event::SidePlace | ssx3_hud::flow::Event::PlayerRestart => {}
             // The transport's calls on the music (`music_set_next_event`,
             // `music_game_event(20, 1)`), made in its next tick.
             ssx3_hud::flow::Event::MusicNextEvent(event) => {
@@ -1305,6 +1305,14 @@ pub fn engine(
             let characters: Vec<usize> = r.race.racers.iter().map(|x| x.board.character).collect();
             let before: Vec<_> = r.cine.acting.iter().map(|a| a.as_ref().map(|x| (x.script, x.object))).collect();
             crate::nis::actors_step(&mut r.cine, &characters, &places);
+            // A rider's machine resets as it begins acting
+            // (`rider_reset_for_run`) and as it stops (`rider_restart`).
+            for k in 0..r.cine.acting.len() {
+                let now = r.cine.acting[k].as_ref().map(|x| (x.script, x.object));
+                if now != before.get(k).copied().flatten() {
+                    crate::ride::machine_reset(r, k);
+                }
+            }
             // A rider begun acting lets its script voices go.
             for (k, a) in r.cine.acting.iter().enumerate() {
                 let now = a.as_ref().map(|x| (x.script, x.object));
@@ -1906,8 +1914,51 @@ fn in_place(
     (setup, music): (Option<&mut crate::mode::RaceSetup>, Option<&mut crate::race_music::RaceMusic>),
     args: &crate::Args,
     commands: &mut Commands,
+    frames: u64,
 ) -> bool {
     use ssx3_hud::flow::Event;
+    // The riders' hide and deletion (the side sequence's and state 1's).
+    match *e {
+        Event::RidersHide => {
+            crate::ride::hide_ai(ride, frames);
+            return true;
+        }
+        Event::RidersDelete => {
+            crate::ride::delete_ai(ride, commands);
+            return true;
+        }
+        // The side sequence's placement: after the transport free ride's
+        // game mode and its riders (a race's AI, heats and trick event's
+        // handler put away); otherwise the AI riders deleted (the game
+        // mode's count made again, `0x128958`, isn't followed:
+        // `docs/deviations.md`, *The front end*).
+        // The transport's enter: the player restarted as the game mode
+        // starts it, its machine reset and its camera with it.
+        Event::PlayerRestart => {
+            if !ride.race.racers.is_empty() {
+                ride.race.restart_rider(&ride.world, 0);
+                crate::ride::machine_reset(ride, 0);
+                if let Some(p) = ride.prev.first_mut() {
+                    p.clone_from(&ride.race.racers[0].board);
+                }
+                let target = crate::ride::camera_target(ride, 0);
+                if let Some(c) = ride.camera.as_mut() {
+                    c.restart(&target);
+                    ride.cam_prev = (c.view, c.look);
+                }
+            }
+            return true;
+        }
+        Event::SidePlace => {
+            if std::mem::take(&mut ride.transported) {
+                crate::ride::put_away_event(ride, commands);
+            } else {
+                crate::ride::delete_ai(ride, commands);
+            }
+            return true;
+        }
+        _ => {}
+    }
     let Some(stream) = stream else { return false };
     match *e {
         // State 14's phase 2: the relocation and the event's sections
@@ -1916,7 +1967,7 @@ fn in_place(
         // flight, where the game's free ride start sequence deletes them
         // once the event is ready (`crate::ride::put_away_event`).
         Event::StreamEvent(event) => {
-            crate::ride::put_away_event(ride, commands);
+            ride.transported = true;
             info!("transport: streaming event {event} in");
             stream.streaming.sections.relocating = true;
             stream.streaming.sections.stream_event(usize::from(event), 7);

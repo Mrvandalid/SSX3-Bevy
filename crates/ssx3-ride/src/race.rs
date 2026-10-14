@@ -574,6 +574,17 @@ impl Race {
         self.apply_rules();
     }
 
+    /// `rider_restart` (`0x11D390`) of racer `k` alone (the transport's
+    /// enter for the player): back on its grid slot ([`Racer::at_start`],
+    /// keeping what the restart leaves), then started as the game mode
+    /// has it.
+    pub fn restart_rider(&mut self, world: &CollisionWorld, k: usize) {
+        let Some(old) = self.racers.get(k) else { return };
+        self.racers[k] = Racer::at_start(world, &self.course, k, &old.board, Some(&old.control));
+        self.start_rider(world, k);
+        self.apply_rules_to(|r| r.board.index as usize == k);
+    }
+
     /// The end of `rider_restart` for racer `k`, just put on its grid slot
     /// ([`Racer::at_start`]): where the game mode starts it
     /// ([`StartMode`]).
@@ -741,6 +752,56 @@ impl Race {
         race.painter = self.painter;
         race.nis_location = self.nis_location;
         race
+    }
+
+    /// The AI riders deleted (`riders_ai_delete` `0x12AE38`, through
+    /// `0x12B030`: each AI rider's destructor, the list cleared and the
+    /// manager's count less theirs): the players, first in the list, ride
+    /// on as they are, their rows for the deleted riders unused and their
+    /// pairs' cooldowns kept.
+    pub fn delete_ai(&mut self) {
+        let (n, m) = (self.racers.len(), self.racers.iter().take_while(|r| matches!(r.control, Control::Player)).count());
+        if m == n {
+            return;
+        }
+        let pair = |lo: usize, hi: usize, n: usize| lo * n - lo * (lo + 1) / 2 + (hi - lo - 1);
+        let mut cool = vec![[0; 3]; m * m.saturating_sub(1) / 2];
+        for lo in 0..m {
+            for hi in lo + 1..m {
+                cool[pair(lo, hi, m)] = self.cool[pair(lo, hi, n)];
+            }
+        }
+        self.cool = cool;
+        self.racers.truncate(m);
+        self.rows.truncate(m);
+        for row in &mut self.rows {
+            for r in row.iter_mut().skip(m) {
+                *r = crate::glance::Row::default();
+            }
+        }
+    }
+
+    /// `race_paths_load` (`0x12A340`, as a course location's path block
+    /// comes in: the event change of a run streaming on): the path manager
+    /// loaded again, here `course` for the old, and with the riders'
+    /// manager there every rider's paths started again where it is
+    /// (`rider_paths_start(rider, 0)`: its slot's race piece and AI path,
+    /// projected from its place, not placed). The riders otherwise ride on
+    /// untouched: the board, anims, tricks, the clock and the ticks.
+    pub fn paths_load(&mut self, course: Course) {
+        self.course = course;
+        let course = &self.course;
+        for r in &mut self.racers {
+            let k = r.board.index as usize;
+            let piece = course.start_pieces.get(k).or(course.start_pieces.first()).copied().unwrap_or(0);
+            r.tracking = crate::track::Tracking::start(&course.pieces, piece, r.board.pos);
+            if let Control::Ai(b) = &mut r.control {
+                **b = b.paths_started(&course.ai, &r.board);
+            }
+            if let Some(t) = r.track.as_mut() {
+                **t = t.paths_started(&course.ai, &r.board);
+            }
+        }
     }
 
     /// `aggression_decay` (`0x155EC8`) for the riders in the race: as an

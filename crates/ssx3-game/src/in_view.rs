@@ -284,6 +284,11 @@ fn visible(ride: &crate::ride::Ride, v: &View, occluders: &Occluders, hips: &[Op
         .iter()
         .enumerate()
         .map(|(k, racer)| {
+            // Hidden for good before its deletion (`Rider+0x884`,
+            // `riders_ai_hide`).
+            if ride.ai_hidden.is_some() && matches!(racer.control, ssx3_ride::race::Control::Ai(_)) {
+                return false;
+            }
             // Hidden (`Rider+0xAD0`: an actor's byte `+0x04`, set by the
             // cinematic's begin, cleared by `rider_object_restart`).
             if crate::nis::driven(ride, k).is_some_and(|i| i.own) {

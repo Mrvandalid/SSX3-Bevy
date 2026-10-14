@@ -651,6 +651,14 @@ impl Brain {
         }
     }
 
+    /// `rider_paths_start` with 0 (`0x112180`, from `race_paths_load`
+    /// `0x12A340` as the race's path block loads again: an event change):
+    /// the path fields set from where the rider is, as [`Brain::restarted`]
+    /// sets them, without `rider_restart`'s own clearing of the last punch.
+    pub fn paths_started(&self, paths: &[AiPath], board: &Board) -> Brain {
+        Brain { last_punch: self.last_punch, ..self.restarted(paths, board) }
+    }
+
     /// Follows its path as a rider's path is tracked (`rider_path_update`),
     /// without riding it: the player's.
     pub fn track(&mut self, paths: &[AiPath], board: &Board) {

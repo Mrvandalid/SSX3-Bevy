@@ -25,11 +25,17 @@ impl Plugin for BeamPlugin {
 struct Beams(Vec<Beam>);
 
 /// `fx_beam_step` for each racer: a player's pulses.
-fn step_beams(ride: Option<Res<crate::ride::Ride>>, mut beams: ResMut<Beams>) {
+fn step_beams(ride: Option<Res<crate::ride::Ride>>, mut beams: ResMut<Beams>, mut seen: Local<Vec<u32>>) {
     let Some(ride) = ride else { return };
     let race = &ride.race;
     if beams.0.len() != race.racers.len() {
         beams.0 = vec![Beam::default(); race.racers.len()];
+    }
+    // A machine reset (`fx_beam_reset`).
+    for k in crate::ride::machine_resets(&ride, &mut seen) {
+        if let Some(b) = beams.0.get_mut(k) {
+            *b = Beam::default();
+        }
     }
     for (beam, racer) in beams.0.iter_mut().zip(&race.racers) {
         beam.step(racer.board.human, RATE);

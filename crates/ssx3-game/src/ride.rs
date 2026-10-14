@@ -660,6 +660,21 @@ pub struct Ride {
     /// The racers whose character a heat's seating changed, to be drawn
     /// anew ([`reseat`]).
     pub(crate) reseat: Vec<usize>,
+    /// The AI riders hidden for good (`riders_ai_hide`, `0x12AB20`: each
+    /// one's `+0x884` cleared) and the drawn frame count
+    /// (`crate::audio::AudioFrame::frames`) past which they have settled
+    /// (`+0x888`, the renderer's count + 4), until they are deleted.
+    pub(crate) ai_hidden: Option<u64>,
+    /// Each racer's machine resets so far (`machine_reset` `0x111890`: a
+    /// reset or placing, `rider_restart`, a cinematic's begin
+    /// `rider_reset_for_run` and its end), a count the effects compare
+    /// with the one they last saw ([`machine_resets`]): the eleven effects
+    /// reset.
+    pub(crate) machine_resets: Vec<u32>,
+    /// The transport streams another event in (state 14's phase 2): the
+    /// start sequence's placement selects free ride's game mode for it
+    /// ([`put_away_event`]).
+    pub(crate) transported: bool,
     /// World Circuit's free ride (kind 4): no countdown, also when the race
     /// is set up again ([`restart`]).
     pub(crate) free_ride: bool,
@@ -887,6 +902,9 @@ pub fn setup(
         heats,
         challenge,
         reseat: Vec::new(),
+        ai_hidden: None,
+        machine_resets: Vec::new(),
+        transported: false,
         free_ride,
         events: std::sync::Arc::new(EventWorld::new(w, location_names, roots)),
         second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2).with_roots(roots))))),
@@ -931,44 +949,39 @@ impl EventWorld {
 /// kept) and the player put at the spawn point (`rider_spawn_point`,
 /// `0x123F38`, kind 3: the event's kind-2 record `spot`), at rest, with the
 /// camera started there; without a spot (native 68's change, no placement
-/// pending: `rider_spawn_point` gives the rider's place) the player kept
-/// as it rides, its track taken up again on the new course from its first
-/// piece, and the camera kept. Whether it could: a location without a
-/// course stays put.
+/// pending: `rider_spawn_point` gives the rider's place) every rider kept
+/// as it rides, its paths started again on the new course
+/// (`Race::paths_load`, `race_paths_load` `0x12A340`), the clock and the
+/// camera kept. Whether it could: a location without a course stays put.
 pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> bool {
     let Some(course) = ride.events.courses.get(&location).cloned() else { return false };
     ride.location = location;
     ride.radar = ride.events.radars.get(&location).cloned();
     ride.triggers = ride.events.triggers.get(&location).cloned();
     ride.triggers_start.clone_from(&ride.triggers);
+    // Without a spot the riders ride on untouched: the path block's load
+    // starts their paths again where they are (`race_paths_load`).
+    let Some(spot) = spot else {
+        ride.race.paths_load(course);
+        if let Some(p) = ride.pilot.as_mut() {
+            *p = p.paths_started(&ride.race.course.ai, &ride.race.racers[0].board);
+        }
+        if let Some(s) = ride.second.as_deref_mut()
+            && let (Some(p), Some(r)) = (s.pilot.as_mut(), ride.race.racers.get(1))
+        {
+            *p = p.paths_started(&ride.race.course.ai, &r.board);
+        }
+        return true;
+    };
     let rand = ride.race.rand;
     ride.race.course = course;
     let mut race = ride.race.restarted(&ride.world, ride.countdown());
     race.rand = rand;
-    // A challenge's run streaming on keeps its clock (the riders' manager's
-    // ticks, which its time limit and splits read): state 10 goes straight
-    // back to racing (4) and nothing sets them up again.
-    if ride.challenge.is_some() && spot.is_none() {
-        (race.clock, race.counting, race.tick) = (ride.race.clock, ride.race.counting, ride.race.tick);
-    }
-    let old = std::mem::replace(&mut ride.race, race);
-    match spot {
-        Some(spot) => {
-            if let Some((point, dir)) = ride.race.course.spot(spot) {
-                let r = &mut *ride;
-                r.race.reset_to_start(&r.world, 0, point, dir);
-            }
-        }
-        None => {
-            if let (Some(new), Some(was)) = (ride.race.racers.first_mut(), old.racers.into_iter().next()) {
-                let piece = new.tracking.piece;
-                (new.board, new.anim, new.tricks) = (was.board, was.anim, was.tricks);
-                new.tracking = ssx3_ride::track::Tracking::start(&ride.race.course.pieces, piece, new.board.pos);
-            }
-            ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
-            ride.last = RaceEvents::default();
-            return true;
-        }
+    ride.race = race;
+    machine_reset_all(ride);
+    if let Some((point, dir)) = ride.race.course.spot(spot) {
+        let r = &mut *ride;
+        r.race.reset_to_start(&r.world, 0, point, dir);
     }
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
@@ -984,6 +997,75 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> 
     true
 }
 
+/// Racer `k`'s machine reset (`machine_reset`, `0x111890`): its effects
+/// reset as they next step ([`machine_resets`]).
+pub(crate) fn machine_reset(ride: &mut Ride, k: usize) {
+    if ride.machine_resets.len() <= k {
+        ride.machine_resets.resize(k + 1, 0);
+    }
+    ride.machine_resets[k] = ride.machine_resets[k].wrapping_add(1);
+}
+
+/// Every racer's machine reset (`rider_restart` for each).
+pub(crate) fn machine_reset_all(ride: &mut Ride) {
+    for k in 0..ride.race.racers.len() {
+        machine_reset(ride, k);
+    }
+}
+
+/// The racers whose machine reset since `seen` was last brought up to date
+/// here (an effect's own count of what it has seen).
+pub(crate) fn machine_resets(ride: &Ride, seen: &mut Vec<u32>) -> Vec<usize> {
+    let now = &ride.machine_resets;
+    let out = (0..now.len()).filter(|&k| seen.get(k).copied().unwrap_or(0) != now[k]).collect();
+    seen.clone_from(now);
+    out
+}
+
+/// The AI riders hidden for good at drawn frame `frames`
+/// (`riders_ai_hide` `0x12AB20`: `+0x884` cleared, `+0x888` the renderer's
+/// frame count + 4; `riders_actors_hide` `0x12AC48` likewise for the
+/// actors, which are the race's riders here): no longer drawn
+/// (`rider_visible`), they ride on until deleted.
+pub(crate) fn hide_ai(ride: &mut Ride, frames: u64) {
+    if ride.ai_hidden.is_none() && ride.race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_))) {
+        ride.ai_hidden = Some(frames + 4);
+    }
+}
+
+/// Whether hidden AI riders haven't settled (`riders_ai_hide_settled`
+/// `0x12ABD0`: `rider_hide_settled` `0x11C0E0`, `+0x888` below the frame
+/// count, asked of each).
+pub(crate) fn hiding(ride: &Ride, frames: u64) -> bool {
+    ride.ai_hidden.is_some_and(|f| frames <= f)
+}
+
+/// The AI riders deleted (`0x12B030`: `riders_ai_delete` `0x12AE38`;
+/// `0x12B000` the actors, the race's riders here): the players ride on as
+/// they are (`Race::delete_ai`), and the deleted riders' models taken down
+/// by `commands`.
+pub(crate) fn delete_ai(ride: &mut Ride, commands: &mut Commands) {
+    ride.ai_hidden = None;
+    let players = ride.race.racers.iter().take_while(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count();
+    if players == ride.race.racers.len() {
+        return;
+    }
+    ride.race.delete_ai();
+    ride.names.truncate(players);
+    ride.prev.truncate(players);
+    ride.prev_inputs.truncate(players);
+    ride.reseat.retain(|&k| k < players);
+    commands.queue(move |w: &mut bevy::ecs::world::World| {
+        let mut doomed: Vec<Entity> = w.query::<(Entity, &RacerIndex)>().iter(w).filter(|(_, i)| i.0 >= players).map(|(e, _)| e).collect();
+        doomed.extend(w.query::<(Entity, &BoardVisual)>().iter(w).filter(|(_, i)| i.0 >= players).map(|(e, _)| e));
+        for e in doomed {
+            if let Ok(e) = w.get_entity_mut(e) {
+                e.despawn();
+            }
+        }
+    });
+}
+
 /// An event's riders put away for free ride (state 10's start sequence,
 /// its phase 2, `0x234F58`: free ride's game mode selected, its AI count
 /// 0 written, the AI riders deleted, `0x12B030`, `0x12B000`): the player
@@ -996,6 +1078,7 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
         return false;
     }
     ride.challenge = None;
+    ride.ai_hidden = None;
     ride.race.racers.truncate(1);
     ride.names.truncate(1);
     // The race's generator is one: what the event drew stays drawn.
@@ -1014,6 +1097,7 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
     let mut race = ride.race.restarted(&ride.world, 0.0);
     race.rand = rand;
     ride.race = race;
+    machine_reset_all(ride);
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.last = RaceEvents::default();
@@ -1299,7 +1383,7 @@ fn mission_events(sc: &mut ssx3_ride::scripted::Scripts, race: &ssx3_ride::race:
     // The rail mode's object's `+0x24` (native 63): the spline's id,
     // index << 8 | location.
     let rail = you.board.rail.and_then(|g| world.rails.rails.get(g.rail)?.spline).map_or(-1, |(l, id)| (id << 8 | u32::from(l)) as i32);
-    sc.set_mission_rider(&MissionRider { predicates: rider_predicates(you), speed: native_speed(you.board.vel), touched, rail });
+    sc.set_mission_rider(&MissionRider { predicates: rider_predicates(you), speed: ssx3_ride::scripted::native_speed(you.board.vel), touched, rail });
 }
 
 /// `rider_predicate` (`0x122EE8`, the table at `0x457A30`): its 19 kinds
@@ -1387,10 +1471,6 @@ fn pilot_toward(input: &mut Input, targets: &mut Vec<u32>, touched: &[u32], b: &
 /// Native 59 (`0x302FE8`): the rider's velocity's length (the interface's
 /// `+0x14` vector, its w 0) × the game manager's `+0x14` (`[gp−0x848]`,
 /// set by `game_run` from gp−0x2F00: 1/60), so cm a tick.
-fn native_speed(vel: Vec3) -> f32 {
-    vel.length() * 0.016_666_668
-}
-
 #[allow(clippy::too_many_arguments)]
 fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>, mut replay: Option<ResMut<crate::game_replay::GameReplay>>, mut pilot_to: Local<Option<Vec<u32>>>) {
     let boost_was = boost_was.get(&race_epoch);
@@ -1617,6 +1697,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         let sample = Sample { time: ride.race.clock, s: r.progress, board: &r.board, input, events: Default::default(), world: &ride.world };
         let _ = writeln!(f, "{}", sample.csv());
     }
+    for &k in ev.reset.iter().chain(&ev.placed) {
+        machine_reset(ride, k);
+    }
     ride.last = ev;
     ride.last_input = input;
 }
@@ -1659,6 +1742,7 @@ fn pilot_input(p: &mut Brain, rand: &mut ssx3_ride::rand::Rand, race: &Race, k: 
 pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldScripts>) {
     // The riders placed again: their machines reset.
     ride.wp_restarts += 1;
+    machine_reset_all(ride);
     let mut rand = ride.race.rand;
     if let Some(s) = scripts {
         s.scripts.restart(&mut rand, &mut ride.world);

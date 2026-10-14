@@ -620,7 +620,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x300E48` | `native_collect` | read | Native 39: a collectable taken. |
 | `0x301018` | `native_mission` | read | Native 40: `wscript_mission_query`. |
 | `0x302C20` | `native_rider_is` | read | Native 50: the current rider's state by a mapped kind. |
-| `0x302FE8` | — | read | Native 59: the current rider's speed. |
+| `0x302FE8` | — | read | Native 59: the current rider's speed (its velocity's length, cm a tick), read live: a Boost's push earlier in the tick shows (ported 2026-10-14, `Scripts::tick`). |
 | `0x303220`, `0x3034D8` | — | skim | Natives 63 and 79: `rider_predicate` with their kinds. |
 | `0x122EE8` | `rider_predicate` | read | 19 questions about a rider by a jump table (`0x457A30`; above). |
 | `0x300670` | `native_respawn_at` | read | Native 64: `rider_respawn_at` at the instance's matrix. |

@@ -77,6 +77,11 @@ pub struct Scripts {
 /// velocity, the instances its last instance contact hit (its interface's
 /// `+0x1C`, `Rider+0x5B8`), whether a person rides it (`+0x4C`), and
 /// whether a Boost pushed it.
+/// Native 59's speed (`0x302FE8`): the velocity's length in cm a tick.
+pub fn native_speed(vel: Vec3) -> f32 {
+    vel.length() * 0.016_666_668
+}
+
 #[derive(Debug, Clone, Default)]
 struct BoostRider {
     vel: Vec3,
@@ -500,6 +505,18 @@ impl Scripts {
                 let riders = &mut self.boost_riders;
                 if let Some(rt) = self.runtimes.get_mut(&l) {
                     rt.tick_boost(id, serial, |b| boost_push(b, (l, id), riders));
+                }
+                // `boost_tick` pushes the rider's own velocity (its
+                // interface's `+0x14`), which native 59 reads, so a script
+                // later in the tick reads the scripts' rider pushed.
+                if let Some(k) = self.missions.as_ref().map(|ms| ms.rider)
+                    && let Some(r) = self.boost_riders.get(k)
+                    && r.pushed
+                {
+                    let speed = native_speed(r.vel);
+                    for rt in self.runtimes.values_mut() {
+                        rt.mission_rider.speed = speed;
+                    }
                 }
                 continue;
             }

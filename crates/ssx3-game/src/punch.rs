@@ -41,12 +41,19 @@ fn step(
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut found: Local<crate::mode::Fresh<std::collections::HashMap<Entity, [Option<Entity>; 2]>>>,
     poses: Res<crate::ribbon::TickPoses>,
+    mut seen: Local<Vec<u32>>,
 ) {
     let found = found.get(&race_epoch);
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
     if glows.0.len() != racers.len() {
         glows.0 = vec![Glow::default(); racers.len()];
+    }
+    // A machine reset turns it off (`fx_punch_glow_reset`: `+0xA0` 0).
+    for k in crate::ride::machine_resets(&ride, &mut seen) {
+        if let Some(g) = glows.0.get_mut(k) {
+            *g = Glow::default();
+        }
     }
     // Each racer's hands (handleft `C+0x8B0`, handright `C+0x8B8`) as last
     // drawn.

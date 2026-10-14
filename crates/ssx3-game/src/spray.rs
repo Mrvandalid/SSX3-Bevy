@@ -222,7 +222,7 @@ pub(crate) fn unit(b: Bone) -> Bone {
 /// segment the carve follows (`riders_tick` steps every wake first).
 #[allow(clippy::too_many_arguments)]
 fn step(
-    mut seen: Local<u32>,
+    (mut seen, mut resets_seen): (Local<u32>, Local<Vec<u32>>),
     ride: Option<Res<crate::ride::Ride>>,
     ribbons: Res<crate::ribbon::Ribbons>,
     mut trails: ResMut<crate::trail::Trails>,
@@ -297,23 +297,24 @@ fn step(
     if crate::fog::queries_restarted(Some(&ride), &mut seen) {
         riders.iter_mut().for_each(|(_, w)| w.restart());
     }
+    // A machine reset (`fx_spray_reset`): with `+0xAC4` as it runs, set at a
+    // cinematic's begin and still at its end, so the breath, chosen near
+    // then, stays chosen until the level of detail next changes.
+    let resets = crate::ride::machine_resets(&ride, &mut resets_seen);
     for (k, racer) in racers.iter().enumerate() {
+        if resets.contains(&k) {
+            let spray = &mut riders[k].0;
+            spray.reset(in_view.drawn(k).lod, crate::nis::driven(&ride, k).is_some() || spray.driven.is_some());
+        }
         let Some((board_bone, head, hips, body)) = posed[k] else { continue };
         let b = &racer.board;
         let (spray, weather) = &mut riders[k];
         let (emitters, next, _) = &mut attached[k];
         // A racer a cinematic drives (`crate::nis::actors_tick`): the actor
-        // step's velocity and its interface's ground; its begin's machine
-        // reset chose the emitters again with `+0xAC4` set (the breath on
-        // near), which stays chosen after its end until the level of detail
-        // changes.
+        // step's velocity and its interface's ground.
         let acting = ride.cine.acting.get(k).and_then(Option::as_ref);
         let driven = crate::nis::driven(&ride, k);
-        let was = spray.driven.is_some();
         spray.driven = driven.map(|i| ssx3_fx::spray::Driven { marks: i.marks(), ground: i.ground });
-        if driven.is_some() && !was {
-            spray.choose_again();
-        }
         let (velocity, normal) = driven.map_or((b.vel, b.normal), |i| (i.velocity, i.normal));
         *next = slot_bones.get(&k).map(|&bones| attached::Input { velocity, normal, bones, scale: Vec3::splat(b.size()) });
         // The puffs the rider's tick asked for (`0x111AA0`: its crashes,

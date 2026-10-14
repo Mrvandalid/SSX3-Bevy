@@ -312,7 +312,7 @@ fn step_press_holds(ride: Option<Res<crate::ride::Ride>>, mut holds: ResMut<Pres
 /// The riders' tick phase 11: each racer's wake (`fx_wake_step`), after
 /// its ground colour (phase 9, `crate::trail`), its air ribbon
 /// (`fx_air_streamer_step`) and its boost ribbons (`fx_boost_streamer_step`).
-pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::trail::Trails>>, holds: Res<PressHolds>, mut ribbons: ResMut<Ribbons>) {
+pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::trail::Trails>>, holds: Res<PressHolds>, mut ribbons: ResMut<Ribbons>, mut seen: Local<Vec<u32>>) {
     use ssx3_ride::camera::Mode;
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
@@ -322,6 +322,18 @@ pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<
         ribbons.boosts = racers.iter().map(|r| (BoostRibbons::new(r.board.human), boost::Input::default())).collect();
         ribbons.airs = racers.iter().map(|r| (AirRibbon::new(r.board.human), air_ribbon::Input::default())).collect();
         ribbons.ghosts = vec![Ghosts::default(); racers.len()];
+    }
+    // A machine reset (`machine_reset`): the wake (`fx_wake_reset`), the
+    // boost ribbons (`0x2E6368`), the trick glow (`fx_trick_glow_reset`)
+    // and the air ribbon (`0x2EF3C8`), a player's (`C+0x870` ≥ 0) or an AI
+    // rider's.
+    for k in crate::ride::machine_resets(&ride, &mut seen) {
+        let Some(r) = racers.get(k) else { continue };
+        let human = r.board.human;
+        ribbons.wakes[k] = Wake::new(human);
+        ribbons.boosts[k].0 = BoostRibbons::new(human);
+        ribbons.ghosts[k] = Ghosts::default();
+        ribbons.airs[k].0 = AirRibbon::new(human);
     }
     for (k, racer) in racers.iter().enumerate() {
         let b = &racer.board;

@@ -29,11 +29,17 @@ struct Angers(Vec<Anger>);
 /// (`crate::nis::Acting`) is the interface-driven one (`C+0xAC4`, set by
 /// `rider_reset_for_run`), its strength zeroed; the port races only (the
 /// event kind 0).
-fn step_anger(ride: Option<Res<crate::ride::Ride>>, mut angers: ResMut<Angers>) {
+fn step_anger(ride: Option<Res<crate::ride::Ride>>, mut angers: ResMut<Angers>, mut seen: Local<Vec<u32>>) {
     let Some(ride) = ride else { return };
     let race = &ride.race;
     if angers.0.len() != race.racers.len() {
         angers.0 = vec![Anger::default(); race.racers.len()];
+    }
+    // A machine reset zeroes it (`fx_anger_reset`).
+    for k in crate::ride::machine_resets(&ride, &mut seen) {
+        if let Some(a) = angers.0.get_mut(k) {
+            *a = Anger::default();
+        }
     }
     let two = ride.second.is_some() && race.racers.len() > 1;
     for (k, (anger, racer)) in angers.0.iter_mut().zip(&race.racers).enumerate() {

@@ -37,11 +37,18 @@ pub struct SparksStep;
 struct RiderSparks(Vec<Sparks>);
 
 /// The riders' tick phase 11's sparks step (`fx_sparks_step`).
-fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::Trails>, mut sparks: ResMut<RiderSparks>, mut clock: ResMut<crate::rand_clock::RandClock>, poses: Res<crate::ribbon::TickPoses>, riders: Query<(&RacerIndex, &BoardPose, &GlobalTransform), With<Rider>>) {
+#[allow(clippy::too_many_arguments)]
+fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::Trails>, mut sparks: ResMut<RiderSparks>, mut clock: ResMut<crate::rand_clock::RandClock>, poses: Res<crate::ribbon::TickPoses>, riders: Query<(&RacerIndex, &BoardPose, &GlobalTransform), With<Rider>>, mut seen: Local<Vec<u32>>) {
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
     if sparks.0.len() != racers.len() {
         sparks.0 = (0..racers.len()).map(|_| Sparks::new(&mut clock.0)).collect();
+    }
+    // A machine reset (`fx_sparks_reset`).
+    for k in crate::ride::machine_resets(&ride, &mut seen) {
+        if let Some(s) = sparks.0.get_mut(k) {
+            s.reset();
+        }
     }
     // Each racer's board bone (`board_childg`) as last drawn (a racer a cinematic drives).
     let mut boards = vec![None; racers.len()];

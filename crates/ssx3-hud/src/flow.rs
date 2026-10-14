@@ -98,6 +98,24 @@ pub enum Event {
     /// The transport map's Yes (`map_event`, its last call):
     /// `music_set_next_event` (`0x28F280`) with the chosen entry's event.
     MusicNextEvent(u8),
+    /// The riders' placement begun by hiding the AI riders and the actors
+    /// for good (`riders_ai_hide` `0x12AB20`, `riders_actors_hide`
+    /// `0x12AC48`: each shown rider's `+0x884` cleared, `+0x888` the
+    /// renderer's frame count + 4): the side sequence's begin, state 1's
+    /// phase 1 for a solo placement. [`Status::hiding`] until they settle.
+    RidersHide,
+    /// State 1's phase 3 for a solo placement, the hidden riders settled:
+    /// the AI riders and the actors deleted (`0x12B030`, `0x12B000`).
+    RidersDelete,
+    /// The side sequence's phase 2, the hidden riders settled: the game
+    /// mode selected (free ride's after the transport), the AI count and
+    /// characters written and the riders placed (`0x12B030`, `0x12B000`
+    /// deleting the AI riders and actors, `0x128958` making the count's).
+    SidePlace,
+    /// State 14's enter with parameter 1–3 (the transport's): the player's
+    /// rider restarted (`rider_restart`, `0x11D390`) between its flight's
+    /// readying and its start.
+    PlayerRestart,
     /// `nis_queue_transport` (`0x27A588`)'s last call:
     /// `music_game_event(20, 1)` (`0x28E5E8`), back to the mountain.
     MusicToMountain,
@@ -193,6 +211,11 @@ pub struct Status {
     pub heats_flag: bool,
     /// A replay plays (the GameModule's `Replay` in state 1–9).
     pub replay: bool,
+    /// Riders hidden ([`Event::RidersHide`]) not yet settled: the
+    /// renderer's frame count not past the hide's + 4
+    /// (`riders_ai_hide_settled` `0x12ABD0`, `riders_actors_hide_settled`
+    /// `0x12ACF8`, each rider's `rider_hide_settled` `0x11C0E0`).
+    pub hiding: bool,
 }
 
 /// The script engine's cinematics as the race's states call on them
@@ -396,6 +419,10 @@ struct Side {
     phase: u8,
     ticks: i32,
     intro: bool,
+    /// The riders hidden at the begin, placed at phase 2 (an event change:
+    /// [`Event::RidersHide`], [`Event::SidePlace`]); not at the load, which
+    /// sets the race up with its riders itself.
+    hide: bool,
 }
 
 /// The back country's events (14–16).
@@ -701,7 +728,7 @@ impl Flow {
             // it is done (`gamemodule_side_state_done`), the 180 ticks
             // a back-country intro waits among them (the port's load
             // takes no ticks: `docs/deviations.md`).
-            self.side_begin(nis);
+            self.side_begin(nis, false);
             for _ in 0..240 {
                 if self.side_done() {
                     break;
@@ -762,7 +789,7 @@ impl Flow {
         }
         // A requested side state begins, and a side state ticks each step.
         if std::mem::take(&mut self.side_requested) {
-            self.side_begin(nis);
+            self.side_begin(nis, true);
         }
         if self.side.is_some() {
             self.side_tick(race, nis);
@@ -788,7 +815,7 @@ impl Flow {
     /// begun; in World Circuit the back country's player event's intro
     /// (`player_event_new`, unread: taken as none), else Quick Play's intro
     /// queued (`0x27A820(0)`); phase 0.
-    fn side_begin(&mut self, nis: &mut dyn Cinematics) {
+    fn side_begin(&mut self, nis: &mut dyn Cinematics, hide: bool) {
         nis.stop(0);
         let event = self.current_event();
         let mut intro = false;
@@ -801,7 +828,10 @@ impl Flow {
             self.events.push(Event::BackCountryIntro);
         }
         self.start_intro = intro;
-        self.side = Some(Side { intro, ..Side::default() });
+        self.side = Some(Side { intro, hide, ..Side::default() });
+        if hide {
+            self.events.push(Event::RidersHide);
+        }
     }
 
     /// `gamestate_start_side_tick` (`0x234F58`), by its phase: 0 once the
@@ -849,7 +879,13 @@ impl Flow {
                     side.phase = 2;
                 }
             }
-            2 => side.phase = 3,
+            // `riders_ai_hide_settled`, `riders_actors_hide_settled`.
+            2 if !race.hiding => {
+                if side.hide {
+                    self.events.push(Event::SidePlace);
+                }
+                side.phase = 3;
+            }
             3 => side.phase = 4,
             4 if !side.intro || side.ticks >= 180 => side.phase = 5,
             _ => {}
@@ -1045,9 +1081,8 @@ impl Flow {
             // lodge's cinematics (0x16 with flags 3, 0x17 with 1) on channel
             // 1, readies and plays them (`nis_play(1, 1, 0)`); 1–3 the
             // transport's (0xB with flags 3, not for 1), readied, the
-            // player's `rider_restart` (not in the port: the player's rider
-            // stays where it is under the map), played (`nis_play(1, param
-            // == 2, 0)`).
+            // player's `rider_restart`, played (`nis_play(1, param == 2,
+            // 0)`).
             14 => {
                 self.events.push(Event::MissionAbort);
                 self.target = NO_EVENT;
@@ -1072,6 +1107,7 @@ impl Flow {
                             nis.queue(1, 0xB, 3);
                         }
                         nis.prepare(1);
+                        self.events.push(Event::PlayerRestart);
                         nis.start(1, param == 2, false);
                     }
                     _ => {}
@@ -1163,6 +1199,14 @@ impl Flow {
         }
     }
 
+    /// State 1's solo placement (`gamestate_setup_tick` phase 1): free
+    /// ride (kind 4), and the Time and Points Challenges (kind 5 but type
+    /// 4, kind 6 but type 5: not the rival ones).
+    fn solo_placement(&self) -> bool {
+        let info = &self.overlays.info;
+        info.kind == 4 || (info.kind == 5 && info.event_type != 4) || (info.kind == 6 && info.event_type != 5)
+    }
+
     fn state_tick(&mut self, race: &Status, nis: &mut dyn Cinematics) {
         match self.state {
             // `gamestate_start_tick` (`0x2356D0`): once the flight that was
@@ -1203,7 +1247,13 @@ impl Flow {
                             self.phase = 1;
                         }
                     }
-                    1 | 2 => self.phase += 1,
+                    1 => {
+                        if self.solo_placement() {
+                            self.events.push(Event::RidersHide);
+                        }
+                        self.phase = 2;
+                    }
+                    2 => self.phase = 3,
                     _ => {
                         if nis.status(1) != 0 {
                             return;
@@ -1216,6 +1266,14 @@ impl Flow {
                         }
                         if nis.status(0) != 0 && nis.situation(0, 0) != 5 {
                             return;
+                        }
+                        // A solo placement waits for its hidden riders to
+                        // settle, then deletes them.
+                        if self.solo_placement() {
+                            if race.hiding {
+                                return;
+                            }
+                            self.events.push(Event::RidersDelete);
                         }
                         self.phase = 4;
                         self.request = Some((self.next, self.next_param));
@@ -1930,7 +1988,7 @@ mod tests {
         // Its last call: the music back to the mountain.
         // The transport stops any mission (03da1a6), then the music goes back
         // to the mountain.
-        assert_eq!(f.events, [Event::MissionAbort, Event::MusicToMountain]);
+        assert_eq!(f.events, [Event::MissionAbort, Event::PlayerRestart, Event::MusicToMountain]);
         f.events.clear();
         f.step(&race, &mut nis);
         assert_eq!(f.events, [Event::StreamEvent(0)]);
@@ -1943,8 +2001,11 @@ mod tests {
         // (State 11's enter clears World Circuit's new-career flags.)
         assert_eq!(f.events, [Event::CareerNewClear, Event::EventReady(0)]);
         f.events.clear();
+        // The start sequence's begin hides the race's AI riders for good.
         f.step(&race, &mut nis);
-        assert!(f.events.is_empty() && !f.side_done());
+        assert!(f.events == [Event::RidersHide] && !f.side_done());
+        f.events.clear();
+        race.hiding = true;
         race.event_in = true;
         f.step(&race, &mut nis);
         assert_eq!(f.events, [Event::StreamArrival]);
@@ -1954,10 +2015,18 @@ mod tests {
         assert_eq!(f.events, [Event::LoadEvent]);
         assert!(!nis.flying);
         race.relocating = false;
+        // Its placement waits for the hidden riders to settle.
+        for _ in 0..4 {
+            f.step(&race, &mut nis);
+        }
+        assert!(!f.side_done() && !f.events.contains(&Event::SidePlace), "{:?}", f.events);
+        f.events.clear();
+        race.hiding = false;
         for _ in 0..4 {
             f.step(&race, &mut nis);
         }
         assert!(f.side_done());
+        assert_eq!(f.events, [Event::SidePlace]);
         // The change's restart: state 10, its scripts reset, then free ride
         // on Snow Jam (state 4) once channel 1 is idle.
         f.events.clear();
@@ -2165,8 +2234,8 @@ mod tests {
         // State 14 waits for the transport's flight (none without the
         // cinematics) to stream Snow Jam in; the map's choice tells the
         // music the next event (Snow Jam, 0) and the departure leaves the
-        // event's music for the mountain's.
-        assert_eq!(f.events, [Event::MusicNextEvent(0), Event::MissionAbort, Event::MusicToMountain]);
+        // event's music for the mountain's; the player restarted as it enters.
+        assert_eq!(f.events, [Event::MusicNextEvent(0), Event::MissionAbort, Event::PlayerRestart, Event::MusicToMountain]);
         assert_eq!((f.state, f.param, f.phase, f.target), (14, 1, 2, 0));
         assert!(!f.overlays.paused() && !f.overlays.showing(0x21) && !f.overlays.showing(3));
     }
