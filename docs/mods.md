@@ -73,6 +73,7 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `fine-terrain` | `detail` | 1, 2, 4, 8 (× the game's grid steps; 1 is the game's grids) | 4 |
 | `fine-terrain` | `fade` | 50–400 m, by 25 in the overlay | 100 |
 | `hd-textures` | `pack` | the pack's folder, a text (the overlay shows it; the file sets it): relative to the working directory, else beside `extracted/` | `ssx3-hd-textures` |
+| `hd-textures` | `use_pack` | a switch: use the HD pack's textures; off uses only your own ([overrides](#overrides-your-own-textures)), the PS2's elsewhere | on |
 | `hd-textures` | `overrides` | the player's own textures' folder, a text like `pack` ([below](#overrides-your-own-textures)) | `textures-override` |
 | `hd-textures` | `ambiguous` | a switch: also use the best DDS of an ambiguous match | on |
 | `hd-textures` | `snow` | a switch: use the pack's snow (its category Snow; [below](#snow)) | on |

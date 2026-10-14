@@ -232,7 +232,9 @@ struct Hd {
     pack: Option<(PathBuf, Option<Arc<Mapping>>)>,
     /// The player's overrides' folder and its files.
     overrides: Option<(PathBuf, Arc<Overrides>)>,
-    /// The options `ambiguous` and `snow` (the entries they leave out).
+    /// The options `use_pack`, `ambiguous` and `snow` (the entries they
+    /// leave out).
+    use_pack: bool,
     ambiguous: bool,
     snow: bool,
     budget: u64,
@@ -317,6 +319,7 @@ fn track(args: Res<crate::Args>, mut hd: ResMut<Hd>, mut touched: ResMut<Touched
     }
     let o = &args.mod_options;
     hd.budget = (o.get(Mod::HdTextures, "budget") as u64) << 20;
+    let use_pack = o.get(Mod::HdTextures, "use_pack") != 0.0;
     let ambiguous = o.get(Mod::HdTextures, "ambiguous") != 0.0;
     let snow = o.get(Mod::HdTextures, "snow") != 0.0;
     let dir = folder(o.text(Mod::HdTextures, "pack"), Some(hd_textures::MAPPING));
@@ -343,10 +346,11 @@ fn track(args: Res<crate::Args>, mut hd: ResMut<Hd>, mut touched: ResMut<Touched
         };
         hd.pack = Some((dir, mapping));
     }
-    // The ambiguous matches or the snow switched off: theirs back to the PS2's.
-    if (ambiguous, snow) != (hd.ambiguous, hd.snow) {
-        (hd.ambiguous, hd.snow) = (ambiguous, snow);
-        for (id, s) in hd.slots.iter_mut().filter(|(_, s)| !s.entry.used(ambiguous, snow)) {
+    // The pack, the ambiguous matches or the snow switched off: theirs back
+    // to the PS2's.
+    if (use_pack, ambiguous, snow) != (hd.use_pack, hd.ambiguous, hd.snow) {
+        (hd.use_pack, hd.ambiguous, hd.snow) = (use_pack, ambiguous, snow);
+        for (id, s) in hd.slots.iter_mut().filter(|(_, s)| !s.entry.used(use_pack, ambiguous, snow)) {
             if let State::Hd { bytes, .. } = s.state {
                 hd.resident -= bytes;
                 let _ = images.insert(*id, s.ps2.clone());
@@ -515,7 +519,7 @@ fn load(mut hd: ResMut<Hd>, mut touched: ResMut<Touched>, mut images: ResMut<Ass
     let Some((dir, _)) = hd.pack.clone() else { return };
     let bc = formats.is_some_and(|f| f.0.contains(CompressedImageFormats::BC));
     let frame = hd.frame;
-    let (ambiguous, snow) = (hd.ambiguous, hd.snow);
+    let (use_pack, ambiguous, snow) = (hd.use_pack, hd.ambiguous, hd.snow);
     // Finished images, and new ones to make while there's room.
     let mut in_flight = 0;
     for s in hd.slots.values_mut() {
@@ -538,7 +542,7 @@ fn load(mut hd: ResMut<Hd>, mut touched: ResMut<Touched>, mut images: ResMut<Ass
     let mut wanted: Vec<(u64, AssetId<Image>)> = hd
         .slots
         .iter()
-        .filter(|(_, s)| s.entry.used(ambiguous, snow) && (s.always || s.seen + SEEN_FOR >= frame && s.seen > 0))
+        .filter(|(_, s)| s.entry.used(use_pack, ambiguous, snow) && (s.always || s.seen + SEEN_FOR >= frame && s.seen > 0))
         .filter(|(_, s)| match s.state {
             State::Idle => true,
             State::Waiting(until) => frame >= until,

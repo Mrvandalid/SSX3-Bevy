@@ -31,7 +31,7 @@ use crate::{ModOption, OptionKind};
 
 /// The mod's options: the pack's folder, whether ambiguous matches are
 /// used, and the memory the HD images may take.
-pub const OPTIONS: [ModOption; 5] = [
+pub const OPTIONS: [ModOption; 6] = [
     ModOption {
         key: "pack",
         label: "Pack folder",
@@ -47,6 +47,14 @@ pub const OPTIONS: [ModOption; 5] = [
         unit: "",
         kind: OptionKind::Text { default: "textures-override" },
         default: 0.0,
+    },
+    ModOption {
+        key: "use_pack",
+        label: "The pack",
+        about: "Use the HD pack's textures. Off uses only your own (the overrides folder), the PS2's elsewhere.",
+        unit: "",
+        kind: OptionKind::Switch,
+        default: 1.0,
     },
     ModOption {
         key: "ambiguous",
@@ -95,17 +103,21 @@ pub struct Entry {
     /// The pack files it under Snow (`textures/<pack>/Snow/…`), which the
     /// option `snow` may leave out.
     pub snow: bool,
+    /// The player's own (an override), which the option `pack` doesn't
+    /// leave out.
+    pub own: bool,
 }
 
 impl Entry {
     /// An entry of the player's own (an override): as it is.
     pub fn own(file: String) -> Entry {
-        Entry { dds: file, gain: 1, ps2_alpha: false, score: 0.0, ambiguous: false, snow: false }
+        Entry { dds: file, gain: 1, ps2_alpha: false, score: 0.0, ambiguous: false, snow: false, own: true }
     }
 
-    /// Whether it's used with the options `ambiguous` and `snow`.
-    pub fn used(&self, ambiguous: bool, snow: bool) -> bool {
-        (ambiguous || !self.ambiguous) && (snow || !self.snow)
+    /// Whether it's used with the options `use_pack`, `ambiguous` and
+    /// `snow`: the player's own always, the pack's as they say.
+    pub fn used(&self, pack: bool, ambiguous: bool, snow: bool) -> bool {
+        self.own || pack && (ambiguous || !self.ambiguous) && (snow || !self.snow)
     }
 }
 
@@ -154,7 +166,7 @@ impl Mapping {
             let ps2_alpha = t.get("ps2_alpha").and_then(toml::Value::as_bool).unwrap_or(false);
             let score = t.get("score").and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64))).unwrap_or(0.0) as f32;
             let snow = dds.to_ascii_lowercase().split('/').rev().nth(1) == Some("snow");
-            entries.insert(key.clone(), Entry { dds: dds.to_string(), gain, ps2_alpha, score, ambiguous: ambiguous.contains(dds), snow });
+            entries.insert(key.clone(), Entry { dds: dds.to_string(), gain, ps2_alpha, score, ambiguous: ambiguous.contains(dds), snow, own: false });
         }
         Ok(Mapping { entries })
     }
@@ -627,7 +639,7 @@ mod tests {
     }
 
     fn entry(gain: u8, ps2_alpha: bool) -> Entry {
-        Entry { dds: "a.dds".into(), gain, ps2_alpha, score: 0.01, ambiguous: false, snow: false }
+        Entry { dds: "a.dds".into(), gain, ps2_alpha, score: 0.01, ambiguous: false, snow: false, own: false }
     }
 
     #[test]
@@ -711,7 +723,9 @@ mod tests {
         assert!(m.get("data/worlds/bam.big/data/worlds/bam.ssb#tex/5", false).is_none());
         let w = m.get("data/worlds/bam.big/data/worlds/bam.ssb#tex/5", true).unwrap();
         assert!(w.ambiguous && w.snow && !a.snow);
-        assert!(w.used(true, true) && !w.used(false, true) && !w.used(true, false) && a.used(false, false));
+        assert!(w.used(true, true, true) && !w.used(true, false, true) && !w.used(true, true, false) && a.used(true, false, false));
+        // Without the pack only the player's own.
+        assert!(!w.used(false, true, true) && !a.used(false, true, true) && Entry::own("x.png".into()).used(false, false, false));
         assert!(Mapping::parse("version = 2\n[textures]\n", None).is_err());
     }
 
