@@ -42,6 +42,7 @@ pub struct MoviePlugin;
 impl Plugin for MoviePlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<MovieSource>();
+        app.add_systems(PostUpdate, crate::nis::movie_drawn);
     }
 }
 
@@ -222,9 +223,17 @@ pub struct Movie {
     eof: bool,
     /// The frame taken and waiting to be shown (`+0x0C`), none at the end.
     next: Option<Arc<Frame>>,
-    /// The frames taken (the AV stream's `+0x44`) and the video's rate.
+    /// The pictures the codec has decoded (its `+0x24`), the count the due
+    /// test reads (the AV stream's `+0x44`: 0 from `av_stream_init`, the
+    /// codec's count copied only by `av_stream_next_frame`, so the first
+    /// picture, which `av_stream_start` decodes, isn't counted until then)
+    /// and the video's rate.
     taken: u32,
+    count: u32,
     rate: f32,
+    /// A frame uploaded waits for the draw (the player's `+0x40`, cleared
+    /// by `movie_player_draw` `0x253368`): no other is taken until then.
+    held: bool,
     /// The clock's start (`+0x4C`), the audio's last position (`+0x50`) and
     /// the smoothed drift (`+0x58`), in milliseconds.
     start_ms: i64,
@@ -259,7 +268,9 @@ impl Movie {
             eof: false,
             next: None,
             taken: 0,
+            count: 0,
             rate: 25.0,
+            held: false,
             start_ms: now_ms,
             last_audio: 0,
             drift: 0,
@@ -339,16 +350,22 @@ impl Movie {
         clock
     }
 
-    /// `movie_player_tick`: when a frame is due, the one waiting is shown
-    /// and the next taken; with none left the movie has ended. False once
-    /// it has.
+    /// `movie_player_tick` (`0x253410`): unless a frame waits for the draw,
+    /// when one is due (`av_stream_frame_due` `0x3AE2D0`: the stream's
+    /// count + 1 at most the position) the one taken is uploaded, waits for
+    /// the draw, and the next is taken; with none left the movie has ended.
+    /// False once it has.
     pub fn tick(&mut self, now_ms: i64, images: &mut Assets<Image>) -> bool {
         if self.ended {
             return false;
         }
+        if self.held {
+            return true;
+        }
         let clock = self.clock_ms(now_ms);
         let due = (clock + LEAD_MS) as f32 * 0.001 * self.rate;
-        if self.taken as f32 + 1.0 <= due {
+        if self.count as f32 + 1.0 <= due {
+            self.held = true;
             if let Some(f) = self.next.take() {
                 // RGB32 from the IPU's colour conversion (the decoder asks
                 // Sony's library for RGB32 pictures, `rcmp_get_picture` →
@@ -370,11 +387,18 @@ impl Movie {
             while self.next.is_some() && self.taken < wanted {
                 self.next = self.take_frame();
             }
+            self.count = self.taken;
         }
         if self.next.is_none() {
             self.ended = true;
         }
         !self.ended
+    }
+
+    /// `movie_player_draw` (`0x253368`): the frame uploaded shown, which
+    /// lets the tick take the next (`+0x40` cleared). Once a drawn frame.
+    pub fn drawn(&mut self) {
+        self.held = false;
     }
 
     /// The picture in the UI's draw order, `before` items drawn under it

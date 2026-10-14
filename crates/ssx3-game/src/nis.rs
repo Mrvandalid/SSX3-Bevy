@@ -667,6 +667,14 @@ impl NisMovie {
     }
 }
 
+/// Once a drawn frame: the cinematic's movie's draw (`nis_video_draw` →
+/// `movie_player_draw`), the frame it took shown.
+pub fn movie_drawn(state: Option<ResMut<NisMovie>>) {
+    if let Some(m) = state.and_then(|s| s.into_inner().movie.as_mut()) {
+        m.drawn();
+    }
+}
+
 /// Each race tick after the script engine's (`scriptengine_tick`'s
 /// `0x2837C8`, after the sequences): the video player's calls, then the
 /// movie's `movie_player_tick` while it plays unpaused, its end told to the

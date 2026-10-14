@@ -166,7 +166,8 @@ What [sound.md](sound.md) (*The library's voices*, *The output*, *The sequencer*
 | `0x3B5578`, `0x3B55B0` | `snd_event_add`, `snd_event_remove` | read | The event callbacks (`0x50A4B0`, count `0x50A461`), told of each region added or removed (`sound_driver_event`). |
 | `0x3B5670`, `0x3B56B8` | `snd_spu_window`, `snd_spu_largest_free` | read | The SPU allocation window in 64-byte units (from at least 0x5040, to at most 2 MB, −1 for either default; −8 outside); the largest free gap and its address. |
 | `0x3B56F0`, `0x3B5720`, `0x3B5790`, `0x3B57B0`, `0x3B59E8` | `snd_mem_clamp`, `snd_mem_init`, `snd_mem_shutdown`, `snd_mem_alloc`, `snd_mem_free` | read | The library's EE memory in the buffer the game gives it: first fit, 16-byte rounded, records of 8 bytes growing down from the buffer's end. |
-| `0x3B5AB0` | `snd_latency_ms` | read | The driver's latency (`0x3C4D30`) when started, else 0 (`av_stream_clock_ms`). |
+| `0x3C4D30` | `snd_driver_latency_zero` | read | Returns 0 (`jr ra` with v0 = 0; read 2026-10-14), so the movies' clock takes no latency. |
+| `0x3B5AB0` | `snd_latency_ms` | read | The driver's latency (`0x3C4D30`, always 0) when started, else 0 (`av_stream_clock_ms`). |
 | `0x3B5AE8` | `snd_region_events` | read | A region's recorded events each sent to every event callback with the kind (0 added, 2 removed, 3 a stream's buffer). |
 | `0x3B5BE8` | `snd_bank_add` | read | [audio-2.md](audio-2.md): a bank slot; its sample data copied to SPU memory in 4 KB DMA pieces (two parts, memory kinds 0x100 and 8); each patch's regions relocated (`snd_patch_fixup`); 7, or 8 with no sample data, −6 without room. Installs `snd_bank_remove` as the bank hook. |
 | `0x3B5E50` | `snd_bank_remove` | read | A bank (or all for −1): −8 unless loaded and idle; every voice playing from it stopped, each region's removal event, its SPU memory freed. |

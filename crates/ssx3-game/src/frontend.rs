@@ -769,6 +769,10 @@ fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mu
     if let (Some(v), Some(before)) = (&fe.video, out.movie) {
         v.order(&mut commands, before);
     }
+    // The players' draws (`movie_player_draw`): the frame each took shown.
+    for m in fe.boot.playing.iter_mut().chain(fe.video.iter_mut()) {
+        m.drawn();
+    }
     fe.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials);
 }
 
