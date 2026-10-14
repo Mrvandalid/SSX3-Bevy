@@ -306,16 +306,18 @@ pub(crate) fn race_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str,
 /// rider's pose puts it.
 #[allow(clippy::too_many_arguments)]
 fn spawn_board(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<crate::gs::RiderMaterial>, images: &mut Assets<Image>, extracted: &std::path::Path, k: usize, rider: &str, worn: Option<&[i16]>) {
-    let pieces = crate::rider::board(meshes, materials, images, extracted, rider, worn).unwrap_or_else(|e| {
+    let pieces = crate::rider::board_leveled(meshes, materials, images, extracted, rider, worn).unwrap_or_else(|e| {
         warn!("board for {rider}: {e}");
         Vec::new()
     });
-    let lit = crate::rider::RiderMaterials(pieces.iter().map(|(_, m)| m.clone()).collect());
+    let lit = crate::rider::RiderMaterials(pieces.iter().map(|(_, m, _)| m.clone()).collect());
     let shadow = crate::shadow::BoardShadow(crate::rider::board_shadow(extracted, rider, worn));
     commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k), lit, shadow, crate::rider_light::BoardOf(k))).with_children(|c| {
-        for (mesh, material) in pieces {
-            // The meshes are in the board part's model space (cm), skinned by `BoardPose::board_matrix`.
-            c.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
+        for (mesh, material, level) in pieces {
+            // The meshes are in the board part's model space (cm), skinned by `BoardPose::board_matrix`,
+            // at the rider's level of detail (`crate::in_view`).
+            let shown = if level == 0 { Visibility::Inherited } else { Visibility::Hidden };
+            c.spawn((Mesh3d(mesh), MeshMaterial3d(material), crate::rider::BoardLevel(level), shown));
         }
     });
 }

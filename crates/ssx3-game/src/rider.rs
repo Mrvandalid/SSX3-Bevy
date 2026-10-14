@@ -1212,6 +1212,9 @@ pub fn draw_skeleton(riders: Query<(&Rider, &BoardPose, &GlobalTransform)>, pare
 /// Meshes with their materials, ready to spawn as children.
 pub type Pieces = Vec<(Handle<Mesh>, Handle<RiderMaterial>)>;
 
+/// [`Pieces`] each with its level of detail.
+pub type LeveledPieces = Vec<(Handle<Mesh>, Handle<RiderMaterial>, u8)>;
+
 /// The materials a rider's model or board is drawn with, which take its
 /// light set each frame (`crate::rider_light`).
 #[derive(Component)]
@@ -1221,15 +1224,36 @@ pub struct RiderMaterials(pub Vec<Handle<RiderMaterial>>);
 /// items' files: the bindings, `board_BindingsA`…`P`, and the deck,
 /// `board_BoardFlexA`…`P`), as [`Outfit::pick`] picks them.
 fn board_models(char_dir: &Path, look: &Outfit) -> Result<Vec<mpf::Model>, String> {
+    Ok(board_levels(char_dir, look)?.into_iter().filter(|(level, _)| *level == 0).map(|(_, m)| m).collect())
+}
+
+/// [`board_models`] at each level of detail: the highest (0) as picked, the
+/// middle and lowest (`…_M`, `…_L`) the worn items name in the same file, a
+/// file with none of its own at a level keeping its highest there (as the
+/// body's parts, [`fixed_parts`]).
+fn board_levels(char_dir: &Path, look: &Outfit) -> Result<Vec<(u8, mpf::Model)>, String> {
     let mut out = Vec::new();
     for file in &look.board {
         let path = part_path(char_dir, file).ok_or(format!("{file} not on disc"))?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        out.extend(look.pick(models));
+        let names: Vec<&[String; 4]> = look.slots.iter().filter(|(f, _)| f == file).map(|(_, n)| n).collect();
+        let at = |level: usize| names.iter().find_map(|n| models.iter().find(|m| !n[level].is_empty() && m.name == n[level])).cloned();
+        let (middle, low) = (at(1), at(2));
+        let Some(high) = look.pick(models) else { continue };
+        out.push((1, middle.unwrap_or_else(|| high.clone())));
+        out.push((2, low.unwrap_or_else(|| high.clone())));
+        out.push((0, high));
     }
+    out.sort_by_key(|(level, _)| *level);
     Ok(out)
 }
+
+/// A board's mesh at a level of detail, drawn at its rider's
+/// (`crate::in_view`): the board is a part of the game's model, which
+/// `rider_draw` draws at one level.
+#[derive(Component, Clone, Copy)]
+pub struct BoardLevel(pub u8);
 
 /// A rider's board: the worn board items' deck and bindings (a new
 /// career's `board_BoardFlexA` and `board_BindingsA`; the skateboard's,
@@ -1245,6 +1269,18 @@ pub fn board(
     rider: &str,
     worn: Option<&[i16]>,
 ) -> Result<Pieces, String> {
+    Ok(board_leveled(meshes, materials, images, extracted, rider, worn)?.into_iter().filter(|(_, _, level)| *level == 0).map(|(m, mat, _)| (m, mat)).collect())
+}
+
+/// [`board`] at every level of detail, each piece with its level.
+pub fn board_leveled(
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<RiderMaterial>,
+    images: &mut Assets<Image>,
+    extracted: &Path,
+    rider: &str,
+    worn: Option<&[i16]>,
+) -> Result<LeveledPieces, String> {
     let char_dir = extracted.join("DATA/CHAR");
     // Opaque: the board graphic's alpha (0–99 of 255, mean 13 on Zoe's) isn't
     // transparency; with `board_enviro.ssh` beside it, probably a reflection mask.
@@ -1253,7 +1289,7 @@ pub fn board(
     let textures = TextureFiles::load(&look.textures);
     let mut slots: std::collections::HashMap<String, Handle<RiderMaterial>> = Default::default();
     let mut out = Vec::new();
-    for model in board_models(&char_dir, &look)? {
+    for (level, model) in board_levels(&char_dir, &look)? {
         for m in &model.meshes {
             let slot = model.materials.get(m.material).cloned().unwrap_or_default();
             let material = slots
@@ -1268,7 +1304,7 @@ pub fn board(
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
             mesh.insert_indices(Indices::U32(m.indices.clone()));
-            out.push((meshes.add(mesh), material));
+            out.push((meshes.add(mesh), material, level));
         }
     }
     Ok(out)

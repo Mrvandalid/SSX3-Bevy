@@ -99,7 +99,7 @@ pub struct SplitDraw {
 /// Each of two views' cameras keeps only the meshes its view draws
 /// ([`SplitDraw`]): the instances its lists and occluders keep, the riders
 /// in its view at its level of detail (their boards with them).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn each_view(
     split: Res<SplitDraw>,
     mut main: Query<(&Camera, &mut bevy::camera::visibility::VisibleEntities), (crate::views::MainView, Without<crate::inspect::InspectCam>)>,
@@ -108,6 +108,7 @@ fn each_view(
     parts: Query<(Entity, &crate::rider::RiderLevel)>,
     racers: Query<&RacerIndex>,
     boards: Query<(&BoardOf, &Children)>,
+    board_levels: Query<&crate::rider::BoardLevel>,
 ) {
     if !split.on {
         return;
@@ -126,9 +127,8 @@ fn each_view(
             }
         }
         for (of, cs) in &boards {
-            if !shown(of.0) {
-                drop.extend(cs.iter());
-            }
+            let lod = split.lods[v].get(of.0).copied();
+            drop.extend(cs.iter().filter(|&c| !shown(of.0) || board_levels.get(c).is_ok_and(|l| Some(l.0) != lod)));
         }
         if drop.is_empty() {
             continue;
@@ -268,6 +268,10 @@ fn visible(ride: &crate::ride::Ride, v: &View, occluders: &Occluders, hips: &[Op
 /// A rider's part at a level of detail and its visibility.
 type LevelParts = (&'static crate::rider::RiderLevel, &'static mut Visibility);
 
+/// A board's mesh at a level of detail, its board and its visibility.
+type BoardParts = (&'static ChildOf, &'static crate::rider::BoardLevel, &'static mut Visibility);
+type BoardPartsOnly = (Without<RacerIndex>, Without<BoardOf>, Without<crate::rider::RiderLevel>);
+
 #[allow(clippy::too_many_arguments)]
 fn decide(
     ride: Option<Res<crate::ride::Ride>>,
@@ -278,7 +282,7 @@ fn decide(
     mut last_race: Local<crate::mode::Fresh<Option<View>>>,
     mut in_view: ResMut<InView>,
     mut models: Query<(&RacerIndex, &mut Visibility), Without<BoardOf>>,
-    mut boards: Query<(&BoardOf, &mut Visibility)>,
+    (mut boards, mut board_levels): (Query<(&BoardOf, &mut Visibility)>, Query<BoardParts, BoardPartsOnly>),
     mut levels: Query<LevelParts, (Without<RacerIndex>, Without<BoardOf>)>,
     riders: Query<(&RacerIndex, &crate::rider::Rider)>,
     globals: Query<&GlobalTransform>,
@@ -403,5 +407,12 @@ fn decide(
         let at_level = part.level == lod || (split.on && split.lods.iter().any(|l| l.get(index.0) == Some(&part.level)));
         let acting = ride.cine.acting.get(index.0).is_some_and(Option::is_some);
         visibility.set_if_neq(if at_level && crate::rider::slot_shown(part.slot, acting) { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    // The board, a part of the game's model, at the same level.
+    for (parent, level, mut visibility) in &mut board_levels {
+        let Ok((of, _)) = boards.get(parent.parent()) else { continue };
+        let lod = in_view.1.get(of.0).map_or(0, |d| d.lod);
+        let at_level = level.0 == lod || (split.on && split.lods.iter().any(|l| l.get(of.0) == Some(&level.0)));
+        visibility.set_if_neq(if at_level { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
