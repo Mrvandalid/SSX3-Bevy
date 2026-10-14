@@ -434,6 +434,14 @@ impl Platform for Io<'_> {
     fn position(&self, slot: usize) -> (f32, f32) {
         if slot == 0 { self.deck.position() } else { (0.0, 0.0) }
     }
+    /// The main stream (opened by `song_tick` with a queue of 2) wants data
+    /// with no request but the one sounding: a second, or a lone one held
+    /// before its start, is a request in state 1. (Its segments are wholly
+    /// in memory, so the sounding one's rest is always buffered.) The
+    /// loops are bank streams: always.
+    fn wants_data(&self, slot: usize) -> bool {
+        slot != 0 || self.deck.main.len() < 2 && !self.deck.main.front().is_some_and(|s| s.held)
+    }
     fn queue(&mut self, slot: usize, q: Queue) -> i32 {
         if audio::log_on() {
             info!("music: slot {slot} entry {} ({} ms){}", q.sample, q.ms, if q.immediate { ", held" } else { "" });

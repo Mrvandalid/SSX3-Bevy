@@ -63,6 +63,14 @@ pub trait Platform {
     fn time_queued(&self, slot: usize) -> i32;
     /// The playing segment's elapsed time and time left (ms; `0x2AE980`).
     fn position(&self, slot: usize) -> (f32, f32);
+    /// Whether the platform stream wants data (`pathx_wants_data`
+    /// `0x2AE8F8`, its `+0x58` as `pathx_refresh` and `pathx_position`
+    /// leave it): fewer requests than its queue's size, none queued behind
+    /// the one sounding (state 1), and the sounding one's rest all
+    /// buffered. Yes unless the platform says otherwise.
+    fn wants_data(&self, _slot: usize) -> bool {
+        true
+    }
     /// Queues (or, for a bank stream, starts) a segment; its id, or −1 if
     /// it couldn't.
     fn queue(&mut self, slot: usize, q: Queue) -> i32;
@@ -300,7 +308,7 @@ impl Engine {
             if s.low_latency() != driver || !active {
                 continue;
             }
-            if s.pending == 0 {
+            if s.pending == 0 && platform.wants_data(slot) {
                 let queued = platform.time_queued(slot);
                 let wait = if s.sync == 0 { (s.lookahead as i32) < queued } else { now + s.lookahead + lead < s.sync };
                 if !wait {
