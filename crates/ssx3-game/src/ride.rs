@@ -1067,6 +1067,67 @@ pub(crate) fn delete_ai(ride: &mut Ride, commands: &mut Commands) {
     });
 }
 
+/// The start sequence's placement after native 68's event change (its
+/// phase 2, `gamestate_start_side_tick` `0x234F58`, read 2026-10-14): the
+/// game mode selected for the set-up's type unless it is a time or points
+/// challenge's (6–11: `gamemode_select(manager, type)`, the old handler
+/// reset, the new one set up as a new event from the race's generator),
+/// the AI count its riders less its humans (`+0x10` − `+0x14`; free
+/// ride's 0, `0x23B048`) and their characters from its slots, the AI
+/// riders and actors deleted (`0x12B030`, `0x12B000`) and that count made
+/// anew (`riders_create_ai` through `0x128958`), each on its slot by
+/// `rider_restart` (phase 3's `riders_restart(0)` for a race restarts the
+/// AI riders alone), with their stats by the event's peak and their skills
+/// by the profile's difficulty (`ai_set_be_level`, `ai_init`). The players
+/// ride on as they are; the handlers and seats are the load's
+/// (`crate::world`).
+pub(crate) fn side_place(ride: &mut Ride, args: &Args, setup: Option<&crate::mode::RaceSetup>, career: &crate::save::Career, commands: &mut Commands) {
+    delete_ai(ride, commands);
+    let (Some(setup), Some(you)) = (setup, ride.names.first().cloned()) else { return };
+    let Some((_, kind, event_type)) = setup.event() else { return };
+    let players = ride.race.racers.len();
+    // One generator: what the old handler drew stays drawn.
+    let mut rng = ride.heats.as_ref().map(|h| h.rng).or(ride.trick.as_ref().map(|t| t.rng)).unwrap_or(ride.race_rng);
+    let mut quick = None;
+    if !(6..=11).contains(&event_type) {
+        ride.trick = trick_event(args, setup, &you, rng, career);
+        ride.heats = race_event(setup, &you, rng);
+        ride.challenge = crate::challenge::challenge_event(args, setup, &you, career);
+        ride.free_ride = kind == ssx3_ride::event::kind::FREE_RIDE;
+        quick = quick_play_riders(setup, &you, &mut rng);
+        if ride.heats.is_none() && ride.trick.is_none() {
+            ride.race_rng = rng;
+        }
+    }
+    let names = match quick {
+        _ if ride.trick.is_none() && ride.heats.is_none() && !ride.free_ride && players == 2 => crate::views::mp_riders(&you, &setup.rider2(), rng),
+        _ if ride.trick.as_ref().is_some_and(|t| t.event.multiplayer.is_some()) => Vec::new(),
+        _ if ride.challenge.is_some() => ride.challenge.as_ref().map(|c| c.riders(&you)).unwrap_or_default(),
+        Some(q) => q,
+        None => event_riders(&you, ride.trick.as_ref(), ride.heats.as_ref(), ride.free_ride),
+    };
+    let new: Vec<String> = names.into_iter().skip(players).collect();
+    if new.is_empty() {
+        return;
+    }
+    ride.race.create_ai(&ride.world, new.len(), |i, b| seat_rider(b, &new[i]));
+    let code = ssx3_ride::rivals::course_code(&ride.world, ride.location);
+    ride.race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
+    let character = ride.race.racers[0].board.character;
+    let race_kind = ride.trick.is_none() && ride.challenge.is_none();
+    let difficulty = if race_kind { career.race_difficulty(character) } else { career.difficulty(character) };
+    ride.race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index));
+    info!("event change: {} AI riders made anew ({})", new.len(), new.join(", "));
+    for (k, r) in ride.race.racers.iter().enumerate().skip(players) {
+        ride.prev.push(r.board.clone());
+        ride.prev_inputs.push(r.anim.inputs);
+        ride.reseat.push(k);
+    }
+    ride.names.extend(new);
+    let characters: Vec<usize> = ride.race.racers.iter().map(|r| r.board.character).collect();
+    ride.cine.set_cast(&characters);
+}
+
 /// An event's riders put away for free ride (state 10's start sequence,
 /// its phase 2, `0x234F58`: free ride's game mode selected, its AI count
 /// 0 written, the AI riders deleted, `0x12B030`, `0x12B000`): the player

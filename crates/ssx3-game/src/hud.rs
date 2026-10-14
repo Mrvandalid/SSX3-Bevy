@@ -687,7 +687,7 @@ pub fn tick(
         hud.flow.step_held(&status, &mut calls);
         stream.streaming.side_done = hud.flow.side_done();
         for e in std::mem::take(&mut hud.flow.events) {
-            if !in_place(&e, &mut ride, hud, Some(&mut *stream), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), &args, &mut commands, frame.frames()) {
+            if !in_place(&e, &mut ride, hud, Some(&mut *stream), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), (&args, &career), &mut commands, frame.frames()) {
                 debug!("held: {e:?} left for the next tick");
                 hud.flow.events.push(e);
             }
@@ -969,7 +969,7 @@ pub fn tick(
         }
     }
     for e in std::mem::take(&mut hud.flow.events) {
-        if in_place(&e, &mut ride, hud, stream.as_deref_mut(), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), &args, &mut commands, frame.frames()) {
+        if in_place(&e, &mut ride, hud, stream.as_deref_mut(), scripts.as_deref_mut(), (setup.as_deref_mut(), music.as_deref_mut()), (&args, &career), &mut commands, frame.frames()) {
             continue;
         }
         match e {
@@ -1929,7 +1929,7 @@ fn in_place(
     stream: Option<&mut crate::stream::WorldStream>,
     scripts: Option<&mut crate::world::WorldScripts>,
     (setup, music): (Option<&mut crate::mode::RaceSetup>, Option<&mut crate::race_music::RaceMusic>),
-    args: &crate::Args,
+    (args, career): (&crate::Args, &crate::save::Career),
     commands: &mut Commands,
     frames: u64,
 ) -> bool {
@@ -1946,9 +1946,9 @@ fn in_place(
         }
         // The side sequence's placement: after the transport free ride's
         // game mode and its riders (a race's AI, heats and trick event's
-        // handler put away); otherwise the AI riders deleted (the game
-        // mode's count made again, `0x128958`, isn't followed:
-        // `docs/deviations.md`, *The front end*).
+        // handler put away); otherwise the game mode selected again for
+        // the set-up's type, the AI riders deleted and its count made
+        // anew (`0x128958`).
         // The transport's enter: the player restarted as the game mode
         // starts it, its machine reset and its camera with it.
         Event::PlayerRestart => {
@@ -1970,7 +1970,7 @@ fn in_place(
             if std::mem::take(&mut ride.transported) {
                 crate::ride::put_away_event(ride, commands);
             } else {
-                crate::ride::delete_ai(ride, commands);
+                crate::ride::side_place(ride, args, setup.as_deref(), career, commands);
             }
             return true;
         }

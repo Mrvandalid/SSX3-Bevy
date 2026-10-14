@@ -781,6 +781,45 @@ impl Race {
         }
     }
 
+    /// AI riders made after the players (`riders_create_ai`, `0x128958`:
+    /// the AI riders missing, each a new rider and controller on the slot
+    /// after the last, `ai_reset`, `ai_init`, `ai_apply_cheats`), `count`
+    /// of them, each seated by `seat` (its new-AI index and the board to
+    /// give its character, stance and outfit's size), placed on its slot by
+    /// `rider_restart` ([`Racer::at_start`], started as the game mode has
+    /// it). Their rows and pairs start empty, as the players' rows for
+    /// them; their stats and skills are the caller's
+    /// ([`Race::set_ai_stats`], [`Race::set_ai_skill`]).
+    pub fn create_ai(&mut self, world: &CollisionWorld, count: usize, mut seat: impl FnMut(usize, &mut Board)) {
+        let m = self.racers.len();
+        let n = m + count;
+        if n == m {
+            return;
+        }
+        let pair = |lo: usize, hi: usize, n: usize| lo * n - lo * (lo + 1) / 2 + (hi - lo - 1);
+        let mut cool = vec![[0; 3]; n * (n - 1) / 2];
+        for lo in 0..m {
+            for hi in lo + 1..m {
+                cool[pair(lo, hi, n)] = self.cool[pair(lo, hi, m)];
+            }
+        }
+        self.cool = cool;
+        for row in &mut self.rows {
+            for r in row.iter_mut().take(n).skip(m) {
+                *r = crate::glance::Row { used: true, ..Default::default() };
+            }
+        }
+        for i in 0..count {
+            let k = m + i;
+            let mut like = Board::fresh(Vec3::ZERO, Vec3::X);
+            seat(i, &mut like);
+            self.racers.push(Racer::at_start(world, &self.course, k, &like, None));
+            self.rows.push(std::array::from_fn(|j| crate::glance::Row { used: j != k && j < n, ..Default::default() }));
+            self.start_rider(world, k);
+        }
+        self.apply_rules_to(|r| r.board.index as usize >= m);
+    }
+
     /// `race_paths_load` (`0x12A340`, as a course location's path block
     /// comes in: the event change of a run streaming on): the path manager
     /// loaded again, here `course` for the old, and with the riders'
@@ -2020,6 +2059,22 @@ mod tests {
         assert_eq!(m(4, true, 14, true).start(0), Start::Above);
         assert_eq!(m(4, false, 14, true).start(0), Start::Path { id: 0, kind: 1 });
         assert_eq!(m(5, true, 14, true).start(0), Start::Path { id: 0, kind: 1 });
+    }
+
+    #[test]
+    fn ai_riders_deleted_and_made_anew_after_the_players() {
+        let world = Builder::default().build(4000.0);
+        let course = Course::from_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]), 9000.0);
+        let mut race = Race::new(&world, course, Tuning::default(), 6, true, 0.0);
+        race.delete_ai();
+        assert_eq!((race.racers.len(), race.rows.len(), race.cool.len()), (1, 1, 0));
+        race.create_ai(&world, 3, |i, b| b.character = i + 2);
+        assert_eq!((race.racers.len(), race.rows.len(), race.cool.len()), (4, 4, 6));
+        for (k, r) in race.racers.iter().enumerate().skip(1) {
+            assert!(matches!(r.control, Control::Ai(_)));
+            assert_eq!((r.board.index, r.board.character), (k as u32, k + 1));
+        }
+        assert!(race.rows[0][3].used && !race.rows[0][4].used && race.rows[3][0].used && !race.rows[3][3].used);
     }
 
     #[test]
