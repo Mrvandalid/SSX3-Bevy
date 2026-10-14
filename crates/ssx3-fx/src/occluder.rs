@@ -261,7 +261,13 @@ impl Occluders {
     /// `rider_visible`'s occluder part: the sphere about the rider's root,
     /// 250 cm, inside either volume.
     pub fn hides_rider(&self, root: Vec3) -> bool {
-        self.volumes.iter().any(|v| sphere_inside(v, root, 250.0))
+        self.hides_sphere(root, 250.0)
+    }
+
+    /// `occluders_hide_sphere` (`0x2D1D80`, VU0 routine `0x105`, as
+    /// `rider_visible`'s): a sphere inside either volume, with no walk.
+    pub fn hides_sphere(&self, centre: Vec3, radius: f32) -> bool {
+        self.volumes.iter().any(|v| sphere_inside(v, centre, radius))
     }
 }
 

@@ -1025,7 +1025,6 @@ impl ModelSpawn {
                     centre: Vec3::new(inst.sphere[0], inst.sphere[1], inst.sphere[2]),
                     radius: inst.sphere[3],
                 },
-                placed: Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]),
             };
             let shade = match irr {
                 Some(irr) if lit => Shade::Lit(lit_set(w.painter(inst.id.0), irr, inst.matrix[3][0], inst.matrix[3][1], default_set)),

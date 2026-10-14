@@ -12,11 +12,19 @@
 //! own place, and show its set.
 //!
 //! **The order they ask in** is the draw's (`gfx_draw_model` `0x37DD78`
-//! asks as each is drawn): each view's instance list as the draw test files
-//! it ([`ssx3_fx::patch_lists::draw_list`] over the lit instances' octree,
-//! newest loaded first in a node), the unclipped then the clipped, the
-//! first view's then the second's; then those drawn only through their
-//! MultiSplineModifier copies (the scripts' draw), in load order.
+//! asks as each is drawn), view by view: first the instances whose drawing
+//! is their Object's (`world_draw_object_groups` `0x230630`, before the
+//! lists: the wrappers in group 1's list, newest first, each drawing its
+//! modifiers' first, `wrapper_draw_instance` `0x355D60`, so a
+//! MultiSplineModifier's copies, then the instance), each passing when one
+//! of its boxes does the view's box test (a moved one's moving bounds and
+//! its copies' boxes; a still one's own box, with its sphere through the
+//! occluders, `occluders_hide_sphere`); then the view's instance lists as
+//! the draw test files them ([`ssx3_fx::patch_lists::draw_list`] over the
+//! other lit instances' octree, newest loaded first in a node), the
+//! unclipped then the clipped; the first view's then the second's. Any
+//! still left (drawn by the port but by neither test) after, in load
+//! order.
 
 use bevy::prelude::*;
 use ssx3_formats::irradiance::LightSet;
@@ -56,13 +64,12 @@ pub struct LitInstance {
 
 /// Where a lit instance sits in the instances' draw list: its load order
 /// (`chunkresolve_block_loaded` puts each at the head of its cell's list),
-/// and its box (`+0x60`–`+0x74`), sphere (`+0x50`) and place (`+0x40`) on
-/// the disc (game space, cm).
+/// and its box (`+0x60`–`+0x74`) and sphere (`+0x50`) on the disc (game
+/// space, cm), which nothing moves.
 #[derive(Clone, Copy)]
 pub struct Listed {
     pub order: u32,
     pub bounds: ssx3_fx::patch_lists::Bounds,
-    pub placed: Vec3,
 }
 
 impl LitInstance {
@@ -71,21 +78,26 @@ impl LitInstance {
     }
 }
 
+/// A lit instance whose drawing is its Object's: its place in group 1's
+/// list (the creation serial) and, with a motion modifier, its moving
+/// bounds and its copies' boxes (`Runtime::moving_bounds`).
+pub struct ObjectDrawn {
+    pub serial: u64,
+    pub moving: Option<Vec<(Vec3, Vec3)>>,
+}
+
 /// The order this frame's lit instances ask in (indices into `lit`, each
-/// once): each view's draw list, the unclipped then the clipped, the
-/// first view's then the second's, over an octree of the lit instances by
-/// their boxes moved with them (`octree_move`); then the rest in load order.
-fn ask_order(lit: &[(Listed, Vec3)], views: &crate::in_view::ViewOccluders, roots: &ssx3_fx::octree::Roots) -> Vec<usize> {
+/// once): view by view, those their Objects draw, newest first, then the
+/// draw lists, the unclipped then the clipped, over an octree of the other
+/// lit instances by their disc boxes; then the rest in load order.
+fn ask_order(lit: &[(Listed, Option<ObjectDrawn>)], views: &crate::in_view::ViewOccluders, roots: &ssx3_fx::octree::Roots) -> Vec<usize> {
     let mut by_load: Vec<usize> = (0..lit.len()).collect();
     by_load.sort_by_key(|&k| lit[k].0.order);
+    let mut objects: Vec<usize> = (0..lit.len()).filter(|&k| lit[k].1.is_some()).collect();
+    objects.sort_by_key(|&k| std::cmp::Reverse(lit[k].1.as_ref().map_or(0, |o| o.serial)));
     let mut tree = ssx3_fx::octree::Octree::<u32>::with_roots(roots);
-    let moved = |k: usize| {
-        let (l, at) = &lit[k];
-        let d = *at - l.placed;
-        ssx3_fx::patch_lists::Bounds { lo: l.bounds.lo + d, hi: l.bounds.hi + d, centre: l.bounds.centre + d, ..l.bounds }
-    };
-    for &k in &by_load {
-        let b = moved(k);
+    for &k in by_load.iter().filter(|&&k| lit[k].1.is_none()) {
+        let b = lit[k].0.bounds;
         tree.insert(b.lo, b.hi, k as u32);
     }
     let mut asked = vec![false; lit.len()];
@@ -93,7 +105,18 @@ fn ask_order(lit: &[(Listed, Vec3)], views: &crate::in_view::ViewOccluders, root
     let first = views.1.as_ref().map(|v| (&views.0, v));
     let second = views.2.as_ref().map(|(o, v)| (o, v));
     for (occluders, view) in first.into_iter().chain(second) {
-        let list = ssx3_fx::patch_lists::draw_list(&tree, |k| Some(moved(k as usize)), view, occluders);
+        let shown = |lo: Vec3, hi: Vec3| ssx3_fx::view::box_test(view, lo, hi) != ssx3_fx::view::BoxTest::Outside;
+        for &k in &objects {
+            let (l, Some(o)) = &lit[k] else { continue };
+            let passes = match &o.moving {
+                Some(boxes) => boxes.iter().any(|&(lo, hi)| shown(lo, hi)),
+                None => shown(l.bounds.lo, l.bounds.hi) && !occluders.hides_sphere(l.bounds.centre, l.bounds.radius),
+            };
+            if passes && !std::mem::replace(&mut asked[k], true) {
+                out.push(k);
+            }
+        }
+        let list = ssx3_fx::patch_lists::draw_list(&tree, |k| Some(lit[k as usize].0.bounds), view, occluders);
         for (k, _) in list.drawn() {
             if !std::mem::replace(&mut asked[k as usize], true) {
                 out.push(k as usize);
@@ -148,7 +171,7 @@ pub fn light_instances(
     // race, the instance's own.
     let player = ride.as_ref().map(|r| r.race.painter.location);
     let mut drawn = Vec::new();
-    for (e, mut inst, root) in &mut instances {
+    for (e, mut inst, _) in &mut instances {
         if inst.meshes.is_empty() {
             inst.meshes = children.iter_descendants(e).filter(|&d| meshes.contains(d)).collect();
         }
@@ -157,10 +180,19 @@ pub fn light_instances(
         }
         let in_view = |d: &Entity| seen.get(*d).is_ok_and(|v| v.get());
         if inst.meshes.iter().chain(&inst.copies).any(in_view) {
-            drawn.push((e, (inst.listed, game(root.translation()))));
+            drawn.push((e, inst.listed, inst.id));
         }
     }
-    let lit: Vec<(Listed, Vec3)> = drawn.iter().map(|d| d.1).collect();
+    // Those whose drawing is their Object's (native 0 takes it from an
+    // instance drawn, flags 1 and 2).
+    let lit: Vec<(Listed, Option<ObjectDrawn>)> = drawn
+        .iter()
+        .map(|&(_, listed, (location, id))| {
+            let rt = scripts.as_ref().and_then(|s| s.scripts.runtimes.get(&location));
+            let object = rt.filter(|rt| rt.objects.get(&id) == Some(&ssx3_script::world::ObjectKind::Object)).and_then(|rt| Some(ObjectDrawn { serial: rt.serial_of(id)?, moving: rt.moving_bounds(id) }));
+            (listed, object)
+        })
+        .collect();
     for k in ask_order(&lit, &views, &roots.map(|r| r.0).unwrap_or_default()) {
         let Ok((_, mut inst, root)) = instances.get_mut(drawn[k].0) else { continue };
         let (location, id) = inst.id;
