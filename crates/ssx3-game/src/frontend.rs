@@ -341,7 +341,9 @@ fn read_input(
         let mut pads: Vec<_> = pads.iter().collect();
         pads.sort_by_key(|(e, _)| *e);
         for (_, pad) in pads {
+            let stick = stick_directions(pad.left_stick());
             let held = [GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight].map(|b| pad.pressed(b));
+            let held = std::array::from_fn(|i| held[i] || stick[i]);
             let pressed = [GamepadButton::South, GamepadButton::North, GamepadButton::Start, GamepadButton::West, GamepadButton::East, GamepadButton::RightTrigger, GamepadButton::LeftTrigger].map(|b| pad.just_pressed(b));
             let cam = cam_values(pad.right_stick(), pad.get(GamepadButton::LeftTrigger).unwrap_or(0.0), pad.get(GamepadButton::RightTrigger).unwrap_or(0.0));
             devices.push((held, pressed, cam));
@@ -363,6 +365,19 @@ fn read_input(
             *latch |= x;
         }
     }
+}
+
+/// A stick's four directions as buttons (`LStickU`, `LStickD`,
+/// `LStickL`, `LStickR`: `INPUT.MAP`'s `UIUp = DPadU.repeat ||
+/// LStickU.repeat` and the rest): the axis as the pad's byte (0–255, 128
+/// centred, up and left small), a direction on when its value, (79 − v) ×
+/// 255 / 79 or (v − 176) × 255 / 79 in integers, is above 0 (`docs/code/
+/// system.md`, *The sticks*: outside 79–176). `v` is −1 to 1, up positive.
+pub fn stick_directions(v: Vec2) -> [bool; 4] {
+    let byte = |x: f32| (128.0 + x * 127.5).round().clamp(0.0, 255.0) as i32;
+    let on = |b: i32| [(79 - b) * 255 / 79 > 0, (b - 176) * 255 / 79 > 0];
+    let ([up, down], [left, right]) = (on(byte(-v.y)), on(byte(v.x)));
+    [up, down, left, right]
 }
 
 /// The rider views' actions from a right stick (−1 to 1, up positive) and
@@ -754,4 +769,20 @@ fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mu
         v.order(&mut commands, before);
     }
     fe.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials);
+}
+
+#[cfg(test)]
+mod stick_tests {
+    use super::*;
+
+    #[test]
+    fn the_stick_is_a_direction_outside_the_dead_zone() {
+        assert_eq!(stick_directions(Vec2::ZERO), [false; 4]);
+        // Byte 79 (−0.384) is still dead; 78 (−0.392) is up.
+        assert_eq!(stick_directions(Vec2::new(0.0, 0.384)), [false; 4]);
+        assert_eq!(stick_directions(Vec2::new(0.0, 0.4)), [true, false, false, false]);
+        // Byte 176 dead, 177 right.
+        assert_eq!(stick_directions(Vec2::new(0.376, 0.0)), [false; 4]);
+        assert_eq!(stick_directions(Vec2::new(0.39, -1.0)), [false, true, false, true]);
+    }
 }

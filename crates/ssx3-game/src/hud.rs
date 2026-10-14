@@ -314,7 +314,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
 }
 
 /// The UI's buttons each frame (`DATA/CONFIG/INPUT.MAP`: `UIStart`,
-/// `UINext` Cross or Start, `UIPrevious` Triangle, `UIUp`… the D-pad),
+/// `UINext` Cross or Start, `UIPrevious` Triangle, `UIUp`… the D-pad or
+/// the left stick),
 /// kept for the next game tick.
 fn read_ui(
     keys: Res<ButtonInput<KeyCode>>,
@@ -328,8 +329,9 @@ fn read_ui(
     let mut pressed = [keys.just_pressed(KeyCode::Escape), keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Delete)];
     // --no-pad ignores the pads, as the ride and the front end do.
     for pad in pads.iter().filter(|_| !args.no_pad) {
-        for (h, b) in held.iter_mut().zip([GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight]) {
-            *h |= pad.pressed(b);
+        let stick = crate::frontend::stick_directions(pad.left_stick());
+        for ((h, b), st) in held.iter_mut().zip([GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight]).zip(stick) {
+            *h |= pad.pressed(b) || st;
         }
         for (p, b) in pressed.iter_mut().zip([GamepadButton::Start, GamepadButton::South, GamepadButton::North, GamepadButton::West]) {
             *p |= pad.just_pressed(b);
