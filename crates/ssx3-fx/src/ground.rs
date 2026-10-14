@@ -138,11 +138,13 @@ impl Ground {
         self.patches.get(k).map(|i| &i.patch)
     }
 
-    fn texture(&mut self, lightmap: bool, id: i16) -> Option<&Texture> {
+    /// The texture (decoded on first use) and its block's bytes.
+    fn texture(&mut self, lightmap: bool, id: i16) -> Option<(&Texture, &[u8])> {
         let id = u32::try_from(id).ok()?;
         let blocks = if lightmap { &self.lightmaps } else { &self.textures };
         let block = blocks.get(&id);
-        self.decoded.entry((lightmap, id)).or_insert_with(|| block.and_then(|b| texture::decode_raw(b).ok())).as_ref()
+        let decoded = self.decoded.entry((lightmap, id)).or_insert_with(|| block.and_then(|b| texture::decode_raw(b).ok())).as_ref()?;
+        Some((decoded, block?.as_slice()))
     }
 
     /// `fx_patch_colour_sample` at the patch's (u, v): the lightmap L at its
@@ -156,13 +158,15 @@ impl Ground {
         let patch = self.patches.get(k)?.patch.clone();
         let (s, t) = (v, u);
         let [x, y, w, h] = patch.lightmap_rect;
-        let l = texel(self.texture(true, patch.lightmap)?, x + w * s.clamp(0.0, 1.0), y + h * t.clamp(0.0, 1.0));
+        let (lt, lb) = self.texture(true, patch.lightmap)?;
+        let l = texel(lt, lb, x + w * s.clamp(0.0, 1.0), y + h * t.clamp(0.0, 1.0));
         let uv = patch.uvs;
         let a = uv[0][0] + (uv[2][0] - uv[0][0]) * s;
         let b = uv[0][1] + (uv[1][1] - uv[0][1]) * t;
         let a = a + ((uv[1][0] + (uv[3][0] - uv[1][0]) * s) - a) * t + 1000.0;
         let b = b + ((uv[2][1] + (uv[3][1] - uv[2][1]) * t) - b) * s + 1000.0;
-        let tex = texel(self.texture(false, patch.texture)?, a - a.trunc(), b - b.trunc());
+        let (tt, tb) = self.texture(false, patch.texture)?;
+        let tex = texel(tt, tb, a - a.trunc(), b - b.trunc());
         let shade = l[0] + l[0];
         let first = [0.5, (tex[1] - l[1]) * SCALE[1] * shade, (tex[2] - l[2]) * SCALE[2] * shade, (tex[3] - l[3]) * SCALE[3] * shade];
         let second = [0.5, ee_div(first[1], tex[1]), ee_div(first[2], tex[2]), ee_div(first[3], tex[3])];
@@ -243,10 +247,10 @@ fn ee_div(a: f32, b: f32) -> f32 {
 /// either side, each held to 0 and the width (or height), and truncated; the
 /// weights are the fractions of the lower corner's place, the sum taken
 /// (x0, y0), (x0, y1), (x1, y0), (x1, y1) in turn, then × 1/255
-/// (`[0x4A0338]`, 0x3B808081). A corner held at the width itself reads the
-/// next row's first texel in the game's CT32 memory (here the decoded
-/// image's, the last texel past its end).
-fn texel(t: &Texture, u: f32, v: f32) -> [f32; 4] {
+/// (`[0x4A0338]`, 0x3B808081). Each corner is read from the texture's
+/// memory as the sampler addresses it ([`memory_texel`]), a corner held at
+/// the width or the height too.
+fn texel(t: &Texture, block: &[u8], u: f32, v: f32) -> [f32; 4] {
     let (w, h) = (t.width as f32, t.height as f32);
     let fx = (u - u.trunc()) * w;
     let fy = (v - v.trunc()) * h;
@@ -256,8 +260,9 @@ fn texel(t: &Texture, u: f32, v: f32) -> [f32; 4] {
     let y1 = (fy + 0.5).clamp(0.0, h);
     let at = |x: f32, y: f32| -> [f32; 4] {
         let (x, y) = ((x as i64).clamp(0, i64::from(t.width)) as usize, (y as i64).clamp(0, i64::from(t.height)) as usize);
+        let read = memory_texel(block, t.width as usize, x, y);
         let i = (y * t.width as usize + x).min(t.rgba.len() / 4 - 1);
-        let p = &t.rgba[i * 4..][..4];
+        let p = read.as_ref().map_or(&t.rgba[i * 4..][..4], |c| &c[..]);
         [f32::from(p[3]), f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]
     };
     let (sx, sy) = (x0 - x0.trunc(), y0 - y0.trunc());
@@ -269,6 +274,46 @@ fn texel(t: &Texture, u: f32, v: f32) -> [f32; 4] {
         }
     }
     sum.map(|s| s * f32::from_bits(0x3B80_8081))
+}
+
+/// The texel `gfx_texel_sample` (`0x388540`) reads at (x, y), x up to the
+/// width W (1 << TW, the decoded width) and y up to the height, as RGBA
+/// bytes, from the block's own bytes: the data at 0x80, a CT32 texture
+/// linear, 4 bytes a texel (a corner held at W reads the next row's first
+/// texel, one at H past the last row into the next level); PSMT8 (the
+/// block's kind 2, the game's format 10) and PSMT4 (kind 1, format 12)
+/// through the sampler's own swizzled bit addresses, then the palette at
+/// the block's palette record + 0x80, a PSMT8 index's bits 3 and 4 swapped
+/// (CSM1). For PSMT8 and the square PSMT4 textures from 32 × 32 those are
+/// the GS's addresses (the decoder's texels); for the other PSMT4 ones
+/// (32 × 16, 64 × 32, 128 × 64, 16 × 16), uploaded at w/4 × h/2
+/// (`tex_upload_levels`), the sampler's formula reads other texels than the
+/// GS draws, and so the game's ground colours do. `None` where the address
+/// lies past the block (the game reads whatever follows it in memory).
+fn memory_texel(block: &[u8], w: usize, x: usize, y: usize) -> Option<[u8; 4]> {
+    const DATA: usize = 0x80;
+    let byte = |k: usize| block.get(DATA + k).copied();
+    let palette = |i: usize| -> Option<[u8; 4]> {
+        let next = usize::from(*block.get(1)?) | usize::from(*block.get(2)?) << 8 | usize::from(*block.get(3)?) << 16;
+        block.get(next + DATA + 4 * i..)?.get(..4)?.try_into().ok()
+    };
+    match *block.first()? {
+        0x05 => block.get(DATA + 4 * (y * w + x)..)?.get(..4)?.try_into().ok(),
+        0x02 => {
+            let row = ((y >> 6) * 0x20 + ((y & 0x3C) >> 1) + (y & 1)) * w / 2;
+            let at = (row + (x >> 7) * 0x40 + ((x & 0x70) >> 1) + ((x & 7) ^ ((y & 2) << 1) ^ (y & 4))) * 0x20 + (x & 8) * 2 + (y & 2) * 4;
+            let i = usize::from(byte(at >> 3)?);
+            palette((i & 7) | (i & 8) << 1 | (i & 0x10) >> 1 | (i & 0xE0))
+        }
+        0x01 => {
+            let t = (y & 2) * 2;
+            let row = ((y >> 7) * 0x20 + ((x & 0x60) >> 2) + ((y & 0xC) >> 1) + (y & 1)) * w / 2;
+            let at = (row + (x >> 7) * 0x40 + ((y & 0x70) >> 1) + ((x & 7) ^ t ^ (y & 4))) * 0x20 + (x & 0x18) + t;
+            let b = byte(at >> 3)?;
+            palette(usize::from(if at & 4 == 0 { b & 0xF } else { b >> 4 }))
+        }
+        _ => None,
+    }
 }
 
 /// The (u, v) where the patch passes over `p`'s (x, y): Newton's method on
@@ -357,6 +402,44 @@ mod tests {
             tail: [0; 6],
             id: 0,
             stream: (0, 0),
+        }
+    }
+
+    /// The sampler's addresses ([`memory_texel`]) read what the decoder's
+    /// unswizzling gives for every CT32 and PSMT8 texture and the square
+    /// PSMT4 ones from 32 × 32, and other texels for the oblong PSMT4 ones,
+    /// over the world's textures of a group of Snow Jam's (skipped without
+    /// the extracted data; texels the decoder leaves 0, past a palette's
+    /// count, aren't compared).
+    #[test]
+    fn the_samplers_addresses_against_the_decoded_texels() {
+        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        let Ok(file) = std::fs::read(root.join("DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb")) else { return };
+        let groups = ssx3_formats::world::ssb::groups(&file).unwrap();
+        let mut by_shape: std::collections::BTreeMap<(u8, u32, u32), (usize, usize)> = std::collections::BTreeMap::new();
+        for g in groups.iter().take(40) {
+            for b in ssx3_formats::world::ssb::blocks(g).unwrap() {
+                if b.kind != 9 && b.kind != 10 {
+                    continue;
+                }
+                let Ok(t) = texture::decode_raw(b.data) else { continue };
+                let w = t.width as usize;
+                let e = by_shape.entry((b.data[0], t.width, t.height)).or_default();
+                for y in 0..t.height as usize {
+                    for x in 0..w {
+                        let i = (y * w + x) * 4;
+                        let c = &t.rgba[i..i + 4];
+                        if c != [0, 0, 0, 0] {
+                            if memory_texel(b.data, w, x, y).as_ref().map(|m| &m[..]) == Some(c) { e.0 += 1 } else { e.1 += 1 }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(by_shape.keys().any(|k| k.0 == 2) && by_shape.keys().any(|k| k.0 == 1), "{by_shape:?}");
+        for (&(kind, w, h), &(same, other)) in &by_shape {
+            let gs = kind != 1 || (w == h && w >= 32);
+            assert_eq!(other == 0, gs, "kind {kind} {w}x{h}: {same} the same, {other} not");
         }
     }
 
