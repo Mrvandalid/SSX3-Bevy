@@ -2115,6 +2115,10 @@ fn wave_flags(
 #[derive(Resource, Default)]
 pub struct GridBits(pub Option<u16>);
 
+/// The instance lists' records' place after the flag grids' on a tie
+/// ([`late_models`]): made after them in the frame.
+const LATE_ORDER: u32 = 1 << 31;
+
 /// The opaque models drawn after a flag's grid. The game sends layer 4's
 /// opaque bucket by the kind's rank, then the texture pair's bits
 /// descending (`render_sort_key` `0x363D08`), and a flag group's grid is a
@@ -2127,9 +2131,14 @@ pub struct GridBits(pub Option<u16>);
 /// ([`crate::gs::ModelMaterial::late`]), where `crate::gs_sort` orders them
 /// with the grids by texture (each mesh's instances together, the same
 /// state's records one after another: among opaque records the order
-/// changes nothing else); the rest stay binned, drawn before. (A model of
-/// the grid's own bits ties with it, the order the records were made in:
-/// left before.)
+/// changes nothing else); the rest stay binned, drawn before. A model of
+/// the grid's own bits ties with it, and ties go in the order the records
+/// were made (the list build `0x3628B0` files them as they were sent, a
+/// node per state and texture pair, the radix sort `0x363B18` stable): the
+/// GameModule's draw (`0x22AFF8`) sends the object groups
+/// (`world_draw_object_groups` `0x230630`, the flag manager's in group 2)
+/// before `world_draw_instance_list`, so the grid's record comes first and
+/// the model goes down after it, late as well ([`LATE_ORDER`]).
 #[allow(clippy::type_complexity)]
 fn late_models(
     mut commands: Commands,
@@ -2149,7 +2158,7 @@ fn late_models(
             continue;
         }
         let bits = crate::gs_sort::texture_bits(piece.textures.0, piece.textures.1);
-        let late = bits < g;
+        let late = bits <= g;
         if m.late != late
             && let Some(mut m) = materials.get_mut(&material.0)
         {
@@ -2161,7 +2170,7 @@ fn late_models(
                 AssetId::Index { index, .. } => index.to_bits() as u32,
                 AssetId::Uuid { .. } => 0,
             };
-            commands.entity(e).insert(crate::gs_sort::SortPoint::model(crate::gs_sort::SortAt::Unkeyed, bits, order));
+            commands.entity(e).insert(crate::gs_sort::SortPoint::model(crate::gs_sort::SortAt::Unkeyed, bits, LATE_ORDER | (order & !LATE_ORDER)));
         }
     }
 }
