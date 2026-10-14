@@ -120,7 +120,7 @@ The kinds (`cam_script_base_new`, `0x169488`; vtable `0x45C4D8`; the look-at `+0
 - Subject (`cam_scriptsubject_compute`, `0x16A580`): the eye a point in the object's frame, the look-at a rider (by a byte id through `0x279C40`, else the race's first rider) offset along its forward and up by the data's numbers × the model's scale (in full in [nis.md](nis.md), *The kinds' curves*; ported, `ssx3_ride::nis`'s `compute` kind 2).
 - Algorithmic (`cam_scriptalgo_compute`, `0x16B1F0`): not read.
 
-Ported: `ssx3_ride::nis` (the manual and target kinds' views from their curves, without the roll and the jitter) and `Camera::script_step` (the script controller's blend, the planes clipped as the chase controller's, no clearance or shake), `Camera::restart` (the chase controller back, `cam_ctrl_restart`).
+Ported: `ssx3_ride::nis` (the manual, target and subject kinds' views from their curves, with the roll and the jitter since 2026-10-14) and `Camera::script_step` (the script controller's blend, the planes clipped as the chase controller's, no clearance or shake), `Camera::restart` (the chase controller back, `cam_ctrl_restart`).
 
 Each adds **a jitter** of the data's strength (`cam_jitter_init`, `0x160060`, and the rest to `0x160460`): every 0.05 s new random targets in [−1, 1) (`rand_clock`, `0x317518`: seeded from the clock, not the game's `rand`, so not reproducible; [system.md](system.md)) for side, up and roll; the offset is (t / 0.05) × (new − old) × 10 × the strength in cm along the view's side and up, and × 0.00785 rad of roll. The old target isn't added back, so the offset is a sawtooth that snaps to 0 every 0.05 s, not a blend.
 
