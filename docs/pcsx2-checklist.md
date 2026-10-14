@@ -109,7 +109,7 @@ The third game-flow round (2026-10-14): the UI's tick and the state step before 
 | Replays | 2 | 0 | 1 | 1 | `snapshot_save`'s pieces; the pad word. (The frame pool can't run dry: d) |
 | The front end | 10 | 2 | 0 | 6 | The race given the setup and read where the game reads it; free ride's start; the outfit cache's timing; the rider views in their layer's bucket; the attached emitters; the music object from boot; a USB keyboard; the screen position; the card device's states; … |
 | Movies | 0 | 1 | 2 | 1 | (The four-speaker mode is the IOP driver's DTS bitstream: c) |
-| The load screens | 1 | 1 | 1 | 1 | The stages in `gamemodule_load`'s order (the models' spawn over frames ported: d). (The FEModule's files kept rather than read again behind FELoad: c) |
+| The load screens | 0 | 1 | 1 | 2 | (The stages in `gamemodule_load`'s order, the riders' models with the riders' manager before 55 %, and the models' spawn over frames ported: d; the FEModule's files kept rather than read again behind FELoad: c) |
 | Multiplayer | 1 | 0 | 0 | 1 | The flag-8 models', the shadows' and the riders' effects' draws per view. (Each view's instances, riders and their level of detail ported) |
 | **Total** | **61** | **31** | **13** | **52** | |
 

@@ -149,10 +149,10 @@ enum Stage {
     /// The models and the skies, over as many frames as their spawn takes.
     Models,
     /// The riders' manager (`AI`, after which the game's load sets 55 %):
-    /// the lines, the event's riders and the ride.
+    /// the lines, the event's riders, the ride and the riders' models.
     Ride,
-    /// The riders, the view and the ground (the game's 93 % follows the
-    /// views and the menu font).
+    /// The view and the ground (the game's 93 % follows the views and the
+    /// menu font).
     Riders,
     /// A frame for the render world to take in what was spawned (the
     /// game's 99 % before the UI).
@@ -371,7 +371,7 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     stage_models(l, s)
 }
 
-/// The lines, the event's riders and the ride.
+/// The lines, the event's riders, the ride and the riders' models.
 fn stage_ride(l: &mut Loader, s: &mut Staged) {
     let (args, setup, career, w) = (&*l.args, &*l.setup, &*l.career, &s.w);
     let mut lines = Lines::default();
@@ -435,10 +435,12 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
         }
     });
     s.racers = names;
+    spawn_riders(l, s);
 }
 
-/// The riders, the view and the ground.
-fn stage_riders(l: &mut Loader, s: &mut Staged) {
+/// The riders' models: in the game the riders' manager (`AI`) builds them
+/// before the load's 55 % (`gamemodule_load`'s step 4).
+fn spawn_riders(l: &mut Loader, s: &mut Staged) {
     let (args, setup, career) = (&*l.args, &*l.setup, &*l.career);
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let (mut from, mut to) = (s.from, s.to);
@@ -485,6 +487,14 @@ fn stage_riders(l: &mut Loader, s: &mut Staged) {
             Err(e) => error!("rider: {e}"),
         }
     }
+    (s.from, s.to) = (from, to);
+}
+
+/// The view and the ground (`gamemodule_load`'s `GameViewMan` and what
+/// follows it, before its 93 %).
+fn stage_riders(l: &mut Loader, s: &mut Staged) {
+    let (args, setup) = (&*l.args, &*l.setup);
+    let (from, to) = (s.from, s.to);
     let lit = args.plain;
     // The free camera's far plane, as `--far` or the view asks.
     let far = crate::projection::viewer_far(args, setup.location.is_some());
