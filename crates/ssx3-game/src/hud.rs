@@ -453,8 +453,8 @@ fn feed_rider(you: &ssx3_ride::race::Racer) -> ssx3_hud::feed::Rider {
         drain_mode: t.rules.drain,
         level: t.level,
         level_timer: t.level_timer,
-        // The feed's counter is unsigned; the run score an int.
-        score: u32::try_from(t.score).unwrap_or(0),
+        // The run score, an int (drawn "%d", below 0 too).
+        score: t.score,
         points: points as i32,
         bonus: bonus as i32,
         milestones: milestones as i32,

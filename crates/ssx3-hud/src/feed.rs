@@ -166,7 +166,7 @@ pub struct Rider {
     pub level: u8,
     pub level_timer: f32,
     /// The run score (`trick+0x198`).
-    pub score: u32,
+    pub score: i32,
     /// The jump's points so far as the game rounds them (`0x117948`), its
     /// bonus (`trick+0x1C`, `0x117908`) and milestones (`+0x84`).
     pub points: i32,
@@ -446,7 +446,7 @@ impl Feed {
             LevelTimer::Held(p) => self.hold(id::LEVEL_TIMER, p, 0, i32::from(r.level.min(11))),
         }
         // 7: the score.
-        self.hold(id::SCORE, 0.0, r.score as i32, 0);
+        self.hold(id::SCORE, 0.0, r.score, 0);
         // 3: the combo, while showing: its pot counted up by 70 a tick, its
         // pop settling, the timer in quarters (4 with none).
         if let Some(s) = self.get(id::COMBO) {
