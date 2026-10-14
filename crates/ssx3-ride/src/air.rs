@@ -286,7 +286,9 @@ impl Rotation {
         let over = fsub(len, 0.3);
         let size = if 0.0 <= over { over.min(0.7) } else { 0.0 };
         let off = fdiv(fsub(crate::fpu::atan2(f.abs(), s.abs()), FRAC_PI_4).abs(), FRAC_PI_4);
-        mul(mul(size, 1.428_571_5), fsub(1.0, off))
+        // The trace matches 1 - off without the add unit's operand cut
+        // (det-d tick 2332); the game's sub.s here takes 1.0 exactly.
+        mul(mul(size, 1.428_571_5), crate::fpu::sub(1.0, off))
     }
 
     /// Each pose in the air (`air_apply_rotation`): the share moves toward

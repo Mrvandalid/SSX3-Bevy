@@ -1204,9 +1204,9 @@ impl Race {
             for op in r.board.anim_roots.drain(..) {
                 r.anim.clips.apply(op);
             }
-            // The crouch entered on a rail (the grind state's jump) starts
+            // The crouch entered (the riding or grind state's jump) starts
             // its anim in the state step likewise.
-            let crouched = std::mem::take(&mut r.board.rail_crouched);
+            let crouched = std::mem::take(&mut r.board.crouch_entered);
             if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || took_off {
                 crate::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }

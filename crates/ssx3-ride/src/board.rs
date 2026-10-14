@@ -896,9 +896,9 @@ pub struct Board {
     /// this tick, for the pose to take in order (`rail_face`'s quarter, the
     /// way back off the rail: [`crate::anim::RootOp`]).
     pub anim_roots: Vec<crate::anim::RootOp>,
-    /// The crouch entered on a rail this tick (the grind state's jump,
+    /// The crouch entered this tick (the riding or grind state's jump,
     /// `rider_rail_jump`): its anim starts in the state step.
-    pub rail_crouched: bool,
+    pub crouch_entered: bool,
     /// A stall on a spot (state 0xB, [`crate::stall`]).
     pub stall: Option<crate::stall::Stall>,
     /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
@@ -1588,7 +1588,7 @@ impl Board {
             rail_off: None,
             grind_kept: 0,
             anim_roots: Vec::new(),
-            rail_crouched: false,
+            crouch_entered: false,
             fall_grab: (false, None),
             fall_lead: None,
             turning: None,
@@ -3692,6 +3692,7 @@ impl Board {
                 self.crouch.step();
                 self.brake.step();
             } else if crouching {
+                self.crouch_entered = true;
                 // The crouch's entry (`0x12E980`) aims the anim lean at 0
                 // and plays its prewind anim (`rider_anim_by_prewind`) over
                 // a landing still playing, so the landing's category ends
@@ -5770,7 +5771,7 @@ impl Board {
                 self.charge += dt;
                 // The grind state's jump (`rider_rail_jump`) enters the
                 // crouch state in this tick's state step, its anim with it.
-                self.rail_crouched = true;
+                self.crouch_entered = true;
             }
         } else {
             self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
