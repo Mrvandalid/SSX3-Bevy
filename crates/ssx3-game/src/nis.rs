@@ -64,9 +64,13 @@ pub const SOUND_BANK_EVENT: u8 = 0x12;
 pub const SOUND_BANK_OWN: u8 = 0x13;
 
 /// The scripts' sound banks the race's cinematics asked for, loaded into
-/// the library (before the race's tick that may play them).
+/// the library (before the race's tick that may play them); and the
+/// engine's poll of its loads (`scriptengine_poll_loads` `0x278640`, step
+/// 2 of `gamemodule_tick`, before the state step): the scripts' own BIGs
+/// asked for before it are in.
 pub fn load_sound_banks(ride: Option<ResMut<crate::ride::Ride>>, mut sounds: ResMut<crate::audio::Sounds>) {
     let Some(mut ride) = ride else { return };
+    ride.cine.nis.poll_loads();
     for (bank, path) in std::mem::take(&mut ride.cine.bank_loads) {
         if !sounds.load_bank(bank, &path) {
             info!("cinematics: no sound bank {}", path.display());
@@ -229,15 +233,22 @@ impl Cine {
             self.sound_banks.remove(&k);
         }
         self.event_scripts = self.load_big(&dir.join(format!("scdat_{code}.big")), SOUND_BANK_EVENT);
+        for k in &self.event_scripts {
+            self.lib.own.remove(k);
+        }
         let wanted: Vec<usize> = self.lib.filter.situations.iter().flatten().map(|c| c.script as usize).collect();
         for k in wanted {
             if self.lib.scripts.get(k).is_some_and(Option::is_some) || k >= self.lib.scripts.len() {
                 continue;
             }
             let bank = u8::try_from(k).ok().and_then(|k| SOUND_BANK_OWN.checked_add(k)).unwrap_or(u8::MAX);
-            if self.load_big(&dir.join(format!("{k:08}.big")), bank).is_empty() {
+            // Read now, but asked for as each is wanted: its slot loading
+            // until the engine's next poll (`Library::own`).
+            let own = self.load_big(&dir.join(format!("{k:08}.big")), bank);
+            if own.is_empty() {
                 warn!("cinematic {k}: not in {k:08}.big");
             }
+            self.lib.own.extend(own);
         }
     }
 
@@ -595,7 +606,10 @@ pub fn tool_play(calls: &mut Calls) {
     let cine = &mut *calls.cine;
     cine.nis.stop(0, true);
     cine.nis.queue(0, s, ssx3_ride::nis::flags::SKIPPABLE, c, false, &cine.lib, &cine.roles, calls.clock);
-    cine.nis.prepare(0, &cine.lib, &cine.roles, calls.clock);
+    // The tool plays it at once: its own BIG taken as in.
+    if cine.nis.prepare(0, &cine.lib, &cine.roles, calls.clock) == 1 {
+        cine.nis.poll_loads();
+    }
     let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts, transp: &cine.transp };
     let state = cine.nis.start(0, true, true, &cine.lib, calls.clock, &places);
     info!("SSX3_NIS: situation {s} cast {c:?}: state {state}");

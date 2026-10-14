@@ -129,9 +129,23 @@ pub struct Library {
     pub counts: Vec<u32>,
     pub filter: Filter,
     pub scripts: Vec<Option<Arc<Script>>>,
+    /// The scripts that come from their own `%08d.big`, which the game
+    /// loads as each is wanted (`scriptengine_load_nis_big` `0x2794F0`,
+    /// from `scriptdb_slot_new` `0x281EC8` for a script not registered)
+    /// and lets go when its last slot is released (`scriptdb_release`
+    /// `0x282268` → `scriptengine_slot_release_id` `0x2795B0`).
+    pub own: std::collections::HashSet<usize>,
 }
 
 impl Library {
+    /// A slot made for `script` at the engine's poll count `polls`
+    /// (`scriptdb_slot_new` `0x281EC8`): a script from its own BIG is asked
+    /// for and waits for a later poll to attach it (state 1); any other is
+    /// registered already (state 2).
+    pub fn asks(&self, script: Option<usize>, polls: u64) -> Option<u64> {
+        script.filter(|s| self.own.contains(s)).map(|_| polls)
+    }
+
     /// `nis_choose` (`0x27ADE8`): of the situation's candidates whose every
     /// nonzero cast mask meets its role's word, those with the lowest
     /// counter, one at random (`rand_clock` modulo their number, unsigned).
@@ -235,6 +249,9 @@ pub struct Entry {
     pub flags: u32,
     pub script: Option<usize>,
     pub cast: [i32; 3],
+    /// Its script's own BIG asked for at this count of the engine's polls
+    /// ([`Nis::poll_loads`]) and not attached yet: its slot in state 1.
+    pub asked: Option<u64>,
 }
 
 /// A key event's flags (`0x2737D0`, `0x274110`): a clip started (1) or
@@ -1392,6 +1409,9 @@ pub struct Nis {
     /// `scriptengine_script_setup` (`0x279798`) raises it by one each time
     /// a sequence of the script starts (data-2.md, *The play counter*).
     pub plays: Vec<u32>,
+    /// The engine's polls of its loads (`scriptengine_poll_loads`
+    /// `0x278640`, one each GameModule tick before its state step).
+    pub polls: u64,
 }
 
 /// A sequence's tick; the one that starts it raises its script's counter
@@ -1411,7 +1431,7 @@ fn seq_tick(s: &mut Sequence, plays: &mut Vec<u32>) -> Vec<ObjectStep> {
 /// from the players.
 macro_rules! vp {
     ($s:expr) => {
-        Vp { video: &mut $s.video, out: &mut $s.out, anamorphic: $s.anamorphic, plays: &$s.plays }
+        Vp { video: &mut $s.video, out: &mut $s.out, anamorphic: $s.anamorphic, plays: &$s.plays, polls: $s.polls }
     };
 }
 
@@ -1422,6 +1442,7 @@ struct Vp<'a> {
     out: &'a mut Vec<Output>,
     anamorphic: bool,
     plays: &'a [u32],
+    polls: u64,
 }
 
 impl Nis {
@@ -1436,7 +1457,8 @@ impl Nis {
             return;
         }
         let script = if now { lib.choose(situation, &entry_roles(roles, cast), &self.plays, clock).filter(|&s| lib.script(s).is_some()) } else { None };
-        p.queue.push(Entry { situation, flags, script, cast });
+        let asked = lib.asks(script, self.polls);
+        p.queue.push(Entry { situation, flags, script, cast, asked });
         if p.state != 0 && p.next.is_none() {
             let k = p.queue.len() - 1;
             p.next = Self::find(p, vp!(self), k, false, lib, roles, clock);
@@ -1577,6 +1599,7 @@ impl Nis {
                 return Some(k);
             }
             e.script = lib.choose(e.situation, &entry_roles(roles, e.cast), vp.plays, clock).filter(|&s| lib.script(s).is_some());
+            e.asked = lib.asks(e.script, vp.polls);
             if e.script.is_some() {
                 return Some(k);
             }
@@ -1584,10 +1607,34 @@ impl Nis {
         None
     }
 
-    /// `0x278C60` (`0x275F98` with 0): an idle player readies its first
-    /// entry with a script (those before it dropped), loaded at once.
+    /// `scriptengine_poll_loads` (`0x278640`, early in each GameModule
+    /// tick): the BIGs asked for before it attached (the port's reads take
+    /// no time).
+    pub fn poll_loads(&mut self) {
+        self.polls += 1;
+    }
+
+    /// Whether an entry's script is in (its slot past state 1).
+    fn attached(e: &Entry, polls: u64) -> bool {
+        e.asked.is_none_or(|a| polls > a)
+    }
+
+    /// `nis_player_load_tick` (`0x2774A0`): a loading player (state 1)
+    /// whose first entry's script is in is loaded (2).
+    fn load_tick(p: &mut Player, polls: u64) {
+        if p.state == 1 && p.queue.first().is_none_or(|e| Self::attached(e, polls)) {
+            p.state = 2;
+        }
+    }
+
+    /// `0x278C60` (`nis_player_prepare` `0x275F98` with 0): an idle player
+    /// readies its first entry with a script (those before it dropped):
+    /// loaded (2) when its script is registered, else loading (1) until
+    /// its own BIG is in (a loading one is looked at again first).
     pub fn prepare(&mut self, ch: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand) -> u8 {
+        let polls = self.polls;
         let p = &mut self.players[ch];
+        Self::load_tick(p, polls);
         if p.state != 0 {
             return p.state;
         }
@@ -1601,7 +1648,7 @@ impl Nis {
         };
         let p = &mut self.players[ch];
         p.queue.drain(..k);
-        p.state = 2;
+        p.state = if Self::attached(&p.queue[0], polls) { 2 } else { 1 };
         p.next = Self::find(p, vp!(self), 1, false, lib, roles, clock);
         p.state
     }
@@ -1625,7 +1672,9 @@ impl Nis {
     /// fade in and hold; the letterbox in over the fade in (0.5 s with
     /// none); with `now` the script started.
     fn start_player(&mut self, ch: usize, with_transition: bool, now: bool, lib: &Library, clock: &mut Rand, places: &dyn Places) -> u8 {
+        let polls = self.polls;
         let p = &mut self.players[ch];
+        Self::load_tick(p, polls);
         if p.state != 2 {
             return p.state;
         }
@@ -1967,9 +2016,12 @@ impl Nis {
         self.players[ch].queue.get(k).map_or(28, |e| e.situation.min(28))
     }
 
-    /// `0x278F00` (`0x2768C0`): the player's state (`+0xA4`).
+    /// `0x278F00` (`nis_player_state` `0x2768C0`): the player's state
+    /// (`+0xA4`), a loading one's looked at again first
+    /// (`nis_player_load_tick`).
     pub fn load_state(&self, ch: usize) -> u8 {
-        self.players[ch].state
+        let p = &self.players[ch];
+        if p.state == 1 && p.queue.first().is_none_or(|e| Self::attached(e, self.polls)) { 2 } else { p.state }
     }
 
     /// `0x278F70` (`0x2769D0`): the entries queued.
@@ -2153,7 +2205,9 @@ impl Nis {
     /// on its start's transition, then moves on once its script is at its
     /// end (`0x277528`).
     fn player_tick(&mut self, ch: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
+        let polls = self.polls;
         let p = &mut self.players[ch];
+        Self::load_tick(p, polls);
         if p.state == 2 && p.autostart != 0 {
             let with = p.autostart == 1;
             p.autostart = 0;
@@ -2191,7 +2245,10 @@ impl Nis {
         }
         let p = &mut self.players[ch];
         if p.frozen {
-            // The next is always loaded in the port: on at once.
+            // On once the next is in.
+            if !p.next.and_then(|n| p.queue.get(n)).is_none_or(|e| Self::attached(e, polls)) {
+                return;
+            }
             p.frozen = false;
             if let Some(s) = p.seq.as_mut() {
                 s.hold = (s.hold - 1).max(0);
@@ -2226,9 +2283,18 @@ impl Nis {
         }
     }
 
-    /// `0x277528`: frozen while the next loads (never, in the port), else
-    /// on (`0x277560`).
+    /// `0x277528`: frozen while the next loads (`0x277408`: its slot in
+    /// state 1, the player's absolute pause, its script held), else on
+    /// (`0x277560`).
     fn advance_or_freeze(&mut self, ch: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
+        let polls = self.polls;
+        let p = &mut self.players[ch];
+        if !p.frozen && p.next.and_then(|n| p.queue.get(n)).is_some_and(|e| !Self::attached(e, polls)) {
+            p.frozen = true;
+            if let Some(s) = p.seq.as_mut() {
+                s.hold += 1;
+            }
+        }
         if !self.players[ch].frozen {
             self.advance(ch, lib, roles, clock, places);
         }
@@ -3046,7 +3112,7 @@ mod tests {
         filter.situations[4] = vec![Candidate { script: 0, cast: none }, Candidate { script: 1, cast: none }];
         filter.situations[5] = vec![Candidate { script: 2, cast: none }];
         let fade = Transition { kind: 1, colour: 0, fade_in: 0, hold: 0, fade_out: 60 };
-        Library { counts: vec![0; 3], filter, scripts: vec![Some(script(10, fade)), Some(script(10, fade)), Some(script(4, Transition::default()))] }
+        Library { counts: vec![0; 3], filter, scripts: vec![Some(script(10, fade)), Some(script(10, fade)), Some(script(4, Transition::default()))], ..Library::default() }
     }
 
     /// Mark 0 at (1000, 0, 0) turned a quarter left (its x the world's y).
@@ -3069,6 +3135,35 @@ mod tests {
         // (−20, −275, 280) through the rows: −20 y, +275 x.
         assert!((p - Vec3::new(1275.0, -20.0, 280.0)).length() < 1e-3, "{p}");
         assert_eq!(a, [0.0, 0.0, std::f32::consts::FRAC_PI_2]);
+    }
+
+    /// A script from its own BIG is asked for as it is wanted: the player
+    /// loads (1) until the engine's next poll attaches it; at the end of a
+    /// script whose next is still loading the player freezes until it is
+    /// in.
+    #[test]
+    fn an_own_big_loads_until_the_next_poll() {
+        let mut lib = library();
+        lib.own.insert(2);
+        let roles = [0u32; 21];
+        let mut clock = Rand::seeded(1);
+        let mut nis = Nis::default();
+        nis.queue(0, 5, 0, [-1; 3], false, &lib, &roles, &mut clock);
+        assert_eq!(nis.prepare(0, &lib, &roles, &mut clock), 1);
+        assert_eq!(nis.start(0, false, true, &lib, &mut clock, &Flat), 1);
+        nis.poll_loads();
+        assert_eq!(nis.load_state(0), 2);
+        assert_eq!(nis.start(0, false, true, &lib, &mut clock, &Flat), 3);
+        // A second, wanted now: its slot made as the player finds it next.
+        nis.queue(0, 5, 0, [-1; 3], false, &lib, &roles, &mut clock);
+        assert_eq!(nis.players[0].next, Some(1));
+        for _ in 0..8 {
+            nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        }
+        assert!(nis.players[0].frozen && nis.players[0].queue.len() == 2);
+        nis.poll_loads();
+        nis.tick(&lib, &roles, &mut clock, false, &Flat);
+        assert!(!nis.players[0].frozen && nis.players[0].queue.len() == 1);
     }
 
     #[test]
@@ -3259,7 +3354,7 @@ mod tests {
             s.header = s.header.map(|h| Header { end, own: 1, ..h });
             Arc::new(s)
         };
-        Library { counts: vec![0; 3], filter, scripts: vec![Some(with_end(120, fade)), Some(with_end(600, fade)), Some(script(50, fade))] }
+        Library { counts: vec![0; 3], filter, scripts: vec![Some(with_end(120, fade)), Some(with_end(600, fade)), Some(script(50, fade))], ..Library::default() }
     }
 
     #[test]
@@ -3495,7 +3590,7 @@ mod tests {
         let script = Arc::new(Script { hash: 0, header: Some(Header::default()), objects: vec![cam(2), cam(3), dir] });
         let mut filter = Filter { situations: vec![Vec::new(); 5] };
         filter.situations[4] = vec![Candidate { script: 0, cast: [0; 21] }];
-        let lib = Library { counts: vec![0], filter, scripts: vec![Some(script)] };
+        let lib = Library { counts: vec![0], filter, scripts: vec![Some(script)], ..Library::default() };
         let mut clock = Rand::seeded(1);
         let roles = [0u32; 21];
         let mut nis = Nis::default();

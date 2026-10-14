@@ -284,7 +284,7 @@ The Replay object is built by the GameModule's load (`0x26ECE0`, the paths-input
 | `0x2787C0` | — | skim | Clean-up. |
 | `0x2788C0` | `scriptengine_load_event_files` | read | `scfilter<event>.dat` and `scdat_<event>.big`. |
 | `0x278A00`–`0x2794C8` (36) | — | skim | The engine's interface to gameflow (`0x233B28`–`0x236E18`; its channels' wrappers in [nis.md](nis.md)), the HUD (`0x279008`), native 36 (`0x278BF8`). |
-| `0x2794F0` | `scriptengine_load_nis_big` | read | `%08d.big` into a free slot. |
+| `0x2794F0` | `scriptengine_load_nis_big` | read | `%08d.big` into a free slot (`scriptdata_slot_free` `0x27B250`: the first of 2–9 neither busy nor holding a source; −1 when none), through the engine's vtable `+0x3C` from `scriptdb_slot_new` (`0x281EC8`) for a script not registered: its slot in state 1 until the poll attaches it (`scriptdb_slot_loaded`); `scriptdb_release` (`0x282268`) lets it go with the script's last slot (`+0x4C`, `scriptengine_slot_release_id` `0x2795B0`). A NIS player whose first entry's slot is in state 1 loads (1, `nis_player_prepare` `0x275F98`, `nis_player_load_tick` `0x2774A0`), and one ending a script while its next's slot is in state 1 freezes (`nis_player_freeze_if_loading` `0x277408`: the absolute pause). Ported 2026-10-14 (`ssx3_ride::nis::Library::own`, `Nis::poll_loads`). |
 | `0x279568`, `0x2795B0` | — | skim | Data-source vtable methods. |
 | `0x2795E8` | `scriptengine_file_loaded` | read | `scr`, `anm`, `snd` by name. |
 | `0x279708`–`0x279A08` (3) | — | skim | Data-source methods; `0x279798` a script's setup. |
