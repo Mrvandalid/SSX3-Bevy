@@ -7,8 +7,11 @@
 //! the view, its box through the view's clip matrix and its sphere through
 //! the occluders still on ([`ssx3_fx::patch_lists::draw_list`], the same
 //! filing as the terrain's patches). An instance on neither list isn't
-//! drawn. In split screen an instance is drawn when either view's lists
-//! hold it (both views' cameras share the world's entities).
+//! drawn. In split screen each view draws what its own lists hold: both
+//! views' cameras share the world's entities, shown when either view's
+//! lists hold them, and each camera leaves out what its view's don't
+//! (`crate::in_view::SplitDraw`), so the instances keep Bevy's culling
+//! (per camera) while there are two views.
 //!
 //! The lists are the authority: a listed instance's entities are left out
 //! of Bevy's own culling (`NoCpuCulling`: no frustum, range or per-camera
@@ -184,10 +187,21 @@ fn cull_instances(
     mut roots: Query<&mut Visibility, With<Listed>>,
     cameras: Query<(Entity, &Camera, Option<&RenderLayers>), With<Camera3d>>,
     unseen: (Query<&MeshMaterial3d<crate::gs::ModelMaterial>>, Res<Assets<crate::gs::ModelMaterial>>),
+    mut split: ResMut<crate::in_view::SplitDraw>,
 ) {
     let Some(mut cull) = cull else { return };
     let cull = &mut *cull;
-    if own.0 {
+    // Two views: each camera's visible meshes are its own to trim, which
+    // Bevy keeps only for the meshes it culls on the CPU.
+    let two = views.2.is_some();
+    if own.0 && two {
+        if cull.adopted.take().is_some() {
+            let entities = cull.instances.iter().filter_map(|e| e.root).flat_map(|r| std::iter::once(r).chain(pieces.get(r).into_iter().flatten().copied())).collect::<Vec<Entity>>();
+            for e in entities {
+                commands.entity(e).remove::<NoCpuCulling>();
+            }
+        }
+    } else if own.0 {
         // The 3D views drawing the world (render layer 0).
         let world = RenderLayers::layer(0);
         let mut active: Vec<Entity> = cameras.iter().filter(|(_, c, l)| c.is_active && l.is_none_or(|l| l.intersects(&world))).map(|(e, ..)| e).collect();
@@ -228,10 +242,21 @@ fn cull_instances(
     cull.next.fill(false);
     let first = views.1.as_ref().map(|v| (&views.0, v));
     let second = views.2.as_ref().map(|(o, v)| (o, v));
+    let mut each: Vec<Vec<bool>> = Vec::new();
     for (occluders, view) in first.into_iter().chain(second) {
         let list = draw_list(&cull.tree, drawn, view, occluders);
+        let mut mine = vec![false; cull.next.len()];
         for (k, _) in list.drawn() {
             cull.next[k as usize] = true;
+            mine[k as usize] = true;
+        }
+        each.push(mine);
+    }
+    // Each view leaves out what only the other's lists hold.
+    if two {
+        for (v, mine) in each.iter().enumerate().take(2) {
+            let out = mine.iter().zip(&cull.next).enumerate().filter(|(_, (m, n))| **n && !**m).filter_map(|(k, _)| cull.instances[k].root);
+            split.roots[v].extend(out);
         }
     }
     for (k, (was, now)) in cull.shown.iter_mut().zip(&cull.next).enumerate() {

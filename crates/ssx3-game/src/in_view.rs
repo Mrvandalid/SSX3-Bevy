@@ -44,13 +44,15 @@ impl Plugin for InViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<InView>()
             .init_race_resource::<ViewOccluders>()
+            .init_race_resource::<SplitDraw>()
             .add_systems(
                 PostUpdate,
                 (decide.in_set(InViewSet), occlude_instances.after(InViewSet))
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(VisibilitySystems::VisibilityPropagate)
                     .in_set(crate::mode::RaceSystems),
-            );
+            )
+            .add_systems(PostUpdate, each_view.after(VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -74,6 +76,67 @@ impl InView {
     /// ever is).
     pub fn drawn(&self, k: usize) -> view::Drawn {
         self.1.get(k).copied().unwrap_or_default()
+    }
+}
+
+/// What each of two views draws (split screen; `on` while there are two):
+/// the game culls and draws each view with its own lists, occluders and
+/// riders (`riders_draw` per view, each rider at the level of detail
+/// `rider_draw` gives it there). Both views' cameras share the entities,
+/// shown when either view draws them; [`each_view`] then leaves out of each
+/// camera's visible meshes what its view doesn't draw.
+#[derive(Resource, Default)]
+pub struct SplitDraw {
+    pub on: bool,
+    /// The instance roots each view's lists or occluders leave out
+    /// (`crate::cull`, [`occlude_instances`]).
+    pub roots: [Vec<Entity>; 2],
+    /// Each racer in each view, and the level it is drawn at there.
+    riders: [Vec<bool>; 2],
+    lods: [Vec<u8>; 2],
+}
+
+/// Each of two views' cameras keeps only the meshes its view draws
+/// ([`SplitDraw`]): the instances its lists and occluders keep, the riders
+/// in its view at its level of detail (their boards with them).
+#[allow(clippy::type_complexity)]
+fn each_view(
+    split: Res<SplitDraw>,
+    mut main: Query<(&Camera, &mut bevy::camera::visibility::VisibleEntities), (crate::views::MainView, Without<crate::inspect::InspectCam>)>,
+    mut second: Query<(&Camera, &mut bevy::camera::visibility::VisibleEntities), With<crate::views::SecondView>>,
+    children: Query<&Children>,
+    parts: Query<(Entity, &crate::rider::RiderLevel)>,
+    racers: Query<&RacerIndex>,
+    boards: Query<(&BoardOf, &Children)>,
+) {
+    if !split.on {
+        return;
+    }
+    let mesh = std::any::TypeId::of::<Mesh3d>();
+    for v in 0..2 {
+        let mut drop: bevy::platform::collections::HashSet<Entity> = Default::default();
+        for &root in &split.roots[v] {
+            drop.extend(children.iter_descendants(root));
+        }
+        let shown = |k: usize| split.riders[v].get(k).copied().unwrap_or(false);
+        for (e, part) in &parts {
+            let Ok(index) = racers.get(part.root) else { continue };
+            if !shown(index.0) || split.lods[v].get(index.0).is_some_and(|&lod| lod != part.level) {
+                drop.insert(e);
+            }
+        }
+        for (of, cs) in &boards {
+            if !shown(of.0) {
+                drop.extend(cs.iter());
+            }
+        }
+        if drop.is_empty() {
+            continue;
+        }
+        let visible = if v == 0 { main.iter_mut().find(|(c, _)| c.is_active).map(|(_, e)| e) } else { second.iter_mut().find(|(c, _)| c.is_active).map(|(_, e)| e) };
+        if let Some(mut visible) = visible {
+            visible.get_mut(mesh).retain(|e| !drop.contains(e));
+        }
     }
 }
 
@@ -108,15 +171,30 @@ pub struct Occludable {
 /// In split screen an instance is shared by both views' cameras: it is
 /// dropped only when each view's occluders drop it (what one view's
 /// curtains hide lies behind the ground in that view).
-fn occlude_instances(occluders: Res<ViewOccluders>, mut instances: Query<(&Occludable, &mut Visibility), Without<crate::cull::Listed>>) {
-    if occluders.0.is_empty() {
+fn occlude_instances(occluders: Res<ViewOccluders>, mut split: ResMut<SplitDraw>, mut instances: Query<(Entity, &Occludable, &mut Visibility), Without<crate::cull::Listed>>) {
+    let second = occluders.2.as_ref().map(|(o, _)| o);
+    if occluders.0.is_empty() && second.is_none_or(Occluders::is_empty) {
         return;
     }
-    let second = occluders.2.as_ref().map(|(o, _)| o);
-    for (o, mut v) in &mut instances {
-        let hides = |occ: &Occluders| occ.hides_object(o.root, o.cell, o.sphere.truncate(), o.sphere.w);
-        if *v != Visibility::Hidden && hides(&occluders.0) && second.is_none_or(|s| !s.is_empty() && hides(s)) {
-            *v = Visibility::Hidden;
+    for (e, o, mut v) in &mut instances {
+        if *v == Visibility::Hidden {
+            continue;
+        }
+        let hides = |occ: &Occluders| !occ.is_empty() && occ.hides_object(o.root, o.cell, o.sphere.truncate(), o.sphere.w);
+        match second {
+            None => {
+                if hides(&occluders.0) {
+                    *v = Visibility::Hidden;
+                }
+            }
+            // Two views: hidden when both drop it, else left out of the
+            // view that does ([`each_view`]).
+            Some(s) => match (hides(&occluders.0), hides(s)) {
+                (true, true) => *v = Visibility::Hidden,
+                (true, false) => split.roots[0].push(e),
+                (false, true) => split.roots[1].push(e),
+                (false, false) => {}
+            },
         }
     }
 }
@@ -207,10 +285,12 @@ fn decide(
     curtains: Option<Res<Curtains>>,
     stream: Option<Res<crate::stream::WorldStream>>,
     mut occluders: ResMut<ViewOccluders>,
-    screen: Res<crate::screen::Screen>,
+    (screen, mut split): (Res<crate::screen::Screen>, ResMut<SplitDraw>),
 ) {
     let last_race = last_race.get(&race_epoch);
     in_view.0.clear();
+    split.on = false;
+    split.roots.iter_mut().for_each(Vec::clear);
     occluders.0 = Occluders::default();
     occluders.1 = None;
     occluders.2 = None;
@@ -248,9 +328,13 @@ fn decide(
     }
     in_view.0 = visible(&ride, &v, &occluders.0, &hips);
     // A rider's model is shared by both views' cameras: shown when it is in
-    // either view (`riders_draw` runs for each view).
-    if let Some((o, v2)) = &occluders.2 {
-        for (k, in2) in visible(&ride, v2, o, &hips).into_iter().enumerate() {
+    // either view (`riders_draw` runs for each view), and left out of the
+    // camera of a view it isn't in ([`each_view`]).
+    let in_second = occluders.2.as_ref().map(|(o, v2)| visible(&ride, v2, o, &hips));
+    if let Some(in2) = &in_second {
+        split.on = true;
+        split.riders = [in_view.0.clone(), in2.clone()];
+        for (k, in2) in in2.iter().enumerate() {
             in_view.0[k] |= in2;
         }
     }
@@ -285,9 +369,22 @@ fn decide(
     // `+0xB1C`; the others keep what it last left.
     let InView(now, drawn) = &mut *in_view;
     drawn.resize(now.len(), view::Drawn::default());
+    let lod_in = |c: &ssx3_ride::camera::Camera, racer: &ssx3_ride::race::Racer| view::rider_lod((racer.board.pos - c.view).dot((c.look - c.view).normalize_or_zero()), c.fov.tan());
     for (k, racer) in ride.race.racers.iter().enumerate().filter(|&(k, _)| seen[k]) {
-        let lod = ride.camera.as_ref().map_or(0, |c| view::rider_lod((racer.board.pos - c.view).dot((c.look - c.view).normalize_or_zero()), c.fov.tan()));
+        let lod = ride.camera.as_ref().map_or(0, |c| lod_in(c, racer));
         drawn[k].draw(lod);
+    }
+    // Split screen: each view's riders drawn at their level there, the
+    // first view's then the second's (`riders_draw` per view; the second
+    // view's draw leaves `+0x898` and only ever clears `+0xB1C`).
+    if let Some(in2) = &in_second {
+        split.lods[0] = drawn.iter().map(|d| d.lod).collect();
+        let second_camera = ride.second.as_ref().and_then(|s| s.camera.as_ref());
+        for (k, racer) in ride.race.racers.iter().enumerate().filter(|&(k, _)| in2[k]) {
+            let lod = second_camera.map_or(0, |c| lod_in(c, racer));
+            drawn[k].draw_second(lod);
+        }
+        split.lods[1] = drawn.iter().map(|d| d.lod).collect();
     }
     let shown = |k: usize| if in_view.of(k) { Visibility::Inherited } else { Visibility::Hidden };
     for (index, mut visibility) in &mut models {
@@ -296,12 +393,15 @@ fn decide(
     for (of, mut visibility) in &mut boards {
         visibility.set_if_neq(shown(of.0));
     }
-    // The model at the level `rider_draw` last drew it, its slots shown as
-    // the cinematic's acting leaves them (`crate::rider::slot_shown`).
+    // The model at the level `rider_draw` last drew it (either view's in
+    // split screen, each camera then keeping its own, [`each_view`]), its
+    // slots shown as the cinematic's acting leaves them
+    // (`crate::rider::slot_shown`).
     for (part, mut visibility) in &mut levels {
         let Ok((index, _)) = riders.get(part.root) else { continue };
         let lod = in_view.1.get(index.0).map_or(0, |d| d.lod);
+        let at_level = part.level == lod || (split.on && split.lods.iter().any(|l| l.get(index.0) == Some(&part.level)));
         let acting = ride.cine.acting.get(index.0).is_some_and(Option::is_some);
-        visibility.set_if_neq(if part.level == lod && crate::rider::slot_shown(part.slot, acting) { Visibility::Inherited } else { Visibility::Hidden });
+        visibility.set_if_neq(if at_level && crate::rider::slot_shown(part.slot, acting) { Visibility::Inherited } else { Visibility::Hidden });
     }
 }

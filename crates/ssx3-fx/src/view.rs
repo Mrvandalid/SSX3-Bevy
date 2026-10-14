@@ -168,6 +168,13 @@ impl Drawn {
     pub fn draw(&mut self, lod: u8) {
         *self = Drawn { lod, body_only: lod == 2 };
     }
+
+    /// Drawn in the second view (`GameViewMan+0x14` 1) at `lod`: the level
+    /// left as it is drawn, `+0xB1C` only ever cleared (a rider near in
+    /// either view blends whole).
+    pub fn draw_second(&mut self, lod: u8) {
+        *self = Drawn { lod, body_only: self.body_only && lod == 2 };
+    }
 }
 
 #[cfg(test)]
