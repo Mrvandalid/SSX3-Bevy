@@ -21,6 +21,11 @@
 //! device has it) still skips a mesh wholly outside a view, which leaves the
 //! picture as it is.
 //!
+//! An instance whose drawing is its object's (`Runtime::drawn_by_object`)
+//! is off the lists, tested as its object's draw tests it
+//! (`wrapper_draw_instance` `0x355D60`: its box through the view's box test,
+//! its sphere through the occluders alone).
+//!
 //! Every instance is listed but an animated model's (its objects move
 //! within it, by their tracks) and one its scripts move: an instance whose
 //! place or pieces move (a crash bag knocked, a MeshAnim's pieces, one on a
@@ -99,6 +104,8 @@ pub struct InstanceCull {
     /// Out of Bevy's culling: the views that drew them then (`None`
     /// before they are, or while they are put back for a frame).
     adopted: Option<Vec<Entity>>,
+    /// Each instance's place in the world's list, by its key.
+    index: std::collections::HashMap<(u8, u32), u32>,
 }
 
 #[derive(Clone)]
@@ -143,7 +150,8 @@ impl Builder {
     /// instances by their place in the world's list).
     pub fn finish(self, tree: Octree<u32>) -> InstanceCull {
         let n = self.0.len();
-        InstanceCull { tree, instances: self.0, shown: vec![false; n], next: vec![false; n], adopted: None }
+        let index = self.0.iter().enumerate().filter(|(_, e)| e.root.is_some()).map(|(k, e)| (e.key, k as u32)).collect();
+        InstanceCull { tree, instances: self.0, shown: vec![false; n], next: vec![false; n], adopted: None, index }
     }
 }
 
@@ -234,10 +242,19 @@ fn cull_instances(
     }
     // The draw test (`0x229FB8`): the scripts' flags, the streaming.
     let instances = &cull.instances;
+    let streamed = |e: &Entry| stream.as_ref().is_none_or(|s| s.instance_drawn(e.stream));
+    // The instances whose drawing is their object's (flag 2 off, 4 on) are
+    // off the lists: their objects draw them (`wrapper_draw_instance`
+    // `0x355D60`), each by its box through the view's box test and its
+    // sphere through the occluders alone (`occluders_hide_sphere`).
+    let mut by_object: Vec<u32> = scripts
+        .as_ref()
+        .map(|s| s.scripts.runtimes.iter().flat_map(|(l, rt)| rt.objects.keys().filter(|&&id| rt.drawn_by_object(id)).filter_map(|&id| cull.index.get(&(*l, id)).copied())).collect())
+        .unwrap_or_default();
+    by_object.sort_unstable();
     let drawn = |k: u32| {
         let e = &instances[k as usize];
-        let streamed = stream.as_ref().is_none_or(|s| s.instance_drawn(e.stream));
-        (e.root.is_some() && streamed && scripts.as_ref().is_none_or(|s| s.drawn(e.key.0, e.key.1))).then_some(e.bounds)
+        (e.root.is_some() && streamed(e) && scripts.as_ref().is_none_or(|s| s.drawn(e.key.0, e.key.1)) && by_object.binary_search(&k).is_err()).then_some(e.bounds)
     };
     cull.next.fill(false);
     let first = views.1.as_ref().map(|v| (&views.0, v));
@@ -246,7 +263,12 @@ fn cull_instances(
     for (occluders, view) in first.into_iter().chain(second) {
         let list = draw_list(&cull.tree, drawn, view, occluders);
         let mut mine = vec![false; cull.next.len()];
-        for (k, _) in list.drawn() {
+        let objects = by_object.iter().copied().filter(|&k| {
+            let e = &instances[k as usize];
+            let b = &e.bounds;
+            streamed(e) && ssx3_fx::view::box_test(view, b.lo, b.hi) != ssx3_fx::view::BoxTest::Outside && !occluders.hides_sphere(b.centre, b.radius)
+        });
+        for k in list.drawn().map(|(k, _)| k).chain(objects) {
             cull.next[k as usize] = true;
             mine[k as usize] = true;
         }
