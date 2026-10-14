@@ -319,6 +319,24 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     }
 }
 
+/// `replay_race_end` (`0x270418`) where the flow asks for it (Next Heat,
+/// the retry: the replay ended, then state 13 at once), ahead of the events
+/// the flow made after it: the loop's return frame restored before the race
+/// is reset, as the game's order has it. The flow's own states stay those it
+/// went on to (the state entered after the end).
+pub(crate) fn race_end(replay: Option<&mut GameReplay>, ride: &mut crate::ride::Ride, scripts: Option<&mut crate::world::WorldScripts>, hud: &mut crate::hud::GameHud, music: Option<&mut crate::race_music::RaceMusic>) {
+    let Some(replay) = replay else { return };
+    let states = hud.flow.states();
+    let mut game = Game { ride, scripts, flow: Some(&mut hud.flow), sounds: Vec::new(), music: Vec::new() };
+    replay.replay.race_end(&mut game);
+    let (sounds, calls) = (game.sounds, game.music);
+    hud.flow.set_states(&states);
+    hud.flow.overlays.sounds.extend(sounds);
+    if let Some(m) = music {
+        m.calls.extend(calls.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
+    }
+}
+
 /// What the replay menu reads of the replay and the keys.
 fn view(r: &Replay<Snapshot, Word>, hud: &mut crate::hud::GameHud, k: &Keys) {
     let any = k.start || k.cross || k.r1 || k.l1 || k.circle || k.triangle || k.square || k.up || k.down;
@@ -350,7 +368,6 @@ pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crat
                 r.reset();
                 r.restart();
             }
-            Event::ReplayEnd => r.race_end(&mut game),
             Event::ReplayStart => r.start(&mut game, false, false),
             Event::ReplayLoop => r.ask_loop(),
             Event::ReplayStop => r.stop(&mut game),

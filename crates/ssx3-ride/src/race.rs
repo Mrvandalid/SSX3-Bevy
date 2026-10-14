@@ -487,6 +487,35 @@ impl Race {
         self.apply_rules();
     }
 
+    /// World Circuit's retry making its AI riders anew
+    /// (`gamestate_retry_tick`'s phase 0, `0x235BA0`: `0x12B030` deletes
+    /// the AI riders, `0x12B000` with two AI or more the actors, and
+    /// `riders_create_ai`, `0x128958`, makes them again; phase 1 sets them
+    /// up and `riders_restart(0)` restarts them): each AI racer a new rider
+    /// on its slot ([`Racer::at_start`]) with its character, stance and
+    /// outfit's size, a new controller (`ai_reset`, [`Brain::new`]) and a
+    /// new rider's ground object and section (as one from boot), and the
+    /// rules' AI fields set as it is made (`ai_apply_cheats`); its stats
+    /// and skills (`ai_set_be_level`, `ai_init`) are the caller's to set
+    /// again ([`Race::set_ai_stats`], [`Race::set_ai_skill`]). The players
+    /// are left as they are.
+    pub fn renew_ai(&mut self, world: &CollisionWorld) {
+        for k in 0..self.racers.len() {
+            if !matches!(self.racers[k].control, Control::Ai(_)) {
+                continue;
+            }
+            let old = &self.racers[k].board;
+            let mut like = Board::fresh(Vec3::ZERO, Vec3::X);
+            (like.character, like.goofy, like.outfit_size) = (old.character, old.goofy, old.outfit_size);
+            self.racers[k] = Racer::at_start(world, &self.course, k, &like, None);
+            if self.counting {
+                let r = &mut self.racers[k];
+                r.anim.gate_enter(r.board.stance());
+            }
+        }
+        self.apply_rules_to(|r| matches!(r.control, Control::Ai(_)));
+    }
+
     /// The race's rules, as the riders' set-up reads them
     /// ([`Race::apply_rules`]).
     pub fn set_rules(&mut self, rules: crate::rules::Rules) {
@@ -502,8 +531,16 @@ impl Race {
     /// the points scale and the starting points ([`Tricks::set_base`]),
     /// No Knockdowns, and Super AI ([`ai::Brain::super_ai`]).
     fn apply_rules(&mut self) {
+        self.apply_rules_to(|_| true);
+    }
+
+    /// [`Race::apply_rules`] for the racers `which` picks.
+    fn apply_rules_to(&mut self, which: impl Fn(&Racer) -> bool) {
         let rules = self.rules;
         for (k, r) in self.racers.iter_mut().enumerate() {
+            if !which(r) {
+                continue;
+            }
             // The players are the first racers, each its slot's record.
             let slot = matches!(r.control, Control::Player).then_some(k);
             r.tricks.rules = rules.rider_slot(slot);

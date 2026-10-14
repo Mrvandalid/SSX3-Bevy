@@ -1690,6 +1690,32 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
     }
 }
 
+/// World Circuit's retry making its AI riders anew (state 13's phase 0,
+/// [`ssx3_ride::race::Race::renew_ai`]): new riders and controllers, their
+/// stats by the event's peak (`ai_set_be_level`) and their skills by the
+/// profile's difficulty as it is now (`ai_init`: the race's in a race, which
+/// the heats' results drift, else the freestyle one), and every AI rider's
+/// model made again.
+pub(crate) fn ai_anew(ride: &mut Ride, career: &crate::save::Career) {
+    ride.race.renew_ai(&ride.world);
+    let code = ssx3_ride::rivals::course_code(&ride.world, ride.location);
+    ride.race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
+    let character = ride.race.racers[0].board.character;
+    let race_kind = ride.trick.is_none() && ride.challenge.is_none();
+    let difficulty = if race_kind { career.race_difficulty(character) } else { career.difficulty(character) };
+    ride.race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index));
+    for (k, r) in ride.race.racers.iter().enumerate() {
+        if matches!(r.control, ssx3_ride::race::Control::Ai(_)) {
+            if let Some(p) = ride.prev.get_mut(k) {
+                p.clone_from(&r.board);
+            }
+            if !ride.reseat.contains(&k) {
+                ride.reseat.push(k);
+            }
+        }
+    }
+}
+
 /// The camera, a tick with the race (its algorithms reset when your rider
 /// is placed anew, `rider_place`): the course's triggers at your rider's
 /// position first (`0x16D390`, from the rider's post-step), then the

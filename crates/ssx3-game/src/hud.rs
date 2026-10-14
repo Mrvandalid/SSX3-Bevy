@@ -662,7 +662,7 @@ pub fn tick(
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
     mut stream: Option<ResMut<crate::stream::WorldStream>>,
     (mut timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::world_sound::WorldSounds>>),
-    (replay, nis_movie): (Option<Res<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>),
+    (mut replay, nis_movie): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>),
     mut speech: Option<ResMut<crate::speech::RaceSpeech>>,
 ) {
     // A replay playing back runs the race again: its finishes submit no
@@ -982,7 +982,11 @@ pub fn tick(
             // The replay's: `crate::game_replay` after this tick (the race's
             // reset and the countdown's enter reset it too).
             ssx3_hud::flow::Event::Countdown => hud.replay_events.push(e),
-            ssx3_hud::flow::Event::ReplayEnd | ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons => hud.replay_events.push(e),
+            // The replay ended before what the flow did after asking for it
+            // (`replay_race_end`, then state 13: the loop's return frame
+            // restored, then the race reset and the state entered).
+            ssx3_hud::flow::Event::ReplayEnd => crate::game_replay::race_end(replay.as_deref_mut(), &mut ride, scripts.as_deref_mut(), hud, music.as_deref_mut()),
+            ssx3_hud::flow::Event::ReplayStart | ssx3_hud::flow::Event::ReplayLoop | ssx3_hud::flow::Event::ReplayStop | ssx3_hud::flow::Event::ReplayButtons => hud.replay_events.push(e),
             // The race's save screens' work: a replay saved by the replay
             // (`crate::game_replay`), the rest on the card at once.
             ssx3_hud::flow::Event::Card(job @ ssx3_hud::memcard::Job::Save { bind: ssx3_hud::memcard::Bind::Replay, .. }) => hud.replay_events.push(ssx3_hud::flow::Event::Card(job)),
@@ -1068,6 +1072,8 @@ pub fn tick(
                 let (kind, ty) = (hud.flow.overlays.info.kind, hud.flow.overlays.info.event_type);
                 leave_for(&args, &mut setup, &mut commands, &mut next, true, |fe| (fe.event, fe.kind, fe.event_type) = (event, kind, ty));
             }
+            // World Circuit's retry: its AI riders made anew.
+            ssx3_hud::flow::Event::AiAnew => crate::ride::ai_anew(&mut ride, &career),
             // The event change's others (`in_place`); none without a ride
             // to change.
             ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart => {}

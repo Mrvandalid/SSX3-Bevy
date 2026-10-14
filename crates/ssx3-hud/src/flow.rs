@@ -73,6 +73,9 @@ pub enum Event {
     /// view slot its camera doesn't use, radius 45,000 (gp−0x5170; the
     /// view on, `zones_view_set`).
     StreamArrival,
+    /// State 13's phase 0 (World Circuit's retry): the AI riders deleted
+    /// and made anew (`0x12B030`, `0x12B000`, `riders_create_ai`).
+    AiAnew,
     /// State 13's phase 1 (World Circuit's retry, the riders set up): the
     /// stream asked for the player's start point (`rider_start_point`) in
     /// the view slot its camera doesn't use, radius 45,000 (gp−0x5178;
@@ -1232,8 +1235,10 @@ impl Flow {
                 }
             }
             // `gamestate_retry_tick` (`0x235BA0`), counting its ticks: phase
-            // 0 once the riders are made (`0x12ABD0`; the port's reset made
-            // them), phase 1 once they are set up (`riders_ready`): the AI
+            // 0 once the AI riders have settled hidden (`0x12ABD0`; the
+            // port's are at once) deletes them and makes them anew
+            // ([`Event::AiAnew`]), phase 1 once they are set up
+            // (`riders_ready`; the port's are at once): the AI
             // on and the stream asked for the player's start
             // ([`Event::StreamStart`]); phase 2, for a race, waits until
             // that view is in to 20,000, 120 ticks have passed, channel 0
@@ -1244,7 +1249,10 @@ impl Flow {
             13 => {
                 self.timer += 1;
                 match self.phase {
-                    0 => self.phase = 1,
+                    0 => {
+                        self.events.push(Event::AiAnew);
+                        self.phase = 1;
+                    }
                     1 => {
                         self.events.push(Event::StreamStart);
                         self.phase = 2;
