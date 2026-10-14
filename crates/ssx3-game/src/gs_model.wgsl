@@ -215,6 +215,15 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
         }
     }
 #endif
+#ifdef ENV_PASS
+    // A blended mesh's map, its own draw (`gs.rs`, `ModelMaterial::env_pass`):
+    // added to the frame's values the blend left, on every pixel.
+    return vec4<f32>(e / 255.0, 0.0);
+#else
+#ifdef PREMULTIPLIED
+    // A blended mesh's map is its env pass's.
+    e = vec3<f32>(0.0);
+#endif
     // ATST GREATER: a pixel passes where the alpha is above the reference.
     // One failing is drawn all the same, only without its depth (AFAIL
     // FB_ONLY): the mesh's first draw keeps the passing pixels, writing their
@@ -256,5 +265,6 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
 #else
     // Blending reads alpha 0x80 as 1.0.
     return vec4<f32>((min(rgb + e, vec3<f32>(255.0)) / 255.0), a / 128.0);
+#endif
 #endif
 }

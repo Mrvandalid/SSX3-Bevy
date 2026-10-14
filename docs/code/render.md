@@ -254,7 +254,7 @@ The second `MSCAL` (1102 or 1113) starts with `ITOP` 1 and takes 1137 / 1144 →
 
 **The blend**: ALPHA_2 2 (`Cs + Cd`) for material flags 0x20, 0x22, 0x26; 17 (`Cs × Ad >> 7 + Cd`) for 0x60, 0x62, 0x66 (the table above); anything else 3, so that a second pass draws nothing. COLCLAMP 1 holds the sum to 255. Both passes test depth GEQUAL against the same depths, so the second lands exactly on the first's pixels, a failing alpha test's too (FB_ONLY in both contexts).
 
-The port draws the second pass in the mesh's own shader: the coordinates in the vertex shader from Bevy's view matrix and the box's centre (in the instance's own space, so that it follows a moving instance: [deviations](../deviations.md)), the map sampled at the GS's level by depth, clamped, MODULATEd by the vertex colour and added, × the first pass's alpha for mode 17; on a blended (mode 5) mesh added after the blend. Viewer switch: `env` (F3).
+The port draws the second pass in the mesh's own shader: the coordinates in the vertex shader from Bevy's view matrix and the box's centre (in the instance's own space, so that it follows a moving instance: [deviations](../deviations.md)), the map sampled at the GS's level by depth, clamped, MODULATEd by the vertex colour and added, × the first pass's alpha for mode 17; on a blended (mode 5) mesh a draw of its own after the mesh's (`ModelMaterial::env_pass`), added to the frame's values. Viewer switch: `env` (F3).
 
 ### The clip test
 

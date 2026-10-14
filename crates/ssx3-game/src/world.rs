@@ -800,7 +800,7 @@ fn piece_order(instance: usize, piece: usize) -> u32 {
 /// ([`crate::gs::ModelMaterial::failing`]), and blended with a texture whose
 /// alpha passes 0x80, the blend's part past the source
 /// ([`crate::gs::ModelMaterial::carry`]).
-type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>, Option<Handle<crate::gs::ModelMaterial>>);
+type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>, Option<Handle<crate::gs::ModelMaterial>>, Option<Handle<crate::gs::ModelMaterial>>);
 
 /// What a mesh's materials are shared by: texture, material flags, mesh
 /// flags, light set, the environment map with whether it faces the
@@ -871,7 +871,7 @@ impl PieceBuilder<'_> {
             mesh.insert_indices(Indices::U32(m.indices.clone()));
             let env_id = env_id.filter(|_| !layer7);
             let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k), env_id.map(|e| (e, facing)), layer7);
-            let (material, failing, carry) = match self.cache.get(&key) {
+            let (material, failing, carry, env) = match self.cache.get(&key) {
                 Some(h) => h.clone(),
                 None => {
                     let texture = self.textures.image(tex_id, self.w, self.images);
@@ -888,12 +888,15 @@ impl PieceBuilder<'_> {
                     if layer7 {
                         material = material.on_layer7();
                     }
+                    // A blended mesh's map, a draw of its own after it (and
+                    // its carry).
+                    let env = material.env_pass().map(|e| self.materials.add(e));
                     let failing = material.failing().map(|f| self.materials.add(f));
                     // The vertex colours' alpha is at most 0x80 (RGBA 5551,
                     // or the light routine's 128), so only the texture's
                     // takes the blend past the source.
                     let carry = material.carry().filter(|_| self.textures.alpha_past_one(tex_id, self.w, self.images)).map(|c| self.materials.add(c));
-                    let h = (self.materials.add(material), failing, carry);
+                    let h = (self.materials.add(material), failing, carry, env);
                     self.cache.insert(key, h.clone());
                     h
                 }
@@ -906,7 +909,10 @@ impl PieceBuilder<'_> {
                 out.push(((mesh.clone(), failing), m.material));
             }
             if let Some(carry) = carry {
-                out.push(((mesh, carry), m.material));
+                out.push(((mesh.clone(), carry), m.material));
+            }
+            if let Some(env) = env {
+                out.push(((mesh, env), m.material));
             }
         }
         out
@@ -1489,18 +1495,25 @@ fn fade_pieces(
                         commands.entity(e).insert(Faded { original, sort_before });
                         continue;
                     }
+                    // Blended now: an unblended mesh's map becomes a draw of
+                    // its own after it (`ModelMaterial::env_pass`).
+                    let env = (!own.env_pass && !own.blend).then(|| own.faded(alpha, false).env_pass()).flatten();
                     material.0 = materials.add(own.faded(alpha, false));
                     // Sorted by its object's origin (mode 11), whatever its bucket was.
                     let at = (axes * piece.from_model.inverse()).w_axis.truncate();
                     let point = crate::gs_sort::SortPoint::model(crate::gs_sort::SortAt::Object(at), crate::gs_sort::texture_bits(piece.textures.0, piece.textures.1), piece.order);
                     commands.entity(e).insert((Faded { original, sort_before }, point));
-                    if !own.failing {
+                    if !own.failing && !own.env_pass {
                         let prepass = materials.add(own.faded(alpha, true));
                         let carry = own.faded(alpha, false).carry().map(|m| materials.add(m));
+                        let env = env.map(|m| materials.add(m));
                         commands.entity(e).with_children(|c| {
                             c.spawn((mesh.clone(), MeshMaterial3d(prepass), FadeHelper));
                             if let Some(carry) = carry {
                                 c.spawn((mesh.clone(), MeshMaterial3d(carry), FadeHelper, point));
+                            }
+                            if let Some(env) = env {
+                                c.spawn((mesh.clone(), MeshMaterial3d(env), FadeHelper, point));
                             }
                         });
                     }
@@ -2033,7 +2046,7 @@ fn wave_flags(
         // its failing ones (alpha 0: nothing under mode 5) and its blend's
         // part past the source where the texture's alpha passes 0x80 (the
         // quad's own carry says so) or FIX 0xFF carries it.
-        let own: Vec<_> = materials.iter().filter_map(|h| model_materials.get(h).cloned()).filter(|m| !m.failing).collect();
+        let own: Vec<_> = materials.iter().filter_map(|h| model_materials.get(h).cloned()).filter(|m| !m.failing && !m.env_pass).collect();
         let past_one = own.iter().any(|m| m.carry);
         materials.clear();
         if let Some(m) = own.iter().find(|m| !m.carry) {

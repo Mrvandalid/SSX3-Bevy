@@ -90,7 +90,7 @@ The fifth game-flow round (2026-10-14): the trick messages the riding step posts
 | Blending | 2 | 1 | 0 | 0 | A mesh's strips one by one; the carry by a frame read-back. (The sort key ported for the models, flag grids and riders; the sprites' and a rider's textures' ids: b) |
 | Rendering, open points | 0 | 0 | 0 | 5 | (The view box through the clip matrix's inverse, the instances drawn by their objects (moving bounds, no walk of the cell), the light points after the farthest flag-8 models, the camera triggers under the shared roots: ported) |
 | The cables | 0 | 0 | 0 | 1 | (Ported; retired) |
-| Models' environment maps | 1 | 0 | 0 | 1 | A target in the GS's values. (The writers of `+0x60` traced: the disc's box stays, ported; the PCSX2 read dropped) |
+| Models' environment maps | 1 | 0 | 0 | 2 | The second context's alpha test on the map (TEST_2, ZBUF_2: a pixel the first pass failed writing its depth there). (A blended mesh's map as a draw of its own into the frame's values: ported; the writers of `+0x60` traced: the disc's box stays, ported; the PCSX2 read dropped) |
 | Board trails | 0 | 0 | 0 | 4 | (The fix-up layer's triangles against the depth its earlier ones wrote: ported; the tick's own pose: ported with the riding's pose fix) |
 | Sparkles | 0 | 1 | 0 | 1 | |
 | Screen and world effects | 0 | 5 | 0 | 14 | (A flake past the GS's 12.4 range or behind the eye: placed in the 12.4 coordinates, ported; its Z there taken as held at the 24-bit top, PCSX2's clamp: b. The tick's own pose: ported; `+0x884` is the hide before a rider's deletion, no appear delay: d) |

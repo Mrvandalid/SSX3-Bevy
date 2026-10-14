@@ -81,6 +81,10 @@ const FB_ONLY_BIAS: f32 = 0.01;
 /// ([`ModelMaterial::carry`]): after the mesh's passing and failing pixels.
 const CARRY_BIAS: f32 = 0.02;
 
+/// How much nearer (metres) a blended mesh's environment map sorts
+/// ([`ModelMaterial::env_pass`]): after its carry.
+const ENV_BIAS: f32 = 0.03;
+
 /// How much farther (metres) a blended draw of the opaque bucket sorts
 /// ([`ModelMaterial::unsorted`]): the riders' opaque parts' band (layer 4's
 /// opaque bucket in the blended phase), where `crate::gs_sort` orders them
@@ -480,7 +484,8 @@ impl Material for TerrainShadowMaterial {
 /// blends it ALPHA_2 mode 2 (`Cs + Cd`) or 17 (`Cs × Ad >> 7 + Cd`, Ad the
 /// alpha the first pass wrote: the second context's FRAME masks the alpha,
 /// FBMSK 0xFF000000, so the second pass keeps it). On a blended mesh the
-/// map is added after the blend (premultiplied: [`ModelKey`]).
+/// map is a draw of its own after the blend ([`ModelMaterial::env_pass`]),
+/// adding to the frame's 8-bit values as the second context's pass does.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(ModelKey)]
 pub struct ModelMaterial {
@@ -507,6 +512,9 @@ pub struct ModelMaterial {
     pub carry: bool,
     /// The depth pre-pass of a faded draw ([`ModelMaterial::faded`]).
     pub prepass: bool,
+    /// A blended mesh's environment map, its own draw after the mesh's
+    /// ([`ModelMaterial::env_pass`]).
+    pub env_pass: bool,
     /// Drawn in the opaque bucket though blended (a flag's grid,
     /// [`ModelMaterial::flag_grid`]): first among the blended draws.
     pub unsorted: bool,
@@ -519,24 +527,24 @@ pub struct ModelMaterial {
 }
 
 /// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
-/// pixels failing its alpha test ([`fb_only_pipeline`]), and whether it adds
-/// an environment map after blending (premultiplied: the shader hands over
-/// `T × As + E`, the target keeps `Cd × (1 − As)`).
+/// pixels failing its alpha test ([`fb_only_pipeline`]), whether it blends
+/// (premultiplied, its map left to [`ModelMaterial::env_pass`]), and which of
+/// the extra draws it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ModelKey {
     failing: bool,
-    env_after_blend: bool,
     /// Blended (mode 5 or a faded draw's mode 11), with the blend's part
     /// past the source left to a second draw ([`ModelMaterial::carry`]).
     premultiplied: bool,
     carry: bool,
     prepass: bool,
+    env_pass: bool,
 }
 
 impl From<&ModelMaterial> for ModelKey {
     fn from(m: &ModelMaterial) -> Self {
         let blended = m.blend && !m.layer7 && !m.prepass;
-        ModelKey { failing: m.failing, env_after_blend: blended && m.params.env.x != 0, premultiplied: blended, carry: m.carry, prepass: m.prepass }
+        ModelKey { failing: m.failing, premultiplied: blended, carry: m.carry, prepass: m.prepass, env_pass: m.env_pass }
     }
 }
 
@@ -656,7 +664,20 @@ impl ModelMaterial {
             fix: NO_FIX,
             dynamic: UVec4::ZERO,
         };
-        ModelMaterial { params, texture, env: None, blend: state.blend, failing: false, layer7: false, carry: false, prepass: false, unsorted: false, tested: state.tested, slots: crate::dynamic::MODEL_SLOTS }
+        ModelMaterial {
+            params,
+            texture,
+            env: None,
+            blend: state.blend,
+            failing: false,
+            layer7: false,
+            carry: false,
+            prepass: false,
+            env_pass: false,
+            unsorted: false,
+            tested: state.tested,
+            slots: crate::dynamic::MODEL_SLOTS,
+        }
     }
 
     /// For a model with flag 8 ([`world::model::model_flag::NO_Z_WRITE`]):
@@ -727,6 +748,18 @@ impl ModelMaterial {
         (self.blend && !self.layer7).then(|| ModelMaterial { carry: true, failing: false, ..self.clone() })
     }
 
+    /// The second context's pass of a blended mesh with an environment map,
+    /// a draw of its own after the mesh's passing and failing pixels and its
+    /// carry ([`ENV_BIAS`]): the map MODULATEd by the vertex colours (and
+    /// × the first pass's alpha for mode 17) added to what the blend left
+    /// in the frame, held at 255 (COLCLAMP), the frame's alpha kept (FBMSK),
+    /// on every pixel of the mesh passing GEQUAL without writing depth.
+    /// `None` for a mesh not blended or without a map (the blended draws
+    /// themselves add none).
+    pub fn env_pass(&self) -> Option<Self> {
+        (self.blend && !self.layer7 && self.params.env.x != 0).then(|| ModelMaterial { env_pass: true, carry: false, failing: false, ..self.clone() })
+    }
+
     /// A draw of a mesh `gfx_draw_model` (`0x37DD78`) is given a fade other
     /// than 1.0 (a MeshAnim's, `meshanim_draw` `0x3522D8`): each mesh drawn
     /// twice, first with ALPHA_1 mode 3 (nothing written but the depth: the
@@ -794,7 +827,9 @@ impl Material for ModelMaterial {
     }
 
     fn depth_bias(&self) -> f32 {
-        let pass = if self.carry {
+        let pass = if self.env_pass {
+            ENV_BIAS
+        } else if self.carry {
             CARRY_BIAS
         } else if self.failing {
             FB_ONLY_BIAS
@@ -818,7 +853,19 @@ impl Material for ModelMaterial {
         let key = key.bind_group_data;
         let Some(fragment) = descriptor.fragment.as_mut() else { return Ok(()) };
         let target = fragment.targets.first_mut().and_then(|t| t.as_mut());
-        if key.prepass {
+        if key.env_pass {
+            // The second context's pass: added, the alpha kept, no depth.
+            fragment.shader_defs.push("ENV_PASS".into());
+            if let Some(target) = target {
+                target.blend = Some(BlendState {
+                    color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+                    alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+                });
+            }
+            if let Some(depth) = descriptor.depth_stencil.as_mut() {
+                depth.depth_write_enabled = Some(false);
+            }
+        } else if key.prepass {
             // Mode 3: only the depth.
             if let Some(target) = target {
                 target.blend = None;
@@ -839,13 +886,10 @@ impl Material for ModelMaterial {
                 depth.depth_write_enabled = Some(false);
             }
         } else if key.premultiplied {
-            // Mode 5 (or 11), with the second pass's map added after it: the
-            // shader hands over T × As + E and As, premultiplied, As − 1 past
-            // 1 ([`ModelMaterial::carry`]).
+            // Mode 5 (or 11), its map a draw of its own after it
+            // ([`ModelMaterial::env_pass`]): the shader hands over T × As and
+            // As, premultiplied, As − 1 past 1 ([`ModelMaterial::carry`]).
             fragment.shader_defs.push("PREMULTIPLIED".into());
-            if key.env_after_blend {
-                fragment.shader_defs.push("ENV_AFTER_BLEND".into());
-            }
             if let Some(target) = target {
                 target.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
             }
