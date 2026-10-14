@@ -3150,7 +3150,7 @@ mod tests {
         // Mantissas giving targets 2m − 1: 0.5 (m 0.75), 0.75 (0.875); the
         // roll's 0.25 (0.625, within 0.5 of its old 0, so drawn again), −1
         // (0); later −0.75 (0.125, within 0.5 of −1) and 0.75.
-        let target = |m: f32| ((1.0 + m).to_bits() & 0x7F_FFFF);
+        let target = |m: f32| (1.0 + m).to_bits() & 0x7F_FFFF;
         let mut draws = vec![target(0.75), target(0.875), target(0.625), target(0.0), target(0.125), target(0.875)].into_iter();
         let mut draw = || draws.next().unwrap();
         let mut j = Jitter::default();
