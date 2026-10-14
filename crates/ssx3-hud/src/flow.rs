@@ -112,6 +112,12 @@ pub enum Event {
     /// characters written and the riders placed (`0x12B030`, `0x12B000`
     /// deleting the AI riders and actors, `0x128958` making the count's).
     SidePlace,
+    /// `riders_restart` (`0x1297C8`) outside free ride: state 1's phase 3
+    /// as its intro reaches the gate's shot (`riders_restart(0)`,
+    /// `0x1289F0`) and its leave (`riders_restart_in(3)`): the riders'
+    /// tick count (`+0x08`, `game_tick`) back to 0; the riders it restarts
+    /// are where the race's set-up already put them.
+    RidersRestart,
     /// State 14's enter with parameter 1–3 (the transport's): the player's
     /// rider restarted (`rider_restart`, `0x11D390`) between its flight's
     /// readying and its start.
@@ -1194,8 +1200,14 @@ impl Flow {
             13 => self.loadtext.hide(3),
             // `gamestate_setup_leave` and `gamestate_start_leave`: with one
             // view, the other slot's stream view off (their other parts
-            // are the race's).
-            1 | 10 => self.events.push(Event::OtherViewOff),
+            // are the race's); state 1's outside free ride with
+            // `riders_restart_in(3)`.
+            1 | 10 => {
+                if self.state == 1 && self.overlays.info.kind != 4 {
+                    self.events.push(Event::RidersRestart);
+                }
+                self.events.push(Event::OtherViewOff);
+            }
             _ => {}
         }
     }
@@ -1267,6 +1279,11 @@ impl Flow {
                         }
                         if nis.status(0) != 0 && nis.situation(0, 0) != 5 {
                             return;
+                        }
+                        // Outside free ride `riders_restart(0)`
+                        // (`0x1289F0`), on every tick this waits.
+                        if self.overlays.info.kind != 4 {
+                            self.events.push(Event::RidersRestart);
                         }
                         // A solo placement waits for its hidden riders to
                         // settle, then deletes them.

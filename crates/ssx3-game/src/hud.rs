@@ -1092,7 +1092,7 @@ pub fn tick(
             ssx3_hud::flow::Event::AiAnew => crate::ride::ai_anew(&mut ride, &career),
             // The event change's others (`in_place`); none without a ride
             // to change.
-            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart | ssx3_hud::flow::Event::RidersHide | ssx3_hud::flow::Event::RidersDelete | ssx3_hud::flow::Event::SidePlace | ssx3_hud::flow::Event::PlayerRestart => {}
+            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart | ssx3_hud::flow::Event::RidersHide | ssx3_hud::flow::Event::RidersDelete | ssx3_hud::flow::Event::SidePlace | ssx3_hud::flow::Event::PlayerRestart | ssx3_hud::flow::Event::RidersRestart => {}
             // The transport's calls on the music (`music_set_next_event`,
             // `music_game_event(20, 1)`), made in its next tick.
             ssx3_hud::flow::Event::MusicNextEvent(event) => {
@@ -1942,6 +1942,12 @@ fn in_place(
         }
         Event::RidersDelete => {
             crate::ride::delete_ai(ride, commands);
+            return true;
+        }
+        // `riders_restart`: the riders' tick count back to 0 (the riders
+        // are where the race's set-up put them).
+        Event::RidersRestart => {
+            ride.race.tick = 0;
             return true;
         }
         // The side sequence's placement: after the transport free ride's

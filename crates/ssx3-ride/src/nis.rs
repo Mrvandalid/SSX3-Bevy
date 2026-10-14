@@ -2939,6 +2939,10 @@ pub struct Interface {
     pub patch: Option<(u32, f32, f32)>,
     /// The hips (or the root) where the last actor step left them.
     pub last: Option<Vec3>,
+    /// The board sounds' readings the probe sets (`+0x750`–`+0x75C`,
+    /// [`crate::sound::Feel`]), which the loops' callbacks read in place of
+    /// the ground steps'.
+    pub feel: crate::sound::Feel,
 }
 
 impl Interface {
@@ -2962,6 +2966,7 @@ impl Interface {
             surface,
             patch,
             last: None,
+            feel: crate::sound::Feel::default(),
         }
     }
 
@@ -3001,8 +3006,10 @@ impl Interface {
     /// ground, with the hit's surface, normal, point and the ground's
     /// velocity, and the height of the point over it along the new normal.
     /// Either way the side is the normal × the forward made square to it.
-    /// (The sounds' readings, `+0x750`–`+0x75C`, aren't kept: the speed ×
-    /// 0.00072, the speeding up × 0.0036, 0.3.)
+    /// The sounds' readings ([`Interface::feel`]): none off the ground; on
+    /// it the speed's × 0.00072 (`+0x75C`), the speeding up since the last
+    /// probe × 0.0036 in the brake's place (`+0x750`), both held to 1, the
+    /// spring's press 0.3 (`+0x758`) and no lean (`+0x754`).
     pub fn probe(&mut self, world: &crate::collide::CollisionWorld, near: &crate::collide::NearSet, cache: &mut crate::collide::PatchCache, at: Vec3, forward: Vec3) -> Option<crate::board::PuffAsk> {
         let speed = self.velocity.length();
         let n = self.normal;
@@ -3019,6 +3026,7 @@ impl Interface {
                 self.normal = Vec3::Z;
                 self.ground_vel = Vec3::ZERO;
                 self.surface = 0;
+                self.feel = crate::sound::Feel::default();
             }
             Some(h) => {
                 let ground_vel = world.motion(h.tri, h.copy, h.point);
@@ -3031,6 +3039,8 @@ impl Interface {
                 self.point = h.point;
                 self.ground_vel = ground_vel;
                 self.height = (at - h.point).dot(self.normal);
+                let brake = if self.speed < speed { ((self.speed - speed) * -0.003_600_000_2).min(1.0) } else { 0.0 };
+                self.feel = crate::sound::Feel { speed: (speed * 0.000_72).min(1.0), lean: 0.0, brake, press: 0.3 };
             }
         }
         let along = (forward - self.normal * forward.dot(self.normal)).normalize_or_zero();
@@ -3070,11 +3080,16 @@ mod tests {
         let puff = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(0.0, 0.0, 5.0), Vec3::Y);
         assert!(i.ground && i.surface == 2 && (i.height - 5.0).abs() < 0.01 && (i.point.z).abs() < 0.01, "{i:?}");
         assert!(puff.is_none());
+        // The sounds' readings: the speed's, its rise from 0 in the brake's
+        // place, the press 0.3, no lean.
+        let s = i.velocity.length();
+        assert_eq!(i.feel, crate::sound::Feel { speed: s * 0.000_72, lean: 0.0, brake: -(0.0 - s) * 0.003_600_000_2, press: 0.3 });
         // The side is the normal × the forward.
         assert!((i.side - Vec3::Z.cross(Vec3::Y)).length() < 1e-4);
         // Off the edge: no ground, the normal Z, surface 0.
         let _ = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(5000.0, 0.0, 5.0), Vec3::Y);
         assert!(!i.ground && i.surface == 0 && i.normal == Vec3::Z && i.patch.is_none());
+        assert_eq!(i.feel, crate::sound::Feel::default());
         // Back on: a touchdown asks a puff as strong as the ground moves (0).
         let puff = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(0.0, 0.0, 5.0), Vec3::Y);
         assert!(i.ground && puff.is_some_and(|p| p.strength == 0.0));

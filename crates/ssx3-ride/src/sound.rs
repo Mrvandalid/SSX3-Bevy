@@ -257,7 +257,19 @@ impl BoardSounds {
     /// one stays silent a tick too. All are silent tumbling (mode 2).
     pub fn tick(&mut self, b: &Board, silent: bool, shared: &mut Shared) {
         let mode = b.physics_mode();
-        let class = surface_class(sound_surface(b, mode, shared.rail_surface));
+        self.tick_in(mode, sound_surface(b, mode, shared.rail_surface), b.finished, silent, shared);
+    }
+
+    /// [`BoardSounds::tick`] for a rider a cinematic drives (`Rider+0xAC4`):
+    /// physics mode 3, the surface its probe found, and the readings its
+    /// probe set (`rider_interface_probe` `0x1242B0`, [`crate::nis::Interface`]).
+    pub fn tick_driven(&mut self, feel: Feel, surface: u16, finished: bool, silent: bool, shared: &mut Shared) {
+        self.feel = feel;
+        self.tick_in(Mode::Frozen, surface, finished, silent, shared);
+    }
+
+    fn tick_in(&mut self, mode: Mode, surface: u16, finished: bool, silent: bool, shared: &mut Shared) {
+        let class = surface_class(surface);
         let airborne = matches!(mode, Mode::Air | Mode::Arc);
         let f = self.feel;
         for k in 0..self.loops.len() {
@@ -269,7 +281,7 @@ impl BoardSounds {
                     if mode == Mode::Ground {
                         (volume, pitch) = (SPEED_VOLUME.at(f.speed) as i32, (SPEED_PITCH.at(f.speed) * 4096.0) as i32);
                     }
-                    if b.finished {
+                    if finished {
                         volume = 0;
                     }
                 }

@@ -737,7 +737,19 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
     // The loops: their callbacks, then the 3D update.
     for (k, s) in rs.riders.iter_mut().enumerate() {
         let b = &racers[k].board;
-        s.logic.tick(b, false, &mut rs.shared);
+        // A rider a cinematic drives (the intro's actors): physics mode 3,
+        // its probe's surface and readings, where its actor step put it.
+        let acting = ride.cine.acting.get(k).and_then(Option::as_ref);
+        let pos = match (acting, crate::nis::driven(&ride, k)) {
+            (Some(a), Some(i)) => {
+                s.logic.tick_driven(i.feel, i.surface, b.finished, false, &mut rs.shared);
+                a.pos
+            }
+            _ => {
+                s.logic.tick(b, false, &mut rs.shared);
+                b.pos
+            }
+        };
         s.loops.resize_with(s.logic.loops.len(), || None);
         for (l, playing) in s.logic.loops.iter().zip(s.loops.iter_mut()) {
             if l.restart || playing.is_none() {
@@ -748,7 +760,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             }
             if let Some(p) = playing.as_mut() {
                 p.volume = l.volume;
-                p.update(&mut audio, &listener, b.pos, mixer, dt);
+                p.update(&mut audio, &listener, pos, mixer, dt);
             }
         }
     }

@@ -543,7 +543,8 @@ impl Plugin for RidePlugin {
             .init_race_resource::<crate::ride_sound::RideSounds>()
             // The race's tick in `gamemodule_tick`'s order: the pause, the UI
             // and the state step (`crate::hud::tick`), the replay's tick,
-            // the script engine's, their calls on the music, the world (the race's step, its sounds),
+            // the script engine's, their calls on the music, the world (the race's step, the riders'
+            // tick for the racers a cinematic drives, `crate::nis::actors_tick`, the sounds),
             // then what the riders' step posted (`crate::hud::race_posts`).
             // Held while the camera's view isn't streamed in
             // (`crate::stream`); while a blocking load holds it, the HUD's
@@ -553,7 +554,7 @@ impl Plugin for RidePlugin {
                 (
                     crate::hud::pause.run_if(crate::stream::race_ticks),
                     (crate::hud::tick, crate::hud::game_state, crate::game_replay::after).chain().run_if(crate::stream::state_steps),
-                    (crate::game_replay::tick, crate::hud::engine, crate::race_music::flow_calls, step, crate::ride_sound::tick, crate::hud::race_posts).chain().run_if(crate::stream::race_ticks),
+                    (crate::game_replay::tick, crate::hud::engine, crate::race_music::flow_calls, step, crate::nis::actors_tick.run_if(riders_tick), crate::ride_sound::tick, crate::hud::race_posts).chain().run_if(crate::stream::race_ticks),
                 )
                     .chain()
                     .in_set(RaceTick),
@@ -565,10 +566,7 @@ impl Plugin for RidePlugin {
             .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::hud::engine).in_set(RaceTick).run_if(crate::stream::state_steps))
             // The scripts' counters kept from race to race (`crate::nis::NisPlays`).
             .init_resource::<crate::nis::NisPlays>()
-            .add_systems(FixedUpdate, (crate::nis::restore_plays.before(crate::hud::pause), crate::nis::keep_plays.after(crate::nis::movie_tick)))
-            // The riders' tick for the racers a cinematic drives, before
-            // their effects (`crate::nis::actors_tick`).
-            .add_systems(FixedPostUpdate, crate::nis::actors_tick.before(crate::trail::ground_colours).before(crate::sparks::SparksStep).run_if(riders_tick));
+            .add_systems(FixedUpdate, (crate::nis::restore_plays.before(crate::hud::pause), crate::nis::keep_plays.after(crate::nis::movie_tick)));
     }
 }
 

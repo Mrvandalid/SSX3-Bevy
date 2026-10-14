@@ -41,10 +41,6 @@ pub struct Cine {
     pub banks: std::collections::HashMap<usize, Vec<u8>>,
     /// The racers the cinematic drives (`Rider+0xAC4`), by racer.
     pub acting: Vec<Option<Acting>>,
-    /// The riders' ticks (`game_tick`, the riders' manager's `+0x08`) run
-    /// through the intro, counted from its first actor's tick; state 1's
-    /// leave restarts them at 0 (`riders_restart`) before the countdown.
-    pub actor_ticks: i64,
     /// The video player's calls since [`movie_tick`] last took them.
     pub movie_calls: Vec<ssx3_ride::nis::MovieCall>,
     /// Each script's sound bank (its BIG's `snd…bnk`), the library's bank
@@ -519,14 +515,22 @@ pub fn spawn_bars(commands: &mut Commands) {
 /// and pose are the actor step's (`crate::rider`); the effects' steps read
 /// what this leaves ([`driven`]). An actor's first tick begins it from
 /// where its racer stood (`rider_reset_for_run` leaves `+0x370` and the
-/// rest).
+/// rest). While the race's flow holds the racers' own step (the set-up, the
+/// intro) this is the riders' tick and counts it (`riders_tick`'s end:
+/// `game_tick` + 1, from the load's `riders_restart` through the set-up's
+/// phases, back to 0 by [`ssx3_hud::flow::Event::RidersRestart`]). It runs
+/// in the race's tick after the racers' step and before their sounds, as
+/// the world's riders' tick runs before the audio frame; not while the
+/// views aren't streamed in (`gamemodule_tick` `0x2306A8` runs no world
+/// then).
 pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, riders: Query<(&crate::ride::RacerIndex, &crate::rider::BoardPose, &crate::shadow::ShadowCaster, &GlobalTransform)>, globals: Query<&GlobalTransform>) {
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
     let mut posed = vec![None; ride.race.racers.len()];
-    let acting = ride.cine.acting.iter().any(Option::is_some);
-    let tick = ride.race.tick + ride.cine.actor_ticks;
-    ride.cine.actor_ticks = if acting { ride.cine.actor_ticks + 1 } else { 0 };
+    let tick = ride.race.tick;
+    if hud.as_ref().is_some_and(|h| !h.race_runs()) {
+        ride.race.tick += 1;
+    }
     for (index, board, caster, model) in &riders {
         let hips = caster.bones[5].and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation()) * 100.0);
         let root = crate::spray::bone(model, board.root.1, board.root.0)[3];
