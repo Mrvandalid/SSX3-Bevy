@@ -1264,7 +1264,9 @@ fn fixed_parts(files: &std::collections::HashMap<String, PathBuf>, look: &Outfit
             add(part, true, [Some(first), None, None, None]);
         }
     }
-    slots.sort_by_key(|(_, _, s)| s.id);
+    // `model_finish`'s `qsort` by `0x30D8B8` (the first id less the second):
+    // slots of one id in its order, not the items'.
+    ssx3_formats::qsort::qsort(&mut slots, &|(_, _, a): &(String, bool, blend::Slot), (_, _, b): &(String, bool, blend::Slot)| a.id.cmp(&b.id));
     let mut fix: Vec<blend::Slot> = slots.iter_mut().map(|(_, _, s)| blend::Slot { id: s.id, bones: s.bones, levels: std::mem::take(&mut s.levels) }).collect();
     blend::fixup(&mut fix, &mut blend::History::default());
     let mut out = Vec::new();

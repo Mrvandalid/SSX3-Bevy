@@ -24,8 +24,8 @@
 //!   `fx_points_draw` `0x2DC4D8` sends them).
 //!
 //! `glowman_draw` (`0x2DBCC0`) sorts the frame's sprites by their w, the
-//! farthest first (`qsort` with `0x2DBE90`: descending ints; its order among
-//! equals isn't kept here, the port's sort is stable), and draws them all
+//! farthest first (`qsort` with `0x2DBE90`: descending ints, its equals in
+//! `qsort`'s own order, `ssx3_formats::qsort`), and draws them all
 //! under one state: `fog0` (texture 4), clamped both ways, layer 7, the
 //! sorted bucket with the depth key 0x3FF, ALPHA_1 mode 5 ((Cs − Cd) × As +
 //! Cd), ATST GREATER with AREF 0, Z writes off, ZTST GREATER.
@@ -150,7 +150,8 @@ pub fn frame(tree: &Octree<u32>, objects: &[Object], drawn: impl Fn(u32) -> bool
     for (k, clipped) in list.drawn() {
         add(&mut out, &objects[k as usize], view, clipped);
     }
-    out.sort_by_key(|s| std::cmp::Reverse(s.w));
+    // `0x2DBE90`: the second w against the first, signed (descending).
+    ssx3_formats::qsort::qsort(&mut out, &|a: &Sprite, b: &Sprite| b.w.cmp(&a.w));
     out
 }
 

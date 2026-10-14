@@ -19,6 +19,7 @@ pub mod movie;
 pub mod nis;
 pub mod lui;
 pub mod path_map;
+pub mod qsort;
 pub mod refpack;
 pub mod rider;
 pub mod sfn;
