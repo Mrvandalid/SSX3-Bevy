@@ -71,16 +71,30 @@ const GOLD_HI: f32 = 0.618034;
 const GOLD_END: f32 = 0.0005;
 
 impl Cubic {
-    /// P(t), summed as the VU sums it (A t³, then B t², C t, D).
-    pub fn at(&self, t: f32) -> Vec3 {
+    /// The coefficients × (x, y, z, w) as the VU0 multiplies a matrix by a
+    /// vector (`vmulax`, `vmadday`, `vmaddaz`, `vmaddw`): ((A x + B y) +
+    /// C z) + D w, lane by lane.
+    fn times(&self, x: f32, y: f32, z: f32, w: f32) -> Vec3 {
+        use crate::fpu::{add3, scale3};
         let [a, b, c, d] = self.coeffs;
-        a * (t * t * t) + b * (t * t) + c * t + d
+        add3(add3(add3(scale3(a, x), scale3(b, y)), scale3(c, z)), scale3(d, w))
     }
 
-    /// The unit tangent 3At² + 2Bt + C.
+    /// P(t) as the game evaluates it: (t³, t², t, 1), t² = t·t and t³ =
+    /// t·t² by `mul.s`.
+    pub fn at(&self, t: f32) -> Vec3 {
+        use crate::fpu::mul;
+        let t2 = mul(t, t);
+        self.times(mul(t, t2), t2, t, 1.0)
+    }
+
+    /// The unit tangent (`0x335344`): (3t², 2t, 1, 0), 3t² as t × (t × 3),
+    /// normalised by `vrsqrt`.
     pub fn tangent(&self, t: f32) -> Vec3 {
-        let [a, b, c, _] = self.coeffs;
-        (a * (t * t * 3.0) + b * (t + t) + c).normalize_or(Vec3::X)
+        use crate::fpu::{dot3, fadd, mul, scale3, vrsqrt};
+        let v = self.times(mul(t, mul(t, 3.0)), fadd(t, t), 1.0, 0.0);
+        let l = dot3(v, v);
+        if l == 0.0 { Vec3::X } else { scale3(v, vrsqrt(l)) }
     }
 
     /// `spline_segment_nearest` (`0x334BF0`) for a query box (`lo`, `hi`)
@@ -95,14 +109,18 @@ impl Cubic {
         if self.lo.cmpgt(hi).any() || lo.cmpgt(self.hi).any() {
             return None;
         }
+        // In the game's arithmetic: the distances by the VU0 (`vsub`, its
+        // dot, `vsqrt`), the chord's share by `div.s`, the steps by
+        // `mul.s`/`add.s`/`sub.s`.
+        use crate::fpu::{add3, dot3, fadd, fdiv, fsub, mul, scale3, sub3, vlen};
         let mut prev = self.at(0.0);
-        let (mut best, mut k) = (p.distance(prev), 0);
+        let (mut best, mut k) = (vlen(sub3(p, prev)), 0);
         for i in 1..5 {
-            let cur = self.at(i as f32 * 0.25);
-            let chord = cur - prev;
-            let f = (p - prev).dot(chord) / chord.dot(chord);
-            let f = if f >= 0.0 { f.min(1.0) } else { 0.0 };
-            let d = p.distance(prev + chord * f);
+            let cur = self.at(mul(i as f32, 0.25));
+            let chord = sub3(cur, prev);
+            let f = fdiv(dot3(sub3(p, prev), chord), dot3(chord, chord));
+            let f = if 0.0 <= f { f.min(1.0) } else { 0.0 };
+            let d = vlen(sub3(p, add3(prev, scale3(chord, f))));
             if d < best {
                 (best, k) = (d, i);
             }
@@ -111,21 +129,22 @@ impl Cubic {
         let (mut a, mut b) = ([0.0, 0.0, 0.0, 0.25, 0.25][k], [0.75, 0.75, 1.0, 1.0, 1.0][k]);
         let measure = |t: f32| {
             let q = self.at(t);
-            (q, p.distance(q))
+            (q, vlen(sub3(q, p)))
         };
-        let (mut c, mut d) = (a + (b - a) * GOLD_LO, a + (b - a) * GOLD_HI);
+        let span = fsub(b, a);
+        let (mut c, mut d) = (fadd(a, mul(span, GOLD_LO)), fadd(a, mul(span, GOLD_HI)));
         let (mut fc, mut fd) = (measure(c).1, measure(d).1);
         let (mut point, mut dist, mut t) = (self.at(b), fd, d);
         for _ in 0..24 {
-            if (b - a).abs() <= GOLD_END {
+            if fsub(b, a).abs() <= GOLD_END {
                 break;
             }
             if fd < fc {
-                let x = d * GOLD_HI + b * GOLD_LO;
+                let x = fadd(mul(d, GOLD_HI), mul(b, GOLD_LO));
                 (point, dist) = measure(x);
                 (a, c, fc, d, fd, t) = (c, d, fd, x, dist, x);
             } else {
-                let x = c * GOLD_HI + a * GOLD_LO;
+                let x = fadd(mul(c, GOLD_HI), mul(a, GOLD_LO));
                 (point, dist) = measure(x);
                 (b, d, fd, c, fc, t) = (d, c, fc, x, dist, x);
             }

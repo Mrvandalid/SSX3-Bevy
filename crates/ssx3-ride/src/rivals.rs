@@ -689,9 +689,9 @@ const BODY_RADIUS: f32 = 35.0;
 /// A rider's body for the bumps: its sphere tree's spheres (all ten, the
 /// masks ignored) and its bound, or the port's one sphere without a pose.
 fn body(b: &Board) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
-    match b.body {
-        Some(body) => {
-            let spheres: Vec<_> = body.iter().zip(crate::pose::SPHERES).map(|(o, (_, r))| (crate::fpu::add3(b.pos, *o), r)).collect();
+    match b.tree_now() {
+        Some(tree) => {
+            let spheres: Vec<_> = tree.iter().zip(crate::pose::SPHERES).map(|(c, (_, r))| (*c, r)).collect();
             let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, b.size()));
             (spheres, bound)
         }

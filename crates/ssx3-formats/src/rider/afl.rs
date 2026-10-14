@@ -132,6 +132,62 @@ impl Bank<'_> {
     }
 }
 
+/// The float operations the game's sampler takes its values with (the EE's
+/// `mul.s`, `add.s`, `sub.s`), for [`Bank::sample_at`] to be computed in
+/// the console's arithmetic by a crate that has it.
+pub trait Arith {
+    fn mul(&self, a: f32, b: f32) -> f32;
+    fn add(&self, a: f32, b: f32) -> f32;
+    fn sub(&self, a: f32, b: f32) -> f32;
+}
+
+impl Bank<'_> {
+    /// The curves `from..to` of `channel` (fewer when the segment holds
+    /// fewer) at `time` seconds, pushed on `out`, as the game's channel
+    /// lookup (`0x311040`) and sampler (`0x312948`) take them, in `ar`'s
+    /// arithmetic: the frame `time × 30`, held at the last (in the last
+    /// segment); else the segment the frame's integer part ÷ (a segment's
+    /// frames − 1), an integer division, and the time in it the frame less
+    /// its start. In the segment the row is the time cut to an integer and
+    /// the fraction the rest, the half-rate stream's row and fraction from
+    /// half the time; a fraction under 0.001 (gp−0x3230) is 0. With both 0
+    /// each stream's value is its row's, else each lerps a + f × (b − a) to
+    /// the next row (the half-rate stream by its own fraction). The
+    /// polynomials by Horner's rule; the integer streams scaled and offset
+    /// (v × p₁ + p₀).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_at<A: Arith>(&self, ar: &A, clip: usize, channel: usize, time: f32, from: usize, to: usize, out: &mut Vec<f32>) -> Result<()> {
+        let c = self.clips.get(clip).ok_or_else(|| bad(FORMAT, format!("no clip {clip}")))?;
+        if channel >= usize::from(c.channels) {
+            return Err(bad(FORMAT, format!("clip {clip} has {} channels", c.channels)));
+        }
+        let mut frame = ar.mul(time, FPS);
+        let last = f32::from(c.frames) - 1.0;
+        let span = i32::from(c.segment_frames) - 1;
+        let segment = if last <= frame {
+            frame = last;
+            usize::from(c.segments) - 1
+        } else {
+            usize::try_from((frame as i32) / span.max(1)).unwrap_or(0).min(usize::from(c.segments) - 1)
+        };
+        let t = ar.sub(frame, (segment as i32 * span) as f32);
+        let entry = self.pointers + 8 * (c.first_pointer as usize + channel * usize::from(c.segments) + segment);
+        let mut r = Reader::new(self.data, FORMAT);
+        r.seek(entry)?;
+        let offset = r.u32_le()? as usize;
+        r.u8()?;
+        r.u8()?;
+        let frames = usize::from(r.u16_le()?);
+        Segment::parse(self.data, self.curves + offset, frames)?.sample_at(ar, t, from, to, out)
+    }
+
+    /// The channel driving model part `part`, if the clip has one.
+    pub fn part_channel(&self, clip: usize, part: u8) -> Option<usize> {
+        let channels = usize::from(self.clips.get(clip)?.channels);
+        (0..channels).find(|&ch| self.channel_part(clip, ch) == Some(part))
+    }
+}
+
 /// Converts a bone's three rotation values to a quaternion `[x, y, z, w]`, as
 /// the game's blender does (its VU code in `anim_blend`, `docs/code/anim.md`).
 /// Each value is an angle running round the circle as the value runs from 0 to
@@ -224,6 +280,68 @@ impl<'a> Segment<'a> {
         let pad2 = (p + half + frames * n6 - at + pad1 + frames * n8 * 2) & 3;
         let s9 = s7 + pad2 + frames * n8 * 2 + half;
         Ok(Segment { data, curves, streams: [(s6, n6), (s7, n7), (s8, n8), (s9, n9)], frames })
+    }
+
+    /// [`Bank::sample_at`]'s sampler (`0x312948`).
+    fn sample_at<A: Arith>(&self, ar: &A, t: f32, from: usize, to: usize, out: &mut Vec<f32>) -> Result<()> {
+        let short = || bad(FORMAT, "sample stream is truncated");
+        let last = self.frames.saturating_sub(1);
+        let fi = t as i32;
+        let mut frac = ar.sub(t, fi as f32);
+        let half = ar.mul(t, 0.5);
+        let hi = half as i32;
+        let mut frac_h = ar.sub(half, hi as f32);
+        if frac < 0.001 {
+            frac = 0.0;
+        }
+        if frac_h < 0.001 {
+            frac_h = 0.0;
+        }
+        let (f, h) = (usize::try_from(fi).unwrap_or(0).min(last), usize::try_from(hi).unwrap_or(0));
+        let lerping = frac != 0.0 || frac_h != 0.0;
+        let byte = |at: usize| self.data.get(at).copied().map(f32::from).ok_or_else(short);
+        let word = |at: usize| self.data.get(at..at + 2).map(|b| f32::from(u16::from_le_bytes([b[0], b[1]]))).ok_or_else(short);
+        let float = |at: usize| self.data.get(at..at + 4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).ok_or_else(short);
+        // a + f × (b − a), as the sampler lerps a stream.
+        let lerp = |a: f32, b: f32, x: f32| ar.add(a, ar.mul(x, ar.sub(b, a)));
+        let next = (f + 1).min(last);
+        let poly = |k: &[f32]| k[1..].iter().fold(k[0], |acc, &p| ar.add(ar.mul(t, acc), p));
+        for c in self.curves.iter().take(to).skip(from) {
+            let [p0, p1, p2, p3] = c.p;
+            out.push(match c.kind {
+                1 => p0,
+                2 => poly(&[p0, p1]),
+                3 => poly(&[p0, p1, p2]),
+                4 => poly(&[p0, p1, p2, p3]),
+                5 if t <= p3 => poly(&[p0, p1]),
+                5 => ar.add(ar.add(ar.mul(p0, p3), p1), ar.mul(p2, ar.sub(t, p3))),
+                6 => {
+                    let (base, n) = self.streams[0];
+                    let a = byte(base + f * n + c.slot)?;
+                    let v = if lerping { lerp(a, byte(base + next * n + c.slot)?, frac) } else { a };
+                    ar.add(ar.mul(v, p1), p0)
+                }
+                7 => {
+                    let (base, n) = self.streams[1];
+                    let a = byte(base + h * n + c.slot)?;
+                    let v = if lerping { lerp(a, byte(base + (h + 1) * n + c.slot)?, frac_h) } else { a };
+                    ar.add(ar.mul(v, p1), p0)
+                }
+                8 => {
+                    let (base, n) = self.streams[2];
+                    let a = word(base + 2 * (f * n + c.slot))?;
+                    let v = if lerping { lerp(a, word(base + 2 * (next * n + c.slot))?, frac) } else { a };
+                    ar.add(ar.mul(v, p1), p0)
+                }
+                9 => {
+                    let (base, n) = self.streams[3];
+                    let a = float(base + 4 * (f * n + c.slot))?;
+                    if lerping { lerp(a, float(base + 4 * (next * n + c.slot))?, frac) } else { a }
+                }
+                _ => 0.0,
+            });
+        }
+        Ok(())
     }
 
     fn sample(&self, t: f32) -> Result<Vec<f32>> {

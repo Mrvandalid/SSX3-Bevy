@@ -1340,6 +1340,9 @@ impl Tricks {
     /// rotation is then drawn with the eased share, so the board takes it
     /// before the pose.
     pub fn pose_step(&mut self, board: &mut Board) {
+        // `rider_pose` turns the root by the drawn rotation in state 5,
+        // whatever it is (`air_apply_rotation`, `0x11EBE4`).
+        board.air_posed = !board.grounded && board.crash.is_none() && self.in_air_state(board);
         if self.in_air_state(board) {
             self.rotation.ease_share();
             self.tell_board(board);

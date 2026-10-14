@@ -178,16 +178,31 @@ impl LostBoard {
     /// gains (−0.2 vx, −0.2 vy, −1,800) a second, held to 3,333 cm/s; the
     /// spin slows by half a second and turns the rotation (q += ½ ω ⊗ q dt,
     /// renormalised).
+    ///
+    /// In the game's arithmetic (`0x136F30`): `dt` the step × 0.016666668;
+    /// the place and velocity by `vmulx`/`vadd`, the drag by `mul.s`, the
+    /// cap by `vsqrt` and `div.s`; the spin × (1 − dt × 0.5); the rotation
+    /// gains ((ω q.w) × 0.5 + (ω × q) × 0.5, (−0.5 ω.x q.x − 0.5 ω.y q.y) −
+    /// 0.5 ω.z q.z) × dt lane by lane by `add.s`, then `vrsqrt`.
     fn fly(&mut self, dt: f32) {
-        self.pos += self.vel * dt;
-        self.vel += Vec3::new(self.vel.x * -0.2, self.vel.y * -0.2, -1800.0) * dt;
-        let s = self.vel.length();
-        if s > 3333.3335 {
-            self.vel *= 3333.3335 / s;
+        use crate::fpu::{add, add3, cross3, fadd, fdiv, fsub, mul, scale3, vlen, vrsqrt};
+        self.pos = add3(self.pos, scale3(self.vel, dt));
+        let drag = Vec3::new(mul(self.vel.x, -0.2), mul(self.vel.y, -0.2), -1800.0);
+        self.vel = add3(self.vel, scale3(drag, dt));
+        let s = vlen(self.vel);
+        if 3333.3335 < s {
+            self.vel = scale3(self.vel, fdiv(3333.3335, s));
         }
-        self.spin *= 1.0 - dt * 0.5;
-        let dq = Quat::from_xyzw(self.spin.x, self.spin.y, self.spin.z, 0.0) * self.rot * 0.5;
-        self.rot = (self.rot + dq * dt).normalize();
+        self.spin = scale3(self.spin, fsub(1.0, mul(dt, 0.5)));
+        let (w, q) = (self.spin, glam::Vec4::from(self.rot));
+        let c = cross3(w, q.truncate());
+        let lane = |k: usize| add(mul(mul(w[k], q.w), 0.5), mul(c[k], 0.5));
+        let dw = add(add(mul(-0.5, mul(q.x, w.x)), mul(-0.5, mul(q.y, w.y))), mul(-0.5, mul(q.z, w.z)));
+        let d = glam::Vec4::new(lane(0), lane(1), lane(2), dw);
+        let r = glam::Vec4::new(fadd(q.x, mul(d.x, dt)), fadd(q.y, mul(d.y, dt)), fadd(q.z, mul(d.z, dt)), fadd(q.w, mul(d.w, dt)));
+        let l = add(add(add(mul(r.x, r.x), mul(r.y, r.y)), mul(r.z, r.z)), mul(r.w, r.w));
+        let k = vrsqrt(l);
+        self.rot = Quat::from_xyzw(mul(r.x, k), mul(r.y, k), mul(r.z, k), mul(r.w, k));
     }
 
     /// `lost_board_spheres` (`0x137550`): four spheres along the board's X
@@ -487,6 +502,9 @@ pub struct Board {
     /// The rotation the tricks draw (spin, flip; set by `Tricks` each step):
     /// the board's axes in the air.
     pub drawn: [f32; 2],
+    /// In the air state (5) at the pose: `rider_pose` turns the root by
+    /// the drawn rotation (`air_apply_rotation`) even when it is none.
+    pub air_posed: bool,
     /// A grab's anim forbids catching a rail (set by `Tricks`).
     pub rail_block: bool,
     /// A board press (`Rider+0x330`): 0 none, 1 the nose, 2 the tail
@@ -629,6 +647,21 @@ pub struct Board {
     /// the root and its own Y axis, which the rail posts test
     /// ([`Board::rail_obstacle`]).
     pub hips: Option<(Vec3, Vec3)>,
+    /// The sphere tree's centres in the world (`RiderSphereTree`: the posed
+    /// bones' places, `0x3295A8`), moved with the rider by `rider_move`
+    /// (`0x329608`) until the next pose: what the walls, the instances and
+    /// the bumps meet.
+    pub tree: Option<[Vec3; 10]>,
+    /// The root's place the tree was posed at, moved with it by
+    /// `rider_move`: where the root has been set otherwise (a replay's
+    /// resync), the tree follows it ([`Board::tree_now`]).
+    pub tree_at: Vec3,
+    /// The hips bone in the world as the last pose left it: its place and
+    /// its own Y axis.
+    pub hips_at: Option<(Vec3, Vec3)>,
+    /// `board_childg` in the world as the last pose left it (place,
+    /// rotation).
+    pub child_at: Option<(Vec3, Quat)>,
     /// The human player's: its body takes the deepest contact, an AI's the
     /// shallowest (`0x32F388`), of the fine grid's triangles where an AI
     /// rider's meets the coarse grid's (`ridertree_query_new`, `0x32F118`).
@@ -1424,6 +1457,10 @@ impl Board {
             drop: 0.0,
             body: None,
             hips: None,
+            tree: None,
+            tree_at: Vec3::ZERO,
+            hips_at: None,
+            child_at: None,
             human: false,
             index: 0,
             bounds: crate::collide::rider_bounds(pos, Vec3::Z.cross(heading).normalize_or(Vec3::Y), heading.normalize_or(Vec3::X), Vec3::Z),
@@ -1451,6 +1488,7 @@ impl Board {
             // `rider_place` (`0x11D660`): the reach at 1, held.
             reach: Smoothed { value: 1.0, target: 1.0, rate: 0.0 },
             drawn: [0.0; 2],
+            air_posed: false,
             rail_block: false,
             press: 0,
             air_press: 0,
@@ -1735,8 +1773,7 @@ impl Board {
     /// with the π the air adds to the drawn spin the drawn rider turns round
     /// to face the landing) and the predictor starts again from there. The
     /// game turns the model round in its root bones (`anim_turn_roots`), so
-    /// its hips' translation is the port's pose's turned by π with the
-    /// stance flag.
+    /// its hips' translation holds that turn, as the pose's pivot does.
     pub fn wall_turn_round(&mut self) {
         // In the game's arithmetic (`0x115030`–`0x115120`): the hips' local
         // place (the stance's half turn of the roots in it) with its height
@@ -1744,7 +1781,7 @@ impl Board {
         // place; then `rider_sync_frame` on the rotation as it stands.
         use crate::fpu::{add3, quat_rotate, scale3};
         let h = self.hips_pivot;
-        let h = if self.stance() { Vec3::new(-h.x, -h.y, 0.0) } else { Vec3::new(h.x, h.y, 0.0) };
+        let h = Vec3::new(h.x, h.y, 0.0);
         let q = Vec4::from(self.frame_quat());
         self.pos = add3(self.pos, quat_rotate(q, scale3(h, 2.0)));
         self.sync_frame(Quat::from_vec4(q));
@@ -2277,27 +2314,25 @@ impl Board {
         use crate::fpu::{add3, quat_mul, quat_rotate, scale3};
         let f = self.last_frame?;
         let (p0, q0) = root.unwrap_or((self.pos, Vec4::from(self.frame_quat())));
-        let turned = self.stance();
         let conj = |q: Vec4| Vec4::new(-q.x, -q.y, -q.z, q.w);
         let s_inv = conj(Vec4::from(s.1));
         let s_inv_t = scale3(quat_rotate(s_inv, s.0), -1.0);
-        let d = |ht: Vec3, hq: Vec4| (quat_mul(hq, s_inv), add3(quat_rotate(hq, s_inv_t), scale3(ht, f.scale)));
+        // H as the blender left it (the stance flag's half turn of the
+        // roots in it), its place × the scale's lanes.
         let (ht, hq) = (f.hips.0, Vec4::from(f.hips.1));
-        let (q_d, t_d) = if turned { d(Vec3::new(-ht.x, -ht.y, ht.z), quat_mul(Vec4::new(0.0, 0.0, 1.0, 0.0), hq)) } else { d(ht, hq) };
+        let (q_d, t_d) = (quat_mul(hq, s_inv), add3(quat_rotate(hq, s_inv_t), Vec3::new(crate::fpu::mul(ht.x, f.scale), crate::fpu::mul(ht.y, f.scale), crate::fpu::mul(ht.z, f.scale))));
         let rot = quat_mul(q0, q_d);
         let pos = add3(quat_rotate(q0, t_d), p0);
-        // What plays takes D⁻¹; the port's instances hold no half turn
-        // of the stance flag (its frame does), so theirs is without it.
-        let (q_k, t_k) = if turned { d(ht, hq) } else { (q_d, t_d) };
-        let d_inv = conj(q_k);
-        let keep = crate::anim::Root { offset: scale3(quat_rotate(d_inv, t_k), -1.0), rot: Quat::from_vec4(d_inv) };
+        // What plays takes D⁻¹ (`anim_transform_roots`).
+        let d_inv = conj(q_d);
+        let keep = crate::anim::Root { offset: scale3(quat_rotate(d_inv, t_d), -1.0), rot: Quat::from_vec4(d_inv) };
         self.posed_at += pos - self.pos;
         self.pos = pos;
+        // H and S both hold the stance flag's half turn of the roots
+        // (`anim_pose_once` plays the crash anim as the controller has it),
+        // so D turns the frame round with the flag as the port's heading
+        // is.
         self.sync_frame(Quat::from_vec4(rot));
-        if turned {
-            // The port's frame is the model's, turned round with the flag.
-            self.heading = -self.heading;
-        }
         if !self.grounded {
             self.normal = self.up;
             self.predict();
@@ -2400,6 +2435,12 @@ impl Board {
     pub fn follow_pose(&mut self) {
         let d = self.pos - self.posed_at;
         if let Some((at, _)) = &mut self.bone_at {
+            *at += d;
+        }
+        if let Some((at, _)) = &mut self.hips_at {
+            *at += d;
+        }
+        if let Some((at, _)) = &mut self.child_at {
             *at += d;
         }
         self.posed_at = self.pos;
@@ -2701,10 +2742,19 @@ impl Board {
     /// scale) the same way, then the stall's tilt, then the lean's shift
     /// along the ground's side (`+0x3B0` × (the size × (the lean × 45))).
     /// Without a pivot (or hips) the place's moves are left out.
+    /// `rider_pose`'s root (`0x11EB98` (1)) in the game's arithmetic: the
+    /// root (`+0x110`, `+0x120`), turned by the drawn rotation about the
+    /// hips (`air_apply_rotation`) and leaned about the board root
+    /// (`rider_lean`): `board` and `hips` the two bones' local places ×
+    /// the model's scale lanes, as the blender left them.
+    pub fn posed_root(&self, board: Vec3, hips: Vec3) -> (Vec3, Vec4) {
+        self.pose_root(Some((board, hips)))
+    }
+
     fn pose_root(&self, pivot: Option<(Vec3, Vec3)>) -> (Vec3, Vec4) {
         let q = Vec4::from(self.frame_quat());
         let p = self.pos;
-        let (p, q) = if self.drawn != [0.0; 2] { air_apply_rotation(p, q, pivot.map(|(_, h)| h), self.drawn, self.drawn_share) } else { (p, q) };
+        let (p, q) = if self.drawn != [0.0; 2] || self.air_posed { air_apply_rotation(p, q, pivot.map(|(_, h)| h), self.drawn, self.drawn_share) } else { (p, q) };
         self.lean_root(p, q, pivot.map(|(b, _)| b))
     }
 
@@ -3023,7 +3073,7 @@ impl Board {
             let press = input.recover;
             self.jump_held = input.jump;
             let mut vel = self.vel;
-            let root = self.last_frame.map(|f| (f.rot * f.hips.1).normalize());
+            let root = self.posed_bones.map(|b| b.bones[0].1);
             let board = self.board_world();
             let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished, root, board, anim_rate: self.anim_rate };
             crash.difficulty = self.recover_difficulty;
@@ -3041,6 +3091,11 @@ impl Board {
                         return Events { respawn: true, recover_bonus: crash.bonus, ..Events::default() };
                     }
                     self.crash = None;
+                    // `rider_smooth_values` (`0x1211F8`), every tick after
+                    // the state step and the checks, before the physics:
+                    // the board's alignment eases to the 0 the crash aimed
+                    // it at (det-d's player from 5127: 0.95, 0.9, …).
+                    self.smooth_reset_values();
                     let mut ev = self.tumble(&mut crash, world, t, dt);
                     ev.recover_bonus = crash.bonus;
                     self.crash = Some(crash);
@@ -3119,7 +3174,7 @@ impl Board {
         let mut ev = Events::default();
         // First the lost board's flight (`phys_lost_board_fly`).
         if let Some(b) = &mut self.lost_board {
-            b.fly(dt);
+            b.fly(crate::fpu::mul(self.time_scale, 0.016_666_668));
         }
         if self.grounded {
             // Op by op in the game's arithmetic (`0x137D18`–`0x1381CC`).
@@ -3244,10 +3299,11 @@ impl Board {
         ev
     }
 
-    /// The board bone's place and rotation in the world as the last pose
-    /// had them.
+    /// The board's bone the crash reads (`board_childg`, `Rider+0x8A4`:
+    /// `state_crash_enter` and `crash_phase_anim`), its place and rotation
+    /// in the world as the last pose had them.
     fn board_world(&self) -> Option<(Vec3, Quat)> {
-        Some((self.bone_at?.0, self.board_rot?))
+        self.child_at
     }
 
     /// `lost_board_launch` (`0x136D40`): the board off on its own at its
@@ -3255,7 +3311,8 @@ impl Board {
     /// along the ground normal taken away when the tumble object was on the
     /// ground.
     fn launch_board(&mut self, vel: Vec3, spin: Vec3, at: (Vec3, Quat)) {
-        let vel = if self.tumble_air { vel } else { vel - self.normal * vel.dot(self.normal) };
+        use crate::fpu::{dot3, scale3, sub3};
+        let vel = if self.tumble_air { vel } else { sub3(vel, scale3(self.normal, dot3(self.normal, vel))) };
         self.lost_board = Some(LostBoard { pos: at.0, rot: at.1, vel, spin });
     }
 
@@ -4547,7 +4604,6 @@ impl Board {
         // with the stance's half turn of the roots, as the pose's; the
         // share eased once more (`exit_share`).
         let h = self.hips_pivot;
-        let h = if self.stance() { Vec3::new(-h.x, -h.y, h.z) } else { h };
         let (p, q) = air_apply_rotation(self.pos, Vec4::from(self.frame_quat()), Some(h), self.drawn, self.exit_share);
         let d = crate::fpu::sub3(p, self.pos);
         self.pos = p;
@@ -4838,22 +4894,67 @@ impl Board {
         // rotation applied to the bone's local place. The stance flag's
         // half turn of the roots (`anim_turn_roots` with (0, 0, ±1, 0))
         // takes the locals' x and y negated, exactly.
+        // `bone` and the hips' pivot are as the blender left them, the
+        // stance flag's half turn of the roots in them.
         if let Some(b) = bone.filter(|_| !matches!(self.grind_stance(), 3 | 4)) {
             use crate::fpu::{add3, quat_rotate, scale3};
-            let turned = |v: Vec3| if self.stance() { Vec3::new(-v.x, -v.y, v.z) } else { v };
-            let b = turned(b);
-            let (p, q) = self.pose_root(Some((b, turned(self.hips_pivot))));
+            let (p, q) = self.pose_root(Some((b, self.hips_pivot)));
             let raise = if self.align.value != 0.0 && 0.0 < self.raise { scale3(scale3(self.normal, self.raise), self.align.value) } else { Vec3::ZERO };
             self.bone_at = Some((add3(add3(quat_rotate(q, b), p), raise), self.pose_up()));
             return;
         }
+        let turned = |v: Vec3| if self.stance() { Vec3::new(-v.x, -v.y, v.z) } else { v };
         self.bone_at = bone.map(|b| {
             let f = self.pose_frame();
-            let (root, rot) = crate::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, b, self.hips_pivot);
+            let b = turned(b);
+            let (root, rot) = crate::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, b, turned(self.hips_pivot));
             // The chatter's raise along the ground normal (`rider_pose`).
             let raise = self.normal * (self.raise.max(0.0) * self.align.value);
             (self.pos + f.shift + root + rot * b + raise, rot.z_axis)
         });
+    }
+
+    /// The sphere tree's centres now: as posed and moved with the rider
+    /// (`rider_move`), or, with the root set from elsewhere since (a
+    /// replay's resync), carried by the root's move.
+    pub fn tree_now(&self) -> Option<[Vec3; 10]> {
+        let tree = self.tree?;
+        Some(if self.tree_at == self.pos { tree } else { tree.map(|c| c + (self.pos - self.tree_at)) })
+    }
+
+    /// The pose as the game made it ([`crate::anim::Library::pose_exact`]):
+    /// the sphere tree's centres (the bones of `spheres`), the hips, the
+    /// board root (its local place × the scale and its place in the world),
+    /// the drawn matrix (the leaned root), the model's frame and bones.
+    pub fn take_pose(&mut self, e: &crate::anim::Exact, spheres: &[usize; 10], absorb: f32) {
+        use crate::model::{BOARD_CHILD, BOARD_ROOT, BONES};
+        let at = |i: usize| e.world[i].0.truncate();
+        let rot = |i: usize| Quat::from_vec4(e.world[i].1);
+        let tree = spheres.map(at);
+        self.tree = Some(tree);
+        self.tree_at = self.pos;
+        self.body = Some(tree.map(|c| c - self.pos));
+        let hips_y = rot(0) * Vec3::Y;
+        self.hips_at = Some((at(0), hips_y));
+        self.child_at = Some((at(BOARD_CHILD), rot(BOARD_CHILD)));
+        self.hips = Some((at(0) - self.pos, hips_y));
+        self.board_rot = Some(rot(BOARD_ROOT));
+        let (p, q) = e.root;
+        (self.model_rot, self.model_at) = (Some(Quat::from_vec4(q)), Some(p));
+        self.drawn_up = Some(self.pose_up());
+        let lift = crate::fpu::quat_rotate(q, Vec3::new(0.0, 0.0, absorb));
+        let axes = Quat::from_mat3(&self.pose_frame().drawn).normalize();
+        let hips = (e.locals.t[0].truncate(), Quat::from_vec4(e.locals.r[0]));
+        self.last_frame = Some(crate::pose::Frame { at: p - self.pos, rot: Quat::from_vec4(q), lift, scale: self.size(), hips, axes });
+        let mut bones = crate::pose::Bones { bones: [(Vec3::ZERO, Quat::IDENTITY); crate::pose::BONES], board_child: (at(BOARD_CHILD) - self.pos, rot(BOARD_CHILD)) };
+        for (i, slot) in bones.bones.iter_mut().enumerate().take(BONES.min(crate::pose::BONES)) {
+            *slot = (at(i) - self.pos, rot(i));
+        }
+        self.posed_bones = Some(bones);
+        self.hips_pivot = e.hips_local;
+        self.bone = Some(e.board_local);
+        self.posed_at = self.pos;
+        self.bone_at = Some((at(BOARD_ROOT), self.pose_up()));
     }
 
     /// The tumble's body on the ground (`tumble_ground_post`, `0x138640`):
@@ -5112,39 +5213,50 @@ impl Board {
         if self.rail.is_some() || self.rail_post.is_some() {
             return false;
         }
-        let Some((off, y)) = self.hips else { return false };
-        let hips = self.pos + off;
+        // In the game's arithmetic throughout (`0x106FA8`–`0x1074A4`): the
+        // hips' Y axis from their rotation (2(xy − wz), 1 − 2(z² + x²),
+        // 2(yz + wx)) by `mul.s`/`add.s`; the distances and dots by the
+        // VU0.
+        use crate::fpu::{add3, dot3, fadd, fsub, mul, scale3, sub3, vlen, vrecip};
+        let Some((hips, _)) = self.hips_at else { return false };
+        let Some(q) = self.posed_bones.map(|b| b.bones[0].1) else { return false };
+        let (x, yq, z, w) = (q.x, q.y, q.z, q.w);
+        let sq = fadd(mul(z, z), mul(x, x));
+        let yz = fadd(mul(yq, z), mul(w, x));
+        let xy = fsub(mul(yq, x), mul(w, z));
+        let y = Vec3::new(fadd(xy, xy), fsub(1.0, fadd(sq, sq)), fadd(yz, yz));
         let Some(hit) = world.rails.nearest(hips, 300.0, Some(&self.near)) else { return false };
-        let speed = self.vel.length();
-        if speed > 0.001 && (hit.point - hips).dot(self.vel) < -0.2 * speed {
+        let speed = vlen(self.vel);
+        if 0.001 < speed && dot3(sub3(hit.point, hips), self.vel) < mul(speed, -0.2) {
             return false;
         }
-        let d = hips + y * y.dot(hit.point - hips).clamp(-50.0, 50.0) - hit.point;
-        if d.length() > 50.0 || (matches!(self.physics_mode(), Mode::Ground | Mode::Air) && self.rail_to_catch(world).is_some()) {
+        let c = dot3(y, sub3(hit.point, hips));
+        let c = if -50.0 <= c { c.min(50.0) } else { -50.0 };
+        let d = sub3(add3(hips, scale3(y, c)), hit.point);
+        if 50.0 < vlen(d) || (matches!(self.physics_mode(), Mode::Ground | Mode::Air) && self.rail_to_catch(world).is_some()) {
             return false;
         }
         let mut t = hit.tangent;
-        if self.vel.dot(t) < 0.0 {
-            t = -t;
+        let mut along = dot3(self.vel, t);
+        if along < 0.0 {
+            along = -along;
+            t = scale3(t, -1.0);
         }
-        let along = self.vel.dot(t);
-        let mut p = (hips - hit.point) - t * (hips - hit.point).dot(t);
-        let on_ground = match self.crash {
-            Some(c) => c.phase == crate::crash::Phase::Ground,
-            None => self.grounded,
-        };
-        if on_ground {
-            p -= self.normal * p.dot(self.normal);
+        let a = sub3(hips, hit.point);
+        let mut p = sub3(a, scale3(t, dot3(a, t)));
+        if self.on_ground() {
+            p = sub3(p, scale3(self.normal, dot3(p, self.normal)));
         }
-        let p = if p.length() < 0.001 { t } else { p.normalize() };
-        let dist = d.dot(p);
+        let l = vlen(p);
+        let p = if l < 0.001 { t } else { scale3(p, vrecip(l)) };
+        let dist = dot3(d, p);
         if dist < 50.0 {
-            self.rider_move(p * (50.0 - dist));
+            self.rider_move(scale3(p, fsub(50.0, dist)));
         }
         // The rail's object's motion at the hit (its `+0x154`).
         let moving = world.rail_motion(hit.rail, hit.point);
         let before = self.vel;
-        self.vel += p * ((moving - self.vel).dot(p).max(0.0) + 55.555_557);
+        self.vel = add3(self.vel, scale3(p, fadd(dot3(p, sub3(moving, self.vel)).max(0.0), 55.555_557)));
         // Its object is told of the push, the change of velocity turned
         // round × the tick rate (its `+0x15C`).
         if world.rails.owner(hit.rail).is_some() {
@@ -5534,7 +5646,7 @@ impl Board {
     /// ground does; `rider_move`, so the near set's box goes too) and takes
     /// the into-wall speed away.
     fn walls(&mut self, world: &CollisionWorld, t: &Tuning, air: bool, ev: &mut Events) {
-        if let Some(body) = self.body {
+        if let Some(body) = self.tree_now() {
             // The body's sphere tree (`air_body_collide`, `0x13AA48`;
             // `ground_body_collide`, `0x13F488`): its one contact a step
             // ([`CollisionWorld::near_body_contact`]), floors near the board's
@@ -5543,8 +5655,8 @@ impl Board {
             // spin and flip in it: upside down the snow isn't a floor to
             // the body), riding the ground's normal.
             let reference = if air { crate::crash::Axes::drawn(self.heading, self.up, self.drawn[0], self.drawn[1], self.drawn_share).up } else { self.normal };
-            let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (self.pos + body[k], crate::pose::SPHERES[k].1));
-            let bound = (spheres[0].0, crate::pose::BOUND * self.size());
+            let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (body[k], crate::pose::SPHERES[k].1));
+            let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, self.size()));
             if let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, reference, self.human) {
                 // Riding, a wall leaning over is taken square to the ground;
                 // pushed out by 1.1 × the depth, the speed into it replaced
@@ -5647,6 +5759,10 @@ impl Board {
     /// instance push, the rail post and the riders' contact.
     pub(crate) fn rider_move(&mut self, d: Vec3) {
         self.pos = crate::fpu::add3(self.pos, d);
+        if let Some(tree) = &mut self.tree {
+            tree.iter_mut().for_each(|c| *c = crate::fpu::add3(*c, d));
+            self.tree_at = crate::fpu::add3(self.tree_at, d);
+        }
         self.bounds = (self.bounds.0 + d, self.bounds.1 + d);
     }
 
@@ -5685,12 +5801,12 @@ impl Board {
     /// tools), nothing: the port's one sphere would meet the snow under a
     /// low rail, floors not being left out.
     pub fn rail_body_collide(&mut self, world: &CollisionWorld) -> Option<Events> {
-        let body = self.body?;
+        let body = self.tree_now()?;
         if self.reset.is_some() {
             return None;
         }
-        let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (self.pos + body[k], crate::pose::SPHERES[k].1));
-        let bound = (spheres[0].0, crate::pose::BOUND * self.size());
+        let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (body[k], crate::pose::SPHERES[k].1));
+        let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, self.size()));
         let c = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, Vec3::ZERO, self.human)?;
         let g = self.rail_normal;
         let along = g.dot(c.normal);
@@ -7225,7 +7341,7 @@ mod tests {
     }
 
     /// A wall at x = 20 facing −x, and a rider on a rail at the origin
-    /// whose lower spine (25 cm) sits 70 cm up at x = 0, 5 cm into it;
+    /// whose sphere tree (in the world: the root at the origin) has its lower spine (25 cm) 70 cm up at x = 0, 5 cm into it;
     /// its head (20 cm) 110 cm up, 10 cm back; its left bicep (15 cm)
     /// `bicep` from the root.
     fn rail_wall(bicep: Vec3) -> (CollisionWorld, Board) {
@@ -7235,7 +7351,7 @@ mod tests {
         let mut board = Board::fresh(Vec3::ZERO, Vec3::Y);
         let mut body = [Vec3::new(-30.0, 0.0, 60.0); 10];
         (body[0], body[1], body[2]) = (Vec3::new(0.0, 0.0, 70.0), Vec3::new(-10.0, 0.0, 110.0), bicep);
-        board.body = Some(body);
+        board.tree = Some(body);
         (board.human, board.rail_normal, board.rail_post) = (true, Vec3::Z, Some(Vec3::Y));
         board.rail_stuck = (Vec3::new(0.0, 500.0, 0.0), 0.0);
         (w, board)
@@ -7278,7 +7394,7 @@ mod tests {
     #[test]
     fn the_rail_body_meets_walls_with_its_spine_and_head() {
         let (w, mut board) = rail_wall(Vec3::new(10.0, 0.0, 90.0));
-        board.body.as_mut().unwrap()[0].x = -10.0;
+        board.tree.as_mut().unwrap()[0].x = -10.0;
         board.vel = Vec3::X * 300.0;
         assert!(board.rail_body_collide(&w).is_none());
         assert_eq!((board.pos, board.vel), (Vec3::ZERO, Vec3::X * 300.0));
@@ -7290,7 +7406,7 @@ mod tests {
         board.reset = Some(Reset { kind: 2, progress: 0.0 });
         assert!(board.rail_body_collide(&w).is_none());
         let (w, mut board) = rail_wall(Vec3::ZERO);
-        board.body = None;
+        board.tree = None;
         assert!(board.rail_body_collide(&w).is_none());
         // The ground's normal leaning toward +x: the wall's −x normal is
         // flattened against it.

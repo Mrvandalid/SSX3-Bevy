@@ -71,14 +71,14 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 
 | Address | Name | Status | Notes |
 |---|---|---|---|
-| `0x10EB30` | `rider_crash` | read | Above. |
+| `0x10EB30` | `rider_crash` | read | Above. S (the crash anim's first frame, `anim_pose_once` then `anim_sample_part_root`) is played as the controller has it, its root's half turn of the stance flag and its mirror flag in it, as H holds them, so D = H ∘ S⁻¹ is the game's to the float on det-d's switch-stance crash at 2104 (ported `Library::part_root`; 2026-10-14). |
 | `0x119B08` | `trick_crash` | read | The crash's trick side: counts, meter −0.25 if the sequence had points, sequence and combo reset. |
 | `0x10F280` | `rider_recover_bonus` | read | Meter + `trick_recover_bonus`. |
 | `0x119BB0` | `trick_recover_bonus` | read | Recovered: message 0x21 and 0.1; else 0. |
 | `0x117B88` | `trick_message` | read | Queues a HUD message (0x9C-byte entries at the trick object's `+0x1B0`; [ui.md](ui.md), *The trick messages*). |
 | `0x116120` | `rider_reset_to_path` | read | `(rider, request, kind)`: with the request (the pad's `ResetPath`, kind 0: the reset button or the AI's own) or a kind (1 a reset material, 2 a crash, 4 …): boost terms cleared, kinds 1 and 4 show a message (`0x11A088`, id 0x33); object `+0x350` = kind ≠ 0; state 9, physics mode 3; HUD. Returns 1 if it reset. |
 | `0x12CB68` | `state_crash` | read | State 8. |
-| `0x12CD20` | `crash_phase_anim` | read | Phase 0. |
+| `0x12CD20` | `crash_phase_anim` | read | Phase 0. Read op by op 2026-10-14: below 0.95 of the clip (time ÷ length, `0x3127D8`) the hips (+0x89C) and `board_childg` (+0x8A4, not the board root) world transforms and the phase are saved (+0x10–+0x50); at the anim's end f = the instance's rate (+0x90) ÷ ((phase − saved) × length), the spin vec((q − q_saved) ⊗ q̄) × (f + f) (`vsub`, the VU0 product, `vmulx`) to `phys_tumble_launch` (its +0x30, the tumble's spin vector) with the rider's own velocity; a category 0x17 crash launches the board from `board_childg` with (p − p_saved) × the controller's rate × f and its own spin. No hemisphere fix (the game's rotations run on unbroken). Ported (`Crash::step`). |
 | `0x12D4E8` | `crash_phase_air` | read | Phase 1. |
 | `0x12D160` | `crash_phase_ground` | read | Phase 2. |
 | `0x12D848` | `crash_phase_get_up` | read | Phase 3. |
@@ -94,7 +94,7 @@ Its object (machine + 0x30): `+0x00` in the air, `+0x04` left the ground this st
 | `0x12E528` | `crash_tumble_pace` | read | The tumble anim's rate. |
 | `0x136E98` | `phys_tumble` | read | Physics mode 2. |
 | `0x136DE0` | `phys_tumble_launch` | read | Sets the spin and velocity; on the ground drops the normal part. |
-| `0x136F30` | `phys_lost_board_fly` | read | The lost board's flight. |
+| `0x136F30` | `phys_lost_board_fly` | read | The lost board's flight. Op by op (2026-10-14): dt the step × 0.016666668 (gp−0x72B8); p += v dt, v += (vx × −0.2, vy × −0.2, −1800) dt (`vmulx`, `vadd`), held to 3333.3335 by `vsqrt` and `div.s`; the spin × (1 − dt × 0.5); q gains ((ω q.w) × 0.5 + (ω × q) × 0.5, (−0.5 ω.x q.x − 0.5 ω.y q.y) − 0.5 ω.z q.z) × dt lane by lane by `add.s`, then `vrsqrt`. Ported (`LostBoard::fly`). |
 | `0x137D18` | `phys_tumble_ground` | read | Above. |
 | `0x137750` | `phys_tumble_air` | read | Above. |
 | `0x1057B8` | `rider_instance_push` | read | A solid object's part pushes the rider out, bounces it or takes its landing; the object count (above). The landing (unless anim 0x10C plays in its first 0.2 s) clears the surface `+0x438` (`0x105C54`, `0x105C78`) before `rider_land_tricks`, so the bounce's flight has surface 0 (ported 2026-10-11; the port had kept the last ground's: traces 5, 6 and 9, the surface 557 → 103 rows). |

@@ -288,7 +288,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x229FB8` | — | read | One instance's draw test: flags `+0x08` 1 and 2, its location active and its page loaded ([render.md](render.md), *The instance draw test*). |
 | `0x333F20` | `instance_list_query` | read | A query against the instances of a rider's near set (`Rider+0x860`; flags 0x20, 0x40, bounds crossing strictly). Ported: `CollisionWorld::near_instance_hits` (2026-10-09; the port had met every instance). |
 | `0x334350` | `instance_query` | read | One instance, part by part, by its entry's collision kind. |
-| `0x104E70` | `rider_instance_query` | read | Picks the rider's hit among the query's. |
+| `0x104E70` | `rider_instance_query` | read | Picks the rider's hit among the query's. With two hits or more, the normal the sum of the solid hits' with a mass (`vadd` in their order from the zero vector) over its length (`vsqrt`, `vdiv`) when over 0.001 (gp−0x7F38). Ported (`object::pick`). |
 | `0x105398` | `rider_instance_contact` | read | After each step: the hit kept for event 2, the push-out, the sound. |
 | `0x121818` | `rider_step_touch_and_tick` | read | Event 2 (or the object's handler) for a kept hit, then the step's ticks. |
 | `0x309D88` | `script_event_touch` | read | Event 2: the instance's script. |

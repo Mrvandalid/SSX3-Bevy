@@ -731,8 +731,10 @@ struct AirClip {
 
 impl AirClip {
     /// A clip's length: its frame count less one, over 30.
+    /// Its length as a sub-clip's (`0x313978`: (frames − 1) × 0.033333335
+    /// in the EE's arithmetic).
     fn length(&self) -> f32 {
-        f32::from(self.frames - 1) / 30.0
+        crate::fpu::mul(f32::from(self.frames - 1), crate::anim::FRAME_TIME)
     }
 }
 
@@ -909,18 +911,17 @@ impl AirPlay {
         let Some(c) = air_clip(self.id) else { return };
         // Summed as the EE sums it (`anim_track_advance`).
         let step = crate::fpu::mul(self.rate, dt);
-        let add = crate::fpu::add;
+        let add = crate::fpu::fadd;
+        let advance = crate::anim::track_advance;
+        let second = crate::fpu::mul(f32::from(c.second.1 - 1), crate::anim::FRAME_TIME);
         self.ended = false;
         match c.kind {
             2 => {
-                self.time = add(self.time, step);
-                if self.time >= c.length() {
-                    self.time = self.time.rem_euclid(c.length());
-                    self.ended = true;
-                }
+                self.ended = add(self.time, step) >= c.length();
+                self.time = advance(self.time, step, c.length(), true);
             }
-            11 => self.second = add(self.second, step).rem_euclid(f32::from(c.second.1 - 1) / 30.0),
-            12 if self.looping => self.time = add(self.time, step).rem_euclid(f32::from(c.second.1 - 1) / 30.0),
+            11 => self.second = advance(self.second, step, second, true),
+            12 if self.looping => self.time = advance(self.time, step, second, true),
             12 => {
                 self.time = add(self.time, step);
                 if self.time >= c.length() {
@@ -940,7 +941,8 @@ impl AirPlay {
     pub fn clips(&self, tilt: f32) -> (usize, f32, Option<(usize, f32, f32)>) {
         let Some(c) = air_clip(self.id) else { return (0, 0.0, None) };
         match c.kind {
-            11 => (c.clip, tilt * c.length(), Some((c.second.0, self.second, 0.75 * tilt + 0.25))),
+            // In the EE's arithmetic: t × l₀, t × 0.75 + 0.25.
+            11 => (c.clip, crate::fpu::mul(tilt, c.length()), Some((c.second.0, self.second, crate::fpu::fadd(crate::fpu::mul(tilt, 0.75), 0.25)))),
             12 if self.looping => (c.second.0, self.time, None),
             _ => (c.clip, self.time, None),
         }

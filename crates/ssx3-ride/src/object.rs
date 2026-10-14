@@ -63,10 +63,10 @@ pub enum Push {
 /// the mask full outside the body's own collisions), or the port's one
 /// sphere without a pose; and the tree's bound.
 pub fn spheres(board: &Board, t: &Tuning) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
-    match board.body {
-        Some(body) => {
-            let spheres: Vec<_> = body.iter().zip(crate::pose::SPHERES).map(|(o, (_, r))| (board.pos + *o, r)).collect();
-            let bound = (spheres[0].0, crate::pose::BOUND * board.size());
+    match board.tree_now() {
+        Some(tree) => {
+            let spheres: Vec<_> = tree.iter().zip(crate::pose::SPHERES).map(|(c, (_, r))| (*c, r)).collect();
+            let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, board.size()));
             (spheres, bound)
         }
         None => {
@@ -114,9 +114,12 @@ pub fn pick(world: &CollisionWorld, hits: &[Contact], centre: Vec3) -> Option<(S
     }
     let mut chosen = hits[best];
     if hits.len() > 1 {
-        let sum: Vec3 = hits.iter().filter(|c| weighty(c)).map(|c| c.normal).sum();
-        if sum.length() > 0.001 {
-            chosen.normal = sum.normalize();
+        // Summed by `vadd` in the hits' order from the zero vector, over
+        // its length by `vsqrt`, `vdiv` (`0x105250`–`0x10531C`).
+        let sum = hits.iter().filter(|c| weighty(c)).fold(Vec3::ZERO, |s, c| crate::fpu::add3(s, c.normal));
+        let len = crate::fpu::vlen(sum);
+        if 0.001 < len {
+            chosen.normal = crate::fpu::scale3(sum, crate::fpu::vrecip(len));
         }
     }
     chosen.vel = world.motion(chosen.tri, chosen.copy, chosen.point);

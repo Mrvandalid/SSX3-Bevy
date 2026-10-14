@@ -53,8 +53,10 @@ pub struct CrashClip {
 
 impl CrashClip {
     /// Its length (s).
+    /// As a sub-clip's (`0x313978`: (frames − 1) × 0.033333335 in the EE's
+    /// arithmetic).
     pub fn length(&self) -> f32 {
-        f32::from(self.frames - 1) / 30.0
+        crate::fpu::mul(f32::from(self.frames - 1), crate::anim::FRAME_TIME)
     }
 }
 
@@ -240,8 +242,9 @@ pub struct Crash {
     /// the crash anim's end in a category 0x17 one (0x168), when the board
     /// flies off on its own ([`crate::board::LostBoard`]).
     pub board_lost: bool,
-    /// The board bone's world place and rotation, saved with the root's
-    /// (`crash_phase_anim`); and at a category 0x17 crash anim's end, the
+    /// The board's bone (`board_childg`, `Rider+0x8A4`) world place and
+    /// rotation, saved with the root's (`crash_phase_anim`); and at a
+    /// category 0x17 crash anim's end, the
     /// board's launch: its velocity, spin and transform.
     pub saved_board: Option<(Vec3, Quat)>,
     pub board_launch: Option<(Vec3, Vec3, (Vec3, Quat))>,
@@ -389,8 +392,22 @@ impl Crash {
                 // rotation saved while short of 0.95 of the clip, then the
                 // spin 2 × vec((q − q_saved) ⊗ q*) × rate / the time between;
                 // its length is what the tumble reads).
+                // The phase as `0x3127D8` takes it (time ÷ length by `div.s`).
+                let length = self.clip().length();
+                let phase_now = crate::fpu::fdiv(self.time, length);
+                // The turn since the save as `crash_phase_anim` takes it
+                // (`0x12CDA4`–`0x12CED0`): f = rate ÷ ((phase − saved) ×
+                // length), the spin vec((q − q_saved) ⊗ q̄) × (f + f).
+                let turn = |q: Quat, was: Quat, f: f32| {
+                    use crate::fpu::{fadd, quat_mul, scale3, sub};
+                    let (q, was) = (glam::Vec4::from(q), glam::Vec4::from(was));
+                    let d = glam::Vec4::new(sub(q.x, was.x), sub(q.y, was.y), sub(q.z, was.z), sub(q.w, was.w));
+                    let w = quat_mul(d, glam::Vec4::new(-q.x, -q.y, -q.z, q.w));
+                    scale3(w.truncate(), fadd(f, f))
+                };
+                let factor = |saved: f32| crate::fpu::fdiv(self.rate, crate::fpu::mul(crate::fpu::fsub(phase_now, saved), length));
                 if !self.ended {
-                    let phase = self.time / self.clip().length();
+                    let phase = phase_now;
                     if phase < 0.95 && let Some(q) = root {
                         self.saved = Some((phase, q));
                         self.saved_board = board.or(self.saved_board);
@@ -405,23 +422,13 @@ impl Crash {
                         && let (Some((phase, _)), Some(was), Some(now)) = (self.saved, self.saved_board, board)
                         && phase < 1.0
                     {
-                        let f = self.rate / ((1.0 - phase) * self.clip().length());
-                        let was_q = if now.1.dot(was.1) < 0.0 { -was.1 } else { was.1 };
-                        let w = (now.1 - was_q) * now.1.conjugate();
-                        self.board_launch = Some(((now.0 - was.0) * anim_rate * f, Vec3::new(w.x, w.y, w.z) * 2.0 * f, now));
+                        use crate::fpu::{scale3, sub3};
+                        let f = factor(phase);
+                        self.board_launch = Some((scale3(scale3(sub3(now.0, was.0), anim_rate), f), turn(now.1, was.1, f), now));
                     }
                     self.board_lost |= self.category() == 0x17;
                     self.spin = match (self.saved, root) {
-                        (Some((phase, was)), Some(q)) if phase < 1.0 => {
-                            // The game's rotations run on unbroken from its
-                            // pose; the port's come from a matrix each tick,
-                            // so the saved one is taken in the same half.
-                            let was = if q.dot(was) < 0.0 { -was } else { was };
-                            let d = q - was;
-                            let w = d * q.conjugate();
-                            let f = self.rate / ((1.0 - phase) * self.clip().length());
-                            Vec3::new(w.x, w.y, w.z).length() * 2.0 * f
-                        }
+                        (Some((phase, was)), Some(q)) if phase < 1.0 => crate::fpu::vlen(turn(q, was, factor(phase))),
                         _ => speed * 0.0125,
                     };
                     // `phys_tumble_launch` with the rider's own velocity:

@@ -22,8 +22,12 @@
 //! player) gaps to each row in floats (bit patterns apart, per lane:
 //! velocity, place, normal; the frame and the ground's axes), and `--every`
 //! resyncs every row on the snow, so each gap is one step's
-//! (`docs/traces.md`, *Bit by bit*). The replay itself is
-//! `ssx3_ride::replay`.
+//! (`docs/traces.md`, *Bit by bit*). With `TREEX` set the player's sphere
+//! tree is compared with the game's in floats (`TREEX` lines, the rows
+//! apart, with whether the blender's instances are the game's; `INSTS`
+//! lists both); with `POSEX` (`=all` for every row) the game's own anim
+//! layers are posed in the game's arithmetic and the bones compared
+//! (`posex`). The replay itself is `ssx3_ride::replay`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -281,6 +285,56 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let Some(c) = replay.compare(&mut race, &world) else { continue };
         compared += 1;
         score.add(row, &c);
+        // With POSEX set: the player's bones posed in the game's arithmetic
+        // (`ssx3_ride::model`) from the game's own anim layers at the row,
+        // against its bones, in floats (`POSEX` lines; `POSEX=all` every
+        // row, else those apart).
+        // With TREEX set: the player's sphere tree as the port posed it
+        // against the game's, in floats (`TREEX` lines, those apart).
+        if std::env::var_os("TREEX").is_some() && let Some(tree) = race.racers[0].board.tree && row.tree.len() == 10 {
+            let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
+            let gaps: Vec<i64> = tree.iter().zip(&row.tree).map(|(p, g)| [key(p.x) - key(g.x), key(p.y) - key(g.y), key(p.z) - key(g.z)].iter().map(|v| v.abs()).max().unwrap_or(0)).collect();
+            if gaps.iter().any(|&g| g != 0) {
+                // Whether the port's blender instances (those of weight
+                // 0.03 or more) are the game's, bit for bit.
+                let same = race.anims.as_ref().map(|lib| {
+                    let bank = lib.bank();
+                    let port: Vec<(u8, usize, u32, u32)> = race.racers[0].anim.insts(lib, &bank).iter().filter(|x| x.weight >= 0.03).map(|x| (x.layer, x.clip, x.time.to_bits(), x.weight.to_bits())).collect();
+                    let mut game = Vec::new();
+                    for (l, layer) in row.layers.iter().enumerate() {
+                        for inst in layer.iter().flatten() {
+                            for sc in inst.clips.iter().filter(|c| c.4) {
+                                let w = ssx3_ride::fpu::mul(inst.fade[0], sc.3);
+                                if w >= 0.03 {
+                                    game.push((3 - l as u8, sc.0 as usize, sc.1.to_bits(), w.to_bits()));
+                                }
+                            }
+                        }
+                    }
+                    let clips = |v: &Vec<(u8, usize, u32, u32)>| v.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>();
+                    let times = |v: &Vec<(u8, usize, u32, u32)>| v.iter().map(|x| x.2).collect::<Vec<_>>();
+                    let full = row.layers.iter().any(|l| l[1].is_some());
+                    if port == game { "same" } else if full && port.len() > game.len() { "more" } else if clips(&port) != clips(&game) { "clips" } else if times(&port) != times(&game) { "time" } else { "weight" }
+                });
+                println!("TREEX {} state {} {:?} insts {}", row.tick, row.state, gaps, same.unwrap_or("?"));
+                if std::env::var_os("INSTS").is_some() && let Some(lib) = race.anims.as_ref() {
+                    let bank = lib.bank();
+                    for x in race.racers[0].anim.insts(lib, &bank) {
+                        println!("    port layer {} clip {} time {:e} weight {:e} mirror {} rot {:?}", x.layer, x.clip, x.time, x.weight, x.mirror, x.rot);
+                    }
+                    for (l, layer) in row.layers.iter().enumerate() {
+                        for inst in layer.iter().flatten() {
+                            for sc in inst.clips.iter().filter(|c| c.4) {
+                                println!("    game layer {} clip {} time {:e} weight {:e} (inst {:e} sub {:e})", 3 - l, sc.0, sc.1, ssx3_ride::fpu::mul(inst.fade[0], sc.3), inst.fade[0], sc.3);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(how) = std::env::var_os("POSEX") {
+            posex(&race, row, rows.get(replay.at.wrapping_sub(1)), how == "all");
+        }
         for (k, o) in row.others.iter().enumerate() {
             let Some(r) = race.racers.get(k + 1) else { continue };
             let (Some(tree), Some(body), Some(gb), Some(pb)) = (o.tree, r.board.body, o.board, r.board.drawn_board_place()) else { continue };
@@ -775,4 +829,70 @@ fn chop_rounding() {
 /// A racer's glance timer (`Rider+0x35C`).
 fn racer_glance(r: &ssx3_ride::race::Racer) -> f32 {
     r.glance.timer
+}
+
+/// The `POSEX` check: the game's layers 0–2 (each instance's active
+/// sub-clips, the instance's weight × the sub-clip's, all bones, mirrored
+/// and turned by the stance flag; with `PORTROOTS` set the port's root
+/// transforms and mirror flags for the clips it plays too), blended,
+/// posed and compared bone by bone with the game's (`bone{i}`), each
+/// lane's floats apart: the pose's arithmetic apart from the port's anim
+/// state.
+fn posex(race: &ssx3_ride::race::Race, row: &ssx3_ride::replay::Row, prev: Option<&ssx3_ride::replay::Row>, all: bool) {
+    // The board's normal as the pose read it: the last row's (the
+    // post-step writes it after the pose); its alignment the row's (the
+    // smoothing, before the physics).
+    let src = prev.unwrap_or(row);
+    use glam::Vec4;
+    use ssx3_ride::model::{BOARD_ROOT, BONES, Inst, Posing};
+    let Some(lib) = race.anims.as_ref() else { return };
+    let Some(m) = lib.model.as_ref() else { return };
+    if row.bones.len() < BONES {
+        return;
+    }
+    let r = &race.racers[0];
+    let b = &r.board;
+    let flag = row.flag.unwrap_or(false);
+    let rot = if flag { Vec4::new(-0.0, -0.0, -1.0, 0.0) } else { Vec4::new(-0.0, -0.0, -0.0, 1.0) };
+    let offset = Vec4::new(0.0, 0.0, 0.0, 1.0);
+    let mut insts = Vec::new();
+    for (l, layer) in row.layers.iter().enumerate() {
+        for inst in layer.iter().flatten() {
+            for sc in inst.clips.iter().filter(|c| c.4) {
+                insts.push(Inst { clip: sc.0 as usize, time: sc.1, layer: 3 - l as u8, weight: ssx3_ride::fpu::mul(inst.fade[0], sc.3), mask: u64::MAX, offset, rot, mirror: flag });
+            }
+        }
+    }
+    let bank = lib.bank();
+    if std::env::var_os("PORTROOTS").is_some() {
+        let port = r.anim.insts(lib, &bank);
+        for x in &mut insts {
+            if let Some(p) = port.iter().find(|p| p.clip == x.clip && p.layer == x.layer) {
+                (x.offset, x.rot, x.mirror) = (p.offset, p.rot, p.mirror);
+            }
+        }
+    }
+    let l = m.blend(&bank, &insts);
+    let s = b.size();
+    let scale = Vec4::new(s, s, s, 1.0);
+    let sc = |v: Vec4| glam::Vec3::new(ssx3_ride::fpu::mul(v.x, s), ssx3_ride::fpu::mul(v.y, s), ssx3_ride::fpu::mul(v.z, s));
+    let (p, q) = b.posed_root(sc(l.t[BOARD_ROOT]), sc(l.t[0]));
+    let setup = m.blend(&bank, &[Inst { clip: ssx3_ride::pose::SETUP_CLIP, time: 0.0, layer: 1, weight: 1.0, mask: u64::MAX, offset, rot: Vec4::new(-0.0, -0.0, -0.0, 1.0), mirror: false }]);
+    let posing = Posing { root: (p.extend(1.0), q), absorb: row.absorb.unwrap_or(r.anim.body), lost_board: b.lost_board.map(|l| (l.pos.extend(1.0), Vec4::from(l.rot))), scale, align: row.align.unwrap_or(b.align.value), normal: src.hidden.board_normal.map_or(b.board_normal, glam::Vec3::from), raise: b.raise, raise_dir: b.normal, ik: b.ik_weight, feet: m.feet(&setup, scale) };
+    let w = m.pose(&l, &posing);
+    let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
+    let mut worst = (0i64, 0usize);
+    let mut gaps = Vec::new();
+    for (i, (&(at, _), g)) in w.iter().zip(&row.bones).enumerate() {
+        let d = [key(at.x) - key(g.x), key(at.y) - key(g.y), key(at.z) - key(g.z)];
+        let m = d.iter().map(|v| v.abs()).max().unwrap_or(0);
+        if m > worst.0 {
+            worst = (m, i);
+        }
+        gaps.push(m);
+    }
+    if all || worst.0 != 0 {
+        let hips = [key(w[0].0.x) - key(row.bones[0].x), key(w[0].0.y) - key(row.bones[0].y), key(w[0].0.z) - key(row.bones[0].z)];
+        println!("POSEX {} state {} insts {} worst {} at bone {} hips {:?} bones {:?} absorb {:?} {}", row.tick, row.state, insts.len(), worst.0, worst.1, hips, gaps, row.absorb, r.anim.body);
+    }
 }

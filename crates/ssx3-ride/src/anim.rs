@@ -311,11 +311,15 @@ pub struct Clips {
     /// newest: started, or an old one come back in its place), which
     /// orders the layer's instances for the blend, newest first.
     pub layer1_seq: u32,
+    /// The roots hold the stance flag's half turn (`rider_switch_stance`,
+    /// `0x115168`: `anim_turn_roots(π)` on what plays, the controller's
+    /// root the turn), as [`Clips::follow_stance`] last left them.
+    pub turned: bool,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0 }
+        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0, turned: false }
     }
 }
 
@@ -525,8 +529,10 @@ pub(crate) fn fade_step(weight: &mut f32, left: &mut f32, goal: f32, dt: f32) ->
         (*weight, *left) = (goal, 0.0);
         return true;
     }
-    *weight += dt / *left * (goal - *weight);
-    *left -= dt;
+    // In the EE's arithmetic: w + (dt ÷ left) × (goal − w).
+    let f = crate::fpu::fdiv(dt, *left);
+    *left = crate::fpu::fsub(*left, dt);
+    *weight = crate::fpu::fadd(*weight, crate::fpu::mul(f, crate::fpu::fsub(goal, *weight)));
     false
 }
 
@@ -819,9 +825,20 @@ impl Default for Root {
 impl Root {
     pub const IDENTITY: Root = Root { offset: Vec3::ZERO, rot: Quat::IDENTITY };
 
-    /// `self` with `before` put before it (`anim_transform_roots`).
+    /// `self` with `before` put before it (`anim_transform_roots`,
+    /// `0x311918`, in the VU0's arithmetic): offset′ = q·offset + o, rot′ =
+    /// q ⊗ rot.
     pub fn after(self, before: Root) -> Root {
-        Root { offset: before.rot * self.offset + before.offset, rot: (before.rot * self.rot).normalize() }
+        use crate::fpu::{add3, quat_mul, quat_rotate};
+        let q = glam::Vec4::from(before.rot);
+        Root { offset: add3(quat_rotate(q, self.offset), before.offset), rot: Quat::from_vec4(quat_mul(q, glam::Vec4::from(self.rot))) }
+    }
+
+    /// `anim_turn_roots`'s transform (`0x311870`): a turn about Z by
+    /// −`angle`, (0, 0, s, c) from `math_sincos(−angle × 0.5)`, no offset.
+    pub fn turn(angle: f32) -> Root {
+        let (s, c) = crate::fpu::sincos(crate::fpu::mul(-angle, 0.5));
+        Root { offset: Vec3::ZERO, rot: Quat::from_xyzw(crate::fpu::mul(s, 0.0), crate::fpu::mul(s, 0.0), s, c) }
     }
 
     /// A root bone's translation and rotation through it.
@@ -943,30 +960,43 @@ impl Clips {
         if self.empty {
             return;
         }
-        let step = crate::fpu::mul(self.current.rate, dt * rate);
+        // The step (`Rider+0x300`) × 1/60, × the instance's rate (and its
+        // sub-clip's, 1), as `anim_track_advance` takes it.
+        let dt_step = crate::fpu::mul(rate, dt);
+        let step = crate::fpu::mul(self.current.rate, dt_step);
         advance(bank, &mut self.current, step, lean);
         for f in &mut self.fading {
-            let step = crate::fpu::mul(f.playing.rate, dt * rate);
+            let step = crate::fpu::mul(f.playing.rate, dt_step);
             if let Some((clip, time, second)) = f.playing.driven.and_then(|key| crate::air::AirPlay::advance_fading(key, f.playing.clip, f.playing.time, f.playing.second, step, lean.air_tilt)) {
                 (f.playing.clip, f.playing.time, f.playing.second) = (clip, time, second);
             } else if let Some(looping) = f.playing.driven.and_then(plain_driven) {
                 // Fading, its owner gone: the instance plays on by its
                 // own update kind, one clip by the step.
-                f.playing.time = crate::fpu::add(f.playing.time, step);
-                let length = clip_length(bank, f.playing.clip);
-                if looping && length > 0.0 && f.playing.time >= length {
-                    f.playing.time = crate::fpu::add(f.playing.time, -length);
-                }
+                f.playing.time = track_advance(f.playing.time, step, clip_length(bank, f.playing.clip), looping);
             } else {
                 advance(bank, &mut f.playing, step, lean);
             }
         }
-        fade_step(&mut self.weight, &mut self.fade_in, 1.0, dt);
-        self.fading.retain_mut(|f| !fade_step(&mut f.weight, &mut f.left, 0.0, dt));
+        fade_step(&mut self.weight, &mut self.fade_in, 1.0, dt_step);
+        self.fading.retain_mut(|f| !fade_step(&mut f.weight, &mut f.left, 0.0, dt_step));
     }
 }
 
 impl Clips {
+    /// The stance flag's half turn in the roots (`rider_switch_stance`):
+    /// when the flag isn't as the roots were last turned for, what plays
+    /// and the controller's root turn by π (`anim_turn_roots`), so each
+    /// root holds the turn for the flag as it stands (two half turns are
+    /// the identity's negation, which turns nothing).
+    pub fn follow_stance(&mut self, stance: bool) {
+        if self.turned != stance {
+            let xf = Root::turn(std::f32::consts::PI);
+            self.transform_roots(xf);
+            self.root = self.root.after(xf);
+            self.turned = stance;
+        }
+    }
+
     /// `xf` put before every playing motion's root (`anim_transform_roots`,
     /// `0x311918`), not the controller's: what plays stays where it is as
     /// the rider's frame moves under it.
@@ -1041,21 +1071,45 @@ impl Clips {
 /// … hard right) for the animation's lean `p`, −1 to 1, as (sub-clip 0,
 /// sub-clip 1, sub-clip 0's weight). Sub-clip 1 weighs the rest.
 pub fn lean_pair(c: [usize; 5], p: f32) -> (usize, usize, f32) {
+    use crate::fpu::{fadd, fsub};
+    // In the EE's arithmetic: 2(p − ½), 2p, 2p + 1, 2(p + 1).
     if p > 0.5 {
-        (c[4], c[3], 2.0 * (p - 0.5))
+        let d = fsub(p, 0.5);
+        (c[4], c[3], fadd(d, d))
     } else if p > 0.0 {
-        (c[3], c[2], 2.0 * p)
+        (c[3], c[2], fadd(p, p))
     } else if p > -0.5 {
-        (c[2], c[1], 2.0 * p + 1.0)
+        (c[2], c[1], fadd(fadd(p, p), 1.0))
     } else {
-        (c[1], c[0], 2.0 * (p + 1.0))
+        let d = fadd(p, 1.0);
+        (c[1], c[0], fadd(d, d))
     }
 }
 
 /// Update kind 6's blend (`anim_kind_lean3`, `0x103CC8`): the centre at
 /// weight 1 − |p|, with the positive clip for p > 0, else the negative one.
 pub fn brake_pair(c: [usize; 3], p: f32) -> (usize, usize, f32) {
-    (c[1], if p > 0.0 { c[2] } else { c[0] }, 1.0 - p.abs())
+    (c[1], if p > 0.0 { c[2] } else { c[0] }, crate::fpu::fsub(1.0, p.abs()))
+}
+
+/// `anim_track_advance` (`0x3132D8`) on a sub-clip's time: on by `step`
+/// (the sub-clip's rate × the instance's × the step, by the caller) in the
+/// EE's `add.s`; a looping one out of [0, length) brought back by the
+/// floor of time ÷ length (`div.s`, cut to an integer, one less when that
+/// overshot) lengths, `sub.s`/`mul.s`. One that doesn't loop is left as
+/// it goes (the game holds it at its ends: the sampler holds the frame).
+pub fn track_advance(time: f32, step: f32, length: f32, looping: bool) -> f32 {
+    use crate::fpu::{fadd, fdiv, fsub, mul};
+    let t = fadd(time, step);
+    if !looping || length <= 0.0 || (0.0 <= t && t < length) {
+        return t;
+    }
+    let q = fdiv(t, length);
+    let mut k = (q as i32) as f32;
+    if q < k {
+        k = fsub(k, 1.0);
+    }
+    fsub(t, mul(length, (k as i32) as f32))
 }
 
 /// The seconds a frame lasts, as the game's lengths take it (gp−0x322C,
@@ -1104,17 +1158,15 @@ pub fn advance(bank: &afl::Bank, p: &mut Playing, dt: f32, lean: &Inputs) {
     if let Some(blend) = p.blend {
         let (first, _, _) = blend.pair(lean);
         if first != p.clip {
-            p.time *= clip_length(bank, first) / clip_length(bank, p.clip);
+            // Sub-clip 0 set to the new clip at its phase (`0x103EF4`):
+            // the new length × (time ÷ the old length).
+            p.time = crate::fpu::mul(clip_length(bank, first), crate::fpu::fdiv(p.time, clip_length(bank, p.clip)));
             p.clip = first;
         }
     }
-    // Summed as the EE sums it, a loop wrapped at its length
+    // As the EE sums it, a loop wrapped at its length
     // (`anim_track_advance`), so a clip plays out on the game's step.
-    p.time = crate::fpu::add(p.time, dt);
-    let length = clip_length(bank, p.clip);
-    if p.looping && length > 0.0 && p.time >= length {
-        p.time = crate::fpu::add(p.time, -length);
-    }
+    p.time = track_advance(p.time, dt, clip_length(bank, p.clip), p.looping);
 }
 
 /// An Uber grind's clip and time on the top layer: its start, hold and
@@ -1202,6 +1254,23 @@ pub struct Anim {
     /// (`Model+0x24`), which a pose whose instances lack the board's part
     /// keeps ([`crate::pose::Body::board_local`]).
     pub board_kept: Option<crate::pose::BoardPose>,
+    /// The feet's places on the board for the model's scale they were
+    /// taken at ([`crate::model::Model::feet`], `Rider+0x8F0`–`+0x930`).
+    pub feet: Option<(f32, [crate::model::World; 2])>,
+}
+
+/// A rider posed in the game's arithmetic ([`Library::pose_exact`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Exact {
+    /// The blender's locals (`Model+0x24`, `+0x28`).
+    pub locals: crate::model::Locals,
+    /// Every bone in the world (`Model+0x2C`).
+    pub world: [crate::model::World; crate::model::BONES],
+    /// The leaned root (`rider_pose`'s, the drawn matrix's: `+0x160`).
+    pub root: (Vec3, glam::Vec4),
+    /// The board root's and the hips' local places × the scale lanes.
+    pub board_local: Vec3,
+    pub hips_local: Vec3,
 }
 
 /// The blender's weight snap: below 0.03 counts as 0, from 0.97 as 1.
@@ -1372,6 +1441,77 @@ impl Anim {
     }
 }
 
+impl Anim {
+    /// What the blender takes this tick (`anim_update`, `0x3122C0`:
+    /// `anim_track_instances` over the six tracks), highest layer first:
+    /// layer 0's hold of a wound-up punch or held block (the blender's
+    /// layer 3, over the spine and arms); layer 1's overlays, punches,
+    /// blocks, reactions and glances, newest first (2); layer 2's motions,
+    /// newest first, each active sub-clip an instance of its own, its
+    /// weight the motion's × the sub-clip's (`anim_sub_weight`) (1). Each
+    /// with its clip's time, its mirror flag and its root transform (the
+    /// stance flag's half turn in it, [`Clips::follow_stance`]).
+    pub fn insts(&self, lib: &Library, bank: &afl::Bank) -> Vec<crate::model::Inst> {
+        use crate::fpu::mul;
+        use crate::model::Inst;
+        let Some(skeleton) = lib.skeleton.as_ref() else { return Vec::new() };
+        let mask = |m: crate::pose::BoneMask| m.index().map_or(u64::MAX, |k| skeleton.masks[k].iter().enumerate().filter(|(_, b)| **b).fold(0u64, |a, (i, _)| a | 1 << i));
+        let spine = mask(crate::pose::BoneMask::Spine);
+        let root = |r: &Root| (r.offset.extend(0.0), glam::Vec4::from(r.rot));
+        let none = root(&self.clips.root);
+        let inst = |layer: u8, clip: usize, time: f32, weight: f32, mask: u64, (offset, rot): (glam::Vec4, glam::Vec4), mirror: bool| Inst { clip, time, layer, weight, mask, offset, rot, mirror };
+        // A looping clip's time within its length, as its track keeps it.
+        let looped = |clip: usize, time: f32| {
+            let length = clip_length(bank, clip);
+            if length > 0.0 && time >= length { time.rem_euclid(length) } else { time }
+        };
+        let inputs = &self.inputs;
+        let c = &self.clips;
+        let mut xs = Vec::new();
+        if let Some((clip, time, w)) = inputs.fight[1] {
+            xs.push(inst(3, clip, looped(clip, time), w, spine, none, inputs.fight_mirror[1]));
+        }
+        let mut layer1 = Vec::new();
+        for o in &c.overlays {
+            layer1.push((o.seq, inst(2, o.clip, looped(o.clip, o.time), o.weight, u64::MAX, root(&o.root), o.mirror)));
+        }
+        let mirrors = [inputs.fight_mirror[0], inputs.fight_faded_mirror[0], inputs.fight_faded_mirror[1]];
+        for ((&(clip, time, w), &mirror), &seq) in inputs.fight[..1].iter().chain(&inputs.fight_faded).zip(&mirrors).zip(&inputs.fight_seq).filter_map(|((x, m), s)| x.as_ref().map(|x| ((x, m), s))) {
+            layer1.push((seq, inst(2, clip, time, w, spine, none, mirror)));
+        }
+        for r in c.reaction.iter().chain(&c.reaction_faded) {
+            layer1.push((r.seq, inst(2, r.clip, r.time, r.weight(clip_length(bank, r.clip)), mask(r.mask), root(&r.root), r.mirror)));
+        }
+        layer1.sort_by_key(|&(seq, _)| std::cmp::Reverse(seq));
+        xs.extend(layer1.into_iter().map(|(_, x)| x));
+        for (w, p) in c.layer() {
+            let rt = root(&p.root);
+            let mut push = |clip: usize, time: f32, sub: f32| xs.push(inst(1, clip, time, mul(w, sub), u64::MAX, rt, p.mirror));
+            match p.blend {
+                None => {
+                    let time = if p.looping { looped(p.clip, p.time) } else { p.time };
+                    match p.second {
+                        Some((clip, t2, sw)) => {
+                            push(p.clip, time, crate::fpu::fsub(1.0, sw));
+                            push(clip, looped(clip, t2), sw);
+                        }
+                        None => push(p.clip, time, 1.0),
+                    }
+                }
+                Some(blend) => {
+                    // Sub-clip 1 at sub-clip 0's phase of its own length
+                    // (`0x103F8C`): (t₀ ÷ l₀) × l₁; weighing 1 − w.
+                    let (first, second, sw) = blend.pair(inputs);
+                    let t0 = if first == p.clip { p.time } else { crate::fpu::mul(clip_length(bank, first), crate::fpu::fdiv(p.time, clip_length(bank, p.clip))) };
+                    push(first, t0, sw);
+                    push(second, crate::fpu::mul(crate::fpu::fdiv(t0, clip_length(bank, first)), clip_length(bank, second)), crate::fpu::fsub(1.0, sw));
+                }
+            }
+        }
+        xs
+    }
+}
+
 /// The animation bank (`basic.afl`) and `board_rootg`'s rest place and
 /// mirror rule (the first bone of `board_BindingsA.mpf`: its partner's
 /// channels, its translation scaled by the record's fourth vector).
@@ -1382,6 +1522,8 @@ pub struct Library {
     /// The skeleton every rider shares (`crate::pose`), for the body's
     /// collision spheres.
     pub skeleton: Option<crate::pose::Skeleton>,
+    /// The model in the game's arithmetic ([`crate::model::Model`]).
+    pub model: Option<crate::model::Model>,
 }
 
 impl Library {
@@ -1394,11 +1536,12 @@ impl Library {
             (Vec3::from(b.position), (usize::try_from(b.mirror_partner).unwrap_or(0), Vec3::new(b.scale[0], b.scale[1], b.scale[2])))
         });
         let bones = skeleton.and_then(|b| mpf::parse(b).ok()).and_then(|m| m.into_iter().find(|m| m.file_id == 0 && !m.bones.is_empty())).map(|m| m.bones);
+        let model = bones.as_deref().zip(binding_bones.as_deref()).and_then(|(b, d)| crate::model::Model::new(b, d));
         let skeleton = {
             let bank = afl::parse(&afl_data).ok()?;
             bones.map(|b| crate::pose::Skeleton::new(b, binding_bones.as_deref(), Some(&bank)))
         };
-        Some(Library { data: afl_data, rest, mirror, skeleton })
+        Some(Library { data: afl_data, rest, mirror, skeleton, model })
     }
 
     /// From the extracted `DATA/CHAR` folder: the bank, the board's
@@ -1408,6 +1551,52 @@ impl Library {
         let bindings = std::fs::read(char_dir.join("MDLPS2.BIG/board_BindingsA.mpf")).ok();
         let skeleton = std::fs::read(char_dir.join("MDLPS2.BIG/zoe_TopA.mpf")).ok();
         Self::new(afl_data, bindings.as_deref(), skeleton.as_deref())
+    }
+
+    /// A rider posed as the game poses it, in its arithmetic
+    /// ([`crate::model`]): the instances ([`Anim::insts`], the stance's half
+    /// turn taken into the roots first) blended; the root leaned
+    /// ([`Board::posed_root`]) about the board root's and the hips' local
+    /// places as blended; then `rider_pose` (the absorption, `model_fk`,
+    /// the board's alignment, the leg IK; `placing`, state 0xD, without
+    /// the absorption and the IK). None without the model.
+    pub fn pose_exact(&self, anim: &mut Anim, b: &Board, placing: bool) -> Option<Exact> {
+        use crate::fpu::mul;
+        use crate::model::{BOARD_ROOT, Inst, Posing};
+        let m = self.model.as_ref()?;
+        let bank = self.bank();
+        anim.clips.follow_stance(b.stance());
+        let insts = anim.insts(self, &bank);
+        let locals = m.blend(&bank, &insts);
+        let s = b.size();
+        let scale = glam::Vec4::new(s, s, s, 1.0);
+        let sc = |v: glam::Vec4| Vec3::new(mul(v.x, s), mul(v.y, s), mul(v.z, s));
+        let (board_local, hips_local) = (sc(locals.t[BOARD_ROOT]), sc(locals.t[0]));
+        let (p, q) = b.posed_root(board_local, hips_local);
+        let feet = match anim.feet {
+            Some((k, f)) if k == s => Some(f),
+            _ => {
+                let id = glam::Vec4::new(-0.0, -0.0, -0.0, 1.0);
+                let setup = m.blend(&bank, &[Inst { clip: crate::pose::SETUP_CLIP, time: 0.0, layer: 1, weight: 1.0, mask: u64::MAX, offset: glam::Vec4::ZERO, rot: id, mirror: false }]);
+                let f = m.feet(&setup, scale);
+                anim.feet = f.map(|f| (s, f));
+                f
+            }
+        };
+        let posing = Posing {
+            root: (p.extend(1.0), q),
+            absorb: if placing { 0.0 } else { anim.body },
+            lost_board: b.lost_board.map(|l| (l.pos.extend(1.0), glam::Vec4::from(l.rot))),
+            scale,
+            align: b.align.value,
+            normal: b.board_normal,
+            raise: b.raise,
+            raise_dir: b.normal,
+            ik: if placing { 0.0 } else { b.ik_weight },
+            feet,
+        };
+        let world = m.pose(&locals, &posing);
+        Some(Exact { locals, world, root: (p, q), board_local, hips_local })
     }
 
     /// The body's sphere centres for a rider ([`crate::pose::Skeleton::body`]),
@@ -1431,9 +1620,27 @@ impl Library {
         skeleton.model(&pose).first().copied()
     }
 
+    /// The hips (the root bone) as `anim_sample_part_root` (`0x30EA00`)
+    /// gives them for `clip` at `time` played by the controller as it
+    /// stands (`anim_pose_once`: its mirror flag and root transform, the
+    /// stance flag's half turn in it), in the game's arithmetic: the
+    /// translation unscaled and the rotation.
+    pub fn part_root(&self, clips: &Clips, clip: usize, time: f32) -> Option<(Vec3, Quat)> {
+        let m = self.model.as_ref()?;
+        let bank = self.bank();
+        let inst = crate::model::Inst { clip, time, layer: 1, weight: 1.0, mask: u64::MAX, offset: clips.root.offset.extend(0.0), rot: glam::Vec4::from(clips.root.rot), mirror: clips.mirror };
+        let l = m.blend(&bank, &[inst]);
+        Some((l.t[0].truncate(), Quat::from_vec4(l.r[0])))
+    }
+
     /// Every bone of a rider's model as [`Library::body`] poses it, as
     /// offsets from its board's position.
     pub fn bones(&self, anim: &Anim, b: &Board) -> Option<Vec<Vec3>> {
+        if !matches!(b.grind_stance(), 3 | 4)
+            && let Some(e) = self.pose_exact(&mut anim.clone(), b, false)
+        {
+            return Some(e.world.iter().take(crate::model::BODY).map(|w| w.0.truncate() - b.pos).collect());
+        }
         let skeleton = self.skeleton.as_ref()?;
         skeleton.posed(&self.bank(), &anim.clips, &anim.inputs, &self.frame(anim, b)).map(|p| p.places)
     }
@@ -1649,7 +1856,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             // A turning anim's start (`stall_play_anim`): what plays turns
             // back by π in its roots, as the rider has turned round.
             if s.turns() && c.current.driven != Some(key) {
-                c.transform_roots(Root { offset: Vec3::ZERO, rot: Quat::from_rotation_z(-std::f32::consts::PI) });
+                c.transform_roots(Root::turn(std::f32::consts::PI));
             }
             c.drive(key, clip, t, None, 0.23);
         } else {
@@ -1797,8 +2004,9 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             // At the gate, waiting and pushing off (`gate_wait`,
             // `gate_push_off`), the state step sets the shift, its target
             // and its rate (`+0x2C8`–`+0x2D0`) to 75 − 90 × the model's
-            // size every tick (`0x115AB0`): the rider leans on the bar.
-            let v = 75.0 - 90.0 * b.size();
+            // size every tick (`0x115AB0`, size × −90 + 75 in the EE's
+            // arithmetic): the rider leans on the bar.
+            let v = crate::fpu::fadd(crate::fpu::mul(b.size(), -90.0), 75.0);
             (*body, *body_target) = (v, v);
         } else if b.grounded && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && b.crash.is_none() {
             let crouch = b.crouch.value;

@@ -252,6 +252,9 @@ pub struct Row {
     /// Layer 2's newest instance and the one before it, when the trace has
     /// them (from 13 on).
     pub inst2: [Option<Instance>; 2],
+    /// Layers 0–2's first two instances each (`layer{l}_{i}_…`), when the
+    /// trace has them.
+    pub layers: [[Option<Instance>; 2]; 3],
     /// The glance timer (`+0x35C`), when the trace has it.
     pub glance: Option<f32>,
     /// The last wall's normal (`+0x3E0`, fading), when the trace has it.
@@ -509,6 +512,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             last_wall: v3("last_wall").ok(),
             inst1: col("layer1_0_clip0_0").ok().map(|_| instance("layer1_0")),
             inst2: [0, 1].map(|i| instance(&format!("layer2_{i}"))),
+            layers: [0, 1, 2].map(|l| [0, 1].map(|i| instance(&format!("layer{l}_{i}")))),
             board: v3("board").ok(),
             aim: num("aim0").ok(),
             pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),

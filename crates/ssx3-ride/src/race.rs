@@ -667,7 +667,7 @@ impl Race {
         r.board = b;
         r.tricks.teleported();
         r.anim.placed(crate::anim::clips::RIDE.0, r.board.stance());
-        pose_racer(r, anims.as_deref(), DT);
+        pose_racer(r, anims.as_deref(), DT, true);
     }
 
     pub fn script_reset(&mut self, k: usize) {
@@ -746,7 +746,7 @@ impl Race {
                 r.board.teleport(world, point, dir);
                 r.tricks.teleported();
                 r.anim.placed(crate::anim::clips::RIDE.0, r.board.stance());
-                pose_racer(r, self.anims.as_deref(), DT);
+                pose_racer(r, self.anims.as_deref(), DT, true);
                 ev.placed.push(k);
             }
         }
@@ -1154,7 +1154,7 @@ impl Race {
                 // `state_reset` (0x12F398) asks `rider_place` for anim
                 // 0x11F, whose first clip is 115 (kind 12).
                 r.anim.placed(crate::anim::Motion::Clip { clip: 115, looping: false }, r.board.stance());
-                pose_racer(r, self.anims.as_deref(), DT);
+                pose_racer(r, self.anims.as_deref(), DT, true);
                 // `rider_reset_motion` (0x11DF18) holds the new instance,
                 // leaving the controller's rate for future starts at one.
                 r.anim.clips.current.rate = 0.0;
@@ -1608,7 +1608,7 @@ impl Race {
             r.anim.inputs.brake = r.board.brake.value;
             r.anim.inputs.grind = r.board.grind_lean.value;
             r.tricks.pose_step(&mut r.board);
-            pose_racer(r, self.anims.as_deref(), dt);
+            pose_racer(r, self.anims.as_deref(), dt, false);
         }
     }
 
@@ -1711,23 +1711,51 @@ impl Race {
 
 /// The anim advance and pose, also called synchronously by `rider_place`
 /// (0x11D660) before its caller resumes. Placement uses one unscaled tick.
-fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32) {
-    let bone = anims.map(|lib| {
-        r.anim.advance(&lib.bank(), dt);
-        // With no instance writing the board's bones the model keeps them.
-        r.anim.board_root(lib).map_or_else(|| r.board.bone.unwrap_or(crate::fpu::scale3(lib.rest(), r.board.size())), |v| crate::fpu::scale3(v, r.board.size()))
-    });
-    let body = anims.and_then(|lib| lib.body(&r.anim, &r.board));
-    (r.board.body, r.board.hips, r.board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
-    (r.board.model_rot, r.board.model_at) = (body.map(|b| b.model), body.map(|b| r.board.pos + b.at));
-    r.board.drawn_up = body.map(|_| r.board.pose_up());
-    r.board.last_frame = body.map(|b| b.frame);
-    r.board.posed_bones = body.map(|b| b.bones);
-    if let Some(b) = body {
-        r.anim.board_kept = Some(b.board_local);
+fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32, placing: bool) {
+    pose_rider(&mut r.board, &mut r.anim, anims, dt, placing);
+}
+
+/// A rider's anims stepped and posed (`anim_controller_tick` and
+/// `rider_pose`): in the game's arithmetic ([`crate::anim::Library::pose_exact`],
+/// [`Board::take_pose`]) but across a rail's grind stance (3, 4: the
+/// port's frame holds that turn, not the anims' roots), where the port's
+/// own pose stands in ([`crate::pose::Skeleton::body`]). `placing`:
+/// `rider_place`'s pose, in state 0xD.
+pub fn pose_rider(board: &mut Board, anim: &mut crate::anim::Anim, anims: Option<&crate::anim::Library>, dt: f32, placing: bool) {
+    if let Some(lib) = anims {
+        anim.advance(&lib.bank(), dt);
+        if !matches!(board.grind_stance(), 3 | 4)
+            && let Some(spheres) = lib.skeleton.as_ref().and_then(|s| s.spheres)
+            && let Some(e) = lib.pose_exact(anim, board, placing)
+        {
+            let absorb = if placing { 0.0 } else { anim.body };
+            board.take_pose(&e, &spheres, absorb);
+            return;
+        }
+        // The port's pose turns its frame with the stance flag, not the roots.
+        anim.clips.follow_stance(false);
     }
-    r.board.hips_pivot = body.map_or(Vec3::ZERO, |b| b.pivot);
-    r.board.pose_bone(bone);
+    let stance = board.stance();
+    let turned = move |v: Vec3| if stance { Vec3::new(-v.x, -v.y, v.z) } else { v };
+    let bone = anims.map(|lib| {
+        // With no instance writing the board's bones the model keeps them.
+        turned(anim.board_root(lib).map_or_else(|| board.bone.map_or(crate::fpu::scale3(lib.rest(), board.size()), turned), |v| crate::fpu::scale3(v, board.size())))
+    });
+    let body = anims.and_then(|lib| lib.body(anim, board));
+    (board.body, board.hips, board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
+    board.tree = body.map(|b| b.spheres.map(|o| board.pos + o));
+    board.tree_at = board.pos;
+    board.hips_at = body.map(|b| (board.pos + b.hips.0, b.hips.1));
+    board.child_at = body.map(|b| (board.pos + b.bones.board_child.0, b.bones.board_child.1));
+    (board.model_rot, board.model_at) = (body.map(|b| b.model), body.map(|b| board.pos + b.at));
+    board.drawn_up = body.map(|_| board.pose_up());
+    board.last_frame = body.map(|b| b.frame);
+    board.posed_bones = body.map(|b| b.bones);
+    if let Some(b) = body {
+        anim.board_kept = Some(b.board_local);
+    }
+    board.hips_pivot = body.map_or(Vec3::ZERO, |b| turned(b.pivot));
+    board.pose_bone(bone);
 }
 
 /// A crash just started (`rider_crash`): the rider's frame moved under its
@@ -1737,7 +1765,16 @@ fn crash_move(r: &mut Racer, anims: Option<&crate::anim::Library>) {
     let Some(stance) = r.board.crash_move.take() else { return };
     let (Some(lib), Some(crash)) = (anims, r.board.crash) else { return };
     let Some(clip) = crate::crash::clip(crash.anim) else { return };
-    if let Some(keep) = lib.root_at(clip.clip, 0.0, r.board.stance()).and_then(|s| r.board.move_for_crash(s, stance)) {
+    // S as the game samples it, the stance's half turn in the roots as in
+    // H (off a rail; across one the port's frame holds the turn).
+    let s = if matches!(stance, 3 | 4) || lib.model.is_none() {
+        lib.root_at(clip.clip, 0.0, r.board.stance())
+    } else {
+        r.anim.clips.follow_stance(r.board.stance());
+        r.anim.clips.mirror = r.board.stance();
+        lib.part_root(&r.anim.clips, clip.clip, 0.0)
+    };
+    if let Some(keep) = s.and_then(|s| r.board.move_for_crash(s, stance)) {
         r.anim.clips.transform_roots(keep);
     }
 }
