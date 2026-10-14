@@ -192,12 +192,17 @@ fn extract(lens: Extract<Option<Res<Lens>>>, inspect: Extract<Option<Res<crate::
     }
     out.textures = lens.art.iter().map(|(&k, h)| (k, h.id())).collect();
     const ST: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-    for (out, splash) in out.views.iter_mut().zip(&lens.splash) {
+    for (v, (out, splash)) in out.views.iter_mut().zip(&lens.splash).enumerate() {
+    // The billboards go at the place + the view's offset (vtable `+0xE4`,
+    // `0x3766D0`: its viewport's corner in the 512-wide frame's pixels),
+    // though the orthographic view is 640 × 480 over the view: view 1's
+    // corner (W/2, 0) moves its drops 256 of those units right.
+    let offset = if v == 1 { Vec2::new(ssx3_fx::lens::FRAME * 0.5, 0.0) } else { Vec2::ZERO };
     for sprite in splash.sprites() {
         let start = out.vertices.len() as u32;
         let c = sprite.rgba.map(f32::from);
         let corner = |k: usize| -> SplashVertex {
-            let p = sprite.corners[k] / SCREEN * 2.0 - 1.0;
+            let p = (sprite.corners[k] + offset) / SCREEN * 2.0 - 1.0;
             [p.x, -p.y, ST[k][0], ST[k][1], c[0], c[1], c[2], c[3]]
         };
         // The strip's triangles: 0 1 2, 1 2 3.
