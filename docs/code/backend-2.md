@@ -156,7 +156,7 @@ The charDB record of a rider's character.
 
 ## Options (id 4) and the quick messages
 
-The options block (`0x535010`, 0x288 bytes, saved in the global save) holds a word of bit fields (the language in bits 22–24) and the ten online quick messages.
+The options block (`0x535010`, 0x288 bytes, saved in the global save) holds a word of bit fields (the language in bits 22–24) and the ten online quick messages. Its layout (2026-10-14): the word; byte 4, whose two low bits `options_defaults_audio` sets to 1 (the only reference by its address; what reads it isn't found); bytes 5 and 6 the screen position's y and x; the quick messages from `0x535017`. The block is in bss, so zero at boot but for what `options_defaults` (`0x14F418`) writes; the quick messages are written only by the online screens (`quick_messages_default` from `net_quickmsg_reset_answer`, `quick_message_default` from `net_quickmsg_typed`).
 
 | Address | Name | Status | What it does |
 |---|---|---|---|

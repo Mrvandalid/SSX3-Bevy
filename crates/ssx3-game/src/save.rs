@@ -106,6 +106,14 @@ pub struct Career {
     /// which the options' screen position popup sets (not applied to the
     /// picture: `docs/deviations.md`).
     pub screen_pos: (i8, i8),
+    /// The rest of the live options block (`0x535298`, 0x288 bytes) as the
+    /// global save takes it whole (`save_settings_build`): the word and the
+    /// screen position are [`Self::options`] and [`Self::screen_pos`]; the
+    /// block is zero at boot (bss) but for byte 4's two low bits, 1
+    /// (`options_defaults_audio` `0x14F458`, from `options_defaults`); the
+    /// ten quick messages (`0x535017`) only the online screens write; a
+    /// settings load copies the card's block in.
+    pub options_block: Vec<u8>,
     /// A replay file the load replay read (`replay_load_saved`'s buffer),
     /// for the game the front end starts next to watch.
     pub replay: Option<ssx3_save::replay::ReplayFile>,
@@ -162,6 +170,7 @@ impl FromWorld for Career {
             slot_name: None,
             cheat_character: 0,
             screen_pos: (0, 0),
+            options_block: boot_options_block(),
             replay: None,
         };
         career.startup_load();
@@ -198,6 +207,8 @@ impl Career {
         if let Some(g) = &self.card.global {
             self.records = Some(g.records.clone());
             self.options = g.options_word();
+            self.options_block.clone_from(&g.options);
+            self.options_block.resize(ssx3_save::OPTIONS, 0);
             if let (Some(&y), Some(&x)) = (g.options.get(5), g.options.get(6)) {
                 self.screen_pos = (x as i8, y as i8);
             }
@@ -863,6 +874,7 @@ impl Career {
                 if let Some(r) = &self.records {
                     g.records.clone_from(r);
                 }
+                g.options.clone_from(&self.options_block);
                 g.set_options_word(self.options);
                 g.options[5] = self.screen_pos.1 as u8;
                 g.options[6] = self.screen_pos.0 as u8;
@@ -972,6 +984,15 @@ fn submit(ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_v
 /// peak byte and whether `bolt_item_under` (`0x14D908`: up the parent ids
 /// within the character, stopping at −1 or an id not found) meets the
 /// boards' folder (gp−0x1F10, read: 3).
+/// The options block at boot: bss (zero), then `options_defaults_audio`
+/// (`0x14F458`) sets byte 4's two low bits to 1 (the word and the screen
+/// position are kept apart, [`Career::options_block`]).
+fn boot_options_block() -> Vec<u8> {
+    let mut b = vec![0; ssx3_save::OPTIONS];
+    b[4] = 1;
+    b
+}
+
 fn cheat_items(b: &ssx3_formats::rider::bolt::Bolt) -> Vec<(u8, i16, i8, bool)> {
     const BOARDS: i16 = 3;
     b.items
