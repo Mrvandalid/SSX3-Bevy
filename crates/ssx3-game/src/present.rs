@@ -70,13 +70,16 @@ pub struct Frame {
     /// shown by nearest texel (`authentic`).
     pub image: Option<Handle<Image>>,
     pub nearest: bool,
+    /// The picture shown in place of the image (the last frame drawn,
+    /// while the race's draw draws nothing: [`Hold`]).
+    pub kept: Option<Handle<Image>>,
     /// The target's pixels' shape as shown (width over height).
     pub pixel_aspect: f32,
 }
 
 impl Default for Frame {
     fn default() -> Frame {
-        Frame { size: UVec2::ONE, at: UVec2::ZERO, rect: UVec2::ONE, shown_at: UVec2::ZERO, shown: UVec2::ONE, image: None, nearest: false, pixel_aspect: 1.0 }
+        Frame { size: UVec2::ONE, at: UVec2::ZERO, rect: UVec2::ONE, shown_at: UVec2::ZERO, shown: UVec2::ONE, image: None, nearest: false, kept: None, pixel_aspect: 1.0 }
     }
 }
 
@@ -122,9 +125,35 @@ impl Plugin for PresentPlugin {
     }
 }
 
+/// While the race's draw draws nothing (`crate::stream::WorldStream`'s
+/// `undrawn`: the GameModule's draw returns before `gfx_end_frame`, so no
+/// frame is built and the screen keeps the last one, `docs/code/loading.md`,
+/// *The race waits for the views*): the frame drawn into an image, which is
+/// then shown while the cameras draw into a spare one. Nothing of the race
+/// moves while held, so the frame kept is the last before it; it is taken
+/// on the second frame held, the cameras' viewports having followed the
+/// image by then (at 1.0 the window's picture moves onto one).
+#[derive(Default)]
+pub enum Hold {
+    #[default]
+    None,
+    /// Drawing into the image to keep.
+    Drawing,
+    /// The frame (its image) the screen keeps, and the spare.
+    Kept(Box<Frame>, Option<Handle<Image>>),
+}
+
+/// An image the game's cameras draw into.
+fn target_image(images: &mut Assets<Image>, size: UVec2, nearest: bool) -> Handle<Image> {
+    let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+    image.sampler = if nearest { ImageSampler::nearest() } else { ImageSampler::linear() };
+    images.add(image)
+}
+
 /// Each frame, after the screen's display is known (`crate::screen`): the
 /// picture's place and size from the render scale in force, a new image
-/// when its size or filtering changes.
+/// when its size or filtering changes; the last frame kept while the race's
+/// draw draws nothing ([`Hold`]).
 #[allow(clippy::too_many_arguments)]
 pub fn update_frame(
     settings: Option<Res<crate::settings::Settings>>,
@@ -134,6 +163,7 @@ pub fn update_frame(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut images: ResMut<Assets<Image>>,
     mut frame: ResMut<Frame>,
+    (stream, mut hold): (Option<Res<crate::stream::WorldStream>>, Local<Hold>),
 ) {
     let Ok(window) = windows.single() else { return };
     let size = window.physical_size().max(UVec2::ONE);
@@ -142,22 +172,43 @@ pub fn update_frame(
     let on_display = crate::screen::shows_display(state.as_deref(), ride.is_some());
     let ((shown_at, shown), height) = if on_display { (screen.display.rect(size), screen.display.height) } else { ((UVec2::ZERO, size), 1.0) };
     let scale = settings.map(|s| s.effective().render_scale).unwrap_or_default();
-    let next = match picture_size(scale, shown, height) {
-        None => Frame { size, at: shown_at, rect: shown, shown_at, shown, image: None, nearest: false, pixel_aspect: 1.0 },
-        Some(p) => {
-            let nearest = scale == RenderScale::Authentic;
-            let image = match &frame.image {
-                Some(h) if frame.size == p && frame.nearest == nearest && images.contains(h) => h.clone(),
-                _ => {
-                    let mut image = Image::new_target_texture(p.x, p.y, TextureFormat::Rgba8UnormSrgb, None);
-                    image.sampler = if nearest { ImageSampler::nearest() } else { ImageSampler::linear() };
-                    images.add(image)
-                }
+    let undrawn = on_display && stream.is_some_and(|s| s.undrawn);
+    let mut next = match (&*hold, undrawn) {
+        // Held: the kept frame shown, the cameras on the spare.
+        (Hold::Kept(kept, spare), true) => {
+            let spare = match spare {
+                Some(h) if images.contains(h) => h.clone(),
+                _ => target_image(&mut images, kept.size, kept.nearest),
             };
-            let shape = |v: UVec2| v.x.max(1) as f32 / v.y.max(1) as f32;
-            Frame { size: p, at: UVec2::ZERO, rect: p, shown_at, shown, image: Some(image), nearest, pixel_aspect: shape(shown) / shape(p) }
+            Frame { image: Some(spare), kept: kept.image.clone(), ..(**kept).clone() }
+        }
+        _ => {
+            // At 1.0 a held frame is drawn into an image of the display's
+            // size in the window.
+            let picture = picture_size(scale, shown, height).or_else(|| undrawn.then_some(shown.max(UVec2::ONE)));
+            match picture {
+                None => Frame { size, at: shown_at, rect: shown, shown_at, shown, image: None, nearest: false, kept: None, pixel_aspect: 1.0 },
+                Some(p) => {
+                    let nearest = scale == RenderScale::Authentic;
+                    let image = match &frame.image {
+                        Some(h) if frame.size == p && frame.nearest == nearest && frame.kept.is_none() && images.contains(h) => h.clone(),
+                        _ => target_image(&mut images, p, nearest),
+                    };
+                    let shape = |v: UVec2| v.x.max(1) as f32 / v.y.max(1) as f32;
+                    Frame { size: p, at: UVec2::ZERO, rect: p, shown_at, shown, image: Some(image), nearest, kept: None, pixel_aspect: shape(shown) / shape(p) }
+                }
+            }
         }
     };
+    *hold = match (std::mem::take(&mut *hold), undrawn) {
+        (_, false) => Hold::None,
+        (Hold::None, true) => Hold::Drawing,
+        (Hold::Drawing, true) => Hold::Kept(Box::new(next.clone()), None),
+        (Hold::Kept(kept, _), true) => Hold::Kept(kept, next.image.clone()),
+    };
+    if !undrawn {
+        next.kept = None;
+    }
     if *frame != next {
         *frame = next;
     }
@@ -246,7 +297,7 @@ fn present(
     }
     for (material, mut t, mut v) in &mut pictures {
         v.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
-        let Some(image) = &frame.image else { continue };
+        let Some(image) = frame.kept.as_ref().or(frame.image.as_ref()) else { continue };
         if materials.get(&material.0).is_some_and(|m| m.texture.as_ref() != Some(image))
             && let Some(mut m) = materials.get_mut(&material.0)
         {

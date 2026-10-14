@@ -30,6 +30,11 @@ pub struct WorldStream {
     /// A blocking load held it (the sections' `+0x1D0` clear as the tick
     /// began): the state step runs alone (`state_steps`).
     pub blocking: bool,
+    /// The draw's pause (`GenericStreamPause`, `0x22AFF8`): a view isn't
+    /// streamed in as the draw's prefetch left them, so the GameModule's
+    /// draw returns before anything, `gfx_end_frame` too, and the screen
+    /// keeps the last frame (`crate::present`).
+    pub undrawn: bool,
     /// The cache's changes when the terrain's and copies' visibility was
     /// last set.
     shown: Option<u64>,
@@ -61,7 +66,7 @@ pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>, players
         }
         None => streaming.cache.all_in(),
     }
-    Some(WorldStream { streaming, held: false, blocking: false, shown: None })
+    Some(WorldStream { streaming, held: false, blocking: false, undrawn: false, shown: None })
 }
 
 /// The events' orders (the events table's `+0x5C`, `0x43D550` + 100 ×
@@ -133,6 +138,7 @@ fn prefetch(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::ride::R
     let (Some(mut stream), Some(ride)) = (stream, ride) else { return };
     let Some(eyes) = eyes(&ride) else { return };
     stream.streaming.draw(&eyes);
+    stream.undrawn = !stream.streaming.ready();
 }
 
 /// A world mesh streamed by a location's state and a leaf page: a terrain
