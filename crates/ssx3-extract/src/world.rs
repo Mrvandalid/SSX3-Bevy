@@ -306,7 +306,7 @@ pub fn seams(ssb_path: &Path, location: Option<u8>) -> Result {
     let mut by_corner: EdgeIndex = Default::default();
     for (i, (_, p)) in w.patches.iter().enumerate() {
         for (e, &(a, b)) in EDGES.iter().enumerate() {
-            let (ka, kb) = (key(p.corners[a].into()), key(p.corners[b].into()));
+            let (ka, kb) = (key(p.corners[a]), key(p.corners[b]));
             let (k, flipped) = if ka <= kb { ((ka, kb), false) } else { ((kb, ka), true) };
             by_corner.entry(k).or_default().push((i, e, flipped));
         }
@@ -352,7 +352,7 @@ pub fn seams(ssb_path: &Path, location: Option<u8>) -> Result {
     println!("  same texture, mapping jumps:      {jump} ({:.1}%), {scale_jump} of them in scale", pc(jump));
     println!("  texture changes:                  {differ} ({:.1}%), {differ_aligned} with the mapping continuous", pc(differ));
     let mut kinds: Vec<_> = kinds.into_iter().collect();
-    kinds.sort_by(|a, b| b.1.cmp(&a.1));
+    kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
     let top: Vec<String> = kinds.iter().take(12).map(|((a, b), n)| format!("{a}|{b} {n}")).collect();
     println!("  most common texture pairs: {}", top.join(", "));
     Ok(())
