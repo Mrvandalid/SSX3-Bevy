@@ -271,7 +271,7 @@ impl Sequencer {
         }
         self.seqs[n].level = level << 16;
         let channels = self.seqs[n].channels;
-        for (v, c) in self.live(n).collect::<Vec<_>>() {
+        for (v, c) in self.live(n) {
             out.set_level(v, (volume(channels[c]) * level) >> 7);
         }
     }
@@ -294,7 +294,7 @@ impl Sequencer {
             return;
         }
         self.seqs[n].pitch = pitch;
-        for (v, _) in self.live(n).collect::<Vec<_>>() {
+        for (v, _) in self.live(n) {
             out.set_pitch(v, pitch);
         }
     }
@@ -307,7 +307,7 @@ impl Sequencer {
         }
         self.seqs[n].azimuth = azimuth;
         let channels = self.seqs[n].channels;
-        for (v, c) in self.live(n).collect::<Vec<_>>() {
+        for (v, c) in self.live(n) {
             out.set_azimuth(v, azimuth.wrapping_add(pan(channels[c]) << 6));
         }
     }
@@ -356,7 +356,7 @@ impl Sequencer {
             return true;
         }
         let (level, channels) = (s.level >> 16, s.channels);
-        for (v, c) in self.live(n).collect::<Vec<_>>() {
+        for (v, c) in self.live(n) {
             out.set_level(v, (volume(channels[c]) * level) >> 7);
         }
         false

@@ -501,18 +501,19 @@ pub struct Voice {
     level: i32,
     ramp: i32,
     target: i32,
-    /// The envelope: its segments, level (`+0x40`, 16.16), step (`+0x3C`),
-    /// ticks left (`+0x44`) and segment (`+0x5D`).
-    envelope: Vec<(i32, i32)>,
+    /// The region's envelope segments and tremolo and vibrato tables,
+    /// shared by every voice of the region.
+    tables: std::sync::Arc<Tables>,
+    /// The envelope's level (`+0x40`, 16.16), step (`+0x3C`), ticks left
+    /// (`+0x44`) and segment (`+0x5D`).
     env_level: i32,
     env_rate: i32,
     env_left: i32,
     env_seg: usize,
-    /// The tremolo table and its place (`+0x78`, `+0x67`), the vibrato
-    /// table, its place and depth (`+0x7C`, `+0x68`, `+0x80`).
-    tremolo: Vec<i8>,
+    /// The tremolo table's place (`+0x67`; the table `+0x78`), the
+    /// vibrato table's place and depth (`+0x68`, `+0x80`; the table
+    /// `+0x7C`).
     trem_at: u8,
-    vibrato: Vec<i8>,
     vib_at: u8,
     vib_depth: i32,
     /// The bend (`+0x64`, 64 none) and its range (`+0x82`: tag 0x0A × 100
@@ -524,11 +525,36 @@ pub struct Voice {
     pub pan: i32,
 }
 
+/// A region's tables as its voices read them: the envelope's segments (one
+/// held at 127 for ever when it has none), the tremolo and the vibrato.
+/// Made once per region, so that a voice's start allocates nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tables {
+    envelope: Vec<(i32, i32)>,
+    tremolo: Vec<i8>,
+    vibrato: Vec<i8>,
+}
+
+impl Tables {
+    pub fn of(r: &Region) -> std::sync::Arc<Tables> {
+        let envelope = if r.envelope.is_empty() { vec![(i32::MAX, 127)] } else { r.envelope.clone() };
+        std::sync::Arc::new(Tables { envelope, tremolo: r.tremolo.clone(), vibrato: r.vibrato.clone() })
+    }
+}
+
 impl Voice {
     /// The voice start (`0x3BAC90`) for a region at a velocity and key,
     /// at a level (0–127): the draws in the game's order (pan, pitch,
     /// volume, the tables' places), only where the region asks for them.
     pub fn start(r: &Region, rand: &mut Rand, velocity: i8, key: i8, level: i32) -> Voice {
+        Voice::start_with(r, Tables::of(r), rand, velocity, key, level, BEND)
+    }
+
+    /// [`Voice::start`] on the region's tables made beforehand
+    /// ([`Tables::of`]), with a request's bend (byte 1, which the
+    /// sequencer's notes take from their channel; `0x3BAC90` keeps it at
+    /// `+0x64`): no allocation.
+    pub fn start_with(r: &Region, tables: std::sync::Arc<Tables>, rand: &mut Rand, velocity: i8, key: i8, level: i32, bend: i32) -> Voice {
         let mut pan = i32::from(r.pan);
         if r.pan_spread != 0 {
             pan = (pan + rand.spread(i32::from(r.pan_spread))).clamp(0, 127);
@@ -544,24 +570,21 @@ impl Voice {
         let volume = volume.clamp(0, 127) * i32::from(velocity) / 127;
         let trem_at = if r.tremolo_start == 0 { 0 } else { ((rand.draw() as i32) % i32::from(r.tremolo_start as i8)) as u8 };
         let vib_at = if !r.vibrato_random || r.vibrato.is_empty() { 0 } else { ((rand.draw() as i32) % r.vibrato.len() as i32) as u8 };
-        let envelope = if r.envelope.is_empty() { vec![(i32::MAX, 127)] } else { r.envelope.clone() };
         let mut v = Voice {
             volume,
             cents,
             level: level << 16,
             ramp: 0,
             target: 0,
-            envelope,
+            tables,
             env_level: i32::from(r.env_start) << 16,
             env_rate: 0,
             env_left: 0,
             env_seg: 0,
-            tremolo: r.tremolo.clone(),
             trem_at,
-            vibrato: r.vibrato.clone(),
             vib_at,
             vib_depth: i32::from(r.vibrato_depth),
-            bend: BEND,
+            bend,
             bend_range: i32::from(r.bend_range) * 100,
             release: r.release,
             pan,
@@ -573,7 +596,7 @@ impl Voice {
     /// Takes up envelope segment `k`: its time (a negative one for ever)
     /// and the step to its level.
     fn segment(&mut self, k: usize) {
-        let (time, level) = self.envelope[k];
+        let (time, level) = self.tables.envelope[k];
         self.env_seg = k;
         self.env_left = if time < 0 { i32::MAX } else { time.max(1) };
         self.env_rate = ((level << 16) - self.env_level) / self.env_left;
@@ -583,9 +606,7 @@ impl Voice {
     /// sequencer's notes take from their channel; `0x3BAC90` keeps it at
     /// `+0x64`).
     pub fn start_bent(r: &Region, rand: &mut Rand, velocity: i8, key: i8, level: i32, bend: i32) -> Voice {
-        let mut v = Voice::start(r, rand, velocity, key, level);
-        v.bend = bend;
-        v
+        Voice::start_with(r, Tables::of(r), rand, velocity, key, level, bend)
     }
 
     /// A new bend (`0x3BC208`): nothing when it's the voice's already or the
@@ -609,7 +630,7 @@ impl Voice {
         }
         let k = self.release as usize;
         if self.env_seg < k
-            && let Some(&(time, level)) = self.envelope.get(k)
+            && let Some(&(time, level)) = self.tables.envelope.get(k)
         {
             self.env_seg = k;
             self.env_left = time;
@@ -641,15 +662,16 @@ impl Voice {
     /// next segment when one runs out. False once the library has stopped
     /// it (a faded level below 0, the envelope's last segment over).
     pub fn tick(&mut self) -> bool {
-        if !self.vibrato.is_empty() {
+        let t = &*self.tables;
+        if !t.vibrato.is_empty() {
             self.vib_at = self.vib_at.wrapping_add(1);
-            if usize::from(self.vib_at) >= self.vibrato.len() {
+            if usize::from(self.vib_at) >= t.vibrato.len() {
                 self.vib_at = 0;
             }
         }
-        if !self.tremolo.is_empty() {
+        if !t.tremolo.is_empty() {
             self.trem_at = self.trem_at.wrapping_add(1);
-            if usize::from(self.trem_at) >= self.tremolo.len() {
+            if usize::from(self.trem_at) >= t.tremolo.len() {
                 self.trem_at = 0;
             }
         }
@@ -667,7 +689,7 @@ impl Voice {
         self.env_left -= 1;
         self.env_level = self.env_level.wrapping_add(self.env_rate);
         if self.env_left == 0 {
-            if self.env_seg + 1 >= self.envelope.len() {
+            if self.env_seg + 1 >= self.tables.envelope.len() {
                 return false;
             }
             self.segment(self.env_seg + 1);
@@ -681,7 +703,7 @@ impl Voice {
         let level = i32::from((self.level >> 16) as i16);
         let env = i32::from((self.env_level >> 16) as i16);
         let mut f = (self.volume * level * env) as f32 / 2_048_383.0;
-        if let Some(&t) = self.tremolo.get(usize::from(self.trem_at)) {
+        if let Some(&t) = self.tables.tremolo.get(usize::from(self.trem_at)) {
             f = f * f32::from(t) / 127.0;
         }
         f * master as f32 / 127.0
@@ -702,7 +724,7 @@ impl Voice {
         if self.bend_range != 0 {
             cents += ((self.bend - 0x40) * self.bend_range) >> 6;
         }
-        if let Some(&t) = self.vibrato.get(usize::from(self.vib_at)) {
+        if let Some(&t) = self.tables.vibrato.get(usize::from(self.vib_at)) {
             cents += ((i32::from(t) - 0x40) * self.vib_depth) >> 6;
         }
         cents_ratio(cents)
@@ -762,18 +784,49 @@ pub struct VoiceRecord {
 /// can't be found, and then nothing is taken. The caller stops each busy
 /// record it gets back (`snd_voice_stop`) and marks them all busy.
 pub fn voice_alloc(records: &[VoiceRecord], n: usize, priority: i8) -> Option<Vec<usize>> {
-    let mut free: Vec<usize> = (0..records.len()).filter(|&i| !records[i].busy).collect();
-    free.sort_by_key(|&i| records[i].stamp);
-    free.truncate(n);
-    if free.len() < n {
-        let mut stealable: Vec<usize> =
-            (0..records.len()).filter(|&i| records[i].busy && records[i].priority <= STEALABLE_PRIORITY && records[i].priority < priority).collect();
-        stealable.sort_by_key(|&i| (records[i].priority, records[i].stamp));
-        free.extend(stealable.into_iter().take(n - free.len()));
+    voice_alloc_into(records, n, priority).map(|t| t.as_slice().to_vec())
+}
+
+/// The records [`voice_alloc_into`] takes, in index order.
+#[derive(Debug, Clone, Copy)]
+pub struct Taken {
+    idx: [usize; SPU_VOICES],
+    len: usize,
+}
+
+impl Taken {
+    pub fn as_slice(&self) -> &[usize] {
+        &self.idx[..self.len]
     }
-    (free.len() == n).then(|| {
-        free.sort_unstable();
-        free
+}
+
+/// [`voice_alloc`] without allocating (the library's thread, the
+/// sequencer's notes): at most [`SPU_VOICES`] records, `n` at most that.
+pub fn voice_alloc_into(records: &[VoiceRecord], n: usize, priority: i8) -> Option<Taken> {
+    let records = &records[..records.len().min(SPU_VOICES)];
+    let mut t = Taken { idx: [0; SPU_VOICES], len: 0 };
+    if n > SPU_VOICES {
+        return None;
+    }
+    // The free ones, the least recently freed first (index order among
+    // equals, as a stable sort), as many as are wanted.
+    let mut picked = [false; SPU_VOICES];
+    let mut take = |want: &dyn Fn(&VoiceRecord) -> bool, key: &dyn Fn(&VoiceRecord) -> (i8, u32), t: &mut Taken| {
+        while t.len < n {
+            let best = (0..records.len()).filter(|&i| !picked[i] && want(&records[i])).min_by_key(|&i| (key(&records[i]), i));
+            let Some(i) = best else { break };
+            picked[i] = true;
+            t.idx[t.len] = i;
+            t.len += 1;
+        }
+    };
+    take(&|r| !r.busy, &|r| (0, r.stamp), &mut t);
+    if t.len < n {
+        take(&|r| r.busy && r.priority <= STEALABLE_PRIORITY && r.priority < priority, &|r| (r.priority, r.stamp), &mut t);
+    }
+    (t.len == n).then(|| {
+        t.idx[..t.len].sort_unstable();
+        t
     })
 }
 

@@ -288,6 +288,66 @@ pub enum TimerCall {
 /// The voice manager's timers, which the music's calls share with every
 /// other sound's ([`crate::timer`]).
 pub use crate::timer::{Timer, Timers};
+
+/// What the music's timer calls read of the music, as the game's thread
+/// last left it (they run on the library's thread, `sound_timers_tick` in
+/// the library's tick list, in the service's passes): whether there is a
+/// music object, whether its song's main stream still plays (a song and
+/// `song_path_status` not −1) and whether the DJ is speaking
+/// (`speech_is_riders(10)`). The game's thread alone changes these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimerView {
+    pub present: bool,
+    pub song_live: bool,
+    pub dj_speaking: bool,
+}
+
+/// What a music timer's call left the music, which its thread takes up
+/// at its next tick ([`Music::timer_post`]): the request of a kind, a
+/// DJ timer's kind and value, the retry's song change gone through (the
+/// slot of the DJ timer it started, whose value is the new song's
+/// SEDVALUE), the transport zone's mark cleared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerPost {
+    Request(i32),
+    Dj(i32, i32),
+    Retry { dj_slot: Option<usize> },
+    TransportZone,
+}
+
+/// A music timer due in one of the library's passes (`Timers::pass`), as
+/// the library's thread makes it: whether the timer ends, and what it
+/// leaves the music. `music_change_timer` ends (posting its request) with
+/// no song, its stream stopped or when forced, else looks again;
+/// `dj_timer_fired` and the transport zone's call end; the retry
+/// (`music_change_retry` → `music_change_song(1)`) waits while the DJ
+/// speaks and otherwise starts the change's timers there and then (in 2 s
+/// the forced request of kind 1, in 1.5 s the DJ's kind 3), the rest of
+/// the change (the fade, cue 18, the pick, the DJ timer's SEDVALUE) left to
+/// the music's thread. Without a music object every call ends.
+pub fn timer_call(call: TimerCall, t: &Timer, view: TimerView, timers: &mut Timers) -> (bool, Option<TimerPost>) {
+    if !view.present {
+        return (true, None);
+    }
+    match call {
+        TimerCall::Change => {
+            if view.song_live && t.b != 1 {
+                return (false, None);
+            }
+            (true, Some(TimerPost::Request(t.a)))
+        }
+        TimerCall::Dj => (true, Some(TimerPost::Dj(t.a, t.b))),
+        TimerCall::Retry => {
+            if view.dj_speaking {
+                return (false, None);
+            }
+            timers.start(2000, crate::timer::Call::Music(TimerCall::Change), 1, 1);
+            let dj_slot = timers.start_at(1500, crate::timer::Call::Music(TimerCall::Dj), 3, 0);
+            (true, Some(TimerPost::Retry { dj_slot }))
+        }
+        TimerCall::TransportZone => (true, Some(TimerPost::TransportZone)),
+    }
+}
 use crate::timer::Call;
 
 /// `+0x6284`'s marker for "no event named" (`music_set_next_event` stores
@@ -1491,6 +1551,41 @@ impl Music {
                 true
             }
         }
+    }
+
+    /// What a music timer's call made on the library's thread
+    /// ([`timer_call`]) left the music, taken up at its thread's next tick:
+    /// the request, the DJ's timer handed to the speech, the transport
+    /// zone's mark; the retry's song change (`music_change_song` past its
+    /// DJ test: the fade with the DJ off, cue 18, the next race song, and
+    /// its SEDVALUE into the DJ timer the call started).
+    pub fn timer_post(&mut self, post: TimerPost, timers: &mut Timers, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        match post {
+            TimerPost::Request(kind) => self.request = Some(kind),
+            TimerPost::Dj(a, b) => {
+                self.log.push(format!("DJ timer {a} ({b})"));
+                self.dj_timers.push((a, b));
+            }
+            TimerPost::TransportZone => self.transport_mark = false,
+            TimerPost::Retry { dj_slot } => {
+                self.log.push("change song".into());
+                if !self.setup.dj {
+                    self.fade_out(2.0, out);
+                }
+                self.cue(18);
+                self.pick_race_song(draw);
+                let sed = self.sed_value();
+                if let Some(slot) = dj_slot {
+                    timers.set_b(slot, Call::Music(TimerCall::Dj), sed);
+                }
+            }
+        }
+    }
+
+    /// The view the library's thread takes of the music for its timer
+    /// calls ([`timer_call`]).
+    pub fn timer_view(&self) -> TimerView {
+        TimerView { present: true, song_live: self.song.is_some() && self.node() != -1, dj_speaking: self.dj_speaking }
     }
 
     /// `music_change_timer` (`0x28DDB0`): with no song, or the song's main

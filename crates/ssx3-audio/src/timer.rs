@@ -88,6 +88,21 @@ impl Timers {
         true
     }
 
+    /// [`Timers::start`], giving the slot it took.
+    pub fn start_at(&mut self, delay: i32, call: Call, a: i32, b: i32) -> Option<usize> {
+        let n = self.slots.iter().position(Option::is_none)?;
+        self.slots[n] = Some(Timer { call, left: delay, delay, a, b });
+        Some(n)
+    }
+
+    /// The second argument of the timer in `slot` set, if that slot still
+    /// runs a timer of `call`.
+    pub fn set_b(&mut self, slot: usize, call: Call, b: i32) {
+        if let Some(t) = self.slots.get_mut(slot).and_then(Option::as_mut).filter(|t| t.call == call) {
+            t.b = b;
+        }
+    }
+
     /// `0x2ADAC8`: every timer cleared.
     pub fn clear(&mut self) {
         self.slots = [None; SLOTS];
