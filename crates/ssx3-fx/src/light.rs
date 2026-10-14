@@ -537,6 +537,21 @@ impl WorldLights {
         w
     }
 
+    /// Only the lights `order` names (indices into [`Self::lights`]) in the
+    /// octree, in that order (the loaded locations' blocks as they loaded:
+    /// each onto the head of its node's list), under `roots`; the others
+    /// kept, unplaced, at their indices. A location's unloading takes its
+    /// lights out (`worldcache_location_close`), the rest keeping their
+    /// order.
+    pub fn place(&mut self, roots: &crate::octree::Roots, order: impl IntoIterator<Item = usize>) {
+        self.octree = crate::octree::Octree::with_roots(roots);
+        for i in order {
+            if let Some(light) = self.lights.get(i).filter(|l| placed(l)) {
+                self.octree.insert(Vec3::from(light.bounds[0]), Vec3::from(light.bounds[1]), i);
+            }
+        }
+    }
+
     /// The lights on the near set's third list for the box `lo`–`hi`
     /// (`0x330F18`, `world_collect_near` `0x332880`; [`crate::octree`]), by
     /// index, in the walk's order.

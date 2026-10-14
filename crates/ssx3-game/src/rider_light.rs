@@ -23,7 +23,7 @@ pub struct RiderLightPlugin;
 impl Plugin for RiderLightPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<Views>()
-            .add_systems(FixedPostUpdate, step_views.after(crate::trail::step_trails).run_if(crate::ride::riders_tick))
+            .add_systems(FixedPostUpdate, (place_lights, step_views.after(crate::trail::step_trails).run_if(crate::ride::riders_tick)).chain())
             .add_systems(PostUpdate, light_riders.after(bevy::transform::TransformSystems::Propagate).in_set(crate::mode::RaceSystems));
     }
 }
@@ -39,7 +39,64 @@ pub struct BoardOf(pub usize);
 pub struct Lighting {
     pub irr: Irradiance,
     pub default: usize,
+    /// Every location's lights, at fixed indices; only the loaded
+    /// locations' in the octree ([`place_lights`]).
     pub lights: light::WorldLights,
+    /// Each light's location.
+    pub locations: Vec<u8>,
+    /// The world's one octree's roots.
+    pub roots: ssx3_fx::octree::Roots,
+    /// The locations whose lights are placed, in the order they loaded.
+    placed: Vec<u8>,
+    /// How many times lights have left the octree (its removal count
+    /// `+0xA0`'s part the lights make).
+    pub removals: u64,
+    /// Whether the octree has been filled once.
+    filled: bool,
+}
+
+impl Lighting {
+    /// The world's `lights` (with their locations), none placed yet.
+    pub fn new(irr: Irradiance, default: usize, roots: ssx3_fx::octree::Roots, lights: Vec<(u8, ssx3_formats::world::light::Light)>) -> Self {
+        let locations = lights.iter().map(|(l, _)| *l).collect();
+        let mut lights = light::WorldLights::new(lights.into_iter().map(|(_, l)| l));
+        lights.place(&roots, std::iter::empty());
+        Lighting { irr, default, lights, locations, roots, placed: Vec::new(), removals: 0, filled: false }
+    }
+}
+
+/// The lights of the loaded locations only, as the loader places them
+/// (`chunkresolve_block_loaded`: each kind-6 block of a location's base page
+/// as it comes in, from state 2 to 5) and takes them out
+/// (`worldcache_location_close`, state 4 to 0, with `rtl_boxes_clear` and
+/// every rider's lights picked again: `world_location_unloaded_refresh`,
+/// the octree's removal count). A location's lights count from its loading
+/// to its closing (states 5, 6, 3, 4). Without the streaming (looking round
+/// the mountain) every location is loaded.
+fn place_lights(lighting: Option<ResMut<Lighting>>, stream: Option<Res<crate::stream::WorldStream>>) {
+    use ssx3_fx::stream::Zone;
+    let Some(mut lighting) = lighting else { return };
+    let loaded = |l: u8| match &stream {
+        Some(s) => matches!(s.streaming.cache.zone(usize::from(l)), Some(Zone::Loaded | Zone::Active | Zone::Leave | Zone::Leaving)),
+        None => true,
+    };
+    let mut locations: Vec<u8> = lighting.locations.clone();
+    locations.sort_unstable();
+    locations.dedup();
+    let kept: Vec<u8> = lighting.placed.iter().copied().filter(|&l| loaded(l)).collect();
+    let gone = kept.len() != lighting.placed.len();
+    let came: Vec<u8> = locations.into_iter().filter(|&l| loaded(l) && !kept.contains(&l)).collect();
+    if lighting.filled && !gone && came.is_empty() {
+        return;
+    }
+    let Lighting { lights, locations, roots, placed, removals, filled, .. } = &mut *lighting;
+    *placed = kept.into_iter().chain(came).collect();
+    let order: Vec<usize> = placed.iter().flat_map(|&p| locations.iter().enumerate().filter(move |&(_, &l)| l == p).map(|(i, _)| i)).collect();
+    lights.place(roots, order);
+    if gone {
+        *removals += 1;
+    }
+    *filled = true;
 }
 
 /// How many lights a rider takes (`rider_pick_lights`'s 8, into
@@ -52,6 +109,8 @@ const PICKED: usize = 8;
 struct Views {
     views: Vec<ViewLighting>,
     picked: Vec<Vec<usize>>,
+    /// The lights' removal count each rider's lights were picked at.
+    gathered: Vec<u64>,
 }
 
 /// The set a rider is drawn with before any is built, and in the tools:
@@ -76,10 +135,11 @@ fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighti
     if views.views.len() != racers.len() {
         views.views = vec![ViewLighting::default(); racers.len()];
         views.picked = vec![Vec::new(); racers.len()];
+        views.gathered = vec![lighting.removals; racers.len()];
     }
     // Every view asks the WorldPainter of gp+0x788: the player's location
     // (your rider's query before its own write, `crate::fog::PainterBefore`).
-    let Views { views, picked } = &mut *views;
+    let Views { views, picked, gathered } = &mut *views;
     if crate::fog::queries_restarted(Some(&ride), &mut seen) {
         views.iter_mut().for_each(|v| v.query.restart());
     }
@@ -93,10 +153,11 @@ fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighti
         view.step_set(second, &lighting.irr, lighting.default);
         // On the other ticks the game refreshes too when the octree has lost
         // an object since the near set was gathered (its count `+0xA0`, by a
-        // location's unloading or a trigger's removal), which never happens
-        // here, or while the mission recorder records or plays (`0x1448A8`;
-        // never in retail).
-        if ride.race.tick.rem_euclid(3) == (k as i64) % 3 {
+        // location's unloading, [`place_lights`], or a trigger's removal),
+        // or while the mission recorder records or plays (`0x1448A8`; never
+        // in retail).
+        if ride.race.tick.rem_euclid(3) == (k as i64) % 3 || gathered[k] != lighting.removals {
+            gathered[k] = lighting.removals;
             let hips = b.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h);
             // The near set (`world_collect_near` `0x332880`) in the rider's
             // box from its last post-step (`rider_bounds`).

@@ -299,8 +299,7 @@ fn stage_terrain(l: &mut Loader, s: &mut Staged) {
         if let Some(irr) = irr {
             let default = irr.find(ssx3_fx::light::default_set_name(event));
             s.default_set = default;
-            let lights = ssx3_fx::light::WorldLights::new_in(&s.roots, w.lights.iter().map(|(_, l)| l.clone()));
-            l.commands.insert_race_resource(crate::rider_light::Lighting { irr, default, lights });
+            l.commands.insert_race_resource(crate::rider_light::Lighting::new(irr, default, s.roots, w.lights.clone()));
         }
     }
     if args.plain {

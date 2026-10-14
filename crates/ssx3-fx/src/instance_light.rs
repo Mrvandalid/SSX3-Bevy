@@ -96,6 +96,15 @@ impl<K> Default for InstanceLights<K> {
 }
 
 impl<K: Copy + PartialEq> InstanceLights<K> {
+    /// `rtl_boxes_clear` (`0x2F56C0`, on a location's unloading): every
+    /// overlap box's owner none, so each record takes and fills one again
+    /// when it is next built.
+    pub fn boxes_clear(&mut self) {
+        for b in &mut self.boxes {
+            b.owner = None;
+        }
+    }
+
     /// `rtl_instance_lights` (`0x2F5128`) for instance `id` drawn on frame
     /// `frame`, now at `at` (cm): its record's set, and whether it was built
     /// again. A new record (the first 32 in turn, then the least recently

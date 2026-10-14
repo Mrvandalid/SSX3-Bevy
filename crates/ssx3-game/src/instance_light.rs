@@ -133,6 +133,9 @@ fn ask_order(lit: &[(Listed, Option<ObjectDrawn>)], views: &crate::in_view::View
 pub struct Records {
     rtl: InstanceLights<(u8, u32)>,
     frame: u32,
+    /// The lights' removal count last seen (a location's unloading clears
+    /// the overlap boxes, `rtl_boxes_clear`).
+    removals: u64,
 }
 
 /// Bevy (metres, Y up) to game space (cm, Z up).
@@ -164,7 +167,11 @@ pub fn light_instances(
 ) {
     let records = records.get(&race_epoch);
     let Some(lighting) = lighting else { return };
-    let Records { rtl, frame } = &mut *records;
+    let Records { rtl, frame, removals } = &mut *records;
+    if *removals != lighting.removals {
+        *removals = lighting.removals;
+        rtl.boxes_clear();
+    }
     *frame = frame.wrapping_add(1);
     // The WorldPainter the query reads is the player's location's (gp+0x788,
     // set by the riders' effects step from the player's ground); with no
