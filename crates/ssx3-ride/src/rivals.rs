@@ -18,7 +18,11 @@ pub const WEIGHTS: [f32; 10] = [75.0, 60.0, 60.0, 65.0, 65.0, 85.0, 70.0, 84.0, 
 /// A rider's mass (`rider_mass`, `0x11FF98`): its weight × (1 + 1.5 × its
 /// toughness, `0x148F50`) × (10 × boost + 1).
 pub fn mass(b: &Board) -> f32 {
-    WEIGHTS[b.character.min(9)] * (1.0 + 1.500_335_2 * b.stats.toughness()) * (b.boost * 10.0 + 1.0)
+    // In the EE's arithmetic (`0x11FFEC`–`0x12002C`): (weight ×
+    // (toughness × 1.5003352 + 1)) × (boost × 10 + 1).
+    use crate::fpu::{fadd, mul};
+    let weight = WEIGHTS[b.character.min(9)];
+    mul(mul(weight, fadd(mul(b.stats.toughness(), 1.500_335_2), 1.0)), fadd(mul(b.boost, 10.0), 1.0))
 }
 
 /// Each character's friend and rival in a new career: `0x4402F8`, 12 bytes
@@ -568,13 +572,15 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, distance:
     if board.finish.is_some() {
         return None;
     }
+    // In VU0's arithmetic (`0x107EE0`–`0x107F88`).
+    use crate::fpu::{add3, dot3, scale3, sub3};
     let mut size = p.abs();
-    let push = dir * p.clamp(-555.55554, 555.55554);
+    let push = scale3(dir, p.clamp(-555.55554, 555.55554));
     if board.on_ground() {
         // In the ground normal's plane (`+0x370`).
-        board.vel += push - board.normal * push.dot(board.normal);
+        board.vel = add3(board.vel, sub3(push, scale3(board.normal, dot3(push, board.normal))));
     } else {
-        board.vel += push;
+        board.vel = add3(board.vel, push);
         // In the air (mode 1, or tumbling in it) the landing's search
         // starts again (`predictor_start`), and lifting the rider (along
         // the frame's up, `+0x1C0`) counts as none; on a rail, held or in
@@ -685,8 +691,8 @@ const BODY_RADIUS: f32 = 35.0;
 fn body(b: &Board) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
     match b.body {
         Some(body) => {
-            let spheres: Vec<_> = body.iter().zip(crate::pose::SPHERES).map(|(o, (_, r))| (b.pos + *o, r)).collect();
-            let bound = (spheres[0].0, crate::pose::BOUND * b.size());
+            let spheres: Vec<_> = body.iter().zip(crate::pose::SPHERES).map(|(o, (_, r))| (crate::fpu::add3(b.pos, *o), r)).collect();
+            let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, b.size()));
             (spheres, bound)
         }
         None => {
@@ -702,19 +708,29 @@ fn body(b: &Board) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
 /// the deepest, gives the push u × (r_i + r_j − d), u the unit direction
 /// from sphere i to j.
 fn bodies_touch(a: &Board, b: &Board) -> Option<Vec3> {
+    // In the game's arithmetic: two spheres apart when (r_i + r_j)² < d · d
+    // (`add.s`, `mul.s`, the VU0's dot); touching, u = d × `vrsqrt`(d · d)
+    // and the push u × ((r_i + r_j) − `sqrt.s`(d · d)).
+    use crate::fpu::{dot3, fadd, fsub, mul, scale3, sub3, vrsqrt};
+    let apart = |ci: Vec3, ri: f32, cj: Vec3, rj: f32| {
+        let d = sub3(cj, ci);
+        let r = fadd(rj, ri);
+        let dd = dot3(d, d);
+        (mul(r, r) < dd, d, r, dd)
+    };
     let ((sa, ba), (sb, bb)) = (body(a), body(b));
-    if ba.0.distance(bb.0) >= ba.1 + bb.1 {
+    if apart(ba.0, ba.1, bb.0, bb.1).0 {
         return None;
     }
     for &(ci, ri) in &sa {
-        if ci.distance(bb.0) >= ri + bb.1 {
+        if apart(ci, ri, bb.0, bb.1).0 {
             continue;
         }
         for &(cj, rj) in &sb {
-            let d = cj - ci;
-            let dist = d.length();
-            if dist < ri + rj && dist > 1e-3 {
-                return Some(d / dist * (ri + rj - dist));
+            let (far, d, r, dd) = apart(ci, ri, cj, rj);
+            if !far && 1e-6 < dd {
+                let u = scale3(d, vrsqrt(dd));
+                return Some(scale3(u, fsub(r, crate::fpu::fsqrt(dd))));
             }
         }
     }
@@ -729,17 +745,26 @@ pub fn contact(p: Pair, rand: &mut Rand) -> Vec<Knocked> {
     let mut knocks = Vec::new();
     *cool = cool.saturating_sub(1);
     if let Some(push) = bodies_touch(a, b) {
-        let n = push.normalize();
-        let flat = |v: Vec3, board: &Board| if board.on_ground() { v - board.normal * v.dot(board.normal) } else { v };
-        a.rider_move(flat(push * -0.55, a));
-        b.rider_move(flat(push * 0.55, b));
+        // In the game's arithmetic (`0x1079CC`–`0x107BC0`): the push × ∓0.55
+        // (`vmulx`), a grounded rider's along its normal taken away, each
+        // rider moved by its own; the knock's direction the push ×
+        // `vrsqrt` of its length², k = (v_b · n − v_a · n) / (m_a + m_b).
+        use crate::fpu::{dot3, fadd, fdiv, fsub, mul, scale3, sub3, vrsqrt};
+        let flat = |v: Vec3, board: &Board| if board.on_ground() { sub3(v, scale3(board.normal, dot3(v, board.normal))) } else { v };
+        let (pa, pb) = (flat(scale3(push, -0.55), a), flat(scale3(push, 0.55), b));
+        a.rider_move(pa);
+        b.rider_move(pb);
         if *cool == 0 {
+            // Spheres just touching push by nothing: the VU0's 1/√0 is
+            // its largest float, which the zero vector keeps zero.
+            let len2 = dot3(push, push);
+            let n = if len2 == 0.0 { Vec3::ZERO } else { scale3(push, vrsqrt(len2)) };
             let (ma, mb) = (mass(a), mass(b));
-            let k = (b.vel.dot(n) - a.vel.dot(n)) / (ma + mb);
-            if let Some(crashed) = knock_took(a, mb * k, n, Some(ib), distance, rand) {
+            let k = fdiv(fsub(dot3(b.vel, n), dot3(a.vel, n)), fadd(ma, mb));
+            if let Some(crashed) = knock_took(a, mul(mb, k), n, Some(ib), distance, rand) {
                 knocks.push(Knocked { rider: ia, by: ib, punch: false, crashed });
             }
-            if let Some(crashed) = knock_took(b, -ma * k, n, Some(ia), distance, rand) {
+            if let Some(crashed) = knock_took(b, mul(-ma, k), n, Some(ia), distance, rand) {
                 knocks.push(Knocked { rider: ib, by: ia, punch: false, crashed });
             }
             *cool = COOLDOWN;

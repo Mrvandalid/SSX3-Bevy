@@ -641,7 +641,7 @@ pub struct Options {
     pub alone: bool,
     /// Take the game's state where the port parts from it.
     pub resync: bool,
-    /// With `resync`, take it at every row on the snow (riding or pushing
+    /// With `resync`, take it at every row on the snow (riding, wobbling or pushing
     /// off), so each row's gap is one step's (`ride-trace --every`).
     pub every: bool,
     /// Print rider k's gaps to the game's rows in floats (0 the player,
@@ -1049,7 +1049,7 @@ impl Replay {
         }
         // `--every`: on the snow, riding or pushing off, the game's state
         // taken at every row, so each row's gap is one step's.
-        if self.every && self.resync && row.mode == 0 && b.grounded && matches!(row.state, 0 | 6) {
+        if self.every && self.resync && row.mode == 0 && b.grounded && matches!(row.state, 0 | 3 | 6) {
             take_state(&mut race.racers[0].board, &row.seen());
         }
         // Tumbling with the port's crash too: the place, velocity and frame
@@ -1136,7 +1136,7 @@ impl Replay {
             if self.ulps == Some(k + 1) {
                 print_ulps(row.tick, &r.board, &o.seen);
             }
-            let every = self.every && o.seen.mode == 0 && r.board.grounded && matches!(o.seen.state, 0 | 6);
+            let every = self.every && o.seen.mode == 0 && r.board.grounded && matches!(o.seen.state, 0 | 3 | 6);
             let resynced = (apart && riding(r, &o.seen) || every) && self.resync;
             if resynced {
                 r.board.clear_down();
