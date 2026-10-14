@@ -595,9 +595,11 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
         if crate::audio::log_on() {
             info!("impact: racer {k} on {instance:?} part {part}, info {id}");
         }
-        // Queued for 1000 passes (`+0x260` + 1000), the start's handle
-        // whatever it was.
-        let voice = ws.manager.impact(&triggers.triggers, infos, instance, id, volume, hit.at.to_array(), 0, &mut out);
+        // Heard in the rider's view (`wtrig_play_info` `0x2B5C88`: the
+        // voice's `+0x23C`, `sound_view_for_rider`). Queued for 1000 passes
+        // (`+0x260` + 1000), the start's handle whatever it was.
+        let view = reach.as_ref().map_or(0, |l| l.for_rider(*k, racer.board.pos));
+        let voice = ws.manager.impact(&triggers.triggers, infos, instance, id, volume, hit.at.to_array(), view, &mut out);
         let v = voice.and_then(|v| out.voices.get(&v)).map(|p| p.voice.clone());
         queue.push(qcat, v.as_ref(), timers.table.count, 1000, i32::from(part));
     }
