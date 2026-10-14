@@ -20,14 +20,17 @@
 //! opaque parts are in the blended phase too
 //! ([`crate::gs::RiderMaterial`], sorted just after the split), so they
 //! come after the trails as the game's layer 4 does. The world's opaque
-//! models stay in Bevy's opaque phase, before the trails
-//! (`docs/deviations.md`, *Board trails*).
+//! models ([`crate::gs::ModelMaterial`] unblended) are binned in Bevy's
+//! alpha-mask phase, which is held back from its opaque pass and drawn here
+//! after the trails, before the blended phase: layer 4's opaque bucket
+//! after layer 3, as the game's sort puts them.
 
-use bevy::core_pipeline::core_3d::{Transparent3d, main_opaque_pass_3d, main_transparent_pass_3d};
+use bevy::core_pipeline::core_3d::{AlphaMask3d, Transparent3d, main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::render_phase::{PhaseItem, SortedRenderPhase, ViewSortedRenderPhases};
+use bevy::render::batching::gpu_preprocessing::GpuPreprocessingMode;
+use bevy::render::render_phase::{BinnedRenderPhase, PhaseItem, SortedRenderPhase, ViewBinnedRenderPhases, ViewSortedRenderPhases};
 use bevy::render::render_resource::{RenderPassDescriptor, StoreOp};
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthTexture, ViewTarget};
@@ -48,9 +51,11 @@ pub struct GsLayersPlugin;
 impl Plugin for GsLayersPlugin {
     fn build(&self, app: &mut App) {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
-        render_app.init_resource::<Hidden>().add_systems(
+        render_app.init_resource::<Hidden>().init_resource::<HeldModels>().add_systems(
             Core3d,
             (
+                hold_models.before(main_opaque_pass_3d),
+                (restore_models, models_pass).chain().after(crate::trail::TrailPass).before(main_transparent_pass_3d),
                 under_trails_pass.after(main_opaque_pass_3d).before(crate::trail::TrailPass),
                 hide_under_trails.after(crate::trail::TrailPass).before(main_transparent_pass_3d),
                 restore_under_trails.after(main_transparent_pass_3d),
@@ -121,5 +126,62 @@ fn restore_under_trails(view: ViewQuery<&ExtractedView>, mut phases: ResMut<View
     let Some(phase) = phases.get_mut(&key) else { return };
     for (item, range) in phase.items.values_mut().zip(ranges) {
         *item.batch_range_mut() = range;
+    }
+}
+
+/// The world's opaque models' phase ([`AlphaMask3d`]), taken out of the
+/// map while Bevy's opaque pass runs (an empty one in its place), so that
+/// [`models_pass`] draws it after the trails.
+#[derive(Resource, Default)]
+struct HeldModels(Vec<(RetainedViewEntity, BinnedRenderPhase<AlphaMask3d>)>);
+
+/// An empty phase to stand in for a view's while it is held.
+fn empty_phase(key: RetainedViewEntity) -> Option<BinnedRenderPhase<AlphaMask3d>> {
+    let mut spare = ViewBinnedRenderPhases::<AlphaMask3d>::default();
+    spare.prepare_for_new_frame(key, GpuPreprocessingMode::None);
+    spare.remove(&key)
+}
+
+fn hold_models(view: ViewQuery<&ExtractedView>, mut phases: ResMut<ViewBinnedRenderPhases<AlphaMask3d>>, mut held: ResMut<HeldModels>) {
+    let key = view.into_inner().retained_view_entity;
+    let Some(phase) = phases.get_mut(&key) else { return };
+    if phase.is_empty() {
+        return;
+    }
+    let Some(empty) = empty_phase(key) else { return };
+    held.0.push((key, std::mem::replace(phase, empty)));
+}
+
+fn restore_models(view: ViewQuery<&ExtractedView>, mut phases: ResMut<ViewBinnedRenderPhases<AlphaMask3d>>, mut held: ResMut<HeldModels>) {
+    let key = view.into_inner().retained_view_entity;
+    let Some(at) = held.0.iter().position(|(k, _)| *k == key) else { return };
+    let (_, taken) = held.0.swap_remove(at);
+    if let Some(phase) = phases.get_mut(&key) {
+        *phase = taken;
+    }
+}
+
+/// Layer 4's opaque models, after the trails.
+fn models_pass(
+    world: &World,
+    view: ViewQuery<(&ExtractedCamera, &ExtractedView, &ViewTarget, &ViewDepthTexture)>,
+    phases: Res<ViewBinnedRenderPhases<AlphaMask3d>>,
+    mut ctx: RenderContext,
+) {
+    let view_entity = view.entity();
+    let (camera, extracted, target, depth) = view.into_inner();
+    let Some(phase) = phases.get(&extracted.retained_view_entity) else { return };
+    if phase.is_empty() {
+        return;
+    }
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("layer4_models_pass"),
+        color_attachments: &[Some(target.get_color_attachment())],
+        depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+        ..default()
+    });
+    crate::views::set_viewport(&mut pass, Some(camera));
+    if let Err(err) = phase.render(&mut pass, world, view_entity) {
+        error!("the world's opaque models: {err:?}");
     }
 }

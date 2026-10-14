@@ -780,7 +780,10 @@ impl Material for ModelMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        if self.blend { AlphaMode::Blend } else { AlphaMode::Opaque }
+        // The unblended meshes are binned in the alpha-mask phase, which
+        // `crate::gs_layers` draws after the trails (layer 4 after 3); the
+        // shader discards nothing for it.
+        if self.blend { AlphaMode::Blend } else { AlphaMode::Mask(0.0) }
     }
 
     fn depth_bias(&self) -> f32 {
