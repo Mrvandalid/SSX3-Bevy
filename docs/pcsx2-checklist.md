@@ -1,0 +1,103 @@
+# What needs PCSX2
+
+Every point in [deviations.md](deviations.md) (and [traces.md](traces.md)'s open columns) that the game's code doesn't settle and a session with the retail game in PCSX2 does: a value read from memory at a moment, a column the probe records on the replayable race, a picture or a sound compared. Each says what settles which row. The rest of the register is code still to read or port (audited 2026-10-14, *The audit* below), or the port's own choice.
+
+Before a session: PCSX2 with PINE on (slot 28011), the `SSX3-Keyboard` input profile, our cheat file (`tools/pcsx2/`); `ssx3-probe` reads memory and plays scripted keys and takes over PCSX2's window while a script runs ([tuning/board.md](tuning/board.md) §2–3). Attach a trace after the AI riders are seated; Metro City is location 16. gp is `0x4A2A70`. Strike an item off here, and narrow or retire its row, with the commit that uses the answer.
+
+## 1. Memory read with the probe at a moment
+
+| Read | When | Settles |
+|---|---|---|
+| `rand`'s six words at `0x4FEA30` | As the race's load begins (the first tick the loading screen `cGameLoadScreen` is up, before `race_rng_seed` draws), from a Quick Play race entered through the front end; again at the race's first tick | *Random numbers* (a race starts from the boot state), *The race's flow* (the seats drawn from the load's first draw), *The back end* (the race generator's seed draw); then the race generator `0x4C8F48` read after the load checks the seats |
+| The EE byte at `0x00000010` | Before the first race's pause menu opens Audio (a fresh boot, a race entered from the front end) | *The front end*: the audio options' remembered item, which the port starts at 0 |
+| The matrix history's block (`matrix_history_merge`'s slot bytes past a list of one or two pairs) | As a rider's model is fixed up at its load (`model_finish`; [render-2.md](code/render-2.md), *A rider model's fix-up*), for two riders loaded in a row | *Rider blend weights*: what the previous model's lists leave in the block, which the port takes as zero |
+| A rider's attached model slots (`rider_attach_models`) and the file each slot's model came from | After a race's riders are set up | *The riders' outfits* and *Rider blend weights*: where the in-game head and hands come from (no worn item names `HeadA_H`) |
+| The passes' counter `0x50A4A8` against the game's tick count `0x4509CC` | Any time in a race, a few seconds apart ([iop-sound.md](code/iop-sound.md), *The phase*) | *Sound effects*, *Sound, open points*, *Music*: the library's service passes' phase against the 60 Hz ticks |
+| The draw policy (`0x2EE128(6)`'s result, the GameModule's half-rate flag) | Each tick through a one-player race with much on screen (a crowded start, an avalanche) | *Sound effects*: whether a console's load ever sets policy 1 in one-player play, which the port never does |
+| The lightning's enable flag gp+0x1534 (`0x4A3FA4`) | Each tick across a race's finish, the replay that follows and a replay's seek | *Screen and world effects* (the lightning): the steps it turns on and off, which the port puts a step or two apart perhaps |
+| The graphics manager's `+0x6D38` against the race camera's field of view | In a race, as the camera's fov eases (a boost, a big air) | *Screen and world effects* (the spray's level of detail): that the float the port takes is the view's fov |
+| An animated object's instance box (`+0x60`–`+0x74`) and a MultiSplineModifier's first copy's | Over a few seconds while the object moves (a cable car) | *Models' environment maps*: whether anything moves the box the map faces from (else the port's box is the game's) |
+| The challenge group's members (natives 37–39) as `scripts_start` numbers them, with the locations linked then | At a World Circuit event's start, from free ride (and from a load straight into the event) | *The challenges and collectibles*: the members' numbering by what is streamed in |
+
+## 2. Probe columns on the replayable race
+
+The race replayed from `reference/recordings/SaveStateInputRecordingIntimidator_1.p2m2` (load `…_SaveState.p2s`, play the recording; [traces.md](traces.md)) with `ssx3-probe trace` attached, so every recording rides the same race and `ride-trace` compares the new columns with the old.
+
+| Column | Settles |
+|---|---|
+| Nothing new: one more recording with the columns the probe has had since 2026-10-14 (`hips_w0`, `r{slot}_hips_w0`; `near_rails0`, `near_rail_ids0`, `near_unrailed0`, `near_railmods0`, `near_flexrails0` and the others' `r{slot}_` ones) | *The riders' near sets* and *The rider's rail and stall searches* (the third list's rails apart from its lights, rider 4's post at 4060: [traces.md](traces.md), *What det-d's columns settle*); and check the state sidecar on it (*Check on the next recording*: the event, kind, mode and type, the character and stats, the collectables, the rivalries) |
+| The pad cache's slots as the state step reads them (`[0x4A2220]`, both slots, each tick) | *The crouch's entry* (a press the replay builds from the samples, trace 8 at 4301; two slots in one tick, trace 14 at 2228) |
+| Each AI rider's revenge target (its controller's target rider) | *The riders' AI path heading* (three of 445 path changes take the revenge target's path) |
+| Each AI rider's posed bones (as the player's `bone{i}p{parent}` columns) and drawn forward (`+0x170`) | *Random numbers* (bumps a tick early from the bodies' contact; a wall turn the game's drawn rider doesn't make, trace 11 at 636) and [traces.md](traces.md) *The random state* |
+| `rand`'s six words (`0x4FEA30`) in the first row | *Random numbers*: the order of the draws checked from the game's own state |
+
+## 3. A picture compared at a place
+
+Each from the same camera in PCSX2 and the port (`--at`/`--look`, or the race camera at a tick of the replayable race), the frame frozen (the inspection camera's G in the port; PCSX2 paused).
+
+| Where and what | Settles |
+|---|---|
+| Peak 1, track 8, the start: a patch with sparkles near the camera; the sparkles' screen places | *Sparkles*: the VU1 generator's bit order (the same places mean it matches) |
+| A rider's shadow on a slope, close | *Screen and world effects*: the shadow's texture coordinates (perspective in the port, affine on the GS) and its bilinear sampling |
+| The options' 16:9 mode, a busy particle cloud and sparkles at the screen's sides | *Screen and world effects*: whether the particles' 64-pixel cap and the sparkles' clip row take the screen window's scales |
+| The sun and the gate lights half behind a ridge or a rider | *Effects, open points*: the glows' visibility from the depth at the game's 512 × 512 pixels |
+| Snow Jam's Quick Play intro, a few frames of each shot, and an intro whose camera rolls (the big air or half pipe intro, a heli flight) | *The cinematics (NIS)*: the intro as a whole (nothing compared yet), the roll's direction |
+| A frame of `intro.mpc` captured from PCSX2's output, against the port's decode of the same frame | *Movies*: the IPU's own rounding against the port's decoder |
+| The options' save, then *Save complete*; the delete and load questions: which button is lit, and what Cross does | *The front end*: the popups whose default item the game leaves at 0 (item 0 is the text field's pair) |
+| The character setup's outfit lists with two items at one place | *The riders' outfits*: the game's `qsort` order of equal places |
+
+## 4. A sound compared
+
+| What | Settles |
+|---|---|
+| Going from the front end into a race and back (cGameLoadScreen, FELoad): the overlay music's sound (sound 13 of bank 0, `music_overlay_sound`), recorded from both | *The load screens*: which bank 0 holds between the modules, so which sound plays |
+| A race song's first seconds, recorded from PCSX2's output and the port's | *Music*: the software voices mixed at 36 kHz and raised to 48 kHz by the IOP driver, against the port's mix at the output's rate |
+| The crowd's cheer at a big trick near the crowd, against the tick it was asked for | *Sound effects* (the sequencer's notes up to a tick late) |
+
+## The audit (2026-10-14)
+
+Each row's clauses sorted: (a) settled by the game's code and portable, (b) needing PCSX2 (above), (c) a deliberate aid or something no session can match, (d) already done (the wording fixed). The riding rows (*Random numbers*' riding part, the AI's path heading and hold flag, stalls and rails, anims, the rider's states, tricks, the crouch's entry, the near sets, the rail searches, the posed board root, float rounding) are the riding agent's; their (b) items are above.
+
+Ported or fixed this round: the cheat codes' passes and outfit items; the character select's anim on its first setup only; overlay 20's texts in its transition in; the cables a line of the 448-line frame wide (the row retired); the speech and the boot intro in the options' language; stale wording in *Sound, open points* (the pause), *The front end* (the credits' directions), *The challenges* (overlays 20 and 22), *The riders' outfits* (the lodge's shop).
+
+| Row | a | b | c | d | The (a) left, in short |
+|---|---|---|---|---|---|
+| Random numbers (outside riding) | 0 | 2 | 0 | 0 | |
+| Course scripts | 2 | 0 | 0 | 0 | A Debounce in its object's place; the emitters and the rest ticked in the list |
+| Course scripts, open points | 1 | 0 | 0 | 0 | The octree's roots with the streaming |
+| The save | 2 | 0 | 0 | 0 | The Score statistics in full; the options block's other fields |
+| Model lighting | 5 | 0 | 1 | 0 | The draw order (`0x37DD78`), moving bounds, the copies' order, a root's test, the loaded locations' lights |
+| The riders' outfits | 7 | 2 | 0 | 2 | The cutscene parts hidden, the other levels of detail, the board skinned, the points board's name, the player's override, the icons' archive, money by language |
+| Blending | 3 | 0 | 0 | 0 | The game's sort key; a mesh's strips one by one; the carry by a frame read-back |
+| Rendering, open points | 6 | 0 | 0 | 0 | A near flag-8 mesh with the strips; one octree; the view box by the inverse; moved instances' cells; the light points' and tested bucket's order |
+| The cables | 1 | 0 | 0 | 0 | Ported; retired |
+| Models' environment maps | 2 | 1 | 0 | 0 | A target in the GS's values; the writers of `+0x60` |
+| Board trails | 4 | 0 | 0 | 0 | Layer 4 after the trails; the tick's own pose; the marks in the frame's alpha; the swizzles at the edge |
+| Sparkles | 1 | 1 | 0 | 0 | The frame's height |
+| Screen and world effects | 14 | 4 | 0 | 0 | The fog's layers, the GS's frame size, the tick's own pose for the ribbons and spray, `rand_clock` for the seeds, the press's ease-out, the snowfall cue, the view's offset, camera cuts, … |
+| The plants' sway | 0 | 0 | 1 | 0 | (The frames since boot: no one state stands for them) |
+| Rider blend weights | 1 | 2 | 0 | 0 | The model's slots as `rider_attach_models` makes them |
+| Rendering's small sums | 1 | 0 | 0 | 0 | The opaque bucket's order |
+| Effects, open points | 1 | 1 | 0 | 0 | Render at the game's frame size |
+| The terrain's lists | 2 | 0 | 0 | 0 | The blocks' order from the reader; the removals |
+| Frame pacing | 0 | 0 | 1 | 0 | (Smoother than the game by choice) |
+| Sprites at the screen's edges | 1 | 0 | 0 | 0 | Two views' draw order |
+| The WorldPainter's queries | 3 | 0 | 0 | 0 | The ambience music's query; the previous location; the queries' step in the riders' phase 9 |
+| Streaming | 6 | 0 | 0 | 0 | Only the event's locations; EA's reader; `GenericStreamPause`; native 68 outside World Circuit; state 11's view; state 13's wait |
+| Sound effects | 4 | 3 | 1 | 0 | The timers and sequencer on the voices' clock; the sequences' and streams' records; the kind-20 banks in the stream's order; the bank's asynchronous load |
+| Sound, open points | 1 | 1 | 0 | 1 | The library's ticks on the audio thread |
+| The race's flow | 0 | 1 | 1 | 0 | (`--ride` alone seats the fixed five: a viewer's) |
+| The back end | 3 | 1 | 0 | 0 | The retry's state 13 (read); free ride's ways into an event; a new heat's riders kept |
+| The challenges and collectibles | 7 | 1 | 1 | 1 | Native 38 across locations; past 64 members; the riders kept through the event change; the Give Up's state 4; events outside the missions; the queue's 32; a crash's post; a mission's call |
+| Music | 4 | 1 | 0 | 0 | EA's stream queue; the library's thread; the state step before the world; the EE's mixer |
+| Speech | 3 | 0 | 0 | 1 | The driver's stream calls; the reader's timing; `[0x536130]`'s writer |
+| The cinematics (NIS) | 8 | 2 | 0 | 0 | The riders' own step through the intro; the effects' resets; the other cameras; the end wipes; the near set's refresh; the script's BIG as wanted; 0x10's mark; one transition per view |
+| The HUD | 7 | 0 | 1 | 0 | The UI's tick and state step before the world; the loading text's bits 1 and 3 and its square's texture; the trick messages' pieces; the overlays left; `rider_restart`'s resets; the screen mode from the options word |
+| Replays | 3 | 0 | 1 | 0 | `snapshot_save`'s pieces; the pad word; the frames pooled |
+| The front end | 15 | 2 | 0 | 3 | The race given the setup and the event's kind; free ride's start and HUD; a popup's places again; the outfit cache's timing; the rider views in their layer's bucket; the attached emitters; the music object from boot; a USB keyboard; the screen position and modes; the card device's states; the autoload screen; … |
+| Movies | 4 | 1 | 1 | 1 | The four-speaker mode; `snd_latency_ms`; the first frames' count; a frame held until drawn |
+| The load screens | 4 | 1 | 0 | 0 | The stages in `gamemodule_load`'s order without a stall; the FEModule behind FELoad; `gamemodule_may_leave`; the overlay music's sound |
+| Multiplayer | 4 | 0 | 0 | 0 | The impact's view; player 2's speech; each view's culling and level of detail; the draw policy |
+| **Total** | **130** | **28** | **9** | **9** | |
+
+(The counts are of the clauses as each row words them; a long row's list runs together where one change would settle several.)
