@@ -1490,10 +1490,13 @@ impl Race {
             // midpoint placement was handled before this tick's contacts.
             if r.board.reset.is_none() && events.respawn {
                 r.board.reset_to_path(2);
-            } else if r.board.reset.is_none() && touched {
+            } else if touched && (r.board.reset.is_none() || events.reset_touchdown) {
                 // A reset hull, or a material with flag 2 in the ground
-                // post-step (kind 1): "Wrong Way!".
-                r.board.reset_to_path(1);
+                // post-step (kind 1; the touchdown's began it already):
+                // "Wrong Way!".
+                if r.board.reset.is_none() {
+                    r.board.reset_to_path(1);
+                }
                 r.tricks.wrong_way();
             }
         }

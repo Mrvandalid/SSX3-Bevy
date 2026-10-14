@@ -302,6 +302,9 @@ pub struct Events {
     /// touchdown, the tumble on the ground: `rider_reset_to_path(…, 1)`):
     /// back to the path, as a reset hull sends it.
     pub reset_ground: bool,
+    /// The touchdown's ground was such a patch: the reset begun there
+    /// (`air_touchdown`, `0x139DD8`), before the body's walls.
+    pub reset_touchdown: bool,
     /// The instance part the contact took, for its impact sound
     /// ([`crate::object::contact`]).
     pub impact: Option<crate::object::Impact>,
@@ -2478,7 +2481,7 @@ impl Board {
             return false;
         }
         self.land(world, ev);
-        true
+        !ev.reset_touchdown
     }
 
     /// The air's post-step after the touchdown and its tricks
@@ -4597,9 +4600,13 @@ impl Board {
         // On a patch whose flags have bit 1 it's no landing but a fall back
         // to the path (`rider_reset_to_path(…, 1)`).
         let flags = world.patch_flags(hit.tri);
+        // `air_touchdown` resets there (`0x139DD8`) and leaves, before
+        // `rider_bounds` and the body's walls (`0x13A790`).
         if flags != 0xFFFF && flags & 2 != 0 {
             self.ground_flags = flags;
             ev.reset_ground = true;
+            ev.reset_touchdown = true;
+            self.reset_to_path(1);
             return;
         }
         self.surface = world.tris[hit.tri as usize].surface;
@@ -4679,7 +4686,7 @@ impl Board {
         if let Some(f) = &mut self.last_frame {
             f.at -= d;
         }
-        self.normal = self.up;
+        // The normal (`+0x370`) stays the drawn up the air step left in it.
         (self.drawn, self.drawn_share) = ([0.0; 2], 0.0);
     }
 
