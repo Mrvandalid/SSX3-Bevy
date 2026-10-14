@@ -15,6 +15,7 @@ struct TerrainVertexOutput {
     @location(2) uv: vec2<f32>,
     @location(3) uv_b: vec2<f32>,
     @location(4) @interpolate(perspective, centroid) past_far: f32,
+    @location(5) @interpolate(linear) world_affine: vec4<f32>,
 }
 
 struct TerrainShadowParams {
@@ -89,8 +90,10 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
         c = min(c + floor(e.rgb * ad / 128.0), vec3<f32>(255.0));
     }
     // The position in game axes and units: Bevy's (x, y, z) m is the game's
-    // (x, -z, y) / 100.
-    let p = vec4<f32>(in.world_position.x * 100.0, -in.world_position.z * 100.0, in.world_position.y * 100.0, 1.0);
+    // (x, -z, y) / 100; interpolated affinely, as the GS does the (S, T)
+    // routine 364 makes per vertex with Q 1 (the matrix is linear in it).
+    let w = in.world_affine;
+    let p = vec4<f32>(w.x * 100.0, -w.z * 100.0, w.y * 100.0, 1.0);
     // One 128-texel square per shadow, side by side.
     let texel = 0.5 / vec2<f32>(textureDimensions(shadows)) * vec2<f32>(6.0, 1.0);
     for (var k = 0u; k < 6u; k++) {

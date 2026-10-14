@@ -42,6 +42,10 @@ struct TerrainVertexOutput {
     // 1 at a vertex past the far plane, 0 before it: above 0 all over a
     // triangle with such a vertex (taken inside the pixel's coverage).
     @location(4) @interpolate(perspective, centroid) past_far: f32,
+    // The world position again, interpolated across the screen without
+    // perspective: routine 364 makes the shadow's (S, T) per vertex with Q 1,
+    // which the GS interpolates affinely (`gs_terrain_shadow.wgsl`).
+    @location(5) @interpolate(linear) world_affine: vec4<f32>,
 }
 
 @vertex
@@ -50,6 +54,7 @@ fn vertex(vertex: Vertex) -> TerrainVertexOutput {
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
+    out.world_affine = out.world_position;
     // Past the far plane: the clip's depth below 0 (Bevy's depth is
     // reversed, 0 at the far plane; `projection.rs`).
     out.past_far = select(0.0, 1.0, out.position.z < 0.0);
