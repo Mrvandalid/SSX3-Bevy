@@ -325,15 +325,17 @@ impl Keyboard {
     }
 
     /// `fe_keyboard_trans_in` (`0x1CD390`), the first time: set up; caps
-    /// lock on, shift off; the window and cursor at the start; the labels;
+    /// lock from the USB keyboard object's `+0x88` bit 1 (`usb_caps`: the
+    /// object is made at boot, `usbkb_create`, so with no keyboard 0, off),
+    /// shift off; the window and cursor at the start; the labels;
     /// the layout's back shown (`back_com`, `back_exp`, `back_reg`) and its
     /// thread played alongside; `EnterValue`'s and `CharacterCursor`'s
     /// boxes and places kept (`EnterValue`'s with `Name bar`'s added); the
     /// window's arrows hidden; the text given again; `StaticValue` empty;
     /// the cursor placed. Done at once.
-    pub fn transition_in(&mut self, ctx: &Ctx, screen: &mut Screen) {
+    pub fn transition_in(&mut self, ctx: &Ctx, screen: &mut Screen, usb_caps: bool) {
         self.set_up = true;
-        self.caps = true;
+        self.caps = usb_caps;
         self.shift = false;
         if !self.text_given {
             self.text.clear();
@@ -509,8 +511,14 @@ impl Keyboard {
         self.insert(c);
     }
 
-    /// `fe_keyboard_press` (`0x1CC228`) for the key under the cursor.
+    /// `fe_keyboard_press` (`0x1CC228`) for the key under the cursor; from
+    /// a USB keyboard's character (`typed`) the key's own action is skipped
+    /// (the character was put in), the rest done.
     pub fn press(&mut self, ctx: &Ctx, screen: &mut Screen) -> Done {
+        self.press_from(ctx, screen, false)
+    }
+
+    fn press_from(&mut self, ctx: &Ctx, screen: &mut Screen, typed: bool) -> Done {
         let mut cleared = false;
         let mut done = Done::Stay;
         if self.clear_first && self.key != ENTER && self.key != CLEAR {
@@ -521,7 +529,7 @@ impl Keyboard {
             self.key = key;
         }
         let mut left = false;
-        if self.on(self.key) {
+        if !typed && self.on(self.key) {
             match self.key {
                 ESC => done = Done::Close(0x0E),
                 4..=0xD | TAB | UP | DOWN => {}
@@ -596,6 +604,67 @@ impl Keyboard {
             screen.set_colour(k, [LEFT_ALPHA, 0.0, 0.0, 0.0]);
         }
         done
+    }
+
+    /// `fe_keyboard_find_char` (`0x1CC730`): a USB keyboard's character
+    /// to its key: `` ` `` the key 0xE at once; else the first key whose
+    /// two characters hold it (not a `*` key, nor one `@` on both), made
+    /// current when enabled. Whether found (and enabled).
+    fn find_char(&mut self, c: u8) -> bool {
+        if c == b'`' {
+            self.key = 0xE;
+            return true;
+        }
+        let Some(k) = (0..84).find(|&i| (UPPER[i] == c || LOWER[i] == c) && UPPER[i] != b'*' && !(UPPER[i] == b'@' && LOWER[i] == b'@')) else { return false };
+        if !self.on(k) {
+            return false;
+        }
+        self.key = k;
+        true
+    }
+
+    /// `fe_keyboard_input`'s USB keyboard (`0x1CDBE0`, after the pad's
+    /// buttons): the key waiting (the input's `+0x14C`), by its code
+    /// (`+0x154`): Backspace (8), Tab (9), Enter (0xD), Shift (0x10), Caps
+    /// Lock (0x14), Escape (0x1B), the arrows (0x25–0x28) and F1–F10
+    /// (0x70–0x79) make their key current when enabled and press it; any
+    /// other its character (`+0x15C`, −1 none) above 0x1F is found
+    /// ([`Self::find_char`]) and, the current key enabled, put in (`` ` ``
+    /// as `~`), then the press runs without the key's own action. A key
+    /// not found or not enabled does nothing. Whether a press ran.
+    fn usb_key(&mut self, ctx: &Ctx, screen: &mut Screen, code: i32, ch: i32) -> Option<Done> {
+        let to = match code {
+            8 => Some(BACKSPACE),
+            9 => Some(TAB),
+            0xD => {
+                self.key = ENTER;
+                return Some(self.press_from(ctx, screen, false));
+            }
+            0x10 => Some(SHIFT),
+            0x14 => Some(CAPS),
+            0x1B => Some(ESC),
+            0x25 => Some(LEFT),
+            0x26 => Some(UP),
+            0x27 => Some(RIGHT),
+            0x28 => Some(DOWN),
+            0x70..=0x79 => Some(code as usize - 0x6C),
+            _ => None,
+        };
+        if let Some(k) = to {
+            if !self.on(k) {
+                return None;
+            }
+            self.key = k;
+            return Some(self.press_from(ctx, screen, false));
+        }
+        if ch > 0x1F {
+            let c = ch as u8;
+            if !self.find_char(c) || !self.on(self.key) {
+                return None;
+            }
+            self.insert(if c == b'`' { b'~' } else { c });
+        }
+        Some(self.press_from(ctx, screen, true))
     }
 
     /// A move's start (`+0x430`, `+0x434`): the last direction and key
@@ -915,6 +984,11 @@ impl Keyboard {
             }
             self.refresh(ctx, screen);
             sound = Some(1);
+        } else if let Some((code, ch)) = input.key
+            && let Some(d) = self.usb_key(ctx, screen, code, ch)
+        {
+            done = d;
+            sound = Some(1);
         }
         if let Some(k) = Self::key_name(self.key, true).and_then(|n| screen.find_name(&n)) {
             screen.set_colour(k, CURRENT);
@@ -931,6 +1005,18 @@ impl Default for Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `fe_keyboard_find_char`: a typed character to its key, either case;
+    /// `` ` `` to 0xE.
+    #[test]
+    fn usb_characters_find_their_keys() {
+        let mut k = Keyboard::nickname("");
+        assert!(k.find_char(b'q') && k.key == 29);
+        assert!(k.find_char(b'Q') && k.key == 29);
+        assert!(k.find_char(b'`') && k.key == 0xE);
+        // `*` is `8`'s other character (the `*` keys are the covered ones).
+        assert!(k.find_char(b'*') && k.key == 22);
+    }
 
     #[test]
     fn typing_overwrites_and_holds_at_the_end() {

@@ -76,6 +76,13 @@ pub(crate) struct Fe {
     /// start, option, misc; the directions held and how long.
     pressed: [[bool; 7]; 2],
     held: [[bool; 4]; 2],
+    /// The PC's keyboard as the console's USB keyboard (`cUsbKeyboard`,
+    /// keyboard 0): its keys' ring (64, the oldest dropped), one taken a
+    /// tick (`feuiinput_poll`), while the on-screen keyboard is up; and its
+    /// Num Lock light, from off, which the keyboard's caps lock starts from
+    /// ([`usb_key`]).
+    usb_keys: std::collections::VecDeque<(i32, i32)>,
+    num_lock: bool,
     /// The rider views' actions on pads 0 and 1 (`ui::Cam`), as sampled.
     cam: [ui::Cam; 2],
     repeat: [[u32; 4]; 2],
@@ -193,6 +200,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         mode: ModeBase::default(),
         leaving: None,
         pressed: [[false; 7]; 2],
+        usb_keys: std::collections::VecDeque::new(),
+        num_lock: false,
         held: [[false; 4]; 2],
         cam: [ui::Cam::default(); 2],
         repeat: [[0; 4]; 2],
@@ -343,22 +352,48 @@ fn fit(frame: Res<crate::present::Frame>, screen: Res<crate::screen::Screen>, mu
 /// next tick.
 fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
+    mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
     pads: Query<(Entity, &Gamepad)>,
     args: Res<crate::Args>,
     fe: Option<ResMut<Fe>>,
 ) {
     let Some(mut fe) = fe else { return };
+    // The PC's keyboard is the USB keyboard while the on-screen keyboard is
+    // up (the console's USB keyboard isn't a pad: `INPUT.MAP` reads the
+    // pads alone), else pad 0's buttons.
+    let usb = fe.fe.keyboard_up();
+    for k in typed.read() {
+        if k.state != bevy::input::ButtonState::Pressed || k.repeat {
+            continue;
+        }
+        if k.key_code == KeyCode::NumLock {
+            fe.num_lock = !fe.num_lock;
+        }
+        if usb && let Some(key) = usb_key(k) {
+            if fe.usb_keys.len() == 64 {
+                fe.usb_keys.pop_front();
+            }
+            fe.usb_keys.push_back(key);
+        }
+    }
+    if !usb {
+        fe.usb_keys.clear();
+    }
     // Each device's directions held and buttons pressed: the keyboard, then
     // the gamepads in a fixed order (a Pro Controller among them,
     // `crate::procon`).
     // The keyboard's right stick is J, L, I and K, as in a race; L1 and R1
     // held Q and E.
     let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
-    let mut devices: Vec<([bool; 4], [bool; 7], ui::Cam)> = vec![(
-        [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k)),
-        [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false, keys.just_pressed(KeyCode::KeyE), keys.just_pressed(KeyCode::KeyQ)],
-        cam_values(Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK)), key(KeyCode::KeyQ), key(KeyCode::KeyE)),
-    )];
+    let mut devices: Vec<([bool; 4], [bool; 7], ui::Cam)> = if usb {
+        Vec::new()
+    } else {
+        vec![(
+            [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k)),
+            [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false, keys.just_pressed(KeyCode::KeyE), keys.just_pressed(KeyCode::KeyQ)],
+            cam_values(Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK)), key(KeyCode::KeyQ), key(KeyCode::KeyE)),
+        )]
+    };
     if !args.no_pad {
         let mut pads: Vec<_> = pads.iter().collect();
         pads.sort_by_key(|(e, _)| *e);
@@ -387,6 +422,45 @@ fn read_input(
             *latch |= x;
         }
     }
+}
+
+/// A PC key as the USB keyboard library hands it (`usbkb_read_key`: a
+/// code and a character, −1 for none), as `fe_keyboard_input` (`0x1CDBE0`)
+/// reads them: Backspace 8, Tab 9, Enter 0xD, Shift 0x10, Caps Lock 0x14,
+/// Escape 0x1B, the arrows 0x25–0x28 (left, up, right, down), F1–F10
+/// 0x70–0x79, any other the character typed (ASCII). (The library's
+/// conversion, Sony's, isn't read: these are the codes the keyboard takes.)
+fn usb_key(k: &bevy::input::keyboard::KeyboardInput) -> Option<(i32, i32)> {
+    use bevy::input::keyboard::Key;
+    let code = match k.key_code {
+        KeyCode::Backspace => 8,
+        KeyCode::Tab => 9,
+        KeyCode::Enter | KeyCode::NumpadEnter => 0xD,
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => 0x10,
+        KeyCode::CapsLock => 0x14,
+        KeyCode::Escape => 0x1B,
+        KeyCode::ArrowLeft => 0x25,
+        KeyCode::ArrowUp => 0x26,
+        KeyCode::ArrowRight => 0x27,
+        KeyCode::ArrowDown => 0x28,
+        KeyCode::F1 => 0x70,
+        KeyCode::F2 => 0x71,
+        KeyCode::F3 => 0x72,
+        KeyCode::F4 => 0x73,
+        KeyCode::F5 => 0x74,
+        KeyCode::F6 => 0x75,
+        KeyCode::F7 => 0x76,
+        KeyCode::F8 => 0x77,
+        KeyCode::F9 => 0x78,
+        KeyCode::F10 => 0x79,
+        _ => {
+            let Key::Character(s) = &k.logical_key else { return None };
+            let mut chars = s.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+            return (c.is_ascii() && !c.is_ascii_control()).then_some((-1, c as i32));
+        }
+    };
+    Some((code, -1))
 }
 
 /// A stick's four directions as buttons (`LStickU`, `LStickD`,
@@ -507,6 +581,9 @@ fn tick(
             let ended = fe.video.as_mut().is_none_or(|v| !v.tick(now_ms, &mut images));
             fe.fe.set_video_ended(ended);
         }
+        // The USB keyboard's key waiting, one a tick (`feuiinput_poll`).
+        let usb_key = fe.usb_keys.pop_front();
+        fe.fe.set_usb_caps(fe.num_lock);
         // Each pad's directions repeat (25 ticks, then every 12).
         let mut pads = [ui::Input::default(); 2];
         for p in 0..2 {
@@ -518,7 +595,7 @@ fn tick(
             }
             // `UINext` is Cross or Start.
             let b = pressed[p];
-            pads[p] = ui::Input { dirs, select: false, next: b[0] || b[2], previous: b[1], option: b[3], misc: b[4], r1: b[5], l1: b[6], cam: cam[p] };
+            pads[p] = ui::Input { dirs, select: false, next: b[0] || b[2], previous: b[1], option: b[3], misc: b[4], r1: b[5], l1: b[6], cam: cam[p], key: usb_key };
         }
         // The states that don't read the pads apart hear either.
         let input = ui::Input {
@@ -531,6 +608,7 @@ fn tick(
             r1: pads[0].r1 || pads[1].r1,
             l1: pads[0].l1 || pads[1].l1,
             cam: ui::Cam { zoom: pads[0].cam.zoom + pads[1].cam.zoom, rotate: pads[0].cam.rotate + pads[1].cam.rotate, pan: pads[0].cam.pan + pads[1].cam.pan },
+            key: usb_key,
         };
         let any = pressed.iter().flatten().any(|&p| p) || held.iter().flatten().any(|&h| h) || pads.iter().any(|p| p.cam != ui::Cam::default());
         {

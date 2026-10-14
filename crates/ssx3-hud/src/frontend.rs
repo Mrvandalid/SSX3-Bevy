@@ -560,6 +560,8 @@ enum Op {
 #[derive(Debug, Clone)]
 struct Core {
     setup: Setup,
+    /// [`Frontend::set_usb_caps`].
+    usb_caps: bool,
     /// `FEFlowState` (gp+0x1E10): the item each state's `Menu` was on.
     memory: [u8; 86],
     /// gp−0x1930: the title's wait.
@@ -676,6 +678,7 @@ impl Frontend {
     pub fn new(ctx: &Ctx, names: Vec<String>, pads: u8) -> Frontend {
         let core = Core {
             setup: Setup::default(),
+            usb_caps: false,
             memory: [0; 86],
             title_wait: TITLE_WAIT,
             names,
@@ -882,6 +885,19 @@ impl Frontend {
     /// that read the pads apart.
     pub fn set_pad_inputs(&mut self, pads: [ui::Input; 2]) {
         self.core.pad_inputs = Some(pads);
+    }
+
+    /// The USB keyboard object's `+0x88` bit 1, which the keyboard's caps
+    /// lock starts from (`usbkb_poll` `0x266610` sets bits 1–3 all from
+    /// keyboard 0's lights' bit 0, Num Lock; 0 with none connected).
+    pub fn set_usb_caps(&mut self, on: bool) {
+        self.core.usb_caps = on;
+    }
+
+    /// Whether the on-screen keyboard is on top (`cKeyboardPopup`), which
+    /// reads the USB keyboard's keys.
+    pub fn keyboard_up(&self) -> bool {
+        self.stack.iter().find(|s| s.active).is_some_and(|s| matches!(s.kind, Kind::Keyboard(..)))
     }
 
     /// The race setup.
@@ -1939,7 +1955,7 @@ impl Frontend {
         // `fe_keyboard_trans_in` (`0x1CD390`): set up the first time; done.
         if let (Kind::Keyboard(kb, ..), Some(screen)) = (&mut s.kind, s.screens.first_mut()) {
             if s.again {
-                kb.transition_in(ctx, screen);
+                kb.transition_in(ctx, screen, self.core.usb_caps);
             }
             return true;
         }

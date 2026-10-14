@@ -717,7 +717,7 @@ pub fn tick(
         let n = hud.repeat[i];
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
-    let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: pressed[3], misc: false, r1: false, l1: false, cam: ui::Cam::default() };
+    let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: pressed[3], misc: false, r1: false, l1: false, cam: ui::Cam::default(), key: None };
     let you = ride.race.racers.first().map_or(4, |r| r.board.character);
     let player_name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
     // `NISSkip`, which the script engine's tick reads ([`engine`]).

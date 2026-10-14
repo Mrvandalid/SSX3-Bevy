@@ -1854,6 +1854,10 @@ pub struct Input {
     pub l1: bool,
     /// The rider views' actions (`+0x11C`–`+0x134`, ids 0x90–0x92).
     pub cam: Cam,
+    /// A USB keyboard's key waiting this tick (`+0x14C`; `feuiinput_poll`
+    /// `0x180528`: one a poll, `usbkb_read_key` of keyboard 0): its code
+    /// (`+0x154`) and character (`+0x15C`), each −1 for none.
+    pub key: Option<(i32, i32)>,
 }
 
 /// The rider views' analogue actions (`DATA/CONFIG/INPUT.MAP`), each an
