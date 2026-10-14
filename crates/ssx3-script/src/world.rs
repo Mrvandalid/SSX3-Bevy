@@ -1619,11 +1619,11 @@ impl Runtime {
     /// 0x100) and those of the last query not collected now (they lose
     /// it), each in id order.
     pub fn activation_changes(&mut self, players: &[Vec3]) -> Option<(Vec<u32>, Vec<u32>)> {
-        self.tick += 1;
+        self.tick = self.tick.wrapping_add(1);
         self.players = players.to_vec();
         let due = match &self.last_query {
             None => true,
-            Some((at, tick)) => self.tick - tick >= ACTIVATE_TICKS || at.len() != players.len() || at.iter().zip(players).any(|(a, b)| a.distance(*b) >= ACTIVATE_MOVE),
+            Some((at, tick)) => self.tick.wrapping_sub(*tick) >= ACTIVATE_TICKS || at.len() != players.len() || at.iter().zip(players).any(|(a, b)| a.distance(*b) >= ACTIVATE_MOVE),
         };
         if !due {
             return None;

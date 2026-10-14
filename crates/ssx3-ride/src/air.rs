@@ -945,15 +945,17 @@ impl AirPlay {
         let step = crate::fpu::mul(self.rate, dt);
         let add = crate::fpu::fadd;
         let advance = crate::anim::track_advance;
-        let second = crate::fpu::mul(f32::from(c.second.1 - 1), crate::anim::FRAME_TIME);
+        // The second clip's last frame's time: kinds 11 and 12 have one (a
+        // single clip's `second` is (0, 0), whose 0 − 1 is never read).
+        let second = || crate::fpu::mul(f32::from(c.second.1 - 1), crate::anim::FRAME_TIME);
         self.ended = false;
         match c.kind {
             2 => {
                 self.ended = add(self.time, step) >= c.length();
                 self.time = advance(self.time, step, c.length(), true);
             }
-            11 => self.second = advance(self.second, step, second, true),
-            12 if self.looping => self.time = advance(self.time, step, second, true),
+            11 => self.second = advance(self.second, step, second(), true),
+            12 if self.looping => self.time = advance(self.time, step, second(), true),
             12 => {
                 self.time = add(self.time, step);
                 if self.time >= c.length() {
