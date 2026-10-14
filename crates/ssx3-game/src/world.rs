@@ -136,6 +136,9 @@ struct Staged {
     /// The models' spawn under way ([`ModelSpawn`]), with the skies to
     /// spawn after it and the one shown.
     models: Option<(Box<ModelSpawn>, Vec<u8>, Option<u8>)>,
+    /// Which locations the load left loaded (`zones_location_is_loaded`),
+    /// by location; none without the stream index.
+    loaded: Option<Vec<bool>>,
     /// How long a frame's stage may take, with a loading screen up (none:
     /// the whole stage at once).
     budget: Option<std::time::Duration>,
@@ -231,6 +234,10 @@ const MODEL_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 /// What the stages start from.
 fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) -> Staged {
     let Parsed { w, stream, collision } = parsed;
+    let loaded = stream.as_ref().map(|s| {
+        let cache = &s.streaming.cache;
+        (0..cache.index().locations.len()).map(|l| cache.location_is_loaded(l)).collect()
+    });
     if let Some(stream) = stream {
         l.commands.insert_race_resource(stream);
     }
@@ -238,7 +245,7 @@ fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) ->
     // everything the loader files has grown.
     let roots = ssx3_fx::octree::world_roots(&w);
     l.commands.insert_race_resource(WorldRoots(roots));
-    Staged { w, roots, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO, models: None, budget }
+    Staged { w, roots, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO, models: None, loaded, budget }
 }
 
 /// Runs the next stage; returns the stage run.
@@ -361,7 +368,15 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     // The scripts' show draws on its own generator seeded from a draw of
     // `rand_clock`: as unrepeatable as the game's one stream.
     let show = ssx3_script::rand::Rand::seeded(l.clock.draw());
-    let spawn = ModelSpawn::new(w, &s.roots, irr, s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
+    let mut spawn = ModelSpawn::new(w, &s.roots, irr, s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
+    // Only the loaded locations' scripts (`wscript_tables_make` `0x3087C8`:
+    // a table for each location in state 2 or more with its scripts): a
+    // race's event's sections. World Circuit keeps every location's, as the
+    // event changes it streams bring others in (whose tables the game makes
+    // as their blocks arrive, `race_location_loaded` `0x230420`).
+    if setup.location.is_some() && setup.mode(args) != 0 {
+        spawn.scripted = s.loaded.clone();
+    }
     // The sky of the event riding the location (Snow Jam's when the
     // viewer is given none).
     let at = setup.location.or(args.follow).unwrap_or(8);
@@ -951,6 +966,8 @@ pub(crate) struct ModelSpawn {
     collected: ssx3_script::world::Collected,
     options: u32,
     skies: Vec<u8>,
+    /// The locations whose scripts run, by location (none: every one).
+    scripted: Option<Vec<bool>>,
 }
 
 impl ModelSpawn {
@@ -982,6 +999,7 @@ impl ModelSpawn {
             collected: collected.clone(),
             options,
             skies: skies.to_vec(),
+            scripted: None,
         }
     }
 
@@ -1138,14 +1156,15 @@ impl ModelSpawn {
 
     /// The scripts and the draw's lists, once every instance is spawned.
     fn finish(self, w: &world::World) -> (WorldScripts, crate::cull::InstanceCull) {
-        let ModelSpawn { baked, built, tree, cull, spawned, parts, modes, show, collected, options, .. } = self;
+        let ModelSpawn { baked, built, tree, cull, spawned, parts, modes, show, collected, options, scripted, .. } = self;
         let collected = &collected;
         info!("{spawned} instances, {} sets of pieces, {parts} mesh entities", baked.len());
         // The world scripts of each loaded location (`docs/code/scripts.md`),
         // under the mode bytes (outside World Circuit the challenge group, the
         // collectables, goes) and the saved game's collectables.
         // Native 99 tests the race's rules (`options`, `0x5302D0`).
-        let scripts = ssx3_ride::scripted::Scripts::new_with_show(w, |_| true, modes, options, collected, show);
+        let keep = |l: u8| scripted.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false));
+        let scripts = ssx3_ride::scripted::Scripts::new_with_show(w, keep, modes, options, collected, show);
         // The quads a flag can wave (one object, one mesh of four corners), in
         // model space, with their UVs.
         let quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])> = w

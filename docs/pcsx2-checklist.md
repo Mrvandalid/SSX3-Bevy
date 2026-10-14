@@ -102,7 +102,7 @@ The fifth game-flow round (2026-10-14): the trick messages the riding step posts
 | Frame pacing | 0 | 0 | 1 | 0 | (Smoother than the game by choice) |
 | Sprites at the screen's edges | 0 | 1 | 0 | 0 | (Two views' draw order: the effect textures' ids, a PCSX2 read: b) |
 | The WorldPainter's queries | 0 | 0 | 0 | 3 | (The ambience music's query ported) |
-| Streaming | 2 | 0 | 1 | 3 | Only the event's locations (with the riding's collision and the traces); native 68 outside World Circuit (after it). (State 11's view off at states 1's and 10's leave ported, state 13's wait was; EA's reader at the drive's own speed is the console's: c) |
+| Streaming | 2 | 0 | 1 | 3 | Only the event's locations for the collision (the riding's, with the traces) and, in World Circuit, a location's scripts taken up and dropped as its blocks come and go (`race_location_loaded` `0x230420`, `wscript_location_unload`: the start of a script set mid-race to read); native 68 outside World Circuit (after it). (Outside World Circuit only the loaded locations' scripts run: ported. State 11's view off at states 1's and 10's leave ported, state 13's wait was; EA's reader at the drive's own speed is the console's: c) |
 | Sound effects | 1 | 4 | 1 | 1 | The timers and sequencer at the passes' own moments (the library's thread: needs a mixer-side voice list; counted on the voices' clock now). (The kind-20 banks in the stream's order and the records of kinds 2 and 3 ported; the bank's asynchronous load is the reader's timing: b) |
 | Sound, open points | 1 | 1 | 0 | 1 | The library's ticks at their own moments on the audio thread (their clock the voices' now) |
 | The race's flow | 0 | 1 | 1 | 0 | (`--ride` alone seats the fixed five: a viewer's) |
