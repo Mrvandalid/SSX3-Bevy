@@ -7,7 +7,7 @@
 //! Positions stay in game space (centimetres, Z up); converting is the
 //! caller's job.
 
-use super::patch::{CacheGrid, Patch, Vec3};
+use super::patch::{CacheGrid, Patch, Vec3, power_table};
 
 /// Triangles of patches, with each vertex's surface point, unit normal
 /// (`∂P/∂u × ∂P/∂v`, when asked for), texture and lightmap coordinates.
@@ -108,16 +108,6 @@ fn at(k: usize, n: usize) -> f32 {
     k as f32 / (n - 1) as f32
 }
 
-/// An edge of a mixed patch: its corners (in [`Patch::corners`] order),
-/// its point at a parameter along it, and the inside's line of vertices
-/// beside it.
-struct Edge {
-    from: usize,
-    to: usize,
-    place: fn(f32) -> (f32, f32),
-    inside: [u32; 6],
-}
-
 struct Out<'a> {
     m: &'a mut MeshData,
     p: &'a Patch,
@@ -125,19 +115,6 @@ struct Out<'a> {
 }
 
 impl Out<'_> {
-    /// A vertex at `(u, v)`: every one the game draws is the surface's
-    /// point there, its coordinates bilinear between the corners'.
-    fn vertex(&mut self, u: f32, v: f32) -> u32 {
-        let k = self.m.positions.len() as u32;
-        self.m.positions.push(self.p.eval(u, v));
-        if self.normals {
-            self.m.normals.push(self.p.normal(u, v));
-        }
-        self.m.uvs.push(self.p.uv(u, v));
-        self.m.lightmap_uvs.push(self.p.lightmap_uv(u, v));
-        k
-    }
-
     /// Vertex (i, j) of the patch's n × n vertex cache (`grid`), its
     /// normal at (u, v) = (i, j) / (n − 1).
     fn cached(&mut self, grid: &CacheGrid, n: usize, i: usize, j: usize) -> u32 {
@@ -183,52 +160,45 @@ impl Out<'_> {
     }
 
     /// A patch whose edges differ (`0x38C970`, the kind-2 program's pairs
-    /// 308 and 327, routine 434): the 8 × 8 grid's inside, its rows and
-    /// columns 1–6, as strips (routine 1232), and between it and each edge's
-    /// vertices, the surface's points at k / (n − 1) along it (routine 1127)
-    /// with the corners, a strip stitching the two (routine 1403). The
-    /// program draws the inside's first three strips and the stitches of
-    /// edges 0–2 and 2–3, then the last two strips and edges 1–3 and 0–1.
+    /// 308 and 327, routine 434), drawn from the 8 × 8 block the program
+    /// builds over the vertex cache's ([`Block::mixed`]): the inside, its
+    /// rows and columns 1–6, as strips (routine 1232), and between it and
+    /// each edge's n vertices (the block's from the edge's first corner
+    /// on), a strip stitching the two (routine 1403). The program draws
+    /// the inside's first three strips and the stitches of edges 0–2 and
+    /// 2–3, then the last two strips and edges 1–3 and 0–1.
     fn mixed(&mut self, lod: Lod) {
         const N: usize = 8;
-        let inside_base = self.m.positions.len() as u32;
-        // The inside from the 8 × 8 vertex cache.
-        let grid = self.p.cache_grid(N);
+        let block = Block::mixed(self.p, lod);
+        let mut made = [None; N * N];
+        let mut slot = |out: &mut Self, c: usize| -> u32 {
+            *made[c].get_or_insert_with(|| {
+                let k = out.m.positions.len() as u32;
+                out.m.positions.push(block.positions[c]);
+                if out.normals {
+                    let (u, v) = block.params[c];
+                    out.m.normals.push(out.p.normal(u, v));
+                }
+                out.m.uvs.push(block.uvs[c]);
+                out.m.lightmap_uvs.push(block.lightmap_uvs[c]);
+                k
+            })
+        };
         for j in 1..N - 1 {
             for i in 1..N - 1 {
-                self.cached(&grid, N, i, j);
+                slot(self, j * N + i);
             }
         }
-        let inside = |i: usize, j: usize| inside_base + ((j - 1) * (N - 2) + i - 1) as u32;
-        // The corners are the cache's, but for a far corner an edge of
-        // fewer than 8 writes over (routine 1127, each edge from its first
-        // corner): 1 by edge 0–1, 2 by 0–2, 3 by 2–3 or 1–3.
-        let [x, y, z, w] = lod.0.map(|n| n < 8);
-        let evaluated = [false, x, z, y || w];
-        let corners: [u32; 4] = std::array::from_fn(|c| {
-            let (i, j) = (c % 2 * (N - 1), c / 2 * (N - 1));
-            if evaluated[c] { self.vertex(at(i, N), at(j, N)) } else { self.cached(&grid, N, i, j) }
-        });
-        // The edges in the order of `Lod`.
-        let edges = [
-            Edge { from: 0, to: 1, place: |t| (t, 0.0), inside: std::array::from_fn(|k| inside(k + 1, 1)) },
-            Edge { from: 2, to: 3, place: |t| (t, 1.0), inside: std::array::from_fn(|k| inside(k + 1, N - 2)) },
-            Edge { from: 0, to: 2, place: |t| (0.0, t), inside: std::array::from_fn(|k| inside(1, k + 1)) },
-            Edge { from: 1, to: 3, place: |t| (1.0, t), inside: std::array::from_fn(|k| inside(N - 2, k + 1)) },
-        ];
+        // Each edge in the order of `Lod`: its first corner's slot and its
+        // stride, and the inside's line beside it.
+        let edges = [(0, 1, 9, 1), (56, 1, 49, 1), (0, N, 9, N), (7, N, 14, N)];
         let mut outer: [Vec<u32>; 4] = Default::default();
-        for (e, edge) in edges.iter().enumerate() {
-            let n = usize::from(lod.0[e]);
-            outer[e].push(corners[edge.from]);
-            for k in 1..n - 1 {
-                let (u, v) = (edge.place)(at(k, n));
-                // An edge of 8 keeps the cache's vertices.
-                let cell = [(k, 0), (k, N - 1), (0, k), (N - 1, k)][e];
-                let v = if n == N { self.cached(&grid, N, cell.0, cell.1) } else { self.vertex(u, v) };
-                outer[e].push(v);
-            }
-            outer[e].push(corners[edge.to]);
+        let mut inner: [Vec<u32>; 4] = Default::default();
+        for (e, &(first, stride, line, step)) in edges.iter().enumerate() {
+            outer[e] = (0..usize::from(lod.0[e])).map(|k| slot(self, first + k * stride)).collect();
+            inner[e] = (0..N - 2).map(|k| slot(self, line + k * step)).collect();
         }
+        let inside = |i: usize, j: usize| inner_of(&inner, i, j);
         let rows = |out: &mut Self, rows: std::ops::Range<usize>| {
             for j in rows {
                 let s: Vec<u32> = (1..N - 1).flat_map(|i| [inside(i, j), inside(i, j + 1)]).collect();
@@ -236,11 +206,11 @@ impl Out<'_> {
             }
         };
         rows(self, 1..4);
-        self.stitch(&edges[2].inside, &outer[2]);
-        self.stitch(&edges[1].inside, &outer[1]);
+        self.stitch(&inner[2], &outer[2]);
+        self.stitch(&inner[1], &outer[1]);
         rows(self, 4..N - 2);
-        self.stitch(&edges[3].inside, &outer[3]);
-        self.stitch(&edges[0].inside, &outer[0]);
+        self.stitch(&inner[3], &outer[3]);
+        self.stitch(&inner[0], &outer[0]);
     }
 
     /// The strip between the inside's line and an edge's vertices (routine
@@ -252,6 +222,88 @@ impl Out<'_> {
         let mut s: Vec<u32> = b.iter().zip(a).flat_map(|(&b, &a)| [a, b]).collect();
         s.extend_from_slice(&a[b.len()..]);
         self.strip(&s);
+    }
+}
+
+/// The kind-2 program's 8 × 8 block of a mixed patch (`docs/code/render.md`,
+/// *A mixed patch*): vertex (i, j) at `j * 8 + i`, with the (u, v) its
+/// normal is taken at.
+struct Block {
+    positions: Vec<Vec3>,
+    uvs: Vec<[f32; 2]>,
+    lightmap_uvs: Vec<[f32; 2]>,
+    params: Vec<(f32, f32)>,
+}
+
+impl Block {
+    /// The 8 × 8 vertex cache, then for each edge of fewer than 8 (in the
+    /// order z, y, w, x) routine 1127: the points k = 1 … n − 1 along it
+    /// through the n-vertex power table, over the block's vertices 1 …
+    /// n − 1 from its first corner; then routine 1207 over the texture
+    /// coordinates and again (routine 621) over the lightmap's.
+    fn mixed(p: &Patch, lod: Lod) -> Block {
+        const N: usize = 8;
+        let grid = p.cache_grid(N);
+        let mut positions = grid.positions;
+        let mut params: Vec<(f32, f32)> = (0..N * N).map(|c| (at(c % N, N), at(c / N, N))).collect();
+        let [x, y, z, w] = lod.0.map(usize::from);
+        // (count, first slot, stride, the u and v table entries of point k).
+        let edges: [(usize, usize, usize, TableEntries); 4] =
+            [(z, 0, N, |k, _| (0, k)), (y, 56, 1, |k, n| (k, n - 1)), (w, 7, N, |k, n| (n - 1, k)), (x, 0, 1, |k, _| (k, 0))];
+        for (n, first, stride, entries) in edges {
+            if n >= N {
+                continue;
+            }
+            let b = power_table(n);
+            for k in 1..n {
+                let (i, j) = entries(k, n);
+                positions[first + k * stride] = p.basis_point(b[i], b[j]);
+                params[first + k * stride] = (at(i, n), at(j, n));
+            }
+        }
+        let s = [z, y, w, x].map(step);
+        let (mut uvs, mut lightmap_uvs) = (grid.uvs, grid.lightmap_uvs);
+        edge_coords(&mut uvs, s);
+        edge_coords(&mut lightmap_uvs, s);
+        Block { positions, uvs, lightmap_uvs, params }
+    }
+}
+
+/// The inside's vertex (i, j) (rows and columns 1–6) from the lines beside
+/// edges 0–1 … : made first, row by row, so its index is the first's plus
+/// its place.
+fn inner_of(inner: &[Vec<u32>; 4], i: usize, j: usize) -> u32 {
+    inner[0][0] + ((j - 1) * 6 + i - 1) as u32
+}
+
+/// Point k of an edge of n: its u and v power tables' entries.
+type TableEntries = fn(usize, usize) -> (usize, usize);
+
+/// The kind-2 program's step along an edge of n (`[gp−0x28B0]`,
+/// `[gp−0x28AC]`, `[gp−0x28A8]` at VU 549, 551, 553).
+fn step(n: usize) -> f32 {
+    match n {
+        4 => 0.333_333_34,
+        6 => 0.2,
+        _ => 0.142_857_15,
+    }
+}
+
+/// Routine 1207 over an 8 × 8 block of coordinates: from each edge's first
+/// corner as the block holds it (0, 56, 7 and 0), the step (far corner −
+/// corner) × the edge's `s` (edges z, y, w, x) added five times, written
+/// over vertices 1 … 5 along edges 0–56, 56–63, 7–63 and 0–7, whatever
+/// their counts.
+fn edge_coords(c: &mut [[f32; 2]], s: [f32; 4]) {
+    let d = |a: [f32; 2], b: [f32; 2], s: f32| [(b[0] - a[0]) * s, (b[1] - a[1]) * s];
+    let (c0, c7, c56, c63) = (c[0], c[7], c[56], c[63]);
+    let steps = [d(c0, c56, s[0]), d(c56, c63, s[1]), d(c7, c63, s[2]), d(c0, c7, s[3])];
+    let mut p = [c0, c56, c7, c0];
+    for k in 1..=5 {
+        for (p, d) in p.iter_mut().zip(steps) {
+            *p = [p[0] + d[0], p[1] + d[1]];
+        }
+        (c[8 * k], c[56 + k], c[7 + 8 * k], c[k]) = (p[0], p[1], p[2], p[3]);
     }
 }
 
@@ -325,12 +377,17 @@ mod tests {
             let mut m = MeshData::default();
             let mut out = Out { m: &mut m, p: &p, normals: false };
             out.mixed(Lod(lod));
-            let inner = lod.iter().map(|&n| usize::from(n) - 2).sum::<usize>();
-            assert_eq!(m.positions.len(), 36 + 4 + inner);
+            // Each edge's vertices are the block's from its first corner
+            // on: an edge of fewer than 8 ends on a vertex of its own.
+            let mut slots: Vec<usize> = [(0, 1), (56, 1), (0, 8), (7, 8)].iter().zip(lod).flat_map(|(&(first, stride), n)| (0..usize::from(n)).map(move |k| first + k * stride)).collect();
+            slots.sort_unstable();
+            slots.dedup();
+            assert_eq!(m.positions.len(), 36 + slots.len());
             assert!((area(&m) - 1.0e6).abs() < 1.0, "{lod:?}: {}", area(&m));
-            // An edge's own vertices are its grid's: 1/3, 1/5 or 1/7 apart.
-            let on_edge: Vec<f32> = m.positions.iter().filter(|q| q[1] == 0.0).map(|q| q[0]).collect();
-            assert_eq!(on_edge.len(), usize::from(lod[0]));
+            // An edge's own vertices are its grid's: 1/3, 1/5 or 1/7 apart
+            // (with corner 1 too when edge 1–3 starts there).
+            let on_edge = m.positions.iter().filter(|q| q[1] == 0.0).count();
+            assert_eq!(on_edge, usize::from(lod[0]) + usize::from(lod[0] < 8));
             // All the triangles together: as many as the vertices allow.
             let triangles = m.indices.len() / 3;
             let stitched: usize = lod.iter().map(|&n| 6 + usize::from(n) - 2).sum();

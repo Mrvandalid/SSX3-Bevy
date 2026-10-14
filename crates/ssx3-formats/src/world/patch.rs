@@ -124,16 +124,9 @@ impl Patch {
     /// i (u) along each: the positions, texture and lightmap coordinates.
     pub fn cache_grid(&self, n: usize) -> CacheGrid {
         let b = power_table(n);
-        // `bezier_cache_positions` (`0x373CC0`): the coefficient qwords as
-        // four groups of four (qword 4r + c multiplies u^(3−r) v^(3−c)),
-        // each group summed at the row's v, then the four at each u, the
-        // products added in that order (VU0 `MULA`, `MADDA`).
-        let g = |r: usize, c: usize| self.coeffs[4 * (3 - r) + (3 - c)];
-        let dot = |q: [Vec3; 4], t: [f32; 4]| -> Vec3 { std::array::from_fn(|x| ((q[0][x] * t[0] + q[1][x] * t[1]) + q[2][x] * t[2]) + q[3][x] * t[3]) };
         let mut positions = Vec::with_capacity(n * n);
         for bj in &b {
-            let a: [Vec3; 4] = std::array::from_fn(|r| dot([g(r, 0), g(r, 1), g(r, 2), g(r, 3)], *bj));
-            positions.extend(b.iter().map(|bi| dot(a, *bi)));
+            positions.extend(b.iter().map(|bi| self.basis_point(*bi, *bj)));
         }
         // `bezier_cache_texcoords` (`0x373DD8`): s = 1/(n − 1); each row
         // from L to R by p += (R − L)·s, then L += (c₂ − c₀)·s and
@@ -168,6 +161,19 @@ impl Patch {
         CacheGrid { positions, uvs, lightmap_uvs }
     }
 
+    /// The point at the power bases `bu` and `bv` ((t³, t², t, 1) of a
+    /// [`power_table`]) as the vertex caches (`bezier_cache_positions`
+    /// `0x373CC0`) and the kind-2 program's routine 1127 sum it: the
+    /// coefficient qwords as four groups of four (qword 4r + c multiplies
+    /// u^(3−r) v^(3−c)), each group summed at v, then the four at u, the
+    /// products added in that order (`MULA`, `MADDA`).
+    pub fn basis_point(&self, bu: [f32; 4], bv: [f32; 4]) -> Vec3 {
+        let g = |r: usize, c: usize| self.coeffs[4 * (3 - r) + (3 - c)];
+        let dot = |q: [Vec3; 4], t: [f32; 4]| -> Vec3 { std::array::from_fn(|x| ((q[0][x] * t[0] + q[1][x] * t[1]) + q[2][x] * t[2]) + q[3][x] * t[3]) };
+        let a: [Vec3; 4] = std::array::from_fn(|r| dot([g(r, 0), g(r, 1), g(r, 2), g(r, 3)], bv));
+        dot(a, bu)
+    }
+
     fn sum(&self, weight: impl Fn(usize, usize) -> f32) -> Vec3 {
         let mut p = [0.0f32; 3];
         for i in 0..4 {
@@ -193,7 +199,7 @@ pub struct CacheGrid {
 /// The power-basis table of an n-vertex line (`bezier_caches_init`
 /// `0x3726B8`): t = k × the level's step (`gp−0x2818`…`−0x2810`: 1/3, 1/5,
 /// 1/7 as floats), then (t·t·t, t·t, t, 1).
-fn power_table(n: usize) -> Vec<[f32; 4]> {
+pub fn power_table(n: usize) -> Vec<[f32; 4]> {
     let step = match n {
         4 => 0.333_333_34,
         6 => 0.2,
