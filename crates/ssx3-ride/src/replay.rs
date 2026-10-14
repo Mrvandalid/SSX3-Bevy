@@ -216,7 +216,16 @@ pub struct Other {
     /// (`near_rails`, `near_rail_ids`: [`crate::rail::Rails::near_rails`]),
     /// when the trace has them.
     pub near_rails: Option<(u32, u32)>,
+    /// Layer 1's newest instance and layers 0–2's instances, as the
+    /// player's ([`Row::inst1`], [`Row::layers`]), when the trace has them
+    /// (`det-e.csv` on).
+    pub inst1: Option<Option<Instance>>,
+    pub layers: Layers,
 }
+
+/// A rider's anim layers 0–2 (the controller's tracks, `[[rider+0x784]+0x50]`),
+/// each its newest instances, newest first (`layer{l}_{i}_…`).
+pub type Layers = [[Option<Instance>; 3]; 3];
 
 /// A tick of the trace.
 #[derive(Clone, Debug)]
@@ -252,9 +261,9 @@ pub struct Row {
     /// Layer 2's newest instance and the one before it, when the trace has
     /// them (from 13 on).
     pub inst2: [Option<Instance>; 2],
-    /// Layers 0–2's first two instances each (`layer{l}_{i}_…`), when the
-    /// trace has them.
-    pub layers: [[Option<Instance>; 2]; 3],
+    /// Layers 0–2's newest instances each (`layer{l}_{i}_…`), newest
+    /// first, when the trace has them: two deep, three from `det-e.csv` on.
+    pub layers: Layers,
     /// The glance timer (`+0x35C`), when the trace has it.
     pub glance: Option<f32>,
     /// The last wall's normal (`+0x3E0`, fading), when the trace has it.
@@ -489,6 +498,8 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             })()
             .ok()
         };
+        // A rider's layers 0–2, newest first (`{p}layer<L>_<i>_…`).
+        let layers = |p: &str| [0, 1, 2].map(|l| [0, 1, 2].map(|i| instance(&format!("{p}layer{l}_{i}"))));
         rows.push(Row {
             tick: int("tick")?,
             torn: int("torn")? != 0,
@@ -512,7 +523,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             last_wall: v3("last_wall").ok(),
             inst1: col("layer1_0_clip0_0").ok().map(|_| instance("layer1_0")),
             inst2: [0, 1].map(|i| instance(&format!("layer2_{i}"))),
-            layers: [0, 1, 2].map(|l| [0, 1].map(|i| instance(&format!("layer{l}_{i}")))),
+            layers: layers(""),
             board: v3("board").ok(),
             aim: num("aim0").ok(),
             pred: int("pred_status0").and_then(|s| Ok((s, num("pred_times0")?, num("pred_times2")?))).ok(),
@@ -627,6 +638,8 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                         tree: (0..10).map(|i| v3(&n(&format!("tree{i}_"))).ok()).collect::<Option<Vec<_>>>().and_then(|t| t.try_into().ok()),
                         path: num(&n("along0")).ok().zip(num(&n("aim0")).ok()),
                         near_rails: int(&n("near_rails0")).and_then(|c| Ok((c, int(&n("near_rail_ids0"))?))).ok(),
+                        inst1: col(&n("layer1_0_clip0_0")).ok().map(|_| instance(&n("layer1_0"))),
+                        layers: layers(&n("")),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -1079,7 +1092,7 @@ impl Replay {
             // with a rail spin the game's grind still plays).
             let off = race.racers[0].board.rail_off;
             take_state(&mut race.racers[0].board, &row.seen());
-            take_landing(&mut race.racers[0].board, row);
+            take_landing(&mut race.racers[0].board, &row.seen(), inst);
             take_rail(&mut race.racers[0].board, world, &r);
             take_catch_anim(&mut race.racers[0].board, row);
             take_rail_left(&mut race.racers[0], row, off);
@@ -1092,7 +1105,7 @@ impl Replay {
             let missed = b.grounded || b.falling || b.crouch_air || b.crash.is_some() || b.reset.is_some();
             race.racers[0].board.clear_down();
             take_state(&mut race.racers[0].board, &row.seen());
-            take_landing(&mut race.racers[0].board, row);
+            take_landing(&mut race.racers[0].board, &row.seen(), inst);
             take_meter(&mut race.racers[0], &row.hidden);
             if let Some(g) = row.air.filter(|_| row.state == 5 && missed) {
                 race.racers[0].tricks.rotation.take_recorded(&g);
@@ -1100,7 +1113,7 @@ impl Replay {
         } else if apart && self.resync && take_down(&mut race.racers[0], &row.seen(), inst, row.rail.as_ref(), world, prev.state != 8) {
             out.player.resynced = true;
             if matches!(row.state, 3 | 12) {
-                take_landing(&mut race.racers[0].board, row);
+                take_landing(&mut race.racers[0].board, &row.seen(), inst);
             }
         }
         // Layer 1's reactions and glances, and the glance timer: resyncing,
@@ -1152,12 +1165,23 @@ impl Replay {
             }
             let every = self.every && o.seen.mode == 0 && r.board.grounded && matches!(o.seen.state, 0 | 3 | 6);
             let resynced = (apart && riding(r, &o.seen) || every) && self.resync;
+            // Layer 2's newest instance, when the trace has the others'
+            // layers (`det-e.csv` on), as the player's.
+            let inst = o.layers[2][0];
             if resynced {
                 r.board.clear_down();
                 take_state(&mut r.board, &o.seen);
+                take_landing(&mut r.board, &o.seen, inst);
                 take_meter(r, &o.seen.hidden);
             }
-            let resynced = resynced || apart && self.resync && take_down(r, &o.seen, None, None, world, prev.others.get(k).is_none_or(|p| p.seen.state != 8));
+            let down = !resynced && apart && self.resync && take_down(r, &o.seen, inst, None, world, prev.others.get(k).is_none_or(|p| p.seen.state != 8));
+            if down && matches!(o.seen.state, 3 | 12) {
+                take_landing(&mut r.board, &o.seen, inst);
+            }
+            if self.resync && let Some(game) = o.inst1 {
+                take_layer1(r, game);
+            }
+            let resynced = resynced || down;
             out.others.push(Apart { dp, dv, mode, apart, resynced });
         }
         Some(out)
@@ -1614,13 +1638,13 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
 /// play again), else the game's: its clip as the trace has it (13 on), or
 /// without it, when the port has none (seated on the snow without a
 /// touchdown of its own), the anim's first.
-fn take_landing(b: &mut Board, row: &Row) {
-    let Some(anim) = row.layer2 else { return };
+fn take_landing(b: &mut Board, s: &Seen, inst: Option<Instance>) {
+    let Some(anim) = s.anim else { return };
     if !(0x3D..=0x43).contains(&anim) {
         (b.landing_clip, b.landing_id) = (None, None);
-    } else if row.mode == 0 {
+    } else if s.mode == 0 {
         let first = [151, 151, 154, 155, 156, 160, 161][usize::from(anim - 0x3D)];
-        match row.inst2[0].map(|i| i.clips[0].0 as usize).filter(|c| matches!(c, 151..=156 | 160 | 161)) {
+        match inst.map(|i| i.clips[0].0 as usize).filter(|c| matches!(c, 151..=156 | 160 | 161)) {
             // A landing new to the port is not yet played.
             Some(clip) => {
                 if b.landing_clip.is_none() {

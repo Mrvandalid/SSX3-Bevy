@@ -313,7 +313,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let clips = |v: &Vec<(u8, usize, u32, u32)>| v.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>();
                     let times = |v: &Vec<(u8, usize, u32, u32)>| v.iter().map(|x| x.2).collect::<Vec<_>>();
-                    let full = row.layers.iter().any(|l| l[1].is_some());
+                    let full = row.layers.iter().any(|l| l[2].is_some());
                     if port == game { "same" } else if full && port.len() > game.len() { "more" } else if clips(&port) != clips(&game) { "clips" } else if times(&port) != times(&game) { "time" } else { "weight" }
                 });
                 println!("TREEX {} state {} {:?} insts {}", row.tick, row.state, gaps, same.unwrap_or("?"));
@@ -682,6 +682,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let ssx3_ride::race::Control::Ai(brain) = &race.racers[k + 1].control {
                     let d = brain.path_dir();
                     println!("    other {}: path along port {:.3} game {:?} heading port {:.6} target {:?}", k + 1, brain.s, o.path, d.y.atan2(d.x), brain.target);
+                }
+                // The blender's instances, the port's against the game's
+                // (its layers, `det-e.csv` on): layer clip time weight.
+                if o.layers.iter().flatten().any(Option::is_some) && let Some(lib) = race.anims.as_ref() {
+                    let bank = lib.bank();
+                    let port: Vec<String> = race.racers[k + 1].anim.insts(lib, &bank).iter().map(|x| format!("{} {} {:.4} {:.3}", x.layer, x.clip, x.time, x.weight)).collect();
+                    let mut game = Vec::new();
+                    for (l, layer) in o.layers.iter().enumerate() {
+                        for inst in layer.iter().flatten() {
+                            for sc in inst.clips.iter().filter(|c| c.4) {
+                                game.push(format!("{} {} {:.4} {:.3}", 3 - l, sc.0, sc.1, ssx3_ride::fpu::mul(inst.fade[0], sc.3)));
+                            }
+                        }
+                    }
+                    println!("    other {}: insts port [{}] game [{}]", k + 1, port.join(", "), game.join(", "));
                 }
                 if std::env::var_os("FULL").is_some() {
                     println!("    other {}: full pos port {:?} game {:?} vel port {:?} game {:?} normal port {:?} game {:?} height port {:?} game {:?}", k + 1, b.pos, o.seen.pos, b.vel, o.seen.vel, b.normal, o.seen.normal, b.height, o.seen.height);
