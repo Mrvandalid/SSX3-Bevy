@@ -493,6 +493,8 @@ fn feed_rider(you: &ssx3_ride::race::Racer) -> ssx3_hud::feed::Rider {
         ubers: i32::from(ubers),
         uber,
         state,
+        // The character's money, the caller's (`feed_player`).
+        money: 0,
     }
 }
 
@@ -700,6 +702,12 @@ pub fn tick(
         let info = &hud.flow.overlays.info;
         let heats_on = ride.challenge.as_ref().is_none_or(|c| c.event.heats_on);
         ride.race.finish_line = ssx3_ride::event::finishes_at_line(info.kind, info.mode, info.event_id, heats_on);
+        // The kind byte and the set-up's mode (`0x535610`, `0x535611`) the
+        // tricks' pay reads: World Circuit's free ride pays money.
+        let money = info.kind == ssx3_ride::event::kind::FREE_RIDE && info.mode == 0;
+        for r in &mut ride.race.racers {
+            r.tricks.free_ride_money = money;
+        }
     }
     // This tick's buttons, as the pause before the step took them.
     let (pressed, held) = hud.tick_input.take().unwrap_or_else(|| tick_buttons(hud, ride.auto));
@@ -1778,14 +1786,29 @@ pub fn race_posts(
             });
         }
     }
+    // `trick_reward`'s credit in the step (kinds 0–2, World Circuit's free
+    // ride): the earnings pass messages and the pay, for the rider with a
+    // profile (yours); nothing while a replay plays back.
+    for (k, r) in ride.race.racers.iter_mut().enumerate() {
+        let earned = std::mem::take(&mut r.tricks.earned);
+        if k != 0 || replaying || !matches!(r.control, ssx3_ride::race::Control::Player) {
+            continue;
+        }
+        for n in earned {
+            debug!("tick {}: trick money {n}", hud.ticks);
+            career.trick_money(&player_name, you, n.max(0) as u32, &mut || clock.draw());
+        }
+    }
     let paused = hud.flow.overlays.paused();
     let two = ride.second.is_some() && ride.race.racers.len() > 1;
     if !paused {
         // The step's messages into each player's slots, then the end of its
-        // `trick_tick` (`trick_hud_tick` and the slots' clock).
-        feed_player(&mut hud.hud.feed, &ride, 0);
+        // `trick_tick` (`trick_hud_tick` and the slots' clock), with the
+        // character's money as `econ_money_rider` reads it (player 2 has
+        // no career in the port: 0).
+        feed_player(&mut hud.hud.feed, &ride, 0, career.money(you));
         if two && let Some(v) = hud.hud.second.as_mut() {
-            feed_player(&mut v.feed, &ride, 1);
+            feed_player(&mut v.feed, &ride, 1, 0);
         }
         // Riders put somewhere new (`rider_place`, on a reset or a teleport).
         for &k in ride.last.reset.iter().chain(&ride.last.placed) {
@@ -1798,7 +1821,7 @@ pub fn race_posts(
 /// Racer `k`'s step into a player's trick message slots
 /// (`trick_message`): its clean landing's name, its posts, then the end of
 /// its `trick_tick`.
-fn feed_player(feed: &mut ssx3_hud::Feed, ride: &crate::ride::Ride, k: usize) {
+fn feed_player(feed: &mut ssx3_hud::Feed, ride: &crate::ride::Ride, k: usize, money: i32) {
     let you = &ride.race.racers[k];
     for (j, landing) in &ride.last.landings {
         if let Landing::Clean(_, name) = landing
@@ -1816,7 +1839,7 @@ fn feed_player(feed: &mut ssx3_hud::Feed, ride: &crate::ride::Ride, k: usize) {
             Post::Sound(_) => {}
         }
     }
-    feed.tick(&feed_rider(you));
+    feed.tick(&ssx3_hud::feed::Rider { money, ..feed_rider(you) });
 }
 
 /// The race's setup as the front end's (NewRace and NewPlayer): the front

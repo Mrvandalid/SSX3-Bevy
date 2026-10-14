@@ -1582,7 +1582,7 @@ impl Hud {
             }
             // A landing's points flying to the score, with their stars:
             // popping first, green (red for a repeat).
-            id::LANDED | id::LANDED_REPEAT if panels => {
+            id::LANDED | id::LANDED_REPEAT if panels && vf & flags::FREE_RIDE_MONEY == 0 => {
                 d.shadow[hud as usize] = [0.0, 0.0];
                 let r = if s.id == id::LANDED_REPEAT { 22 } else { 21 };
                 let (b, k) = if LANDED_POP[0] <= p {
@@ -1626,9 +1626,19 @@ impl Hud {
             }
             // The combo's pot flying to the score, "%dX Combo" over it
             // fading by 0.6.
-            id::COMBO_END if panels => {
+            // The combo's end (38, outside free ride's 0x200), or in free
+            // ride the money it earned (48, `0x1EE6D8`: the same with
+            // 0x200 and the pot as money, `fe_format_money`).
+            id::COMBO_END | id::MONEY_COMBO if panels && (vf & flags::FREE_RIDE_MONEY != 0) == (s.id == id::MONEY_COMBO) => {
                 d.shadow[hud as usize] = [0.0, 0.0];
                 let (k, mut colour) = if p < COMBO_END_POP[0] { (wobble(p * COMBO_END_POP[1], WOBBLE), POP_PALE) } else { (1.0, d.rec(2).argb) };
+                let money;
+                let text = if s.id == id::MONEY_COMBO {
+                    money = crate::charequip::money_text(s.points, 0);
+                    money.as_bytes()
+                } else {
+                    text
+                };
                 let b = d.text_between(p, hud, 2, 17, text, [k, k], Some(colour));
                 if p < COMBO_END_POP[2] {
                     if COMBO_END_POP[0] < p {
@@ -1648,6 +1658,31 @@ impl Hud {
             id::COLLECT if vf & flags::FINISH != 0 && v.finish == 3 => {
                 let t = format!("Collect +{}", crate::charequip::money_text(s.points, 0));
                 d.text(FontId::Hud, 1, t.as_bytes(), None);
+            }
+            // The character's money (25, `0x1EF898`, free ride's 0x100): as
+            // money in `hudfont` at layout 56, popping green with the
+            // points' pop as the score does.
+            id::MONEY if vf & flags::MONEY != 0 => {
+                let t = crate::charequip::money_text(s.points, 0);
+                if m.popping {
+                    d.text_ex(hud, 56, t.as_bytes(), [m.pop, m.pop], [0.0, 0.0], Some(POP_GREEN), None);
+                } else {
+                    d.text(hud, 56, t.as_bytes(), None);
+                }
+            }
+            // Money earned (46, 47, `0x1EF96C`, with 0x200): flying from
+            // layout 18 to the money's 56 as a landing's points fly to the
+            // score (popping green at first), without its stars.
+            id::MONEY_POINTS | id::MONEY_SEQUENCE if panels && vf & flags::FREE_RIDE_MONEY != 0 => {
+                d.shadow[hud as usize] = [0.0, 0.0];
+                let t = crate::charequip::money_text(s.points, 0);
+                if LANDED_POP[0] <= p {
+                    d.text_between(p, hud, 18, 56, t.as_bytes(), [1.0, 1.0], None);
+                } else {
+                    let k = wobble(p * LANDED_POP[1], WOBBLE);
+                    d.text_between(p, hud, 18, 56, t.as_bytes(), [k, k], Some(POP_GREEN));
+                }
+                d.shadow[hud as usize] = SHADOW;
             }
             _ => {}
         }

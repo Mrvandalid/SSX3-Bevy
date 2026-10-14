@@ -713,6 +713,15 @@ pub struct Tricks {
     /// mode, the meter's start and mask, the Uber flags; a race's without
     /// rules.
     pub rules: RiderRules,
+    /// World Circuit's free ride (the kind byte `0x535610` 4 and the mode
+    /// `0x535611` 0): a sequence, a combo and a script's points pay money
+    /// (`trick_reward`) in place of their points' messages.
+    pub free_ride_money: bool,
+    /// The money `trick_reward` credited the rider's character since last
+    /// drained (`msg_earnings_pass`, `reward_pay_rider`: the caller's),
+    /// one entry a call; kinds 0–2 (the collectables' and the missions'
+    /// callers pay their own).
+    pub earned: Vec<i32>,
 }
 
 /// A rail as the tricks keep it: the grind stance it scores as
@@ -967,7 +976,7 @@ impl Tricks {
             let keep = (self.score, self.meter, self.last.take(), std::mem::take(&mut self.history), self.level, self.level_timer, (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             let layer1 = std::mem::take(&mut self.layer1);
-            *self = Tricks { posts, named: std::mem::take(&mut self.named), layer1, rotation: self.rotation.kept(), prewind: self.prewind, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, base: self.base, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
+            *self = Tricks { free_ride_money: self.free_ride_money, earned: std::mem::take(&mut self.earned), posts, named: std::mem::take(&mut self.named), layer1, rotation: self.rotation.kept(), prewind: self.prewind, ubers_total: self.ubers_total, stats: self.stats, rail_button: self.rail_button, rules: self.rules, base: self.base, score: keep.0, meter: keep.1, last: keep.2, history: keep.3, level: keep.4, level_timer: keep.5, combo_timer: -1.0, reaction: keep.6.0, player: keep.6.1, ..Tricks::default() };
             return None;
         }
         // A stall (state 0xB): planted, it scores 500 and then 500 a second
@@ -988,6 +997,8 @@ impl Tricks {
                         let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
+                            free_ride_money: self.free_ride_money,
+                            earned: std::mem::take(&mut self.earned),
                             posts,
                             rotation: self.rotation.kept(),
                             named: std::mem::take(&mut self.named),
@@ -1075,6 +1086,8 @@ impl Tricks {
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
+                free_ride_money: self.free_ride_money,
+                earned: std::mem::take(&mut self.earned),
                 posts,
                 rotation: self.rotation.kept(),
                 named: std::mem::take(&mut self.named),
@@ -1243,6 +1256,8 @@ impl Tricks {
             );
             let posts = std::mem::take(&mut self.posts);
             *self = Tricks {
+                free_ride_money: self.free_ride_money,
+                earned: std::mem::take(&mut self.earned),
                 posts,
                 rotation: self.rotation.kept(),
                 named: std::mem::take(&mut self.named),
@@ -1643,9 +1658,14 @@ impl Tricks {
             self.score = self.score.wrapping_add(pot as i32);
             // The longest combo paid, for the results (`+0x184`).
             self.stats.best_combo = self.stats.best_combo.max(tricks);
-            // Its message, 1.5 s, and the pop.
-            self.show(msg::COMBO, 1.5, pot as i32, tricks as i32);
-            self.show(msg::POP, 0.7, pot as i32, 0);
+            // Its message, 1.5 s, and the pop; in World Circuit's free ride
+            // money instead (`trick_reward(2, min(pot / 500, 20))`).
+            if self.free_ride_money {
+                self.reward(2, (pot as i32 / 500).min(20));
+            } else {
+                self.show(msg::COMBO, 1.5, pot as i32, tricks as i32);
+                self.show(msg::POP, 0.7, pot as i32, 0);
+            }
             Landing::Combo(pot, tricks)
         });
         self.combo_reset();
@@ -1951,7 +1971,11 @@ impl Tricks {
         let points = points - points % 10 + self.bonus + extra;
         // The landing's points with their rating, 2.5 s (a repeat's own
         // id), and the pop.
-        if scoring {
+        // In World Circuit's free ride the points pay money instead
+        // (`trick_reward(0, min(points / 500, 20))`, `0x11A6D4`).
+        if scoring && self.free_ride_money {
+            self.reward(0, (points as i32 / 500).min(20));
+        } else if scoring {
             self.show(if repeats > 0 { msg::LANDED_REPEAT } else { msg::LANDED }, 2.5, points as i32, rating(base));
             self.show(msg::POP, 0.7, points as i32, 0);
         }
@@ -2008,8 +2032,12 @@ impl Tricks {
         let extra = points_of(std::mem::take(&mut self.extra));
         let points = points_of(self.scale() * self.multiplier.max(1.0) * acc) + milestones + extra;
         if base > 0 {
-            self.show(msg::LANDED, 2.5, points as i32, rating(base));
-            self.show(msg::POP, 0.7, points as i32, 0);
+            if self.free_ride_money {
+                self.reward(0, (points as i32 / 500).min(20));
+            } else {
+                self.show(msg::LANDED, 2.5, points as i32, rating(base));
+                self.show(msg::POP, 0.7, points as i32, 0);
+            }
             self.stats.grab_time = crate::fpu::add(self.stats.grab_time, self.held_total);
             self.stats.sequences += 1;
             self.stats.bonus_points += extra;
@@ -2779,8 +2807,14 @@ impl Tricks {
     /// s); the meter gains nothing; the sound.
     pub fn add_points(&mut self, value: f32) {
         let points = (value * self.scale() + 0.5) as i32;
-        self.show(msg::LANDED, 2.5, points, 0);
-        self.show(msg::POP, 0.7, points, 0);
+        // In World Circuit's free ride money instead (`trick_reward(1,
+        // min(points / 500, 20))`).
+        if self.free_ride_money {
+            self.reward(1, (points / 500).min(20));
+        } else {
+            self.show(msg::LANDED, 2.5, points, 0);
+            self.show(msg::POP, 0.7, points, 0);
+        }
         self.score = self.score.wrapping_add(points);
         self.posts.push(Post::Sound(TrickSound::Effect { kind: 3, amount: 1.0 }));
     }
@@ -2792,10 +2826,14 @@ impl Tricks {
     /// `gp−0x79FC`) with it, then by the kind 0x2F (0), 0x2E (1), 0x30 (2,
     /// with the combo's count) at 2.5 s, or 0x31 (3) at 1.5 s with it as its
     /// value too ("Collect +%s"). The character's credit (`msg_earnings_pass`,
-    /// `reward_pay_rider`) is the caller's.
+    /// `reward_pay_rider`) is the caller's: kinds 0–2, from the tricks
+    /// themselves, kept in [`Tricks::earned`] for it.
     pub fn reward(&mut self, kind: u8, count: i32) {
         if count == 0 {
             return;
+        }
+        if kind <= 2 {
+            self.earned.push(count);
         }
         self.show(msg::POP, 0.7, count, 0);
         match kind {
@@ -2952,6 +2990,22 @@ mod tests {
         let s = t.run_stats();
         assert_eq!((s.knockdowns, s.best_combo), (1, 3));
         assert_eq!(t.held_total, 0.5);
+    }
+
+    /// In World Circuit's free ride a combo pays money (`trick_combo_end`'s
+    /// `trick_reward(2, min(pot / 500, 20))`) in place of its messages, the
+    /// score still taking the pot; outside it, none.
+    #[test]
+    fn free_ride_combos_pay_money() {
+        use super::*;
+        let mut t = Tricks { free_ride_money: true, ..Tricks::default() };
+        t.combo = (3, 12_345);
+        t.combo_end();
+        assert_eq!((t.earned.as_slice(), t.score), (&[20][..], 12_345));
+        assert!(t.posts.iter().any(|p| matches!(p, Post::Show { id: 0x30, points: 20, value: 3, .. })));
+        let mut t = Tricks { combo: (3, 1_000), ..Tricks::default() };
+        t.combo_end();
+        assert!(t.earned.is_empty());
     }
 
     #[test]

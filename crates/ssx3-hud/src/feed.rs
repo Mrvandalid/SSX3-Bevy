@@ -42,6 +42,9 @@ pub mod id {
     pub const MODIFIER: u8 = 0xE;
     /// The points' pop (the meter's width and the score's colour).
     pub const POP: u8 = 0x18;
+    /// The character's money, held each tick (drawn in free ride: flag
+    /// 0x100).
+    pub const MONEY: u8 = 0x19;
     /// A mission started (1 s: GO) and done (1.5 s, its money as its
     /// points: MISSION SUCCESS).
     pub const MISSION_STARTED: u8 = 0x1A;
@@ -70,6 +73,11 @@ pub mod id {
     pub const KNOCKDOWN: u8 = 0x2C;
     /// A collectable's money, "Collect +%s" (`trick_reward` kind 3).
     pub const COLLECT: u8 = 0x31;
+    /// Money a script's points (`trick_reward` kind 1), a sequence (0) and
+    /// a combo (2) earned in free ride, flying to the money (flag 0x200).
+    pub const MONEY_POINTS: u8 = 0x2E;
+    pub const MONEY_SEQUENCE: u8 = 0x2F;
+    pub const MONEY_COMBO: u8 = 0x30;
     pub const NAMED_COMBO: u8 = 0x32;
     pub const WRONG_WAY: u8 = 0x33;
 }
@@ -179,6 +187,8 @@ pub struct Rider {
     pub ubers: i32,
     pub uber: bool,
     pub state: State,
+    /// The character's money (`econ_money_rider`, the Econ interface's 11).
+    pub money: i32,
 }
 
 /// The slots.
@@ -479,6 +489,8 @@ impl Feed {
                 self.hold(id::BONUS, p, total, r.bonus);
             }
         }
+        // 0x19: the character's money (`econ_money_rider`), every tick.
+        self.hold(id::MONEY, 0.0, r.money, 0);
         // 4: the multiplier, its pop settling.
         if let Some(s) = self.get(id::MULTIPLIER) {
             let (p, points) = (settle(s.progress()), s.points);

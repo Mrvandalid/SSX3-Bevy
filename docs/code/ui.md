@@ -289,7 +289,7 @@ Too large for the decompiler (19.7 KB); read from the disassembly by sections. N
 | 10 | (flag 0x200000, the view's `+0x68` running) the letters after those message 8 lit, as many as its value, lit, their frames' width × (2 × `+0x68` − 1), no shadow |
 | 11 | the recover bar's fill: kept (with time 0) for after the loop unless RECOVERED! came first |
 | 14 | (one view, 0x4000000) its word at layout 70 (`fefont`) |
-| 25 | (flag 0x100, which no race sets) the money; not read further |
+| 25 | (flag 0x100, free ride's) the money (`trick_hud_tick` holds it each tick with `econ_money_rider`, `0x118EE0`): `fe_format_money` of its points in `hudfont` at layout 56; while the points' pop runs × the pop in (1, 0.327342, 1, 0.353905) (`0x4C7F28`), as the score (read 2026-10-14, `0x1EF898`; ported) |
 | 28–32 | keeps "BIG AIR", "LONG RAIL", "LONG PRESS", "LONG PLANT", "LONG GRAB" for after the loop |
 | 33 | "RECOVERED!" (`fefont`, layout 53); the recover bar's time = p, its fill 1 |
 | 35, 36 | (0x4000000, not flag 0x200) the landing's points, `hudfont` without shadow, **flying** from layout 21 (36: 22) to the score's layout 17 (`hud_draw_text_between` at t = p): from p = 0.20715196 plain, in the records' colours taken between; before, × w(p × 4.827374, 0.2) in (1, 0.327342, 1, 0.353905) (36: (1, 1, 0.061, 0.039), `0x4C7F48`) with alpha × (1 − p). Then the stars of its value centred on the text, × the same pop, alpha 1 − p |
@@ -298,8 +298,8 @@ Too large for the decompiler (19.7 KB); read from the disassembly by sections. N
 | 41, 42 | (flag 4, no big message) an icon and a time (`hud_draw_time`), popping w(2p, 0.1) to p = 0.5 |
 | 43 | an icon and "+%d" |
 | 44, 50, 51 | (flag 0x100000) icons, when the view's `+0x88` is 6, 5, 4: `knkd` at layout 12, `monster trick` at 76, `Off Limits` at 78 (each its record's size and scale) |
-| 46, 47 | a localised string, layout 18 |
-| 48 | as 38 with flag 0x200 and the money's text (`fe_format_money`) |
+| 46, 47 | (0x4000000 and 0x200, free ride's) the money earned (`trick_reward` kinds 1 and 0): `fe_format_money` of its points flying from layout 18 to the money's 56 (`hud_draw_text_between`) as 35 flies, popping in `0x4C7F28`'s colour before p = 0.20715196, no stars (read 2026-10-14, `0x1EF96C`; ported) |
+| 48 | as 38 (the same constants and `%dX Combo`) with flag 0x200 required where 38 requires it clear, and the pot's text `fe_format_money` (read 2026-10-14, `0x1EE6D8`; ported) |
 | 49 | (0x100000, `+0x88` 3) "Collect +%s" (layout 1) |
 
 **After the loop:** a milestone's word kept (one view, flag 0x4000000) in `fefont` at layout 0; then, while the recover bar's time t ≥ 0, `hud_draw_recover_bar` with the fill, scaled w(t × 3.3330898, 0.15003453) while t < 0.30002192, alpha 1, fading by (t − 0.29996312) × 4.9981575 after 0.29996312 and 0 past 0.50003684, its hint shown when no RECOVERED! drew and the view has flag 0x1000000.

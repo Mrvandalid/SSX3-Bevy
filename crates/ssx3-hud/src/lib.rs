@@ -226,6 +226,10 @@ pub mod flags {
     pub const GOAL: u32 = 0x20;
     pub const PERCENT: u32 = 0x40;
     pub const COUNT: u32 = 0x80;
+    /// Free ride's money (message 25) and its money messages in place of
+    /// the points' (46–48 drawn, 35, 36 and 38 not).
+    pub const MONEY: u32 = 0x100;
+    pub const FREE_RIDE_MONEY: u32 = 0x200;
     pub const SCORE_CHALLENGE: u32 = 0x400;
     pub const NAMES: u32 = 0x4000;
     pub const SPEED: u32 = 0x8000;

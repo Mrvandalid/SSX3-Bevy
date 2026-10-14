@@ -591,6 +591,21 @@ impl Career {
         self.session = session;
     }
 
+    /// `trick_reward`'s credit for the tricks' own kinds (0–2, World
+    /// Circuit's free ride: a sequence, a script's points, a combo):
+    /// `msg_earnings_pass`, then `reward_pay_rider` with the amount.
+    pub fn trick_money(&mut self, name: &str, character: usize, amount: u32, draw: &mut dyn FnMut() -> u32) {
+        let c = character.min(9);
+        let (Some(rewards), Some(slots)) = (self.rewards.clone(), self.slots.clone()) else { return };
+        let mut session = std::mem::take(&mut self.session);
+        if let Some(p) = self.profile(name) {
+            let slot = |e: i32, t: u8| slots.slot(e, t);
+            p.mail_earnings_pass(c, [rewards.earnings[0], rewards.earnings[1]], amount, draw);
+            p.pay_prize(c, &rewards, &slot, amount, &mut session, draw);
+        }
+        self.session = session;
+    }
+
     /// What the rewards' list shows: the prize paid and its medal (the
     /// Reward interface's `+0x10`, `+0x14`) and the rewards' log.
     pub fn reward_log(&self, character: usize) -> ssx3_hud::reward_list::RewardLog {
