@@ -577,7 +577,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                             vel: v3(&n("vel"))?,
                             fwd: v3(&n("fwd"))?,
                             up: v3(&n("up"))?,
-                            rot: None,
+                            rot: (|| -> Result<glam::Quat, Box<dyn Error>> { Ok(glam::Quat::from_xyzw(num(&n("rot0"))?, num(&n("rot1"))?, num(&n("rot2"))?, num(&n("rot3"))?)) })().ok(),
                             normal: v3(&n("normal"))?,
                             lean: num(&n("lean0"))?,
                             crouch: num(&n("crouch0"))?,

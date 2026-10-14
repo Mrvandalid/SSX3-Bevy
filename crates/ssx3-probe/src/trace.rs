@@ -183,8 +183,11 @@ const MORE: [(&str, Base, u32, u32, bool); 69] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 57] = [
+const OTHER: [(&str, Base, u32, u32, bool); 58] = [
     ("pos", Base::Rider, 0x110, 3, false),
+    // The root's rotation, which the frame's axes give only to a float
+    // (October 2026 on).
+    ("rot", Base::Rider, 0x120, 4, false),
     ("vel", Base::Rider, 0x1e0, 3, false),
     ("fwd", Base::Rider, 0x1b0, 3, false),
     ("up", Base::Rider, 0x1c0, 3, false),
