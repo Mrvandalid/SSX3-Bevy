@@ -68,7 +68,7 @@ On Snow Jam (location 8) the 129 AI paths carry 103 jump events, 65 speed events
 | `0x1009E0` | `ai_strategy_jump` | read | Above. |
 | `0x100680` | `ai_strategy_cruise` | read | Above. |
 | `0x100F88` | `ai_strategy_chase` | read | Above. |
-| `0x100348` | `ai_steer` | read | Above. |
+| `0x100348` | `ai_steer` | read | Above. Op by op (2026-10-14): the side vel × up (`vopmula`/`vopmsub`); the way (the point less the place, `vsub`, its z 0) scaled by `vrsqrt` of its four-lane dot (`vmulq`), less the up × (way · up) (`vmulx`, `vsub`), scaled again; (way · side) ÷ (way · vel) by `div.s`, `math_atan`, ± π behind (`add.s`/`sub.s`), ±π/2 square on; |angle| × 6.2897024 (`mul.s`), 0 under 0.02, at most 0.98. The target (`0x100610`): +0x4B0 + (+0x490 − +0x110) × 0.1 (`vsub`, `vmulx`, `vadd`). Ported (`Brain::steer`, `Brain::aim`; the port's float arithmetic had put rider 3's stick a step low at det-f's 1217, 0.4515891 against the step 14/31). |
 | `0x100610` | `ai_target` | read | The target pulled toward the path. |
 | `0x10B980` | `ai_jump_event` | read | The first jump event overlapping the last tick's distance along to 300 cm past this one's: the desired speed (written only when found), the flags, whether started, its start and end points (`+0xE50`, `+0xE60`). |
 | `0x10BB18` | `ai_speed_event` | read | The first speed event overlapping the last tick's distance along to 600 cm past this one's: the desired speed (written only when found) and whether started. |

@@ -10,7 +10,7 @@
 use glam::Vec3;
 use ssx3_formats::world::aip;
 
-use crate::board::{flatten, Board, Input};
+use crate::board::{Board, Input};
 use crate::line::Line;
 use crate::air::Rotation;
 use crate::trick::{grab_buttons, grab_markers, GrabKind, TrickInput, Tricks, L1, R1};
@@ -744,8 +744,10 @@ impl Brain {
 
     /// `0x100610`: the steering's target (`+0x4B0`) pulled a tenth of the
     /// way back to the path (the nearest point less the place).
+    /// In the VU0's arithmetic (`vsub`, `vmulx` by 0.1, `vadd`).
     fn aim(&self, board: &Board) -> Vec3 {
-        self.aim_target + (self.nearest - board.pos) * 0.1
+        use crate::fpu::{add3, scale3, sub3};
+        add3(self.aim_target, scale3(sub3(self.nearest, board.pos), 0.1))
     }
 
     /// `ai_steer` (`0x100348`): the stick toward `point`, from the angle to
@@ -754,14 +756,31 @@ impl Brain {
     /// the way to the point with its height dropped, then square to the
     /// up, against the velocity and velocity × up; 6.29 per radian,
     /// nothing under 0.02, at most 0.98.
+    ///
+    /// Op by op (`0x100348`–`0x100608`): the side vel × up (`vopmula`,
+    /// `vopmsub`); the way to the point less its height, scaled by `vrsqrt`
+    /// of its dot (`vmulq`), its part along the up taken off (`vmulx`,
+    /// `vsub`) and scaled again; the angle `math_atan` of
+    /// (way · side) ÷ (way · vel) (`div.s`), ± π behind, ±π/2 square; ×
+    /// 6.2897024 (`mul.s`), none under 0.02, at most 0.98, its sign the
+    /// angle's.
     fn steer(board: &Board, point: Vec3) -> f32 {
+        use crate::fpu::{atan2, cross3, dot3, mul, scale3, sub3, vrsqrt};
         let up = if board.up.z > 0.0 { board.up } else { Vec3::Z };
-        let side = board.vel.cross(up);
-        let Some(flat) = (point - board.pos).truncate().try_normalize() else { return 0.0 };
-        let Some(d) = flatten(flat.extend(0.0), up) else { return 0.0 };
-        let angle = crate::fpu::atan2(d.dot(side), d.dot(board.vel));
-        let k = angle.abs() * 6.2897024;
-        if k < 0.02 { 0.0 } else { k.min(0.98) * angle.signum() }
+        let side = cross3(board.vel, up);
+        let mut way = sub3(point, board.pos);
+        way.z = 0.0;
+        let way = scale3(way, vrsqrt(dot3(way, way)));
+        let way = sub3(way, scale3(up, dot3(way, up)));
+        let way = scale3(way, vrsqrt(dot3(way, way)));
+        let angle = atan2(dot3(way, side), dot3(way, board.vel));
+        let k = mul(angle.abs(), 6.289_702_4);
+        if k < 0.02 {
+            0.0
+        } else {
+            let k = if 0.98 < k { 0.98 } else { k };
+            if angle < 0.0 { -k } else { k }
+        }
     }
 
     /// The fields a trace records of the game's AI controller, as this
@@ -1144,12 +1163,35 @@ impl Brain {
         let path = &paths[self.path];
         // The jump ahead (`0x10B980`): within 3 m, its approach speed and trick.
         let jump_ahead = self.jump_event(path);
-        // The rival (`ai_rival`): looked for by the cruise, the chase and
-        // the revenge, not by the jump strategy.
-        if !(self.jump.is_some() && jump_ahead.is_some()) {
+        // The chase and the revenge steer by the rival as the last tick
+        // left it, then look for the jump and the rival (`0x101250`,
+        // `0x101288`; `0x100E94`, `0x100ECC`), as the cruise does after
+        // its controls (`0x100900`, `0x100938`); the jump strategy looks
+        // for no rival.
+        let rival_arm = self.jump.is_none() && self.strategy != Strategy::Cruise && self.rival.is_some();
+        if !rival_arm && !(self.jump.is_some() && jump_ahead.is_some()) {
             self.find_rival(board, around);
         }
         match (self.jump, jump_ahead) {
+            (_, jump) if rival_arm => {
+                self.rival_strategy(paths, board, around, &mut input);
+                if let Some(e) = jump {
+                    // A jump event: the jump strategy, the rival let go.
+                    self.desired = (e.value >> 4) as f32 * KMH;
+                    self.jump = Some(Jump { event: e });
+                    (self.rival, self.strategy) = (None, Strategy::Cruise);
+                } else {
+                    self.find_rival(board, around);
+                    // No rival: the cruise; a revenge: the fourth; a plain
+                    // rival other than the player: the chase.
+                    self.strategy = match self.rival {
+                        None => Strategy::Cruise,
+                        Some((_, true)) => Strategy::Revenge,
+                        Some((i, false)) if !around.riders.get(i).copied().flatten().is_some_and(|r| r.player) => Strategy::Chase,
+                        Some(_) => self.strategy,
+                    };
+                }
+            }
             (Some(mut j), Some(e)) => {
                 // Strategy "jump" (`0x1009E0`).
                 j.event = e;
@@ -1166,10 +1208,6 @@ impl Brain {
                     input.brake = 1.0;
                 }
                 self.jump = Some(j);
-            }
-            (_, jump) if self.strategy != Strategy::Cruise && jump.is_none() && self.rival.is_some() => {
-                self.jump = None;
-                self.rival_strategy(paths, board, around, &mut input);
             }
             (_, jump) => {
                 // Strategy "cruise" (`0x100680`): obey a speed event ahead,
@@ -1269,10 +1307,6 @@ impl Brain {
                     self.tuck(input, speed);
                 }
             }
-            // A revenge found switches to it.
-            if self.rival.is_some_and(|(_, r)| r) {
-                self.strategy = Strategy::Revenge;
-            }
         } else {
             if off.abs() > QUARTER {
                 input.steer = Self::steer(board, aim);
@@ -1290,9 +1324,6 @@ impl Brain {
                     input.brake = 1.0;
                 }
                 input.steer = Self::steer(board, ahead);
-            }
-            if self.rival.is_some_and(|(j, rev)| !rev && !around.riders.get(j).copied().flatten().is_some_and(|r| r.player)) {
-                self.strategy = Strategy::Chase;
             }
         }
     }

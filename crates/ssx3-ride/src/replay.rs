@@ -1712,11 +1712,15 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
     let d = |a: Vec3, g: Vec3| [key(a.x) - key(g.x), key(a.y) - key(g.y), key(a.z) - key(g.z)];
     // On a rail the game's normal is the ground's (`+0x370`, the rail's up).
     let normal = if s.mode == 4 { b.rail_normal } else { b.normal };
+    // In the tumble's air the game's normal is the touchdown's, left
+    // unread; the port's is its up (not compared).
+    let normal = if s.mode == 2 && !b.grounded { s.normal } else { normal };
     let (dv, dp, dn) = (d(b.vel, s.vel), d(b.pos, s.pos), d(normal, s.normal));
     if dv != [0; 3] || dp != [0; 3] || dn != [0; 3] {
         println!("ULPS {tick} state {} mode {} vel {dv:?} pos {dp:?} normal {dn:?}", s.state, s.mode);
         if std::env::var_os("ULPS_VALUES").is_some() {
             println!("     port vel {:?} normal {:?} height {:?} game vel {:?} normal {:?} height {:?}", b.vel, normal, b.height, s.vel, s.normal, s.height);
+            println!("     port spin {:?} cap {:?} boost {:?} game spin {:?} cap {:?} boost {:?}", b.ground_spin, b.cap, b.boost, s.hidden.ground_spin, s.hidden.cap, s.hidden.boost);
             println!("     port lean {:?} {:?} brake {:?} crouch {:?} switch {} stance {} turning {:?} wobble {:?} game lean {:?} {:?} brake {:?} {:?} crouch {:?} {:?} flag {:?}", b.lean.value, b.lean.target, b.brake.value, b.crouch.value, b.switch, b.stance(), b.turning, b.wobble, s.lean, s.hidden.lean, s.brake, s.hidden.brake, s.crouch, s.hidden.crouch, s.flag);
         }
     }
