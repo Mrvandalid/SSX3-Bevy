@@ -64,6 +64,8 @@ Ported in the sound, scripts and cinematics round (2026-10-14): a Debounce as th
 
 Ported in the game-flow round (2026-10-14): World Circuit's retry (state 13, with the loading text's bit 3); each player's speech lines and the focus by place; the impacts heard in the rider's view; the draw policy's pairs for the audio frames with two players; the Give Up's finish in state 4; the movies' frame hold, first count and latency; the loading screens' overlay sound; the global save's whole options block; the boot's loading modes and card check screen (the autoload). Wording fixed: the screen mode in *The HUD* and *The front end*.
 
+The rendering rows' round (2026-10-14): the riders' spray, sparks and attached emitters seeded from `rand_clock`; the press's hold eased out for the effects; the lens's snow cleared at a placement and under a cue interval (and the screen tint off there), at view 1's offset; the authentic render scale one sample a pixel (the lens's read-back, the glow's shrink, the sparkles' bound the game's there); the riders' queries asking gp+0x788 when the game's do; the ground sampler's own texel addresses; a flag-8 model at key 0 after the snow; the riders' levels of detail; native 92's lightning; the sparkles' clip row with the window's scales; an actor's hidden flag; the in-view box at the tick; the shadows' affine coordinates; the snowflakes' VU rounding; and, settled from the code, the fog's layers, the terrain lists' order and removals, `GenericStreamPause`. The tick's own pose for the effects is shelved: the drawn rider and the riding's pose (`ssx3_ride::pose`) part by up to 1.5 m in the air for a stance-turned rider (the spin and flip against the stance turn), which comes first.
+
 | Row | a | b | c | d | The (a) left, in short |
 |---|---|---|---|---|---|
 | Random numbers (outside riding) | 0 | 2 | 0 | 0 | |
@@ -71,23 +73,23 @@ Ported in the game-flow round (2026-10-14): World Circuit's retry (state 13, wit
 | Course scripts, open points | 1 | 0 | 0 | 0 | The octree's roots with the streaming |
 | The save | 1 | 0 | 0 | 0 | The Score statistics in full |
 | Model lighting | 5 | 0 | 1 | 0 | The draw order (`0x37DD78`), moving bounds, the copies' order, a root's test, the loaded locations' lights |
-| The riders' outfits | 7 | 2 | 0 | 2 | The cutscene parts hidden, the other levels of detail, the board skinned, the points board's name, the player's override, the icons' archive, money by language |
+| The riders' outfits | 6 | 2 | 0 | 3 | The cutscene parts hidden, the board skinned, the points board's name, the player's override, the icons' archive, money by language |
 | Blending | 3 | 0 | 0 | 0 | The game's sort key; a mesh's strips one by one; the carry by a frame read-back |
-| Rendering, open points | 6 | 0 | 0 | 0 | A near flag-8 mesh with the strips; one octree; the view box by the inverse; moved instances' cells; the light points' and tested bucket's order |
+| Rendering, open points | 5 | 0 | 0 | 1 | One octree; the view box by the inverse; moved instances' cells; the light points' and tested bucket's order |
 | The cables | 1 | 0 | 0 | 0 | Ported; retired |
 | Models' environment maps | 2 | 1 | 0 | 0 | A target in the GS's values; the writers of `+0x60` |
-| Board trails | 4 | 0 | 0 | 0 | Layer 4 after the trails; the tick's own pose; the marks in the frame's alpha; the swizzles at the edge |
-| Sparkles | 1 | 1 | 0 | 0 | The frame's height |
-| Screen and world effects | 14 | 4 | 0 | 0 | The fog's layers, the GS's frame size, the tick's own pose for the ribbons and spray, `rand_clock` for the seeds, the press's ease-out, the snowfall cue, the view's offset, camera cuts, … |
+| Board trails | 3 | 0 | 0 | 1 | Layer 4 after the trails; the tick's own pose (shelved: the drawn and the riding poses part in the air first); the marks in the frame's alpha |
+| Sparkles | 0 | 1 | 0 | 1 | |
+| Screen and world effects | 3 | 4 | 0 | 11 | The tick's own pose for the ribbons and spray (as *Board trails*); `+0x884`'s appear delays; a flake behind the eye or past the GS's 12.4 range |
 | The plants' sway | 0 | 0 | 1 | 0 | (The frames since boot: no one state stands for them) |
 | Rider blend weights | 1 | 2 | 0 | 0 | The model's slots as `rider_attach_models` makes them |
 | Rendering's small sums | 1 | 0 | 0 | 0 | The opaque bucket's order |
-| Effects, open points | 1 | 1 | 0 | 0 | Render at the game's frame size |
-| The terrain's lists | 2 | 0 | 0 | 0 | The blocks' order from the reader; the removals |
+| Effects, open points | 0 | 1 | 1 | 1 | (The render scales but `authentic`: the display's choice) |
+| The terrain's lists | 0 | 0 | 0 | 2 | |
 | Frame pacing | 0 | 0 | 1 | 0 | (Smoother than the game by choice) |
 | Sprites at the screen's edges | 1 | 0 | 0 | 0 | Two views' draw order |
-| The WorldPainter's queries | 3 | 0 | 0 | 0 | The ambience music's query; the previous location; the queries' step in the riders' phase 9 |
-| Streaming | 6 | 0 | 0 | 0 | Only the event's locations; EA's reader; `GenericStreamPause`; native 68 outside World Circuit; state 11's view; state 13's wait |
+| The WorldPainter's queries | 1 | 0 | 0 | 2 | The ambience music's query |
+| Streaming | 6 | 0 | 0 | 0 | Only the event's locations; EA's reader; the held frame's picture (`GenericStreamPause` read: no view drawn; the swap's clear not followed); native 68 outside World Circuit; state 11's view; state 13's wait |
 | Sound effects | 2 | 4 | 1 | 0 | The timers and sequencer at the passes' own moments on the audio thread (counted on the voices' clock now); the kind-20 banks in the stream's order (with the streaming). (The records of kinds 2 and 3 ported; the bank's asynchronous load is the reader's timing: b) |
 | Sound, open points | 1 | 1 | 0 | 1 | The library's ticks at their own moments on the audio thread (their clock the voices' now) |
 | The race's flow | 0 | 1 | 1 | 0 | (`--ride` alone seats the fixed five: a viewer's) |
@@ -102,6 +104,6 @@ Ported in the game-flow round (2026-10-14): World Circuit's retry (state 13, wit
 | Movies | 1 | 1 | 1 | 1 | The four-speaker mode |
 | The load screens | 3 | 1 | 0 | 0 | The stages in `gamemodule_load`'s order without a stall; the FEModule behind FELoad; `gamemodule_may_leave` |
 | Multiplayer | 1 | 0 | 0 | 0 | Each view's culling and level of detail |
-| **Total** | **105** | **30** | **10** | **16** | |
+| **Total** | **84** | **29** | **11** | **36** | |
 
 (The counts are of the clauses as each row words them; a long row's list runs together where one change would settle several.)
