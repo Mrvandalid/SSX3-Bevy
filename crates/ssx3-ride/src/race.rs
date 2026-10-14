@@ -248,6 +248,64 @@ pub struct Race {
     /// Multiplayer's handler 9: each player's checkpoints (`+0x04`, two
     /// halfwords), cleared by its set-up.
     pub checkpoint_counts: [u16; 2],
+    /// What `rider_restart` reads of the game mode to choose where each
+    /// rider starts ([`StartMode`]); the race's (the gate) unless the
+    /// caller sets it.
+    pub start: StartMode,
+    /// The scripts' events posted outside a step (a restart's
+    /// `wscript_post_reset`), handed on with the next step's
+    /// ([`RaceEvents::scripts`]).
+    pub posted: Vec<(usize, ssx3_script::world::ScriptEvent)>,
+}
+
+/// What `rider_restart` (`0x11D390`) reads of the game mode to choose a
+/// rider's start once `rider_paths_start` has put it on its grid slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartMode {
+    /// The kind byte (`0x535610`): 4 free ride, 5 and 6 the time and
+    /// points challenges; the others start in the gate.
+    pub kind: u8,
+    /// World Circuit (the set-up's mode `0x535611` 0).
+    pub world_circuit: bool,
+    /// NewRace's event record's id (its first word, the event's index).
+    pub event: i32,
+    /// The player's career is new (`player_career_new`, the character
+    /// record's `+0x000`): slot 0's, the only rider free ride has.
+    pub career_new: bool,
+}
+
+/// Where `rider_restart` starts a rider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+    /// The gate (state 6, physics mode 3).
+    Gate,
+    /// On the path's start (`rider_reset_to_start(a, b)`: the start record
+    /// of kind `b` and id `a`), riding off (`rider_reset_motion(0)`).
+    Path { id: u32, kind: u8 },
+    /// A new career's first drop: 2,999.9426 cm over its kind-2 start
+    /// (`rider_place_above_start`), falling (state 4, physics mode 1).
+    Above,
+}
+
+impl StartMode {
+    /// `rider_restart`'s choice for the rider at `index` (`Rider+0x86C`).
+    fn start(&self, index: u32) -> Start {
+        let free_ride = self.kind == crate::event::kind::FREE_RIDE;
+        if free_ride && self.career_new && self.world_circuit && self.event == 0xE {
+            return Start::Above;
+        }
+        if !matches!(self.kind, 4..=6) {
+            return Start::Gate;
+        }
+        // By the event: below 14 (a course) kind-2 record 1, the back
+        // country (14–16) the rider's own kind-1 start, the stations
+        // (17–21) kind-2 record 0, past them kind-2 record 1.
+        match self.event {
+            14..=16 => Start::Path { id: index, kind: 1 },
+            17..=21 => Start::Path { id: 0, kind: 2 },
+            _ => Start::Path { id: 1, kind: 2 },
+        }
+    }
 }
 
 /// Notes in the log, if kept, the draws a site made between two states.
@@ -375,10 +433,38 @@ fn ai_gate(slot: usize, to_start: i64, stick: &mut f32, rand: &mut crate::rand::
 /// its direction by 90 × the rider's size − 90 cm (`0x115B08`: back a
 /// little for all but the biggest), and that direction.
 pub fn start_point(course: &Course, k: usize, size: f32) -> (Vec3, Vec3) {
-    let (pos, dir) = course.starts.get(k).or(course.starts.first()).copied().unwrap_or_else(|| (course.line.at(0.0), course.line.direction(0.0)));
+    let (pos, dir) = start_record(course, 1, k as u32);
+    shifted(pos, dir, size)
+}
+
+/// A start record (`pathman_find_start(…, kind, id)`, `0x26B308`): of
+/// kind 1 the grid slot's (else the first), of kind 2 [`Course::spot`]'s;
+/// the line's start for a course without any.
+fn start_record(course: &Course, kind: u8, id: u32) -> (Vec3, Vec3) {
+    let line = || (course.line.at(0.0), course.line.direction(0.0));
+    match kind {
+        1 => course.starts.get(id as usize).or(course.starts.first()).copied().unwrap_or_else(line),
+        _ => course.spot(id).unwrap_or_else(line),
+    }
+}
+
+/// A start record's point moved along its direction by 90 × the rider's
+/// size − 90 cm (`rider_start_shift`, `0x115B08`), and that direction.
+fn shifted(pos: Vec3, dir: Vec3, size: f32) -> (Vec3, Vec3) {
     let shift = crate::fpu::add(crate::fpu::mul(size, 90.0), -90.0);
     let along = |i: usize| crate::fpu::add(pos[i], crate::fpu::mul(dir[i], shift));
     (Vec3::new(along(0), along(1), along(2)), dir)
+}
+
+/// `rider_place` (`height` over the ground at `point`, facing `dir`) for a
+/// racer: a placed board keeping what `rider_place` leaves, the
+/// character, stance, outfit, stats and who rides it, its index, the
+/// ground's object and section.
+fn replace_board(world: &CollisionWorld, r: &mut Racer, point: Vec3, dir: Vec3, height: f32) {
+    let old = &r.board;
+    let mut b = Board::placed(world, point, dir, height);
+    (b.character, b.goofy, b.outfit_size, b.human, b.stats, b.index, b.location, b.section) = (old.character, old.goofy, old.outfit_size, old.human, old.stats, old.index, old.location, old.section);
+    r.board = b;
 }
 
 impl Racer {
@@ -417,6 +503,12 @@ impl Racer {
         // so a rider restarting on a course it has ridden pushes fully from
         // its first riding tick, where one from boot (49) pushes half.
         (board.location, board.section) = (like.location, like.section);
+        // The machine's ground leave and touch ticks (`+0x14`, `+0x10`) and
+        // the speed cap (`+0x2E4`) stay too: `rider_place` and the machine's
+        // reset (`0x111890`) leave them and `rider_restart` clears neither
+        // (it clears the boost pads' times, `+0x2E8`, `+0x2EC`, which a
+        // placed board has at 0).
+        (board.left_ground, board.touched, board.cap) = (like.left_ground, like.touched, like.cap);
         // Its index in the race's list (`Rider+0x86C`): the players first.
         board.index = k as u32;
         let control = match control {
@@ -459,7 +551,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = crate::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2] }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new() }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -477,14 +569,47 @@ impl Race {
             let old = &self.racers[k];
             let racer = Racer::at_start(world, &self.course, k, &old.board, Some(&old.control));
             self.racers[k] = racer;
-            // With a countdown, `rider_restart` puts the rider in the gate
-            // (state 6), whose entry plays anim 0 at once.
-            if self.counting {
-                let r = &mut self.racers[k];
-                r.anim.gate_enter(r.board.stance());
-            }
+            self.start_rider(world, k);
         }
         self.apply_rules();
+    }
+
+    /// The end of `rider_restart` for racer `k`, just put on its grid slot
+    /// ([`Racer::at_start`]): where the game mode starts it
+    /// ([`StartMode`]).
+    fn start_rider(&mut self, world: &CollisionWorld, k: usize) {
+        match self.start.start(k as u32) {
+            // `rider_restart` puts a race's rider in the gate (state 6),
+            // whose entry plays anim 0 at once (the port's races without
+            // a countdown, its tools' and tests', leave it on its slot).
+            Start::Gate => {
+                if self.counting {
+                    let r = &mut self.racers[k];
+                    r.anim.gate_enter(r.board.stance());
+                }
+            }
+            // Free ride and the time and points challenges: on the
+            // path's start, riding off.
+            Start::Path { id, kind } => {
+                let (point, dir) = start_record(&self.course, kind, id);
+                self.reset_to_start(world, k, point, dir);
+            }
+            // A new career's first free ride at Happiness: dropped from
+            // the air over its start.
+            Start::Above => {
+                let r = &mut self.racers[k];
+                let (pos, dir) = start_record(&self.course, 2, k as u32);
+                let (point, dir) = shifted(pos, dir, r.board.size());
+                replace_board(world, r, point, dir, 2_999.942_6);
+                // `rider_set_physics_mode(1)`, the fall (state 4, its
+                // entry's lead from the placed rider's lean and crouch)
+                // and `trick_takeoff_end` on the trick object
+                // `trick_reset` just emptied (nothing to pay).
+                r.board.enter_fall();
+                r.anim.placed(crate::anim::Motion::Clip { clip: 115, looping: false }, r.board.stance());
+                pose_racer(r, self.anims.as_deref(), DT, true);
+            }
+        }
     }
 
     /// World Circuit's retry making its AI riders anew
@@ -508,10 +633,7 @@ impl Race {
             let mut like = Board::fresh(Vec3::ZERO, Vec3::X);
             (like.character, like.goofy, like.outfit_size) = (old.character, old.goofy, old.outfit_size);
             self.racers[k] = Racer::at_start(world, &self.course, k, &like, None);
-            if self.counting {
-                let r = &mut self.racers[k];
-                r.anim.gate_enter(r.board.stance());
-            }
+            self.start_rider(world, k);
         }
         self.apply_rules_to(|r| matches!(r.control, Control::Ai(_)));
     }
@@ -601,8 +723,12 @@ impl Race {
         race.time_limit = self.time_limit;
         race.finish_line = self.finish_line;
         race.event_type = self.event_type;
+        race.start = self.start;
+        // Each rider is the one it was (the game's riders live on through
+        // the reset): [`Racer::at_start`] keeps of it what `rider_restart`
+        // and `rider_place` leave.
         for (r, old) in race.racers.iter_mut().zip(&self.racers) {
-            (r.board.character, r.board.goofy, r.board.outfit_size, r.board.stats) = (old.board.character, old.board.goofy, old.board.outfit_size, old.board.stats);
+            r.board = old.board.clone();
             r.control = old.control.clone();
         }
         race.restart_riders(world);
@@ -654,20 +780,25 @@ impl Race {
     /// The transport's placing (state 15, `gamestate_teleport_enter`):
     /// `rider_reset_to_start` (`0x11DE60`: `trick_reset_to_path(1)`, state
     /// 0, physics mode 0, `rider_place` with height 0 at `point` facing
-    /// `dir`, anim 5), then `rider_reset_motion`: the rider at rest there,
-    /// at once (outside the riders' tick). What the rider keeps is what
+    /// `dir`, anim 5), then `rider_reset_motion`: the rider riding off
+    /// there at 833.3 cm/s, at once (outside the riders' tick). What the rider keeps is what
     /// `rider_place` leaves: the character, stance, outfit, stats and who
     /// rides it, its index, the ground's object and section.
     pub fn reset_to_start(&mut self, world: &CollisionWorld, k: usize, point: Vec3, dir: Vec3) {
         let anims = self.anims.clone();
         let Some(r) = self.racers.get_mut(k) else { return };
-        let old = &r.board;
-        let mut b = Board::placed(world, point, dir, 0.0);
-        (b.character, b.goofy, b.outfit_size, b.human, b.stats, b.index, b.location, b.section) = (old.character, old.goofy, old.outfit_size, old.human, old.stats, old.index, old.location, old.section);
-        r.board = b;
+        replace_board(world, r, point, dir, 0.0);
         r.tricks.teleported();
         r.anim.placed(crate::anim::clips::RIDE.0, r.board.stance());
         pose_racer(r, anims.as_deref(), DT, true);
+        // `rider_reset_motion(0)`: layer 2's newest instance held (rate
+        // 0), the velocity the forward × 833.3334 (`vmulbc`) with its z
+        // 0, the machine reset (the placed board's), and the scripts'
+        // reset event (`wscript_post_reset`), heard with the next step's.
+        r.anim.clips.current.rate = 0.0;
+        let v = crate::fpu::scale3(r.board.heading, 833.3334);
+        r.board.vel = Vec3::new(v.x, v.y, 0.0);
+        self.posted.push((k, ssx3_script::world::mission::event(5)));
     }
 
     pub fn script_reset(&mut self, k: usize) {
@@ -692,6 +823,8 @@ impl Race {
     pub fn step_players(&mut self, world: &CollisionWorld, pads: &[(Input, TrickInput)]) -> RaceEvents {
         let pad = |k: usize| pads.get(k).copied().unwrap_or_default();
         let mut ev = RaceEvents::default();
+        // The scripts' events posted since the last step (a restart's).
+        ev.scripts.append(&mut self.posted);
         // The HUD's messages are the last step's, drained after it (only
         // the human player's trick object has the slots: `trick_message`
         // drops the others').
@@ -1811,6 +1944,24 @@ mod tests {
     use crate::line::Line;
 
     #[test]
+    fn rider_restart_starts_by_the_game_mode() {
+        let m = |kind, world_circuit, event, career_new| StartMode { kind, world_circuit, event, career_new };
+        // A race and the trick events: the gate.
+        assert_eq!(m(0, true, 3, true).start(2), Start::Gate);
+        assert_eq!(m(3, false, 14, true).start(0), Start::Gate);
+        // Free ride and the two challenges: the path's start by the event.
+        assert_eq!(m(4, true, 3, false).start(0), Start::Path { id: 1, kind: 2 });
+        assert_eq!(m(5, true, 15, false).start(2), Start::Path { id: 2, kind: 1 });
+        assert_eq!(m(6, false, 19, false).start(0), Start::Path { id: 0, kind: 2 });
+        assert_eq!(m(4, true, 22, false).start(0), Start::Path { id: 1, kind: 2 });
+        // A new career's free ride at Happiness (event 14) in World
+        // Circuit: from the air; outside World Circuit, on the path.
+        assert_eq!(m(4, true, 14, true).start(0), Start::Above);
+        assert_eq!(m(4, false, 14, true).start(0), Start::Path { id: 0, kind: 1 });
+        assert_eq!(m(5, true, 14, true).start(0), Start::Path { id: 0, kind: 1 });
+    }
+
+    #[test]
     fn requested_reset_places_after_twenty_one_progress_steps() {
         let world = Builder::default().build(4000.0);
         let course = Course::from_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]), 9000.0);
@@ -1824,6 +1975,36 @@ mod tests {
             assert_eq!(ev.reset == vec![0], tick == 21, "{tick}");
         }
         assert_eq!(race.racers[0].resets, 1);
+    }
+
+    #[test]
+    fn free_ride_starts_riding_off_or_dropped_from_the_air() {
+        let mut builder = Builder::default();
+        builder.add_mesh(&[Vec3::new(-10000.0, -10000.0, 0.0), Vec3::new(10000.0, -10000.0, 0.0), Vec3::new(10000.0, 10000.0, 0.0), Vec3::new(-10000.0, 10000.0, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = builder.build(4000.0);
+        let mut course = Course::from_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]), 9000.0);
+        course.spots = vec![(0, Vec3::new(500.0, 0.0, 0.0), Vec3::X), (1, Vec3::new(1000.0, 0.0, 0.0), Vec3::Y)];
+        let mut race = Race::new(&w, course, Tuning::default(), 1, true, 0.0);
+        // Free ride on a course: kind-2 record 1, riding off at 833.3 cm/s.
+        race.start = StartMode { kind: 4, world_circuit: true, event: 3, career_new: false };
+        race.restart_riders(&w);
+        let b = &race.racers[0].board;
+        assert!(b.grounded && (b.pos.x - 1000.0).abs() < 1.0);
+        assert_eq!(b.vel, Vec3::new(crate::fpu::scale3(b.heading, 833.3334).x, crate::fpu::scale3(b.heading, 833.3334).y, 0.0));
+        assert_eq!(race.racers[0].anim.clips.current.rate, 0.0);
+        let ev = race.step(&w, &Input::default(), &TrickInput::default());
+        assert_eq!(ev.scripts.first().map(|e| e.0), Some(0));
+        // A new career's at Happiness: 2,999.9426 cm over kind-2 record 0,
+        // falling, until it lands.
+        race.start = StartMode { kind: 4, world_circuit: true, event: 14, career_new: true };
+        race.restart_riders(&w);
+        let b = &race.racers[0].board;
+        assert!(!b.grounded && b.falling && (b.pos.z - 2_999.942_6).abs() < 1.0);
+        let landed = (0..600).any(|_| {
+            race.step(&w, &Input::default(), &TrickInput::default());
+            race.racers[0].board.grounded
+        });
+        assert!(landed);
     }
 
     #[test]

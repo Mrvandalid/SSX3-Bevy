@@ -443,7 +443,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
     s.trace = trace.is_some();
-    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take()) {
+    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take(), crate::ride::start_mode(setup)) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

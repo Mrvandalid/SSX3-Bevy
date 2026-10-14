@@ -41,6 +41,9 @@ fn money_language(career: Res<Career>) {
 /// The career in memory, from race to race in one run of the app.
 #[derive(Resource)]
 pub struct Career {
+    /// The new-career flags cleared without a profile, a bit a character
+    /// ([`Career::career_new`]).
+    career_old: u16,
     /// The global save and player 1's profile save as they stand.
     pub card: ssx3_save::Card,
     /// What a new profile is made from (`chardb_load`'s tables).
@@ -180,6 +183,7 @@ impl FromWorld for Career {
             screen_pos: (0, 0),
             options_block: boot_options_block(),
             replay: None,
+            career_old: 0,
         }
     }
 }
@@ -248,6 +252,26 @@ impl Career {
     /// The profile's stats for `character` (`+0xBDF`, which `stats_load`
     /// puts in the race's table): the first player's, profile 0; a new
     /// career's without a profile.
+    /// `player_career_new` for `character` (its record's `+0x000`): the
+    /// profile's, or without one (the port's new career) set until
+    /// [`Career::clear_career_new`].
+    pub fn career_new(&self, character: usize) -> bool {
+        let c = character.min(9);
+        match &self.card.profile {
+            Some(p) => p.career_new(c),
+            None => self.career_old & 1 << c == 0,
+        }
+    }
+
+    /// `player_set_career_new(…, 0)` (`0x145CB0`) for `character`.
+    pub fn clear_career_new(&mut self, character: usize) {
+        let c = character.min(9);
+        match &mut self.card.profile {
+            Some(p) => p.set_career_new(c, false),
+            None => self.career_old |= 1 << c,
+        }
+    }
+
     pub fn stats(&self, character: usize) -> ssx3_ride::stats::Stats {
         self.card.profile.as_ref().map(|p| ssx3_ride::stats::Stats::of(p.stats(character.min(9)))).unwrap_or_default()
     }

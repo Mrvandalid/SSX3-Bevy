@@ -392,6 +392,19 @@ pub(crate) struct Seated<'a> {
     pub(crate) location: u8,
     /// The human players, in the first slots (Multiplayer's two).
     pub(crate) players: usize,
+    /// What `rider_restart` reads of the game mode ([`start_mode`]).
+    pub(crate) start: ssx3_ride::race::StartMode,
+    /// The player's rider riding into the event (free ride's ways in),
+    /// which lives on through the set-up: none for a race from its load.
+    pub(crate) kept: Option<&'a ssx3_ride::board::Board>,
+}
+
+/// What `rider_restart` (`0x11D390`) reads of the game mode: NewRace's
+/// kind (`0x535610`) and event's index, World Circuit (the set-up's mode
+/// `0x535611` 0); the player's new-career flag is [`make_race`]'s.
+pub(crate) fn start_mode(setup: &crate::mode::RaceSetup) -> ssx3_ride::race::StartMode {
+    let (event, kind) = setup.event().map_or((0, 0), |e| (i32::from(e.0), e.1));
+    ssx3_ride::race::StartMode { kind, world_circuit: setup.mode() == 0, event, career_new: false }
 }
 
 /// Whether the race counts down before it starts (state 3,
@@ -469,8 +482,20 @@ pub(crate) fn make_race(
         race.racers[0].board.stats.points = career.stats(race.racers[0].board.character).points;
     }
     // State 1's leave places every rider on its slot by its size
-    // (`riders_restart_in(3)` → `rider_restart`).
+    // (`riders_restart_in(3)` → `rider_restart`), and starts it as the
+    // game mode has it (`player_career_new` read for the player's slot).
+    // A player riding into the event is the rider it was: what
+    // `rider_restart` and `rider_place` leave of it stays
+    // (`Racer::at_start`: the ground's object and section, the machine's
+    // ground leave and touch ticks, the speed cap).
+    if let (Some(old), Some(r)) = (seated.kept, race.racers.first_mut()) {
+        (r.board.location, r.board.section, r.board.left_ground, r.board.touched, r.board.cap) = (old.location, old.section, old.left_ground, old.touched, old.cap);
+    }
+    race.start = ssx3_ride::race::StartMode { career_new: career.career_new(race.racers[0].board.character), ..seated.start };
     race.restart_riders(world);
+    if let Some(b) = race.racers.first().map(|r| &r.board) {
+        info!("riders started ({:?}): the player at {:?}, moving {:?}, on the ground {}", race.start, b.pos, b.vel, b.grounded);
+    }
     match relations {
         Some(r) => race.relations = r,
         None => {
@@ -751,6 +776,7 @@ pub fn setup(
     players: usize,
     race_rng: ssx3_ride::rand::Rand,
     collision: Option<CollisionWorld>,
+    start: ssx3_ride::race::StartMode,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -777,7 +803,7 @@ pub fn setup(
             info!("collision: {} triangles in {:.1?}; race line {:.0} m to the finish", world.tris.len(), started.elapsed(), course.finish / 100.0);
             let anims = std::path::Path::new(&args.world).ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(std::sync::Arc::new);
             let countdown = has_countdown(free_ride, challenge.as_ref(), heats.as_ref());
-            let seated = Seated { riders, trick: trick.as_ref(), world_circuit: heats.is_some() || challenge.is_some(), challenge: challenge.as_ref(), countdown, location, players };
+            let seated = Seated { riders, trick: trick.as_ref(), world_circuit: heats.is_some() || challenge.is_some(), challenge: challenge.as_ref(), countdown, location, players, start, kept: None };
             let mut race = make_race(&world, course, args, &seated, rules, anims, career, None);
             // The game's `rand` as the load left it (one draw seeded the
             // race's generator, `race_rng_seed`).
@@ -981,6 +1007,9 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
     }
     ride.free_ride = true;
     ride.reseat.clear();
+    // Free ride's game mode (`gamemode_select(…, 12)`) before the race's
+    // reset restarts the player (`rider_restart` in kind 4).
+    ride.race.start.kind = ssx3_ride::event::kind::FREE_RIDE;
     let rand = ride.race.rand;
     let mut race = ride.race.restarted(&ride.world, 0.0);
     race.rand = rand;
@@ -1024,7 +1053,7 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     let names = event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride);
     let riders: Vec<&str> = names.iter().map(String::as_str).collect();
     let countdown = has_countdown(free_ride, None, heats.as_ref());
-    let seated = Seated { riders: &riders, trick: trick.as_ref(), world_circuit: heats.is_some(), challenge: None, countdown, location: ride.location, players: 1 };
+    let seated = Seated { riders: &riders, trick: trick.as_ref(), world_circuit: heats.is_some(), challenge: None, countdown, location: ride.location, players: 1, start: start_mode(setup), kept: ride.race.racers.first().map(|r| &r.board) };
     let mut race = make_race(&ride.world, ride.race.course.clone(), args, &seated, ride.race.rules, ride.race.anims.clone(), career, Some(ride.race.relations.clone()));
     race.rand = ride.race.rand;
     race.painter = ride.race.painter;

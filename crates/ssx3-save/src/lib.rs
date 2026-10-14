@@ -455,6 +455,12 @@ impl Profile {
         word(self.record(c), 0x000) != 0
     }
 
+    /// The new-career flag set or cleared (`player_set_career_new`,
+    /// `0x145CB0`).
+    pub fn set_career_new(&mut self, c: usize, new: bool) {
+        put(&mut self.bank, RECORD * c, u32::from(new));
+    }
+
     /// Where World Circuit starts the character (`fe_flow_next` from the
     /// character select): its last place, the word at `+0x27C`
     /// (`0x146D98`), or none on a new career (Happiness, event 14).

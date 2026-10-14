@@ -49,6 +49,12 @@ pub enum Event {
     /// The race's sounds reset (`audio_race_sound_reset`, `0x286ED8`: the
     /// screen before the race closing, `gamestate_intro_end`).
     SoundReset,
+    /// World Circuit's rider slots' new-career flags cleared
+    /// (`player_set_career_new(…, 0)`, `0x145CB0`: free ride's enter,
+    /// state 11, and the results', state 7), which `rider_restart` reads
+    /// for a new career's first drop and the front end for free ride's
+    /// start at Happiness.
+    CareerNewClear,
     /// The player's rider marked DNF (`rider_mark_dnf`, `0x1253D0`: when
     /// it has no finish time yet; the Give Up dialog).
     GiveUp,
@@ -991,7 +997,13 @@ impl Flow {
             }
             // `gamestate_results_enter` (`0x236C78`): the cinematic stopped,
             // the event's results screen.
+            // `gamestate_results_enter` (`0x236C78`): in World Circuit each
+            // rider slot's new-career flag cleared (`0x145CB0`), the NIS
+            // stopped, the results' screen.
             7 => {
+                if self.overlays.info.mode == 0 {
+                    self.events.push(Event::CareerNewClear);
+                }
                 nis.stop(0);
                 self.open_results();
             }
@@ -1067,8 +1079,13 @@ impl Flow {
             }
             // `gamestate_freeride_enter` (`0x236778`): the back end's mode 0,
             // the replay reset, World Circuit's rider slot flags cleared
-            // (none the port keeps); phase 0.
-            11 => self.phase = 0,
+            // (`0x145CB0`, the new-career flags); phase 0.
+            11 => {
+                if self.overlays.info.mode == 0 {
+                    self.events.push(Event::CareerNewClear);
+                }
+                self.phase = 0;
+            }
             // `gamestate_teleport_enter` (`0x235F30`): the mission stopped,
             // free ride's game mode (`gamemode_select(…, 12)`), the race
             // reset (`0x230170`), the player at the event's transport spot,
@@ -1923,7 +1940,8 @@ mod tests {
         // beside it.
         f.event_ready(0, &race, &mut nis);
         assert_eq!((f.state, f.overlays.info.event_id), (11, 0));
-        assert_eq!(f.events, [Event::EventReady(0)]);
+        // (State 11's enter clears World Circuit's new-career flags.)
+        assert_eq!(f.events, [Event::CareerNewClear, Event::EventReady(0)]);
         f.events.clear();
         f.step(&race, &mut nis);
         assert!(f.events.is_empty() && !f.side_done());

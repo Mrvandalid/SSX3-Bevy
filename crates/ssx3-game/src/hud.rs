@@ -1108,6 +1108,12 @@ pub fn tick(
                     c.recreate(&target);
                 }
             }
+            // Each rider slot's character's (the human players').
+            ssx3_hud::flow::Event::CareerNewClear => {
+                for r in ride.race.racers.iter().filter(|r| r.board.human) {
+                    career.clear_career_new(r.board.character);
+                }
+            }
             ssx3_hud::flow::Event::SoundReset => {
                 sounds.race_sound_reset();
                 sound_reset_rest(&mut mixer, world_sounds.as_deref_mut(), speech.as_deref_mut());
@@ -1926,6 +1932,9 @@ fn in_place(
             // The transport's relocation places the player at the event's
             // spot; native 68's change leaves it where it rides.
             let spot = stream.streaming.sections.relocating.then(|| crate::ride::spawn_spot(event));
+            // NewRace's event the one streamed, which `rider_restart`
+            // reads.
+            ride.race.start.event = i32::from(event);
             if location != ride.location && crate::ride::switch_event(ride, location, spot) {
                 info!("transport: event {event} ({code}) ready, location {location}");
                 let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
