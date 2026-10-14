@@ -1537,7 +1537,7 @@ pub fn play_ui_sounds(audio: &mut Audio, mixer: &Mixer, ids: impl IntoIterator<I
 /// Plays front-end sounds by number as `fe_sound` (`0x294CA0`) does.
 pub fn play_fe_sounds(audio: &mut Audio, mixer: &Mixer, ns: impl IntoIterator<Item = u32>) {
     for slot in ns.into_iter().filter_map(fe_sound_slot) {
-        audio.play(bank::MAIN, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+        audio.play_unplaced(bank::MAIN, slot, mixer, ssx3_audio::mix::cat::EFFECTS, 0, 127, 1.0);
     }
 }
 
