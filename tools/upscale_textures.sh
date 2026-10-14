@@ -26,8 +26,9 @@
 # (textures-override/world/).
 #
 # Tone matching keeps the original's colours: the result is the original's
-# low frequencies (lanczos-resized, gaussian sigma 8 at 4x) plus the
-# upscale's detail above them; then a gaussian blur of [blur] (0 for none)
+# low frequencies (lanczos-resized, gaussian sigma 8 at 4x, or
+# $TONE_SIGMA: smaller keeps more of the original, such as the 1-2 px
+# highlights on snow ridges) plus the upscale's detail above them; then a gaussian blur of [blur] (0 for none)
 # softens it for a backdrop's depth of field. Alpha is the original's,
 # lanczos-resized, since upscalers drop it.
 set -e
@@ -38,10 +39,10 @@ tex() { printf '%s/tex_%04d.png' "$1" "$2"; }
 
 # tone <upscaled> <original> <w> <h> <blur> <out>: colour only (rgb24).
 tone() {
-  blur=$5
+  blur=$5; sig=${TONE_SIGMA:-8}
   if [ "$blur" = 0 ]; then post=null; else post="gblur=sigma=$blur"; fi
   ffmpeg -v error -y -i "$1" -i "$2" -filter_complex \
-    "[0]format=rgb24,scale=$3:$4,split[a][a2];[a2]gblur=sigma=8[ab];[a][ab]blend=all_expr='clip(A-B+128,0,255)'[d];[1]format=rgb24,scale=$3:$4:flags=lanczos,gblur=sigma=8[ob];[ob][d]blend=all_expr='clip(A+B-128,0,255)',$post" \
+    "[0]format=rgb24,scale=$3:$4,split[a][a2];[a2]gblur=sigma=$sig[ab];[a][ab]blend=all_expr='clip(A-B+128,0,255)'[d];[1]format=rgb24,scale=$3:$4:flags=lanczos,gblur=sigma=$sig[ob];[ob][d]blend=all_expr='clip(A+B-128,0,255)',$post" \
     -c:v png "$6"
 }
 
