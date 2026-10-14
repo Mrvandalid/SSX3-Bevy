@@ -310,22 +310,22 @@ impl Plugin for SpeechPlugin {
             .init_resource::<DjKept>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_load)
-            .add_systems(Update, fe_tick.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))
+            .add_systems(Update, (fe_load.after(crate::frontend::FrontendTick), fe_tick.after(crate::frontend::FrontendTick)).chain().run_if(in_state(crate::mode::AppState::FrontEnd)))
             // After the race's results (`crate::hud::tick`): `audio_rider_finish`
             // runs after `rider_result_submit` in `rider_finish`.
             .add_systems(FixedUpdate, (load_grunts, tick, keep_dj).chain().after(crate::ride_sound::tick).after(crate::race_music::tick).after(crate::race_music::flow_tick).after(crate::world_sound::tick).after(crate::hud::tick));
     }
 }
 
-/// Reads the event database and the headers (`SPEECH.BIG` and
-/// `ENGLISH.BIG`, the profile's language taken as English), and starts the
-/// deck's stream.
-fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>, kept: Res<DjKept>) {
+/// Reads the event database and the headers (`SPEECH.BIG` and the
+/// options' language's bank, `speech_set_language` `0x29EAB8`), and starts
+/// the deck's stream.
+fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>, kept: Res<DjKept>, career: Res<crate::save::Career>) {
     let root = audio::extracted(&args).join("DATA/AUDIO");
     // The library is seeded from the sound object's generator
     // (`SPCH_Init` `0x2B0A08`: `sound_rand`, `rand_clock`).
     let seed = clock.draw();
-    let mut speech = Speech::load(&root, "ENGLISH", seed);
+    let mut speech = Speech::load(&root, language(&career), seed);
     // The sound object lives through the boot; the port's is made anew a
     // race, so the DJ's note of the last result comes over.
     if let Some(s) = speech.as_mut() {
@@ -366,26 +366,42 @@ pub(crate) struct FrontEndSpeech {
     speech: Option<Speech>,
     deck: Arc<Mutex<Deck>>,
     audible: bool,
+    /// The language's code it was made in, and its player.
+    language: u32,
+    player: Option<Entity>,
+}
+
+/// The options word's language as `speech_language_code` gives it.
+fn language(career: &crate::save::Career) -> u32 {
+    speech::language_code(career.options >> 22 & 7)
 }
 
 /// The front end's speech, made the first time the front end is entered
-/// (its seed the sound object's draw, as the race's).
-fn fe_load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>, made: Option<Res<FrontEndSpeech>>) {
-    if made.is_some() {
-        return;
+/// (its seed the sound object's draw, as the race's), and again in the new
+/// language when the options change it (`speech_set_language(…, 1)`: the
+/// speech shut down and started again, `SPCH_Init` drawing its seed).
+fn fe_load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>, made: Option<Res<FrontEndSpeech>>, career: Res<crate::save::Career>) {
+    let code = language(&career);
+    if let Some(m) = &made {
+        if m.language == code {
+            return;
+        }
+        if let Some(e) = m.player {
+            commands.entity(e).despawn();
+        }
     }
     let root = audio::extracted(&args).join("DATA/AUDIO");
-    let mut speech = Speech::load(&root, "ENGLISH", clock.draw());
+    let mut speech = Speech::load(&root, code, clock.draw());
     if let Some(s) = speech.as_mut() {
         s.in_race = false;
     }
     let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(|p| p.is_file())));
     let deck = Arc::new(Mutex::new(Deck::default()));
-    if audible {
+    let player = audible.then(|| {
         let handle = sources.add(SpeechSource(deck.clone()));
-        commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
-    }
-    commands.insert_resource(FrontEndSpeech { speech, deck, audible });
+        commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE)).id()
+    });
+    commands.insert_resource(FrontEndSpeech { speech, deck, audible, language: code, player });
 }
 
 /// Each drawn frame of the front end (its audio frame): the lines the

@@ -457,11 +457,32 @@ pub struct Speech {
     /// `+0x2C`) as the platform last saw them, for the DJ's rival line.
     pub riders: Option<(Speaker, Speaker)>,
     pub log: Vec<String>,
+    /// The language's code (`speech_language_code`, the sound object's
+    /// `+0x572C`), the DJ's and PA's lines' first argument.
+    pub language: u32,
 }
 
-/// `speech_language_code` (`0x29EAB8`'s source): the profile's language
-/// as the DJ's and PA's first argument; English.
+/// `speech_language_code`: English's code.
 pub const ENGLISH: u32 = 1;
+
+/// `speech_language_code` of the options word's language (bits 22–24: 0
+/// American, 1 French, 2 German, 3 Spanish): 1, 2, 4, 8; English's for any
+/// other.
+pub fn language_code(language: u32) -> u32 {
+    if language < 4 { 1 << language } else { ENGLISH }
+}
+
+/// The language bank `speech_set_language` (`0x29EAB8`) mounts for a
+/// code: `FRENCH.BIG` for 2, `GERMAN.BIG` for 4, `SPANISH.BIG` for 8,
+/// else `ENGLISH.BIG`.
+pub fn language_bank(code: u32) -> &'static str {
+    match code {
+        2 => "FRENCH",
+        4 => "GERMAN",
+        8 => "SPANISH",
+        _ => "ENGLISH",
+    }
+}
 
 impl Speech {
     /// The library for channel 0, its banks in load order: the speech's
@@ -469,16 +490,17 @@ impl Speech {
     /// (`langhead.big`).
     pub fn new(db: EventDb, banks: Vec<(PathBuf, Header)>, seed: u32) -> Self {
         let (dats, headers): (Vec<_>, Vec<_>) = banks.into_iter().unzip();
-        Speech { lib: Library::new(db, 0, headers, seed), dats, entries: [None; ENTRIES], flag: true, in_race: true, dj: Dj::default(), stop_stream: false, riders: None, log: Vec::new() }
+        Speech { lib: Library::new(db, 0, headers, seed), dats, entries: [None; ENTRIES], flag: true, in_race: true, dj: Dj::default(), stop_stream: false, riders: None, log: Vec::new(), language: ENGLISH }
     }
 
     /// Loads the event database and the banks from the extracted dump's
-    /// `DATA/AUDIO` (`SPEECH.BIG` and a language's `.BIG`, e.g. `ENGLISH`),
-    /// each folder's headers in name order (the order only tags the
-    /// library's anti-repeat draws, which compare tags for equality).
-    pub fn load(audio: &Path, language: &str, seed: u32) -> Option<Self> {
+    /// `DATA/AUDIO` (`SPEECH.BIG` and the language's `.BIG`,
+    /// [`language_bank`] of its code `language`), each folder's headers in
+    /// name order (the order only tags the library's anti-repeat draws,
+    /// which compare tags for equality).
+    pub fn load(audio: &Path, language: u32, seed: u32) -> Option<Self> {
         let speech = audio.join("SPEECH.BIG/data/speech/char");
-        let lang = audio.join(format!("{language}.BIG/data/speech/char"));
+        let lang = audio.join(format!("{}.BIG/data/speech/char", language_bank(language)));
         let db = EventDb::parse(&std::fs::read(speech.join("headers.big/data/speech/char/eventdat/Events.evt")).ok()?).ok()?;
         let mut banks = Vec::new();
         for (dir, sub) in [(&speech, "headers.big"), (&lang, "langhead.big")] {
@@ -490,7 +512,9 @@ impl Speech {
                 banks.push((dir.join(format!("{stem}.dat")), header));
             }
         }
-        Some(Speech::new(db, banks, seed))
+        let mut speech = Speech::new(db, banks, seed);
+        speech.language = language;
+        Some(speech)
     }
 
     /// A bank's name (its file's stem).
@@ -636,7 +660,7 @@ impl Speech {
         if matches!(event_type, 4 | 5) {
             return true;
         }
-        self.line(0x20C5, None, speaker::PA, &[ENGLISH, name_code(r.character, r.variant), pa_place_code(place)], now);
+        self.line(0x20C5, None, speaker::PA, &[self.language, name_code(r.character, r.variant), pa_place_code(place)], now);
         false
     }
 
@@ -662,10 +686,10 @@ impl Speech {
         let first = name_code(c.riders[0].character, c.riders[0].variant);
         let code = event_code(self.dj.race.event_kind);
         match command {
-            0 if !c.game_mode_4 && c.setup_mode == 0 && c.count < 2 && !c.category_0 => self.line(0x20C0, None, speaker::PA, &[ENGLISH, 1], now),
-            1 => self.line(0x20C1, None, speaker::PA, &[ENGLISH, first], now),
-            2 => self.line(0x20C2, None, speaker::PA, &[ENGLISH, first], now),
-            3 if !c.blocked => self.line(0x20C3, None, speaker::PA, &[ENGLISH, code], now),
+            0 if !c.game_mode_4 && c.setup_mode == 0 && c.count < 2 && !c.category_0 => self.line(0x20C0, None, speaker::PA, &[self.language, 1], now),
+            1 => self.line(0x20C1, None, speaker::PA, &[self.language, first], now),
+            2 => self.line(0x20C2, None, speaker::PA, &[self.language, first], now),
+            3 if !c.blocked => self.line(0x20C3, None, speaker::PA, &[self.language, code], now),
             5 => return self.pa_finish_line(&c.riders[0], c.places[0], c.event_type, now),
             7 if !c.blocked => {
                 let k = usize::from(c.setup_mode == 2 && c.places[1] < c.places[0]);
@@ -680,16 +704,16 @@ impl Speech {
                 } else {
                     8
                 };
-                self.line(0x20C7, None, speaker::PA, &[ENGLISH, name_code(r.character, r.variant), place], now);
+                self.line(0x20C7, None, speaker::PA, &[self.language, name_code(r.character, r.variant), place], now);
             }
             8 => self.dj_peak_line(0x20C8, now),
             10 => {
                 let (r, peak) = (self.dj.race, event_peak(self.dj.race.event_kind));
-                self.line(0x20CA, None, speaker::DJ, &[ENGLISH, name_code(r.player, r.player_variant), peak], now);
+                self.line(0x20CA, None, speaker::DJ, &[self.language, name_code(r.player, r.player_variant), peak], now);
             }
-            12 => self.line(0x20CC, None, speaker::DJ, &[ENGLISH, code, 3], now),
+            12 => self.line(0x20CC, None, speaker::DJ, &[self.language, code, 3], now),
             14 => self.dj_peak_line(0x20BA, now),
-            15 => self.line(0x20BB, None, speaker::PA, &[ENGLISH, code], now),
+            15 => self.line(0x20BB, None, speaker::PA, &[self.language, code], now),
             _ => {}
         }
         false
@@ -763,7 +787,7 @@ impl Speech {
             PaRider::Focus { rider, place, .. } => (rider, if (0..6).contains(&place) { pa_place_code(place) } else { 0 }),
         };
         if r.variant == 0 {
-            self.line(0x20C4, None, speaker::PA, &[ENGLISH, name_code(r.character, r.variant), code], now);
+            self.line(0x20C4, None, speaker::PA, &[self.language, name_code(r.character, r.variant), code], now);
         }
         PaTook::Taken
     }
@@ -972,7 +996,7 @@ impl Speech {
     pub fn dj_welcome_line(&mut self, a: bool, b: bool, now: u32) {
         self.stop_stream = true;
         self.log.push("speech stopped for the DJ".into());
-        self.line(0x20E5, None, speaker::DJ, &[ENGLISH, if a { 1 } else { 2 }, if b { 2 } else { 1 }], now);
+        self.line(0x20E5, None, speaker::DJ, &[self.language, if a { 1 } else { 2 }, if b { 2 } else { 1 }], now);
     }
 
     /// `dj_line_song` (`0x2A2588`): the song announcement `0x20CF`
@@ -984,7 +1008,7 @@ impl Speech {
             0..100 => (1u32 << (v & 31), 0),
             _ => (0, 1u32 << ((v - 100) & 31)),
         };
-        self.line(0x20CF, None, speaker::DJ, &[ENGLISH, 3, lo, hi], now);
+        self.line(0x20CF, None, speaker::DJ, &[self.language, 3, lo, hi], now);
     }
 
     /// `dj_go_lines` (`0x2A2E98`, at Go in Quick Play and split screen):
@@ -1100,7 +1124,7 @@ impl Speech {
         } else if std::mem::take(&mut d.free_ride_intro) {
             // `dj_line_212d` (`0x2A2958`): the event's code.
             let code = event_code(d.race.event_kind);
-            self.line(0x212D, None, speaker::DJ, &[ENGLISH, code], now);
+            self.line(0x212D, None, speaker::DJ, &[self.language, code], now);
         } else if std::mem::take(&mut d.rival_line) {
             if let Some((first, second)) = self.riders {
                 self.rider_line_20d3(&second, &first, now);
@@ -1115,10 +1139,10 @@ impl Speech {
             // `dj_line_20cc` (`0x2A2290`): [language, the event's code by
             // the zone, 3].
             let code = event_code_in(d.race.event_kind, zone);
-            self.line(0x20CC, None, speaker::DJ, &[ENGLISH, code, 3], now);
+            self.line(0x20CC, None, speaker::DJ, &[self.language, code, 3], now);
         } else if std::mem::take(&mut d.zone_20e6) {
             // `dj_line_20e6` (`0x2A2500`): [language].
-            self.line(0x20E6, None, speaker::DJ, &[ENGLISH], now);
+            self.line(0x20E6, None, speaker::DJ, &[self.language], now);
         }
     }
 
@@ -1191,14 +1215,14 @@ impl Speech {
     /// `0x2A1F88`, `0x2A2040`, `0x2A1DF8`): [language, peak], speaker 10.
     fn dj_peak_line(&mut self, event: u16, now: u32) {
         let peak = event_peak(self.dj.race.event_kind);
-        self.line(event, None, speaker::DJ, &[ENGLISH, peak], now);
+        self.line(event, None, speaker::DJ, &[self.language, peak], now);
     }
 
     /// `dj_line_212c` (`0x2A28B0`): `0x212C` [language, `+0x5780`], then
     /// `+0x5780` back to 1 (whether or not the list took the line).
     fn dj_text_message_line(&mut self, now: u32) {
         let arg = self.dj.text_arg;
-        self.line(0x212C, None, speaker::DJ, &[ENGLISH, arg], now);
+        self.line(0x212C, None, speaker::DJ, &[self.language, arg], now);
         self.dj.text_arg = 1;
     }
 
@@ -1263,7 +1287,7 @@ impl Speech {
             // peak].
             0 => {
                 let (r, peak) = (self.dj.race, event_peak(self.dj.race.event_kind));
-                self.line(0x20CA, None, speaker::DJ, &[ENGLISH, name_code(r.player, r.player_variant), peak], now);
+                self.line(0x20CA, None, speaker::DJ, &[self.language, name_code(r.player, r.player_variant), peak], now);
             }
             1 => self.dj_peak_line(0x20E9, now),
             2 => self.dj_peak_line(0x20C8, now),
@@ -1271,7 +1295,7 @@ impl Speech {
             // code (`0x2A1AC8` with variant 0)].
             3 => {
                 let rival = name_code(self.dj.race.rival, 0);
-                self.line(0x210B, None, speaker::DJ, &[ENGLISH, rival], now);
+                self.line(0x210B, None, speaker::DJ, &[self.language, rival], now);
             }
             4 => self.dj_text_message_line(now),
             5 => self.dj_peak_line(0x20E7, now),
@@ -1326,10 +1350,10 @@ impl Speech {
             } else if (14..=16).contains(&e) {
                 // `dj_line_20e9` (`0x2A20F8`) with the event: its peak.
                 let peak = event_peak(e as u32);
-                self.line(0x20E9, None, speaker::DJ, &[ENGLISH, peak], now);
+                self.line(0x20E9, None, speaker::DJ, &[self.language, peak], now);
             } else {
                 let code = event_code(e as u32);
-                self.line(0x20CC, None, speaker::DJ, &[ENGLISH, code, 3], now);
+                self.line(0x20CC, None, speaker::DJ, &[self.language, code, 3], now);
             }
             return true;
         }
@@ -1352,10 +1376,10 @@ impl Speech {
             0 => {
                 // The peak of the event set up now (`newrace_event_record`).
                 let (race, peak) = (self.dj.race, event_peak(self.dj.race.event_kind));
-                self.line(0x2102, None, speaker::DJ, &[ENGLISH, name_code(race.player, race.player_variant), peak], now);
+                self.line(0x2102, None, speaker::DJ, &[self.language, name_code(race.player, race.player_variant), peak], now);
             }
-            1 => self.line(0x212E, None, speaker::DJ, &[ENGLISH, code], now),
-            2 => self.line(0x212F, None, speaker::DJ, &[ENGLISH, code], now),
+            1 => self.line(0x212E, None, speaker::DJ, &[self.language, code], now),
+            2 => self.line(0x212F, None, speaker::DJ, &[self.language, code], now),
             _ => {}
         }
         self.dj.result.last = pick;
@@ -1708,12 +1732,26 @@ mod tests {
         assert_eq!(said(&mut s), ["0x20e9 [1, 2]"]);
     }
 
+    /// The options' four languages and their banks (`speech_set_language`);
+    /// each bank on the disc loads (`SSX3_EXTRACTED`).
+    #[test]
+    fn languages() {
+        assert_eq!([0, 1, 2, 3, 5].map(language_code), [1, 2, 4, 8, 1]);
+        assert_eq!([1, 2, 4, 8, 3].map(language_bank), ["ENGLISH", "FRENCH", "GERMAN", "SPANISH", "ENGLISH"]);
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED") else { return };
+        for code in [1, 2, 4, 8] {
+            let s = Speech::load(&Path::new(&root).join("DATA/AUDIO"), code, 5).expect("speech");
+            assert_eq!(s.language, code);
+            assert!(s.dats.iter().any(|d| d.to_string_lossy().contains(language_bank(code))));
+        }
+    }
+
     /// The disc's bump line for Psymon: the silence, then one of his
     /// collision lines of attribute 0 (`SSX3_EXTRACTED`, the dump's root).
     #[test]
     fn the_discs_bump_line() {
         let Some(root) = std::env::var_os("SSX3_EXTRACTED") else { return };
-        let mut s = Speech::load(&Path::new(&root).join("DATA/AUDIO"), "ENGLISH", 5).expect("speech");
+        let mut s = Speech::load(&Path::new(&root).join("DATA/AUDIO"), ENGLISH, 5).expect("speech");
         assert_eq!(s.dats.len(), 323);
         let psy = Speaker { index: 0, character: 8, local: true, focused: true, near: true, ..Speaker::default() };
         s.bump_line(&psy, true, 100);

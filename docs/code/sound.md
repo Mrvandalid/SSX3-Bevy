@@ -258,7 +258,7 @@ EA's PATH library ("V4.04.10", Bjaques, September 2003) plays a song as a graph 
 
 **Channels** (`speech_tick`, `0x2B09A0`, two slots at speech `+4`, only channel 0 made): [speech.md](speech.md), *The game's side*. The interface is the vtable `0x483048` at the sound object's `+0x571C`.
 
-**Language** (`speech_set_language`, `0x29EAB8`): the profile's language (bits 22–24 of the word at `0x535010`, `speech_language_code`: 1 English, 2 French, 4 German, 8 Spanish) mounts `data/audio/<language>.big` and restarts the speech system with section `CHAR` of `speech.inf`; the same code is the DJ lines' first argument.
+**Language** (`speech_set_language`, `0x29EAB8`): the profile's language (bits 22–24 of the word at `0x535010`, `speech_language_code`: 1 English, 2 French, 4 German, 8 Spanish) mounts `data/audio/<language>.big` and restarts the speech system with section `CHAR` of `speech.inf`; the same code is the DJ lines' first argument. Read again 2026-10-14: nothing when the code is the one kept (`+0x572C`); with its second argument the speech shut down first and, after, `SPCH_Init` and the channel's instance made again; the previous mount (`+0x5728`) let go; codes 2, 4 and 8 mount their bank when the file exists (else nothing is mounted, the code still kept), any other code `ENGLISH.BIG`. Ported (`ssx3_audio::speech::language_code`, `language_bank`; `ssx3-game`'s `speech.rs`).
 
 **Rider lines** (cat 4): each needs the speech level on (`rider_speech_allowed`), not blocked, the rider before the finish, local or the focused one, channel 0 free, and within 30 m of a listener (`0x288868` with `gp+0x600` = 30). Events by the event's peak:
 
