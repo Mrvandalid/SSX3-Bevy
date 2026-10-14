@@ -1720,7 +1720,7 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
         println!("ULPS {tick} state {} mode {} vel {dv:?} pos {dp:?} normal {dn:?}", s.state, s.mode);
         if std::env::var_os("ULPS_VALUES").is_some() {
             println!("     port vel {:?} normal {:?} height {:?} game vel {:?} normal {:?} height {:?}", b.vel, normal, b.height, s.vel, s.normal, s.height);
-            println!("     port spin {:?} cap {:?} boost {:?} game spin {:?} cap {:?} boost {:?}", b.ground_spin, b.cap, b.boost, s.hidden.ground_spin, s.hidden.cap, s.hidden.boost);
+            println!("     port falling {} crouch_air {} finish {} spin {:?} cap {:?} boost {:?} game spin {:?} cap {:?} boost {:?}", b.falling, b.crouch_air, b.finish.is_some(), b.ground_spin, b.cap, b.boost, s.hidden.ground_spin, s.hidden.cap, s.hidden.boost);
             println!("     port lean {:?} {:?} brake {:?} crouch {:?} switch {} stance {} turning {:?} wobble {:?} game lean {:?} {:?} brake {:?} {:?} crouch {:?} {:?} flag {:?}", b.lean.value, b.lean.target, b.brake.value, b.crouch.value, b.switch, b.stance(), b.turning, b.wobble, s.lean, s.hidden.lean, s.brake, s.hidden.brake, s.crouch, s.hidden.crouch, s.flag);
         }
     }
