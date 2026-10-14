@@ -263,6 +263,10 @@ const OTHER: [(&str, Base, u32, u32, bool); 58] = [
 /// The anim controller's layers (`Controller+0x50`).
 const LAYERS: u32 = 6;
 
+/// How many of each layer's instances are read, newest first: a layer
+/// fading between two clips while a third fades out holds three.
+const DEPTH: usize = 3;
+
 /// An anim layer instance's fields (`anim_track_instances`, `0x314140`):
 /// three sub-clips from `+0x04`, 28 bytes each (the clip key, `clip << 8 |
 /// bank`; the time and length in seconds, `time…_0` and `_1`; the weight;
@@ -566,6 +570,8 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     // Each rider's near set (`+0x860`), whose third list's entries are
     // sorted by kind each row ([`near_kinds`]).
     let mut nears = vec![(String::new(), near)];
+    // Each rider's anim controller (`+0x784`), whose layers are read after.
+    let mut anims = vec![(String::new(), word(&mut p, rider + 0x784)?)];
     let mut others = 0;
     for k in 0..6u32 {
         let e = word(&mut p, riders + 0x28 + 4 * k)?;
@@ -590,6 +596,7 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         // sphere tree's bound and spheres, as the player's).
         more.extend(pose_words(&mut p, r, &format!("r{k}_"), &mut names)?);
         nears.push((format!("r{k}_"), word(&mut p, r + 0x860)?));
+        anims.push((format!("r{k}_"), word(&mut p, r + 0x784)?));
         others += 1;
     }
     // Last, the player's posed bones in the world (position first), each
@@ -619,23 +626,27 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             }
         }
     }
-    // The anim layers' tracks (`[[rider+0x784]+0x50]`, 8 bytes a layer,
-    // `+4` its newest instance): read each row, then their instances.
-    let anim = word(&mut p, rider + 0x784)?;
-    let tracks = word(&mut p, anim + 0x50)?;
-    let heads: Vec<u32> = (0..LAYERS).map(|l| tracks + 8 * l + 4).collect();
-    for l in 0..LAYERS {
-        for i in 0..2 {
-            for &(field, _, n) in &INSTANCE {
-                for w in 0..n {
-                    names.push(format!("layer{l}_{i}_{field}{w}"));
+    // Every rider's anim layers' tracks (`[[rider+0x784]+0x50]`, 8 bytes a
+    // layer, `+4` its newest instance): read each row, then their newest
+    // [`DEPTH`] instances (`layer{l}_{i}_`, the others' `r{slot}_`).
+    let mut heads = Vec::new();
+    let mut layer_names = Vec::new();
+    for (prefix, anim) in &anims {
+        let tracks = word(&mut p, anim + 0x50)?;
+        heads.extend((0..LAYERS).map(|l| tracks + 8 * l + 4));
+        for l in 0..LAYERS {
+            for i in 0..DEPTH {
+                for &(field, _, n) in &INSTANCE {
+                    for w in 0..n {
+                        layer_names.push(format!("{prefix}layer{l}_{i}_{field}{w}"));
+                    }
                 }
             }
         }
     }
     let near_names: Vec<String> = nears.iter().flat_map(|(prefix, _)| NEAR_KINDS.iter().map(move |n| format!("{prefix}{n}0"))).collect();
     let nears: Vec<u32> = nears.into_iter().map(|(_, n)| n).collect();
-    eprintln!("{others} other riders, {} words a row", addrs.len() + 3 * 24 + more.len() + 2);
+    eprintln!("{others} other riders, {} words a row", addrs.len() + 3 * 24 + more.len() + heads.len() * DEPTH * 21 + 2);
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     write!(f, "tick,torn,slot")?;
     for k in 0..24 {
@@ -655,7 +666,7 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             write!(f, ",s{j}_{k}")?;
         }
     }
-    for n in names.iter().chain(&near_names) {
+    for n in names.iter().chain(&layer_names).chain(&near_names) {
         write!(f, ",{n}")?;
     }
     writeln!(f)?;
@@ -682,10 +693,14 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         all.extend(poll);
         let v = p.read_words(&all)?;
         let mut is_torn = v[v.len() - 2] != tick || v[v.len() - 1] != slot;
-        // Each layer's newest instance and the one before it (`+0xC8`).
-        let newest: Vec<u32> = v[v.len() - 2 - heads.len()..v.len() - 2].to_vec();
-        let (first, firsts_next) = instances(&mut p, &newest, poll, (tick, slot), &mut is_torn)?;
-        let (second, _) = instances(&mut p, &firsts_next, poll, (tick, slot), &mut is_torn)?;
+        // Each layer's newest instance and those before it (`+0xC8`).
+        let mut at: Vec<u32> = v[v.len() - 2 - heads.len()..v.len() - 2].to_vec();
+        let mut depths = Vec::new();
+        for _ in 0..DEPTH {
+            let (words, next) = instances(&mut p, &at, poll, (tick, slot), &mut is_torn)?;
+            depths.push(words);
+            at = next;
+        }
         let kinds = near_kinds(&mut p, &nears, poll, (tick, slot), &mut is_torn)?;
         torn += usize::from(is_torn);
         write!(f, "{tick},{},{slot}", u8::from(is_torn))?;
@@ -726,8 +741,8 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             }
             i += 1;
         }
-        for l in 0..LAYERS as usize {
-            for words in [&first[l], &second[l]] {
+        for l in 0..heads.len() {
+            for words in depths.iter().map(|d| &d[l]) {
                 let mut j = 0;
                 for &(_, int, n) in &INSTANCE {
                     for _ in 0..n {
