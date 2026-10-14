@@ -62,75 +62,129 @@ impl Queued {
 /// Channel 0's stream, shared with the mixer thread.
 #[derive(Default)]
 pub struct Deck {
+    /// The requests: the lines queued, those before [`Deck::cur`] mixed
+    /// to their end but not yet posted played.
     queue: VecDeque<Queued>,
-    /// Frames into the front segment (its own rate).
+    /// The line sounding, and the frames into it (its own rate; a multiple
+    /// of 2⁻¹⁶, the voice's resampler's position).
+    cur: usize,
     pos: f64,
+    /// The samples the voice's decoder has handed its resampler since the
+    /// voice started, by the end of the last service pass, and where the
+    /// front request and the line sounding start among them: the
+    /// library's played count (`+0x14` of the request) as the game reads
+    /// it.
+    known: u64,
+    front_start: u64,
+    cur_start: u64,
     /// The format the stream's voice plays in (none after a stop, which
     /// clears it), and the last output frame mixed on the voices' clock
     /// (`audio::output_frames`; none before the first).
     format: Option<(u32, usize)>,
     frame: Option<u64>,
+    /// The IOP driver's raise to 48 kHz.
+    raise: ssx3_audio::eemix::Raise,
 }
 
 impl Deck {
     /// Renders stereo frames at [`OUT_RATE`] (`out` interleaved), moving
-    /// the queue on.
+    /// the queue on: the voice's samples at the EE mix's 36 kHz
+    /// ([`Deck::mix36`]), raised to the SPU's 48 kHz as the IOP driver
+    /// raises them (`ssx3_audio::eemix::Raise`).
+    fn render(&mut self, out: &mut [f32]) {
+        for frame in out.chunks_exact_mut(2) {
+            let now = self.frame.map_or_else(|| audio::output_frames() + 1, |f| f + 1);
+            self.frame = Some(now);
+            // A pass's block of the EE's mix starts after the pass, which
+            // falls at the end of the output's frame before.
+            let mut pass = now > 1 && audio::passes_in(now - 1).0;
+            let mut raise = std::mem::take(&mut self.raise);
+            let s = raise.frame(now, || self.mix36(std::mem::take(&mut pass)));
+            self.raise = raise;
+            frame.copy_from_slice(&s);
+        }
+    }
+
+    /// One sample of the EE's mix of the stream's voice (36 kHz), `pass`
+    /// at the first of a service pass's block.
     ///
     /// A segment in another format than the voice's (`sstream_service`,
     /// `0x3B6D28`: its state 2) waits for the voice to drain, the segment
     /// before it played out, and is started on the library's next service
     /// pass (93.75 a second on the voices' clock, `audio::passes_in`), which
     /// restarts the voice in its format (`sstream_voice_start`) and queues
-    /// its blocks: silence until then.
-    fn render(&mut self, out: &mut [f32]) {
-        for frame in out.chunks_exact_mut(2) {
-            let (mut l, mut r) = (0.0, 0.0);
-            let now = self.frame.map_or_else(|| audio::output_frames() + 1, |f| f + 1);
-            self.frame = Some(now);
-            if let Some(seg) = self.queue.front()
-                && self.format != Some(seg.format())
-            {
-                if !audio::passes_in(now).0 {
-                    frame[0] = 0.0;
-                    frame[1] = 0.0;
-                    continue;
-                }
-                self.format = Some(seg.format());
+    /// its blocks: silence until then. The voice steps through its samples
+    /// as its resampler does (`eemix_resample` `0x3CB090`: by its rate ×
+    /// 4096 / 36,000 × its pitch, `voice_apply_rate`, interpolating), and
+    /// at each pass the library learns what its decoder handed over by the
+    /// one before (`sstream_post_played` `0x3C6B60`, posted at the next
+    /// block's start and run after the mix, `sstream_run_posts`): the
+    /// resampler's reach and the four it keeps. A request ends when the
+    /// played count reaches its total (`sstream_consumed` `0x3B6660`), so a
+    /// line stays the stream's current one after its last sample is mixed,
+    /// until the pass that posts it.
+    fn mix36(&mut self, pass: bool) -> [f32; 2] {
+        if let Some(seg) = self.queue.get(self.cur)
+            && self.format != Some(seg.format())
+        {
+            if !pass {
+                return [0.0; 2];
             }
-            if let Some(seg) = self.queue.front() {
-                let i = self.pos as usize;
-                if let Some(p) = &seg.pcm {
-                    let s = p.at(i, 0);
-                    l = s * seg.left;
-                    r = s * seg.right;
-                }
-                self.pos += f64::from(seg.rate) * f64::from(seg.pitch) / f64::from(OUT_RATE);
-                while let Some(seg) = self.queue.front() {
-                    if self.pos < seg.frames as f64 {
-                        break;
-                    }
-                    self.pos -= seg.frames as f64;
-                    self.queue.pop_front();
-                }
-                if self.queue.is_empty() {
-                    self.pos = 0.0;
-                }
+            // The voice restarted in the line's format: the lines before
+            // it are over.
+            self.queue.drain(..self.cur);
+            self.cur = 0;
+            self.format = Some(self.queue[0].format());
+            self.known = 0;
+            self.front_start = 0;
+            self.cur_start = 0;
+            self.pos = 0.0;
+        } else if pass && self.format.is_some() {
+            self.known = self.cur_start + self.pos as u64 + 4;
+            while self.cur > 0 && self.known >= self.front_start + self.queue[0].frames as u64 {
+                self.front_start += self.queue[0].frames as u64;
+                self.queue.pop_front();
+                self.cur -= 1;
             }
-            frame[0] = l;
-            frame[1] = r;
         }
+        let Some(seg) = self.queue.get(self.cur) else { return [0.0; 2] };
+        let (mut l, mut r) = (0.0, 0.0);
+        let i = self.pos as usize;
+        if let Some(p) = &seg.pcm {
+            let next = if i + 1 < p.frames() { p.at(i + 1, 0) } else { self.queue.get(self.cur + 1).and_then(|s| s.pcm.as_ref()).map_or(0.0, |q| q.at(0, 0)) };
+            let s = ssx3_audio::eemix::lerp(p.at(i, 0), next, self.pos);
+            l = s * seg.left;
+            r = s * seg.right;
+        }
+        self.pos += ssx3_audio::eemix::step_frames(seg.rate, (seg.pitch * 4096.0) as u32);
+        while let Some(seg) = self.queue.get(self.cur) {
+            if self.pos < seg.frames as f64 {
+                break;
+            }
+            self.pos -= seg.frames as f64;
+            self.cur_start += seg.frames as u64;
+            self.cur += 1;
+        }
+        if self.cur >= self.queue.len() {
+            self.pos = 0.0;
+        }
+        [l, r]
     }
 
     /// What the game asks of the stream: its requests (the segments
-    /// queued), whether the front one sounds (its voice in its format: not
-    /// while it waits for the next pass to restart the voice) and its time
-    /// left (`sstream_request_status`: its samples left × 1000 / its rate,
+    /// queued and not yet posted played), whether the front one sounds
+    /// (its voice in its format: not while it waits for the next pass to
+    /// restart the voice) and its time left (`sstream_request_status`: its
+    /// samples left by the library's played count × 1000 / its rate,
     /// truncated), 0 when it doesn't sound.
     fn state(&self) -> StreamState {
         let front = self.queue.front();
         let playing = front.is_some_and(|s| self.format == Some(s.format()));
         let left_ms = match front {
-            Some(s) if playing && s.rate > 0 => ((s.frames as f64 - self.pos).max(0.0) as u64 * 1000 / u64::from(s.rate)) as f32,
+            Some(s) if playing && s.rate > 0 => {
+                let played = self.known.saturating_sub(self.front_start).min(s.frames as u64);
+                ((s.frames as u64 - played) * 1000 / u64::from(s.rate)) as f32
+            }
             _ => 0.0,
         };
         StreamState { queued: front.is_some(), requests: self.queue.len(), playing, left_ms, speaker: front.map(|s| s.speaker) }
@@ -141,6 +195,10 @@ impl Deck {
         self.queue.clear();
         self.pos = 0.0;
         self.format = None;
+        self.known = 0;
+        self.front_start = 0;
+        self.cur = 0;
+        self.cur_start = 0;
     }
 }
 
@@ -1119,30 +1177,52 @@ mod tests {
         Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0, _record: None }
     }
 
+    fn frames(d: &mut Deck, n: usize) {
+        let mut out = vec![0.0; 2 * n];
+        d.render(&mut out);
+    }
+
     /// A line in another format waits for the next service pass after the
-    /// one before it played out (`sstream_service`'s state 2); one in the
-    /// same format follows at once. The voices' clock stands at 0 here, so
-    /// the passes fall at frames 471, 941, 1412, … (one each 512 SPU samples)
+    /// one before it played out (`sstream_service`'s state 2). The voices'
+    /// clock stands at 0 here, so the passes fall at the ends of frames
+    /// 512, 1024, …, each starting a block of the EE's mix: 384 samples at
+    /// 36 kHz, three for each four output frames. The time left is by the
+    /// played count the library learns at each pass.
     #[test]
     fn a_format_change_waits_for_the_next_pass() {
         let mut d = Deck::default();
-        d.queue.extend([seg(441, OUT_RATE), seg(441, OUT_RATE), seg(100, 22_050)]);
-        let mut out = vec![0.0; 2 * 470];
-        d.render(&mut out);
-        // The first waited for the pass at 471.
-        assert_eq!((d.queue.len(), d.pos), (3, 0.0));
-        let mut one = [0.0; 2];
-        d.render(&mut one);
-        assert_eq!(d.pos, 1.0);
-        // Both 44.1 kHz lines back to back: done at frame 471 + 882 − 1.
-        let mut out = vec![0.0; 2 * 881];
-        d.render(&mut out);
-        assert_eq!((d.queue.len(), d.pos), (1, 0.0));
-        // The 22,050 Hz line waits from 1352 to the pass at 1412.
-        let mut out = vec![0.0; 2 * (1411 - 1352)];
-        d.render(&mut out);
-        assert_eq!(d.pos, 0.0);
-        d.render(&mut one);
-        assert_eq!(d.pos, 0.5);
+        d.queue.extend([seg(3600, 36_000), seg(100, 18_000)]);
+        frames(&mut d, 512);
+        assert_eq!((d.queue.len(), d.pos, d.state().left_ms), (2, 0.0, 0.0));
+        // The first block: 384 samples; the library knows none yet.
+        frames(&mut d, 512);
+        assert_eq!((d.pos, d.state().left_ms), (384.0, 100.0));
+        // The next pass posts them, and the resampler's four ahead.
+        frames(&mut d, 4);
+        assert_eq!((d.pos, d.state().left_ms), (387.0, 89.0));
+        // The first line ends with frame 5,312, mid-pass, still the
+        // current request; the 18 kHz line waits for the pass at 5,632.
+        frames(&mut d, 5632 - 1028);
+        assert_eq!((d.queue.len(), d.cur, d.pos), (2, 1, 0.0));
+        assert!(d.state().playing);
+        frames(&mut d, 4);
+        assert_eq!((d.queue.len(), d.pos), (1, 1.5));
+    }
+
+    /// A line mixed to its end stays the current request until the pass
+    /// that posts its last samples played.
+    #[test]
+    fn a_line_ends_with_its_post() {
+        let mut d = Deck::default();
+        d.queue.extend([seg(400, 36_000), seg(400, 36_000)]);
+        frames(&mut d, 512 + 536);
+        // 402 samples mixed: the first line's 400 and two of the second's.
+        assert_eq!((d.cur, d.pos, d.queue.len()), (1, 2.0, 2));
+        // The pass at 1,024 knew 388 of them.
+        assert_eq!(d.state().left_ms, 0.0);
+        frames(&mut d, 1536 - 1048);
+        assert_eq!((d.cur, d.queue.len()), (1, 2));
+        frames(&mut d, 4);
+        assert_eq!((d.cur, d.queue.len()), (0, 1));
     }
 }

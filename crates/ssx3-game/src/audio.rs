@@ -56,8 +56,11 @@ const WORLD_BANKS: [(u8, &str); 7] = [
     (bank::SPUBOARD, "zboardspu.bnk"),
 ];
 
-/// Voices are mixed at this rate (stereo); rodio converts to the device's.
-pub(crate) const OUT_RATE: u32 = 44_100;
+/// Voices are mixed at this rate (stereo), the SPU's own (`snd::SPU_RATE`:
+/// the IOP driver's AutoDMA plays 48 kHz, `docs/code/iop-sound.md`), so
+/// the output's frames are the SPU's samples and a service pass falls on
+/// every 512th; rodio converts to the device's.
+pub(crate) const OUT_RATE: u32 = snd::SPU_RATE;
 
 /// A sound's samples (−1..1, interleaved) and its loop, in frames.
 pub struct Pcm {
@@ -1859,12 +1862,12 @@ mod tests {
         let samples: Vec<i16> = (0..1000).map(|i| (i * 30) as i16).collect();
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), None).unwrap(), 10_000, None);
         // Silent until the first service pass keys it on (512 SPU samples,
-        // 470 frames), then 1000 frames at 22,050 Hz, mixed at 44,100: about
-        // 2000 stereo frames; then silent until the next pass lets it go
-        // (the sixth, at frame 2,823).
-        assert!(!playing && out.len() == 2 * 2822, "{}", out.len());
-        assert!(out[..940].iter().all(|&s| s == 0.0) && out[942..960].iter().any(|&s| s != 0.0));
-        assert!(out[2 * 2480..].iter().all(|&s| s == 0.0));
+        // the output's frames), then 1000 frames at 22,050 Hz, mixed at
+        // 48,000: about 2177 stereo frames; then silent until the next pass
+        // lets it go (the sixth, at frame 3,072).
+        assert!(!playing && out.len() == 2 * 3071, "{}", out.len());
+        assert!(out[..1022].iter().all(|&s| s == 0.0) && out[1024..1040].iter().any(|&s| s != 0.0));
+        assert!(out[2 * 2700..].iter().all(|&s| s == 0.0));
         let (out, playing) = run(Pcm::from_wav(&wav(&samples), Some((100, 900))).unwrap(), 10_000, None);
         assert!(playing && out.len() == 10_000);
         // A stop fades out over 25 of the library's ticks (10 ms each), then
@@ -1876,7 +1879,7 @@ mod tests {
 
     /// The release after a library stop: the voice no longer plays for the
     /// game at once, while the SPU's envelope runs down over 64 samples at
-    /// 48 kHz (about 59 output frames).
+    /// 48 kHz (as many output frames).
     #[test]
     fn a_stop_keys_off_and_releases() {
         let pcm = Arc::new(Pcm::from_wav(&wav(&[16384; 2000]), Some((0, 1000))).unwrap());
@@ -1887,14 +1890,14 @@ mod tests {
         let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
         let mut d = VoiceSource { pcm, ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
         let held = frames(&mut d, 1000);
-        assert!(held[..470].iter().all(|&(l, r)| l == 0.0 && r == 0.0) && held[999].0 > 0.0);
+        assert!(held[..511].iter().all(|&(l, r)| l == 0.0 && r == 0.0) && held[999].0 > 0.0);
         voice.kill();
         // Killed at the next pass: the game sees it gone, the sound fades.
         let mut waited = 0;
         while voice.playing() {
             frames(&mut d, 1);
             waited += 1;
-            assert!(waited <= 471);
+            assert!(waited <= 512);
         }
         let tail: Vec<f32> = std::iter::from_fn(|| d.next().zip(d.next()).map(|(l, _)| l)).collect();
         assert!(!voice.playing());
@@ -1938,9 +1941,9 @@ mod tests {
             ctrl.alive.store(1, Ordering::Relaxed);
             let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
             let mut d = VoiceSource { pcm: pcm.clone(), ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
-            // Keyed on at the first pass (frame 470), the envelope full
+            // Keyed on at the first pass (frame 512), the envelope full
             // three SPU samples on.
-            frames(&mut d, 473);
+            frames(&mut d, 515);
             (voice, d)
         };
         let at = |byte: i32| 0.5 * LEVEL * (byte * 258) as f32 / 32768.0 * (0x7FFF as f32 / 32768.0);
@@ -1961,7 +1964,7 @@ mod tests {
         let out = frames(&mut d, 1000);
         let first_lower = out.iter().position(|&(_, r)| r < out[0].1).unwrap();
         let silent = out.iter().position(|&(_, r)| r == 0.0).unwrap();
-        assert!(first_lower < 470, "{first_lower}");
+        assert!(first_lower < 512, "{first_lower}");
         assert!((100..170).contains(&(silent - first_lower)), "{}", silent - first_lower);
         assert!(out[first_lower + 50].1 > 0.0 && out[first_lower + 50].1 < out[0].1);
     }

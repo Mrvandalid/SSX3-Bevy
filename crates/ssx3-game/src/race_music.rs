@@ -79,57 +79,33 @@ pub struct Deck {
     /// clock (`audio::output_frames`; none before the first).
     format: Option<(u32, usize)>,
     frame: Option<u64>,
+    /// The samples the main voice's decoder has handed its resampler since
+    /// the voice started, by the end of the last service pass, and where
+    /// the front segment starts among them: the library's played count
+    /// (`+0x14` of the request) as `pathx_position` reads it.
+    known: u64,
+    front_start: u64,
+    /// The IOP driver's raise of the EE's mix to 48 kHz.
+    raise: ssx3_audio::eemix::Raise,
 }
 
 impl Deck {
     /// Renders stereo frames at [`OUT_RATE`] (`out` interleaved), moving
-    /// the queue on.
-    ///
-    /// A part in another format than the voice's (the first after a stop
-    /// too: `sstream_service`, `0x3B6D28`, its state 2) waits for the voice
-    /// to drain, the part before it played out, and starts on the
-    /// library's next service pass (93.75 a second on the voices' clock,
-    /// `audio::passes_in`), which restarts the voice in its format: the
-    /// main stream silent until then.
+    /// the queue on: the main stream at the EE mix's 36 kHz
+    /// ([`Deck::mix36`]), raised to the SPU's 48 kHz as the IOP driver
+    /// raises it (`ssx3_audio::eemix::Raise`); the loops' samples at the
+    /// output's rate.
     fn render(&mut self, out: &mut [f32]) {
         for frame in out.chunks_exact_mut(2) {
-            let (mut l, mut r) = (0.0, 0.0);
             let now = self.frame.map_or_else(|| audio::output_frames() + 1, |f| f + 1);
             self.frame = Some(now);
+            // A pass's block of the EE's mix starts after the pass, which
+            // falls at the end of the output's frame before.
+            let mut pass = now > 1 && audio::passes_in(now - 1).0;
+            let mut raise = std::mem::take(&mut self.raise);
+            let [mut l, mut r] = raise.frame(now, || self.mix36(std::mem::take(&mut pass)));
+            self.raise = raise;
             if !self.paused {
-                let waiting = match self.main.front().filter(|s| !s.held) {
-                    Some(seg) if self.format != Some(seg.format()) => {
-                        let pass = audio::passes_in(now).0;
-                        if pass {
-                            self.format = Some(seg.format());
-                        }
-                        !pass
-                    }
-                    _ => false,
-                };
-                if let Some(seg) = self.main.front().filter(|s| !s.held && !waiting) {
-                    let i = self.pos as usize;
-                    let f = (self.pos - i as f64) as f32;
-                    if let Some(p) = &seg.pcm {
-                        let next = |c| if i + 1 < p.frames() { p.at(i + 1, c) } else { self.main.get(1).and_then(|s| s.pcm.as_ref()).map_or(0.0, |q| q.at(0, c)) };
-                        l = (p.at(i, 0) * (1.0 - f) + next(0) * f) * self.gain;
-                        r = (p.at(i, 1) * (1.0 - f) + next(1) * f) * self.gain;
-                    }
-                    self.pos += f64::from(seg.rate) / f64::from(OUT_RATE);
-                    while let Some(seg) = self.main.front() {
-                        if self.pos < seg.frames as f64 || seg.held {
-                            break;
-                        }
-                        self.pos -= seg.frames as f64;
-                        self.main.pop_front();
-                        if self.main.front().is_some_and(|s| s.held) {
-                            self.pos = 0.0;
-                        }
-                    }
-                    if self.fade != 0.0 {
-                        self.gain = (self.gain + self.fade).max(0.0);
-                    }
-                }
                 for s in &mut self.shots {
                     let i = s.pos as usize;
                     l += s.pcm.at(i, 0) * s.gain;
@@ -143,15 +119,94 @@ impl Deck {
         }
     }
 
+    /// One sample of the EE's mix of the main stream's voice (36 kHz),
+    /// `pass` at the first of a service pass's block.
+    ///
+    /// A part in another format than the voice's (the first after a stop
+    /// too: `sstream_service`, `0x3B6D28`, its state 2) waits for the voice
+    /// to drain, the part before it played out, and starts on the
+    /// library's next service pass (93.75 a second on the voices' clock,
+    /// `audio::passes_in`), which restarts the voice in its format: the
+    /// main stream silent until then. The voice steps through its samples
+    /// as its resampler does (`eemix_resample` `0x3CB090`: by its rate ×
+    /// 4096 / 36,000, `voice_apply_rate`, interpolating), and at each pass
+    /// the library learns what its decoder handed over by the one before
+    /// (`sstream_post_played` `0x3C6B60`, run after the mix): the
+    /// resampler's reach and the four it keeps.
+    fn mix36(&mut self, pass: bool) -> [f32; 2] {
+        if self.paused {
+            return [0.0; 2];
+        }
+        let waiting = match self.main.front().filter(|s| !s.held) {
+            Some(seg) if self.format != Some(seg.format()) => {
+                if pass {
+                    self.format = Some(seg.format());
+                    self.known = 0;
+                    self.front_start = 0;
+                    self.pos = 0.0;
+                }
+                !pass
+            }
+            _ => {
+                if pass && self.format.is_some() {
+                    self.known = self.front_start + self.pos as u64 + 4;
+                }
+                false
+            }
+        };
+        let Some(seg) = self.main.front().filter(|s| !s.held && !waiting) else { return [0.0; 2] };
+        let (mut l, mut r) = (0.0, 0.0);
+        let i = self.pos as usize;
+        if let Some(p) = &seg.pcm {
+            let next = |c| if i + 1 < p.frames() { p.at(i + 1, c) } else { self.main.get(1).and_then(|s| s.pcm.as_ref()).map_or(0.0, |q| q.at(0, c)) };
+            l = ssx3_audio::eemix::lerp(p.at(i, 0), next(0), self.pos) * self.gain;
+            r = ssx3_audio::eemix::lerp(p.at(i, 1), next(1), self.pos) * self.gain;
+        }
+        self.pos += ssx3_audio::eemix::step_frames(seg.rate, ssx3_audio::eemix::PITCH);
+        while let Some(seg) = self.main.front() {
+            if self.pos < seg.frames as f64 || seg.held {
+                break;
+            }
+            self.pos -= seg.frames as f64;
+            self.front_start += seg.frames as u64;
+            self.main.pop_front();
+            if self.main.front().is_some_and(|s| s.held) {
+                self.pos = 0.0;
+            }
+        }
+        if self.fade != 0.0 {
+            self.gain = (self.gain + self.fade).max(0.0);
+        }
+        [l, r]
+    }
+
+    /// The main stream stopped (`sstream_stop`): its parts dropped, the
+    /// voice's format cleared.
+    fn clear_main(&mut self) {
+        self.main.clear();
+        self.pos = 0.0;
+        self.format = None;
+        self.known = 0;
+        self.front_start = 0;
+    }
+
+    /// The front part's samples played as the library counts them.
+    fn played(&self) -> f64 {
+        let front = self.main.front().map_or(0, |s| s.frames as u64);
+        self.known.saturating_sub(self.front_start).min(front) as f64
+    }
+
     /// The time left (ms) of everything on the main stream.
     fn time_queued(&self) -> f32 {
-        self.main.iter().enumerate().map(|(k, s)| (s.frames as f64 - if k == 0 { self.pos } else { 0.0 }) as f32 / s.rate as f32 * 1000.0).sum()
+        let played = self.played();
+        self.main.iter().enumerate().map(|(k, s)| (s.frames as f64 - if k == 0 { played } else { 0.0 }) as f32 / s.rate as f32 * 1000.0).sum()
     }
 
     /// The playing segment's elapsed time and time left (ms).
     fn position(&self) -> (f32, f32) {
+        let played = self.played();
         match self.main.front().filter(|s| !s.held) {
-            Some(s) => (self.pos as f32 / s.rate as f32 * 1000.0, (s.frames as f64 - self.pos) as f32 / s.rate as f32 * 1000.0),
+            Some(s) => (played as f32 / s.rate as f32 * 1000.0, (s.frames as f64 - played) as f32 / s.rate as f32 * 1000.0),
             None => (0.0, 0.0),
         }
     }
@@ -486,9 +541,7 @@ impl Platform for Io<'_> {
     }
     fn flush(&mut self, slot: usize) {
         if slot == 0 {
-            self.deck.main.clear();
-            self.deck.pos = 0.0;
-            self.deck.format = None;
+            self.deck.clear_main();
         }
     }
     fn set_volume(&mut self, slot: usize, v: u8) {
@@ -510,9 +563,7 @@ impl Platform for Io<'_> {
 
 impl Output for Io<'_> {
     fn start_song(&mut self, song: usize) {
-        self.deck.main.clear();
-        self.deck.pos = 0.0;
-        self.deck.format = None;
+        self.deck.clear_main();
         self.deck.fade = 0.0;
         self.deck.shots.clear();
         *self.volumes = [127, 127];
@@ -522,9 +573,7 @@ impl Output for Io<'_> {
         *self.files = SongFiles { dir: dir.clone(), map: map.clone(), loops, cache: HashMap::new() };
     }
     fn stop_song(&mut self) {
-        self.deck.main.clear();
-        self.deck.pos = 0.0;
-        self.deck.format = None;
+        self.deck.clear_main();
     }
     fn set_main_volume(&mut self, v: u8) {
         if self.deck.fade == 0.0 {
@@ -532,7 +581,8 @@ impl Output for Io<'_> {
         }
     }
     fn fade_main(&mut self, secs: f32) {
-        self.deck.fade = -self.deck.gain / (secs.max(0.001) * OUT_RATE as f32);
+        // Per sample of the EE's mix, where the main voice is mixed.
+        self.deck.fade = -self.deck.gain / (secs.max(0.001) * ssx3_audio::eemix::MIX_RATE as f32);
     }
     fn set_paused(&mut self, on: bool) {
         self.deck.paused = on;
@@ -1132,25 +1182,33 @@ mod tests {
         d.main.push_back(seg(3200, true));
         d.main.push_back(seg(3200, false));
         assert!((d.time_queued() - 200.0).abs() < 0.01);
-        let mut out = vec![0.0; 2 * 441];
+        let mut out = vec![0.0; 2 * 500];
         d.render(&mut out);
         assert!((d.time_queued() - 200.0).abs() < 0.01, "held: nothing moves");
         assert!(out.iter().all(|&s| s == 0.0));
         d.main[0].held = false;
         // The first part waits for the library's next pass (the voices'
-        // clock stands at 0 here: the first falls at frame 471).
-        let mut wait = vec![0.0; 2 * 29];
+        // clock stands at 0 here: the first falls at the end of frame 512).
+        let mut wait = vec![0.0; 2 * 12];
         d.render(&mut wait);
         assert!((d.time_queued() - 200.0).abs() < 0.01, "before the pass");
-        d.render(&mut out);
-        assert!((d.time_queued() - 190.0).abs() < 0.1, "{}", d.time_queued());
-        // 150 ms more: into the second segment, sounding throughout.
-        let mut out = vec![0.0; 2 * 441 * 15];
+        // A pass's block: 384 samples of the EE's mix, 341.25 of the part's
+        // (58,240 / 65,536 a step), which the library learns at the next
+        // pass with the resampler's four ahead.
+        let mut block = vec![0.0; 2 * 512];
+        d.render(&mut block);
+        assert_eq!(d.pos, 341.25);
+        assert!((d.time_queued() - 200.0).abs() < 0.01, "not posted yet");
+        d.render(&mut block[..8]);
+        assert!((d.time_queued() - (200.0 - 345.0 / 32.0)).abs() < 1e-3, "{}", d.time_queued());
+        // Fifteen blocks more: into the second segment, sounding throughout
+        // as the driver raises it.
+        let mut out = vec![0.0; 2 * 512 * 15];
         d.render(&mut out);
         assert_eq!(d.main.len(), 1);
-        assert!((d.time_queued() - 40.0).abs() < 0.1, "{}", d.time_queued());
-        assert!(out.iter().all(|&s| (s - 1000.0 / 32768.0).abs() < 1e-4));
+        assert!(out.iter().all(|&s| s == 1000.0 / 32768.0));
         let (el, left) = d.position();
-        assert!((el - 60.0).abs() < 0.1 && (left - 40.0).abs() < 0.1, "{el} {left}");
+        assert!((d.time_queued() - 29.25).abs() < 1e-3, "{}", d.time_queued());
+        assert!((el - 70.75).abs() < 1e-3 && (left - 29.25).abs() < 1e-3, "{el} {left}");
     }
 }
