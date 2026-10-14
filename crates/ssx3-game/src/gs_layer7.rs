@@ -51,7 +51,17 @@ impl Plugin for Layer7Plugin {
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
             .add_systems(
                 Core3d,
-                layer7_pass.in_set(Core3dSystems::PostProcess).in_set(Layer7Pass).after(FogPass).before(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Models)),
+                (
+                    layer7_pass::<false>.in_set(Core3dSystems::PostProcess).in_set(Layer7Pass).after(FogPass).before(crate::snow::SnowPass).before(GlowPass).run_if(crate::passes::on(crate::passes::Pass::Models)),
+                    // A mesh whose key is 0 goes with the strips (kind 3),
+                    // after the snow (kind 5).
+                    layer7_pass::<true>
+                        .in_set(Core3dSystems::PostProcess)
+                        .after(crate::snow::SnowPass)
+                        .before(crate::ribbon::RibbonPass)
+                        .before(GlowPass)
+                        .run_if(crate::passes::on(crate::passes::Pass::Models)),
+                ),
             );
     }
 }
@@ -97,11 +107,13 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, pieces: Query<(), With<Layer7
 /// and the texture's mipmap K / 16 ([`crate::gs::ModelParams::lod`]).
 type Layer7Vertex = [f32; 12];
 
-/// This frame's flag-8 meshes as triangles, a run per texture.
+/// This frame's flag-8 meshes as triangles, by texture: each mesh's
+/// texture, its object's origin (the depth key's point, world) and its
+/// vertices.
 #[derive(Resource, Default)]
 struct ExtractedLayer7 {
     vertices: Vec<Layer7Vertex>,
-    runs: Vec<(AssetId<Image>, std::ops::Range<u32>)>,
+    runs: Vec<(AssetId<Image>, Vec3, std::ops::Range<u32>)>,
 }
 
 /// The kind-3 program's light routine (VU pair 279), as `gs_model.wgsl`'s
@@ -119,16 +131,19 @@ fn light(set: &[Vec4; 10], n: Vec3) -> [f32; 4] {
 
 #[allow(clippy::type_complexity)]
 fn extract(
-    pieces: Extract<Query<(&Mesh3d, &MeshMaterial3d<ModelMaterial>, &GlobalTransform, &InheritedVisibility), With<Layer7Piece>>>,
+    pieces: Extract<Query<(&Mesh3d, &MeshMaterial3d<ModelMaterial>, &GlobalTransform, &InheritedVisibility, Option<&crate::gs_sort::SortPoint>), With<Layer7Piece>>>,
     meshes: Extract<Res<Assets<Mesh>>>,
     materials: Extract<Res<Assets<ModelMaterial>>>,
     mut out: ResMut<ExtractedLayer7>,
-    mut by_texture: Local<Vec<(AssetId<Image>, Vec<Layer7Vertex>)>>,
+    mut by_texture: Local<Vec<(AssetId<Image>, Vec<Layer7Vertex>, Vec<(Vec3, u32)>)>>,
 ) {
     out.vertices.clear();
     out.runs.clear();
-    by_texture.iter_mut().for_each(|(_, v)| v.clear());
-    for (mesh, material, transform, visible) in &pieces {
+    by_texture.iter_mut().for_each(|(_, v, m)| {
+        v.clear();
+        m.clear();
+    });
+    for (mesh, material, transform, visible, point) in &pieces {
         let (Some(mesh), Some(material)) = (meshes.get(&mesh.0), materials.get(&material.0)) else { continue };
         if !visible.get() || material.params.off.x != 0 {
             continue;
@@ -167,27 +182,35 @@ fn extract(
             [w.x, w.y, w.z, uv.x, uv.y, rgba[0], rgba[1], rgba[2], rgba[3], clamp[0], clamp[1], p.lod.x + p.lod.z]
         };
         let texture = material.texture.as_ref().map_or(AssetId::default(), Handle::id);
-        let run = match by_texture.iter().position(|(t, _)| *t == texture) {
+        let run = match by_texture.iter().position(|(t, _, _)| *t == texture) {
             Some(k) => k,
             None => {
-                by_texture.push((texture, Vec::new()));
+                by_texture.push((texture, Vec::new(), Vec::new()));
                 by_texture.len() - 1
             }
         };
-        let list = &mut by_texture[run].1;
+        // The depth key's point: the object's origin (`gfx_draw_model`).
+        let origin = match point {
+            Some(&crate::gs_sort::SortPoint::Object(local)) => transform.transform_point(local),
+            _ => transform.translation(),
+        };
+        let (_, list, ends) = &mut by_texture[run];
         match mesh.indices() {
             Some(indices) => list.extend(indices.iter().map(vertex)),
             None => list.extend((0..positions.len()).map(vertex)),
         }
+        ends.push((origin, list.len() as u32));
     }
-    for (texture, vertices) in by_texture.iter() {
-        if vertices.is_empty() {
-            continue;
-        }
-        let start = out.vertices.len() as u32;
+    for (texture, vertices, ends) in by_texture.iter() {
+        let base = out.vertices.len() as u32;
         out.vertices.extend_from_slice(vertices);
-        let end = out.vertices.len() as u32;
-        out.runs.push((*texture, start..end));
+        let mut start = base;
+        for &(origin, end) in ends {
+            if base + end > start {
+                out.runs.push((*texture, origin, start..base + end));
+            }
+            start = base + end;
+        }
     }
 }
 
@@ -278,13 +301,35 @@ fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>,
 /// What the pass reads of a view.
 type Layer7View = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static Layer7PipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>);
 
+/// The flag-8 meshes of this view whose object's depth key (`gfx_draw_model`,
+/// `crate::gs_sort::depth_key`) is 0 (`NEAR`: within 39 cm of the eye, or
+/// behind it), which the draw records' sort puts at key 0 with the strips
+/// (kind 3, by texture) after the snow, or the others, which go before the
+/// snow's and the strips' key-0 records (their buckets' keys above 0).
 #[allow(clippy::too_many_arguments)]
-fn layer7_pass(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
+fn layer7_pass<const NEAR: bool>(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if layer7.vertices.is_empty() {
         return;
     }
-    let at = (view.entity(), 0);
+    let at = (view.entity(), u32::from(NEAR));
     let (extracted, target, depth, id, msaa, camera) = view.into_inner();
+    let eye = extracted.world_from_view.translation();
+    let forward = extracted.world_from_view.forward();
+    let near = |origin: Vec3| crate::gs_sort::depth_key((origin - eye).dot(*forward), false) == 0;
+    // The runs this pass draws, a texture's neighbours joined.
+    let mut runs: Vec<(AssetId<Image>, std::ops::Range<u32>)> = Vec::new();
+    for (texture, origin, range) in &layer7.runs {
+        if near(*origin) != NEAR {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((t, r)) if t == texture && r.end == range.start => r.end = range.end,
+            _ => runs.push((*texture, range.clone())),
+        }
+    }
+    if runs.is_empty() {
+        return;
+    }
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
@@ -292,8 +337,7 @@ fn layer7_pass(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7
     let vertices = kept.write(&device, &queue, at, "layer7_vertices", BufferUsages::VERTEX, &bytes(layer7.vertices.as_flattened()), false);
     let view_group = kept.group(at, "layer7_view", &view_buffer, || device.create_bind_group(Some("layer7_view"), &pipeline_cache.get_bind_group_layout(&layer7_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &layer7_pipeline.texture_layout_msaa } else { &layer7_pipeline.texture_layout });
-    let groups: Vec<_> = layer7
-        .runs
+    let groups: Vec<_> = runs
         .iter()
         .filter_map(|(image, range)| images.get(*image).map(|t| (device.create_bind_group(Some("layer7_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
         .collect();
