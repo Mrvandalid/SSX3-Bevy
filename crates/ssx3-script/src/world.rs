@@ -1310,6 +1310,11 @@ pub struct Runtime {
     /// each call as [`Runtime::rand`] is (`ssx3_ride::scripted::Scripts`,
     /// seeded from the clock by the game).
     pub show: crate::rand::Rand,
+    /// The other locations' runtimes while this one is lent a call (the
+    /// script manager holds every loaded location: a script's call on a
+    /// mission of another location runs it there and then,
+    /// [`Runtime::call_peer`]).
+    pub peers: HashMap<u8, Runtime>,
 }
 
 /// The mode tests' tables (natives 43, 42, 108: `0x4461F8`, `0x4461E8`,
@@ -1488,6 +1493,7 @@ impl Runtime {
             rand: crate::rand::Rand::default(),
             show: crate::rand::Rand::seeded(1),
             missions: None,
+            peers: HashMap::new(),
             mission_rider: mission::MissionRider::default(),
         }
     }
@@ -1696,6 +1702,21 @@ impl Runtime {
         }
     }
 
+    /// `f` run on the runtime of location `l` among the peers, with the
+    /// shared state (the random numbers, the serial, the group, the
+    /// missions) lent to it and the other peers with it; false when it
+    /// isn't there (this one's own, called back from a peer).
+    pub fn call_peer(&mut self, l: u8, f: impl FnOnce(&mut Runtime)) -> bool {
+        let Some(mut other) = self.peers.remove(&l) else { return false };
+        other.peers = std::mem::take(&mut self.peers);
+        (other.rand, other.show, other.serial, other.group, other.missions) = (self.rand, self.show, self.serial, self.group.take(), self.missions.take());
+        f(&mut other);
+        (self.rand, self.show, self.serial, self.group, self.missions) = (other.rand, other.show, other.serial, other.group.take(), other.missions.take());
+        self.peers = std::mem::take(&mut other.peers);
+        self.peers.insert(l, other);
+        true
+    }
+
     /// The riders' tick (`game_tick`) the next activation runs at
     /// ([`Runtime::activate`] counts its own from the first otherwise).
     pub fn set_tick(&mut self, tick: u64) {
@@ -1896,7 +1917,6 @@ impl Runtime {
             }
         }
         self.cooldowns.retain(|_, t| {
-
             *t -= 1;
             *t > 0
         });
@@ -4233,7 +4253,6 @@ mod tests {
         rt.put_object(2, ObjectKind::DeadNode);
         rt.put_object(3, ObjectKind::Debounce);
         rt.debounces.insert(3, Debounce { ticks: 5, end: 0, hide: false, show: false });
-
         let (new, left) = rt.activation_changes(&[Vec3::ZERO]).unwrap();
         assert_eq!((new, left), (vec![0, 1, 2, 3], vec![]));
         let (new, left) = rt.activation_changes(&[Vec3::new(1.0e6, 0.0, 0.0)]).unwrap();

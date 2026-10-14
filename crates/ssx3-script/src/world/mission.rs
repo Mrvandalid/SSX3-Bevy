@@ -655,8 +655,9 @@ impl Runtime {
     /// `wscript_process_control` (`0x30A450`) on a mission of this
     /// location (by id, or the current one for −1): 1 started from the
     /// idle list, 0 ended, 2 its next stage, 0x12 stopped (all from the
-    /// running list). A mission of another location is left to the owner
-    /// ([`Missions::deferred`]).
+    /// running list). A mission of another location is called there and
+    /// then ([`Runtime::call_peer`]), or, from a peer back on the location
+    /// lent the call, left to the owner ([`Missions::deferred`]).
     fn process_control(&mut self, id: i32, kind: i32) {
         let Some(ms) = self.missions.as_ref() else { return };
         let list = if kind == 1 { List::Idle } else { List::Running };
@@ -666,8 +667,10 @@ impl Runtime {
         };
         let Some(k) = k else { return };
         if ms.list[k].location != self.location {
-            let id = ms.list[k].id();
-            if let Some(ms) = self.ms() {
+            let (id, l) = (ms.list[k].id(), ms.list[k].location);
+            if !self.call_peer(l, |rt| rt.mission_control(id, kind))
+                && let Some(ms) = self.ms()
+            {
                 ms.deferred.push((id, kind));
             }
             return;
@@ -690,7 +693,26 @@ impl Runtime {
     /// A call the owner makes on a mission of this location
     /// ([`Missions::deferred`], [`Runtime::process_control`]).
     pub fn mission_control(&mut self, id: u32, kind: i32) {
-        self.process_control(id as i32, kind);
+        if kind == 3 {
+            self.mission_restart(id);
+        } else {
+            self.process_control(id as i32, kind);
+        }
+    }
+
+    /// A mission of this location restarted (`wscript_mission_query`'s
+    /// kind 3, the process's `+0x8C`, `0x306FD8`): ended when running,
+    /// then started.
+    pub fn mission_restart(&mut self, id: u32) {
+        let Some(ms) = self.missions.as_ref() else { return };
+        let Some(k) = ms.find(List::Running, id).or_else(|| ms.find(List::Idle, id)) else { return };
+        if ms.list[k].location != self.location {
+            return;
+        }
+        if ms.list[k].state == RUNNING {
+            self.mission_end(k);
+        }
+        self.mission_start(k);
     }
 
     /// `wscript_mission_query` (`0x30A590`): outside mission mode only
@@ -752,8 +774,13 @@ impl Runtime {
                             self.mission_end(k);
                         }
                         self.mission_start(k);
-                    } else if let Some(ms) = self.ms() {
-                        ms.deferred.push((mid, 3));
+                    } else {
+                        let l = self.missions.as_ref().map_or(self.location, |ms| ms.list[k].location);
+                        if !self.call_peer(l, |rt| rt.mission_restart(mid))
+                            && let Some(ms) = self.ms()
+                        {
+                            ms.deferred.push((mid, 3));
+                        }
                     }
                     if let (Some(ms), Ok(id)) = (self.ms(), u32::try_from(id)) {
                         ms.outputs.push(MissionOutput::MusicEnd(id));

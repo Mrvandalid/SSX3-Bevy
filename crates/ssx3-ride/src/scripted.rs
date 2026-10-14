@@ -241,10 +241,15 @@ impl Scripts {
     }
 
     fn lend<R>(&mut self, location: u8, f: impl FnOnce(&mut ssx3_script::world::Runtime) -> R) -> Option<R> {
-        let rt = self.runtimes.get_mut(&location)?;
+        let mut rt = self.runtimes.remove(&location)?;
+        // The other locations with it, for a call on one of their missions
+        // (`Runtime::call_peer`).
+        rt.peers = std::mem::take(&mut self.runtimes);
         (rt.rand, rt.show, rt.serial, rt.group, rt.missions) = (self.rand, self.show, self.serial, self.group.take(), self.missions.take());
-        let r = f(rt);
+        let r = f(&mut rt);
         (self.rand, self.show, self.serial, self.group, self.missions) = (rt.rand, rt.show, rt.serial, rt.group.take(), rt.missions.take());
+        self.runtimes = std::mem::take(&mut rt.peers);
+        self.runtimes.insert(location, rt);
         // What a mission asked of other locations in the call: the
         // challenges put away, calls on their missions.
         self.after_mission_call();
@@ -482,7 +487,6 @@ impl Scripts {
         for (serial, l, id) in ticks {
             self.lend(l, |rt| rt.tick_object(id, serial));
         }
-
         for &l in &locations {
             self.lend(l, |rt| rt.tick_rest());
         }
