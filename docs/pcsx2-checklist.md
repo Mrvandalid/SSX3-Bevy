@@ -17,6 +17,7 @@ Before a session: PCSX2 with PINE on (slot 28011), the `SSX3-Keyboard` input pro
 | The lightning's enable flag gp+0x1534 (`0x4A3FA4`) | Each tick across a race's finish, the replay that follows and a replay's seek | *Screen and world effects* (the lightning): the steps it turns on and off, which the port puts a step or two apart perhaps |
 | The graphics manager's `+0x6D38` against the race camera's field of view | In a race, as the camera's fov eases (a boost, a big air) | *Screen and world effects* (the spray's level of detail): that the float the port takes is the view's fov |
 | An animated object's instance box (`+0x60`–`+0x74`) and a MultiSplineModifier's first copy's | Over a few seconds while the object moves (a cable car) | *Models' environment maps*: whether anything moves the box the map faces from (else the port's box is the game's) |
+| The graphics manager's (`[gp−0x854]`) word `+0x1068`, and the texture that id names | While "Loading" shows in a race (World Circuit's retry, or a cinematic frozen waiting for the next) | *The HUD*: the loading text's square's texture (no store to `+0x1068` found in the code) |
 | The challenge group's members (natives 37–39) as `scripts_start` numbers them, with the locations linked then | At a World Circuit event's start, from free ride (and from a load straight into the event) | *The challenges and collectibles*: the members' numbering by what is streamed in |
 
 ## 2. Probe columns on the replayable race

@@ -81,8 +81,10 @@ impl LoadText {
     /// at x 620, its top at 445 − its line height × 0.35; then left of it
     /// a white square (`renderer_sprite`, `0x377830`, which takes a centre
     /// and half sizes) centred at (x − 17, 445), 36 high and
-    /// |pulse − 1| × 36 wide, so it seems to turn. The square's layer is
-    /// the graphics manager's `+0x1068`, not followed: taken as the text's.
+    /// |pulse − 1| × 36 wide, so it seems to turn, on the text's layer.
+    /// The game's sprite is textured (UV 0–1): the draw state's texture
+    /// (`+0x10`) set to the graphics manager's `+0x1068`, which no store in
+    /// the code writes (`docs/pcsx2-checklist.md`); drawn here untextured.
     pub fn draw(&self, font: &Metrics, text: &str) -> Vec<Quad> {
         if self.wanted == 0 {
             return Vec::new();

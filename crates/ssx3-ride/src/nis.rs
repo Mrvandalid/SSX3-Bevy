@@ -2016,6 +2016,13 @@ impl Nis {
         self.players[ch].queue.get(k).map_or(28, |e| e.situation.min(28))
     }
 
+    /// `nis_player_frozen` (`0x276FC0`): the player playing (state 3) and
+    /// frozen at its end, the next not loaded (`+0xA8`).
+    pub fn frozen(&self, ch: usize) -> bool {
+        let p = &self.players[ch];
+        p.state == 3 && p.frozen
+    }
+
     /// `0x278F00` (`nis_player_state` `0x2768C0`): the player's state
     /// (`+0xA4`), a loading one's looked at again first
     /// (`nis_player_load_tick`).

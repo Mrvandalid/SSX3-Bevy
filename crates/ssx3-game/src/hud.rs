@@ -1415,6 +1415,17 @@ pub fn tick(
             let transp = r.cine.transp.clone();
             let places = ssx3_ride::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp };
             r.cine.nis.tick(&r.cine.lib, &r.cine.roles, &mut clock.0, pressed[1], &places);
+            // The end of `scriptengine_tick`: while one plays, with the
+            // `hud` state found (a resident from the race's load, so
+            // always), the loading text's bit 1 as the player is frozen
+            // (`nis_player_frozen`).
+            if let Some(ch) = r.cine.nis.playing() {
+                if r.cine.nis.frozen(ch) {
+                    hud.flow.loadtext.show(1);
+                } else {
+                    hud.flow.loadtext.hide(1);
+                }
+            }
             // The cast riders' side of the step (their objects' begin and
             // tick).
             let characters: Vec<usize> = r.race.racers.iter().map(|x| x.board.character).collect();
