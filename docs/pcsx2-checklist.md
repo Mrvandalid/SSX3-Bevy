@@ -39,6 +39,7 @@ Each from the same camera in PCSX2 and the port (`--at`/`--look`, or the race ca
 |---|---|
 | Peak 1, track 8, the start: a patch with sparkles near the camera; the sparkles' screen places | *Sparkles*: the VU1 generator's bit order (the same places mean it matches) |
 | A rider's shadow on a slope, close | *Screen and world effects*: the shadow's texture coordinates (perspective in the port, affine on the GS) and its bilinear sampling |
+| A heavy snowfall (locations 30–48), the camera turned so a large kind-1 flake passes through the eye | *Screen and world effects*: a flake behind the eye or nearer than the near plane drawn over everything (the GS's Z held at the 24-bit top, as PCSX2 does) |
 | The options' 16:9 mode, a busy particle cloud and sparkles at the screen's sides | *Screen and world effects*: whether the particles' 64-pixel cap and the sparkles' clip row take the screen window's scales |
 | The sun and the gate lights half behind a ridge or a rider | *Effects, open points*: the glows' visibility from the depth at the game's 512 × 512 pixels |
 | Snow Jam's Quick Play intro, a few frames of each shot, and an intro whose camera rolls (the big air or half pipe intro, a heli flight) | *The cinematics (NIS)*: the intro as a whole (nothing compared yet), the roll's direction |
@@ -92,7 +93,7 @@ The fifth game-flow round (2026-10-14): the trick messages the riding step posts
 | Models' environment maps | 1 | 0 | 0 | 1 | A target in the GS's values. (The writers of `+0x60` traced: the disc's box stays, ported; the PCSX2 read dropped) |
 | Board trails | 0 | 0 | 0 | 4 | (The fix-up layer's triangles against the depth its earlier ones wrote: ported; the tick's own pose: ported with the riding's pose fix) |
 | Sparkles | 0 | 1 | 0 | 1 | |
-| Screen and world effects | 1 | 4 | 0 | 13 | A flake behind the eye or past the GS's 12.4 range. (The tick's own pose: ported; `+0x884` is the hide before a rider's deletion, no appear delay: d) |
+| Screen and world effects | 0 | 5 | 0 | 14 | (A flake past the GS's 12.4 range or behind the eye: placed in the 12.4 coordinates, ported; its Z there taken as held at the 24-bit top, PCSX2's clamp: b. The tick's own pose: ported; `+0x884` is the hide before a rider's deletion, no appear delay: d) |
 | The plants' sway | 0 | 0 | 1 | 0 | (The frames since boot: no one state stands for them) |
 | Rider blend weights | 0 | 3 | 0 | 0 | (The model's slots hang on where the in-game head and hands come from, a PCSX2 read: b) |
 | Rendering's small sums | 1 | 0 | 0 | 0 | The flag grids among the opaque models by texture (now before the riders' opaque parts by the kind's rank) |

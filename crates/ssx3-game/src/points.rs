@@ -154,5 +154,5 @@ fn points_pass(view: ViewQuery<SnowView>, points: Res<ExtractedPoints>, pipeline
     let at = (view.entity(), 1);
     let view = view.into_inner();
     let vertices = &points.vertices[usize::from(view.6)];
-    crate::snow::sprites_pass("light points", view, vertices, points.texture, &pipeline, &pipeline_cache, &images, (at, &mut kept, &queue), ctx);
+    crate::snow::sprites_pass("light points", view, vertices, [0.0; 4], points.texture, &pipeline, &pipeline_cache, &images, (at, &mut kept, &queue), ctx);
 }

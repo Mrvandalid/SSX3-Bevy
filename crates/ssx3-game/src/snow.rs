@@ -61,6 +61,8 @@ struct Snow {
     query: [WeatherQuery; 2],
     fall: Snowfall,
     flakes: [Vec<SnowFlake>; 2],
+    /// Each view's screen transform (`ssx3_fx::snow::screen_transform`).
+    frames: [[f32; 4]; 2],
 }
 
 /// A flake to draw: its centre (Bevy metres), half its side (metres), its
@@ -84,7 +86,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, setup: Option<Res<crate
     }
     // The boxes' seeds are `rand_clock`'s; a second set with two players.
     let players = setup.as_deref().map_or(1, |s| crate::views::players(&args, s));
-    commands.insert_race_resource(Snow { query: [WeatherQuery::default(); 2], fall: Snowfall::new(players, || clock.draw()), flakes: [Vec::new(), Vec::new()] });
+    commands.insert_race_resource(Snow { query: [WeatherQuery::default(); 2], fall: Snowfall::new(players, || clock.draw()), flakes: [Vec::new(), Vec::new()], frames: [[0.0; 4]; 2] });
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let Some((k, img)) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().enumerate().find(|(_, i)| i.short_name == "sfal") else { return };
@@ -134,11 +136,20 @@ fn game(v: Vec3) -> Vec3 {
 /// `snowfall_draw` (`0x2E5D30`), per view drawn: the view's boxes follow its
 /// camera's movement and lay out their flakes around its eye.
 #[allow(clippy::type_complexity)]
-fn lay_out(cameras: Query<(&GlobalTransform, &Projection, &Camera, Has<crate::views::SecondView>), Or<(crate::views::MainView, With<crate::views::SecondView>)>>, snow: Option<ResMut<Snow>>) {
+fn lay_out(
+    cameras: Query<(&GlobalTransform, &Projection, &Camera, Has<crate::views::SecondView>), Or<(crate::views::MainView, With<crate::views::SecondView>)>>,
+    screen: Option<Res<crate::screen::Screen>>,
+    snow: Option<ResMut<Snow>>,
+) {
     let Some(mut snow) = snow else { return };
     let snow = &mut *snow;
     for f in &mut snow.flakes {
         f.clear();
+    }
+    let views = if cameras.iter().any(|(.., c, second)| second && c.is_active) { 2 } else { 1 };
+    let (top, height) = screen.map_or((0.0, 1.0), |s| (s.window.top, s.window.height));
+    for (v, frame) in snow.frames.iter_mut().enumerate() {
+        *frame = ssx3_fx::snow::screen_transform(views, v, top, height);
     }
     let mut first = true;
     for (camera, projection, c, second) in &cameras {
@@ -174,14 +185,17 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, snow: Option<Res<Snow>>) {
 }
 
 /// A sprite corner: the flake's centre, the corner (±1, ±1), its (u, v),
-/// its colour (R, G, B, A as the GS's bytes), half its side and whether it
-/// is clipped by its centre.
+/// its colour (R, G, B, A as the GS's bytes), half its side and its kind:
+/// 0 a sprite placed in the GPU's floats (`crate::points`), 1 a flake of
+/// kind 0 (clipped by its centre), 2 one of kind 1 (not clipped), both
+/// placed in the GS's 12.4 coordinates.
 pub(crate) type SnowVertex = [f32; 13];
 
 #[derive(Resource, Default)]
 struct ExtractedSnow {
     /// Each view's.
     vertices: [Vec<SnowVertex>; 2],
+    frames: [[f32; 4]; 2],
     texture: Option<AssetId<Image>>,
 }
 
@@ -191,13 +205,15 @@ fn extract(snow: Extract<Option<Res<Snow>>>, art: Extract<Option<Res<SnowArt>>>,
     }
     out.texture = art.as_ref().map(|a| a.0.id());
     let Some(snow) = snow.as_ref() else { return };
+    out.frames = snow.frames;
     for (out, flakes) in out.vertices.iter_mut().zip(&snow.flakes) {
     for f in flakes {
         let p = f.centre;
         let [r, g, b, a] = f.rgba.map(f32::from);
         // From the corner right and up with (0, 0) to the one left and down
         // with (1, 1), as the routine's sprite.
-        let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, r, g, b, a, f.half, f32::from(u8::from(f.clipped))];
+        let kind = if f.clipped { 1.0 } else { 2.0 };
+        let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, r, g, b, a, f.half, kind];
         let (a0, a1, b0, b1) = (v(1.0, 1.0, 0.0, 0.0), v(-1.0, 1.0, 1.0, 0.0), v(1.0, -1.0, 0.0, 1.0), v(-1.0, -1.0, 1.0, 1.0));
         out.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
     }
@@ -219,7 +235,7 @@ pub(crate) struct SnowPipeline {
 fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
     let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), depth));
     commands.insert_resource(SnowPipeline {
-        view_layout: BindGroupLayoutDescriptor::new("snow_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(80).unwrap())))),
+        view_layout: BindGroupLayoutDescriptor::new("snow_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(96).unwrap())))),
         texture_layout: BindGroupLayoutDescriptor::new("snow_texture_layout", &textures(texture_depth_2d())),
         texture_layout_msaa: BindGroupLayoutDescriptor::new("snow_texture_layout_msaa", &textures(texture_depth_2d_multisampled())),
         shader: load_embedded_asset!(asset_server.as_ref(), "snow.wgsl"),
@@ -296,17 +312,21 @@ fn snow_pass(view: ViewQuery<SnowView>, snow: Res<ExtractedSnow>, snow_pipeline:
     let at = (view.entity(), 0);
     let second = view.into_inner();
     let vertices = &snow.vertices[usize::from(second.6)];
-    sprites_pass("snowfall", second, vertices, snow.texture, &snow_pipeline, &pipeline_cache, &images, (at, &mut kept, &queue), ctx);
+    let frame = snow.frames[usize::from(second.6)];
+    sprites_pass("snowfall", second, vertices, frame, snow.texture, &snow_pipeline, &pipeline_cache, &images, (at, &mut kept, &queue), ctx);
 }
 
 /// Draws `vertices` (sprites facing the screen, as the snow's) with
 /// `texture` into a view's frame, testing its depth GREATER and blending
-/// (Cs − Cd) × As + Cd (`crate::points` shares it); nothing to draw, no pass.
+/// (Cs − Cd) × As + Cd (`crate::points` shares it), the snow's placed through
+/// the view's screen transform `frame` (`ssx3_fx::snow::screen_transform`);
+/// nothing to draw, no pass.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sprites_pass(
     label: &'static str,
     (extracted, target, depth, id, msaa, camera, _): (&ExtractedView, &ViewTarget, &ViewDepthTexture, &SnowPipelineId, &Msaa, Option<&bevy::render::camera::ExtractedCamera>, bool),
     vertices: &[SnowVertex],
+    frame: [f32; 4],
     texture: Option<AssetId<Image>>,
     snow_pipeline: &SnowPipeline,
     pipeline_cache: &PipelineCache,
@@ -324,6 +344,7 @@ pub(crate) fn sprites_pass(
     let p = extracted.clip_from_view;
     let mut uniform = clip_from_world.to_cols_array().to_vec();
     uniform.extend_from_slice(&[p.x_axis.x, p.y_axis.y, 0.0, 0.0]);
+    uniform.extend_from_slice(&frame);
     let device = ctx.render_device().clone();
     let view_buffer = kept.write(&device, queue, at, "snow_view", BufferUsages::UNIFORM, &bytes(&uniform), true);
     let buffer = kept.write(&device, queue, at, "snow_vertices", BufferUsages::VERTEX, &bytes(vertices.as_flattened()), false);

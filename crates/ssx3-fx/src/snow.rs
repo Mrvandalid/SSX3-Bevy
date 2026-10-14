@@ -315,6 +315,24 @@ impl View {
     }
 }
 
+/// The view's screen transform as the snow's routine applies it (VU 0 its
+/// scale, VU 1 its offset, from `0x364798`'s kind 5): half the view's width
+/// and height in the 512 × 512 frame (y down: the scale's y negative) and
+/// its centre in the GS's coordinates (the frame's pixel 0 at 2048 − 256),
+/// for view `index` of `views` side by side, its rows from `top` for
+/// `height` of the frame (the screen window's shares, `0x3765B0`).
+///
+/// Each corner is then centre × Q × scale + offset ± (the clip matrix's x
+/// and y scales × the half-size × scale) × Q, with Q = 1 / w, and goes to
+/// the GS through `FTOI4` (12.4 fixed point, saturating) of which the XYZ2
+/// register keeps the low 16 bits: a corner past 4096 pixels wraps, and a
+/// flake behind the eye (w < 0) comes out mirrored (`snow.wgsl`).
+pub fn screen_transform(views: usize, index: usize, top: f32, height: f32) -> [f32; 4] {
+    let width = 512.0 / views.max(1) as f32;
+    let (hw, hh) = (width * 0.5, 512.0 * height * 0.5);
+    [hw, -hh, 1792.0 + width * index as f32 + hw, 1792.0 + 512.0 * top + hh]
+}
+
 /// A flake as the GS gets it: a sprite facing the screen, `sfal` (texture 8,
 /// (0, 0) at its corner right and up, (1, 1) left and down), MODULATEd by
 /// its colour, blended (Cs − Cd) × As + Cd, depth-tested GREATER without
@@ -433,6 +451,14 @@ mod tests {
     }
 
     const VIEW: View = View { forward: Vec3::X, near: 30.0, far: 30000.0 };
+
+    #[test]
+    fn the_screen_transform_centres_one_view_at_2048() {
+        assert_eq!(screen_transform(1, 0, 0.0, 1.0), [256.0, -256.0, 2048.0, 2048.0]);
+        // The letterbox's band keeps the centre.
+        assert_eq!(screen_transform(1, 0, 0.125, 0.75), [256.0, -192.0, 2048.0, 2048.0]);
+        assert_eq!(screen_transform(2, 1, 0.0, 1.0), [128.0, -256.0, 2176.0, 2048.0]);
+    }
 
     #[test]
     fn no_record_resets_the_weather() {
