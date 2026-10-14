@@ -140,6 +140,12 @@ struct VoiceCtrl {
     kill: AtomicBool,
     /// The regions' voices still sounding.
     alive: AtomicU32,
+    /// A voice without a position the voice manager keeps mixed
+    /// ([`Audio::play_unplaced`]): its category (−1 none), the category's
+    /// sub-index and the callback's volume.
+    mix_cat: AtomicI32,
+    mix_sub: AtomicI32,
+    mix_volume: AtomicI32,
 }
 
 impl Default for VoiceCtrl {
@@ -158,6 +164,9 @@ impl Default for VoiceCtrl {
             release: AtomicBool::new(false),
             kill: AtomicBool::new(false),
             alive: AtomicU32::new(0),
+            mix_cat: AtomicI32::new(-1),
+            mix_sub: AtomicI32::new(0),
+            mix_volume: AtomicI32::new(0),
         }
     }
 }
@@ -1134,6 +1143,26 @@ impl Audio<'_, '_> {
         voice.playing().then_some(voice)
     }
 
+    /// [`Audio::play`] for a voice without a position, in a category (and
+    /// its sub-index: category 4's character slot, −1 none) at a volume: the voice
+    /// manager sends it the volume × the category's scalar each audio
+    /// frame as it sends a placed voice its 3D update
+    /// ([`VoiceRecords::send_unplaced`]; `0x2AB4C8` → `voice_tick`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_unplaced(&mut self, bank: u8, slot: usize, mixer: &Mixer, category: usize, sub: i32, volume: i32, pitch: f32) -> Option<Voice> {
+        let v = self.play(bank, slot, mixer.voice_for(category, sub), volume, 0.0, pitch)?;
+        v.0.mix_cat.store(category as i32, Ordering::Relaxed);
+        v.0.mix_sub.store(sub, Ordering::Relaxed);
+        v.0.mix_volume.store(volume, Ordering::Relaxed);
+        Some(v)
+    }
+
+    /// The voice manager's sends to its voices without a position, in an
+    /// audio frame with time ([`VoiceRecords::send_unplaced`]).
+    pub fn send_unplaced(&mut self, mixer: &Mixer) {
+        self.records.send_unplaced(mixer);
+    }
+
     /// Whether a bank is loaded.
     pub fn has_bank(&self, bank: u8) -> bool {
         self.sounds.has_bank(bank)
@@ -1169,6 +1198,21 @@ impl VoiceRecords {
         for v in self.live().filter(|v| !v.0.stop.load(Ordering::Relaxed)) {
             v.send_pitch(0);
             v.send_level(0);
+        }
+    }
+
+    /// The voice manager's tick for the voices without a position (in an
+    /// audio frame with time, `voice_tick` `0x2AB3D8`): each not ended and
+    /// not stopping (`+0x54`) sent its volume × its category's scalar
+    /// past the hysteresis (`0x2ABC88`), as the mix stands now.
+    fn send_unplaced(&mut self, mixer: &Mixer) {
+        for v in self.live().filter(|v| !v.0.stop.load(Ordering::Relaxed)) {
+            let cat = v.0.mix_cat.load(Ordering::Relaxed);
+            if cat >= 0 {
+                let gain = mixer.voice_for(cat as usize, v.0.mix_sub.load(Ordering::Relaxed));
+                v.0.master.store(i32::from(gain.master), Ordering::Relaxed);
+                v.send_level(gain.level(v.0.mix_volume.load(Ordering::Relaxed)));
+            }
         }
     }
 
@@ -1478,7 +1522,7 @@ fn fe_sounds(fe: Option<ResMut<crate::frontend::Fe>>, mut audio: Audio, mixer: R
     for id in fe.fe.take_sounds() {
         let n = if id == 0xF { Some(0xF) } else { fe_ui_sound(id) };
         if let Some(slot) = n.and_then(fe_sound_slot) {
-            audio.play(bank::MAIN, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+            audio.play_unplaced(bank::MAIN, slot, &mixer, ssx3_audio::mix::cat::EFFECTS, 0, 127, 1.0);
         }
     }
 }
@@ -1486,7 +1530,7 @@ fn fe_sounds(fe: Option<ResMut<crate::frontend::Fe>>, mut audio: Audio, mixer: R
 /// Plays the overlays' UI sounds this tick asked for.
 pub fn play_ui_sounds(audio: &mut Audio, mixer: &Mixer, ids: impl IntoIterator<Item = u32>) {
     for slot in ids.into_iter().filter_map(ov_ui_sound) {
-        audio.play(bank::MAIN, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+        audio.play_unplaced(bank::MAIN, slot, mixer, ssx3_audio::mix::cat::EFFECTS, 0, 127, 1.0);
     }
 }
 
@@ -1509,7 +1553,7 @@ pub(crate) fn pause_sound(frame: &mut AudioFrame, timers: &mut SoundTimers, audi
     frame.paused = true;
     frame.change = Some(PauseChange::Pause);
     let (b, slot) = pause_click();
-    audio.play(b, slot, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+    audio.play_unplaced(b, slot, mixer, ssx3_audio::mix::cat::EFFECTS, 0, 127, 1.0);
 }
 
 /// `voices_pause_all` (`0x29CB50`, the NIS video player's play,

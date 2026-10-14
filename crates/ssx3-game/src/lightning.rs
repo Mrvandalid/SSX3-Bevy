@@ -106,7 +106,7 @@ fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: 
         if let Some(v) = s.thunder.take() {
             v.stop();
         }
-        s.thunder = audio.play(crate::audio::bank::LOCATION, 16, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+        s.thunder = audio.play_unplaced(crate::audio::bank::LOCATION, 16, &mixer, ssx3_audio::mix::cat::EFFECTS, 0, 127, 1.0);
     }
 }
 

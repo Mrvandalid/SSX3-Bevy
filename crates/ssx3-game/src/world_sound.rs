@@ -225,7 +225,7 @@ impl WorldSounds {
     /// slot 0 at the default volume, mix 5, no place; the loop on either way.
     fn zone_start(&mut self, audio: &mut Audio, mixer: &Mixer) {
         if self.banks[1] {
-            self.zone_voice = audio.play(crate::audio::bank::LOCATION + 1, 0, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+            self.zone_voice = audio.play_unplaced(crate::audio::bank::LOCATION + 1, 0, mixer, ssx3_audio::mix::cat::EFFECTS, 0, 127, 1.0);
         }
         self.zone_on = true;
     }
@@ -691,6 +691,9 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     }
     let listener_of = |v: usize| &listeners[v.min(listeners.len() - 1)];
     if let Some(dt) = voices_dt {
+        // The voices without a position (the zone loop, the thunder, the
+        // cue lists' and the one-shots'): the volume × the category's scalar.
+        audio.send_unplaced(&mixer);
         ws.voices.retain(|_, p| {
             if !p.voice.playing() {
                 return false;

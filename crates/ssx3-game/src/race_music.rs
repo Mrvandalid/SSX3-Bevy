@@ -1001,7 +1001,7 @@ pub(crate) fn flow_tick(
             MusicCall::ChallengeFail { fe_sound } => {
                 if music.challenge_fail() {
                     if fe_sound {
-                        audio.play(audio::bank::MAIN, 18, mixer.voice(ssx3_audio::mix::cat::EFFECTS), 127, 0.0, 1.0);
+                        audio.play_unplaced(audio::bank::MAIN, 18, &mixer, ssx3_audio::mix::cat::EFFECTS, 0, 127, 1.0);
                     }
                     sounds.departure_stops();
                 }
@@ -1079,8 +1079,7 @@ pub(crate) fn flow_tick(
 /// The riding one-shots whose timers ran out, played (mix 9, no position).
 fn play_due(audio: &mut Audio, mixer: &Mixer, due: Vec<SoundCall>) {
     for c in due {
-        let gain = mixer.voice(usize::from(c.category));
-        audio.play(c.bank, usize::from(c.slot), gain, c.volume, 0.0, c.pitch as f32 / 4096.0);
+        audio.play_unplaced(c.bank, usize::from(c.slot), mixer, usize::from(c.category), -1, c.volume, c.pitch as f32 / 4096.0);
     }
 }
 

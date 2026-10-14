@@ -1470,7 +1470,7 @@ pub fn tick(
                     // A cue list's sound on its script's bank (`cues_keys`:
                     // the mix's category 4, no place).
                     ssx3_ride::nis::Output::CueSound { voice, script, slot, volume } => {
-                        let started = r.cine.sound_banks.get(&script).and_then(|&bank| audio.play(bank, slot as usize, mixer.voice(ssx3_audio::mix::cat::CHARACTER), volume, 0.0, 1.0));
+                        let started = r.cine.sound_banks.get(&script).and_then(|&bank| audio.play_unplaced(bank, slot as usize, &mixer, ssx3_audio::mix::cat::CHARACTER, -1, volume, 1.0));
                         if let Some(v) = r.cine.cue_voices.get_mut(voice) {
                             *v = started;
                         }
@@ -1574,7 +1574,7 @@ pub fn tick(
                 // with the challenge's cue sent) and the announcer's
                 // `arcade_level_line(1)` (`crate::speech`).
                 MissionOutput::SoundSuccess => {
-                    audio.play(crate::audio::bank::MAIN, 109, mixer.voice(ssx3_audio::mix::cat::ARCADE), 127, 0.0, 1.0);
+                    audio.play_unplaced(crate::audio::bank::MAIN, 109, &mixer, ssx3_audio::mix::cat::ARCADE, 0, 127, 1.0);
                     if let Some(m) = music.as_deref_mut() {
                         m.calls.push(crate::race_music::MusicCall::MissionSuccess);
                         m.mission_line = true;
