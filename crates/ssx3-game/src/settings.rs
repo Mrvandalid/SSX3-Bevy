@@ -243,6 +243,7 @@ impl Settings {
                 let value = |o: &ssx3_mods::ModOption| match o.kind {
                     OptionKind::Text { .. } => quote(self.mod_options.text(m, o.key)),
                     OptionKind::Switch => (self.mod_options.get(m, o.key) != 0.0).to_string(),
+                    OptionKind::Named(_) => quote(&o.text(self.mod_options.get(m, o.key))),
                     _ => self.mod_options.get(m, o.key).to_string(),
                 };
                 let lines: String = m.options().iter().map(|o| format!("# {} ({})\n{} = {}\n", o.about, option_values(o.kind, o.unit), o.key, value(o))).collect();
@@ -363,6 +364,8 @@ fn parse_options(t: &toml::Table, options: &mut Options, warn: &mut Vec<String>)
                 (None, _) => Err("unknown option".to_string()),
                 (Some(OptionKind::Text { .. }), toml::Value::String(t)) => options.set_text(m, key, t),
                 (Some(OptionKind::Text { .. }), _) => Err("expected a text".to_string()),
+                (Some(OptionKind::Named(_)), toml::Value::String(t)) => options.set_named(m, key, t),
+                (Some(OptionKind::Named(names)), _) => Err(format!("expected one of {}", names.join(", "))),
                 (Some(OptionKind::Switch), toml::Value::Boolean(b)) => options.set(m, key, if *b { 1.0 } else { 0.0 }),
                 (Some(_), toml::Value::Float(f)) => options.set(m, key, *f as f32),
                 (Some(_), toml::Value::Integer(i)) => options.set(m, key, *i as f32),
@@ -380,6 +383,7 @@ fn option_values(kind: OptionKind, unit: &str) -> String {
     let unit = if unit == "x" { "" } else { unit };
     match kind {
         OptionKind::Choice(list) => list.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(", "),
+        OptionKind::Named(names) => names.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", "),
         OptionKind::Range { min, max, .. } => format!("{min}-{max} {unit}"),
         OptionKind::Switch => "true or false".into(),
         OptionKind::Text { default } => format!("a text; {default:?} if not given"),

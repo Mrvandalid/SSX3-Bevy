@@ -30,6 +30,14 @@
 //! across it; a neighbour left out (none found, a clamped texture, a
 //! mapping that doesn't fit the options, or not snow with `snow_only`)
 //! gives its weight to the patch's own texture.
+//!
+//! **Marked snow** ([`Look::Marked`]: snow with markings, the kickers'
+//! orange arrows) takes part as the option `marked` says ([`Marked`]):
+//! not at all (`hard`), texel by texel (`masked`: a neighbour's coloured
+//! texel gives its weight to the patch's own, and a marked patch's own
+//! coloured texels keep their full weight), or through a copy with its
+//! marks filled in from the snow around them ([`inpaint`]) where it fades
+//! into a neighbour (`cleaned`, with `masked`'s rule for its own marks).
 
 use std::collections::HashMap;
 
@@ -39,7 +47,7 @@ use crate::{Mod, ModOption, OptionKind, Options};
 
 /// The mod's options: the band's width, which pairs fade, and how the
 /// neighbour's texture is mapped.
-pub const OPTIONS: [ModOption; 4] = [
+pub const OPTIONS: [ModOption; 5] = [
     ModOption {
         key: "width",
         label: "Fade width",
@@ -51,7 +59,7 @@ pub const OPTIONS: [ModOption; 4] = [
     ModOption {
         key: "snow_only",
         label: "Snow only",
-        about: "Only snow fades into snow; rock, ice, wood and markings keep their hard edges.",
+        about: "Only snow fades into snow; rock, ice and wood keep their hard edges (snow with markings: as Marked snow says).",
         unit: "",
         kind: OptionKind::Switch,
         default: 1.0,
@@ -72,7 +80,30 @@ pub const OPTIONS: [ModOption; 4] = [
         kind: OptionKind::Switch,
         default: 0.0,
     },
+    ModOption {
+        key: "marked",
+        label: "Marked snow",
+        about: "Snow with markings (the kickers' arrows): hard keeps its edges; masked fades it but never its marks, which stay whole; cleaned fades in a copy with the marks filled with snow, its own marks whole.",
+        unit: "",
+        kind: OptionKind::Named(&["hard", "masked", "cleaned"]),
+        default: 2.0,
+    },
 ];
+
+/// How snow with markings ([`Look::Marked`]) takes part (the option
+/// `marked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marked {
+    /// Its edges stay hard: it neither fades nor is faded into.
+    Hard,
+    /// It fades as snow does, but texel by texel: a neighbour's coloured
+    /// texel ([`coloured`]) gives its weight to the patch's own, and a
+    /// marked patch's own coloured texels keep their full weight.
+    Masked,
+    /// Faded into a neighbour, its cleaned copy ([`inpaint`]) stands for
+    /// it; its own coloured texels keep their full weight, as with `Masked`.
+    Cleaned,
+}
 
 /// The mod's settings for a run.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,13 +117,20 @@ pub struct SoftSeams {
     pub neighbour_mapping: bool,
     /// Only neighbours whose mapping agrees ([`Fit::Same`]) fade.
     pub matching_only: bool,
+    /// How snow with markings takes part.
+    pub marked: Marked,
 }
 
 impl SoftSeams {
     /// The run's settings, from its options.
     pub fn of(options: &Options) -> SoftSeams {
         let on = |key| options.get(Mod::SoftSeams, key) != 0.0;
-        SoftSeams { width: options.get(Mod::SoftSeams, "width") / 100.0, snow_only: on("snow_only"), neighbour_mapping: on("neighbour_mapping"), matching_only: on("matching_only") }
+        let marked = match options.get(Mod::SoftSeams, "marked") as u32 {
+            0 => Marked::Hard,
+            1 => Marked::Masked,
+            _ => Marked::Cleaned,
+        };
+        SoftSeams { width: options.get(Mod::SoftSeams, "width") / 100.0, snow_only: on("snow_only"), neighbour_mapping: on("neighbour_mapping"), matching_only: on("matching_only"), marked }
     }
 }
 
@@ -342,8 +380,20 @@ impl Around {
 /// then the eight neighbours' layers, two u16 to a word (edges, then
 /// corners; [`NONE`] where the patch's own texture stands), then the eight
 /// neighbours' carried mappings ([`carry`], 8 floats' bits each: the UVs at
-/// the patch's corners P00, P10, P01, P11; zeros where unused).
-pub const WORDS: usize = 8 + 8 * 8;
+/// the patch's corners P00, P10, P01, P11; zeros where unused), then the
+/// marks' word ([`OWN_MARKS`], [`MASK`]).
+pub const WORDS: usize = 8 + 8 * 8 + 1;
+
+/// In the marks' word: the patch's own marks keep their full weight (a
+/// marked patch, `marked` masked or cleaned); its texels with a spread
+/// above the word's bits 16..24 ([`mark_spread`]) are its marks.
+pub const OWN_MARKS: u32 = 1;
+
+/// In the marks' word, shifted by the neighbour's slot (0..8): that
+/// neighbour's marks give their weight to the patch's own (a marked
+/// neighbour, `marked` masked; its texels with a spread above its layer's
+/// [`mark_spread`], which the game keeps with the layer).
+pub const MASK: u32 = 1 << 8;
 
 /// The layer of a neighbour left out.
 pub const NONE: u16 = 0xFFFF;
@@ -359,8 +409,13 @@ pub const HEADER: usize = 4;
 pub trait Looks {
     /// The texture's layer among the arrays the shader samples, if it has one.
     fn layer(&self, texture: i16) -> Option<u16>;
-    /// Whether the texture is snow ([`is_snow`]).
-    fn snow(&self, texture: i16) -> bool;
+    /// What the texture is ([`look`]).
+    fn look(&self, texture: i16) -> Look;
+    /// The layer of the texture's cleaned copy ([`inpaint`]), if it has one
+    /// (a marked texture's).
+    fn cleaned(&self, texture: i16) -> Option<u16>;
+    /// A marked texture's [`mark_spread`].
+    fn mark_spread(&self, texture: i16) -> u8;
 }
 
 /// Whether a patch's texture is clamped (CLAMP_1, header flags 0x08, 0x10):
@@ -393,7 +448,7 @@ pub fn table(patches: &[&Patch], around: &[Around], looks: &impl Looks, s: SoftS
         for (word, x) in w.iter_mut().zip(p.lightmap_rect) {
             *word = x.to_bits();
         }
-        let usable = |n: Option<Neighbour>| -> Option<(u16, Uvs)> {
+        let usable = |n: Option<Neighbour>| -> Option<(u16, Uvs, bool)> {
             let n = n?;
             let q = patches[n.patch as usize];
             // The patch's own UVs stand for the neighbour's where the corners
@@ -401,17 +456,28 @@ pub fn table(patches: &[&Patch], around: &[Around], looks: &impl Looks, s: SoftS
             // carried (a corner collapsed to a point).
             let own = n.continuous.then_some(p.uvs);
             let mapped = if s.neighbour_mapping { n.carried.or(own) } else { own };
-            let fades = p.lightmap_rect[2] > 0.0 && p.lightmap_rect[3] > 0.0 && p.texture >= 0 && q.texture >= 0 && q.texture != p.texture && !clamped(p) && !clamped(q) && (!s.matching_only || n.fit == Fit::Same) && (!s.snow_only || (looks.snow(p.texture) && looks.snow(q.texture)));
-            Some((looks.layer(q.texture)?, mapped?)).filter(|_| fades)
+            let (lp, lq) = (looks.look(p.texture), looks.look(q.texture));
+            // Snow with markings: as snow unless `hard` (then as any other
+            // texture, which fades only without `snow_only`).
+            let snowy = |l: Look| l == Look::Snow || (l == Look::Marked && s.marked != Marked::Hard);
+            let fades = p.lightmap_rect[2] > 0.0 && p.lightmap_rect[3] > 0.0 && p.texture >= 0 && q.texture >= 0 && q.texture != p.texture && !clamped(p) && !clamped(q) && (!s.matching_only || n.fit == Fit::Same) && (!s.snow_only || (snowy(lp) && snowy(lq)));
+            let cleaned = if lq == Look::Marked && s.marked == Marked::Cleaned { looks.cleaned(q.texture) } else { None };
+            let layer = cleaned.or_else(|| looks.layer(q.texture))?;
+            // Masked where it is the marked texture itself that fades in
+            // (not with `hard`: the mod as before).
+            let mask = lq == Look::Marked && s.marked != Marked::Hard && cleaned.is_none();
+            Some((layer, mapped?, mask)).filter(|_| fades)
         };
         let a = around[i];
-        let slots: Vec<Option<(u16, Uvs)>> = a.edges.iter().chain(&a.corners).map(|&n| usable(n)).collect();
-        let layer = |k: usize| u32::from(slots[k].map_or(NONE, |(l, _)| l));
+        let slots: Vec<Option<(u16, Uvs, bool)>> = a.edges.iter().chain(&a.corners).map(|&n| usable(n)).collect();
+        let layer = |k: usize| u32::from(slots[k].map_or(NONE, |(l, _, _)| l));
         for k in 0..4 {
             w[4 + k] = layer(2 * k) | layer(2 * k + 1) << 16;
         }
+        let own = s.marked != Marked::Hard && p.texture >= 0 && looks.look(p.texture) == Look::Marked && slots.iter().any(Option::is_some);
+        w[WORDS - 1] = if own { OWN_MARKS | u32::from(looks.mark_spread(p.texture)) << 16 } else { 0 } | slots.iter().enumerate().map(|(k, slot)| if slot.is_some_and(|(_, _, m)| m) { MASK << k } else { 0 }).fold(0, |a, b| a | b);
         for (k, slot) in slots.iter().enumerate() {
-            if let (Some((_, uvs)), true) = (slot, s.neighbour_mapping) {
+            if let (Some((_, uvs, _)), true) = (slot, s.neighbour_mapping) {
                 for (word, x) in w[8 + 8 * k..16 + 8 * k].iter_mut().zip(uvs.as_flattened()) {
                     *word = x.to_bits();
                 }
@@ -438,32 +504,164 @@ pub fn wanted(patches: &[&Patch], around: &[Around]) -> std::collections::BTreeS
     out
 }
 
-/// Whether a texture is snow, from its first level's RGBA (the GS's raw
-/// values): bright and nearly grey. Its mean colour's lowest channel at
+/// What a texture is, for `snow_only` and `marked` ([`look`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Snow: bright and nearly grey, with no marks.
+    Snow,
+    /// Snow with markings: snow's mean colour, but more than 0.5% of its
+    /// texels coloured (the kickers' orange arrows).
+    Marked,
+    /// Anything else: rock, ice, wood, fences.
+    Other,
+}
+
+/// Whether a texel (RGBA, the GS's raw values) is coloured: its colour
+/// channels more than 40 apart.
+pub fn coloured(px: &[u8]) -> bool {
+    spread(px) > 40
+}
+
+/// A texel's colour channels' spread (the highest less the lowest).
+pub fn spread(px: &[u8]) -> u8 {
+    let (lo, hi) = (px[..3].iter().min().copied().unwrap_or(0), px[..3].iter().max().copied().unwrap_or(0));
+    hi - lo
+}
+
+/// The spread ([`spread`]) above which a marked texture's texel is part of
+/// a mark, per texel (`masked`, and what [`inpaint`] fills): the texture's
+/// median spread plus 12, held to 16..=40. A mark's edges are paler than
+/// [`coloured`]'s 40 (the arrows fade into the snow over a texel or two)
+/// while the snow around them is grey within a few steps (`tex/239`,
+/// `tex/378`: 16); a texture tinted all over (a pale ice) keeps 40.
+pub fn mark_spread(rgba: &[u8]) -> u8 {
+    let mut counts = [0usize; 256];
+    for px in rgba.chunks_exact(4) {
+        counts[spread(px) as usize] += 1;
+    }
+    let half = rgba.len() / 8;
+    let (mut seen, mut median) = (0, 0);
+    for (s, &n) in counts.iter().enumerate() {
+        seen += n;
+        if seen > half {
+            median = s;
+            break;
+        }
+    }
+    (median + 12).clamp(16, 40) as u8
+}
+
+/// What a texture is, from its first level's RGBA (the GS's raw values).
+/// Snow is bright and nearly grey: its mean colour's lowest channel at
 /// least 96 of 255, and its saturation (the channels' spread over the
-/// highest) at most 0.25; and at most 0.5% of its pixels coloured (their
-/// channels more than 40 apart). The terrain's snow is white to pale blue
-/// (the lightmap shades it), with no coloured pixel at all; rock, ice,
-/// wood and the fences are darker or coloured, and a mostly white texture
-/// with markings (the kickers' orange arrows, `tex/239`, `tex/378`: about
-/// 22% coloured) would blend its marks into its neighbours.
-pub fn is_snow(rgba: &[u8]) -> bool {
+/// highest) at most 0.25; and at most 0.5% of its texels coloured
+/// ([`coloured`]). The terrain's snow is white to pale blue (the lightmap
+/// shades it), with no coloured texel at all; rock, ice, wood and the
+/// fences are darker or coloured. A texture with snow's mean colour but
+/// more texels coloured is marked: mostly white with markings (the
+/// kickers' orange arrows, `tex/239`, `tex/378`: about 22% coloured),
+/// which would blend its marks into its neighbours.
+pub fn look(rgba: &[u8]) -> Look {
     let n = (rgba.len() / 4).max(1) as f64;
     let mut sum = [0.0_f64; 3];
-    let mut coloured = 0usize;
+    let mut marks = 0usize;
     for px in rgba.chunks_exact(4) {
         for c in 0..3 {
             sum[c] += f64::from(px[c]);
         }
-        let (lo, hi) = (px[..3].iter().min().copied().unwrap_or(0), px[..3].iter().max().copied().unwrap_or(0));
-        coloured += usize::from(hi - lo > 40);
-    }
-    if coloured as f64 > 0.005 * n {
-        return false;
+        marks += usize::from(coloured(px));
     }
     let mean = sum.map(|s| s / n);
     let (lo, hi) = (mean.iter().copied().fold(f64::MAX, f64::min), mean.iter().copied().fold(0.0, f64::max));
-    lo >= 96.0 && (hi - lo) / hi.max(1.0) <= 0.25
+    if !(lo >= 96.0 && (hi - lo) / hi.max(1.0) <= 0.25) {
+        Look::Other
+    } else if marks as f64 > 0.005 * n {
+        Look::Marked
+    } else {
+        Look::Snow
+    }
+}
+
+/// Whether a texture is snow ([`look`]).
+pub fn is_snow(rgba: &[u8]) -> bool {
+    look(rgba) == Look::Snow
+}
+
+/// A marked texture's cleaned copy: an RGBA image `w` × `h` with its marks
+/// (the texels whose spread is above [`mark_spread`], and those beside
+/// them, for the marks' fringes) filled in from the snow around them,
+/// wrapping as the texture repeats. Each mark texel takes the mean of
+/// its known neighbours (the eight around it) once it has any, the front
+/// moving in from the marks' edges a ring at a time; then the filled texels
+/// are smoothed eight times (each the mean of its eight neighbours, the
+/// snow's held as they are) so no ring shows. The alpha is the texture's
+/// own; a texture with no texel left unmarked comes back as it is.
+pub fn inpaint(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let mut out = rgba.to_vec();
+    let limit = mark_spread(rgba);
+    let mark: Vec<bool> = rgba.chunks_exact(4).map(|px| spread(px) > limit).collect();
+    if mark.len() != w * h {
+        return out;
+    }
+    // Twice grown: a mark's fringe and the specks of snow inside it.
+    let grown: Vec<bool> = (0..w * h).map(|i| mark[i] || around8(i, w, h).iter().any(|&j| mark[j])).collect();
+    let mut known: Vec<bool> = (0..w * h).map(|i| !grown[i] && !around8(i, w, h).iter().any(|&j| grown[j])).collect();
+    if !known.iter().any(|&k| k) {
+        return out;
+    }
+    let fill: Vec<usize> = (0..w * h).filter(|&i| !known[i]).collect();
+    let around = |i: usize| around8(i, w, h);
+    let mut colour: Vec<[f32; 3]> = out.chunks_exact(4).map(|px| [f32::from(px[0]), f32::from(px[1]), f32::from(px[2])]).collect();
+    let mut left = fill.clone();
+    while !left.is_empty() {
+        let mut ring = Vec::new();
+        for &i in &left {
+            let (mut sum, mut n) = ([0.0_f32; 3], 0.0);
+            for j in around(i).into_iter().filter(|&j| known[j]) {
+                for c in 0..3 {
+                    sum[c] += colour[j][c];
+                }
+                n += 1.0;
+            }
+            if n > 0.0 {
+                ring.push((i, sum.map(|s| s / n)));
+            }
+        }
+        for &(i, c) in &ring {
+            colour[i] = c;
+            known[i] = true;
+        }
+        left.retain(|&i| !known[i]);
+    }
+    for _ in 0..8 {
+        let next: Vec<[f32; 3]> = fill.iter().map(|&i| around(i).iter().fold([0.0; 3], |a, &j| [a[0] + colour[j][0] / 8.0, a[1] + colour[j][1] / 8.0, a[2] + colour[j][2] / 8.0])).collect();
+        for (&i, c) in fill.iter().zip(next) {
+            colour[i] = c;
+        }
+    }
+    for &i in &fill {
+        for c in 0..3 {
+            out[4 * i + c] = colour[i][c].round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+/// The eight texels around texel `i` of a `w` × `h` image, wrapping.
+fn around8(i: usize, w: usize, h: usize) -> [usize; 8] {
+    let (x, y) = (i % w, i / w);
+    let mut n = [0_usize; 8];
+    let mut k = 0;
+    for dy in [h - 1, 0, 1] {
+        for dx in [w - 1, 0, 1] {
+            if k < 8 && !(dx == 0 && dy == 0) {
+                n[k] = (y + dy) % h * w + (x + dx) % w;
+                k += 1;
+            }
+        }
+    }
+    n
 }
 
 #[cfg(test)]
@@ -486,15 +684,26 @@ mod tests {
     }
 
     /// The settings as before the mapping options: own UVs, every edge.
-    const S: SoftSeams = SoftSeams { width: 0.25, snow_only: true, neighbour_mapping: false, matching_only: false };
+    const S: SoftSeams = SoftSeams { width: 0.25, snow_only: true, neighbour_mapping: false, matching_only: false, marked: Marked::Hard };
 
+    /// Texture 9 is rock, 7 marked (its cleaned copy layer 70), the rest snow.
     struct All;
     impl Looks for All {
         fn layer(&self, t: i16) -> Option<u16> {
             Some(t as u16)
         }
-        fn snow(&self, t: i16) -> bool {
-            t != 9
+        fn look(&self, t: i16) -> Look {
+            match t {
+                9 => Look::Other,
+                7 => Look::Marked,
+                _ => Look::Snow,
+            }
+        }
+        fn cleaned(&self, t: i16) -> Option<u16> {
+            (t == 7).then_some(70)
+        }
+        fn mark_spread(&self, _: i16) -> u8 {
+            20
         }
     }
 
@@ -561,6 +770,60 @@ mod tests {
         // Off: the header's word 0.
         assert_eq!(table(&refs, &around, &All, s, false)[0], 0);
     }
+
+    #[test]
+    fn marked_neighbours() {
+        // Square 0 snow (1), square 1 marked (7).
+        let ps: Vec<Patch> = [1, 7].iter().enumerate().map(|(k, &t)| square(k as f32, 0.0, t)).collect();
+        let refs: Vec<&Patch> = ps.iter().collect();
+        let around = Around::find(&refs);
+        let layer = |t: &[u32], i: usize, k: usize| t[HEADER + WORDS * i + 4 + k / 2] >> (16 * (k & 1)) & 0xFFFF;
+        let marks = |t: &[u32], i: usize| t[HEADER + WORDS * i + WORDS - 1];
+        // Hard: neither fades into the other with snow_only; without it,
+        // both fade whole, as any texture.
+        let t = table(&refs, &around, &All, S, true);
+        assert_eq!((layer(&t, 0, 1), layer(&t, 1, 3), marks(&t, 0), marks(&t, 1)), (u32::from(NONE), u32::from(NONE), 0, 0));
+        let t = table(&refs, &around, &All, SoftSeams { snow_only: false, ..S }, true);
+        assert_eq!((layer(&t, 0, 1), layer(&t, 1, 3), marks(&t, 0), marks(&t, 1)), (7, 1, 0, 0));
+        // Masked: the marked texture itself, its marks masked on square 0;
+        // square 1 keeps its own marks.
+        let t = table(&refs, &around, &All, SoftSeams { marked: Marked::Masked, ..S }, true);
+        assert_eq!((layer(&t, 0, 1), marks(&t, 0)), (7, MASK << 1));
+        assert_eq!((layer(&t, 1, 3), marks(&t, 1)), (1, OWN_MARKS | 20 << 16));
+        // Cleaned: its cleaned copy, unmasked.
+        let t = table(&refs, &around, &All, SoftSeams { marked: Marked::Cleaned, ..S }, true);
+        assert_eq!((layer(&t, 0, 1), marks(&t, 0)), (70, 0));
+        assert_eq!((layer(&t, 1, 3), marks(&t, 1)), (1, OWN_MARKS | 20 << 16));
+    }
+
+    #[test]
+    fn inpainting() {
+        // 8 × 8 grey snow, an orange mark over a 2 × 2 with a pale fringe
+        // texel, and one texel across the wrap (x = 7 beside x = 0).
+        let snow = [220_u8, 222, 226, 77];
+        let mut img = snow.repeat(64);
+        for i in [27, 28, 35, 36, 7] {
+            img[4 * i..4 * i + 4].copy_from_slice(&[240, 110, 40, 33]);
+        }
+        img[4 * 26..4 * 26 + 3].copy_from_slice(&[235, 215, 200]);
+        assert_eq!(mark_spread(&img), 6 + 12);
+        let clean = inpaint(&img, 8, 8);
+        // Every texel snow again, the alpha kept.
+        for (i, px) in clean.chunks_exact(4).enumerate() {
+            assert_eq!(px[..3], snow[..3], "texel {i}");
+            assert_eq!(px[3], img[4 * i + 3]);
+        }
+        // Between two snows, their mean: 7 × 7, columns 0..3 at 100,
+        // 4..7 at 200, column 3 at 150, a mark at the centre.
+        let mut grid: Vec<u8> = (0..49).flat_map(|i| [[100; 3], [150; 3], [200; 3]][usize::from(i % 7 >= 3) + usize::from(i % 7 > 3)].into_iter().chain([255])).collect();
+        grid[4 * 24..4 * 25].copy_from_slice(&[255, 0, 0, 9]);
+        assert_eq!(inpaint(&grid, 7, 7)[4 * 24..4 * 25], [150, 150, 150, 9]);
+        // All marked: as it is.
+        assert_eq!(inpaint(&[255, 0, 0, 1], 1, 1), vec![255, 0, 0, 1]);
+        // A tinted texture keeps the coloured test's 40.
+        assert_eq!(mark_spread(&[200, 210, 240, 0].repeat(4)), 40);
+    }
+
 
     /// Square 0 and square 1 beside it (u = 1 edge), square 1's UVs `uvs`.
     fn pair(uvs: Uvs) -> Neighbour {
@@ -629,12 +892,18 @@ mod tests {
         assert!(is_snow(&px([200, 210, 230, 128], 16)));
         assert!(!is_snow(&px([90, 80, 70, 128], 16)));
         assert!(!is_snow(&px([230, 120, 30, 128], 16)));
-        // White with a coloured mark (an arrow on 5% of it): not snow.
+        // White with a coloured mark (an arrow on 5% of it): marked, not snow.
         let mut marked = px([230, 230, 235, 128], 100);
         for p in marked.chunks_exact_mut(4).take(5) {
             p.copy_from_slice(&[240, 110, 40, 128]);
         }
         assert!(!is_snow(&marked));
+        assert_eq!(look(&marked), Look::Marked);
+        // Half a percent: still snow.
+        let mut fleck = px([230, 230, 235, 128], 200);
+        fleck[..4].copy_from_slice(&[240, 110, 40, 128]);
+        assert_eq!(look(&fleck), Look::Snow);
+        assert_eq!(look(&px([230, 120, 30, 128], 16)), Look::Other);
     }
 
     /// The world's seams (skipped without `SSX3_EXTRACTED`): the neighbours
@@ -652,33 +921,40 @@ mod tests {
         println!("{} patches, {edges} edge and {corners} corner neighbours", refs.len());
         let wanted = wanted(&refs, &around);
         let mut sizes: std::collections::BTreeMap<(u32, u32, usize), usize> = Default::default();
-        let mut snow = std::collections::HashSet::new();
+        let mut looks = std::collections::HashMap::new();
         for &t in &wanted {
             let tex = ssx3_formats::world::texture::decode_raw(&w.textures[&(t as u32)]).expect("decodes");
             *sizes.entry((tex.width, tex.height, tex.mips.len())).or_default() += 1;
-            if is_snow(&tex.rgba) {
-                snow.insert(t);
-            }
+            looks.insert(t, look(&tex.rgba));
         }
-        let mut sorted: Vec<_> = snow.iter().copied().collect();
-        sorted.sort();
-        println!("{} textures wanted, sizes (w, h, levels after the first) {sizes:?}; snow: {} {sorted:?}", wanted.len(), snow.len());
-        println!("not snow: {:?}", wanted.iter().filter(|t| !snow.contains(t)).collect::<Vec<_>>());
-        struct L(std::collections::HashSet<i16>);
+        let of = |l: Look| {
+            let mut v: Vec<i16> = looks.iter().filter(|&(_, &x)| x == l).map(|(&t, _)| t).collect();
+            v.sort();
+            v
+        };
+        println!("{} textures wanted, sizes (w, h, levels after the first) {sizes:?}; snow: {:?}", wanted.len(), of(Look::Snow));
+        println!("marked: {:?}; other: {:?}", of(Look::Marked), of(Look::Other));
+        struct L(std::collections::HashMap<i16, Look>);
         impl Looks for L {
             fn layer(&self, t: i16) -> Option<u16> {
                 Some(t as u16)
             }
-            fn snow(&self, t: i16) -> bool {
-                self.0.contains(&t)
+            fn look(&self, t: i16) -> Look {
+                self.0.get(&t).copied().unwrap_or(Look::Other)
+            }
+            fn cleaned(&self, t: i16) -> Option<u16> {
+                (self.look(t) == Look::Marked).then_some(t as u16)
+            }
+            fn mark_spread(&self, _: i16) -> u8 {
+                16
             }
         }
-        for (snow_only, neighbour_mapping, matching_only) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
-            let t = table(&refs, &around, &L(snow.clone()), SoftSeams { snow_only, neighbour_mapping, matching_only, ..S }, true);
+        for (snow_only, neighbour_mapping, matching_only, marked) in [(false, false, false, Marked::Hard), (true, false, false, Marked::Hard), (true, true, false, Marked::Hard), (true, true, true, Marked::Hard), (true, true, false, Marked::Cleaned)] {
+            let t = table(&refs, &around, &L(looks.clone()), SoftSeams { snow_only, neighbour_mapping, matching_only, marked, ..S }, true);
             let slots = |i: usize| t[HEADER + WORDS * i + 4..HEADER + WORDS * i + 8].iter().flat_map(|&x| [x & 0xFFFF, x >> 16]).filter(|&l| l != u32::from(NONE)).count();
             let fading = (0..refs.len()).filter(|&i| slots(i) > 0).count();
             let all: usize = (0..refs.len()).map(slots).sum();
-            println!("snow_only {snow_only}, neighbour_mapping {neighbour_mapping}, matching_only {matching_only}: {fading} patches fade, {all} edges and corners");
+            println!("snow_only {snow_only}, neighbour_mapping {neighbour_mapping}, matching_only {matching_only}, marked {marked:?}: {fading} patches fade, {all} edges and corners");
         }
     }
 }

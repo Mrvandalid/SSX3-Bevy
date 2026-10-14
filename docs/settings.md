@@ -66,7 +66,7 @@ frame_graph = false      # the last 240 frames' times
 | Key | Values | Default | Flag | Takes effect |
 |---|---|---|---|---|
 | `mods.on` | a list of mod and pack names (or one comma-separated string); the older top-level `mods = [...]` is read the same | none | `--mod` (joins the file's) | at start-up; from the overlay, presentation mods at once and gameplay mods next race |
-| `mods.options.<mod>.<key>` | a number the option takes, `true` or `false` for a switch, a quoted text for a text ([mods.md](mods.md), *Options*) | the option's default | none | as the mod's kind: a presentation mod's at once, a gameplay mod's next race (`hd-textures`' folders: from the next load; the overlay shows a text and leaves it to the file) |
+| `mods.options.<mod>.<key>` | a number the option takes, `true` or `false` for a switch, a quoted name for a named choice (`marked = "cleaned"`), a quoted text for a text ([mods.md](mods.md), *Options*) | the option's default | none | as the mod's kind: a presentation mod's at once, a gameplay mod's next race (`hd-textures`' folders: from the next load; the overlay shows a text and leaves it to the file) |
 | `display.window` | `windowed`, `borderless` (the monitor's size, no border), `fullscreen` (exclusive, the monitor's current mode; at start-up the primary monitor, later the one the window is on) | `windowed` | `--window` | live |
 | `display.width`, `display.height` | 320–16384 | 1600 × 900 | `--window-size WxH` | live (windowed) |
 | `display.vsync` | `true`, `false` | `true` (Bevy's `Fifo`, as before) | `--vsync on\|off` | live |

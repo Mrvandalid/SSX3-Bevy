@@ -8,12 +8,16 @@
 
 // The table (`ssx3_mods::soft_seams::table`): words 0..4 on, the width's
 // bits, where the layers start, and 1 when the neighbours are sampled with
-// their own mappings carried over; then 72 words a patch (its lightmap
+// their own mappings carried over; then 73 words a patch (its lightmap
 // rectangle x, y, w, h; its neighbours' layers, two u16 to a word: edges
 // v = 0, u = 1, v = 1, u = 0, then corners P00, P10, P01, P11; 0xFFFF none;
 // then each neighbour's mapping carried over the patch, its UVs at the
-// patch's corners P00, P10, P01, P11); then 2 words a layer (its K / 16;
-// its array, levels and place).
+// patch's corners P00, P10, P01, P11; then the marks' word: bit 0 the
+// patch's own marks keep their full weight, bit 8 + k neighbour k's marks
+// give theirs to the patch's own, bits 16..24 the spread above which the
+// patch's own texel is a mark); then 2 words a layer (its K / 16; its
+// array, levels, place, and from bit 24 the spread above which its texel
+// is a mark).
 @group(#{MATERIAL_BIND_GROUP}) @binding(9) var<storage, read> seams: array<u32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(10) var seam_array_0: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(11) var seam_array_1: texture_2d_array<f32>;
@@ -50,7 +54,7 @@ fn seam_texel(id: u32, uv: vec2<f32>, depth: f32) -> vec4<f32> {
     let k = bitcast<f32>(seams[at]);
     let info = seams[at + 1u];
     let levels = (info >> 4u) & 15u;
-    let layer = info >> 8u;
+    let layer = (info >> 8u) & 0xFFFFu;
     let lod = clamp(log2(max(depth, 1.0)) + k, 0.0, f32(levels - 1u));
     var t: vec4<f32>;
     switch info & 15u {
@@ -62,6 +66,17 @@ fn seam_texel(id: u32, uv: vec2<f32>, depth: f32) -> vec4<f32> {
     return round(t * 255.0);
 }
 
+// Whether a texel (0..255) is part of a mark: its colour channels' spread
+// above `limit` (`ssx3_mods::soft_seams::mark_spread`).
+fn seam_mark(t: vec4<f32>, limit: u32) -> bool {
+    return max(t.r, max(t.g, t.b)) - min(t.r, min(t.g, t.b)) > f32(limit);
+}
+
+// Layer `id`'s mark spread.
+fn seam_limit(id: u32) -> u32 {
+    return seams[seams[2] + 2u * id + 1u] >> 24u;
+}
+
 // The texel `t` (0..255) of patch `patch_id` at texture coordinates `uv` and
 // lightmap coordinates `uv_b`, `depth` cm away, faded toward its
 // neighbours' (`ssx3_mods::soft_seams`, *The weights*): the colour rounded
@@ -70,7 +85,12 @@ fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth
     if seams[0] == 0u {
         return t;
     }
-    let r = 4u + 72u * patch_id;
+    let r = 4u + 73u * patch_id;
+    let marks = seams[r + 72u];
+    // A marked patch's own marks keep their full weight.
+    if (marks & 1u) != 0u && seam_mark(t, (marks >> 16u) & 0xFFu) {
+        return t;
+    }
     let rect = vec4<f32>(bitcast<f32>(seams[r]), bitcast<f32>(seams[r + 1u]), bitcast<f32>(seams[r + 2u]), bitcast<f32>(seams[r + 3u]));
     // `Patch::lightmap_uv`: (x + v w, y + u h).
     let pu = clamp((uv_b.y - rect.y) / rect.w, 0.0, 1.0);
@@ -101,9 +121,27 @@ fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth
     if fu > 0.0 && fv > 0.0 && nd != NONE {
         td = seam_texel(nd, seam_uv(r, sd, uv, pu, pv), depth);
     }
+    // A masked neighbour's coloured texel gives its weight to the patch's
+    // own (a marked texture's marks never fade in).
+    var wo = (1.0 - fu) * (1.0 - fv);
+    var wu = fu * (1.0 - fv);
+    var wv = (1.0 - fu) * fv;
+    var wd = fu * fv;
+    if (marks & (256u << su)) != 0u && seam_mark(tu, seam_limit(nu)) {
+        wo += wu;
+        wu = 0.0;
+    }
+    if (marks & (256u << sv)) != 0u && seam_mark(tv, seam_limit(nv)) {
+        wo += wv;
+        wv = 0.0;
+    }
+    if (marks & (256u << sd)) != 0u && seam_mark(td, seam_limit(nd)) {
+        wo += wd;
+        wd = 0.0;
+    }
     // The colour only: the alpha stays the patch's own, the environment
     // pass's mask (the kickers' low alpha keeps their shine faint; a
     // neighbour's would wash it out to white up to the edge).
-    let c = round(t.rgb * ((1.0 - fu) * (1.0 - fv)) + tu.rgb * (fu * (1.0 - fv)) + tv.rgb * ((1.0 - fu) * fv) + td.rgb * (fu * fv));
+    let c = round(t.rgb * wo + tu.rgb * wu + tv.rgb * wv + td.rgb * wd);
     return vec4<f32>(c, t.a);
 }

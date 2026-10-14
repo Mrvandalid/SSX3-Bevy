@@ -26,7 +26,10 @@
 //! (decoded from the world's blocks as the base textures are), so the
 //! neighbour is sampled at the GS's level from its own K, as the base
 //! texture is: no material or draw call is added. A size past the fourth
-//! gets no layer (none on the disc).
+//! gets no layer (none on the disc). A marked texture (snow with
+//! markings, `soft_seams::Look::Marked`: 55 on the disc's world) gets a
+//! second layer beside its own, its cleaned copy (`soft_seams::inpaint`, its
+//! levels made by halving), which `marked` cleaned fades in in its place.
 //!
 //! **With `hd-textures`:** when that mod puts an image in place (or back)
 //! under a texture's handle, the image is resampled to the layer's size and
@@ -79,6 +82,8 @@ struct Built {
     around: Vec<Around>,
     arrays: [Option<Handle<Image>>; ARRAYS],
     layers: HashMap<i16, Layer>,
+    /// The marked textures' cleaned copies.
+    cleaned: HashMap<i16, Layer>,
     /// Each array's texel size and levels.
     sizes: [(u32, u32, u32); ARRAYS],
     /// The textures' images, for `hd-textures`' swaps ([`follow_hd`]).
@@ -95,7 +100,9 @@ struct Layer {
     /// Its own levels (the GS's level is held to them) and K / 16.
     levels: u32,
     k: f32,
-    snow: bool,
+    look: soft_seams::Look,
+    /// Its marks' spread (`soft_seams::mark_spread`).
+    spread: u8,
 }
 
 impl Seams {
@@ -119,8 +126,14 @@ impl soft_seams::Looks for Built {
     fn layer(&self, t: i16) -> Option<u16> {
         self.layers.get(&t).map(|l| l.id)
     }
-    fn snow(&self, t: i16) -> bool {
-        self.layers.get(&t).is_some_and(|l| l.snow)
+    fn look(&self, t: i16) -> soft_seams::Look {
+        self.layers.get(&t).map_or(soft_seams::Look::Other, |l| l.look)
+    }
+    fn cleaned(&self, t: i16) -> Option<u16> {
+        self.cleaned.get(&t).map(|l| l.id)
+    }
+    fn mark_spread(&self, t: i16) -> u8 {
+        self.layers.get(&t).map_or(40, |l| l.spread)
     }
 }
 
@@ -171,15 +184,15 @@ fn sync(
         for (_, m) in shadows.iter_mut() {
             m.set_arrays(built.arrays.clone());
         }
-        info!("soft-seams: {} layers in {:?}, {:.1} ms", built.layers.len(), built.sizes, started.elapsed().as_secs_f64() * 1000.0);
+        info!("soft-seams: {} layers ({} cleaned) in {:?}, {:.1} ms", built.layers.len() + built.cleaned.len(), built.cleaned.len(), built.sizes, started.elapsed().as_secs_f64() * 1000.0);
         seams.built = Some(built);
     }
     let Some(built) = seams.built.as_ref() else { return };
     let mut words = soft_seams::table(&patches, &built.around, built, settings, on);
-    let mut layers: Vec<&Layer> = built.layers.values().collect();
+    let mut layers: Vec<&Layer> = built.layers.values().chain(built.cleaned.values()).collect();
     layers.sort_by_key(|l| l.id);
     for l in layers {
-        words.extend([l.k.to_bits(), l.array | l.levels << 4 | l.index << 8]);
+        words.extend([l.k.to_bits(), l.array | l.levels << 4 | l.index << 8 | u32::from(l.spread) << 24]);
     }
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let same_size = buffers.get(&seams.buffer).and_then(|b| b.data.as_ref()).is_some_and(|d| d.len() == bytes.len());
@@ -221,11 +234,14 @@ fn build(patches: &[&Patch], ground: &ssx3_fx::ground::Ground, looks: &crate::wo
     let mut arrays: [Option<Handle<Image>>; ARRAYS] = Default::default();
     let mut array_sizes = [(1, 1, 1); ARRAYS];
     let mut layers = HashMap::new();
+    let mut cleaned = HashMap::new();
     for (a, &(w, h)) in sizes.iter().enumerate() {
         let members: Vec<&(i16, texture::Texture)> = decoded.iter().filter(|(_, t)| (t.width, t.height) == (w, h)).collect();
         let levels = members.iter().map(|(_, t)| 1 + t.mips.len() as u32).max().unwrap_or(1);
         let mut data = Vec::new();
-        for (index, (id, t)) in members.iter().enumerate() {
+        let mut index = 0;
+        for (id, t) in &members {
+            let look = soft_seams::look(&t.rgba);
             let mut level = t.rgba.clone();
             for l in 0..levels {
                 if l > 0 {
@@ -233,10 +249,16 @@ fn build(patches: &[&Patch], ground: &ssx3_fx::ground::Ground, looks: &crate::wo
                 }
                 data.extend_from_slice(&level);
             }
-            let id_n = layers.len() as u16;
-            layers.insert(*id, Layer { id: id_n, array: a as u32, index: index as u32, levels: 1 + t.mips.len() as u32, k: crate::gs::mip_k(t.mip_k), snow: soft_seams::is_snow(&t.rgba) });
+            let layer = Layer { id: (layers.len() + cleaned.len()) as u16, array: a as u32, index, levels: 1 + t.mips.len() as u32, k: crate::gs::mip_k(t.mip_k), look, spread: soft_seams::mark_spread(&t.rgba) };
+            layers.insert(*id, layer);
+            index += 1;
+            if look == soft_seams::Look::Marked {
+                data.extend(cleaned_levels(&t.rgba, w, h, levels));
+                cleaned.insert(*id, Layer { id: (layers.len() + cleaned.len()) as u16, index, ..layer });
+                index += 1;
+            }
         }
-        let mut image = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: members.len() as u32 }, TextureDimension::D2, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+        let mut image = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: index }, TextureDimension::D2, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
         image.texture_descriptor.mip_level_count = levels;
         image.data = Some(data);
         image.sampler = ImageSampler::Default;
@@ -246,7 +268,21 @@ fn build(patches: &[&Patch], ground: &ssx3_fx::ground::Ground, looks: &crate::wo
         array_sizes[a] = (w, h, levels);
     }
     let handles = looks.groups.iter().filter(|(k, _)| layers.contains_key(&k.0)).map(|(k, g)| (g.0.id(), k.0)).collect();
-    Built { around, arrays, layers, sizes: array_sizes, handles }
+    Built { around, arrays, layers, cleaned, sizes: array_sizes, handles }
+}
+
+/// A marked texture's cleaned copy (`soft_seams::inpaint`) from its first
+/// level `rgba` (`w` × `h`), with `levels` levels, each the last halved.
+fn cleaned_levels(rgba: &[u8], w: u32, h: u32, levels: u32) -> Vec<u8> {
+    let mut level = soft_seams::inpaint(rgba, w, h);
+    let mut out = Vec::new();
+    for l in 0..levels {
+        if l > 0 {
+            level = halve(&level, (w >> (l - 1)).max(1), (h >> (l - 1)).max(1));
+        }
+        out.extend_from_slice(&level);
+    }
+    out
 }
 
 /// An RGBA image `w` × `h` halved (each side at least 1), by the mean of
@@ -322,6 +358,7 @@ fn follow_hd(seams: Option<Res<Seams>>, touched: Res<crate::hd::Touched>, images
             at += len;
         }
         let (w, h, levels) = built.sizes[layer.array as usize];
+        let mut first = None;
         for l in 0..levels {
             let (tw, th) = ((w >> l).max(1), (h >> l).max(1));
             // The smallest of the image's levels at least the target's size.
@@ -330,7 +367,21 @@ fn follow_hd(seams: Option<Res<Seams>>, touched: Res<crate::hd::Touched>, images
             if data.len() != (tw * th * 4) as usize {
                 break;
             }
+            if l == 0 {
+                first = Some(data.clone());
+            }
             writes.0.push(SeamWrite { image: array.id(), layer: layer.index, level: l, width: tw, height: th, data });
+        }
+        // A marked texture's cleaned copy, made again from the image.
+        if let (Some(c), Some(first)) = (built.handles.get(&id).and_then(|t| built.cleaned.get(t)), first) {
+            let data = cleaned_levels(&first, w, h, levels);
+            let mut at = 0;
+            for l in 0..levels {
+                let (tw, th) = ((w >> l).max(1), (h >> l).max(1));
+                let len = (tw * th * 4) as usize;
+                writes.0.push(SeamWrite { image: array.id(), layer: c.index, level: l, width: tw, height: th, data: data[at..at + len].to_vec() });
+                at += len;
+            }
         }
         layers += 1;
     }
