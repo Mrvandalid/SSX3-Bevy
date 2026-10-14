@@ -160,6 +160,11 @@ fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, occluders: &Occluders
         .iter()
         .enumerate()
         .map(|(k, racer)| {
+            // Hidden (`Rider+0xAD0`: an actor's byte `+0x04`, set by the
+            // cinematic's begin, cleared by `rider_object_restart`).
+            if crate::nis::driven(ride, k).is_some_and(|i| i.own) {
+                return false;
+            }
             // A racer a cinematic drives: the box `rider_actor_step` leaves
             // (`0x124788`: about its hips' x and y and its root's height, in
             // its frame's axes), no lost board.
