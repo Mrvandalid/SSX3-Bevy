@@ -335,6 +335,9 @@ pub enum Post {
     /// showing), as `trick_combo_add` does.
     Hold { id: u8, p: f32, points: Option<i32>, value: i32 },
     Clear(u8),
+    /// The trick's name (`trick_name_message`, `0x118FF8`: message 0 for
+    /// 3 s, its text the name spelled, its value whether a repeat).
+    Name { name: String, repeat: bool },
     /// A call to the sound object ([`TrickSound`]).
     Sound(TrickSound),
 }
@@ -400,6 +403,9 @@ pub mod msg {
     pub const CHECKPOINT: u8 = 0x29;
     /// Another rider punched into a crash (`0x119400`, the puncher's).
     pub const KNOCKDOWN: u8 = 0x2C;
+    /// Knocked into a crash by another rider (`trick_crash` with the
+    /// knocker, 1.5 s; drawn as nothing).
+    pub const KNOCKED: u8 = 0x2D;
     /// "Wrong Way!" (`0x11A088`): sent back to the path off the course
     /// (`rider_reset_to_path` kinds 1 and 4), shown as `Off Limits`.
     pub const WRONG_WAY: u8 = 0x33;
@@ -552,6 +558,9 @@ pub struct RunStats {
     pub wipeouts: u32,
     /// `+0x2C`: riders punched into a crash (`trick_knockdown`, `0x119400`).
     pub knockdowns: u32,
+    /// `+0x30`: crashes from another rider's knock (`trick_crash` with the
+    /// knocking rider, `0x119B08`).
+    pub knocked: u32,
     /// `+0x1C`: Ubers ended at a trick level of 6 or more (each scored
     /// sequence's `trick+0x58`, which `trick_end` counts).
     pub high_ubers: u32,
@@ -1235,10 +1244,10 @@ impl Tricks {
             if let Some(off) = &mut board.rail_off {
                 off.1 = piece.anim;
             }
-            let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist);
+            let named = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched);
+            let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist, named);
             self.rail_to = true;
-            let name = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched).name();
-            landing = Some(Landing::Clean(points, name));
+            landing = Some(Landing::Clean(points, named.name()));
         }
         // The combo's timer runs down on the ground, not on a rail or in the
         // air, nor in the press state (`trick_tick` `0x117C28`: physics
@@ -1405,14 +1414,16 @@ impl Tricks {
             // spin, flips and grabs (what the last scored stays).
             if let Some(mut d) = self.descriptor(before, board, false, 0) {
                 // `trick_piece_end` (`0x11A168`): a named combination's
-                // bonus, its message for 1.5 s and the announcer.
+                // bonus, its message for 1.5 s and the announcer; then the
+                // repeats and the name.
                 let named = d.named_combo();
                 if named > 0 {
                     self.acc += named as f32 * 1e-4;
                     self.posts.push(Post::Show { id: msg::NAMED_COMBO, duration: 1.5, points: named as i32, value: 0 });
                     self.posts.push(Post::Sound(TrickSound::NamedCombo));
                 }
-                self.remember(d);
+                let repeats = self.repeats(d, self.late);
+                self.name_message(d, repeats > 0);
             }
             if self.acc > 0.0 {
                 (self.switched, self.late) = (board.switch, true);
@@ -1646,13 +1657,32 @@ impl Tricks {
         Descriptor::of(&Jump { spin, flip: piece[1], switched: self.switched, late: self.late, landed_switch: landed && board.switch, grabs: &self.grabs, rail_to: self.rail_to, to_rail: landed && board.rail.is_some(), press_to: self.press_to, to_press: press })
     }
 
-    /// Into the last ten (`0x118FF8`).
-    fn remember(&mut self, d: Descriptor) {
-        self.named.push(d);
+    /// `trick_repeats` (`0x1190F0`): with a late rotation (`trick+0x08`,
+    /// set by `trick_air_start` `0x119C98`), a handplant (`+0x7C`) or an
+    /// Uber grind (`+0x70`) in the sequence (`uncounted`, with the Uber
+    /// grind's here) none are counted and the jump goes unrecorded; with
+    /// the second grab field 1 or the named rotation 1 none are counted,
+    /// but it is recorded into the last ten.
+    fn repeats(&mut self, d: Descriptor, uncounted: bool) -> u32 {
+        if uncounted || self.uber_grind.is_some() {
+            return 0;
+        }
+        let [w0, w1] = d.0;
+        let counted = w1 & 0x3_F800 != 0x800 && w0 & 0xFC0_0000 != 0x40_0000;
+        let repeats = if counted { self.history.iter().filter(|&&h| h == d).count() as u32 } else { 0 };
         self.history.push_back(d);
         if self.history.len() > 10 {
             self.history.pop_front();
         }
+        repeats
+    }
+
+    /// `trick_name_message` (`0x118FF8`): the trick's name for 3 s (its
+    /// value whether it was a repeat), and posted to the world scripts
+    /// (`wscript_post_trick`).
+    fn name_message(&mut self, d: Descriptor, repeat: bool) {
+        self.named.push(d);
+        self.posts.push(Post::Name { name: d.name(), repeat });
     }
 
     /// A scored landing joins the combo (`0x117638`): its points over the
@@ -1971,19 +2001,12 @@ impl Tricks {
                 self.posts.push(Post::Show { id: msg::NAMED_COMBO, duration: 1.5, points: named as i32, value: 0 });
                 self.posts.push(Post::Sound(TrickSound::NamedCombo));
             }
-            // `trick_repeats` (`0x1190F0`): with a late rotation
-            // (`trick+0x08`, set by `trick_air_start` `0x119C98`), a
-            // handplant (`+0x7C`) or an Uber grind (`+0x70`) in the sequence
-            // none are counted and the jump goes unrecorded; with the second
-            // grab field 1 or the named rotation 1 none are counted, but it
-            // is recorded.
-            if self.late || stall.is_some() || self.uber_grind.is_some() {
-                self.named.push(*d);
-            } else {
-                let [w0, w1] = d.0;
-                let counted = w1 & 0x3_F800 != 0x800 && w0 & 0xFC0_0000 != 0x40_0000;
-                repeats = if counted { self.history.iter().filter(|&&h| h == *d).count() as u32 } else { 0 };
-                self.remember(*d);
+            // The repeats and the name, only with points so far
+            // (`trick_sequence_end`).
+            if scoring {
+                let d = *d;
+                repeats = self.repeats(d, self.late || stall.is_some());
+                self.name_message(d, repeats > 0);
             }
         }
         let base = self.points_so_far(self.acc);
@@ -2070,9 +2093,13 @@ impl Tricks {
     /// (`+0x1C`) and the milestones; with points so far, the landing's
     /// message (0x23, 2.5 s) and the pop, the run's statistics; the score,
     /// the combo and the meter gain it. The points and the points so far.
-    fn pay_piece(&mut self, acc: f32, milestones: u32, rail: f32) -> (u32, u32) {
+    fn pay_piece(&mut self, acc: f32, milestones: u32, rail: f32, name: Descriptor) -> (u32, u32) {
         self.posts.extend([1, 2, 4].into_iter().chain(msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
         let base = self.points_so_far(acc);
+        // With points so far, the name (no repeats counted).
+        if base > 0 {
+            self.name_message(name, false);
+        }
         let extra = points_of(std::mem::take(&mut self.extra));
         let points = points_of(self.scale() * self.multiplier.max(1.0) * acc) + milestones + extra;
         if base > 0 {
@@ -2248,7 +2275,8 @@ impl Tricks {
                 piece.paid = piece.dist;
                 piece.spin = 0.0;
             }
-            let (points, base_points) = self.pay_piece(acc, bonus, rail);
+            let named = Descriptor::uber_grind(u.from, u.which as u8 + 1);
+            let (points, base_points) = self.pay_piece(acc, bonus, rail, named);
             // `trick_uber_grind_end` (`0x119958`): an Uber and an Uber
             // grind more (`+0x54`, `+0x74`), which its `trick_sequence_end`
             // adds to the run's (`+0x114`, `+0x11C`) when it scores.
@@ -2262,7 +2290,7 @@ impl Tricks {
                     self.level_timer = 60.0;
                 }
             }
-            let name = Descriptor::uber_grind(u.from, u.which as u8 + 1).name();
+            let name = named.name();
             // Ended in the air: the air state (`state_air_enter`, no
             // prewind: everything cleared, nothing turning).
             if board.rail.is_none() && !board.grounded {
@@ -2595,12 +2623,13 @@ impl Tricks {
     /// after which the jump's name starts "Nose/Tail Press To").
     fn press_end(&mut self, board: &Board, takeoff: bool) -> Option<Landing> {
         let piece = self.press_piece.take()?;
-        let (points, _) = self.pay_piece(piece.acc(), piece.bonus, self.rail.map_or(-1.0, |p| p.dist));
+        let named = Descriptor::press(piece.kind, piece.spin, piece.time, piece.on_rail);
+        let (points, _) = self.pay_piece(piece.acc(), piece.bonus, self.rail.map_or(-1.0, |p| p.dist), named);
         if takeoff {
             self.press_to = piece.kind;
         }
         let _ = board;
-        Some(Landing::Clean(points, Descriptor::press(piece.kind, piece.spin, piece.time, piece.on_rail).name()))
+        Some(Landing::Clean(points, named.name()))
     }
 
     /// A rail spin (`rail_spin`, `0x132060`): a quarter turn of the grind
@@ -2765,10 +2794,29 @@ impl Tricks {
     /// crash asks a snow puff with (`0x111AA0` at `0x10EC04`).
     fn crash(&mut self, board: &mut Board, anim: u16, puff: PuffAsk) {
         board.puffs.push(puff);
-        // `trick_crash` (no knocker: the port's knocks don't come here)
-        // counts a wipeout (`+0x124`).
-        self.stats.wipeouts += 1;
-        // `trick_crash` banks the sequence's points as lost (`0x11A7A8`).
+        self.crash_trick_side(false);
+        board.start_crash(anim);
+    }
+
+    /// A knock's crash (`rider_knock`'s `rider_crash` with the knocking
+    /// rider, `0x107E70`): the trick side as any crash's, counted as
+    /// knocked and with message 0x2D ([`crate::rivals`] starts the crash).
+    pub fn knocked_crash(&mut self) {
+        self.crash_trick_side(true);
+    }
+
+    /// `rider_crash`'s trick side (`0x10EB30`): `trick_crash` (`0x119B08`:
+    /// a wipeout counted, `+0x124`, or with a knocking rider `+0x12C` and
+    /// message 0x2D for 1.5 s; the sequence's points banked as lost,
+    /// `0x11A7A8`; the sequence and the combo reset), the crowd's reaction
+    /// by its return, and the meter's quarter lost if the jump had points.
+    fn crash_trick_side(&mut self, knocked: bool) {
+        if knocked {
+            self.stats.knocked += 1;
+            self.show(msg::KNOCKED, 1.5, 0, 0);
+        } else {
+            self.stats.wipeouts += 1;
+        }
         self.bank_messages();
         let severity = self.crash_severity();
         self.posts.push(Post::Sound(TrickSound::Crashed(severity)));
@@ -2776,7 +2824,6 @@ impl Tricks {
             self.meter_add(-0.25, gain::TRICK);
         }
         self.combo_reset();
-        board.start_crash(anim);
     }
 
     /// `trick_crash`'s return (`0x119B08`), the crash's severity for the

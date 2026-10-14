@@ -27,7 +27,7 @@ use crate::mode::RaceCommands;
 use bevy::sprite::Anchor;
 use ssx3_hud::ui::{self, Item};
 use ssx3_hud::{FontId, Quad, Source};
-use ssx3_ride::trick::{Landing, Post};
+use ssx3_ride::trick::Post;
 
 pub struct HudPlugin;
 
@@ -1831,23 +1831,17 @@ pub fn race_posts(
 
 
 /// Racer `k`'s step into a player's trick message slots
-/// (`trick_message`): its clean landing's name, its posts, then the end of
-/// its `trick_tick`.
+/// (`trick_message`): its posts, the names among them
+/// (`trick_name_message`), then the end of its `trick_tick`.
 fn feed_player(feed: &mut ssx3_hud::Feed, ride: &crate::ride::Ride, k: usize, money: i32) {
     let you = &ride.race.racers[k];
-    for (j, landing) in &ride.last.landings {
-        if let Landing::Clean(_, name) = landing
-            && *j == k
-        {
-            feed.post_name(name);
-        }
-    }
     for post in &you.tricks.posts {
         match *post {
             Post::Show { id, duration, points, value } => feed.message(id, duration, points, value),
             Post::Hold { id, p, points: Some(points), value } => feed.hold(id, p, points, value),
             Post::Hold { id, p, points: None, value } => feed.hold_keeping_points(id, p, value),
             Post::Clear(id) => feed.clear(id),
+            Post::Name { ref name, repeat } => feed.post_name(name, repeat),
             Post::Sound(_) => {}
         }
     }

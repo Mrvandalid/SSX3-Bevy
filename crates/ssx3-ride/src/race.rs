@@ -1274,16 +1274,18 @@ impl Race {
                 note(&mut self.draws, tick, k, "contact", before, self.rand);
                 // A punch that crashes (`rivalry_punch_crash`, `0x10E468`):
                 // the puncher's knockdown message.
-                for kn in &ev.knocks[from..] {
+                let made: Vec<_> = ev.knocks[from..].to_vec();
+                for kn in made {
                     if kn.punch && kn.crashed {
                         self.racers[kn.by].tricks.knockdown();
                     }
-                    // A knock's crash is `rider_crash`'s too: the crowd's
-                    // reaction by its severity (its trick side isn't here).
+                    // A knock's crash is `rider_crash`'s too: its trick
+                    // side (`trick_crash` with the knocker), and the crash
+                    // posted to the scripts there and then
+                    // (`state_crash_enter`), whichever rider it knocked.
                     if kn.crashed {
-                        let t = &mut self.racers[kn.rider].tricks;
-                        let severity = t.crash_severity();
-                        t.posts.push(crate::trick::Post::Sound(crate::trick::TrickSound::Crashed(severity)));
+                        self.racers[kn.rider].tricks.knocked_crash();
+                        post_crash(&mut ev, kn.rider, &self.racers[kn.rider], &mut crashed[kn.rider]);
                     }
                 }
             }

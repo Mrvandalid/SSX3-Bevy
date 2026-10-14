@@ -370,9 +370,10 @@ impl Feed {
         }
     }
 
-    /// `trick_name_message` (`0x118FF8`): the trick's name, for 3 s.
-    pub fn post_name(&mut self, name: &str) {
-        self.message_text(id::NAME, name, 0, NAME_TIME);
+    /// `trick_name_message` (`0x118FF8`): the trick's name, for 3 s, its
+    /// value whether the trick was a repeat.
+    pub fn post_name(&mut self, name: &str, repeat: bool) {
+        self.message_text(id::NAME, name, i32::from(repeat), NAME_TIME);
     }
 
     /// The end of `trick_tick` (`0x117C28`): `trick_hud_tick` (`0x117FE0`),
@@ -538,7 +539,7 @@ mod tests {
     #[test]
     fn the_name_shows_for_three_seconds() {
         let mut f = Feed::default();
-        f.post_name("Backflip");
+        f.post_name("Backflip", false);
         for _ in 0..179 {
             f.tick_timers();
         }
