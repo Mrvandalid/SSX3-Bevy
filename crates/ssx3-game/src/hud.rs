@@ -577,7 +577,6 @@ pub fn pause(
     pads: Query<&Gamepad>,
     mut pad_seen: Local<bool>,
     mut frame: ResMut<crate::audio::AudioFrame>,
-    mut timers: ResMut<crate::audio::SoundTimers>,
     mut audio: crate::audio::Audio,
     mixer: Res<crate::audio::Mixer>,
     mut overlay: Option<ResMut<crate::overlay::Overlay>>,
@@ -609,7 +608,7 @@ pub fn pause(
     let was_paused = hud.paused();
     if hud.flow.pause_check(start, unplugged, ride.cine.nis.pausable()) {
         debug!("tick {}: state {}, overlay {:?} (the pause)", hud.ticks, hud.flow.state, hud.flow.overlays.first_active());
-        crate::audio::pause_sound(&mut frame, &mut timers, &mut audio, &mixer);
+        crate::audio::pause_sound(&mut frame, &mut audio, &mixer);
     }
     // The pause the overlay's ask opened (not Start's, nor an unplugged pad's).
     if let Some(o) = overlay.as_deref_mut()
@@ -661,7 +660,7 @@ pub fn tick(
     mut images: ResMut<Assets<Image>>,
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
     mut stream: Option<ResMut<crate::stream::WorldStream>>,
-    (mut timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::world_sound::WorldSounds>>),
+    (timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::world_sound::WorldSounds>>),
     (mut replay, nis_movie): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>),
     mut speech: Option<ResMut<crate::speech::RaceSpeech>>,
 ) {
@@ -1192,7 +1191,7 @@ pub fn tick(
             // changed the song, which the next resume reads.
             ssx3_hud::flow::Event::NextSong => {
                 if let Some(m) = music.as_deref_mut()
-                    && m.next_song(&mut timers.table, &mut || clock.draw(), &mixer)
+                    && m.next_song(&timers, &mut || clock.draw(), &mixer)
                 {
                     frame.set_next_song();
                 }
@@ -1463,7 +1462,7 @@ pub fn race_posts(
     mut music: Option<ResMut<crate::race_music::RaceMusic>>,
     mut career: ResMut<crate::save::Career>,
     mut stream: Option<ResMut<crate::stream::WorldStream>>,
-    mut timers: ResMut<crate::audio::SoundTimers>,
+    timers: ResMut<crate::audio::SoundTimers>,
     replay: Option<Res<crate::game_replay::GameReplay>>,
 ) {
     let replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
@@ -1713,7 +1712,7 @@ pub fn race_posts(
                         && hud.flow.overlays.info.mode == 0
                         && let Some(m) = music.as_deref_mut()
                     {
-                        m.transport_zone(&mut timers.table);
+                        m.transport_zone(&mut timers.table());
                     }
                     hud.flow.zone(z.mode as u8);
                 }

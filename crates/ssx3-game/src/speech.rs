@@ -18,7 +18,6 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::prelude::*;
 use crate::mode::RaceCommands;
 use crate::mode::RaceApp;
@@ -31,7 +30,7 @@ use ssx3_hud::feed::LevelTimer;
 use ssx3_ride::trick::{Post, TrickSound};
 
 use crate::Args;
-use crate::audio::{self, Audio, Mixer, OUT_RATE, Pcm, Spatial, Voice};
+use crate::audio::{self, Audio, Mixer, Pcm, Spatial, Voice};
 use crate::ride::Ride;
 
 /// A segment on the stream: its samples (none when not converted: then
@@ -78,33 +77,23 @@ pub struct Deck {
     front_start: u64,
     cur_start: u64,
     /// The format the stream's voice plays in (none after a stop, which
-    /// clears it), and the last output frame mixed on the voices' clock
-    /// (`audio::output_frames`; none before the first).
+    /// clears it).
     format: Option<(u32, usize)>,
-    frame: Option<u64>,
-    /// The IOP driver's raise to 48 kHz.
-    raise: ssx3_audio::eemix::Raise,
+}
+
+impl crate::library::EeStream for Deck {
+    /// A pass's block of the EE's mix (36 kHz): the voice's samples
+    /// ([`Deck::mix36`]).
+    fn mix(&mut self, out: &mut [[f32; 2]; crate::library::BLOCK]) {
+        for (i, o) in out.iter_mut().enumerate() {
+            let [l, r] = self.mix36(i == 0);
+            o[0] += l;
+            o[1] += r;
+        }
+    }
 }
 
 impl Deck {
-    /// Renders stereo frames at [`OUT_RATE`] (`out` interleaved), moving
-    /// the queue on: the voice's samples at the EE mix's 36 kHz
-    /// ([`Deck::mix36`]), raised to the SPU's 48 kHz as the IOP driver
-    /// raises them (`ssx3_audio::eemix::Raise`).
-    fn render(&mut self, out: &mut [f32]) {
-        for frame in out.chunks_exact_mut(2) {
-            let now = self.frame.map_or_else(|| audio::output_frames() + 1, |f| f + 1);
-            self.frame = Some(now);
-            // A pass's block of the EE's mix starts after the pass, which
-            // falls at the end of the output's frame before.
-            let mut pass = now > 1 && audio::passes_in(now - 1).0;
-            let mut raise = std::mem::take(&mut self.raise);
-            let s = raise.frame(now, || self.mix36(std::mem::take(&mut pass)));
-            self.raise = raise;
-            frame.copy_from_slice(&s);
-        }
-    }
-
     /// One sample of the EE's mix of the stream's voice (36 kHz), `pass`
     /// at the first of a service pass's block.
     ///
@@ -199,53 +188,6 @@ impl Deck {
         self.front_start = 0;
         self.cur = 0;
         self.cur_start = 0;
-    }
-}
-
-/// The deck as a sound source (one for the app's life).
-#[derive(Asset, TypePath)]
-pub struct SpeechSource(Arc<Mutex<Deck>>);
-
-impl Decodable for SpeechSource {
-    type Decoder = SpeechDecoder;
-    fn decoder(&self) -> SpeechDecoder {
-        SpeechDecoder { deck: self.0.clone(), buf: vec![0.0; 1024], at: 1024 }
-    }
-}
-
-/// Pulls 512 frames at a time from the deck.
-pub struct SpeechDecoder {
-    deck: Arc<Mutex<Deck>>,
-    buf: Vec<f32>,
-    at: usize,
-}
-
-impl Iterator for SpeechDecoder {
-    type Item = f32;
-    fn next(&mut self) -> Option<f32> {
-        if self.at >= self.buf.len() {
-            if let Ok(mut d) = self.deck.lock() {
-                d.render(&mut self.buf);
-            }
-            self.at = 0;
-        }
-        self.at += 1;
-        Some(self.buf[self.at - 1])
-    }
-}
-
-impl Source for SpeechDecoder {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-    fn channels(&self) -> ChannelCount {
-        ChannelCount::new(2).unwrap()
-    }
-    fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(OUT_RATE).unwrap()
-    }
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        None
     }
 }
 
@@ -373,8 +315,7 @@ pub struct SpeechPlugin;
 
 impl Plugin for SpeechPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<SpeechSource>()
-            .init_race_resource::<GruntBanks>()
+        app.init_race_resource::<GruntBanks>()
             .init_resource::<DjKept>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_load)
@@ -388,7 +329,7 @@ impl Plugin for SpeechPlugin {
 /// Reads the event database and the headers (`SPEECH.BIG` and the
 /// options' language's bank, `speech_set_language` `0x29EAB8`), and starts
 /// the deck's stream.
-fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>, kept: Res<DjKept>, career: Res<crate::save::Career>) {
+fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::library::Library>, mut clock: ResMut<crate::rand_clock::RandClock>, kept: Res<DjKept>, career: Res<crate::save::Career>) {
     let root = audio::extracted(&args).join("DATA/AUDIO");
     // The library is seeded from the sound object's generator
     // (`SPCH_Init` `0x2B0A08`: `sound_rand`, `rand_clock`).
@@ -405,10 +346,8 @@ fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<Spee
         None => info!("speech: no event database: silent"),
     }
     let deck = Arc::new(Mutex::new(Deck::default()));
-    if audible {
-        let handle = sources.add(SpeechSource(deck.clone()));
-        commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
-    }
+    // The stream's voice into the EE mix, the last race's let go.
+    library.set_stream(crate::library::StreamKind::RaceSpeech, Some(deck.clone() as crate::library::Stream));
     commands.insert_race_resource(RaceSpeech {
         speech,
         deck,
@@ -434,9 +373,8 @@ pub(crate) struct FrontEndSpeech {
     speech: Option<Speech>,
     deck: Arc<Mutex<Deck>>,
     audible: bool,
-    /// The language's code it was made in, and its player.
+    /// The language's code it was made in.
     language: u32,
-    player: Option<Entity>,
 }
 
 /// The options word's language as `speech_language_code` gives it.
@@ -448,15 +386,10 @@ fn language(career: &crate::save::Career) -> u32 {
 /// (its seed the sound object's draw, as the race's), and again in the new
 /// language when the options change it (`speech_set_language(…, 1)`: the
 /// speech shut down and started again, `SPCH_Init` drawing its seed).
-fn fe_load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<SpeechSource>>, mut clock: ResMut<crate::rand_clock::RandClock>, made: Option<Res<FrontEndSpeech>>, career: Res<crate::save::Career>) {
+fn fe_load(mut commands: Commands, args: Res<Args>, library: Res<crate::library::Library>, mut clock: ResMut<crate::rand_clock::RandClock>, made: Option<Res<FrontEndSpeech>>, career: Res<crate::save::Career>) {
     let code = language(&career);
-    if let Some(m) = &made {
-        if m.language == code {
-            return;
-        }
-        if let Some(e) = m.player {
-            commands.entity(e).despawn();
-        }
+    if made.as_ref().is_some_and(|m| m.language == code) {
+        return;
     }
     let root = audio::extracted(&args).join("DATA/AUDIO");
     let mut speech = Speech::load(&root, code, clock.draw());
@@ -465,18 +398,15 @@ fn fe_load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<S
     }
     let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(|p| p.is_file())));
     let deck = Arc::new(Mutex::new(Deck::default()));
-    let player = audible.then(|| {
-        let handle = sources.add(SpeechSource(deck.clone()));
-        commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE)).id()
-    });
-    commands.insert_resource(FrontEndSpeech { speech, deck, audible, language: code, player });
+    library.set_stream(crate::library::StreamKind::FeSpeech, Some(deck.clone() as crate::library::Stream));
+    commands.insert_resource(FrontEndSpeech { speech, deck, audible, language: code });
 }
 
 /// Each drawn frame of the front end (its audio frame): the lines the
 /// rider views asked for (`fe_rider_line`), then channel 0's tick, its
 /// segments flat at their category's scalar (the options' mix, the front
 /// end's trims).
-fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSpeech>>, career: Res<crate::save::Career>, mut clock: ResMut<crate::rand_clock::RandClock>, mut records: ResMut<audio::VoiceRecords>) {
+fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSpeech>>, career: Res<crate::save::Career>, mut clock: ResMut<crate::rand_clock::RandClock>, library: Res<crate::library::Library>) {
     let (Some(mut fe), Some(mut fs)) = (fe, fs) else { return };
     let lines = fe.fe.take_lines();
     let fs = &mut *fs;
@@ -502,15 +432,11 @@ fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSp
     for seg in segs {
         // `voice_start(…, 3)`: with no record free the stream's voice is
         // stopped at once.
-        let Some(record) = records.claim() else { continue };
+        let Some(record) = library.lock().core.voices.records.claim() else { continue };
         let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
         let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
         let g = mixer.gain_for(seg.category, seg.speaker);
         deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker, _record: Some(record) });
-    }
-    if !fs.audible {
-        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
-        deck.render(&mut scratch);
     }
     if audio::log_on() {
         for l in sp.log.drain(..) {
@@ -576,7 +502,7 @@ fn wav(path: &Path) -> Option<Arc<Pcm>> {
 /// grunts, the audio frames due (the speech tick, the takeoff retry), the
 /// stream's segments heard where their speakers are.
 #[allow(clippy::too_many_arguments)]
-fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>, mut timers: ResMut<audio::SoundTimers>, mut queue: ResMut<audio::CategoryQueue>, hud: Option<Res<crate::hud::GameHud>>) {
+fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResMut<Mixer>, mut music: Option<ResMut<crate::race_music::RaceMusic>>, mut audio: Audio, frame: Res<audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, career: Res<crate::save::Career>, timers: ResMut<audio::SoundTimers>, mut queue: ResMut<audio::CategoryQueue>, hud: Option<Res<crate::hud::GameHud>>) {
     let (Some(ride), Some(mut rs)) = (ride, rs) else { return };
     let rs = &mut *rs;
     let Some(sp) = rs.speech.as_mut() else { return };
@@ -710,7 +636,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             }
             let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || clock.draw(), &mut rs.grunt_cycle);
             let voice = audio.play(g.bank, usize::from(g.slot), audio::Gain { scalar: 0.0, master: 0 }, 0, 0.0, 1.0);
-            queue.push(ssx3_audio::queue::cat::GRUNT, voice.as_ref(), timers.table.count, 50, 0);
+            queue.push(ssx3_audio::queue::cat::GRUNT, voice.as_ref(), timers.count(), 50, 0);
             rs.grunt = voice.map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32, view: None });
             sp.log.push(format!("grunt rider {k} kind {kind}: bank {} slot {} at {}", g.bank, g.slot, g.volume));
         }
@@ -785,10 +711,10 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         if finish_line {
             // In the rival challenges, a timer for the rider's place line.
             if sp.pa_finish_line(&speaker(k), place, setup.event_type, now) {
-                timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, k as i32, 0);
+                timers.table().start(1000, ssx3_audio::timer::Call::PlaceLine, k as i32, 0);
             }
         } else if let speech::PaTook::PlaceTimer(t) = sp.pa_rider_line(speech::PaRider::Given { rider: speaker(k), place }, false, setup.event_type, &stream, now) {
-            timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, t as i32, 0);
+            timers.table().start(1000, ssx3_audio::timer::Call::PlaceLine, t as i32, 0);
         }
     }
     // Then, in World Circuit (`[0x535611]` 0), the DJ's note of the result
@@ -830,7 +756,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             medal: career.last_reward.map_or(-1, |(_, m)| if m == 0xFF { -1 } else { i32::from(m) }),
         };
         if sp.cue_speech(command, &c, now) {
-            timers.table.start(1000, ssx3_audio::timer::Call::PlaceLine, 0, 0);
+            timers.table().start(1000, ssx3_audio::timer::Call::PlaceLine, 0, 0);
         }
     }
     // The cast riders' script lines (`rider_script_sounds`): each needs the
@@ -1156,10 +1082,6 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             sp.dj_flags_clear();
         }
     }
-    if !rs.audible {
-        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
-        deck.render(&mut scratch);
-    }
     if audio::log_on() {
         for l in sp.log.drain(..) {
             info!("speech: {l}");
@@ -1177,36 +1099,38 @@ mod tests {
         Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0, _record: None }
     }
 
-    fn frames(d: &mut Deck, n: usize) {
-        let mut out = vec![0.0; 2 * n];
-        d.render(&mut out);
+    /// One service pass's block of the EE mix from the deck.
+    fn block(d: &mut Deck) {
+        let mut out = [[0.0; 2]; crate::library::BLOCK];
+        crate::library::EeStream::mix(d, &mut out);
     }
 
     /// A line in another format waits for the next service pass after the
-    /// one before it played out (`sstream_service`'s state 2). The voices'
-    /// clock stands at 0 here, so the passes fall at the ends of frames
-    /// 512, 1024, …, each starting a block of the EE's mix: 384 samples at
-    /// 36 kHz, three for each four output frames. The time left is by the
-    /// played count the library learns at each pass.
+    /// one before it played out (`sstream_service`'s state 2). Each pass
+    /// mixes a block of the EE's mix: 384 samples at 36 kHz. The time left
+    /// is by the played count the library learns at each pass.
     #[test]
     fn a_format_change_waits_for_the_next_pass() {
         let mut d = Deck::default();
         d.queue.extend([seg(3600, 36_000), seg(100, 18_000)]);
-        frames(&mut d, 512);
         assert_eq!((d.queue.len(), d.pos, d.state().left_ms), (2, 0.0, 0.0));
         // The first block: 384 samples; the library knows none yet.
-        frames(&mut d, 512);
+        block(&mut d);
         assert_eq!((d.pos, d.state().left_ms), (384.0, 100.0));
         // The next pass posts them, and the resampler's four ahead.
-        frames(&mut d, 4);
-        assert_eq!((d.pos, d.state().left_ms), (387.0, 89.0));
-        // The first line ends with frame 5,312, mid-pass, still the
-        // current request; the 18 kHz line waits for the pass at 5,632.
-        frames(&mut d, 5632 - 1028);
+        block(&mut d);
+        assert_eq!((d.pos, d.state().left_ms), (768.0, 89.0));
+        // The first line ends in the tenth block, mid-pass, still the
+        // current request; the 18 kHz line waits for the eleventh pass.
+        for _ in 2..10 {
+            block(&mut d);
+        }
         assert_eq!((d.queue.len(), d.cur, d.pos), (2, 1, 0.0));
         assert!(d.state().playing);
-        frames(&mut d, 4);
-        assert_eq!((d.queue.len(), d.pos), (1, 1.5));
+        // The eleventh: the voice restarted in its format, the line's 200
+        // samples (a step of 0.5) mixed, waiting for their post.
+        block(&mut d);
+        assert_eq!((d.queue.len(), d.cur, d.pos), (1, 1, 0.0));
     }
 
     /// A line mixed to its end stays the current request until the pass
@@ -1215,14 +1139,14 @@ mod tests {
     fn a_line_ends_with_its_post() {
         let mut d = Deck::default();
         d.queue.extend([seg(400, 36_000), seg(400, 36_000)]);
-        frames(&mut d, 512 + 536);
-        // 402 samples mixed: the first line's 400 and two of the second's.
-        assert_eq!((d.cur, d.pos, d.queue.len()), (1, 2.0, 2));
-        // The pass at 1,024 knew 388 of them.
+        block(&mut d);
+        block(&mut d);
+        // 768 samples mixed: the first line's 400 and 368 of the second's.
+        assert_eq!((d.cur, d.pos, d.queue.len()), (1, 368.0, 2));
+        // The pass before knew 388 of them.
         assert_eq!(d.state().left_ms, 0.0);
-        frames(&mut d, 1536 - 1048);
-        assert_eq!((d.cur, d.queue.len()), (1, 2));
-        frames(&mut d, 4);
-        assert_eq!((d.cur, d.queue.len()), (0, 1));
+        // The next pass posts 772: the first line is over.
+        block(&mut d);
+        assert_eq!(d.queue.len(), 1);
     }
 }

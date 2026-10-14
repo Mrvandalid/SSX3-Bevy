@@ -705,9 +705,8 @@ pub fn movie_tick(
     mut state: ResMut<NisMovie>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
-    mut sources: ResMut<Assets<crate::movie::MovieSource>>,
+    library: Res<crate::library::Library>,
     mut audio: crate::audio::Audio,
-    mut timers: ResMut<crate::audio::SoundTimers>,
     mut frame: ResMut<crate::audio::AudioFrame>,
 ) {
     let Some(mut ride) = ride else { return };
@@ -720,7 +719,7 @@ pub fn movie_tick(
             }
             ssx3_ride::nis::MovieCall::Play => {
                 state.ticks = 0;
-                let movie = state.path.as_deref().and_then(|p| crate::movie::Movie::open(p, 0, args.screenshot.is_none(), &mut commands, &mut images, &mut sources));
+                let movie = state.path.as_deref().and_then(|p| crate::movie::Movie::open(p, 0, args.screenshot.is_none(), &mut commands, &mut images, &library));
                 match movie {
                     Some(m) => {
                         state.backdrop = Some(commands.spawn((Sprite { color: Color::BLACK, custom_size: Some(Vec2::new(8000.0, 8000.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 49.0))).id());
@@ -729,7 +728,7 @@ pub fn movie_tick(
                     // A movie that can't be read ends at once.
                     None => ride.cine.nis.video.ended = true,
                 }
-                crate::audio::voices_pause(&mut frame, &mut audio, &mut timers);
+                crate::audio::voices_pause(&mut frame, &mut audio);
                 state.voices_paused = true;
             }
             ssx3_ride::nis::MovieCall::Close { played } => {
@@ -741,7 +740,7 @@ pub fn movie_tick(
                 }
                 state.path = None;
                 if played && std::mem::take(&mut state.voices_paused) {
-                    crate::audio::voices_resume(&mut frame, &mut audio, &mut timers);
+                    crate::audio::voices_resume(&mut frame, &mut audio);
                 }
             }
         }

@@ -577,7 +577,7 @@ fn tick(
     args: Res<crate::Args>,
     fe: Option<ResMut<Fe>>,
     mut images: ResMut<Assets<Image>>,
-    mut sources: ResMut<Assets<crate::movie::MovieSource>>,
+    library: Res<crate::library::Library>,
     mut next: ResMut<NextState<crate::mode::AppState>>,
     mut career: ResMut<crate::save::Career>,
     mut fe_music: Option<ResMut<crate::race_music::FeMusic>>,
@@ -655,7 +655,7 @@ fn tick(
         let movies = fe.root.join("DATA/MOVIES");
         fe.boot.skip_any = crate::mods::on(&args, crate::mods::Mod::SkipMovies);
         fe.boot.english = career.options >> 22 & 7 == 0;
-        if fe.boot.tick(&movies, now_ms, audible, pressed.iter().any(|b| b[0] || b[2]), &mut commands, &mut images, &mut sources) == crate::movie::BootTick::Hold {
+        if fe.boot.tick(&movies, now_ms, audible, pressed.iter().any(|b| b[0] || b[2]), &mut commands, &mut images, &library) == crate::movie::BootTick::Hold {
             continue;
         }
         // The movie player's step (`fe_movie_update`'s `movie_player_tick`,
@@ -777,7 +777,7 @@ fn tick(
                     }
                     let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
                     let now_ms = i64::from(fe.ticks) * 1000 / 60;
-                    fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &mut sources);
+                    fe.video = crate::movie::Movie::open(&crate::movie::find(&fe.root.join("DATA/MOVIES"), name), now_ms, args.screenshot.is_none(), &mut commands, &mut images, &library);
                 }
                 // `fe_movie_finish` and the exit: the player stopped, the
                 // music resumed.

@@ -22,19 +22,18 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::prelude::*;
 use crate::mode::RaceCommands;
 use ssx3_audio::music::{Focus, Music, Output, Setup};
 use ssx3_audio::path::{Pass, Platform, Queue};
-use ssx3_audio::timer::{Call, SoundCall};
+use crate::library::Post;
 use ssx3_formats::ea_audio::Bank;
 use ssx3_formats::path_map;
 use ssx3_formats::world::painter::setting;
 use ssx3_ride::camera::Mode;
 
 use crate::Args;
-use crate::audio::{self, Audio, LEVEL, Mixer, OUT_RATE, Pcm, Voice};
+use crate::audio::{self, Audio, LEVEL, Mixer, Pcm, Voice};
 use crate::ride::Ride;
 
 /// A segment on the main stream: its samples (none when silent or not
@@ -55,7 +54,8 @@ impl Segment {
     }
 }
 
-/// A loop-bank sample playing.
+/// A loop-bank sample playing: a bank stream's voice, one of the EE's
+/// software voices (`pathx_queue` → the platform stream).
 struct Shot {
     pcm: Arc<Pcm>,
     pos: f64,
@@ -63,120 +63,125 @@ struct Shot {
 }
 
 /// The music's output: the main stream's queue and the loops' samples,
-/// shared with the mixer thread.
+/// the EE's software voices the library's thread mixes
+/// ([`crate::library::EeStream`]).
 #[derive(Default)]
 pub struct Deck {
+    /// The main stream's requests: the parts queued, those before
+    /// [`Deck::cur`] mixed to their end but not yet posted played.
     main: VecDeque<Segment>,
-    /// Frames into the front segment (its own rate).
+    /// The part sounding, and the frames into it (its own rate; a
+    /// multiple of 2⁻¹⁶, the voice's resampler's position).
+    cur: usize,
     pos: f64,
     paused: bool,
-    /// The main voice's gain, and its fade per output frame.
+    /// The main voice's gain, and its fade per sample of the EE mix.
     gain: f32,
     fade: f32,
     shots: Vec<Shot>,
     /// The format the main stream's voice plays in (none after a stop,
-    /// which clears it), and the last output frame mixed on the voices'
-    /// clock (`audio::output_frames`; none before the first).
+    /// which clears it).
     format: Option<(u32, usize)>,
-    frame: Option<u64>,
     /// The samples the main voice's decoder has handed its resampler since
     /// the voice started, by the end of the last service pass, and where
-    /// the front segment starts among them: the library's played count
-    /// (`+0x14` of the request) as `pathx_position` reads it.
+    /// the front request and the part sounding start among them: the
+    /// library's played count (`+0x14` of the request) as `pathx_position`
+    /// reads it.
     known: u64,
     front_start: u64,
-    /// The IOP driver's raise of the EE's mix to 48 kHz.
-    raise: ssx3_audio::eemix::Raise,
+    cur_start: u64,
+}
+
+impl crate::library::EeStream for Deck {
+    /// A pass's block of the EE's mix (36 kHz): the main stream's voice
+    /// ([`Deck::mix36`]) and the loops' voices, each stepped by its
+    /// resampler (`eemix_resample` `0x3CB090`: by its rate × 4096 /
+    /// 36,000, `voice_apply_rate`, interpolating).
+    fn mix(&mut self, out: &mut [[f32; 2]; crate::library::BLOCK]) {
+        for (i, o) in out.iter_mut().enumerate() {
+            let [l, r] = self.mix36(i == 0);
+            o[0] += l;
+            o[1] += r;
+        }
+    }
 }
 
 impl Deck {
-    /// Renders stereo frames at [`OUT_RATE`] (`out` interleaved), moving
-    /// the queue on: the main stream at the EE mix's 36 kHz
-    /// ([`Deck::mix36`]), raised to the SPU's 48 kHz as the IOP driver
-    /// raises it (`ssx3_audio::eemix::Raise`); the loops' samples at the
-    /// output's rate.
-    fn render(&mut self, out: &mut [f32]) {
-        for frame in out.chunks_exact_mut(2) {
-            let now = self.frame.map_or_else(|| audio::output_frames() + 1, |f| f + 1);
-            self.frame = Some(now);
-            // A pass's block of the EE's mix starts after the pass, which
-            // falls at the end of the output's frame before.
-            let mut pass = now > 1 && audio::passes_in(now - 1).0;
-            let mut raise = std::mem::take(&mut self.raise);
-            let [mut l, mut r] = raise.frame(now, || self.mix36(std::mem::take(&mut pass)));
-            self.raise = raise;
-            if !self.paused {
-                for s in &mut self.shots {
-                    let i = s.pos as usize;
-                    l += s.pcm.at(i, 0) * s.gain;
-                    r += s.pcm.at(i, 1) * s.gain;
-                    s.pos += f64::from(s.pcm.rate) / f64::from(OUT_RATE);
-                }
-                self.shots.retain(|s| (s.pos as usize) < s.pcm.frames());
-            }
-            frame[0] = l;
-            frame[1] = r;
-        }
-    }
-
-    /// One sample of the EE's mix of the main stream's voice (36 kHz),
-    /// `pass` at the first of a service pass's block.
+    /// One sample of the EE's mix of the music's voices (36 kHz), `pass`
+    /// at the first of a service pass's block.
     ///
-    /// A part in another format than the voice's (the first after a stop
-    /// too: `sstream_service`, `0x3B6D28`, its state 2) waits for the voice
-    /// to drain, the part before it played out, and starts on the
-    /// library's next service pass (93.75 a second on the voices' clock,
-    /// `audio::passes_in`), which restarts the voice in its format: the
-    /// main stream silent until then. The voice steps through its samples
-    /// as its resampler does (`eemix_resample` `0x3CB090`: by its rate ×
-    /// 4096 / 36,000, `voice_apply_rate`, interpolating), and at each pass
-    /// the library learns what its decoder handed over by the one before
+    /// A part in another format than the main voice's (the first after a
+    /// stop too: `sstream_service`, `0x3B6D28`, its state 2) waits for the
+    /// voice to drain, the part before it played out, and starts on the
+    /// library's next service pass, which restarts the voice in its format:
+    /// the main stream silent until then. At each pass the library learns
+    /// what its decoder handed over by the one before
     /// (`sstream_post_played` `0x3C6B60`, run after the mix): the
-    /// resampler's reach and the four it keeps.
+    /// resampler's reach and the four it keeps. A request ends when the
+    /// played count reaches its total (`sstream_consumed` `0x3B6660`), so a
+    /// part stays on the stream after its last sample is mixed, until the
+    /// pass that posts it.
     fn mix36(&mut self, pass: bool) -> [f32; 2] {
         if self.paused {
             return [0.0; 2];
         }
-        let waiting = match self.main.front().filter(|s| !s.held) {
-            Some(seg) if self.format != Some(seg.format()) => {
-                if pass {
-                    self.format = Some(seg.format());
-                    self.known = 0;
-                    self.front_start = 0;
-                    self.pos = 0.0;
-                }
-                !pass
-            }
-            _ => {
-                if pass && self.format.is_some() {
-                    self.known = self.front_start + self.pos as u64 + 4;
-                }
-                false
-            }
-        };
-        let Some(seg) = self.main.front().filter(|s| !s.held && !waiting) else { return [0.0; 2] };
-        let (mut l, mut r) = (0.0, 0.0);
-        let i = self.pos as usize;
-        if let Some(p) = &seg.pcm {
-            let next = |c| if i + 1 < p.frames() { p.at(i + 1, c) } else { self.main.get(1).and_then(|s| s.pcm.as_ref()).map_or(0.0, |q| q.at(0, c)) };
-            l = ssx3_audio::eemix::lerp(p.at(i, 0), next(0), self.pos) * self.gain;
-            r = ssx3_audio::eemix::lerp(p.at(i, 1), next(1), self.pos) * self.gain;
-        }
-        self.pos += ssx3_audio::eemix::step_frames(seg.rate, ssx3_audio::eemix::PITCH);
-        while let Some(seg) = self.main.front() {
-            if self.pos < seg.frames as f64 || seg.held {
-                break;
-            }
-            self.pos -= seg.frames as f64;
-            self.front_start += seg.frames as u64;
-            self.main.pop_front();
-            if self.main.front().is_some_and(|s| s.held) {
+        let next = self.main.get(self.cur).filter(|s| !s.held).map(Segment::format);
+        if let Some(format) = next
+            && self.format != Some(format)
+        {
+            if pass {
+                // The voice restarted in the part's format: the parts
+                // before it are over.
+                self.main.drain(..self.cur);
+                self.cur = 0;
+                self.format = Some(format);
+                self.known = 0;
+                self.front_start = 0;
+                self.cur_start = 0;
                 self.pos = 0.0;
             }
+        } else if pass && self.format.is_some() {
+            self.known = self.cur_start + self.pos as u64 + 4;
+            while self.cur > 0 && self.known >= self.front_start + self.main[0].frames as u64 {
+                self.front_start += self.main[0].frames as u64;
+                self.main.pop_front();
+                self.cur -= 1;
+            }
         }
-        if self.fade != 0.0 {
-            self.gain = (self.gain + self.fade).max(0.0);
+        let waiting = next.is_some_and(|f| self.format != Some(f));
+        let [mut l, mut r] = [0.0; 2];
+        if let Some(seg) = self.main.get(self.cur).filter(|s| !s.held && !waiting) {
+            let i = self.pos as usize;
+            if let Some(p) = &seg.pcm {
+                let after = self.main.get(self.cur + 1).and_then(|s| s.pcm.as_ref());
+                let next = |c| if i + 1 < p.frames() { p.at(i + 1, c) } else { after.map_or(0.0, |q| q.at(0, c)) };
+                l = ssx3_audio::eemix::lerp(p.at(i, 0), next(0), self.pos) * self.gain;
+                r = ssx3_audio::eemix::lerp(p.at(i, 1), next(1), self.pos) * self.gain;
+            }
+            self.pos += ssx3_audio::eemix::step_frames(seg.rate, ssx3_audio::eemix::PITCH);
+            while let Some(seg) = self.main.get(self.cur) {
+                if self.pos < seg.frames as f64 || seg.held {
+                    break;
+                }
+                self.pos -= seg.frames as f64;
+                self.cur_start += seg.frames as u64;
+                self.cur += 1;
+                if self.main.get(self.cur).is_some_and(|s| s.held) {
+                    self.pos = 0.0;
+                }
+            }
+            if self.fade != 0.0 {
+                self.gain = (self.gain + self.fade).max(0.0);
+            }
         }
+        for s in &mut self.shots {
+            let i = s.pos as usize;
+            let at = |k: usize, c| if k < s.pcm.frames() { s.pcm.at(k, c) } else { 0.0 };
+            l += ssx3_audio::eemix::lerp(at(i, 0), at(i + 1, 0), s.pos) * s.gain;
+            r += ssx3_audio::eemix::lerp(at(i, 1), at(i + 1, 1), s.pos) * s.gain;
+            s.pos += ssx3_audio::eemix::step_frames(s.pcm.rate, ssx3_audio::eemix::PITCH);
+        }
+        self.shots.retain(|s| (s.pos as usize) < s.pcm.frames());
         [l, r]
     }
 
@@ -184,13 +189,15 @@ impl Deck {
     /// voice's format cleared.
     fn clear_main(&mut self) {
         self.main.clear();
+        self.cur = 0;
         self.pos = 0.0;
         self.format = None;
         self.known = 0;
         self.front_start = 0;
+        self.cur_start = 0;
     }
 
-    /// The front part's samples played as the library counts them.
+    /// The front request's samples played as the library counts them.
     fn played(&self) -> f64 {
         let front = self.main.front().map_or(0, |s| s.frames as u64);
         self.known.saturating_sub(self.front_start).min(front) as f64
@@ -202,60 +209,13 @@ impl Deck {
         self.main.iter().enumerate().map(|(k, s)| (s.frames as f64 - if k == 0 { played } else { 0.0 }) as f32 / s.rate as f32 * 1000.0).sum()
     }
 
-    /// The playing segment's elapsed time and time left (ms).
+    /// The front request's elapsed time and time left (ms).
     fn position(&self) -> (f32, f32) {
         let played = self.played();
         match self.main.front().filter(|s| !s.held) {
             Some(s) => (played as f32 / s.rate as f32 * 1000.0, (s.frames as f64 - played) as f32 / s.rate as f32 * 1000.0),
             None => (0.0, 0.0),
         }
-    }
-}
-
-/// The deck as a sound source (one for the app's life).
-#[derive(Asset, TypePath)]
-pub struct MusicSource(Arc<Mutex<Deck>>);
-
-impl Decodable for MusicSource {
-    type Decoder = MusicDecoder;
-    fn decoder(&self) -> MusicDecoder {
-        MusicDecoder { deck: self.0.clone(), buf: vec![0.0; 1024], at: 1024 }
-    }
-}
-
-/// Pulls 512 frames at a time from the deck.
-pub struct MusicDecoder {
-    deck: Arc<Mutex<Deck>>,
-    buf: Vec<f32>,
-    at: usize,
-}
-
-impl Iterator for MusicDecoder {
-    type Item = f32;
-    fn next(&mut self) -> Option<f32> {
-        if self.at >= self.buf.len() {
-            if let Ok(mut d) = self.deck.lock() {
-                d.render(&mut self.buf);
-            }
-            self.at = 0;
-        }
-        self.at += 1;
-        Some(self.buf[self.at - 1])
-    }
-}
-
-impl Source for MusicDecoder {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-    fn channels(&self) -> ChannelCount {
-        ChannelCount::new(2).unwrap()
-    }
-    fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(OUT_RATE).unwrap()
-    }
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        None
     }
 }
 
@@ -408,14 +368,16 @@ impl RaceMusic {
 
     /// `music_next_song` (`0x28F808`, the session overlay's Yes) on the
     /// deck as it stands; whether it changed the song (`+0x5828`).
-    pub fn next_song(&mut self, timers: &mut ssx3_audio::timer::Timers, draw: &mut dyn FnMut() -> u32, mixer: &Mixer) -> bool {
+    /// (The deck is held before the timers' table, as everywhere: the
+    /// library's lock is always taken last.)
+    pub fn next_song(&mut self, timers: &audio::SoundTimers, draw: &mut dyn FnMut() -> u32, mixer: &Mixer) -> bool {
         let Some(music) = self.music.as_mut() else { return false };
         let deck = self.deck.clone();
         let mut deck = deck.lock().expect("deck");
         let now = (self.ticks * 1000 / 60) as u32 + 1000;
         let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
         let mut io = Io { deck: &mut deck, files: &mut self.files, volumes: &mut self.volumes, shot_end: &mut self.shot_end, now, master, folders: &self.folders, songs: &self.songs, audible: self.audible };
-        let changed = music.next_song(timers, draw, &mut io);
+        let changed = music.next_song(&mut timers.table(), draw, &mut io);
         for k in std::mem::take(&mut music.started) {
             if let (true, Some(s)) = (mixer.0.scalar(ssx3_audio::mix::cat::MUSIC) > 0.0, music.songs.get(k)) {
                 self.song_starts.push(ssx3_hud::song::Song { title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone() });
@@ -536,7 +498,7 @@ impl Platform for Io<'_> {
     }
     fn play(&mut self, slot: usize) {
         if slot == 0
-            && let Some(s) = self.deck.main.front_mut()
+            && let Some(s) = self.deck.main.get_mut(self.deck.cur)
         {
             s.held = false;
         }
@@ -622,8 +584,7 @@ pub struct RaceMusicPlugin;
 
 impl Plugin for RaceMusicPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<MusicSource>()
-            .init_resource::<MusicObject>()
+        app.init_resource::<MusicObject>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
             .add_systems(OnExit(crate::mode::AppState::Race), keep_race_music.before(crate::mode::leave_race))
             .add_systems(FixedUpdate, (tick.after(crate::ride_sound::tick).before(crate::hud::race_posts), flow_tick.after(crate::hud::race_posts)))
@@ -644,16 +605,14 @@ pub fn front_end_songs(args: &Args) -> Vec<ssx3_hud::radio::Song> {
 
 /// Reads `MUSIC.INF`, `PLAYLIST.INF` and every song's map, and starts the
 /// deck's stream.
-fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>, mut kept: ResMut<MusicObject>) {
+fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::library::Library>, mut kept: ResMut<MusicObject>) {
     let (opened, songs, folders, audible) = open(&args);
     // The sound object's music lives from boot: the one the last front end
     // or race left, else a new one.
     let music = kept.0.take().or(opened);
     let deck = Arc::new(Mutex::new(Deck::default()));
-    if audible {
-        let handle = sources.add(MusicSource(deck.clone()));
-        commands.spawn((AudioPlayer(handle), PlaybackSettings::ONCE));
-    }
+    // The deck's voices into the EE mix, the last race's let go.
+    library.set_stream(crate::library::StreamKind::RaceMusic, Some(deck.clone() as crate::library::Stream));
     commands.insert_race_resource(RaceMusic {
         music,
         songs,
@@ -719,7 +678,6 @@ pub struct FeMusic {
     music: Option<Music>,
     songs: Vec<ssx3_audio::music::SongConfig>,
     deck: Arc<Mutex<Deck>>,
-    player: Option<Entity>,
     files: SongFiles,
     folders: HashMap<usize, (PathBuf, String)>,
     volumes: [u8; 2],
@@ -741,10 +699,8 @@ pub struct FeMusic {
 /// `audio_fe_enter`'s music: `charsel` started, its tag 0x12D, the last
 /// screen 10. (The last enter's deck, faded out as it left, let go.)
 #[allow(clippy::too_many_arguments)]
-fn fe_enter(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>, old: Option<Res<FeMusic>>, mut clock: ResMut<crate::rand_clock::RandClock>, mixer: Res<Mixer>, career: Res<crate::save::Career>, mut kept: ResMut<MusicObject>) {
-    if let Some(e) = old.and_then(|o| o.player) {
-        commands.entity(e).despawn();
-    }
+fn fe_enter(mut commands: Commands, args: Res<Args>, library: Res<crate::library::Library>, mut clock: ResMut<crate::rand_clock::RandClock>, mixer: Res<Mixer>, career: Res<crate::save::Career>, mut kept: ResMut<MusicObject>) {
+    library.set_stream(crate::library::StreamKind::FeMusic, None);
     let (opened, songs, folders, audible) = open(&args);
     let music = kept.0.take().or(opened);
     let Some(mut music) = music else {
@@ -752,8 +708,8 @@ fn fe_enter(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<
         return;
     };
     let deck = Arc::new(Mutex::new(Deck::default()));
-    let player = audible.then(|| commands.spawn((AudioPlayer(sources.add(MusicSource(deck.clone()))), PlaybackSettings::ONCE)).id());
-    let mut fe = FeMusic { music: None, songs, deck, player, files: SongFiles::default(), folders, volumes: [127, 127], shot_end: 0, audible, ticks: 0, seen: 0, paused: false, video: false, radio_at_enter: career.radio_mode };
+    library.set_stream(crate::library::StreamKind::FeMusic, Some(deck.clone() as crate::library::Stream));
+    let mut fe = FeMusic { music: None, songs, deck, files: SongFiles::default(), folders, volumes: [127, 127], shot_end: 0, audible, ticks: 0, seen: 0, paused: false, video: false, radio_at_enter: career.radio_mode };
     {
         let deck = fe.deck.clone();
         let mut deck = deck.lock().expect("deck");
@@ -835,10 +791,6 @@ fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, music: Option<ResMut<FeMusic
     }
     let mut io = m.io(&mut deck, master);
     music.fe_frame(&mut mixer.0, &mut io);
-    if !m.audible {
-        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
-        deck.render(&mut scratch);
-    }
     music.started.clear();
     if audio::log_on() {
         for l in music.log.drain(..) {
@@ -859,7 +811,6 @@ pub(crate) fn tick(
     rm: Option<ResMut<RaceMusic>>,
     speech: Option<Res<crate::speech::RaceSpeech>>,
     mut mixer: ResMut<Mixer>,
-    mut audio: Audio,
     frame: Res<audio::AudioFrame>,
     mut timers: ResMut<audio::SoundTimers>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
@@ -867,19 +818,10 @@ pub(crate) fn tick(
 ) {
     let Some(ride) = ride else { return };
     let timers = &mut *timers;
-    let passes = timers.passes;
-    let mut due = Vec::new();
     let Some(mut rm) = rm.filter(|rm| rm.music.is_some()) else {
-        // Without the music's data the table holds the riding delays alone.
-        for _ in 0..passes {
-            timers.table.pass(|_, t| {
-                if let Call::Sound(c) = t.call {
-                    due.push(c);
-                }
-                true
-            });
-        }
-        play_due(&mut audio, &mixer, due);
+        // Without the music's data the library's thread ends the music's
+        // timers as they come due (`TimerView::present` false).
+        timers.library().lock().core.take_posts().for_each(drop);
         return;
     };
     let rm = &mut *rm;
@@ -909,7 +851,7 @@ pub(crate) fn tick(
     if ride.is_added() {
         if rm.entered {
             music.race_leave(&mut io);
-            timers.table.clear();
+            timers.table().clear();
         }
         rm.entered = false;
         rm.finished = false;
@@ -992,7 +934,7 @@ pub(crate) fn tick(
             Some(Some(r)) => r.int(1).unwrap_or(-1),
             Some(None) => rm.mix_zone,
         };
-        music.zone(rm.zone.0, rm.zone.1, &mut timers.table, &mut draw, &mut io);
+        music.zone(rm.zone.0, rm.zone.1, &mut timers.table(), &mut draw, &mut io);
         // `mix_apply` takes a negative index as 0.
         mixer.0.apply(rm.mix_zone);
     }
@@ -1022,26 +964,24 @@ pub(crate) fn tick(
         music.set_paused(true, &mut io);
         music.set_audio_paused(true);
     }
-    // The shared timers, on the sound driver's passes this tick owes (100
-    // a second): the music's calls made, the riding one-shots played.
-    for _ in 0..passes {
-        timers.table.pass(|table, t| match t.call {
-            Call::Music(c) => music.timer_call(c, t, table, &mut draw, &mut io),
-            Call::Sound(c) => {
-                due.push(c);
-                true
-            }
-            Call::PlaceLine => {
-                rm.place_lines.push(t.a);
-                true
-            }
-        });
+    // What the shared timers' calls made on the library's thread since the
+    // last tick (its passes, at their own moments: the riding one-shots
+    // played there) left the music: its calls' effects taken up here, the
+    // place lines handed on.
+    let posts: Vec<Post> = timers.library().lock().core.take_posts().collect();
+    for p in posts {
+        match p {
+            Post::Music(p) => music.timer_post(p, &mut timers.table(), &mut draw, &mut io),
+            Post::PlaceLine(r) => rm.place_lines.push(r),
+        }
     }
-    play_due(&mut audio, &mixer, due);
-    if !rm.audible {
-        let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
-        io.deck.render(&mut scratch);
-    }
+    publish_view(timers, music);
+}
+
+/// The music as the library's thread decides its timers' calls on it
+/// (`ssx3_audio::music::timer_call`), as this tick leaves it.
+fn publish_view(timers: &audio::SoundTimers, music: &Music) {
+    timers.library().lock().core.view = music.timer_view();
 }
 
 /// After the HUD's tick (`crate::hud::tick`, the state step) and the
@@ -1113,8 +1053,8 @@ fn flow_step(
     // The flow's calls (the transport's).
     for c in std::mem::take(&mut rm.calls) {
         match c {
-            MusicCall::NextEvent { event, current } => music.set_next_event(i32::from(event), i32::from(current), &mut timers.table, &mut draw),
-            MusicCall::ToMountain { riders } => music.to_mountain(riders, &mut timers.table, &mut draw, &mut io),
+            MusicCall::NextEvent { event, current } => music.set_next_event(i32::from(event), i32::from(current), &mut timers.table(), &mut draw),
+            MusicCall::ToMountain { riders } => music.to_mountain(riders, &mut timers.table(), &mut draw, &mut io),
             MusicCall::Event { event, kind, event_type } => circuit_setup(&mut music.setup, event, kind, event_type),
             MusicCall::SessionStart => {
                 // First the riders' tick kept (`+0x582C`).
@@ -1131,7 +1071,7 @@ fn flow_step(
             MusicCall::ChallengeBegin => music.challenge_begin(),
             MusicCall::ChallengeEnd { kind } => {
                 sounds.departure_stops();
-                music.challenge_end(kind, &mut timers.table, &mut draw, &mut io);
+                music.challenge_end(kind, &mut timers.table(), &mut draw, &mut io);
             }
             MusicCall::ChallengeFail { fe_sound } => {
                 if music.challenge_fail() {
@@ -1147,11 +1087,11 @@ fn flow_step(
                 music.start_side(&mut draw, &mut io);
                 music.set_paused(true, &mut io);
             }
-            MusicCall::ReplayStart => music.replay_start(&mut timers.table),
+            MusicCall::ReplayStart => music.replay_start(&mut timers.table()),
             MusicCall::ReplayStop => music.replay_stop(&mut io),
             MusicCall::Cue(n) => music.cue(n),
-            MusicCall::CueSpeechSong => music.cue_speech_song(&mut timers.table, &mut draw),
-            MusicCall::GameEvent(kind) => music.game_event(kind, false, ride.race.racers.len(), &mut timers.table, &mut draw, &mut io),
+            MusicCall::CueSpeechSong => music.cue_speech_song(&mut timers.table(), &mut draw),
+            MusicCall::GameEvent(kind) => music.game_event(kind, false, ride.race.racers.len(), &mut timers.table(), &mut draw, &mut io),
         }
     }
     if calls_only {
@@ -1160,7 +1100,7 @@ fn flow_step(
     // A cinematic stopped (`nis_stop` `0x27BCB8`, in the race's last
     // tick): `music_mountain_event_end`, the speech's `+0x6254` cleared.
     let nis = ride.cine.nis.playing;
-    if rm.nis_playing && !nis && music.mountain_event_end(ride.race.racers.len(), &mut timers.table, &mut draw, &mut io) {
+    if rm.nis_playing && !nis && music.mountain_event_end(ride.race.racers.len(), &mut timers.table(), &mut draw, &mut io) {
         rm.mountain_end = true;
     }
     rm.nis_playing = nis;
@@ -1212,13 +1152,7 @@ fn flow_step(
             rm.song_starts.push(ssx3_hud::song::Song { title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone() });
         }
     }
-}
-
-/// The riding one-shots whose timers ran out, played (mix 9, no position).
-fn play_due(audio: &mut Audio, mixer: &Mixer, due: Vec<SoundCall>) {
-    for c in due {
-        audio.play_unplaced(c.bank, usize::from(c.slot), mixer, usize::from(c.category), -1, c.volume, c.pitch as f32 / 4096.0);
-    }
+    publish_view(timers, music);
 }
 
 /// Your rider as the big-air code reads it: the landing predictor's status
@@ -1251,41 +1185,59 @@ mod tests {
         Segment { frames: pcm.frames(), rate: pcm.rate, pcm: Some(pcm), held }
     }
 
+    /// One service pass's block of the EE mix from the deck.
+    fn block(d: &mut Deck) -> Vec<[f32; 2]> {
+        let mut out = [[0.0; 2]; crate::library::BLOCK];
+        crate::library::EeStream::mix(d, &mut out);
+        out.to_vec()
+    }
+
     /// Segments play back to back; a held one waits for its start; the
-    /// time queued counts down with what's rendered; no gap at the joins.
+    /// time queued counts down with what the library posts played; no gap
+    /// at the joins; a part leaves the queue with its post.
     #[test]
     fn the_deck_plays_back_to_back() {
         let mut d = Deck { gain: 1.0, ..Deck::default() };
         d.main.push_back(seg(3200, true));
         d.main.push_back(seg(3200, false));
         assert!((d.time_queued() - 200.0).abs() < 0.01);
-        let mut out = vec![0.0; 2 * 500];
-        d.render(&mut out);
+        let out = block(&mut d);
         assert!((d.time_queued() - 200.0).abs() < 0.01, "held: nothing moves");
-        assert!(out.iter().all(|&s| s == 0.0));
+        assert!(out.iter().all(|s| *s == [0.0; 2]));
         d.main[0].held = false;
-        // The first part waits for the library's next pass (the voices'
-        // clock stands at 0 here: the first falls at the end of frame 512).
-        let mut wait = vec![0.0; 2 * 12];
-        d.render(&mut wait);
-        assert!((d.time_queued() - 200.0).abs() < 0.01, "before the pass");
-        // A pass's block: 384 samples of the EE's mix, 341.25 of the part's
+        // The first part starts the voice at the library's next pass: a
+        // pass's block, 384 samples of the EE's mix, 341.25 of the part's
         // (58,240 / 65,536 a step), which the library learns at the next
         // pass with the resampler's four ahead.
-        let mut block = vec![0.0; 2 * 512];
-        d.render(&mut block);
+        block(&mut d);
         assert_eq!(d.pos, 341.25);
         assert!((d.time_queued() - 200.0).abs() < 0.01, "not posted yet");
-        d.render(&mut block[..8]);
+        block(&mut d);
         assert!((d.time_queued() - (200.0 - 345.0 / 32.0)).abs() < 1e-3, "{}", d.time_queued());
-        // Fifteen blocks more: into the second segment, sounding throughout
-        // as the driver raises it.
-        let mut out = vec![0.0; 2 * 512 * 15];
-        d.render(&mut out);
+        // Fifteen blocks more: into the second segment, sounding throughout,
+        // the first gone with the post of its last samples.
+        let out: Vec<[f32; 2]> = (0..15).flat_map(|_| block(&mut d)).collect();
         assert_eq!(d.main.len(), 1);
-        assert!(out.iter().all(|&s| s == 1000.0 / 32768.0));
+        assert!(out.iter().all(|s| *s == [1000.0 / 32768.0; 2]));
         let (el, left) = d.position();
         assert!((d.time_queued() - 29.25).abs() < 1e-3, "{}", d.time_queued());
         assert!((el - 70.75).abs() < 1e-3 && (left - 29.25).abs() < 1e-3, "{el} {left}");
+    }
+
+    /// A part mixed to its end stays the stream's request (it wants no data
+    /// yet) until the pass that posts its last samples played.
+    #[test]
+    fn a_part_ends_with_its_post() {
+        let mut d = Deck { gain: 1.0, ..Deck::default() };
+        d.main.extend([seg(400, false), seg(4000, false)]);
+        // 768 samples at 0.8887: 682.5 of the parts', the first's 400 and
+        // 282.5 of the second's; the pass between knew 345.
+        block(&mut d);
+        block(&mut d);
+        assert_eq!((d.cur, d.main.len()), (1, 2));
+        assert!(d.played() < 400.0);
+        // The next pass posts 686.5: the first part is over.
+        block(&mut d);
+        assert_eq!((d.cur, d.main.len()), (0, 1));
     }
 }

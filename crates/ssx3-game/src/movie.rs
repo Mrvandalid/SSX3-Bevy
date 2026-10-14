@@ -23,10 +23,9 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
 use bevy::prelude::*;
 use na_mpeg2_decoder::{Decoder, Frame};
 use ssx3_formats::movie::{Chunks, Kind, sequence_header};
@@ -41,7 +40,6 @@ pub struct MoviePlugin;
 
 impl Plugin for MoviePlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<MovieSource>();
         app.add_systems(PostUpdate, crate::nis::movie_drawn);
     }
 }
@@ -100,10 +98,11 @@ fn stream_gains(n: usize) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// A movie's audio: stereo 16-bit samples, its rate, how far the output
-/// has taken it (frames) and a stop.
+/// A movie's audio: its channels folded onto the two speakers (at the
+/// 16-bit scale, not yet held to it: the EE mix holds its sum once), its
+/// rate, how far the mix has taken it (frames) and a stop.
 pub struct MovieAudio {
-    samples: Vec<i16>,
+    samples: Vec<f32>,
     rate: u32,
     taken: AtomicUsize,
     stop: AtomicBool,
@@ -112,7 +111,8 @@ pub struct MovieAudio {
 impl MovieAudio {
     /// The WAV vgmstream writes (16-bit PCM), its channels mixed onto the
     /// two speakers as the game's stream player places them
-    /// ([`stream_gains`]), the sum held to 16 bits.
+    /// ([`stream_gains`]): each channel one of the EE's software voices,
+    /// stepped alike, so their sum at the gains is taken once here.
     fn from_wav(bytes: &[u8]) -> Option<MovieAudio> {
         if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
             return None;
@@ -147,8 +147,8 @@ impl MovieAudio {
                 l += v * g[0];
                 r += v * g[1];
             }
-            samples.push(l.clamp(-32768.0, 32767.0) as i16);
-            samples.push(r.clamp(-32768.0, 32767.0) as i16);
+            samples.push(l);
+            samples.push(r);
         }
         Some(MovieAudio { samples, rate, taken: AtomicUsize::new(0), stop: AtomicBool::new(false) })
     }
@@ -159,50 +159,33 @@ impl MovieAudio {
     }
 }
 
-/// The movie's audio as a sound source.
-#[derive(Asset, TypePath)]
-pub struct MovieSource(Arc<MovieAudio>);
-
-impl Decodable for MovieSource {
-    type Decoder = MovieDecoder;
-    fn decoder(&self) -> MovieDecoder {
-        MovieDecoder { audio: self.0.clone(), at: 0 }
-    }
-}
-
-pub struct MovieDecoder {
+/// The movie's audio as the EE mix takes it (`av_audio_create`'s stream
+/// voice, `0x3AE890`): its channels' voices stepped through by their
+/// resampler at the mix's 36 kHz (`eemix_resample`: the rate × 4096 /
+/// 36,000, interpolating), from the pass after its start.
+struct MovieStream {
     audio: Arc<MovieAudio>,
-    /// The next sample (interleaved).
-    at: usize,
+    pos: f64,
 }
 
-impl Iterator for MovieDecoder {
-    type Item = f32;
-    fn next(&mut self) -> Option<f32> {
-        if self.audio.stop.load(Ordering::Relaxed) {
-            return None;
+impl crate::library::EeStream for MovieStream {
+    fn mix(&mut self, out: &mut [[f32; 2]; crate::library::BLOCK]) {
+        let a = &*self.audio;
+        if a.stop.load(Ordering::Relaxed) {
+            return;
         }
-        let s = *self.audio.samples.get(self.at)?;
-        self.at += 1;
-        if self.at.is_multiple_of(2) {
-            self.audio.taken.store(self.at / 2, Ordering::Relaxed);
+        let frames = a.samples.len() / 2;
+        let at = |i: usize, c: usize| if i < frames { a.samples[i * 2 + c] / 32768.0 } else { 0.0 };
+        for o in out.iter_mut() {
+            let i = self.pos as usize;
+            if i >= frames {
+                break;
+            }
+            o[0] += ssx3_audio::eemix::lerp(at(i, 0), at(i + 1, 0), self.pos);
+            o[1] += ssx3_audio::eemix::lerp(at(i, 1), at(i + 1, 1), self.pos);
+            self.pos += ssx3_audio::eemix::step_frames(a.rate, ssx3_audio::eemix::PITCH);
         }
-        Some(f32::from(s) / 32768.0)
-    }
-}
-
-impl Source for MovieDecoder {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-    fn channels(&self) -> ChannelCount {
-        ChannelCount::new(2).unwrap()
-    }
-    fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(self.audio.rate).unwrap()
-    }
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        None
+        a.taken.store((self.pos as usize).min(frames), Ordering::Relaxed);
     }
 }
 
@@ -240,6 +223,8 @@ pub struct Movie {
     last_audio: i64,
     drift: i64,
     audio: Option<Arc<MovieAudio>>,
+    /// Its stream in the EE mix, and the library that mixes it.
+    stream: Option<(crate::library::Stream, crate::library::Library)>,
     image: Handle<Image>,
     rgba: Vec<u8>,
     sprite: Entity,
@@ -253,7 +238,7 @@ impl Movie {
     /// started (`audible`: not for a screenshot), the picture made full
     /// screen (the screen's size over the frame's: the whole of
     /// the 640 × 480 space, `crate::screen`). `now_ms` starts the clock.
-    pub fn open(path: &Path, now_ms: i64, audible: bool, commands: &mut Commands, images: &mut Assets<Image>, sources: &mut Assets<MovieSource>) -> Option<Movie> {
+    pub fn open(path: &Path, now_ms: i64, audible: bool, commands: &mut Commands, images: &mut Assets<Image>, library: &crate::library::Library) -> Option<Movie> {
         let file = match File::open(path) {
             Ok(f) => f,
             Err(e) => {
@@ -275,6 +260,7 @@ impl Movie {
             last_audio: 0,
             drift: 0,
             audio: None,
+            stream: None,
             image: Handle::default(),
             rgba: Vec::new(),
             sprite: Entity::PLACEHOLDER,
@@ -293,7 +279,9 @@ impl Movie {
         wav.push(".wav");
         if audible && let Some(audio) = std::fs::read(&wav).ok().and_then(|b| MovieAudio::from_wav(&b)) {
             let audio = Arc::new(audio);
-            commands.spawn((AudioPlayer(sources.add(MovieSource(audio.clone()))), PlaybackSettings::DESPAWN));
+            let stream: crate::library::Stream = Arc::new(Mutex::new(MovieStream { audio: audio.clone(), pos: 0.0 }));
+            library.set_stream(crate::library::StreamKind::Movie, Some(stream.clone()));
+            m.stream = Some((stream, library.clone()));
             m.audio = Some(audio);
         }
         info!("movie {} ({} fps{})", path.display(), m.rate, if m.audio.is_some() { ", with audio" } else { "" });
@@ -419,6 +407,11 @@ impl Movie {
         if let Some(a) = &self.audio {
             a.stop.store(true, Ordering::Relaxed);
         }
+        if let Some((stream, library)) = &self.stream
+            && library.has_stream(crate::library::StreamKind::Movie, stream)
+        {
+            library.set_stream(crate::library::StreamKind::Movie, None);
+        }
         commands.entity(self.sprite).despawn();
     }
 }
@@ -483,11 +476,11 @@ impl Boot {
     /// next tick is skipped (`+0xB5ADC`) and, with none pending, the music
     /// resumes.
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, movies: &Path, now_ms: i64, audible: bool, skip: bool, commands: &mut Commands, images: &mut Assets<Image>, sources: &mut Assets<MovieSource>) -> BootTick {
+    pub fn tick(&mut self, movies: &Path, now_ms: i64, audible: bool, skip: bool, commands: &mut Commands, images: &mut Assets<Image>, library: &crate::library::Library) -> BootTick {
         if self.playing.is_none() && self.pending != 0 {
             let Some((file, skippable)) = self.choose() else { return BootTick::Run };
             self.skippable = skippable;
-            self.playing = Movie::open(&find(movies, file), now_ms, audible, commands, images, sources);
+            self.playing = Movie::open(&find(movies, file), now_ms, audible, commands, images, library);
             if self.playing.is_none() {
                 return BootTick::Hold;
             }
@@ -579,6 +572,7 @@ mod tests {
         let a = MovieAudio::from_wav(&wav).unwrap();
         assert_eq!(a.rate, 44000);
         let (f, front) = (115.0 / 127.0, 181.0 / 255.0 * 115.0 / 127.0);
-        assert_eq!(a.samples, [(1000.0 * f + 2000.0 * front + 400.0 * f) as i16, (2000.0 * front - 1000.0 * f - 400.0 * f) as i16]);
+        let want = [1000.0 * f + 2000.0 * front + 400.0 * f, 2000.0 * front - 1000.0 * f - 400.0 * f];
+        assert!(a.samples.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "{:?} {want:?}", a.samples);
     }
 }

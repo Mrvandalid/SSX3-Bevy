@@ -351,7 +351,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
     // category queue (`sound_queue_tick`), its deadlines in the timer
     // object's passes (`+0x88`).
     let frame_dt = frame.take(&mut rs.frame_seen);
-    let passes = timers.table.count;
+    let passes = timers.count();
     if frame_dt.is_some() {
         queue.tick(passes);
     }
@@ -392,7 +392,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         }
         // The riding timers pending go with the race's sounds (the port's;
         // the music's stay in the shared table).
-        timers.table.cancel(|c| matches!(c, Call::Sound(_)));
+        timers.table().cancel(|c| matches!(c, Call::Sound(_)));
         (rs.level_msg, rs.coil, rs.tenth, rs.meter_pitch, rs.half) = (None, None, 0, 0x1000, 0);
         if let Some(v) = rs.trick_loop.take() {
             v.stop();
@@ -805,7 +805,7 @@ fn knock_sound(knocks: &mut Vec<Playing>, queue: &mut crate::audio::CategoryQueu
 /// `pitch`, mix 9.
 fn delay(timers: &mut crate::audio::SoundTimers, delay: i32, s: OneShot, pitch: i32) {
     let call = SoundCall { bank: s.bank, slot: s.slot, volume: s.volume, pitch, category: cat::ARCADE as u8 };
-    timers.table.start(delay, Call::Sound(call), 0, 0);
+    timers.table().start(delay, Call::Sound(call), 0, 0);
 }
 
 /// A reset to the course (`0x299F48`, from `rider_reset_to_path` `0x116198`,

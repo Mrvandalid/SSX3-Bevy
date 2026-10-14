@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use crate::mode::RaceApp;
 use ssx3_audio::crowd::{self, Levels, SequenceStart};
-use ssx3_audio::seq::{self, Sequencer};
+use ssx3_audio::seq::Sequencer;
 use ssx3_audio::wtrig::{Crowd, Entry, Manager, Player, Start, Triggers, V3};
 use ssx3_formats::watrig::Infos;
 use ssx3_formats::world::World;
@@ -121,57 +121,6 @@ struct SeqPlaying {
     _record: Voice,
 }
 
-/// The library's voices as the sequencer plays its notes on them.
-struct NoteVoices<'a, 'w, 's> {
-    audio: &'a mut Audio<'w, 's>,
-    notes: &'a mut HashMap<u32, Voice>,
-    next: &'a mut u32,
-    master: u8,
-}
-
-impl seq::Notes for NoteVoices<'_, '_, '_> {
-    fn play(&mut self, bank: u16, patch: i32, request: &seq::Request) -> Option<u32> {
-        let slot = usize::try_from(patch).ok()?;
-        let voice = self.audio.play_note(u8::try_from(bank).ok()?, slot, self.master, request)?;
-        *self.next += 1;
-        self.notes.insert(*self.next, voice);
-        Some(*self.next)
-    }
-    fn playing(&self, voice: u32) -> bool {
-        self.notes.get(&voice).is_some_and(Voice::playing)
-    }
-    fn release(&mut self, voice: u32) {
-        if let Some(v) = self.notes.get(&voice) {
-            v.release();
-        }
-    }
-    fn kill(&mut self, voice: u32) {
-        if let Some(v) = self.notes.get(&voice) {
-            v.kill();
-        }
-    }
-    fn set_level(&mut self, voice: u32, level: i32) {
-        if let Some(v) = self.notes.get(&voice) {
-            v.set_level(level);
-        }
-    }
-    fn set_bend(&mut self, voice: u32, bend: i32) {
-        if let Some(v) = self.notes.get(&voice) {
-            v.set_bend(bend);
-        }
-    }
-    fn set_azimuth(&mut self, voice: u32, azimuth: u16) {
-        if let Some(v) = self.notes.get(&voice) {
-            v.set_azimuth(azimuth);
-        }
-    }
-    fn set_pitch(&mut self, voice: u32, pitch: u16) {
-        if let Some(v) = self.notes.get(&voice) {
-            v.set_pitch(f32::from(pitch) / 4096.0);
-        }
-    }
-}
-
 impl WorldSounds {
     /// `audio_race_sound_reset`'s part here: `takeoff_cue_clear` (`0x2945C8`,
     /// the players' retry flags) and `wtrig_reset_enabled` (`0x2B6628`).
@@ -204,13 +153,9 @@ pub struct WorldSounds {
     zone_location: Option<u8>,
     zone_on: bool,
     zone_voice: Option<Voice>,
-    /// The library's sequencer, its notes' voices and the sequences the
-    /// voice manager plays (kind 2), and the library's ticks it has run
-    /// (`audio::SoundTimers`' clock, the timers' too).
-    seq: Sequencer,
-    notes: HashMap<u32, Voice>,
+    /// The sequences the voice manager plays (kind 2) on the library's
+    /// sequencer (`crate::library`, whose thread ticks it).
     sequences: HashMap<u32, SeqPlaying>,
-    seq_ticks: u64,
     /// `takeoff_cue`'s retry for each player's takeoff while the landing
     /// predictor searches (`0x2945A8`, retried each audio frame while
     /// racing).
@@ -257,8 +202,6 @@ struct Out<'a, 'w, 's> {
     voices: &'a mut HashMap<u32, Playing>,
     next: &'a mut u32,
     zone: &'a mut Zone,
-    seq: &'a mut Sequencer,
-    notes: &'a mut HashMap<u32, Voice>,
     sequences: &'a mut HashMap<u32, SeqPlaying>,
     /// The anticipation's level for each view this frame (`0x290CF8`).
     anticipation: [usize; 2],
@@ -270,10 +213,11 @@ struct Out<'a, 'w, 's> {
 }
 
 impl<'w, 's> Out<'_, 'w, 's> {
-    /// The sequencer and the voices its notes play on.
-    fn notes(&mut self) -> (&mut Sequencer, NoteVoices<'_, 'w, 's>) {
-        let master = self.mixer.voice(0).master;
-        (&mut *self.seq, NoteVoices { audio: &mut *self.audio, notes: &mut *self.notes, next: &mut *self.next, master })
+    /// The library's sequencer and the voices its notes play on, held.
+    fn with_seq<R>(&self, f: impl FnOnce(&mut Sequencer, &mut crate::library::Voices) -> R) -> R {
+        let mut lib = self.audio.library().lock();
+        let (seq, voices) = lib.core.seq();
+        f(seq, voices)
     }
 }
 
@@ -294,7 +238,7 @@ impl Player for Out<'_, '_, '_> {
     }
 
     fn playing(&self, voice: u32) -> bool {
-        self.voices.get(&voice).is_some_and(|p| !p.stopped && p.voice.playing()) || self.sequences.get(&voice).is_some_and(|s| self.seq.playing(s.handle))
+        self.voices.get(&voice).is_some_and(|p| !p.stopped && p.voice.playing()) || self.sequences.get(&voice).is_some_and(|s| self.with_seq(|q, _| q.playing(s.handle)))
     }
 
     fn set_volume(&mut self, voice: u32, volume: i32) {
@@ -326,7 +270,8 @@ impl Player for Out<'_, '_, '_> {
             && !s.stopped
         {
             s.stopped = true;
-            self.seq.fade(s.handle, ssx3_audio::snd::STOP_TICKS, -1);
+            let handle = s.handle;
+            self.with_seq(|q, _| q.fade(handle, ssx3_audio::snd::STOP_TICKS, -1));
         }
     }
 
@@ -366,12 +311,12 @@ impl Player for Out<'_, '_, '_> {
         if !self.audio.has_bank(bank) {
             return None;
         }
-        let handle = self.seq.play(s.seq, u16::from(bank), -1, 0, 0, 0x1000, 0x1000)?;
+        let seq = s.seq.clone();
+        let handle = self.with_seq(|q, _| q.play(seq, u16::from(bank), -1, 0, 0, 0x1000, 0x1000))?;
         // `voice_start(…, 2)`: with no record free the sequence stops at
         // once (`seq_stop`) and none is returned.
         let Some(record) = self.audio.claim_record() else {
-            let (seq, mut notes) = self.notes();
-            seq.stop(handle, &mut notes);
+            self.with_seq(|q, v| q.stop(handle, v));
             return None;
         };
         if crate::audio::log_on() {
@@ -392,8 +337,7 @@ impl Player for Out<'_, '_, '_> {
             Some((s.handle, pitch))
         });
         if let Some((handle, pitch)) = send {
-            let (seq, mut notes) = self.notes();
-            seq.set_pitch(handle, pitch as u16, &mut notes);
+            self.with_seq(|q, v| q.set_pitch(handle, pitch as u16, v));
         }
     }
 
@@ -533,32 +477,33 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // comes before `seq_resume`, so the sequence, not yet playing, keeps
     // the pause's pitch 0 as the game's does.
     if let Some(change) = frame.change() {
-        let master = mixer.voice(0).master;
-        let mut notes = NoteVoices { audio: &mut audio, notes: &mut ws.notes, next: &mut ws.next, master };
+        let mut lib = audio.library().lock();
+        let (seq, notes) = lib.core.seq();
         for s in ws.sequences.values_mut() {
             match change {
                 crate::audio::PauseChange::Pause if !s.stopped => {
                     if let Some(pitch) = ssx3_audio::snd::pitch_change(s.sent_pitch, 0) {
                         s.sent_pitch = pitch;
-                        ws.seq.set_pitch(s.handle, pitch as u16, &mut notes);
+                        seq.set_pitch(s.handle, pitch as u16, notes);
                     }
                     if ssx3_audio::snd::level_moves(s.sent, 0) {
                         s.sent = 0;
-                        ws.seq.set_level(s.handle, 0, &mut notes);
+                        seq.set_level(s.handle, 0, notes);
                     }
-                    ws.seq.pause(s.handle, &mut notes);
+                    seq.pause(s.handle, notes);
                 }
                 crate::audio::PauseChange::Pause => {}
                 crate::audio::PauseChange::Resume => {
                     if let Some(pitch) = ssx3_audio::snd::pitch_change(s.sent_pitch, 0x1000) {
                         s.sent_pitch = pitch;
-                        ws.seq.set_pitch(s.handle, pitch as u16, &mut notes);
+                        seq.set_pitch(s.handle, pitch as u16, notes);
                     }
-                    ws.seq.resume(s.handle);
+                    seq.resume(s.handle);
                     s.spatial.forget();
                 }
             }
         }
+        drop(lib);
         if change == crate::audio::PauseChange::Resume {
             ws.manager.keep_all();
             for p in ws.voices.values_mut() {
@@ -607,8 +552,6 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
         voices: &mut ws.voices,
         next: &mut ws.next,
         zone: &mut ws.zone,
-        seq: &mut ws.seq,
-        notes: &mut ws.notes,
         sequences: &mut ws.sequences,
         anticipation,
         clock: &mut clock.0,
@@ -620,10 +563,11 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
         // The last race left (`audio_race_leave`: every voice stopped, the
         // sequences' too; `audio_race_unload`: the crowd cleared, `0x2A6C60`).
         let handles: Vec<i32> = out.sequences.drain().map(|(_, s)| s.handle).collect();
-        let (seq, mut notes) = out.notes();
-        for h in handles {
-            seq.stop(h, &mut notes);
-        }
+        out.with_seq(|q, v| {
+            for h in handles {
+                q.stop(h, v);
+            }
+        });
         ws.crowds = Default::default();
         ws.takeoff_retry = [false; 2];
     }
@@ -656,7 +600,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
         let view = reach.as_ref().map_or(0, |l| l.for_rider(*k, racer.board.pos));
         let voice = ws.manager.impact(&triggers.triggers, infos, instance, id, volume, hit.at.to_array(), view, &mut out);
         let v = voice.and_then(|v| out.voices.get(&v)).map(|p| p.voice.clone());
-        queue.push(qcat, v.as_ref(), timers.table.count, 1000, i32::from(part));
+        queue.push(qcat, v.as_ref(), timers.count(), 1000, i32::from(part));
     }
     // Each view's tick: the instances where the scripts have them now.
     let place = |id: ObjectId| -> Option<V3> { scripts.as_ref()?.scripts.runtimes.get(&id.0)?.instance_place(id.1).map(|p| p.to_array()) };
@@ -777,11 +721,11 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // The sequences' (kind 2): the level through the hysteresis to the
     // sequencer (`0x2ABC88` → `0x3B9998`), the azimuth (`0x3B9770`) and the
     // doppler's pitch (`0x3B96B8`), each reaching its notes, in the audio
-    // frame. Then the sequencer's ticks this race tick owes (100 a second).
-    let master = mixer.voice(0).master;
-    let mut notes = NoteVoices { audio: &mut audio, notes: &mut ws.notes, next: &mut ws.next, master };
-    let seq = &mut ws.seq;
+    // frame. (The sequencer's ticks are the library thread's, at its passes'
+    // own moments: `crate::library`.)
     if let Some(dt) = voices_dt {
+        let mut lib = audio.library().lock();
+        let (seq, notes) = lib.core.seq();
         ws.sequences.retain(|_, s| {
             if !seq.playing(s.handle) {
                 return false;
@@ -791,29 +735,21 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
                 let level = mixer.voice(s.cat).level(h.volume);
                 if ssx3_audio::snd::level_moves(s.sent, level) {
                     s.sent = level;
-                    seq.set_level(s.handle, level, &mut notes);
+                    seq.set_level(s.handle, level, notes);
                 }
                 let az = crate::audio::azimuth_int(h.azimuth);
                 if ssx3_audio::snd::azimuth_moves(s.sent_azimuth, az) {
                     s.sent_azimuth = Some(az);
-                    seq.set_azimuth(s.handle, az as u16, &mut notes);
+                    seq.set_azimuth(s.handle, az as u16, notes);
                 }
                 if let Some(pitch) = ssx3_audio::snd::pitch_change(s.sent_pitch, h.pitch) {
                     s.sent_pitch = pitch;
-                    seq.set_pitch(s.handle, pitch as u16, &mut notes);
+                    seq.set_pitch(s.handle, pitch as u16, notes);
                 }
             }
             true
         });
     }
-    // The library's ticks this game tick ran (its tick list: the
-    // sequencer's tick, as the timers').
-    let due = timers.clock.ticks;
-    while ws.seq_ticks < due {
-        ws.seq_ticks += 1;
-        ws.seq.tick(&mut notes);
-    }
-    notes.notes.retain(|_, v| v.playing());
 }
 
 pub struct WorldSoundPlugin;

@@ -15,11 +15,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
-use bevy::audio::{AddAudioSource, ChannelCount, Decodable, PlaybackSettings, SampleRate, Source};
+use bevy::audio::{AddAudioSource, PlaybackSettings};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use crate::mode::RaceApp;
@@ -61,6 +60,36 @@ const WORLD_BANKS: [(u8, &str); 7] = [
 /// the output's frames are the SPU's samples and a service pass falls on
 /// every 512th; rodio converts to the device's.
 pub(crate) const OUT_RATE: u32 = snd::SPU_RATE;
+
+/// The output's frames mixed so far by the library's service
+/// ([`crate::library::Service`], the one clock every voice's passes and
+/// SPU samples are counted on).
+static OUTPUT_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn publish_output_frames(frame: u64) {
+    OUTPUT_FRAMES.store(frame, Ordering::Relaxed);
+}
+
+/// The output frames mixed so far on the one clock.
+#[allow(dead_code)]
+pub(crate) fn output_frames() -> u64 {
+    OUTPUT_FRAMES.load(Ordering::Relaxed)
+}
+
+/// The SPU's samples (48 kHz) mixed by the end of the output's frame
+/// `frame`, on the one clock.
+fn spu_samples_at(frame: u64) -> u64 {
+    frame * u64::from(snd::SPU_RATE) / u64::from(OUT_RATE)
+}
+
+/// Whether a service pass falls in the output's frame `frame` (counted
+/// from 1; one each 512 SPU samples, the IOP driver's AutoDMA half,
+/// `snd::PASS_SAMPLES`: 93.75 a second), and the SPU samples in it, on the
+/// one clock.
+pub(crate) fn passes_in(frame: u64) -> (bool, u64) {
+    let (was, now) = (spu_samples_at(frame - 1), spu_samples_at(frame));
+    (snd::passes_at(now) > snd::passes_at(was), now - was)
+}
 
 /// A sound's samples (−1..1, interleaved) and its loop, in frames.
 pub struct Pcm {
@@ -116,7 +145,7 @@ impl Pcm {
 
 /// A playing sound's controls, shared with the mixer thread by each of its
 /// regions' voices.
-struct VoiceCtrl {
+pub(crate) struct VoiceCtrl {
     /// The game's level (0–127, the volume × the mix's scalar), the last
     /// it sent (−1 none: the hysteresis, `0x2ABC88`) and the master.
     level: AtomicI32,
@@ -176,7 +205,7 @@ impl Default for VoiceCtrl {
 
 /// A handle on a playing sound.
 #[derive(Clone)]
-pub struct Voice(Arc<VoiceCtrl>);
+pub struct Voice(pub(crate) Arc<VoiceCtrl>);
 
 impl Voice {
     /// A level (0–127) sent as the sound object sends one (`0x2ABC88`):
@@ -272,20 +301,10 @@ impl Voice {
     }
 }
 
-/// One region's voice of a play: an asset rodio decodes through
-/// [`VoiceDecoder`].
-#[derive(Asset, TypePath)]
-pub struct VoiceSource {
-    pcm: Arc<Pcm>,
-    ctrl: Arc<VoiceCtrl>,
-    spu: Arc<SpuFlags>,
-    snd: Mutex<Option<snd::Voice>>,
-}
-
 /// A region's hold on its SPU voice records ([`SpuVoices`]): freed by the
 /// library, or stolen by a later play (`snd_voice_stop`, at once).
 #[derive(Default)]
-struct SpuFlags {
+pub(crate) struct SpuFlags {
     freed: AtomicBool,
     /// The library's tick count when it let the voice go (`voice_free`'s
     /// stamp, `+0x2C`), once [`SpuFlags::freed`].
@@ -307,7 +326,7 @@ struct SpuFlags {
 /// A play's regions started together (`0x3BB0D8`: `voice_new_group`'s
 /// byte on each, the mark on the last), for `voice_free` (`0x3BA0A0`).
 #[derive(Default)]
-struct VoiceGroup {
+pub(crate) struct VoiceGroup {
     /// The members the library hasn't let go yet (state `+0x69` not 0).
     live: AtomicU32,
     /// The library's tick count at the latest member's free.
@@ -317,7 +336,7 @@ struct VoiceGroup {
 impl SpuFlags {
     /// The library lets the voice go at its tick count `stamp`
     /// (`voice_free`); once only.
-    fn free(&self, stamp: u32) {
+    pub(crate) fn free(&self, stamp: u32) {
         if self.freed.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -344,198 +363,71 @@ impl SpuFlags {
     }
 }
 
-/// The library's tick count (`0x50A468`, raised by each library tick,
-/// `0x3B5140`) by the end of the output's frame `frame`: the ticks the
-/// service passes so far have run (`0x3B5090`, before the pass's frees,
-/// `0x3C14F8`), on the one clock.
-fn library_ticks_at(frame: u64) -> u32 {
-    (snd::passes_at(spu_samples_at(frame)) as u32).wrapping_mul(snd::TICK_HZ) / snd::ASSUMED_PASSES
-}
-
 /// The library's SPU voice records (`[0x50A4D8]`, the first 48): each
 /// region of a bank sound takes as many as its sample has channels
-/// (`voice_alloc` `0x3B9C00`, [`snd::voice_alloc`]), stealing older ones
-/// of lower priority when none are free, or doesn't play.
-#[derive(Resource, Default)]
-pub struct SpuVoices {
-    records: Vec<Option<(Arc<SpuFlags>, i8, u32)>>,
+/// (`voice_alloc` `0x3B9C00`, [`snd::voice_alloc_into`]), stealing older
+/// ones of lower priority when none are free, or doesn't play.
+pub(crate) struct SpuVoices {
+    records: [Option<(Arc<SpuFlags>, i8, u32)>; snd::SPU_VOICES],
+}
+
+impl Default for SpuVoices {
+    fn default() -> Self {
+        SpuVoices { records: std::array::from_fn(|_| None) }
+    }
 }
 
 impl SpuVoices {
-    /// `n` records at `priority` for a new region's voice, the stolen ones
-    /// stopped; none when they can't be found. A stolen voice's channel
-    /// still sounding is keyed off by the IOP driver at the buffer that
-    /// brings the new address, which it keys on only at the next, once the
-    /// envelope is at 0 (`SNDIOP_updatevoices`): the new voice is late.
-    fn alloc(&mut self, n: usize, priority: i8) -> Option<Arc<SpuFlags>> {
-        self.records.resize(snd::SPU_VOICES, None);
-        let view: Vec<snd::VoiceRecord> = self
-            .records
-            .iter()
-            .map(|r| match r {
-                Some((f, priority, taken)) => {
-                    let (busy, stamp) = f.state(*taken);
-                    snd::VoiceRecord { busy, priority: *priority, stamp }
-                }
-                None => snd::VoiceRecord { busy: false, priority: 0, stamp: 0 },
-            })
-            .collect();
-        let taken = snd::voice_alloc(&view, n, priority)?;
-        let flags = Arc::new(SpuFlags::default());
-        let stamp = library_ticks_at(output_frames());
-        for i in taken {
+    /// `n` records at `priority` for a new region's voice (its hold
+    /// `flags`, fresh), the stolen ones stopped, at the library's tick
+    /// count `stamp`; false when they can't be found. A stolen voice's
+    /// channel still sounding is keyed off by the IOP driver at the buffer
+    /// that brings the new address, which it keys on only at the next,
+    /// once the envelope is at 0 (`SNDIOP_updatevoices`): the new voice is
+    /// late. The records' old holds go to `retire` (let go on the game's
+    /// thread). Allocates nothing.
+    pub(crate) fn alloc(&mut self, n: usize, priority: i8, flags: &Arc<SpuFlags>, stamp: u32, retire: &mut dyn FnMut(Arc<SpuFlags>)) -> bool {
+        let view: [snd::VoiceRecord; snd::SPU_VOICES] = std::array::from_fn(|i| match &self.records[i] {
+            Some((f, priority, taken)) => {
+                let (busy, stamp) = f.state(*taken);
+                snd::VoiceRecord { busy, priority: *priority, stamp }
+            }
+            None => snd::VoiceRecord { busy: false, priority: 0, stamp: 0 },
+        });
+        let Some(taken) = snd::voice_alloc_into(&view, n, priority) else { return false };
+        for &i in taken.as_slice() {
             if view[i].busy
                 && let Some((f, ..)) = self.records[i].as_ref()
             {
-                if log_on() {
-                    info!("sound: voice {i} (priority {}) stolen at priority {priority}", view[i].priority);
-                }
                 f.stolen.store(true, Ordering::Relaxed);
                 f.free(stamp);
                 if f.sounding.load(Ordering::Relaxed) {
                     flags.late.store(true, Ordering::Relaxed);
                 }
             }
-            self.records[i] = Some((flags.clone(), priority, stamp));
+            if let Some((old, ..)) = self.records[i].replace((flags.clone(), priority, stamp)) {
+                retire(old);
+            }
         }
-        Some(flags)
+        true
     }
 }
 
-/// A source dropped before it was mixed lets its voice go.
-impl Drop for VoiceSource {
-    fn drop(&mut self) {
-        if self.snd.get_mut().is_ok_and(|s| s.is_some()) {
-            self.spu.free(library_ticks_at(output_frames()));
-        }
-    }
-}
-
-/// An output stopped before the voice ended lets it go.
-impl Drop for VoiceDecoder {
-    fn drop(&mut self) {
-        self.free();
-    }
-}
-
-impl Decodable for VoiceSource {
-    type Decoder = VoiceDecoder;
-
-    fn decoder(&self) -> VoiceDecoder {
-        let snd = self.snd.lock().ok().and_then(|mut s| s.take());
-        let master = self.ctrl.master.load(Ordering::Relaxed);
-        let (factor, pitch) = snd.as_ref().map_or((0.0, 1.0), |v| (v.factor(master), v.pitch() as f32 / 4096.0));
-        let applied = self.ctrl.level.load(Ordering::Relaxed);
-        let ended = snd.is_none();
-        let region = snd.as_ref().map_or(0, snd::Voice::azimuth);
-        let bent = self.ctrl.bend.load(Ordering::Relaxed);
-        if ended {
-            self.spu.free(library_ticks_at(output_frames()));
-        }
-        VoiceDecoder {
-            pcm: self.pcm.clone(),
-            ctrl: self.ctrl.clone(),
-            hold: self.spu.clone(),
-            snd,
-            region,
-            pos: 0.0,
-            right: None,
-            frame: None,
-            pacer: snd::Pacer::default(),
-            spu: [snd::SpuVolume::default(); 2],
-            env: snd::SpuEnvelope::default(),
-            keyed: false,
-            applied,
-            bent,
-            released: false,
-            stopping: false,
-            factor,
-            pitch,
-            freed: ended,
-            ended,
-            over: false,
-            waited: false,
-        }
-    }
-}
-
-/// The output's frames mixed so far, the clock every voice's service
-/// passes and SPU samples are counted on (the library's one service for
-/// all its voices, `0x3C14F8`): advanced by [`ClockSource`], which plays
-/// for as long as the game runs. Without it (offline, in tests) every
-/// voice counts from 0.
-static OUTPUT_FRAMES: AtomicU64 = AtomicU64::new(0);
-
-/// A silent source that counts the mixer's frames ([`OUTPUT_FRAMES`]).
-#[derive(Asset, TypePath)]
-pub struct ClockSource;
-
-impl Decodable for ClockSource {
-    type Decoder = ClockDecoder;
-
-    fn decoder(&self) -> ClockDecoder {
-        ClockDecoder
-    }
-}
-
-pub struct ClockDecoder;
-
-impl Iterator for ClockDecoder {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<f32> {
-        OUTPUT_FRAMES.fetch_add(1, Ordering::Relaxed);
-        Some(0.0)
-    }
-}
-
-impl Source for ClockDecoder {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-    fn channels(&self) -> ChannelCount {
-        ChannelCount::new(1).unwrap()
-    }
-    fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(OUT_RATE).unwrap()
-    }
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        None
-    }
-}
-
-/// The output frames mixed so far on the one clock ([`OUTPUT_FRAMES`]).
-pub(crate) fn output_frames() -> u64 {
-    OUTPUT_FRAMES.load(Ordering::Relaxed)
-}
-
-/// The SPU's samples (48 kHz) mixed by the end of the output's frame
-/// `frame`, on the one clock.
-fn spu_samples_at(frame: u64) -> u64 {
-    frame * u64::from(snd::SPU_RATE) / u64::from(OUT_RATE)
-}
-
-/// Whether a service pass falls in the output's frame `frame` (counted
-/// from 1; one each 512 SPU samples, the IOP driver's AutoDMA half,
-/// `snd::PASS_SAMPLES`: 93.75 a second), and the SPU samples in it, on the
-/// one clock.
-pub(crate) fn passes_in(frame: u64) -> (bool, u64) {
-    let (was, now) = (spu_samples_at(frame - 1), spu_samples_at(frame));
-    (snd::passes_at(now) > snd::passes_at(was), now - was)
-}
-
-/// Steps through the sound at its rate × the pitches, interpolating, round
-/// its loop if it has one; stereo out. The library's service passes run 93.75
-/// a second on one clock for every voice ([`OUTPUT_FRAMES`]), each with
-/// the library's ticks it owes (`snd::Pacer`: the level the game set, a
-/// stop's fade, the envelope and tables) and then the IOP driver's look
-/// at the channels' bytes (the factor through each speaker's gain,
-/// `snd::Speakers`), which sets the SPU's volume or sweeps it there
-/// (`snd::SpuVolume`) at the SPU's 48 kHz. A voice sounds from the first
-/// pass after its start, which keys it on with the bytes as they then
-/// stand (the driver's key-on from the tag buffer); a library stop keys
-/// it off in that pass, and the SPU's release ends it (`snd::SpuEnvelope`).
-pub struct VoiceDecoder {
+/// One region's voice of a play on the library's thread
+/// ([`crate::library`]): it steps through the sound at its rate × the
+/// pitches, interpolating, round its loop if it has one; stereo out. The
+/// library's service passes (93.75 a second, every voice on the one
+/// clock) run the library's ticks they owe (`snd::Pacer`), each tick every
+/// voice's after the tick list ([`VoiceDecoder::lib_tick`]: the level the
+/// game set, a stop's fade, the envelope and tables), and then the IOP
+/// driver's look at the channels' bytes ([`VoiceDecoder::pass_end`]: the
+/// factor through each speaker's gain, `snd::Speakers`), which sets the
+/// SPU's volume or sweeps it there (`snd::SpuVolume`) at the SPU's 48 kHz.
+/// A voice sounds from the first pass after its start, which keys it on
+/// with the bytes as they then stand (the driver's key-on from the tag
+/// buffer); a library stop keys it off in that pass, and the SPU's
+/// release ends it (`snd::SpuEnvelope`).
+pub(crate) struct VoiceDecoder {
     pcm: Arc<Pcm>,
     ctrl: Arc<VoiceCtrl>,
     hold: Arc<SpuFlags>,
@@ -543,11 +435,6 @@ pub struct VoiceDecoder {
     /// The region's own azimuth (`+0x4C`).
     region: u16,
     pos: f64,
-    right: Option<f32>,
-    /// The last output frame mixed, on the shared clock (none before the
-    /// first).
-    frame: Option<u64>,
-    pacer: snd::Pacer,
     /// VOLL and VOLR, and the channel's envelope.
     spu: [snd::SpuVolume; 2],
     env: snd::SpuEnvelope,
@@ -568,20 +455,73 @@ pub struct VoiceDecoder {
     over: bool,
     /// A late key-on ([`SpuFlags::late`]) has waited its pass.
     waited: bool,
+    /// Whether this pass's ticks are run for it (the library hasn't let it
+    /// go before or in them).
+    ticking: bool,
+    /// The library's tick count at its last pass (or its start): the stamp
+    /// of a free outside a pass.
+    stamp: u32,
 }
 
 impl VoiceDecoder {
-    fn free(&mut self) {
-        if !std::mem::replace(&mut self.freed, true) {
-            self.ctrl.alive.fetch_sub(1, Ordering::Relaxed);
-            self.hold.free(library_ticks_at(self.frame.unwrap_or_else(output_frames)));
+    /// A region's voice as the play request starts it, at the library's
+    /// tick count `stamp`.
+    pub(crate) fn new(pcm: Arc<Pcm>, ctrl: Arc<VoiceCtrl>, hold: Arc<SpuFlags>, snd: snd::Voice, stamp: u32) -> Self {
+        let master = ctrl.master.load(Ordering::Relaxed);
+        let (factor, pitch) = (snd.factor(master), snd.pitch() as f32 / 4096.0);
+        let applied = ctrl.level.load(Ordering::Relaxed);
+        let region = snd.azimuth();
+        let bent = ctrl.bend.load(Ordering::Relaxed);
+        VoiceDecoder {
+            pcm,
+            ctrl,
+            hold,
+            snd: Some(snd),
+            region,
+            pos: 0.0,
+            spu: [snd::SpuVolume::default(); 2],
+            env: snd::SpuEnvelope::default(),
+            keyed: false,
+            applied,
+            bent,
+            released: false,
+            stopping: false,
+            factor,
+            pitch,
+            freed: false,
+            ended: false,
+            over: false,
+            waited: false,
+            ticking: false,
+            stamp,
         }
     }
 
-    fn end(&mut self) -> Option<f32> {
-        self.free();
+    fn free(&mut self, stamp: u32) {
+        if !std::mem::replace(&mut self.freed, true) {
+            self.ctrl.alive.fetch_sub(1, Ordering::Relaxed);
+            self.hold.free(stamp);
+        }
+    }
+
+    fn end(&mut self) -> Option<[f32; 2]> {
+        self.free(self.stamp);
         self.ended = true;
         None
+    }
+
+    /// Whether it has ended: the library let it go and the output is over.
+    pub(crate) fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Stopped before any pass keyed it on (`snd_voice_stop` as the voice
+    /// manager finds no record): its records let go at `stamp`, its control
+    /// not counted (the play's caller zeroes it).
+    pub(crate) fn discard(&mut self, stamp: u32) {
+        self.freed = true;
+        self.ended = true;
+        self.hold.free(stamp);
     }
 
     /// The channels' bytes (`0x3C3430` → `0x3C25A0`): the azimuth the
@@ -593,27 +533,36 @@ impl VoiceDecoder {
         (snd::channel_byte(s.gain(1, az), self.factor), snd::channel_byte(s.gain(0, az), self.factor))
     }
 
-    /// A service pass: the library's ticks it owes, then the driver's look
-    /// at the channels (the key-on at the first, or the second for a late
-    /// one); a stop keys it off. A voice whose sample has played out is let
-    /// go: the driver reports its channel's address in the silent block it
-    /// loops on at the end (`SNDIOP_updatevoices`: NAX below 0x5040 sent
-    /// as 0), and the library frees its channels on that report
-    /// (`0x3C0DE8`, in the pass the report wakes).
-    fn pass(&mut self) {
-        if self.freed {
-            return;
+    /// A service pass begins, its ticks bringing the library's count to
+    /// `stamp`. A voice whose sample has played out is let go: the driver
+    /// reports its channel's address in the silent block it loops on at
+    /// the end (`SNDIOP_updatevoices`: NAX below 0x5040 sent as 0), and the
+    /// library frees its channels on that report (`0x3C0DE8`, in the pass
+    /// the report wakes).
+    pub(crate) fn pass_begin(&mut self, stamp: u32) {
+        self.stamp = stamp;
+        self.ticking = !self.freed;
+        if self.ticking && self.over {
+            self.free(stamp);
+            self.ticking = false;
         }
-        if self.over {
-            self.free();
-            return;
+    }
+
+    /// One of the pass's library ticks for this voice (after the tick
+    /// list's): a library stop keys it off.
+    pub(crate) fn lib_tick(&mut self) {
+        if self.ticking && !self.tick() {
+            self.free(self.stamp);
+            self.env.key_off();
+            self.ticking = false;
         }
-        for _ in 0..self.pacer.pass() {
-            if !self.tick() {
-                self.free();
-                self.env.key_off();
-                return;
-            }
+    }
+
+    /// The pass's end: the driver's look at the channels (the key-on at the
+    /// first, or the second for a late one).
+    pub(crate) fn pass_end(&mut self) {
+        if !std::mem::replace(&mut self.ticking, false) {
+            return;
         }
         let (l, r) = self.bytes();
         if self.keyed {
@@ -663,46 +612,27 @@ impl VoiceDecoder {
         self.pitch = v.pitch() as f32 / 4096.0;
         true
     }
-}
 
-impl Iterator for VoiceDecoder {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<f32> {
-        if let Some(r) = self.right.take() {
-            return Some(r);
-        }
+    /// The output's next frame (one of the SPU's samples: the volumes'
+    /// sweeps and the envelope step once); none once it has ended.
+    pub(crate) fn frame(&mut self) -> Option<[f32; 2]> {
         if self.ended {
             return None;
-        }
-        let last = *self.frame.get_or_insert_with(|| {
-            let origin = OUTPUT_FRAMES.load(Ordering::Relaxed);
-            self.pacer = snd::Pacer::after(snd::passes_at(spu_samples_at(origin)) as u32);
-            origin
-        });
-        let frame = last + 1;
-        self.frame = Some(frame);
-        let (pass, spu_steps) = passes_in(frame);
-        if pass {
-            self.pass();
         }
         if !self.keyed || self.over {
             if self.freed {
                 return self.end();
             }
-            self.right = Some(0.0);
-            return Some(0.0);
+            return Some([0.0; 2]);
         }
-        for _ in 0..spu_steps {
-            self.spu[0].step();
-            self.spu[1].step();
-            self.env.step();
-        }
+        self.spu[0].step();
+        self.spu[1].step();
+        self.env.step();
         if self.env.ended() {
             self.hold.sounding.store(false, Ordering::Relaxed);
             return self.end();
         }
-        let p = self.pcm.clone();
+        let p = &*self.pcm;
         if let Some((a, b)) = p.looping {
             while self.pos >= b as f64 {
                 self.pos -= (b - a) as f64;
@@ -715,8 +645,7 @@ impl Iterator for VoiceDecoder {
                 return self.end();
             }
             self.over = true;
-            self.right = Some(0.0);
-            return Some(0.0);
+            return Some([0.0; 2]);
         }
         let f = (self.pos - i as f64) as f32;
         let next = match p.looping {
@@ -728,65 +657,84 @@ impl Iterator for VoiceDecoder {
         let env = self.env.gain();
         let (left, right) = (LEVEL * self.spu[0].gain() * env, LEVEL * self.spu[1].gain() * env);
         self.pos += f64::from(p.rate) * f64::from(self.pitch * bits(&self.ctrl.pitch)) / f64::from(OUT_RATE);
-        self.right = Some(sample(1) * right);
-        Some(sample(0) * left)
+        Some([sample(0) * left, sample(1) * right])
     }
 }
 
-impl Source for VoiceDecoder {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-    fn channels(&self) -> ChannelCount {
-        ChannelCount::new(2).unwrap()
-    }
-    fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(OUT_RATE).unwrap()
-    }
-    fn total_duration(&self) -> Option<std::time::Duration> {
-        None
+/// A voice let go before it ended (a reset, the app's end) lets its
+/// records go.
+impl Drop for VoiceDecoder {
+    fn drop(&mut self) {
+        self.free(self.stamp);
     }
 }
 
-/// A slot's sound: its regions, each with its samples; a request plays
-/// those whose ranges take its velocity and key.
+/// A slot's sound: its regions, each with its samples and its tables; a
+/// request plays those whose ranges take its velocity and key.
 pub struct Slot {
-    regions: Vec<(Region, Arc<Pcm>)>,
+    regions: Vec<(Region, Arc<Pcm>, Arc<snd::Tables>)>,
 }
 
 impl Slot {
     /// A play request on it (`0x3BB0D8`): a voice for each region whose
-    /// ranges take the velocity and key, sharing one control.
+    /// ranges take the velocity and key, sharing one control, handed to the
+    /// library's thread (`lib`'s voices waiting for its next pass). With
+    /// `spawn` false the library's voices are stopped at once (the voice
+    /// manager had no record for it, `voice_start`), before any pass keys
+    /// them on; the start's draws and records stand. On the library's own
+    /// thread nothing is allocated (a start that finds no room in its
+    /// lists doesn't start).
     #[allow(clippy::too_many_arguments)]
-    fn start(&self, rand: &mut snd::Rand, spu: &mut SpuVoices, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32) -> (Voice, Vec<VoiceSource>) {
-        let voice = Voice(Arc::new(VoiceCtrl::default()));
+    pub(crate) fn start(&self, lib: &mut crate::library::Voices, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32, spawn: bool) -> Option<Voice> {
+        let ctrl = lib.new_ctrl()?;
+        let voice = Voice(ctrl);
         voice.0.master.store(i32::from(master), Ordering::Relaxed);
         voice.0.level.store(level, Ordering::Relaxed);
         voice.0.azimuth.store(u32::from(azimuth), Ordering::Relaxed);
         voice.0.bend.store(bend, Ordering::Relaxed);
         voice.set_pitch(pitch);
-        let sources = self
-            .regions
-            .iter()
-            .filter(|(r, _)| r.plays(velocity, key))
-            .filter_map(|(r, pcm)| {
-                // The voice start (`0x3BAC90`) takes its records before any
-                // draw; a region that finds none doesn't start (−9).
-                let spu = spu.alloc(pcm.channels, r.priority)?;
-                let v = snd::Voice::start_bent(r, rand, velocity, key, level, bend);
-                voice.0.alive.fetch_add(1, Ordering::Relaxed);
-                Some(VoiceSource { pcm: pcm.clone(), ctrl: voice.0.clone(), spu, snd: Mutex::new(Some(v)) })
-            })
-            .collect::<Vec<VoiceSource>>();
+        let first = lib.pending_len();
+        for (r, pcm, tables) in self.regions.iter().filter(|(r, ..)| r.plays(velocity, key)) {
+            if !lib.has_room() {
+                lib.note_dropped();
+                continue;
+            }
+            let Some(flags) = lib.new_flags() else {
+                lib.note_dropped();
+                continue;
+            };
+            // The voice start (`0x3BAC90`) takes its records before any
+            // draw; a region that finds none doesn't start (−9).
+            if !lib.spu_alloc(pcm.channels, r.priority, &flags) {
+                lib.retire_flags(flags);
+                continue;
+            }
+            let v = snd::Voice::start_with(r, tables.clone(), lib.rand(), velocity, key, level, bend);
+            voice.0.alive.fetch_add(1, Ordering::Relaxed);
+            lib.push_pending(VoiceDecoder::new(pcm.clone(), voice.0.clone(), flags, v, lib.ticks()));
+        }
         // More than one region started: a group, the last one marked
         // (`voice_new_group`; with one, none).
-        if sources.len() > 1 {
-            let group = Arc::new(VoiceGroup { live: AtomicU32::new(sources.len() as u32), last_free: AtomicU32::new(0) });
-            for (k, s) in sources.iter().enumerate() {
-                let _ = s.spu.group.set((group.clone(), k + 1 == sources.len()));
+        let started = lib.pending_len() - first;
+        if started > 1
+            && let Some(group) = lib.new_group()
+        {
+            group.live.store(started as u32, Ordering::Relaxed);
+            for (k, d) in lib.pending_from(first).iter().enumerate() {
+                let _ = d.hold.group.set((group.clone(), k + 1 == started));
             }
+            lib.retire_group(group);
         }
-        (voice, sources)
+        if !spawn {
+            voice.0.alive.store(0, Ordering::Relaxed);
+            lib.stop_pending_from(first);
+        }
+        if !spawn || !voice.playing() {
+            // Let go on the game's thread.
+            lib.retire_ctrl(voice.0);
+            return None;
+        }
+        Some(voice)
     }
 
     /// Slot `slot` of `bank` from its WAVs, by their names after the bank's
@@ -809,17 +757,33 @@ impl Slot {
                 }
                 first.clone()
             };
-            regions.extend(pcm.map(|p| (r.clone(), p)));
+            regions.extend(pcm.map(|p| (r.clone(), p, snd::Tables::of(r))));
         }
         (!regions.is_empty()).then(|| Arc::new(Slot { regions }))
     }
 }
 
-/// The loaded banks: each slot's sound.
-#[derive(Resource, Default)]
+/// The loaded banks: each slot's sound, mirrored to the library's thread
+/// as they change.
+#[derive(Resource)]
 pub struct Sounds {
-    banks: HashMap<u8, Vec<Option<Arc<Slot>>>>,
+    banks: HashMap<u8, BankSlots>,
+    lib: Option<crate::library::Library>,
 }
+
+impl FromWorld for Sounds {
+    fn from_world(world: &mut World) -> Self {
+        let lib = world.get_resource_or_init::<crate::library::Library>().clone();
+        let s = Sounds { banks: HashMap::new(), lib: Some(lib) };
+        s.mirror();
+        s
+    }
+}
+
+/// A loaded bank's slots, shared with the library's thread
+/// ([`crate::library::Voices`], which the sequencer's notes and the timers'
+/// sounds play from).
+pub(crate) type BankSlots = Arc<Vec<Option<Arc<Slot>>>>;
 
 impl Sounds {
     /// The world's banks from `dir` (`…/AUDIO.BIG/data/audio`): each bank's
@@ -836,9 +800,22 @@ impl Sounds {
             let Some(path) = files.get(name) else { continue };
             let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
             let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| files.get(&format!("{name}.{wav}")).cloned())).collect();
-            banks.insert(index, slots);
+            banks.insert(index, Arc::new(slots));
         }
-        Sounds { banks }
+        Sounds { banks, lib: None }
+    }
+
+    /// The banks handed to the library's thread.
+    fn mirror(&self) {
+        if let Some(lib) = &self.lib {
+            lib.set_banks(self.banks.clone());
+        }
+    }
+
+    /// Every bank replaced by those of `other` (a race's world banks).
+    pub fn replace(&mut self, other: Sounds) {
+        self.banks = other.banks;
+        self.mirror();
     }
 
     /// One more bank into an index from its file (`BANKS.INF`'s or a
@@ -847,7 +824,8 @@ impl Sounds {
     pub fn load_bank(&mut self, index: u8, path: &Path) -> bool {
         let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { return false };
         let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| Some(PathBuf::from(format!("{}.{wav}", path.display()))))).collect();
-        self.banks.insert(index, slots);
+        self.banks.insert(index, Arc::new(slots));
+        self.mirror();
         true
     }
 
@@ -866,7 +844,9 @@ impl Sounds {
 
     /// A bank let go (its sounds no longer start).
     pub fn unload_bank(&mut self, bank: u8) {
-        self.banks.remove(&bank);
+        if self.banks.remove(&bank).is_some() {
+            self.mirror();
+        }
     }
 }
 
@@ -1068,19 +1048,13 @@ impl Voice {
     }
 }
 
-/// The library's random numbers, which every voice start draws from.
-#[derive(Resource, Default)]
-pub struct SndRand(snd::Rand);
-
-/// Starting sounds from a system.
+/// Starting sounds from a system: the banks, and the library its voices
+/// are handed to ([`crate::library::Library`]).
 #[derive(SystemParam)]
 pub struct Audio<'w, 's> {
-    commands: Commands<'w, 's>,
-    sources: ResMut<'w, Assets<VoiceSource>>,
     sounds: Res<'w, Sounds>,
-    rand: ResMut<'w, SndRand>,
-    records: ResMut<'w, VoiceRecords>,
-    spu: ResMut<'w, SpuVoices>,
+    lib: Res<'w, crate::library::Library>,
+    marker: std::marker::PhantomData<&'s ()>,
 }
 
 impl Audio<'_, '_> {
@@ -1089,26 +1063,8 @@ impl Audio<'_, '_> {
     /// (`0x3BB0D8`); none if the slot holds nothing or the banks aren't
     /// loaded.
     pub fn play(&mut self, bank: u8, slot: usize, gain: Gain, volume: i32, azimuth: f32, pitch: f32) -> Option<Voice> {
-        if log_on() {
-            info!("sound: bank {bank} slot {slot} at {volume}");
-        }
-        // The start's level, nothing sent yet: the first 3D update's goes
-        // through whatever it is. The sound object's voices are its voice
-        // manager's records (a sequencer's notes aren't).
-        // `voice_start` (`0x2ACD08`) after the library's play: with all 64
-        // records taken (`voice_record_find_free` `0x2ACC88`) the library's
-        // voice is stopped at once (`snd_voice_stop`), before any pass
-        // keys it on; its start's draws stand.
-        let full = self.records.live().count() >= VoiceRecords::COUNT;
-        let voice = self.start_spawned(bank, slot, gain.master, gain.level(volume), snd::VELOCITY, snd::KEY, snd::BEND, azimuth_int(azimuth) as u16, pitch, !full)?;
-        if full {
-            if log_on() {
-                info!("sound: no free voice record for bank {bank} slot {slot}");
-            }
-            return None;
-        }
-        self.records.0.push(Arc::downgrade(&voice.0));
-        Some(voice)
+        let sound = self.sounds.get(bank, slot)?;
+        self.lib.lock().core.voices.play(&sound, bank, slot, gain, volume, azimuth, pitch)
     }
 
     /// A voice record for a voice of another kind (`voice_start` with
@@ -1119,47 +1075,7 @@ impl Audio<'_, '_> {
     /// (`voice_record_find_free` `0x2ACC88`), when the caller stops what
     /// it started.
     pub fn claim_record(&mut self) -> Option<Voice> {
-        self.records.claim()
-    }
-
-    /// A sequencer's note (`0x3B8AC8` → `0x3B6370`): the slot played at the
-    /// request's level (the library's, 0–127), key, velocity, bend,
-    /// azimuth (0x10000 a turn) and pitch (4.12), at the driver's master.
-    pub fn play_note(&mut self, bank: u8, slot: usize, master: u8, r: &ssx3_audio::seq::Request) -> Option<Voice> {
-        if log_on() {
-            info!("note: bank {bank} slot {slot} key {} velocity {} at {}", r.key, r.velocity, r.level);
-        }
-        let voice = self.start(bank, slot, master, r.level, r.velocity, r.key, r.bend, r.azimuth, f32::from(r.pitch) / 4096.0)?;
-        voice.set_level(r.level);
-        Some(voice)
-    }
-
-    /// A play request (`0x3BB0D8`): a voice for each of the slot's regions
-    /// whose ranges take the velocity and key.
-    #[allow(clippy::too_many_arguments)]
-    fn start(&mut self, bank: u8, slot: usize, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32) -> Option<Voice> {
-        self.start_spawned(bank, slot, master, level, velocity, key, bend, azimuth, pitch, true)
-    }
-
-    /// [`Audio::start`], its voices mixed only with `spawn` (else stopped
-    /// before they sound).
-    #[allow(clippy::too_many_arguments)]
-    fn start_spawned(&mut self, bank: u8, slot: usize, master: u8, level: i32, velocity: i8, key: i8, bend: i32, azimuth: u16, pitch: f32, spawn: bool) -> Option<Voice> {
-        let sound = self.sounds.get(bank, slot)?;
-        let (voice, sources) = sound.start(&mut self.rand.0, &mut self.spu, master, level, velocity, key, bend, azimuth, pitch);
-        if !spawn {
-            voice.0.alive.store(0, Ordering::Relaxed);
-            let stamp = library_ticks_at(output_frames());
-            for s in &sources {
-                s.spu.free(stamp);
-            }
-            return None;
-        }
-        for source in sources {
-            let handle = self.sources.add(source);
-            self.commands.spawn((AudioPlayer(handle), PlaybackSettings::DESPAWN));
-        }
-        voice.playing().then_some(voice)
+        self.lib.lock().core.voices.records.claim()
     }
 
     /// [`Audio::play`] for a voice without a position, in a category (and
@@ -1169,22 +1085,25 @@ impl Audio<'_, '_> {
     /// ([`VoiceRecords::send_unplaced`]; `0x2AB4C8` → `voice_tick`).
     #[allow(clippy::too_many_arguments)]
     pub fn play_unplaced(&mut self, bank: u8, slot: usize, mixer: &Mixer, category: usize, sub: i32, volume: i32, pitch: f32) -> Option<Voice> {
-        let v = self.play(bank, slot, mixer.voice_for(category, sub), volume, 0.0, pitch)?;
-        v.0.mix_cat.store(category as i32, Ordering::Relaxed);
-        v.0.mix_sub.store(sub, Ordering::Relaxed);
-        v.0.mix_volume.store(volume, Ordering::Relaxed);
-        Some(v)
+        let sound = self.sounds.get(bank, slot)?;
+        self.lib.lock().core.voices.play_unplaced(&sound, bank, slot, mixer, category, sub, volume, pitch)
     }
 
     /// The voice manager's sends to its voices without a position, in an
     /// audio frame with time ([`VoiceRecords::send_unplaced`]).
     pub fn send_unplaced(&mut self, mixer: &Mixer) {
-        self.records.send_unplaced(mixer);
+        self.lib.lock().core.voices.records.send_unplaced(mixer);
     }
 
     /// Whether a bank is loaded.
     pub fn has_bank(&self, bank: u8) -> bool {
         self.sounds.has_bank(bank)
+    }
+
+    /// The library ([`crate::library::Library`]): its sequencer, timers and
+    /// voice records.
+    pub fn library(&self) -> &crate::library::Library {
+        &self.lib
     }
 }
 
@@ -1197,38 +1116,94 @@ pub fn azimuth_int(radians: f32) -> i32 {
 /// The voice manager's records (`+0x8EC`, 64 of them): every voice the
 /// sound object started (`voice_start` `0x2ACD08`), which its pause and
 /// resume walk; a crowd sequence's and a speech segment's (kinds 2 and 3)
-/// by a marker ([`Audio::claim_record`]).
-#[derive(Resource, Default)]
-pub struct VoiceRecords(Vec<Weak<VoiceCtrl>>);
+/// by a marker ([`Audio::claim_record`]). A record is taken while its
+/// voice sounds (or its marker is held); the list keeps every voice it
+/// was given until the game's thread prunes it ([`VoiceRecords::prune`]),
+/// so that the library's thread never lets one go.
+pub(crate) struct VoiceRecords(Vec<Arc<VoiceCtrl>>);
+
+impl Default for VoiceRecords {
+    fn default() -> Self {
+        VoiceRecords(Vec::with_capacity(Self::ROOM))
+    }
+}
 
 impl VoiceRecords {
     /// The records (`0x2ACC88` walks 64).
     pub const COUNT: usize = 64;
 
+    /// The list's room: the records given since the game's thread last
+    /// pruned it, live or not (the library's thread adds within it).
+    const ROOM: usize = 1024;
+
     /// [`Audio::claim_record`].
     pub fn claim(&mut self) -> Option<Voice> {
-        if self.live().count() >= Self::COUNT {
+        if self.taken() >= Self::COUNT {
             if log_on() {
                 info!("sound: no free voice record for a sequence or stream");
             }
             return None;
         }
+        self.prune();
         let marker = Voice(Arc::new(VoiceCtrl { alive: AtomicU32::new(1), ..Default::default() }));
-        self.0.push(Arc::downgrade(&marker.0));
+        self.0.push(marker.0.clone());
         Some(marker)
     }
 
-    fn live(&mut self) -> impl Iterator<Item = Voice> + '_ {
-        self.0.retain(|w| w.strong_count() > 0);
-        self.0.iter().filter_map(Weak::upgrade).map(Voice).filter(Voice::playing)
+    /// Whether a record holds this voice still: it sounds, and someone
+    /// besides the list holds it (a marker's caller, a voice's output).
+    fn live(c: &Arc<VoiceCtrl>) -> bool {
+        Arc::strong_count(c) > 1 && c.alive.load(Ordering::Relaxed) > 0
+    }
+
+    /// The records taken.
+    pub(crate) fn taken(&self) -> usize {
+        self.0.iter().filter(|c| Self::live(c)).count()
+    }
+
+    /// A voice's record taken; false when the list has no room (the
+    /// library's thread, which mustn't grow it).
+    pub(crate) fn take(&mut self, c: &Arc<VoiceCtrl>, rt: bool) -> bool {
+        if rt && self.0.len() >= self.0.capacity() {
+            return false;
+        }
+        self.0.push(c.clone());
+        true
+    }
+
+    /// The records let go of since the last (the game's thread).
+    pub(crate) fn prune(&mut self) {
+        self.0.retain(Self::live);
+        if self.0.capacity() < Self::ROOM {
+            self.0.reserve(Self::ROOM - self.0.len());
+        }
+    }
+
+    /// [`VoiceRecords::prune`], the records let go handed back (to be
+    /// dropped once the library is let go).
+    pub(crate) fn prune_out(&mut self) -> Vec<Arc<VoiceCtrl>> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.0.len() {
+            if Self::live(&self.0[i]) {
+                i += 1;
+            } else {
+                out.push(self.0.swap_remove(i));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn each(&self) -> impl Iterator<Item = Voice> + '_ {
+        self.0.iter().filter(|c| Self::live(c)).cloned().map(Voice)
     }
 
     /// `0x2ACFD0`'s walk (`0x2AC7F0` on each record): a record not ended
     /// (`0x2AB8A8`) and not stopping (`+0x54`) gets pitch 0
     /// (`voice_set_pitch`) and level 0 (`0x2ABC88`), each past its
     /// hysteresis.
-    fn pause_all(&mut self) {
-        for v in self.live().filter(|v| !v.0.stop.load(Ordering::Relaxed)) {
+    pub(crate) fn pause_all(&mut self) {
+        for v in self.each().filter(|v| !v.0.stop.load(Ordering::Relaxed)) {
             v.send_pitch(0);
             v.send_level(0);
         }
@@ -1239,7 +1214,7 @@ impl VoiceRecords {
     /// not stopping (`+0x54`) sent its volume × its category's scalar
     /// past the hysteresis (`0x2ABC88`), as the mix stands now.
     fn send_unplaced(&mut self, mixer: &Mixer) {
-        for v in self.live().filter(|v| !v.0.stop.load(Ordering::Relaxed)) {
+        for v in self.each().filter(|v| !v.0.stop.load(Ordering::Relaxed)) {
             let cat = v.0.mix_cat.load(Ordering::Relaxed);
             if cat >= 0 {
                 let gain = mixer.voice_for(cat as usize, v.0.mix_sub.load(Ordering::Relaxed));
@@ -1251,10 +1226,21 @@ impl VoiceRecords {
 
     /// `0x2AD028`'s walk (`0x2AC858`): each record not ended gets pitch
     /// 0x1000 (its level waits for the next 3D update).
-    fn resume_all(&mut self) {
-        for v in self.live() {
+    pub(crate) fn resume_all(&mut self) {
+        for v in self.each() {
             v.send_pitch(0x1000);
         }
+    }
+}
+
+impl Voice {
+    /// Marks a voice as one without a position, in a category (and its
+    /// sub-index) at a volume, which the voice manager sends each audio
+    /// frame ([`VoiceRecords::send_unplaced`]).
+    pub(crate) fn set_unplaced(&self, category: usize, sub: i32, volume: i32) {
+        self.0.mix_cat.store(category as i32, Ordering::Relaxed);
+        self.0.mix_sub.store(sub, Ordering::Relaxed);
+        self.0.mix_volume.store(volume, Ordering::Relaxed);
     }
 }
 
@@ -1369,17 +1355,52 @@ impl AudioFrame {
 }
 
 /// The sound object's timers ([`ssx3_audio::timer`]): the one table every
-/// sound's timers share, and the library's clock counted off the game's
-/// ticks (its ticks run the timers' passes and the sequencer's), with the
-/// ticks this game tick ran.
-#[derive(Resource, Default)]
-pub struct SoundTimers {
-    pub table: ssx3_audio::timer::Timers,
-    pub clock: ssx3_audio::timer::Clock,
-    pub passes: u32,
-    /// The library's tick count on the voices' clock at the last game
-    /// tick (none before the race's first).
-    seen: Option<u32>,
+/// sound's timers share, which the library's thread runs (its tick list,
+/// [`crate::library`]: the timers' passes at the service's own moments).
+/// Made anew with each race, as the port's race resources are (with it the
+/// library's race state: its sequencer, voice records and SPU records).
+#[derive(Resource)]
+pub struct SoundTimers(crate::library::Library);
+
+impl FromWorld for SoundTimers {
+    fn from_world(world: &mut World) -> Self {
+        let lib = world.get_resource_or_init::<crate::library::Library>().clone();
+        lib.reset_race();
+        SoundTimers(lib)
+    }
+}
+
+/// The timers' table, held (the library's thread waits for it).
+pub struct TableGuard<'a>(std::sync::MutexGuard<'a, crate::library::Lib>);
+
+impl std::ops::Deref for TableGuard<'_> {
+    type Target = ssx3_audio::timer::Timers;
+    fn deref(&self) -> &Self::Target {
+        &self.0.core.timers
+    }
+}
+
+impl std::ops::DerefMut for TableGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0.core.timers
+    }
+}
+
+impl SoundTimers {
+    /// The table. Holds the library: start no sound while it is held.
+    pub fn table(&self) -> TableGuard<'_> {
+        TableGuard(self.0.lock())
+    }
+
+    /// The timers' pass count (`+0x88`), the category queue's clock.
+    pub fn count(&self) -> u32 {
+        self.0.lock().core.timers.count
+    }
+
+    /// The library.
+    pub fn library(&self) -> &crate::library::Library {
+        &self.0
+    }
 }
 
 /// The sound object's category queue ([`ssx3_audio::queue`]) and the
@@ -1553,12 +1574,17 @@ pub(crate) fn fe_enter(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: R
 
 /// `audio_fe_leave` (`0x285F28`)'s sounds: every voice stopped and bank 0
 /// unloaded.
-fn fe_leave(mut sounds: ResMut<Sounds>, mut records: ResMut<VoiceRecords>) {
-    for v in records.live() {
-        v.kill();
-    }
-    records.0.clear();
-    sounds.banks.remove(&bank::MAIN);
+fn fe_leave(mut sounds: ResMut<Sounds>, lib: Res<crate::library::Library>) {
+    let old = {
+        let mut l = lib.lock();
+        let records = &mut l.core.voices.records;
+        for v in records.each() {
+            v.kill();
+        }
+        std::mem::take(records)
+    };
+    drop(old);
+    sounds.unload_bank(bank::MAIN);
 }
 
 /// The front end's UI sounds this tick (`ssx3_hud::frontend`'s, taken
@@ -1594,11 +1620,11 @@ pub fn play_fe_sounds(audio: &mut Audio, mixer: &Mixer, ns: impl IntoIterator<It
 /// the GameModule's tick, `crate::hud::pause`): `audio_pause` (`0x289898`:
 /// every voice paused, the timers held, the pause flag) and the click
 /// (`sound_pause_click`, `0x294C70`), on that tick.
-pub(crate) fn pause_sound(frame: &mut AudioFrame, timers: &mut SoundTimers, audio: &mut Audio, mixer: &Mixer) {
+pub(crate) fn pause_sound(frame: &mut AudioFrame, audio: &mut Audio, mixer: &Mixer) {
     if frame.paused {
         return;
     }
-    voices_pause(frame, audio, timers);
+    voices_pause(frame, audio);
     frame.paused = true;
     frame.change = Some(PauseChange::Pause);
     let (b, slot) = pause_click();
@@ -1613,23 +1639,25 @@ pub(crate) fn pause_sound(frame: &mut AudioFrame, timers: &mut SoundTimers, audi
 /// level or pitch over the pause's: [`frame_tick`] took this tick's frame
 /// before, and its 3D update would otherwise send the voices' pitch
 /// 0x1000 back at once.
-pub(crate) fn voices_pause(frame: &mut AudioFrame, audio: &mut Audio, timers: &mut SoundTimers) {
+pub(crate) fn voices_pause(frame: &mut AudioFrame, audio: &mut Audio) {
     if std::mem::replace(&mut frame.voices_held, true) {
         return;
     }
-    audio.records.pause_all();
-    timers.table.held = true;
+    let mut lib = audio.library().lock();
+    lib.core.voices.records.pause_all();
+    lib.core.timers.held = true;
     frame.voices = false;
 }
 
 /// `voices_resume_all` (`0x29CB98`, the video player's close): every voice
 /// resumed and the timers let go, once (`+0x5FB0`).
-pub(crate) fn voices_resume(frame: &mut AudioFrame, audio: &mut Audio, timers: &mut SoundTimers) {
+pub(crate) fn voices_resume(frame: &mut AudioFrame, audio: &mut Audio) {
     if !std::mem::replace(&mut frame.voices_held, false) {
         return;
     }
-    audio.records.resume_all();
-    timers.table.held = false;
+    let mut lib = audio.library().lock();
+    lib.core.voices.records.resume_all();
+    lib.core.timers.held = false;
 }
 
 /// Each game tick, before the race's (and before the pause's check,
@@ -1638,12 +1666,15 @@ pub(crate) fn voices_resume(frame: &mut AudioFrame, audio: &mut Audio, timers: &
 /// with the pause menu up or while the race waits for the views), the
 /// audio frame if the draw would run one after this tick (none while the
 /// race waits or at the mode's fade's full black), and in it the resume
-/// (`audio_resume`) once no pause holds the game. Also the library's
-/// ticks this game tick runs (the timers' and the sequencer's clock).
+/// (`audio_resume`) once no pause holds the game. The library's service
+/// runs on the mixer's thread at its own moments ([`crate::library`]);
+/// without an output it is run here, a tick's SPU samples each tick.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, stream: Option<Res<crate::stream::WorldStream>>, mut frame: ResMut<AudioFrame>, mut timers: ResMut<SoundTimers>, mut audio: Audio) {
+pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, stream: Option<Res<crate::stream::WorldStream>>, mut frame: ResMut<AudioFrame>, mixer: Res<Mixer>, mut audio: Audio) {
     frame.change = None;
     frame.resume_stops_speech = false;
+    crate::library::upkeep(audio.library(), Some(&mixer));
+    audio.library().drive(OUT_RATE / ssx3_audio::frame::TICKS_HZ);
     let Some(ride) = ride else { return };
     // The draw policy (the game manager's `+0x34`, set by `gamemodule_tick`
     // each tick, `docs/code/main.md`): draws in pairs of ticks with two
@@ -1651,19 +1682,6 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
     // which no record on the disc does.
     let players = ride.race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count();
     frame.pacing.policy = if players >= 2 { ssx3_audio::frame::Policy::Pairs } else { ssx3_audio::frame::Policy::Every };
-    // The library's ticks since the last game tick, as the service's
-    // passes ran them on the voices' clock (the output's frames, with
-    // their phase: one service for every voice, `0x3C14F8`); counted off
-    // the game's ticks only without an output (offline).
-    let frames = output_frames();
-    timers.passes = if frames > 0 {
-        let now = library_ticks_at(frames);
-        let n = timers.seen.map_or(0, |s| now.wrapping_sub(s));
-        timers.seen = Some(now);
-        timers.clock.advance(n)
-    } else {
-        timers.clock.tick()
-    };
 
     // `mode_base_tick` (`0x231D08`), early in every GameModule tick.
     frame.fade.tick();
@@ -1677,10 +1695,25 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
         // Audio state 6's last step: the pause flag set and the game-state
         // word's pause bit (gp−0x6A0 bit 1) clear.
         if frame.paused && !hud.as_ref().is_some_and(|h| h.paused()) {
-            voices_resume(&mut frame, &mut audio, &mut timers);
+            voices_resume(&mut frame, &mut audio);
             frame.paused = false;
             frame.change = Some(PauseChange::Resume);
             frame.resume_stops_speech = std::mem::take(&mut frame.next_song);
+        }
+    }
+}
+
+/// Each drawn frame: the game's thread's care of the library
+/// ([`crate::library::upkeep`]); outside a race, without an output, the
+/// service run for the frame's time.
+fn library_frame(lib: Res<crate::library::Library>, mixer: Option<Res<Mixer>>, state: Res<State<crate::mode::AppState>>, time: Res<Time<Real>>, mut carry: Local<f64>) {
+    crate::library::upkeep(&lib, mixer.as_deref());
+    if *state.get() != crate::mode::AppState::Race {
+        *carry += f64::from(time.delta_secs()) * f64::from(OUT_RATE);
+        let n = carry.floor();
+        *carry -= n;
+        if !lib.drive(n.min(f64::from(OUT_RATE)) as u32) {
+            *carry = 0.0;
         }
     }
 }
@@ -1689,14 +1722,11 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_audio_source::<VoiceSource>()
-            .add_audio_source::<ClockSource>()
-            .init_resource::<SndRand>()
-            .add_systems(Startup, start_clock)
+        app.init_resource::<crate::library::Library>()
+            .add_audio_source::<crate::library::LibrarySource>()
+            .add_systems(Startup, start_library)
             .init_race_resource::<Sounds>()
             .init_race_resource::<Mixer>()
-            .init_race_resource::<VoiceRecords>()
-            .init_race_resource::<SpuVoices>()
             .init_race_resource::<AudioFrame>()
             .init_resource::<CategoryQueue>()
             .init_race_resource::<SoundTimers>()
@@ -1704,13 +1734,15 @@ impl Plugin for SoundPlugin {
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_enter)
             .add_systems(OnExit(crate::mode::AppState::FrontEnd), fe_leave)
             .add_systems(Update, fe_sounds.after(crate::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))
+            .add_systems(Last, library_frame)
             .add_systems(FixedUpdate, frame_tick.after(crate::stream::tick).before(crate::ride::RaceTick));
     }
 }
 
-/// The voices' one clock ([`ClockSource`]), playing from the start.
-fn start_clock(mut commands: Commands, mut sources: ResMut<Assets<ClockSource>>) {
-    commands.spawn((AudioPlayer(sources.add(ClockSource)), PlaybackSettings::ONCE));
+/// The library's service ([`crate::library::Service`]) handed to the
+/// output, playing from the start.
+fn start_library(mut commands: Commands, lib: Res<crate::library::Library>, mut sources: ResMut<Assets<crate::library::LibrarySource>>) {
+    commands.spawn((AudioPlayer(sources.add(lib.source())), PlaybackSettings::ONCE));
 }
 
 /// With `SSX3_SOUND_LOG` set, every sound started (bank, slot, volume) and
@@ -1741,7 +1773,7 @@ fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mi
     }
     let extracted = extracted(&args);
     let started = std::time::Instant::now();
-    *sounds = Sounds::load(&extracted.join("DATA/AUDIO/AUDIO.BIG/data/audio"));
+    sounds.replace(Sounds::load(&extracted.join("DATA/AUDIO/AUDIO.BIG/data/audio")));
     if sounds.is_empty() {
         info!("sound: no converted banks (run `ssx3-extract audio`): silent");
     } else {
@@ -1750,7 +1782,7 @@ fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1806,7 +1838,7 @@ mod tests {
         };
         let (a, b) = (make(100), make(90));
         b.stop();
-        records.0.extend([Arc::downgrade(&a.0), Arc::downgrade(&b.0)]);
+        records.0.extend([a.0.clone(), b.0.clone()]);
         records.pause_all();
         assert_eq!((pitch(&a), a.0.level.load(Ordering::Relaxed)), (0.0, 0));
         assert_eq!(b.0.level.load(Ordering::Relaxed), 90);
@@ -1838,7 +1870,7 @@ mod tests {
         assert_eq!(pitch(&restarted), 0.0);
     }
 
-    fn wav(samples: &[i16]) -> Vec<u8> {
+    pub(crate) fn wav(samples: &[i16]) -> Vec<u8> {
         let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         let mut b = b"RIFF".to_vec();
         b.extend(((36 + data.len()) as u32).to_le_bytes());
@@ -1854,6 +1886,45 @@ mod tests {
         b
     }
 
+    /// A voice alone on the library's clock, as the service runs it
+    /// (`crate::library::Service`): the output's frames counted from 1, a
+    /// pass at every 512th with the ticks it owes; its samples interleaved.
+    pub(crate) struct Solo {
+        d: VoiceDecoder,
+        pacer: snd::Pacer,
+        frame: u64,
+        ticks: u32,
+        right: Option<f32>,
+    }
+
+    impl Solo {
+        pub(crate) fn new(pcm: Arc<Pcm>, ctrl: Arc<VoiceCtrl>, snd: snd::Voice) -> Self {
+            Solo { d: VoiceDecoder::new(pcm, ctrl, Arc::default(), snd, 0), pacer: snd::Pacer::default(), frame: 0, ticks: 0, right: None }
+        }
+    }
+
+    impl Iterator for Solo {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            if let Some(r) = self.right.take() {
+                return Some(r);
+            }
+            self.frame += 1;
+            if passes_in(self.frame).0 {
+                let n = self.pacer.pass();
+                self.ticks += n;
+                self.d.pass_begin(self.ticks);
+                for _ in 0..n {
+                    self.d.lib_tick();
+                }
+                self.d.pass_end();
+            }
+            let [l, r] = self.d.frame()?;
+            self.right = Some(r);
+            Some(l)
+        }
+    }
+
     fn run(pcm: Pcm, n: usize, stop_after: Option<usize>) -> (Vec<f32>, bool) {
         let ctrl = Arc::new(VoiceCtrl::default());
         let voice = Voice(ctrl.clone());
@@ -1861,7 +1932,7 @@ mod tests {
         voice.set_pitch(1.0);
         ctrl.alive.store(1, Ordering::Relaxed);
         let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
-        let mut d = VoiceSource { pcm: Arc::new(pcm), ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
+        let mut d = Solo::new(Arc::new(pcm), ctrl, snd);
         let mut out = Vec::new();
         for k in 0..n {
             if stop_after == Some(k) {
@@ -1906,7 +1977,7 @@ mod tests {
         voice.send(127, 0.0);
         ctrl.alive.store(1, Ordering::Relaxed);
         let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
-        let mut d = VoiceSource { pcm, ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
+        let mut d = Solo::new(pcm, ctrl, snd);
         let held = frames(&mut d, 1000);
         assert!(held[..511].iter().all(|&(l, r)| l == 0.0 && r == 0.0) && held[999].0 > 0.0);
         voice.kill();
@@ -1925,23 +1996,30 @@ mod tests {
 
     /// A steal of a channel still sounding keys the new voice on a pass
     /// late; of one whose sample has played out (or not yet keyed on), at
-    /// once.
+    /// once. The holds the records let go are handed back, not dropped.
     #[test]
     fn a_stolen_channel_still_sounding_keys_on_late() {
         for sounding in [true, false] {
             let mut spu = SpuVoices::default();
-            let held: Vec<Arc<SpuFlags>> = (0..snd::SPU_VOICES).map(|_| spu.alloc(1, 1).unwrap()).collect();
+            let mut retired = Vec::new();
+            let mut alloc = |spu: &mut SpuVoices, priority| {
+                let f = Arc::new(SpuFlags::default());
+                assert!(spu.alloc(1, priority, &f, 0, &mut |old| retired.push(old)));
+                f
+            };
+            let held: Vec<Arc<SpuFlags>> = (0..snd::SPU_VOICES).map(|_| alloc(&mut spu, 1)).collect();
             for f in &held {
                 f.sounding.store(sounding, Ordering::Relaxed);
             }
-            let new = spu.alloc(1, 2).unwrap();
+            let new = alloc(&mut spu, 2);
             assert!(held.iter().any(|f| f.stolen.load(Ordering::Relaxed)));
             assert_eq!(new.late.load(Ordering::Relaxed), sounding);
+            assert_eq!(retired.len(), 1);
         }
     }
 
-    /// A held voice's stereo frames from its decoder.
-    fn frames(d: &mut VoiceDecoder, n: usize) -> Vec<(f32, f32)> {
+    /// A held voice's stereo frames.
+    fn frames(d: &mut Solo, n: usize) -> Vec<(f32, f32)> {
         (0..n).map(|_| (d.next().unwrap(), d.next().unwrap())).collect()
     }
 
@@ -1958,7 +2036,7 @@ mod tests {
             voice.send(127, azimuth);
             ctrl.alive.store(1, Ordering::Relaxed);
             let snd = snd::Voice::start(&Region::default(), &mut snd::Rand::default(), snd::VELOCITY, snd::KEY, 127);
-            let mut d = VoiceSource { pcm: pcm.clone(), ctrl, spu: Arc::default(), snd: Mutex::new(Some(snd)) }.decoder();
+            let mut d = Solo::new(pcm.clone(), ctrl, snd);
             // Keyed on at the first pass (frame 512), the envelope full
             // three SPU samples on.
             frames(&mut d, 515);
@@ -2010,9 +2088,9 @@ mod tests {
                 let slot = sounds.get(index, k).unwrap_or_else(|| panic!("{name} slot {k}"));
                 played += 1;
                 let plays: Vec<_> = (0..patch.regions.len()).filter(|&r| patch.regions[r].plays(snd::VELOCITY, snd::KEY)).collect();
-                assert_eq!(slot.regions.iter().filter(|(r, _)| r.plays(snd::VELOCITY, snd::KEY)).count(), plays.len(), "{name} slot {k}");
+                assert_eq!(slot.regions.iter().filter(|(r, ..)| r.plays(snd::VELOCITY, snd::KEY)).count(), plays.len(), "{name} slot {k}");
                 own += plays.iter().filter(|&&r| patch.own_samples(r)).count();
-                for (r, pcm) in &slot.regions {
+                for (r, pcm, _) in &slot.regions {
                     regions += 1;
                     assert_eq!(pcm.frames(), r.stream.samples() as usize, "{name} slot {k}");
                     let ctrl = Arc::new(VoiceCtrl::default());
@@ -2020,7 +2098,7 @@ mod tests {
                     ctrl.master.store(115, Ordering::Relaxed);
                     ctrl.alive.store(1, Ordering::Relaxed);
                     let v = snd::Voice::start(r, &mut rand, snd::VELOCITY, snd::KEY, 127);
-                    let d = VoiceSource { pcm: pcm.clone(), ctrl, spu: Arc::default(), snd: Mutex::new(Some(v)) }.decoder();
+                    let d = Solo::new(pcm.clone(), ctrl, v);
                     let peak = d.take(OUT_RATE as usize * 2).fold(0f32, |m, x| m.max(x.abs()));
                     assert!(peak <= 1.0, "peak {peak}");
                 }
@@ -2030,57 +2108,23 @@ mod tests {
     }
 
     /// The crowd's sequences (`AUDIO.BIG`'s `.eam`) through the library's
-    /// sequencer on the CROWD bank's voices, mixed offline at the level a
-    /// CROWD volume's full weight takes in a race (127 × category 5's
-    /// scalar, the master at 127), when the
-    /// dump has them: each sounds for as long as its notes' samples at their
-    /// keys (the cheers' patch 9.4 s at its root, the falls' 3.1 s, the
-    /// anticipation's 3.9 s; ±2 semitones of spread on the cheers and falls),
-    /// its notes released at 20 s, past their end; nothing clips. With
-    /// `SSX3_RENDER` set to a folder, each is written there as a WAV.
+    /// sequencer on the CROWD bank's voices, the library's service run
+    /// offline (`crate::library::Service`: the sequencer ticked in its
+    /// passes' tick lists, its notes started there and mixed with the
+    /// voices) at the level a CROWD volume's full weight takes in a race
+    /// (127 × category 5's scalar, the master at 127), when the dump has
+    /// them: each sounds for as long as its notes' samples at their keys
+    /// (the cheers' patch 9.4 s at its root, the falls' 3.1 s, the
+    /// anticipation's 3.9 s; ±2 semitones of spread on the cheers and
+    /// falls), its notes released at 20 s, past their end; nothing clips.
+    /// With `SSX3_RENDER` set to a folder, each is written there as a WAV.
     #[test]
     fn the_crowd_sequences_render() {
-        use ssx3_audio::seq::{self, Request, Sequencer};
         let root = std::env::var_os("SSX3_EXTRACTED").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
         let dir = root.join("DATA/AUDIO/AUDIO.BIG/data/audio");
         let sounds = Sounds::load(&dir);
         if !sounds.has_bank(bank::CROWD) {
             return;
-        }
-        struct Offline<'a> {
-            sounds: &'a Sounds,
-            rand: snd::Rand,
-            voices: Vec<(Voice, Vec<VoiceDecoder>)>,
-        }
-        impl seq::Notes for Offline<'_> {
-            fn play(&mut self, bank: u16, patch: i32, r: &Request) -> Option<u32> {
-                let slot = self.sounds.get(bank as u8, usize::try_from(patch).ok()?)?;
-                let (voice, sources) = slot.start(&mut self.rand, &mut SpuVoices::default(), 127, r.level, r.velocity, r.key, r.bend, r.azimuth, f32::from(r.pitch) / 4096.0);
-                voice.set_level(r.level);
-                self.voices.push((voice, sources.iter().map(Decodable::decoder).collect()));
-                Some(self.voices.len() as u32 - 1)
-            }
-            fn playing(&self, v: u32) -> bool {
-                self.voices[v as usize].0.playing()
-            }
-            fn release(&mut self, v: u32) {
-                self.voices[v as usize].0.release();
-            }
-            fn kill(&mut self, v: u32) {
-                self.voices[v as usize].0.kill();
-            }
-            fn set_level(&mut self, v: u32, level: i32) {
-                self.voices[v as usize].0.set_level(level);
-            }
-            fn set_bend(&mut self, v: u32, bend: i32) {
-                self.voices[v as usize].0.set_bend(bend);
-            }
-            fn set_azimuth(&mut self, v: u32, azimuth: u16) {
-                self.voices[v as usize].0.set_azimuth(azimuth);
-            }
-            fn set_pitch(&mut self, v: u32, pitch: u16) {
-                self.voices[v as usize].0.set_pitch(f32::from(pitch) / 4096.0);
-            }
         }
         // A CROWD volume's full weight (127) at the race's mix of its
         // category (5), as the 3D update sends it.
@@ -2091,26 +2135,32 @@ mod tests {
         for name in ["Cheer10", "Cheer20", "Cheer30", "Ahh10", "Ahh20", "Ahh30", "Anticipation10", "Anticipation20", "Anticipation30"] {
             let Ok(data) = std::fs::read(dir.join(format!("{name}.eam"))) else { continue };
             let eam = Arc::new(ssx3_formats::eam::parse(&data).unwrap());
-            let (mut s, mut notes) = (Sequencer::default(), Offline { sounds: &sounds, rand: snd::Rand::default(), voices: Vec::new() });
-            let h = s.play(eam, u16::from(bank::CROWD), -1, 0, 0, 0x1000, 0x1000).unwrap();
-            s.set_level(h, level, &mut notes);
-            // 10 ms blocks: the sequencer's tick, then the voices' samples.
-            let block = (OUT_RATE / snd::TICK_HZ) as usize;
+            let lib = crate::library::Library::default();
+            lib.set_banks(sounds.banks.clone());
+            crate::library::upkeep(&lib, None);
+            let mut service = crate::library::Service::offline(&lib);
+            let h = {
+                let mut l = lib.lock();
+                let (s, notes) = l.core.seq();
+                let h = s.play(eam, u16::from(bank::CROWD), -1, 0, 0, 0x1000, 0x1000).unwrap();
+                s.set_level(h, level, notes);
+                h
+            };
             let mut mix: Vec<f32> = Vec::new();
-            let mut ticks = 0;
-            while s.playing(h) && ticks < 3000 {
-                s.tick(&mut notes);
-                ticks += 1;
-                let at = mix.len();
-                mix.resize(at + 2 * block, 0.0);
-                for (_, decoders) in &mut notes.voices {
-                    for d in decoders.iter_mut() {
-                        for (k, x) in d.by_ref().take(2 * block).enumerate() {
-                            mix[at + k] += x;
-                        }
-                    }
+            loop {
+                let (playing, ticks) = {
+                    let mut l = lib.lock();
+                    (l.core.seq().0.playing(h), l.core.voices.ticks())
+                };
+                if !playing || ticks >= 3000 {
+                    break;
                 }
+                for _ in 0..512 {
+                    mix.extend(service.frame());
+                }
+                crate::library::upkeep(&lib, None);
             }
+            let ticks = lib.lock().core.voices.ticks();
             let peak = mix.iter().fold(0f32, |m, x| m.max(x.abs()));
             let last = mix.iter().rposition(|x| x.abs() > 1e-4).unwrap_or(0) / 2;
             let heard = last as f32 / OUT_RATE as f32;
@@ -2119,6 +2169,7 @@ mod tests {
             let (lo, hi) = if name.starts_with("Cheer") { (6.5, 11.0) } else if name.starts_with("Ahh") { (2.2, 4.0) } else { (3.0, 4.6) };
             assert!(heard > lo && heard < hi, "{name}: heard for {heard:.2} s");
             assert!(peak > 0.05 && peak <= 1.0, "{name}: peak {peak}");
+            assert_eq!(lib.late_passes(), 0);
             if let Some(out) = &out {
                 std::fs::create_dir_all(out).unwrap();
                 std::fs::write(out.join(format!("{name}.wav")), wav_stereo(&mix)).unwrap();
@@ -2144,6 +2195,29 @@ mod tests {
         b.extend((data.len() as u32).to_le_bytes());
         b.extend(data);
         b
+    }
+
+    /// A slot of one region on a sample of `n` frames (22,050 Hz), as a
+    /// bank's.
+    pub(crate) fn test_slot(n: usize, looping: Option<(u32, u32)>) -> Arc<Slot> {
+        let samples: Vec<i16> = (0..n).map(|i| ((i * 37) % 20000) as i16).collect();
+        let r = Region::default();
+        let pcm = Arc::new(Pcm::from_wav(&wav(&samples), looping).unwrap());
+        Arc::new(Slot { regions: vec![(r.clone(), pcm, snd::Tables::of(&r))] })
+    }
+
+    /// One of the library's sequences: a note on and off on the bank's
+    /// slot 0 every `gap` ticks, `n` times.
+    pub(crate) fn test_sequence(n: usize, gap: u8) -> Arc<ssx3_formats::eam::Eam> {
+        use ssx3_formats::eam::{Kind, Record};
+        let mut records = vec![Record { kind: Kind::Program { channel: 0, program: 0 }, wait: 0 }];
+        for k in 0..n {
+            let key = 55 + (k % 10) as u8;
+            records.push(Record { kind: Kind::NoteOn { channel: 0, key, velocity: 100 }, wait: gap });
+            records.push(Record { kind: Kind::NoteOff { channel: 0, key, velocity: 0 }, wait: 0 });
+        }
+        records.push(Record { kind: Kind::End, wait: 0 });
+        Arc::new(ssx3_formats::eam::Eam { records })
     }
 
     /// The listener sits 1 m ahead of the eye and 25 cm up; the falloff is quadratic,

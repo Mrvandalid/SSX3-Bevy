@@ -109,7 +109,8 @@ systems, and both the timers' passes (`race_music`) and the sequencer's
 ticks (`world_sound`, the library's tick count) take it. The passes for a
 held table are still dropped.
 
-Left: the ticks run at the game tick they fall in, not at the library
-thread's own moment (sub-tick), and the wakes' phase against the game's
-timer is unknown (what wakes the service wasn't read); the voices' ticks
-run on per-voice pacers in the mixer, not on this clock.
+Since 2026-10-14 the ticks run on the mixer's thread at the passes' own
+moments, with the voices' (`ssx3-game`'s `library.rs`, *The library's
+thread* in [sound.md](sound.md)); `timer::Clock` counts them off the game's
+ticks only in tests. Left: the wakes' phase against the game's timer (a
+PCSX2 read, `0x50A4A8` against the tick count).
