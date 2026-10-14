@@ -224,7 +224,7 @@ fn step(
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut found: Local<crate::mode::Fresh<std::collections::HashMap<Entity, Joints>>>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
-    holds: Res<crate::ribbon::PressHolds>,
+    (holds, poses): (Res<crate::ribbon::PressHolds>, Res<crate::ribbon::TickPoses>),
     before: Res<crate::fog::PainterBefore>,
 ) {
     let found = found.get(&race_epoch);
@@ -262,6 +262,23 @@ fn step(
             None => board_unit,
         });
         slot_bones.insert(index.0, bones);
+    }
+    // The bones the tick posed (`crate::ribbon::TickPoses`), where it did:
+    // those the game's phase 11 reads.
+    for (k, slot) in posed.iter_mut().enumerate().take(racers.len()) {
+        let Some(p) = poses.get(k) else { continue };
+        let named = |name: &str| poses.index(name).map(|i| p.bones[i]);
+        let Some(head) = named("head") else { continue };
+        let hips = named("hips").map_or(p.board[3], |b| b[3]);
+        let body = ssx3_fx::spray::BODY_BONES.map(|n| named(n).map_or(hips, |b| b[3]));
+        *slot = Some((p.board, head, hips, body));
+        let board_unit = unit(p.board);
+        let bones: [Bone; 26] = std::array::from_fn(|i| match named(attached::BONES[i]).filter(|_| i < 22) {
+            Some(b) => unit(b),
+            None if i < 22 => [board_unit[0], board_unit[1], board_unit[2], hips],
+            None => board_unit,
+        });
+        slot_bones.insert(k, bones);
     }
     let crate::trail::Trails { colours, rand, .. } = &mut *trails;
     let Sprays { riders, attached, .. } = &mut *sprays;

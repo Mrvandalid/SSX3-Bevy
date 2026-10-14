@@ -31,6 +31,7 @@ impl Plugin for PunchPlugin {
 struct Glows(Vec<Glow>);
 
 /// The riders' tick phase 11's glow step (`fx_punch_glow_step`).
+#[allow(clippy::too_many_arguments)]
 fn step(
     ride: Option<Res<crate::ride::Ride>>,
     mut trails: ResMut<crate::trail::Trails>,
@@ -39,6 +40,7 @@ fn step(
     joints: Query<(&Name, &GlobalTransform)>,
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut found: Local<crate::mode::Fresh<std::collections::HashMap<Entity, [Option<Entity>; 2]>>>,
+    poses: Res<crate::ribbon::TickPoses>,
 ) {
     let found = found.get(&race_epoch);
     let Some(ride) = ride else { return };
@@ -56,6 +58,12 @@ fn step(
         });
         let at = |e: Option<Entity>| e.and_then(|e| joints.get(e).ok()).map(|(_, g)| bone(g, Quat::IDENTITY, Vec3::ZERO));
         if let (Some(left), Some(right), Some(slot)) = (at(j[0]), at(j[1]), hands.get_mut(index.0)) {
+            *slot = Some((left, right));
+        }
+    }
+    // As the tick posed them, where it did (`crate::ribbon::TickPoses`).
+    for (k, slot) in hands.iter_mut().enumerate() {
+        if let (Some(left), Some(right)) = (poses.bone(k, "handleft"), poses.bone(k, "handright")) {
             *slot = Some((left, right));
         }
     }

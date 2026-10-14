@@ -831,6 +831,9 @@ pub struct Board {
     /// The drawn model's place in the world as the last pose left it
     /// (`+0x190`: the feet a hit's height is measured from).
     pub model_at: Option<Vec3>,
+    /// The bones' matrices as the last pose left them, for the effects
+    /// (`crate::pose::Bones`).
+    pub posed_bones: Option<crate::pose::Bones>,
     /// The leg IK's weight (`Rider+0x318`, `rider_ik_weight`, in the tick's
     /// checks): to 0 at 0.05 a tick while layer 2 plays a category
     /// 0x14–0x1A anim (the Ubers, the Uber grind, the crashes without the
@@ -1479,6 +1482,7 @@ impl Board {
             model_rot: None,
             drawn_up: None,
             model_at: None,
+            posed_bones: None,
             ik_weight: 1.0,
             predictor: Predictor::default(),
             air_spinning: false,

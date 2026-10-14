@@ -1669,6 +1669,7 @@ fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32) {
     (r.board.model_rot, r.board.model_at) = (body.map(|b| b.model), body.map(|b| r.board.pos + b.at));
     r.board.drawn_up = body.map(|_| r.board.pose_up());
     r.board.last_frame = body.map(|b| b.frame);
+    r.board.posed_bones = body.map(|b| b.bones);
     if let Some(b) = body {
         r.anim.board_kept = Some(b.board_local);
     }

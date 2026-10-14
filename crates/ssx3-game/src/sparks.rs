@@ -37,7 +37,7 @@ pub struct SparksStep;
 struct RiderSparks(Vec<Sparks>);
 
 /// The riders' tick phase 11's sparks step (`fx_sparks_step`).
-fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::Trails>, mut sparks: ResMut<RiderSparks>, mut clock: ResMut<crate::rand_clock::RandClock>, riders: Query<(&RacerIndex, &BoardPose, &GlobalTransform), With<Rider>>) {
+fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::Trails>, mut sparks: ResMut<RiderSparks>, mut clock: ResMut<crate::rand_clock::RandClock>, poses: Res<crate::ribbon::TickPoses>, riders: Query<(&RacerIndex, &BoardPose, &GlobalTransform), With<Rider>>) {
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
     if sparks.0.len() != racers.len() {
@@ -49,6 +49,12 @@ fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::T
         let (p, q) = board.child_model();
         if let Some(slot) = boards.get_mut(index.0) {
             *slot = Some(bone(model, q, p));
+        }
+    }
+    // As the tick posed it, where it did (`crate::ribbon::TickPoses`).
+    for (k, slot) in boards.iter_mut().enumerate() {
+        if let Some(p) = poses.get(k) {
+            *slot = Some(p.board);
         }
     }
     let crate::trail::Trails { colours, rand, .. } = &mut *trails;

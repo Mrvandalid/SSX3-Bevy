@@ -631,7 +631,7 @@ impl Skeleton {
     pub fn body(&self, bank: &afl::Bank, clips: &Clips, inputs: &Inputs, f: &BodyFrame) -> Option<Body> {
         let bones = self.spheres?;
         let p = self.posed(bank, clips, inputs, f)?;
-        Some(Body { spheres: bones.map(|b| p.places[b]), hips: (p.places[0], p.hips_y), pivot: p.pivot, board: p.board, model: p.model, at: p.at, frame: p.frame, board_local: p.board_local })
+        Some(Body { spheres: bones.map(|b| p.places[b]), hips: (p.places[0], p.hips_y), pivot: p.pivot, board: p.board, model: p.model, at: p.at, frame: p.frame, board_local: p.board_local, bones: p.bones })
     }
 
     /// Every bone of the model posed as [`Skeleton::body`] poses it (cm,
@@ -672,7 +672,17 @@ impl Skeleton {
         // drawn matrix: turned back.
         let model_rot = (q * Quat::from_rotation_z(-f.root_turn)).normalize();
         let frame = Frame { at: root, rot: q, lift, scale: f.scale, hips: model[0], axes: Quat::from_mat3(&axes).normalize() };
-        Some(Posed { places: model.iter().map(|m| place(m.0) + lift).collect(), hips_y, pivot: h, board: board_rot, model: model_rot, at: root, frame, board_local: local })
+        let places: Vec<Vec3> = model.iter().map(|m| place(m.0) + lift).collect();
+        // Each bone's matrix as the pose leaves it (`Model+0x30`, the
+        // effects' reads): its place, and its rotation in the world; and
+        // `board_childg`'s, from the board as aligned for the legs.
+        let mut bones = Bones { bones: [(Vec3::ZERO, Quat::IDENTITY); BONES], board_child: (Vec3::ZERO, Quat::IDENTITY) };
+        for (slot, (m, &at)) in bones.bones.iter_mut().zip(model.iter().zip(&places)) {
+            *slot = (at, (q * m.1).normalize());
+        }
+        let (cp, cq) = board.child_model();
+        bones.board_child = (place(cp) + lift, (q * cq).normalize());
+        Some(Posed { places, hips_y, pivot: h, board: board_rot, model: model_rot, at: root, frame, board_local: local, bones })
     }
 }
 
@@ -698,6 +708,22 @@ pub struct Body {
     /// The board bones' locals as the blender left them (`Model+0x24`),
     /// for the next pose to keep where no instance writes them.
     pub board_local: BoardPose,
+    /// The bones' matrices as posed ([`Bones`]).
+    pub bones: Bones,
+}
+
+/// The skeleton's bones every rider shares.
+pub const BONES: usize = 22;
+
+/// The posed model's matrices the effects read in the tick that made them
+/// (`rider_pose` before phase 11: the first bone table, `Model+0x30`, and
+/// `board_childg` in the second): each skeleton bone's place (cm, world,
+/// from the board's position) and rotation in the world (its axes; the
+/// model's size not in them), and `board_childg`'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bones {
+    pub bones: [(Vec3, Quat); BONES],
+    pub board_child: (Vec3, Quat),
 }
 
 /// The model posed ([`Skeleton::posed`]).
@@ -718,6 +744,8 @@ pub struct Posed {
     pub frame: Frame,
     /// The board bones' locals ([`Body::board_local`]).
     pub board_local: BoardPose,
+    /// The bones' matrices ([`Body::bones`]).
+    pub bones: Bones,
 }
 
 /// The model's frame as posed: a bone's world place (from the board's

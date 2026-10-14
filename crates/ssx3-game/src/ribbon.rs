@@ -50,13 +50,14 @@ impl Plugin for RibbonPlugin {
         app.init_race_resource::<Ribbons>()
             .init_race_resource::<EffectDraws>()
             .init_race_resource::<PressHolds>()
+            .init_race_resource::<TickPoses>()
             .add_systems(First, (|mut d: ResMut<EffectDraws>| {
                     d.0.clear();
                     d.1.clear();
                 }).in_set(crate::mode::RaceSystems))
             .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
             .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems))
-            .add_systems(FixedPostUpdate, (step_press_holds.before(crate::trail::step_trails), step_ribbons.after(crate::trail::step_trails)).run_if(crate::ride::riders_tick));
+            .add_systems(FixedPostUpdate, (record_tick_poses.before(crate::trail::ground_colours).before(crate::sparks::SparksStep), step_press_holds.before(crate::trail::step_trails), step_ribbons.after(crate::trail::step_trails)).run_if(crate::ride::riders_tick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedRibbons>()
@@ -148,13 +149,15 @@ fn game_dir(v: Vec3) -> Vec3 {
 /// hands (the joints the shadow keeps) and `board_childg` (the root's
 /// transform times the board bone's model transform), in game space, kept
 /// as offsets from the physics position the frame drew (the last two
-/// ticks' blended by the overstep, as `crate::ride` places the model). The
-/// game's effects read the matrices the pose of the same tick left
-/// (`rider_pose`, before phase 11); these are the frame's drawn pose, which
-/// the next tick reads at its own position (`docs/deviations.md`).
+/// ticks' blended by the overstep, as `crate::ride` places the model): for
+/// a racer a cinematic drives, whose model the script's clip poses (the
+/// next tick reads them at its own position). The others' come from the
+/// pose their tick made ([`record_tick_poses`]), as the game's effects read
+/// the matrices `rider_pose` left before phase 11.
 fn record_bones(
     ride: Option<Res<crate::ride::Ride>>,
     fixed: Res<Time<Fixed>>,
+    poses: Res<TickPoses>,
     riders: Query<(&crate::shadow::ShadowCaster, &crate::rider::BoardPose, &crate::ride::RacerIndex, &GlobalTransform)>,
     globals: Query<&GlobalTransform>,
     mut ribbons: ResMut<Ribbons>,
@@ -165,6 +168,9 @@ fn record_bones(
     for (caster, board, index, root) in &riders {
         let (Some(racer), Some(prev)) = (racers.get(index.0), ride.prev.get(index.0)) else { continue };
         let drawn = prev.pos.lerp(racer.board.pos, fixed.overstep_fraction());
+        if ribbons.bones.get(index.0).is_some_and(Option::is_some) && poses.get(index.0).is_some() {
+            continue;
+        }
         let joint = |j: Option<usize>| j.and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game_point(g.translation()));
         let (Some(left), Some(right), Some(hips)) = (joint(caster.bones[1]), joint(caster.bones[2]), joint(caster.bones[5])) else { continue };
         let feet = [3, 4].map(|k| joint(caster.bones[k]).map_or(Vec3::ZERO, |f| f - drawn));
@@ -177,6 +183,86 @@ fn record_bones(
             board: game_point(m.w_axis.truncate()) - drawn,
             board_x: game_dir(m.x_axis.truncate()),
             board_z: game_dir(m.z_axis.truncate()),
+            scale: racer.board.size(),
+        });
+    }
+}
+
+/// A racer's model as its tick posed it (`rider_pose`, before the effects'
+/// phase 11: `ssx3_ride::pose::Bones`), in game space: each skeleton bone's
+/// matrix and `board_childg`'s, their axes × the model's size (as the
+/// game's bone tables keep them), their places in the world.
+#[derive(Clone, Copy)]
+pub(crate) struct TickPose {
+    pub(crate) bones: [ssx3_fx::spray::Bone; ssx3_ride::pose::BONES],
+    pub(crate) board: ssx3_fx::spray::Bone,
+}
+
+/// Every racer's [`TickPose`] (none for one a cinematic drives, whose model
+/// its script's clip poses, nor before its first pose), with the skeleton's
+/// bone names.
+#[derive(Resource, Default)]
+pub(crate) struct TickPoses {
+    poses: Vec<Option<TickPose>>,
+    names: Vec<String>,
+}
+
+impl TickPoses {
+    pub(crate) fn get(&self, k: usize) -> Option<&TickPose> {
+        self.poses.get(k).and_then(Option::as_ref)
+    }
+
+    /// The index of the skeleton's bone `name` (any case).
+    pub(crate) fn index(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    /// Racer `k`'s bone `name`.
+    pub(crate) fn bone(&self, k: usize, name: &str) -> Option<ssx3_fx::spray::Bone> {
+        let i = self.index(name)?;
+        self.get(k).and_then(|p| p.bones.get(i).copied())
+    }
+}
+
+/// After the race's step: each racer's pose as the step left it. The
+/// board's chatter raise (`Rider+0x31C` × the alignment along the board's
+/// normal), which the drawn pose moves the board by, is added to
+/// `board_childg` here (the riding's pose leaves it out).
+fn record_tick_poses(ride: Option<Res<crate::ride::Ride>>, mut poses: ResMut<TickPoses>, mut ribbons: ResMut<Ribbons>) {
+    let Some(ride) = ride else { return };
+    if poses.names.is_empty()
+        && let Some(sk) = ride.race.anims.as_ref().and_then(|l| l.skeleton.as_ref())
+    {
+        poses.names = sk.bones.iter().map(|b| b.name.clone()).collect();
+    }
+    let racers = &ride.race.racers;
+    poses.poses.resize(racers.len(), None);
+    for (k, racer) in racers.iter().enumerate() {
+        let b = &racer.board;
+        let acting = ride.cine.acting.get(k).is_some_and(Option::is_some);
+        poses.poses[k] = b.posed_bones.filter(|_| !acting).map(|pb| {
+            let size = b.size();
+            let bone = |(at, q): (Vec3, Quat)| -> ssx3_fx::spray::Bone { [q * Vec3::X * size, q * Vec3::Y * size, q * Vec3::Z * size, b.pos + at] };
+            let mut board = bone(pb.board_child);
+            board[3] += b.board_normal * (b.raise.max(0.0) * b.align.value);
+            TickPose { bones: pb.bones.map(bone), board }
+        });
+    }
+    // The ribbons' and the trails' bones, as offsets from the position.
+    ribbons.bones.resize(racers.len(), None);
+    let poses = &*poses;
+    for (k, racer) in racers.iter().enumerate() {
+        let Some(p) = poses.get(k) else { continue };
+        let pos = racer.board.pos;
+        let at = |name: &str| poses.index(name).map(|i| p.bones[i][3] - pos);
+        let (Some(hips), Some(left), Some(right)) = (at("hips"), at("handleft"), at("handright")) else { continue };
+        ribbons.bones[k] = Some(Bones {
+            hips,
+            hands: [left, right],
+            feet: [at("footleft").unwrap_or(Vec3::ZERO), at("footright").unwrap_or(Vec3::ZERO)],
+            board: p.board[3] - pos,
+            board_x: p.board[0].normalize_or_zero(),
+            board_z: p.board[2].normalize_or_zero(),
             scale: racer.board.size(),
         });
     }
