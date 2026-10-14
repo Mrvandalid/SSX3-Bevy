@@ -84,6 +84,13 @@ pub struct Career {
     /// The sound object's radio mode (`+0x608C`, `music_set_radio_mode`):
     /// 0 from boot, set by the audio options and kept from race to race.
     pub radio_mode: u32,
+    /// The pause menu's audio options' item, kept from race to race: in a
+    /// race the front end's menu memory (gp+0x1E10) is freed
+    /// (`femodule_may_leave` → `fe_menumem_free`, its buffer 0), so
+    /// `fe_menumem_get` and the end's save read and write the byte at
+    /// address 0 + the state's id (16), which outlives the races. (Its
+    /// value before the first save is the console's: 0 here.)
+    pub audio_menu: u8,
     /// NewPlayer's slot 0's name as the nickname's keyboard set it
     /// (`0x147138`); none: a new game's, `kT_MEMPlayerName`'s "PLAYER 1".
     pub slot_name: Option<String>,
@@ -145,6 +152,7 @@ impl FromWorld for Career {
                 | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
             controls: Default::default(),
             radio_mode: 0,
+            audio_menu: 0,
             slot_name: None,
             cheat_character: 0,
             screen_pos: (0, 0),

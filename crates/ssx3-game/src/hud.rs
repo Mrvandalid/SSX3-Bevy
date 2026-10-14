@@ -992,6 +992,7 @@ pub fn tick(
         // whether it has a playlist.
         let (mode, list) = career.character_radio(you);
         (o.radio_mode, o.playlist) = (mode, list != 0);
+        o.audio_menu = career.audio_menu;
         // What the message center reads: the character's messages, taken
         // again whenever it isn't up.
         if !o.showing(0x22) {
@@ -1116,6 +1117,9 @@ pub fn tick(
             debug!("tick {}: state {}, overlay {:?}", hud.ticks, hud.flow.state, hud.flow.overlays.first_active());
         }
     }
+    // The audio options' item, kept where the race's menu memory is
+    // (`Career::audio_menu`).
+    career.audio_menu = hud.flow.overlays.audio_menu;
     // The overlays' UI sounds (`OVUISound`).
     crate::audio::play_ui_sounds(&mut audio, &mixer, std::mem::take(&mut hud.flow.overlays.sounds));
     // And the front-end sounds they ask by number (`fe_sound`).

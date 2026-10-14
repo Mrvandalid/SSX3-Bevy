@@ -637,7 +637,7 @@ pub struct Overlays {
     /// memory, gp+0x1E10, for state 16).
     pub radio_mode: u32,
     pub playlist: bool,
-    audio_menu: u8,
+    pub audio_menu: u8,
     /// What the rewards' list shows (the Reward interface's prize and
     /// medal, its log) and the rewards file's names.
     pub reward_log: RewardLog,
