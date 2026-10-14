@@ -81,10 +81,10 @@ impl LoadText {
     /// at x 620, its top at 445 − its line height × 0.35; then left of it
     /// a white square (`renderer_sprite`, `0x377830`, which takes a centre
     /// and half sizes) centred at (x − 17, 445), 36 high and
-    /// |pulse − 1| × 36 wide, so it seems to turn, on the text's layer.
-    /// The game's sprite is textured (UV 0–1): the draw state's texture
-    /// (`+0x10`) set to the graphics manager's `+0x1068`, which no store in
-    /// the code writes (`docs/pcsx2-checklist.md`); drawn here untextured.
+    /// |pulse − 1| × 36 wide, so it seems to turn, on the text's layer,
+    /// textured (UV 0–1) with the draw state's texture (`+0x10`) set to the
+    /// graphics manager's `+0x1068`: the renderer's texture table's entry
+    /// 70, `LOADICON` (`effects.ssh`'s `load`).
     pub fn draw(&self, font: &Metrics, text: &str) -> Vec<Quad> {
         if self.wanted == 0 {
             return Vec::new();
@@ -107,7 +107,7 @@ impl LoadText {
         }
         let half = [(self.pulse - 1.0).abs() * SQUARE, SQUARE];
         let centre = [x - SQUARE_LEFT, BASE];
-        out.push(Quad { source: Source::Solid, uv: [0.0, 0.0, 1.0, 1.0], pos: [centre[0] - half[0], centre[1] - half[1]], size: [2.0 * half[0], 2.0 * half[1]], rgba: [1.0; 4], layer: LAYER, anchor: crate::draw::CENTRE });
+        out.push(Quad { source: Source::Particle(crate::draw::LOADICON), uv: [0.0, 0.0, 1.0, 1.0], pos: [centre[0] - half[0], centre[1] - half[1]], size: [2.0 * half[0], 2.0 * half[1]], rgba: [1.0; 4], layer: LAYER, anchor: crate::draw::CENTRE });
         out
     }
 }

@@ -17,6 +17,11 @@ pub enum FontId {
     Hud,
 }
 
+/// The renderer's texture table's entries the 2D draws: `part` (0, the
+/// table's `+0xF50`) and `LOADICON` (70, `+0x1068`, `effects.ssh`'s `load`).
+pub const PART: u8 = 0;
+pub const LOADICON: u8 = 70;
+
 /// Where a quad's texels come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -24,9 +29,11 @@ pub enum Source {
     Overlay(u8),
     /// A font's atlas.
     Font(FontId),
-    /// The renderer's first particle texture, `part` of `particle.ssh` (the
-    /// graphics manager's `+0xF50`), which the panels stretch.
-    Particle,
+    /// An entry of the renderer's texture table (the graphics manager's
+    /// `+0xF50` + 4 × n, `particle.ssh`'s and `effects.ssh`'s textures in
+    /// the order the name list at `0x486F78` gives): [`PART`], which the panels stretch, or
+    /// [`LOADICON`], the loading text's square.
+    Particle(u8),
     /// A texture the front end's async loader uploaded
     /// ([`crate::fe_async::AsyncTextures`]), by the id it gave it.
     Loaded(u16),
@@ -956,7 +963,7 @@ impl<'a> Painter<'a> {
             vec![(pos[1], size[1], uv[1], uv[3])]
         };
         for (y, h, v0, v1) in rows {
-            self.out.push(Quad { source: Source::Particle, uv: [uv[0], v0, uv[2], v1], pos: [pos[0], y], size: [size[0], h], rgba: rgba(argb), layer: self.layer, anchor: self.anchor });
+            self.out.push(Quad { source: Source::Particle(PART), uv: [uv[0], v0, uv[2], v1], pos: [pos[0], y], size: [size[0], h], rgba: rgba(argb), layer: self.layer, anchor: self.anchor });
         }
     }
 
@@ -2247,7 +2254,7 @@ mod tests {
         // Panels round the sphere (one piece), the coil (3 × 3), the stem (3
         // rows), the two lit letters (one each), first place's digit (3 rows)
         // and its suffix (3 columns).
-        assert_eq!(q.iter().filter(|q| q.source == Source::Particle).count(), 1 + 9 + 3 + 2 + 3 + 3);
+        assert_eq!(q.iter().filter(|q| q.source == Source::Particle(PART)).count(), 1 + 9 + 3 + 2 + 3 + 3);
         // The two lit letters ("UB") in the records' blue, the rest dim.
         let lit = q.iter().filter(|q| q.source == Source::Font(FontId::Hud) && q.rgba[3] == 1.0 && q.rgba[2] > q.rgba[0] + 0.3).count();
         assert_eq!(lit, 2);

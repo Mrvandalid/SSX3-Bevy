@@ -72,7 +72,7 @@ pub struct GameHud {
     /// `OV_1.SSH`'s images by index, the fonts' atlases, `part`.
     overlay: Vec<(Handle<Image>, UVec2)>,
     fonts: [(Handle<Image>, UVec2); 2],
-    particle: Option<(Handle<Image>, UVec2)>,
+    particle: Vec<(u8, (Handle<Image>, UVec2))>,
     /// The async loader's uploads (`Source::Loaded`, the map's picture) by
     /// id, and where its `|` files are (`data/ui/mapgfx.big`).
     loaded: Vec<(u16, (Handle<Image>, UVec2))>,
@@ -192,7 +192,15 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     let font = |name: &str| std::fs::read(extracted.join(format!("DATA/FONTS/{name}.SFN"))).ok().and_then(|d| ssx3_formats::sfn::parse(&d).ok());
     let (Some(fe), Some(hudfont)) = (font("FEFONT"), font("HUDFONT")) else { return };
     let overlay = ssh(&mut images, &extracted.join("DATA/UI/OV_1.SSH")).into_iter().map(|(_, i)| i).collect();
-    let particle = ssh(&mut images, &extracted.join("DATA/TEXTURES/PARTICLE.SSH")).into_iter().find(|(n, _)| n == "part").map(|(_, i)| i);
+    // The renderer's texture table's entries the 2D draws, by their names
+    // (`ssx3_script::particle::TEXTURES`) in `particle.ssh` and
+    // `effects.ssh`, which fill it (`vfx_man_base_init`).
+    let wanted = [ssx3_hud::draw::PART, ssx3_hud::draw::LOADICON];
+    let particle = ["PARTICLE", "EFFECTS"]
+        .into_iter()
+        .flat_map(|f| ssh(&mut images, &extracted.join(format!("DATA/TEXTURES/{f}.SSH"))))
+        .filter_map(|(n, i)| wanted.iter().copied().find(|&k| ssx3_script::particle::TEXTURES.get(usize::from(k)) == Some(&n.as_str())).map(|k| (k, i)))
+        .collect();
     let fonts = [font_atlas(&mut images, &fe), font_atlas(&mut images, &hudfont)];
     // The race's strings: the common table and the overlays', in the
     // options' language (bits 22–24).
@@ -2094,13 +2102,13 @@ fn prim_mesh(prim: &ssx3_hud::Prim) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, rgba)
 }
 
-/// An overlay or font texture, or `part`, by source.
+/// An overlay or font texture, or a particle texture, by source.
 fn texture(hud: &GameHud, source: Source) -> Option<&(Handle<Image>, UVec2)> {
     match source {
         Source::Overlay(k) => hud.overlay.get(usize::from(k)),
         Source::Font(FontId::Fe) => Some(&hud.fonts[0]),
         Source::Font(FontId::Hud) => Some(&hud.fonts[1]),
-        Source::Particle => hud.particle.as_ref(),
+        Source::Particle(k) => hud.particle.iter().find(|(n, _)| *n == k).map(|(_, t)| t),
         Source::Loaded(id) => hud.loaded.iter().find(|(k, _)| *k == id).map(|(_, t)| t),
         Source::Solid => None,
     }

@@ -166,7 +166,7 @@ impl Canvas {
             Source::Font(FontId::Fe) => self.atlases.first(),
             Source::Font(FontId::Hud) => self.atlases.get(1),
             Source::Loaded(id) => self.loaded.iter().find(|(k, _)| *k == id).map(|(_, t)| t),
-            Source::Particle | Source::Solid => None,
+            Source::Particle(_) | Source::Solid => None,
         }
     }
 
