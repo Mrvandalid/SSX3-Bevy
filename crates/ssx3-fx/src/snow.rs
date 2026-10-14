@@ -19,7 +19,7 @@ use glam::Vec3;
 use ssx3_formats::world::painter::{self, Painter};
 
 use crate::fog::{FIRST, query_values};
-use crate::sparkle::{rinit, rnext};
+use crate::sparkle::{rinit, rnext, vadd, vmul};
 use crate::trail::FxRand;
 
 /// The weather setting's values (type 12, `wp_weather_new` `0x2BC820`,
@@ -258,19 +258,21 @@ impl SnowBox {
             r
         });
         for _ in 0..self.count {
+            // The VU's sums and products, rounded toward zero.
             let next = [rnext(&mut r[0]), rnext(&mut r[1]), rnext(&mut r[2])];
-            let mut u = Vec3::from(next) + start;
+            let mut u = Vec3::ZERO;
             let mut left = Vec3::ZERO;
             for a in 0..3 {
-                if u[a] - p[a] < 0.0 {
-                    u[a] += 1.0;
+                u[a] = vadd(next[a], start[a]);
+                if vadd(u[a], -p[a]) < 0.0 {
+                    u[a] = vadd(u[a], 1.0);
                 }
-                left[a] = u[a] - top[a];
+                left[a] = vadd(u[a], -top[a]);
                 if left[a] >= 0.0 {
-                    u[a] -= 1.0;
+                    u[a] = vadd(u[a], -1.0);
                 }
             }
-            let pos = u * self.size;
+            let pos = Vec3::new(vmul(u.x, self.size), vmul(u.y, self.size), vmul(u.z, self.size));
             let (a, clipped) = if self.kind == 0 {
                 (byte(alpha), true)
             } else {

@@ -53,14 +53,14 @@ pub fn count(patch: &Patch, surface: f32) -> i32 {
 }
 
 /// A sum as the VU's adder rounds it: toward zero.
-fn vadd(a: f32, b: f32) -> f32 {
+pub(crate) fn vadd(a: f32, b: f32) -> f32 {
     let exact = f64::from(a) + f64::from(b);
     let near = exact as f32;
     if near != 0.0 && f64::from(near).abs() > exact.abs() { f32::from_bits(near.to_bits() - 1) } else { near }
 }
 
 /// A product as the VU's multiplier rounds it: toward zero.
-fn vmul(a: f32, b: f32) -> f32 {
+pub(crate) fn vmul(a: f32, b: f32) -> f32 {
     let exact = f64::from(a) * f64::from(b);
     let near = exact as f32;
     if near != 0.0 && f64::from(near).abs() > exact.abs() { f32::from_bits(near.to_bits() - 1) } else { near }
