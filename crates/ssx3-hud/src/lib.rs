@@ -238,6 +238,8 @@ pub mod flags {
     pub const UBER_HINT: u32 = 0x2000000;
     pub const PANELS: u32 = 0x4000000;
     pub const SWITCH: u32 = 0x10000000;
+    /// The mail icon flashing (`hud_update`, `0x1EB76C`).
+    pub const MAIL: u32 = 0x80000;
     /// Kept from tick to tick: the song box and the two message texts.
     pub const CARRIED: u32 = 0x70000;
     /// What stays once the race is over (`race_over`).
@@ -260,6 +262,10 @@ pub const BIG_MISSION: u32 = 0x3A;
 /// (`0x49D338`).
 const BIG_STEP: f32 = 0.016666668;
 const TICK_SECONDS: f32 = 0.016666668;
+/// The mail flash's steps a tick (gp−0x5730, gp−0x572C) and its length.
+const MAIL_STEP: [f32; 2] = [0.016_666_668, 0.016_666_668];
+const MAIL_TIME: f32 = 5.0;
+
 /// The low-time blink's step a tick (`0x49D33C`).
 const BLINK_STEP: f32 = 0.016666668;
 /// "Press X to skip"'s blink step (gp−0x576C).
@@ -391,6 +397,9 @@ pub struct Hud {
     pub big_value: i32,
     /// The Big Challenge under way as the last update read it.
     pub challenge: Option<Challenge>,
+    /// `+0x160`–`+0x168`: the mail icon's flash: on (message 8), its
+    /// pulse (a second's cycle) and its time (to 5 s).
+    pub mail: (bool, f32, f32),
 }
 
 /// The second player's view in split screen: its view state (the HUD's
@@ -436,6 +445,7 @@ impl Default for Hud {
             goal: None,
             big_value: 0,
             challenge: None,
+            mail: (false, 0.0, 0.0),
         }
     }
 }
@@ -446,6 +456,14 @@ impl Hud {
     pub fn go(&mut self) {
         self.big = BIG_GO;
         self.big_progress = 0.0;
+    }
+
+    /// Messages 8 and 9 (`hud_message`, `0x1EC40C`, `0x1EC41C`): the mail
+    /// flash on (a message arrived, `msgcenter_add` `0x1E3028`: on, its
+    /// time 0, the pulse as it was), or off (on, pulse and time 0; the
+    /// flag left as it is).
+    pub fn mail_flash(&mut self, on: bool) {
+        self.mail = if on { (true, self.mail.1, 0.0) } else { (false, 0.0, 0.0) };
     }
 
     /// Message 5 (`hud_message`, `0x1EC328`): a song started
@@ -609,6 +627,26 @@ impl Hud {
                 }
                 b
             };
+        }
+        // The mail flash (`0x1EB72C`): on, neither hidden nor under an
+        // overlay, the flag set and the pulse on by 1/60 (wrapping past
+        // 1); its time on by 1/60 to 5 s, and at 5 s it ends (on, pulse,
+        // time 0 and the flag cleared).
+        if self.mail.0 && !self.hidden && self.hide == 0 {
+            self.flags |= flags::MAIL;
+            let mut p = self.mail.1 + MAIL_STEP[0];
+            if 1.0 < p {
+                while 1.0 < p {
+                    p -= 1.0;
+                }
+            }
+            self.mail.1 = p;
+            if MAIL_TIME <= self.mail.2 {
+                self.mail = (false, 0.0, 0.0);
+                self.flags &= !flags::MAIL;
+            } else {
+                self.mail.2 = (self.mail.2 + MAIL_STEP[1]).min(MAIL_TIME);
+            }
         }
         // The records board (flag 0x10): the player's score (plus the
         // view's bonus) against the results in the order: the first result
@@ -848,6 +886,24 @@ mod tests {
 
     fn race(phase: Phase, elapsed: i32) -> Race {
         Race { phase, to_start: 0, elapsed, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None, collectibles: None }
+    }
+
+    #[test]
+    fn the_mail_flash_runs_five_seconds_unless_hidden() {
+        let mut h = Hud::default();
+        h.mail_flash(true);
+        h.hide = 1;
+        h.update(&race(Phase::Race, 0), &Player::default());
+        assert_eq!((h.flags & flags::MAIL, h.mail.2), (0, 0.0));
+        h.hide = 0;
+        for _ in 0..300 {
+            h.update(&race(Phase::Race, 0), &Player::default());
+            assert_ne!(h.flags & flags::MAIL, 0);
+        }
+        // Its time held at 5 s, then the next tick ends it.
+        assert_eq!(h.mail.2, 5.0);
+        h.update(&race(Phase::Race, 0), &Player::default());
+        assert_eq!((h.mail.0, h.flags & flags::MAIL), (false, 0));
     }
 
     #[test]

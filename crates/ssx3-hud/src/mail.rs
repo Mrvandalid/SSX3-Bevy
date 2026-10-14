@@ -397,6 +397,16 @@ pub fn pick_variant(id: usize, draw: &mut dyn FnMut() -> u32) -> u8 {
     }
 }
 
+/// Every [`Mailbox::add`] so far in this run of the app: `msgcenter_add`
+/// finds the HUD on the UI stack and sends it message 8, which the race
+/// does for each add it sees counted (`ssx3-game`'s `hud.rs`).
+static ADDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The count of messages added so far ([`Mailbox::add`]).
+pub fn added() -> u32 {
+    ADDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A character's messages and the message center's flags, as its record
 /// holds them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -492,9 +502,11 @@ impl Mailbox {
 
     /// `msgcenter_add` (`0x1E3028`): with 25 held the oldest dropped; a
     /// numbered subject's variant picked (`0x1E3148`); the entry added
-    /// unread. (It also flashes the HUD's mail icon, its message 8, which
-    /// the port's HUD hasn't.)
+    /// unread. It also tells the HUD, when there is one, its message 8
+    /// (the mail flash): the port counts the adds ([`added`]) and the race
+    /// sends the message for those it sees.
     pub fn add(&mut self, id: u32, variant: u8, draw: &mut dyn FnMut() -> u32) {
+        ADDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.count() == MAX {
             self.remove(0);
         }

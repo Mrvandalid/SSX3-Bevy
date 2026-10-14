@@ -133,6 +133,9 @@ const COIL_STEPS: [f32; 8] = [0.35004237, 0.45003298, 0.40003768, 0.049995296, 0
 /// The low-time colour (`0x4C8088`) and the finish time's (`0x4C8208`).
 const LOW_TIME: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
 const FINISH_TIME: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// The mail icon's second colour (`0x4C81A8`, a copy of the UI unit's
+/// colour 32, `0x4C6488`), ARGB; its first (`0x4C8188`, colour 33) white.
+const MAIL_ORANGE: [f32; 4] = [1.0, 0.861_329, 0.381_248, 0.0];
 /// Glyphs take the colour × 204 where quads take × 128 (`0x378348`): text
 /// is drawn at 204/255 of its colour.
 const TEXT_RGB: f32 = 204.0 / 255.0;
@@ -1239,6 +1242,16 @@ impl Hud {
         if !none && self.flags & flags::CLOCK != 0 {
             let colour = (self.blink >= 0.5).then_some(LOW_TIME);
             d.time(26, self.clock, (self.flags >> 3) & 1, colour);
+        }
+        // The mail icon (`0x1F0F84`, flag 0x80000) at record 61: white
+        // (`0x4C8188`) in its pulse's first half, orange (`0x4C81A8`) past
+        // it.
+        if !none && self.flags & flags::MAIL != 0 {
+            let rc = *d.rec(61);
+            let size = place::size(&rc, d.a.textures.texture("mail_icon").map(|_| [1.0, 1.0]));
+            let p = d.at(place::pos(&rc), size, rc.scale, rc.align, d.view);
+            d.set_layer(i32::from(rc.layer));
+            d.quad("mail_icon", p, size, rc.scale, if 0.5 < self.mail.1 { MAIL_ORANGE } else { WHITE });
         }
         d.out
     }

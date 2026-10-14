@@ -89,6 +89,9 @@ pub struct GameHud {
     /// under way this tick.
     missions: Vec<ssx3_script::world::mission::ChallengeInfo>,
     mission_hud: Option<ssx3_hud::Challenge>,
+    /// The messages added as far as the HUD has seen them
+    /// (`ssx3_hud::mail::added`): each add since sends it message 8.
+    mail_seen: u32,
 }
 
 impl GameHud {
@@ -310,6 +313,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         script,
         ticks: 0,
         replay_events: Vec::new(),
+        mail_seen: ssx3_hud::mail::added(),
     });
 }
 
@@ -1632,6 +1636,13 @@ pub fn tick(
         for song in std::mem::take(&mut m.song_starts) {
             hud.hud.song_started(song);
         }
+    }
+    // A message added since (`msgcenter_add`'s message 8 to the HUD): the
+    // mail flash.
+    let added = ssx3_hud::mail::added();
+    if added != hud.mail_seen {
+        hud.mail_seen = added;
+        hud.hud.mail_flash(true);
     }
     hud.hud.skippable = hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k)) && ride.cine.nis.skip_prompt();
     let window = crate::screen::window_now(career.options, Some(&*ride), nis_movie.as_deref());
