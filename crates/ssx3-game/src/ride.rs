@@ -830,6 +830,8 @@ pub fn setup(
         Fade,
     ));
     crate::nis::spawn_bars(commands);
+    // The camera triggers hang under the world's one octree's roots.
+    let roots = ssx3_fx::octree::world_roots(w);
     commands.insert_race_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
         prev_inputs: race.racers.iter().map(|r| r.anim.inputs).collect(),
@@ -847,8 +849,8 @@ pub fn setup(
         was_resetting: false,
         log,
         camera: None,
-        triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)),
-        triggers_start: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2)),
+        triggers: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2).with_roots(roots)),
+        triggers_start: w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2).with_roots(roots)),
         begun: false,
         painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
@@ -860,8 +862,8 @@ pub fn setup(
         challenge,
         reseat: Vec::new(),
         free_ride,
-        events: std::sync::Arc::new(EventWorld::new(w, location_names)),
-        second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2))))),
+        events: std::sync::Arc::new(EventWorld::new(w, location_names, roots)),
+        second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2).with_roots(roots))))),
         race_rng,
         wp_restarts: 0,
     });
@@ -883,7 +885,7 @@ pub(crate) struct EventWorld {
 }
 
 impl EventWorld {
-    fn new(w: &World, names: Vec<String>) -> Self {
+    fn new(w: &World, names: Vec<String>, roots: ssx3_fx::octree::Roots) -> Self {
         let mut locations: Vec<u8> = w.paths.iter().map(|(l, _, _)| *l).collect();
         locations.sort_unstable();
         locations.dedup();
@@ -891,7 +893,7 @@ impl EventWorld {
             courses: locations.into_iter().filter_map(|l| Some((l, ssx3_ride::line::course(w, l)?))).collect(),
             radars: w.radars.iter().cloned().collect(),
             locations: names,
-            triggers: w.camera_triggers.iter().map(|(l, t)| (*l, camera::Triggers::new(t, 2))).collect(),
+            triggers: w.camera_triggers.iter().map(|(l, t)| (*l, camera::Triggers::new(t, 2).with_roots(roots))).collect(),
         }
     }
 }

@@ -2347,6 +2347,10 @@ pub struct Triggers {
     /// list), and the octree of them.
     filed: Vec<usize>,
     octree: TriggerTree,
+    /// The world's one octree's roots, which every object the loader files
+    /// grows ([`ssx3_fx::octree::world_roots`]; [`Self::with_roots`]): the
+    /// triggers' nodes hang under them. None: the triggers' own.
+    roots: Option<ssx3_fx::octree::Roots>,
     /// The triggers the rider is inside (indices), newest first (the list
     /// `cam_trig_inside_add` puts each on the head of), the ids entered in
     /// order (the stack) and the last pushed (`+0x1C`: count, last, ids).
@@ -2428,9 +2432,21 @@ impl Triggers {
                 Trigger { id: t.id, modes: t.modes, pos: Vec3::from(at.pos), to_unit, half, reach, enter: request(&t.enter), exit: request(&t.exit) }
             })
             .collect();
-        let mut t = Triggers { triggers, mask: 0, filed: Vec::new(), octree: TriggerTree::default(), inside: Vec::new(), stack: Vec::new(), last: 0 };
+        let mut t = Triggers { triggers, mask: 0, filed: Vec::new(), octree: TriggerTree::default(), roots: None, inside: Vec::new(), stack: Vec::new(), last: 0 };
         t.set_modes(modes);
         t
+    }
+
+    /// Filed under the world's one octree's roots (the camera triggers are
+    /// type-4 entries of it, `cam_triggers_set_modes`'s `octree_insert`):
+    /// a walk takes the roots in their order and the nodes the other
+    /// objects made, so the triggers it finds come in the order the world's
+    /// tree gives them.
+    pub fn with_roots(mut self, roots: ssx3_fx::octree::Roots) -> Self {
+        self.roots = Some(roots);
+        let mask = self.mask;
+        self.set_modes(mask);
+        self
     }
 
     /// Whether none is live.
@@ -2453,7 +2469,7 @@ impl Triggers {
                 _ => {}
             }
         }
-        self.octree = TriggerTree::default();
+        self.octree = TriggerTree(self.roots.as_ref().map_or_else(ssx3_fx::octree::Octree::default, ssx3_fx::octree::Octree::with_roots));
         for &i in &self.filed {
             let t = &self.triggers[i];
             self.octree.0.insert(t.pos - Vec3::splat(t.reach), t.pos + Vec3::splat(t.reach), i);
