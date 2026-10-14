@@ -224,6 +224,7 @@ fn step(
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut found: Local<crate::mode::Fresh<std::collections::HashMap<Entity, Joints>>>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
+    holds: Res<crate::ribbon::PressHolds>,
 ) {
     let found = found.get(&race_epoch);
     let (Some(ride), Some(_)) = (ride, art) else { return };
@@ -317,7 +318,7 @@ fn step(
             velocity: b.vel,
             lean: b.lean.value,
             brake: b.brake.value,
-            hold: racer.tricks.press.map_or(0.0, |p| p.hold.value),
+            hold: holds.get(k),
             stance: b.stance(),
             press: press.map(|p| p.anim),
             mode,

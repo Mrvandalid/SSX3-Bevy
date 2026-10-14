@@ -49,13 +49,14 @@ impl Plugin for RibbonPlugin {
         embedded_asset!(app, "ribbon.wgsl");
         app.init_race_resource::<Ribbons>()
             .init_race_resource::<EffectDraws>()
+            .init_race_resource::<PressHolds>()
             .add_systems(First, (|mut d: ResMut<EffectDraws>| {
                     d.0.clear();
                     d.1.clear();
                 }).in_set(crate::mode::RaceSystems))
             .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
             .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems))
-            .add_systems(FixedPostUpdate, step_ribbons.after(crate::trail::step_trails).run_if(crate::ride::riders_tick));
+            .add_systems(FixedPostUpdate, (step_press_holds.before(crate::trail::step_trails), step_ribbons.after(crate::trail::step_trails)).run_if(crate::ride::riders_tick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedRibbons>()
@@ -194,10 +195,38 @@ impl Ribbons {
     }
 }
 
+/// Each racer's press hold (`Rider+0x274`) as the effects read it: the
+/// press's own while it lasts; once it has gone, what was left of it eased
+/// to 0 at 1/60 a tick (`state_press_leave` `0x12FE98` aims it there, and
+/// `rider_smooth_values` `0x1211F8` steps it every tick), until the rider is
+/// placed (`rider_place` `0x11D660` zeroes it).
+#[derive(Resource, Default)]
+pub(crate) struct PressHolds(Vec<f32>);
+
+impl PressHolds {
+    pub(crate) fn get(&self, k: usize) -> f32 {
+        self.0.get(k).copied().unwrap_or(0.0)
+    }
+}
+
+/// The holds after the race's step, before the effects' steps read them.
+fn step_press_holds(ride: Option<Res<crate::ride::Ride>>, mut holds: ResMut<PressHolds>) {
+    let Some(ride) = ride else { return };
+    let racers = &ride.race.racers;
+    holds.0.resize(racers.len(), 0.0);
+    for (k, (racer, h)) in racers.iter().zip(&mut holds.0).enumerate() {
+        *h = match &racer.tricks.press {
+            Some(p) => p.hold.value,
+            None if ride.last.reset.contains(&k) || ride.last.placed.contains(&k) => 0.0,
+            None => ssx3_ride::lean::approach(*h, 0.0, 1.0 / 60.0),
+        };
+    }
+}
+
 /// The riders' tick phase 11: each racer's wake (`fx_wake_step`), after
 /// its ground colour (phase 9, `crate::trail`), its air ribbon
 /// (`fx_air_streamer_step`) and its boost ribbons (`fx_boost_streamer_step`).
-pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::trail::Trails>>, mut ribbons: ResMut<Ribbons>) {
+pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::trail::Trails>>, holds: Res<PressHolds>, mut ribbons: ResMut<Ribbons>) {
     use ssx3_ride::camera::Mode;
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
@@ -219,7 +248,7 @@ pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<
             lean: b.lean.value,
             brake: b.brake.value,
             pitch: b.pitch.value,
-            hold: racer.tricks.press.as_ref().map_or(0.0, |p| p.hold.value),
+            hold: holds.get(k),
             stance: b.stance(),
             surface: b.surface,
             ground_side: b.ground_side,
