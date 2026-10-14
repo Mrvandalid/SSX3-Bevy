@@ -359,7 +359,7 @@ fn enter_race(world: &mut World) {
 
 /// The race taken down: every entity and resource it made, and the time
 /// it may have frozen or slowed (`crate::inspect`) running again.
-fn leave_race(world: &mut World) {
+pub(crate) fn leave_race(world: &mut World) {
     let Some(kept) = world.resource_mut::<Entered>().entities.take() else { return };
     let kept_resources = std::mem::take(&mut world.resource_mut::<Entered>().resources);
     let doomed: Vec<Entity> = world

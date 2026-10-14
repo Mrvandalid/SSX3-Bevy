@@ -604,12 +604,28 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
 }
 
+/// The sound object's music (`Music`), which the game makes at boot and
+/// keeps through the front end and every race (its intensity, its loop
+/// pick, its last race song …): held here between them, taken by the race's
+/// load and the front end's enter and given back as they are left.
+#[derive(Resource, Default)]
+pub(crate) struct MusicObject(Option<Music>);
+
+/// The race left: its music kept for the next front end or race.
+fn keep_race_music(music: Option<ResMut<RaceMusic>>, mut kept: ResMut<MusicObject>) {
+    if let Some(m) = music.and_then(|mut m| m.music.take()) {
+        kept.0 = Some(m);
+    }
+}
+
 pub struct RaceMusicPlugin;
 
 impl Plugin for RaceMusicPlugin {
     fn build(&self, app: &mut App) {
         app.add_audio_source::<MusicSource>()
+            .init_resource::<MusicObject>()
             .add_systems(OnEnter(crate::mode::AppState::Race), load)
+            .add_systems(OnExit(crate::mode::AppState::Race), keep_race_music.before(crate::mode::leave_race))
             .add_systems(FixedUpdate, (tick.after(crate::ride_sound::tick).before(crate::hud::race_posts), flow_tick.after(crate::hud::race_posts)))
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_enter.after(crate::audio::fe_enter))
             .add_systems(OnExit(crate::mode::AppState::FrontEnd), fe_leave)
@@ -628,8 +644,11 @@ pub fn front_end_songs(args: &Args) -> Vec<ssx3_hud::radio::Song> {
 
 /// Reads `MUSIC.INF`, `PLAYLIST.INF` and every song's map, and starts the
 /// deck's stream.
-fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>) {
-    let (music, songs, folders, audible) = open(&args);
+fn load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>, mut kept: ResMut<MusicObject>) {
+    let (opened, songs, folders, audible) = open(&args);
+    // The sound object's music lives from boot: the one the last front end
+    // or race left, else a new one.
+    let music = kept.0.take().or(opened);
     let deck = Arc::new(Mutex::new(Deck::default()));
     if audible {
         let handle = sources.add(MusicSource(deck.clone()));
@@ -721,11 +740,13 @@ pub struct FeMusic {
 
 /// `audio_fe_enter`'s music: `charsel` started, its tag 0x12D, the last
 /// screen 10. (The last enter's deck, faded out as it left, let go.)
-fn fe_enter(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>, old: Option<Res<FeMusic>>, mut clock: ResMut<crate::rand_clock::RandClock>, mixer: Res<Mixer>, career: Res<crate::save::Career>) {
+#[allow(clippy::too_many_arguments)]
+fn fe_enter(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<MusicSource>>, old: Option<Res<FeMusic>>, mut clock: ResMut<crate::rand_clock::RandClock>, mixer: Res<Mixer>, career: Res<crate::save::Career>, mut kept: ResMut<MusicObject>) {
     if let Some(e) = old.and_then(|o| o.player) {
         commands.entity(e).despawn();
     }
-    let (music, songs, folders, audible) = open(&args);
+    let (opened, songs, folders, audible) = open(&args);
+    let music = kept.0.take().or(opened);
     let Some(mut music) = music else {
         commands.remove_resource::<FeMusic>();
         return;
@@ -746,7 +767,7 @@ fn fe_enter(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<
 /// `audio_fe_leave`'s music: stopped with the radio off (mode 2, now or as
 /// the front end entered), else
 /// faded out over 1 s (the deck plays the fade out as the race loads).
-fn fe_leave(fe: Option<ResMut<FeMusic>>, career: Res<crate::save::Career>, mixer: Res<Mixer>) {
+fn fe_leave(fe: Option<ResMut<FeMusic>>, career: Res<crate::save::Career>, mixer: Res<Mixer>, mut kept: ResMut<MusicObject>) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     let deck = fe.deck.clone();
@@ -755,7 +776,8 @@ fn fe_leave(fe: Option<ResMut<FeMusic>>, career: Res<crate::save::Career>, mixer
     let off = career.radio_mode == 2 || fe.radio_at_enter == 2;
     let mut io = fe.io(&mut deck, LEVEL * f32::from(mixer.0.master()) / 127.0);
     music.fe_leave(off, &mut io);
-    fe.music = Some(music);
+    // Kept for what comes next (the deck plays the fade out on its own).
+    kept.0 = Some(music);
 }
 
 impl FeMusic {
