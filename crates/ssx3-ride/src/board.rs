@@ -1335,14 +1335,34 @@ impl Board {
         let hit = hits.iter().min_by(|a, b| off(a).total_cmp(&off(b)).then_with(|| world.source(b.tri).is_some().cmp(&world.source(a.tri).is_some())));
         let flat = Vec3::new(dir.x, dir.y, 0.0).normalize_or(Vec3::X);
         let mut b = Board::fresh(point, flat);
+        let n = hit.map_or(Vec3::Z, |h| h.outward);
         if let Some(hit) = hit {
-            // Its up turned onto the ground normal (`rider_place`).
-            (b.pos, b.normal, b.up, b.grounded) = (hit.point, hit.outward, hit.outward, true);
-            b.heading = Quat::from_rotation_arc(Vec3::Z, hit.outward) * flat;
+            (b.pos, b.normal, b.grounded) = (hit.point, hit.outward, true);
+        }
+        // The frame in the game's arithmetic (`0x11D6E4`–`0x11D9F0`): the
+        // yaw θ = atan2(dir.y, dir.x) (inline about `math_atan`), the root
+        // (0, 0, sin, cos)((θ − π/2) / 2) (`math_sincos`); then, past
+        // 0.001, turned before by the shortest rotation from Z onto the
+        // normal: its axis Z × n over its length (`vsqrt`, `vdiv`), its
+        // angle `math_asin` of the length held to 1; `rider_sync_frame`.
+        {
+            use crate::fpu::{asin, atan2, cross3, dot3, fsub, mul, quat_mul, scale3, sincos, sqrt, vrecip};
+            let theta = atan2(dir.y, dir.x);
+            let (s, c) = sincos(mul(fsub(theta, 1.570_796_4), 0.5));
+            let mut q = Vec4::new(mul(s, 0.0), mul(s, 0.0), mul(s, 1.0), c);
+            let a = cross3(Vec3::Z, n);
+            let len = sqrt(dot3(a, a));
+            if 0.001 < len {
+                let a = scale3(a, vrecip(len));
+                let (s, c) = sincos(mul(asin(len.min(1.0)), 0.5));
+                q = quat_mul(Vec4::new(mul(s, a.x), mul(s, a.y), mul(s, a.z), c), q);
+            }
+            b.sync_frame(Quat::from_vec4(q));
         }
         b.set_ground_side();
         if height > 0.0 {
-            b.pos += Vec3::Z * height;
+            // `vmulx` of Z by the height, `vadd`.
+            b.pos = crate::fpu::add3(b.pos, crate::fpu::scale3(Vec3::Z, height));
             b.grounded = false;
         }
         b.ground_point = b.pos;
@@ -2097,7 +2117,9 @@ impl Board {
         // The speed cap (`+0x2E4`) goes on too (`rider_place` leaves it; the
         // reset's entry cleared the boost pads' times).
         (b.cap, b.speed_boost, b.trick_boost) = (self.cap, self.speed_boost, self.trick_boost);
-        b.vel = Vec3::new(b.heading.x, b.heading.y, 0.0) * 833.3334;
+        // `0x11DF48`: the forward × 833.3334 (`vmulx`), its z then 0.
+        let v = crate::fpu::scale3(b.heading, 833.3334);
+        b.vel = Vec3::new(v.x, v.y, 0.0);
         // A reset midpoint defers smoothing until placement has cleared
         // the old records, as `state_reset` before `rider_smooth_values`.
         if b.reset.is_some() {
@@ -2583,12 +2605,12 @@ impl Board {
         let step = crate::fpu::mul(self.anim_rate, dt);
         self.skate = self.skate.map(|s| crate::fpu::add(s, step)).filter(|&s| riding && s < SKATE_TIME);
         self.flourish = self.flourish.map(|(id, s)| (id, crate::fpu::add(s, step))).filter(|&(_, s)| riding && s < FLOURISH_TIME);
-        // On rails, stalled, waiting at the gate and resetting the frame's
+        // On rails, stalled and waiting at the gate the frame's
         // up is the normal; tumbling in the air the air's normal is the
         // frame, on the ground the frame turns toward the ground's
         // (`phys_tumble_ground`). Pushed off the gate, the ground step's
         // frame (`ride_ground_step`'s turn and alignment).
-        if self.rail.is_some() || self.gate.is_some_and(|g| !g.out) || self.crash.is_some() && !self.grounded || self.stall.is_some() || self.reset.is_some() {
+        if self.rail.is_some() || self.gate.is_some_and(|g| !g.out) || self.crash.is_some() && !self.grounded || self.stall.is_some() {
             self.up = self.normal;
         }
         ev
