@@ -537,6 +537,12 @@ impl Profile {
         }
     }
 
+    /// The outfit cheats' grant (`fe_cheat_code`, `0x187DA8`): item `id`
+    /// of character `c` owned (`charsave_set_item_owned`).
+    pub fn cheat_own_item(&mut self, c: usize, id: i16) {
+        self.set_item_owned(c, id);
+    }
+
     /// `charsave_set_item_owned` (`0x151CB8`): the item's state owned (its
     /// flag 2); nothing for an item without a state.
     fn set_item_owned(&mut self, c: usize, id: i16) {

@@ -567,7 +567,7 @@ fn tick(
                     let name = career.slot_name(&fe.strings, 0);
                     let songs = crate::race_music::front_end_songs(&args).len();
                     if !career.apply_cheat(&name, c, songs) {
-                        warn!("the front end: cheat {c:?} isn't given (not ported)");
+                        warn!("the front end: cheat {c:?} isn't given (no profile)");
                     }
                     let records: Vec<_> = (0..10).map(|c| career.room_record(c)).collect();
                     let view: [([i32; 7], u32); 10] = std::array::from_fn(|c| career.front_end(c));

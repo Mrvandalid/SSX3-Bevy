@@ -73,6 +73,11 @@ pub struct Career {
     /// The outfit items' names by character and id (`BOLTPS2.DAT`), for
     /// the rewards' list.
     bolt_names: std::collections::HashMap<(u8, i16), String>,
+    /// The outfit items as the outfit cheats read them (`fe_cheat_code`):
+    /// character, id, the peak byte (`+0x02`) and whether the boards'
+    /// folder (gp−0x1F10, 3) is its parent or an ancestor's
+    /// (`bolt_item_under` `0x14D908`).
+    cheat_items: Vec<(u8, i16, i8, bool)>,
     /// The options word (`0x535010`): the console's first values
     /// (`0x14F4F8`) with the sound's defaults (`options_defaults_audio`,
     /// `0x14F458`), as `0x14F418` makes them; the options overlay changes
@@ -143,6 +148,7 @@ impl FromWorld for Career {
             last_reward: None,
             rewards,
             bolt_names: bolt.as_ref().map(|b| b.items.iter().map(|i| ((i.character, i.id), i.name.clone())).collect()).unwrap_or_default(),
+            cheat_items: bolt.as_ref().map(cheat_items).unwrap_or_default(),
             session: ssx3_save::Session::default(),
             // The console's screen setting: 4:3, or for a look at the
             // widescreen modes `SSX3_CONSOLE_SCREEN=1` (full: anamorphic) or
@@ -696,12 +702,18 @@ impl Career {
     }
 
     /// A cheat code's grants (`fe_cheat_code`) to every character of the
-    /// profile; `songs` the radio's count (`reward_song_count`). The peak
-    /// passes (`econ_set_flag`) and the outfit items aren't given
-    /// (`docs/deviations.md`); false for those.
+    /// profile; `songs` the radio's count (`reward_song_count`). False with
+    /// no profile.
     pub fn apply_cheat(&mut self, name: &str, cheat: ssx3_hud::options::Cheat, songs: usize) -> bool {
-        use ssx3_hud::options::Cheat;
         let tables = self.rewards.clone();
+        let items = std::mem::take(&mut self.cheat_items);
+        let given = self.apply_cheat_with(name, cheat, songs, tables.as_ref(), &items);
+        self.cheat_items = items;
+        given
+    }
+
+    fn apply_cheat_with(&mut self, name: &str, cheat: ssx3_hud::options::Cheat, songs: usize, tables: Option<&ssx3_save::RewardTables>, items: &[(u8, i16, i8, bool)]) -> bool {
+        use ssx3_hud::options::Cheat;
         let Some(p) = self.profile(name) else { return false };
         let all = if songs >= 64 { u64::MAX } else { (1u64 << songs) - 1 };
         for c in 0..10 {
@@ -709,11 +721,30 @@ impl Career {
                 Cheat::Character(id) => p.cheat_unlock_character(c, id),
                 Cheat::Songs => p.set_songs(c, p.songs_owned(c) | all, all),
                 Cheat::Rewards(kind) => {
-                    if let Some(t) = tables.as_ref() {
+                    if let Some(t) = tables {
                         p.cheat_grant_all(c, t, kind);
                     }
                 }
-                Cheat::Passes { .. } | Cheat::OutfitsAllowed | Cheat::Outfits => return false,
+                // `econ_set_flag(…, 0, c, 1, 1)`, and with `both` (…, 2, 1).
+                Cheat::Passes { both } => {
+                    p.econ_set_flag(c, 1, true);
+                    if both {
+                        p.econ_set_flag(c, 2, true);
+                    }
+                }
+                // Every item of the character on peak byte 1, or 1–3 under
+                // the boards' folder, owned (`charsave_set_item_owned`). The
+                // game does it in all three banks; the port keeps profile
+                // 0's (player 2 and the AI riders wear a new career's).
+                Cheat::Outfits | Cheat::OutfitsAllowed => {
+                    let allowed = matches!(cheat, Cheat::OutfitsAllowed);
+                    for &(ch, id, peak, boards) in items {
+                        let given = if allowed { (1..=3).contains(&peak) && boards } else { peak == 1 };
+                        if usize::from(ch) == c && given {
+                            p.cheat_own_item(c, id);
+                        }
+                    }
+                }
             }
         }
         true
@@ -934,5 +965,46 @@ fn submit(ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_v
         }
     } else if done && career.mp_results.is_some() && players != 2 {
         career.mp_results = None;
+    }
+}
+
+/// [`Career::cheat_items`] from the outfit data: each item's character, id,
+/// peak byte and whether `bolt_item_under` (`0x14D908`: up the parent ids
+/// within the character, stopping at −1 or an id not found) meets the
+/// boards' folder (gp−0x1F10, read: 3).
+fn cheat_items(b: &ssx3_formats::rider::bolt::Bolt) -> Vec<(u8, i16, i8, bool)> {
+    const BOARDS: i16 = 3;
+    b.items
+        .iter()
+        .map(|i| {
+            let mut at = Some(i);
+            let mut under = false;
+            // A chain is at most as long as the items.
+            for _ in 0..=b.items.len() {
+                let Some(it) = at else { break };
+                if it.parent == BOARDS {
+                    under = true;
+                    break;
+                }
+                if it.parent == -1 {
+                    break;
+                }
+                at = b.item(it.character, it.parent);
+            }
+            (i.character, i.id, i.peak, under)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use ssx3_formats::rider::bolt::{Bolt, Item};
+
+    #[test]
+    fn cheat_items_walk_up_to_the_boards_folder() {
+        let item = |id, parent, peak| Item { character: 0, id, parent, peak, ..Item::default() };
+        let b = Bolt { items: vec![item(3, -1, 0), item(10, 3, 1), item(11, 10, 2), item(12, -1, 1), item(13, 99, 3)], ..Bolt::default() };
+        let under: Vec<_> = super::cheat_items(&b).iter().map(|i| i.3).collect();
+        assert_eq!(under, [false, true, true, false, false]);
     }
 }

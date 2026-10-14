@@ -535,6 +535,17 @@ impl Profile {
         put(&mut self.bank[RECORD * c..], 0x27C, (f >> 32) as u32);
     }
 
+    /// `econ_set_flag` (`0x150BF8`) for character `c`: a peak's pass given
+    /// (`on`) or not, `which` 1 peak 2's (bit 12 of `+0x278` cleared when
+    /// given), 2 peak 3's (bit 13); any other `which` changes nothing.
+    pub fn econ_set_flag(&mut self, c: usize, which: u32, on: bool) {
+        match which {
+            1 => self.set_flag(c, 12, !on),
+            2 => self.set_flag(c, 13, !on),
+            _ => {}
+        }
+    }
+
     /// `charsave_set_event_done` (`0x1524A0`): an event's bit of `+0xACC`
     /// set or cleared.
     pub fn set_event_done(&mut self, c: usize, event: u32, done: bool) {
