@@ -236,16 +236,25 @@ pub fn wanted(patches: &[&Patch], around: &[Around]) -> std::collections::BTreeS
 /// Whether a texture is snow, from its first level's RGBA (the GS's raw
 /// values): bright and nearly grey. Its mean colour's lowest channel at
 /// least 96 of 255, and its saturation (the channels' spread over the
-/// highest) at most 0.25. The terrain's snow is white to pale blue (the
-/// lightmap shades it); rock, ice, wood, the fences and the markings are
-/// darker or coloured.
+/// highest) at most 0.25; and at most 0.5% of its pixels coloured (their
+/// channels more than 40 apart). The terrain's snow is white to pale blue
+/// (the lightmap shades it), with no coloured pixel at all; rock, ice,
+/// wood and the fences are darker or coloured, and a mostly white texture
+/// with markings (the kickers' orange arrows, `tex/239`, `tex/378`: about
+/// 22% coloured) would blend its marks into its neighbours.
 pub fn is_snow(rgba: &[u8]) -> bool {
     let n = (rgba.len() / 4).max(1) as f64;
     let mut sum = [0.0_f64; 3];
+    let mut coloured = 0usize;
     for px in rgba.chunks_exact(4) {
         for c in 0..3 {
             sum[c] += f64::from(px[c]);
         }
+        let (lo, hi) = (px[..3].iter().min().copied().unwrap_or(0), px[..3].iter().max().copied().unwrap_or(0));
+        coloured += usize::from(hi - lo > 40);
+    }
+    if coloured as f64 > 0.005 * n {
+        return false;
     }
     let mean = sum.map(|s| s / n);
     let (lo, hi) = (mean.iter().copied().fold(f64::MAX, f64::min), mean.iter().copied().fold(0.0, f64::max));
@@ -342,6 +351,12 @@ mod tests {
         assert!(is_snow(&px([200, 210, 230, 128], 16)));
         assert!(!is_snow(&px([90, 80, 70, 128], 16)));
         assert!(!is_snow(&px([230, 120, 30, 128], 16)));
+        // White with a coloured mark (an arrow on 5% of it): not snow.
+        let mut marked = px([230, 230, 235, 128], 100);
+        for p in marked.chunks_exact_mut(4).take(5) {
+            p.copy_from_slice(&[240, 110, 40, 128]);
+        }
+        assert!(!is_snow(&marked));
     }
 
     /// The world's seams (skipped without `SSX3_EXTRACTED`): the neighbours

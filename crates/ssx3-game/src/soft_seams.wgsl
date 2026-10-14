@@ -46,8 +46,8 @@ fn seam_texel(id: u32, uv: vec2<f32>, depth: f32) -> vec4<f32> {
 
 // The texel `t` (0..255) of patch `patch_id` at texture coordinates `uv` and
 // lightmap coordinates `uv_b`, `depth` cm away, faded toward its
-// neighbours' (`ssx3_mods::soft_seams`, *The weights*): the result rounded
-// to the GS's integers.
+// neighbours' (`ssx3_mods::soft_seams`, *The weights*): the colour rounded
+// to the GS's integers, the alpha the patch's own.
 fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth: f32) -> vec4<f32> {
     if seams[0] == 0u {
         return t;
@@ -80,5 +80,9 @@ fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth
     if fu > 0.0 && fv > 0.0 && nd != NONE {
         td = seam_texel(nd, uv, depth);
     }
-    return round(t * ((1.0 - fu) * (1.0 - fv)) + tu * (fu * (1.0 - fv)) + tv * ((1.0 - fu) * fv) + td * (fu * fv));
+    // The colour only: the alpha stays the patch's own, the environment
+    // pass's mask (the kickers' low alpha keeps their shine faint; a
+    // neighbour's would wash it out to white up to the edge).
+    let c = round(t.rgb * ((1.0 - fu) * (1.0 - fv)) + tu.rgb * (fu * (1.0 - fv)) + tv.rgb * ((1.0 - fu) * fv) + td.rgb * (fu * fv));
+    return vec4<f32>(c, t.a);
 }
