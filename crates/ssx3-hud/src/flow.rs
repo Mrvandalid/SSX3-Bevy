@@ -2080,7 +2080,8 @@ mod tests {
         f.tick(&ctx, &DOWN, false, &stopped);
         f.tick(&ctx, &NEXT, false, &stopped);
         let chosen = crate::eventselect::Chosen { event: 1, kind: 0, event_type: 0 };
-        assert_eq!(f.events, [Event::NextEvent(chosen)]);
+        // `race_leave(…, 1)`: the replay ended first.
+        assert_eq!(f.events, [Event::ReplayEnd, Event::NextEvent(chosen)]);
     }
 
     /// World Circuit's free ride at Happiness: Start, the free ride menu
