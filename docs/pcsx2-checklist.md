@@ -60,10 +60,12 @@ Each row's clauses sorted: (a) settled by the game's code and portable, (b) need
 
 Ported or fixed this round: the cheat codes' passes and outfit items; the character select's anim on its first setup only; overlay 20's texts in its transition in; the cables a line of the 448-line frame wide (the row retired); the speech and the boot intro in the options' language; stale wording in *Sound, open points* (the pause), *The front end* (the credits' directions), *The challenges* (overlays 20 and 22), *The riders' outfits* (the lodge's shop).
 
+Ported in the sound, scripts and cinematics round (2026-10-14): a Debounce as the instance's object, the particle lists in their wrappers' second pass; a mission's call on another location's run there and then; the crowd sequences' and speech segments' voice records; the PA's finish place from the results; one transition for the view; the library's ticks on the voices' clock; the speech channel's idle test as the driver answers it; the main stream's "wants data". Retired as inert on the disc: native 38 across locations, the events outside the missions, the algorithmic cameras, kind-7 end wipes, the 0x10 mark. The camera triggers' row has no (a) left.
+
 | Row | a | b | c | d | The (a) left, in short |
 |---|---|---|---|---|---|
 | Random numbers (outside riding) | 0 | 2 | 0 | 0 | |
-| Course scripts | 2 | 0 | 0 | 0 | A Debounce in its object's place; the emitters and the rest ticked in the list |
+| Course scripts | 1 | 0 | 0 | 0 | The Boosts, slides and crash bags in group 1's list, the riders' pushes where it makes them (a Debounce in its object's place and the particle lists in their wrappers' second pass ported) |
 | Course scripts, open points | 1 | 0 | 0 | 0 | The octree's roots with the streaming |
 | The save | 2 | 0 | 0 | 0 | The Score statistics in full; the options block's other fields |
 | Model lighting | 5 | 0 | 1 | 0 | The draw order (`0x37DD78`), moving bounds, the copies' order, a root's test, the loaded locations' lights |
@@ -84,20 +86,20 @@ Ported or fixed this round: the cheat codes' passes and outfit items; the charac
 | Sprites at the screen's edges | 1 | 0 | 0 | 0 | Two views' draw order |
 | The WorldPainter's queries | 3 | 0 | 0 | 0 | The ambience music's query; the previous location; the queries' step in the riders' phase 9 |
 | Streaming | 6 | 0 | 0 | 0 | Only the event's locations; EA's reader; `GenericStreamPause`; native 68 outside World Circuit; state 11's view; state 13's wait |
-| Sound effects | 4 | 3 | 1 | 0 | The timers and sequencer on the voices' clock; the sequences' and streams' records; the kind-20 banks in the stream's order; the bank's asynchronous load |
-| Sound, open points | 1 | 1 | 0 | 1 | The library's ticks on the audio thread |
+| Sound effects | 2 | 4 | 1 | 0 | The timers and sequencer at the passes' own moments on the audio thread (counted on the voices' clock now); the kind-20 banks in the stream's order (with the streaming). (The records of kinds 2 and 3 ported; the bank's asynchronous load is the reader's timing: b) |
+| Sound, open points | 1 | 1 | 0 | 1 | The library's ticks at their own moments on the audio thread (their clock the voices' now) |
 | The race's flow | 0 | 1 | 1 | 0 | (`--ride` alone seats the fixed five: a viewer's) |
 | The back end | 3 | 1 | 0 | 0 | The retry's state 13 (read); free ride's ways into an event; a new heat's riders kept |
-| The challenges and collectibles | 7 | 1 | 1 | 1 | Native 38 across locations; past 64 members; the riders kept through the event change; the Give Up's state 4; events outside the missions; the queue's 32; a crash's post; a mission's call |
-| Music | 4 | 1 | 0 | 0 | EA's stream queue; the library's thread; the state step before the world; the EE's mixer |
-| Speech | 3 | 0 | 0 | 1 | The driver's stream calls; the reader's timing; `[0x536130]`'s writer |
-| The cinematics (NIS) | 8 | 2 | 0 | 0 | The riders' own step through the intro; the effects' resets; the other cameras; the end wipes; the near set's refresh; the script's BIG as wanted; 0x10's mark; one transition per view |
+| The challenges and collectibles | 4 | 1 | 2 | 3 | Past 64 members (with the streaming); the riders kept through the event change; the Give Up's state 4; a crash's post (the riding step's). (A mission's call ported; native 38 across locations and the events outside the missions can't differ on the disc: d; the queue's 32 written past: c) |
+| Music | 3 | 1 | 0 | 0 | The library's thread; the state step before the world; the EE's mixer (read to its voices' source objects; their resampling not). (EA's stream queue ported, `wants_data`; its buffering is the reader's) |
+| Speech | 1 | 1 | 0 | 1 | Where the request's played count moves. (The idle test as the driver answers and `[0x536130]`'s writers ported; the reader's timing: b) |
+| The cinematics (NIS) | 4 | 2 | 0 | 3 | The riders' own step through the intro and the near set's refresh (riding's); the effects' resets (effects'); the script's BIG as wanted. (One transition per view ported; no algorithmic camera, kind-7 end wipe nor 0x10 mark on the disc: d) |
 | The HUD | 7 | 0 | 1 | 0 | The UI's tick and state step before the world; the loading text's bits 1 and 3 and its square's texture; the trick messages' pieces; the overlays left; `rider_restart`'s resets; the screen mode from the options word |
 | Replays | 3 | 0 | 1 | 0 | `snapshot_save`'s pieces; the pad word; the frames pooled |
 | The front end | 15 | 2 | 0 | 3 | The race given the setup and the event's kind; free ride's start and HUD; a popup's places again; the outfit cache's timing; the rider views in their layer's bucket; the attached emitters; the music object from boot; a USB keyboard; the screen position and modes; the card device's states; the autoload screen; … |
 | Movies | 4 | 1 | 1 | 1 | The four-speaker mode; `snd_latency_ms`; the first frames' count; a frame held until drawn |
 | The load screens | 4 | 1 | 0 | 0 | The stages in `gamemodule_load`'s order without a stall; the FEModule behind FELoad; `gamemodule_may_leave`; the overlay music's sound |
 | Multiplayer | 4 | 0 | 0 | 0 | The impact's view; player 2's speech; each view's culling and level of detail; the draw policy |
-| **Total** | **130** | **28** | **9** | **9** | |
+| **Total** | **117** | **30** | **10** | **14** | |
 
 (The counts are of the clauses as each row words them; a long row's list runs together where one change would settle several.)
