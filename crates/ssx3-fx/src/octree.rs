@@ -445,21 +445,27 @@ impl<T> Octree<T> {
 /// RailModifiers, MultiSplineModifiers, FlexRails and spline rails) isn't
 /// among them.
 pub fn world_boxes(w: &ssx3_formats::world::World) -> Vec<(Vec3, Vec3)> {
+    world_boxes_in(w, |_| true)
+}
+
+/// [`world_boxes`] of the locations `keep` takes.
+pub fn world_boxes_in(w: &ssx3_formats::world::World, keep: impl Fn(u8) -> bool) -> Vec<(Vec3, Vec3)> {
     let v = Vec3::from;
     let mut out = Vec::new();
-    out.extend(w.patches.iter().map(|(_, p)| (v(p.bounds_min), v(p.bounds_max))));
-    out.extend(w.instances.iter().map(|(_, i)| (v(i.bounds.0), v(i.bounds.1))));
-    out.extend(w.particle_instances.iter().map(|(_, p)| (v(p.bounds.0), v(p.bounds.1))));
-    out.extend(w.lights.iter().filter(|(_, l)| crate::light::placed(l)).map(|(_, l)| (v(l.bounds[0]), v(l.bounds[1]))));
-    out.extend(w.halos.iter().map(|(_, h)| {
+    let k = |l: &u8| keep(*l);
+    out.extend(w.patches.iter().filter(|(l, _)| k(l)).map(|(_, p)| (v(p.bounds_min), v(p.bounds_max))));
+    out.extend(w.instances.iter().filter(|(l, _)| k(l)).map(|(_, i)| (v(i.bounds.0), v(i.bounds.1))));
+    out.extend(w.particle_instances.iter().filter(|(l, _)| k(l)).map(|(_, p)| (v(p.bounds.0), v(p.bounds.1))));
+    out.extend(w.lights.iter().filter(|(l, x)| k(l) && crate::light::placed(x)).map(|(_, l)| (v(l.bounds[0]), v(l.bounds[1]))));
+    out.extend(w.halos.iter().filter(|(l, _)| k(l)).map(|(_, h)| {
         let size = crate::lens::glow_kind(h.flags).map_or(0.0, |k| k.size);
         (v(h.position) - Vec3::splat(size), v(h.position) + Vec3::splat(size))
     }));
-    for (_, _, s) in &w.splines {
+    for (_, _, s) in w.splines.iter().filter(|(l, _, _)| k(l)) {
         out.extend(s.segments.iter().map(|seg| (v(seg.bounds.0), v(seg.bounds.1))));
     }
     let places: std::collections::HashMap<ssx3_formats::world::model::ObjectId, [f32; 3]> = w.instances.iter().map(|(_, i)| (i.id, [i.matrix[3][0], i.matrix[3][1], i.matrix[3][2]])).collect();
-    for (_, t) in &w.sound_triggers {
+    for (_, t) in w.sound_triggers.iter().filter(|(l, _)| k(l)) {
         for e in t.entries.iter().filter(|e| !e.volumes.is_empty()) {
             if let Some(at) = e.instance.and_then(|i| places.get(&i)) {
                 let (lo, hi) = ssx3_formats::world::sndtrig::bounds_about(&e.volumes, *at);
@@ -467,7 +473,7 @@ pub fn world_boxes(w: &ssx3_formats::world::World) -> Vec<(Vec3, Vec3)> {
             }
         }
     }
-    for (_, t) in &w.camera_triggers {
+    for (_, t) in w.camera_triggers.iter().filter(|(l, _)| k(l)) {
         for trig in t.triggers.iter().filter(|t| t.modes & 2 != 0) {
             let (pos, k) = (v(trig.volume.at.pos), trig.volume.at.scale);
             // The largest scale (`0x173230`).
@@ -487,6 +493,14 @@ pub fn world_boxes(w: &ssx3_formats::world::World) -> Vec<(Vec3, Vec3)> {
 /// The roots of the world's one octree ([`world_boxes`]).
 pub fn world_roots(w: &ssx3_formats::world::World) -> Roots {
     Roots::of(world_boxes(w))
+}
+
+/// The roots as the locations `keep` takes make them: the octree holds only
+/// what the blocks in memory filed (`octree_insert` grows a root as each
+/// arrives; `octree_remove`, `0x327F80`, frees emptied nodes below a root
+/// but never a root, so they grow and don't shrink).
+pub fn world_roots_in(w: &ssx3_formats::world::World, keep: impl Fn(u8) -> bool) -> Roots {
+    Roots::of(world_boxes_in(w, keep))
 }
 
 #[cfg(test)]

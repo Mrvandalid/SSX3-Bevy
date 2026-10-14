@@ -706,6 +706,18 @@ pub struct Options {
     /// ([`crate::event::finishes_at_line`]). Without either, a Quick Play
     /// race (0, 1, 0), which finishes at the line.
     pub world_circuit: Option<WorldCircuit>,
+    /// The locations the race's load leaves loaded, by location
+    /// ([`race_locations`]): the collision's. `None`: every location.
+    pub locations: Option<Vec<bool>>,
+}
+
+/// The locations a race on `location` loads (the event's sections,
+/// `ssx3_fx::stream::Streaming::race_locations`), from the stream index
+/// beside the world `ssb` (its `.sdb`); `None` without it, or when the
+/// location is no event's.
+pub fn race_locations(ssb: &std::path::Path, location: u8) -> Option<Vec<bool>> {
+    let index = ssx3_formats::world::sdb::parse(&std::fs::read(ssb.with_extension("sdb")).ok()?).ok()?;
+    ssx3_fx::stream::Streaming::race_locations(index, location)
 }
 
 /// A World Circuit set-up ([`Options::world_circuit`]).
@@ -718,7 +730,7 @@ pub struct WorldCircuit {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, every: false, ulps: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None }
+        Options { from: None, alone: false, resync: false, every: false, ulps: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None, locations: None }
     }
 }
 
@@ -828,7 +840,11 @@ impl Replay {
                 fresh.or_else(|| rows.iter().position(riding)).ok_or("the trace never rides the snow")?
             }
         };
-        let mut world = collide::from_world(w, names);
+        // The race's collision: its event's locations (every one without
+        // them).
+        let loaded = opts.locations.clone();
+        let held = |l: u8| loaded.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false));
+        let mut world = collide::from_world_in(w, names, held);
         // The set-up and the save the race reads (the trace's state): the
         // scripts' mode bytes, the rules' global flags (native 99) and the
         // collectables found (native 38).
@@ -837,7 +853,10 @@ impl Replay {
         let modes = setup.map_or([0, 1, 0], |s| s.modes());
         let rules = save.and_then(SaveState::rules);
         let collected = save.and_then(SaveState::collected).unwrap_or_default();
-        let mut scripts = crate::scripted::Scripts::new_with_save(w, |l| l == location, modes, rules.map_or(0, |r| r.race), &collected);
+        // The loaded locations' scripts (`wscript_tables_make`), the
+        // course's alone without them.
+        let scripted = |l: u8| if loaded.is_some() { held(l) } else { l == location };
+        let mut scripts = crate::scripted::Scripts::new_with_save(w, scripted, modes, rules.map_or(0, |r| r.race), &collected);
         let course = line::course(w, location).ok_or("this location has no race line")?;
         // The player, and the other riders unless alone, placed as the game
         // had them.

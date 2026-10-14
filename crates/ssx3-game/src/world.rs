@@ -90,7 +90,7 @@ struct Parsed {
 }
 
 /// Reads and parses the world (`bam.ssb`) and its stream index.
-fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool) -> Result<Parsed, String> {
+fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool, world_circuit: bool) -> Result<Parsed, String> {
     let bytes = std::fs::read(&world_path).map_err(|e| format!("{world_path}: {e} (run ssx3-extract first, or pass --world)"))?;
     let w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).map_err(|e| format!("bam.ssb parses: {e:?}"))?;
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
@@ -101,7 +101,15 @@ fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, play
         let ssb = std::path::Path::new(&world_path);
         let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
         let names = ssx3_formats::world::names::Names::parse(&read("psm")?, &read("phm")?).ok()?;
-        Some(ssx3_ride::collide::from_world(&w, &names))
+        // Only the locations the race's load left loaded: the event's
+        // (`section_load_event`; their blocks alone are in memory). World
+        // Circuit's event changes stream others in, which its collision
+        // keeps for now (`docs/deviations.md`, *Streaming*).
+        let loaded: Option<Vec<bool>> = stream.as_ref().filter(|_| !world_circuit).map(|s| {
+            let cache = &s.streaming.cache;
+            (0..cache.index().locations.len()).map(|l| cache.location_is_loaded(l)).collect()
+        });
+        Some(ssx3_ride::collide::from_world_in(&w, &names, |l| loaded.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false))))
     });
     Ok(Parsed { w, stream, collision })
 }
@@ -182,15 +190,16 @@ fn load(mut l: Loader) {
     let (world_path, tracks, location, players) = (l.args.world.clone(), l.args.tracks.clone(), l.setup.location, crate::views::players(&l.args, &l.setup));
     // A trace's replay builds its own collision (`crate::trace_view`).
     let collide = l.args.trace.is_none();
+    let world_circuit = l.setup.mode() == 0;
     if let Some(mode_load) = l.mode_load.as_mut() {
         // `gamemodule_load`: the progress's rate, then its first target.
         mode_load.calls.push(Ease::Init(loading::GAME_RATE));
         mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[0]));
-        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide) });
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide, world_circuit) });
         l.commands.insert_race_resource(WorldLoad { parse: Some(task), staged: None, started });
         return;
     }
-    let parsed = parse(world_path, tracks, location, players, collide).unwrap_or_else(|e| panic!("{e}"));
+    let parsed = parse(world_path, tracks, location, players, collide, world_circuit).unwrap_or_else(|e| panic!("{e}"));
     let mut staged = begin(&mut l, parsed, None);
     while staged.stage != Stage::Done {
         stage(&mut l, &mut staged);
@@ -236,7 +245,7 @@ const MODEL_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 /// What the stages start from.
 fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) -> Staged {
     let Parsed { w, stream, collision } = parsed;
-    let loaded = stream.as_ref().map(|s| {
+    let loaded: Option<Vec<bool>> = stream.as_ref().map(|s| {
         let cache = &s.streaming.cache;
         (0..cache.index().locations.len()).map(|l| cache.location_is_loaded(l)).collect()
     });
@@ -244,8 +253,15 @@ fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) ->
         l.commands.insert_race_resource(stream);
     }
     // The world's one octree: every object's tree is filed under the roots
-    // everything the loader files has grown.
-    let roots = ssx3_fx::octree::world_roots(&w);
+    // everything the loader files has grown: the locations the load left
+    // loaded (a race's event's, `section_load_event`: only their blocks are
+    // in memory; looking round, every one). Those streamed in later grow
+    // the game's; the port's stay the load's (`docs/deviations.md`,
+    // *Course scripts, open points*).
+    let roots = match loaded.as_ref() {
+        Some(k) => ssx3_fx::octree::world_roots_in(&w, |l| k.get(usize::from(l)).copied().unwrap_or(false)),
+        None => ssx3_fx::octree::world_roots(&w),
+    };
     l.commands.insert_race_resource(WorldRoots(roots));
     Staged { w, roots, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO, models: None, loaded, budget }
 }
@@ -445,7 +461,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     };
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
     s.trace = trace.is_some();
-    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take(), crate::ride::start_mode(setup)) {
+    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take(), crate::ride::start_mode(setup), s.roots) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

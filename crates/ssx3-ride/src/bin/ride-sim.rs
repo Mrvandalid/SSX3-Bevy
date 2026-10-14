@@ -50,9 +50,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
     let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
     names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;
-    let mut world = collide::from_world(&w, &names);
-    // The course's scripts: what they hide stops colliding.
-    let mut scripts = ssx3_ride::scripted::Scripts::new_with_rules(&w, |l| l == location, [0, 1, 0], rules.race);
+    // The race's collision: its event's locations, as the race's load
+    // leaves them loaded (every one when the location is no event's).
+    let loaded = ssx3_ride::replay::race_locations(&ssb, location);
+    if let Some(k) = &loaded {
+        let held: Vec<&str> = (0..k.len()).filter(|&l| k[l]).filter_map(|l| names.locations.get(l).map(String::as_str)).collect();
+        println!("the event's locations: {held:?}");
+    }
+    let held = |l: u8| loaded.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false));
+    let mut world = collide::from_world_in(&w, &names, held);
+    // The loaded locations' scripts (the course's alone without them):
+    // what they hide stops colliding.
+    let scripted = |l: u8| if loaded.is_some() { held(l) } else { l == location };
+    let mut scripts = ssx3_ride::scripted::Scripts::new_with_rules(&w, scripted, [0, 1, 0], rules.race);
     let course = line::course(&w, location).ok_or("this location has no race line")?;
     println!(
         "location {location}: race line {:.0} m to the finish{} ({:.0} m drawn); {} triangles; loaded in {:.1?}",

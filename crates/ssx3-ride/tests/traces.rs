@@ -121,6 +121,7 @@ fn reference_traces_keep_their_score() {
             rider: rider.to_string(),
             sizes: sizes.to_vec(),
             save: save_state(&path),
+            locations: replay::race_locations(&ssb, location),
             ..Options::default()
         };
         let score = replay::score(&w, &names, location, rows, map.clone(), anims.clone(), &opts).unwrap();

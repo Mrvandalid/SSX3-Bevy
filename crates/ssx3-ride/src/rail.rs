@@ -403,11 +403,17 @@ fn cell(p: Vec2) -> (i32, i32) {
 /// Every spline of the world whose scripts' flags meet `mask` ([`RAIL`],
 /// [`STALL_SPOT`]), sampled every [`STEP`] cm; the names only label them.
 pub fn from_world(w: &World, names: &names::Names, mask: u16) -> Rails {
+    from_world_in(w, names, mask, |_| true)
+}
+
+/// [`from_world`] of the locations `keep` takes.
+pub fn from_world_in(w: &World, names: &names::Names, mask: u16, keep: impl Fn(u8) -> bool) -> Rails {
     let by_id = names.by_id(names::list::SPLINES);
     let flags: HashMap<u8, &[SplineFlags]> = w.scripts.iter().map(|(l, s)| (*l, s.splines.as_slice())).collect();
     let rails = w
         .splines
         .iter()
+        .filter(|(location, _, _)| keep(*location))
         .filter_map(|(location, rid, s)| {
             let f = flags.get(location).and_then(|f| f.get(*rid as usize)).copied().unwrap_or_default();
             if f.flags & mask == 0 {

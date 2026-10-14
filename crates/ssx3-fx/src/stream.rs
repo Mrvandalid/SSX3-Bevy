@@ -1161,6 +1161,22 @@ impl Streaming {
         }
     }
 
+    /// Which locations a race's load leaves loaded
+    /// (`zones_location_is_loaded`): the event of the section the race's
+    /// location `race` is in, its sections loaded as
+    /// [`Streaming::load_sections`] loads them; `None` when the location is
+    /// no event's. What the riding's collision holds (only the event's
+    /// locations, as only their blocks are in memory), for the tools that
+    /// ride without the game (`ride-sim`, `ride-trace`).
+    pub fn race_locations(index: Index, race: u8) -> Option<Vec<bool>> {
+        let name = index.locations.get(usize::from(race))?.name.clone();
+        let event = crate::sky::section(&name).and_then(crate::sky::event_of)?;
+        let chunks = vec![1; index.pages.len()];
+        let mut s = Streaming::new(Cache::new(index, chunks), 1);
+        s.load_sections(event);
+        Some((0..s.cache.index().locations.len()).map(|l| s.cache.location_is_loaded(l)).collect())
+    }
+
     /// The race's load, then the views streamed in around the start (the
     /// GameModule's wait, before the race's first tick).
     pub fn load_event(&mut self, event: usize, eyes: &[Eye]) {

@@ -127,10 +127,12 @@ fn tick_roller(body: &mut ssx3_script::roller::Roller, at: ObjectId, world: Opti
 /// its own node when filed higher, or its octant's root when that is below
 /// 14. That node's cell grown by 0.2 of its side on every face is what a
 /// player's box must meet. The roots are the world's one octree's as
-/// everything filed in it makes them (`ssx3_fx::octree::world_roots`).
-fn activation_reach(w: &World) -> HashMap<u8, HashMap<u32, (Vec3, Vec3)>> {
+/// everything filed in it makes them: the locations whose blocks are in
+/// memory, `loaded` (`ssx3_fx::octree::world_roots_in`), whose scripts are
+/// those that run.
+fn activation_reach(w: &World, loaded: impl Fn(u8) -> bool) -> HashMap<u8, HashMap<u32, (Vec3, Vec3)>> {
     use ssx3_fx::octree::{Key, key};
-    let tree = ssx3_fx::octree::world_roots(w);
+    let tree = ssx3_fx::octree::world_roots_in(w, &loaded);
     // The level below which a node is taken whole.
     const WHOLE: i32 = 14;
     let mut out: HashMap<u8, HashMap<u32, (Vec3, Vec3)>> = HashMap::new();
@@ -179,7 +181,7 @@ impl Scripts {
     pub fn new_with_show(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32, collected: &ssx3_script::world::Collected, mut show: crate::rand::Rand) -> Self {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
-        let reach = activation_reach(w);
+        let reach = activation_reach(w, &keep);
         let origins: Vec<Origin> = w
             .scripts
             .iter()

@@ -39,7 +39,7 @@ snowjam-zoe-6.csv	value: crouch	7	1
 snowjam-zoe-6.csv	value: speed cap	68	2
 snowjam-zoe-7.csv	others: in another physics mode	12	10
 snowjam-zoe-7.csv	others: over 10 cm	152	18
-snowjam-zoe-7.csv	others: within 10 cm	191	83
+snowjam-zoe-7.csv	others: within 10 cm	189	81
 snowjam-zoe-7.csv	player: over 10 cm, in state 0	1	1
 snowjam-zoe-7.csv	player: over 10 cm, in state 3	45	2
 snowjam-zoe-7.csv	player: over 10 cm, in state 4	1	1
@@ -52,7 +52,7 @@ snowjam-zoe-7.csv	player: within 10 cm, in state 3	17	2
 snowjam-zoe-7.csv	player: within 10 cm, in state 5	8	5
 snowjam-zoe-7.csv	player: within 10 cm, in state 7	3	3
 snowjam-zoe-7.csv	player: within 10 cm, in state 8	6	4
-snowjam-zoe-7.csv	random state	27	23
+snowjam-zoe-7.csv	random state	26	22
 snowjam-zoe-7.csv	value: air normal	59	12
 snowjam-zoe-7.csv	value: align	25	3
 snowjam-zoe-7.csv	value: board root	350	30
@@ -224,26 +224,19 @@ metrocity-allegra-2-race.csv	value: lean	15	2
 metrocity-allegra-2-race.csv	value: meter	213	3
 metrocity-allegra-2-race.csv	value: speed cap	64	6
 metrocity-allegra-2-race.csv	value: stance	2	1
-peak1-race-a.csv	player: game mode 0, port 1, in state 0	1	1
-peak1-race-a.csv	player: game mode 0, port 2, in state 0	2	1
-peak1-race-a.csv	player: over 10 cm, in state 0	11	2
 peak1-race-a.csv	player: over 10 cm, in state 7	2	2
 peak1-race-a.csv	player: over 10 cm, in state 8	1	1
-peak1-race-a.csv	player: within 10 cm, in state 0	6	6
-peak1-race-a.csv	player: within 10 cm, in state 12	1	1
-peak1-race-a.csv	player: within 10 cm, in state 4	1	1
+peak1-race-a.csv	player: within 10 cm, in state 0	2	2
+peak1-race-a.csv	player: within 10 cm, in state 4	2	2
 peak1-race-a.csv	player: within 10 cm, in state 5	1	1
 peak1-race-a.csv	player: within 10 cm, in state 7	1	1
 peak1-race-a.csv	player: within 10 cm, in state 8	2	2
-peak1-race-a.csv	random state	24	17
+peak1-race-a.csv	random state	14	14
 peak1-race-a.csv	value: air normal	6	6
-peak1-race-a.csv	value: board root	246	19
-peak1-race-a.csv	value: body	286	27
-peak1-race-a.csv	value: crouch	47	2
-peak1-race-a.csv	value: height	2	2
+peak1-race-a.csv	value: board root	194	18
+peak1-race-a.csv	value: body	199	25
+peak1-race-a.csv	value: crouch	7	1
 peak1-race-a.csv	value: meter	150	1
-peak1-race-a.csv	value: speed cap	15	2
-peak1-race-a.csv	value: spring	1	1
 intimidator-zoe-race.csv	others: in another physics mode	538	62
 intimidator-zoe-race.csv	others: over 10 cm	784	55
 intimidator-zoe-race.csv	others: value: board root	9974	265

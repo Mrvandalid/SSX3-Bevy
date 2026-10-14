@@ -1944,12 +1944,20 @@ fn ray_patch(p: &Patch, origin: Vec3, seg: Vec3, mut u: f32, mut v: f32) -> Opti
 /// collision grid ([`add_patch`]), every instance that collides by its
 /// scripts entry ([`add_instance`]), and the rails.
 pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
+    from_world_in(w, names, |_| true)
+}
+
+/// [`from_world`] of the locations `keep` takes: what a race's collision
+/// holds, the event's locations (`section_load_event`: only their blocks
+/// are in memory, and the octree and the rail grid hold only what they
+/// filed; `ssx3_fx::stream::Streaming::race_locations`).
+pub fn from_world_in(w: &World, names: &names::Names, keep: impl Fn(u8) -> bool) -> CollisionWorld {
     let mut b = Builder::default();
-    for (location, p) in &w.patches {
+    for (location, p) in w.patches.iter().filter(|(l, _)| keep(*l)) {
         add_patch(&mut b, p, *location);
     }
     let collision_names = names.by_id(names::list::COLLISION);
-    let scripts: std::collections::HashMap<u8, &Scripts> = w.scripts.iter().map(|(l, s)| (*l, s)).collect();
+    let scripts: std::collections::HashMap<u8, &Scripts> = w.scripts.iter().filter(|(l, _)| keep(*l)).map(|(l, s)| (*l, s)).collect();
     for (location, inst) in &w.instances {
         if let Some(s) = scripts.get(location) {
             add_instance(&mut b, w, s, inst, *location, |id| collision_names.get(&id).map_or(0, |n| hull_role(n)));
@@ -1972,19 +1980,19 @@ pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
     for id in latent {
         world.set_off(id, true);
     }
-    for (_, inst) in &w.instances {
+    for (_, inst) in w.instances.iter().filter(|(l, _)| keep(*l)) {
         world.set_static_box(inst.id, Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1));
     }
     // Filed in the world's one octree, under the roots everything grows.
-    world.spline_tree = ssx3_fx::octree::Octree::with_roots(&ssx3_fx::octree::world_roots(w));
-    for (location, id, s) in &w.splines {
+    world.spline_tree = ssx3_fx::octree::Octree::with_roots(&ssx3_fx::octree::world_roots_in(w, &keep));
+    for (location, id, s) in w.splines.iter().filter(|(l, _, _)| keep(*l)) {
         for (k, seg) in s.segments.iter().enumerate() {
             let (lo, hi) = seg.bounds;
             world.spline_tree.insert(Vec3::from(lo), Vec3::from(hi), near::SplineSegment { spline: (*location, *id), segment: k as u16 });
         }
     }
-    world.rails = crate::rail::from_world(w, names, crate::rail::RAIL);
-    world.stalls = crate::rail::from_world(w, names, crate::rail::STALL_SPOT);
+    world.rails = crate::rail::from_world_in(w, names, crate::rail::RAIL, &keep);
+    world.stalls = crate::rail::from_world_in(w, names, crate::rail::STALL_SPOT, &keep);
     world.sections = ssx3_formats::world::sections::by_location(&names.locations);
     world
 }

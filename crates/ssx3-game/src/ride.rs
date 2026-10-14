@@ -792,6 +792,7 @@ pub fn setup(
     race_rng: ssx3_ride::rand::Rand,
     collision: Option<CollisionWorld>,
     start: ssx3_ride::race::StartMode,
+    roots: ssx3_fx::octree::Roots,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
@@ -871,8 +872,8 @@ pub fn setup(
         Fade,
     ));
     crate::nis::spawn_bars(commands);
-    // The camera triggers hang under the world's one octree's roots.
-    let roots = ssx3_fx::octree::world_roots(w);
+    // The camera triggers hang under the world's one octree's roots
+    // (`crate::world`'s, as the load's blocks grow them).
     commands.insert_race_resource(Ride {
         prev: race.racers.iter().map(|r| r.board.clone()).collect(),
         prev_inputs: race.racers.iter().map(|r| r.anim.inputs).collect(),

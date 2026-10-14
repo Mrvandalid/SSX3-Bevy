@@ -120,6 +120,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => println!("no save state beside the trace: a new career's Quick Play race"),
     }
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
+    // The race's collision holds only its event's locations.
+    opts.locations = replay::race_locations(std::path::Path::new(&ssb), location);
     let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
     names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;
     let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");
