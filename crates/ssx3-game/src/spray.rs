@@ -78,7 +78,7 @@ pub(crate) struct AttachedStep;
 
 /// Each racer's spray and its view record's weather query (`fx_view_step`
 /// asks it at the rider), its attached emitters with what their step reads
-/// of the tick (the bones as last drawn) and whether its outfit has been
+/// of the tick (the bones the tick posed) and whether its outfit has been
 /// put on them, and this frame's sprites.
 #[derive(Resource, Default)]
 struct Sprays {
@@ -238,7 +238,7 @@ fn step(
         sprays.attached = (0..racers.len()).map(|_| (Emitters::new(), None, false)).collect();
     }
     let mut slot_bones = std::collections::HashMap::new();
-    // Each racer's bones as last drawn.
+    // Each racer's bones as last drawn (a racer a cinematic drives).
     let mut posed: Vec<Option<Posed>> = vec![None; racers.len()];
     for (entity, rider, index, board, model) in &riders {
         let j = found.entry(entity).or_insert_with(|| {

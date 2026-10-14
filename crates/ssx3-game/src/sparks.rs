@@ -3,7 +3,7 @@
 //! racer's stepped every tick in phase 11 after the ground colours and
 //! before the tracks (`riders_tick` steps every rider's sparks between the
 //! wakes and the tracks, on the effects' shared generator), from its state
-//! and its posed board bone (as last drawn); drawn on the game's layer 7 by
+//! and its posed board bone (as the tick posed it); drawn on the game's layer 7 by
 //! the spray's pass (`crate::spray`): the dust as the spray's rings (routine
 //! 320, alpha blended), the sparks as routine 0's sprites (at most 64 of the
 //! frame's pixels) and the flashes as `renderer_sprite`'s (no bound, clamped
@@ -43,7 +43,7 @@ fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::trail::T
     if sparks.0.len() != racers.len() {
         sparks.0 = (0..racers.len()).map(|_| Sparks::new(&mut clock.0)).collect();
     }
-    // Each racer's board bone (`board_childg`) as last drawn.
+    // Each racer's board bone (`board_childg`) as last drawn (a racer a cinematic drives).
     let mut boards = vec![None; racers.len()];
     for (index, board, model) in &riders {
         let (p, q) = board.child_model();

@@ -2,7 +2,7 @@
 //! [`ssx3_fx::punch`]): each racer's stepped every tick in phase 11 after
 //! the spray (`riders_tick` steps every rider's glow after every rider's
 //! spray, on the effects' shared generator), from its punch and its posed
-//! hands (as last drawn); drawn on the game's layer 7 by the spray's pass
+//! hands (as the tick posed them); drawn on the game's layer 7 by the spray's pass
 //! (`crate::spray`) as `fx_punch_glow_draw` sets the GS up: four
 //! `renderer_sprite` squares of `ospk` (no size bound, the texture
 //! clamped), added to the frame (Cs × As + Cd), depth tested GREATER

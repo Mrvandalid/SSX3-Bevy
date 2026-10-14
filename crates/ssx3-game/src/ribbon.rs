@@ -83,7 +83,7 @@ pub struct RibbonPass;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RibbonPass8;
 
-/// Each racer's posed bones as last drawn and its effects (the boost and
+/// Each racer's bones as the tick posed them and its effects (the boost and
 /// air ribbons with what their draws read of the tick).
 #[derive(Resource, Default)]
 pub(crate) struct Ribbons {
@@ -274,7 +274,7 @@ fn placed(offsets: Bones, at: Vec3) -> Bones {
 }
 
 impl Ribbons {
-    /// Racer `k`'s bones as last drawn, at the tick's position `at`
+    /// Racer `k`'s bones as the tick posed them, at the tick's position `at`
     /// (`crate::trail` reads them too).
     pub(crate) fn bones_at(&self, k: usize, at: Vec3) -> Option<Bones> {
         self.bones.get(k).copied().flatten().map(|o| placed(o, at))
