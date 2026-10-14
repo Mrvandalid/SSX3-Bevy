@@ -225,6 +225,7 @@ fn step(
     mut found: Local<crate::mode::Fresh<std::collections::HashMap<Entity, Joints>>>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
     holds: Res<crate::ribbon::PressHolds>,
+    before: Res<crate::fog::PainterBefore>,
 ) {
     let found = found.get(&race_epoch);
     let (Some(ride), Some(_)) = (ride, art) else { return };
@@ -300,7 +301,8 @@ fn step(
         // The view record's weather at the rider (`fx_view_step`): an
         // actor's root.
         let root = acting.map_or(b.pos, |a| a.pos);
-        let temperature = weather.at(painters.as_ref().and_then(|p| p.0.get(&b.location)), root.x, root.y)[5];
+        // Of gp+0x788's WorldPainter, as every query (`wp_query_at`).
+        let temperature = weather.at(painters.as_ref().and_then(|p| p.0.get(&before.for_racer(&ride, k))), root.x, root.y)[5];
         // `C+0x898`, as `rider_draw` last left it (`rider_lod`, drawn in
         // view; `crate::in_view`).
         let lod = in_view.drawn(k).lod;

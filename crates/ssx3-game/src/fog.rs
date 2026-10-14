@@ -37,10 +37,38 @@ pub struct FogPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PainterQueries;
 
+/// The WorldPainter's location (gp+0x788) as the riders' queries read it:
+/// `fx_view_step` (`0x2ED1B8`) steps a rider's nine queries before view 0
+/// writes the location, and the riders' phase 9 runs the player (view 0)
+/// before the AI, so your rider's queries ask the location as the last tick
+/// left it, the others' the one your rider has just written.
+#[derive(Resource, Default)]
+pub(crate) struct PainterBefore {
+    at_start: u8,
+    last: u8,
+}
+
+impl PainterBefore {
+    /// The location racer `k`'s phase-9 queries ask: the tick's start's for
+    /// view 0, the race's (this tick's) for the others.
+    pub(crate) fn for_racer(&self, ride: &crate::ride::Ride, k: usize) -> u8 {
+        if k == 0 { self.at_start } else { ride.race.painter.location }
+    }
+}
+
+/// Each tick before the effects' steps: the location the last tick left.
+fn painter_before(ride: Option<Res<crate::ride::Ride>>, mut before: ResMut<PainterBefore>) {
+    let Some(ride) = ride else { return };
+    before.at_start = before.last;
+    before.last = ride.race.painter.location;
+}
+
 impl Plugin for FogPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "fog.wgsl");
         app.init_race_resource::<CameraFog>()
+            .init_race_resource::<PainterBefore>()
+            .add_systems(FixedPostUpdate, painter_before.before(crate::trail::ground_colours).run_if(crate::ride::riders_tick))
             .add_plugins((ExtractComponentPlugin::<DepthFog>::default(), UniformComponentPlugin::<FogUniform>::default()))
             .configure_sets(FixedUpdate, PainterQueries.after(crate::ride::RaceTick).run_if(crate::stream::race_ticks).run_if(crate::ride::riders_tick))
             .add_systems(FixedUpdate, query_fog.in_set(PainterQueries))

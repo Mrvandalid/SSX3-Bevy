@@ -70,15 +70,15 @@ fn game(v: Vec3) -> Vec3 {
 /// ground colour, `crate::trail`) and phase 1's light picking
 /// (`rider_tick_begin` `0x120F20`: when the tick and the rider's index agree
 /// modulo 3).
-fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighting: Option<Res<Lighting>>, trails: Res<crate::trail::Trails>, mut views: ResMut<Views>) {
+fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighting: Option<Res<Lighting>>, trails: Res<crate::trail::Trails>, before: Res<crate::fog::PainterBefore>, mut views: ResMut<Views>) {
     let (Some(ride), Some(lighting)) = (ride, lighting) else { return };
     let racers = &ride.race.racers;
     if views.views.len() != racers.len() {
         views.views = vec![ViewLighting::default(); racers.len()];
         views.picked = vec![Vec::new(); racers.len()];
     }
-    // Every view asks the WorldPainter of gp+0x788: the player's location.
-    let painter = ride.painters.get(&ride.race.painter.location);
+    // Every view asks the WorldPainter of gp+0x788: the player's location
+    // (your rider's query before its own write, `crate::fog::PainterBefore`).
     let Views { views, picked } = &mut *views;
     if crate::fog::queries_restarted(Some(&ride), &mut seen) {
         views.iter_mut().for_each(|v| v.query.restart());
@@ -87,6 +87,7 @@ fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighti
         let b = &racer.board;
         // At the ground point (`Rider+0x460`), which stays at the takeoff
         // through a jump.
+        let painter = ride.painters.get(&before.for_racer(&ride, k));
         view.query(painter, b.ground_point.x, b.ground_point.y, racer.shade);
         let second = trails.colours.get(k).map_or(ssx3_fx::ground::WHITE, |c| c.1);
         view.step_set(second, &lighting.irr, lighting.default);
