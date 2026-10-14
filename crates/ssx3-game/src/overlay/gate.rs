@@ -131,6 +131,7 @@ pub fn gate(
             "back" => intents.push(Intent::Back),
             "tab" => intents.push(Intent::Tab(1)),
             "prevtab" => intents.push(Intent::Tab(-1)),
+            "look" => intents.push(Intent::Look),
             _ => {}
         }
     }
@@ -149,6 +150,7 @@ pub fn gate(
         };
         press(keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]), Intent::Confirm);
         press(keys.just_pressed(KeyCode::Escape), Intent::Close);
+        press(keys.just_pressed(KeyCode::F2), Intent::Look);
         press(keys.just_pressed(KeyCode::Backspace), Intent::Back);
         press(keys.just_pressed(KeyCode::Tab) && !shift || keys.just_pressed(KeyCode::PageDown), Intent::Tab(1));
         press(keys.just_pressed(KeyCode::Tab) && shift || keys.just_pressed(KeyCode::PageUp), Intent::Tab(-1));
@@ -161,6 +163,7 @@ pub fn gate(
                 press(pad.just_pressed(GamepadButton::South), Intent::Confirm);
                 press(pad.just_pressed(GamepadButton::East), Intent::Back);
                 press(pad.just_pressed(GamepadButton::Start), Intent::Close);
+                press(pad.just_pressed(GamepadButton::RightThumb), Intent::Look);
                 press(pad.just_pressed(GamepadButton::RightTrigger), Intent::Tab(1));
                 press(pad.just_pressed(GamepadButton::LeftTrigger), Intent::Tab(-1));
             }

@@ -57,6 +57,32 @@ pub enum Intent {
     Back,
     Close,
     Tab(i32),
+    /// F2, R3: the next [`Shown`].
+    Look,
+}
+
+/// How the overlay is drawn (F2, R3 cycle them; kept for the run), so the
+/// picture behind it can be watched while a setting changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Shown {
+    /// The panel over a dimmed picture.
+    #[default]
+    Solid,
+    /// No dimming, the panel's ground half transparent.
+    Clear,
+    /// A strip at the bottom: the tab, the focused setting and its value;
+    /// the keys still move and change it.
+    Mini,
+}
+
+impl Shown {
+    pub fn next(self) -> Shown {
+        match self {
+            Shown::Solid => Shown::Clear,
+            Shown::Clear => Shown::Mini,
+            Shown::Mini => Shown::Solid,
+        }
+    }
 }
 
 #[derive(Resource, Debug, Default)]
@@ -75,6 +101,7 @@ pub struct Overlay {
     /// before opening the overlay stays.
     pub took_pause: bool,
     pub tab: Tab,
+    pub look: Shown,
     /// The row picked on each tab (the mods tab's are in `mods`).
     pub row: [usize; 3],
     /// The mods tab's focused column and picks.

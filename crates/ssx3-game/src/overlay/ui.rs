@@ -20,7 +20,7 @@ use bevy_immediate::ui::text::ImmUiText;
 use bevy_immediate::{Imm, ImmCtx};
 
 use super::model::{self, MODS, ModsNav, OPTIONS, PACKS, Row, Run, Tab, View, When};
-use super::{Intent, Overlay, OverlayCamera};
+use super::{Intent, Overlay, OverlayCamera, Shown};
 use crate::display::{self, FrameCap};
 use crate::settings::Settings;
 
@@ -29,6 +29,11 @@ const DIM: Color = Color::srgba(0.0, 0.0, 0.0, 0.5);
 /// faintly: before the overlay had a picture of its own, the dim was
 /// drawn again each frame over the last and the panel sat on black.)
 const PANEL: Color = Color::srgb(0.03, 0.045, 0.08);
+/// The panel's ground when see-through (`Shown::Clear`): enough to read
+/// the muted text over sunlit snow.
+const PANEL_CLEAR: Color = Color::srgba(0.03, 0.045, 0.08, 0.75);
+/// The strip's (`Shown::Mini`), a smaller block over the picture.
+const STRIP: Color = Color::srgba(0.03, 0.045, 0.08, 0.85);
 const EDGE: Color = Color::srgba(0.35, 0.6, 0.95, 0.8);
 /// A column without the focus: its edge, and its picked row.
 const EDGE_DIM: Color = Color::srgba(0.35, 0.6, 0.95, 0.22);
@@ -111,20 +116,37 @@ pub fn build(
     let status = overlay.status.clone();
     let mut clicks = Vec::new();
     let mut shown = Vec::new();
+    let look = overlay.look;
+    // The focused setting, for the strip (`Shown::Mini`).
+    let focused: Option<View> = if mods_tab { col_views[nav.focus].get(nav.pick[nav.focus]).map(|(_, v)| v.clone()) } else { views.get(picked).map(|(_, v)| v.clone()) };
     let mut root = ctx.build_immediate_root("ssx3-settings-overlay");
-    root.ch_id("dim")
+    // Keyed by the look, whose ground and placing are set as it spawns.
+    root.ch_id(("dim", look))
         .on_spawn_insert(move || {
             (
-                Node { position_type: PositionType::Absolute, left: px(0.0), top: px(0.0), width: percent(100.0), height: percent(100.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
-                BackgroundColor(DIM),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(0.0),
+                    top: px(0.0),
+                    width: percent(100.0),
+                    height: percent(100.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: if look == Shown::Mini { AlignItems::FlexEnd } else { AlignItems::Center },
+                    ..default()
+                },
+                BackgroundColor(if look == Shown::Solid { DIM } else { NONE }),
                 UiTargetCamera(cam),
                 GlobalZIndex(i32::MAX - 1),
             )
         })
         .add(|ui| {
+            if look == Shown::Mini {
+                strip(ui, tab, focused.as_ref());
+                return;
+            }
             // Keyed by the tab's shape: the mods tab's columns take the
             // window's width and height, the lists a square's.
-            ui.ch_id(("panel", mods_tab))
+            ui.ch_id(("panel", mods_tab, look))
                 .on_spawn_insert(move || {
                     (
                         Node {
@@ -140,7 +162,7 @@ pub fn build(
                             overflow: Overflow::clip(),
                             ..default()
                         },
-                        BackgroundColor(PANEL),
+                        BackgroundColor(if look == Shown::Solid { PANEL } else { PANEL_CLEAR }),
                         BorderColor::all(EDGE),
                     )
                 })
@@ -190,6 +212,7 @@ fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent) ->
     match i {
         Intent::Tab(s) => overlay.tab = tab.step(s),
         Intent::Close => overlay.open = false,
+        Intent::Look => overlay.look = overlay.look.next(),
         _ if tab == Tab::Mods => return model::mods_press(&mut overlay.mods, settings, run, i),
         _ => {
             let rows = Row::of(tab);
@@ -606,11 +629,42 @@ pub fn one_click(mut click: On<Pointer<bevy::picking::events::Click>>, tracked: 
     }
 }
 
+/// The overlay minimised (`Shown::Mini`): a strip at the bottom with the tab,
+/// the focused setting and its value; the keys still move and change it.
+fn strip(ui: &mut Imm<CapsUi>, tab: Tab, focused: Option<&View>) {
+    ui.ch_id("strip")
+        .on_spawn_insert(|| {
+            (
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: vmin(0.3),
+                    margin: UiRect::bottom(vmin(2.0)),
+                    padding: UiRect::axes(vmin(1.6), vmin(0.8)),
+                    border: UiRect::all(px(1.0)),
+                    border_radius: BorderRadius::all(vmin(0.8)),
+                    max_width: vw(94.0),
+                    ..default()
+                },
+                BackgroundColor(STRIP),
+                BorderColor::all(EDGE),
+            )
+        })
+        .add(|ui| {
+            let line = match focused {
+                Some(v) if v.value.is_empty() => format!("{}  |  {}", tab.title(), v.label),
+                Some(v) => format!("{}  |  {}:  < {} >", tab.title(), v.label, v.value),
+                None => tab.title().to_string(),
+            };
+            text(ui, "line", line, NORMAL, TEXT);
+            text(ui, "keys", "Up / Down: move    Left / Right: change    F2, R3: the full panel    Esc: close", SMALL, MUTED);
+        });
+}
+
 fn footer(ui: &mut Imm<CapsUi>, tab: Tab, status: &str) {
     ui.ch_id("footer").on_spawn_insert(|| Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.3), margin: UiRect::top(vmin(0.6)), ..default() }).add(|ui| {
         let keys = match tab {
-            Tab::Mods => "Up / Down: move   Right: next column, or change   Left: change, or back   Enter, Cross: switch   Backspace, Circle: back   Esc: close",
-            _ => "Up / Down: move    Left / Right: change    Enter, Cross: switch    Esc, Circle: close",
+            Tab::Mods => "Up / Down: move   Right: next column, or change   Left: change, or back   Enter, Cross: switch   Backspace, Circle: back   F2, R3: see-through, minimised   Esc: close",
+            _ => "Up / Down: move    Left / Right: change    Enter, Cross: switch    F2, R3: see-through, minimised    Esc, Circle: close",
         };
         text(ui, "keys", keys, SMALL, MUTED);
         if !status.is_empty() {
