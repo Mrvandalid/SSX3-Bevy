@@ -897,10 +897,9 @@ fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::Gam
     career.records = Some(records);
 }
 
-/// The player's run statistics as it crosses the line (`rider_finish` →
-/// `rider_result_submit` → `score_submit`: the 0xAC bytes of the trick
-/// object's statistics to the Score interface, for a rider with a
-/// profile), and the event done once the results are ranked.
+/// The event done once the results are ranked, and Multiplayer's two
+/// runs. (The player's run statistics as it crosses the line,
+/// `score_submit`'s, are taken in the finish's step: `crate::hud::tick`.)
 fn submit(ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, mut career: ResMut<Career>) {
     let Some(ride) = ride else { return };
     if trace.is_some() {
@@ -910,13 +909,6 @@ fn submit(ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_v
     let done = race.taken.is_some();
     if career.event_done != done {
         career.event_done = done;
-    }
-    // Profile 0: the first human rider.
-    let Some(r) = race.racers.iter().find(|r| matches!(r.control, ssx3_ride::race::Control::Player)) else { return };
-    if let Some(t) = r.finished
-        && career.run_stats.is_none_or(|(_, at)| at != t)
-    {
-        career.run_stats = Some((r.tricks.run_stats(), t));
     }
     // Two players: both runs, places and times once the results are taken
     // (each player's statistics as its own finish left them).

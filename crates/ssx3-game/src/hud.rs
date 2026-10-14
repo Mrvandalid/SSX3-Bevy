@@ -809,6 +809,12 @@ pub fn tick(
             rules: race.rules.any(),
         };
         hud.flow.overlays.records.submit(&run);
+        // `score_submit`'s copy of the trick object's statistics (0xAC
+        // bytes) for the profile, in the finish's step: the port keeps
+        // profile 0's (FELoad's `100QPStat`).
+        if profile == 0 && matches!(r.control, ssx3_ride::race::Control::Player) {
+            career.run_stats = Some((r.tricks.run_stats(), r.finished.unwrap_or(race.clock)));
+        }
     }
     if let (Some(results), None, None) = (results, &ride.trick, &ride.challenge) {
         let info = &mut hud.flow.overlays.info;
