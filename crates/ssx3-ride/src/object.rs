@@ -78,15 +78,19 @@ pub fn spheres(board: &Board, t: &Tuning) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
 
 /// `rider_instance_query`: of the hits (`centre` the tree's), a solid part
 /// with a mass wins over the rest; then one whose normal faces the centre
-/// ((point − centre) · n < 0); then the deepest (the query's own value is
-/// the human flag's, set for this query, `0x32F118` with 1); ties to the
-/// lower instance id. With more than one hit its normal becomes the mean
+/// ((point − centre) · n < 0); then the depth nearest the query's own
+/// value, −1 (`0x32F118` with 1 clears the query's `+0x00`), so the
+/// shallowest, by `sub.s`; ties to the lower instance id. With more than one hit its normal becomes the mean
 /// direction of the hits on solid parts with a mass. Last the hit's object
 /// is asked its motion at the point (its `+0x154`, into the hit's `+0x20`:
 /// [`Contact::vel`]).
 pub fn pick(world: &CollisionWorld, hits: &[Contact], centre: Vec3) -> Option<(Source, Contact)> {
     let weighty = |c: &Contact| world.flags(c.tri) & TRIGGER == 0 && world.source(c.tri).is_some_and(|s| world.body(s).mass != 0.0);
-    let facing = |c: &Contact| (c.point - centre).dot(c.normal) < 0.0;
+    let facing = |c: &Contact| crate::fpu::dot3(crate::fpu::sub3(c.point, centre), c.normal) < 0.0;
+    // How far the depth lies from the query's value (`sub.s`, `abs.s`):
+    // −1, the query made with 1, which clears its `+0x00` (`0x32F118`:
+    // `sltiu`), so `0x32F388` answers −1 and the shallowest is nearest.
+    let far = |c: &Contact| crate::fpu::fsub(c.depth, -1.0).abs();
     let first = hits.first()?;
     let (mut best, mut best_weighty, mut best_facing) = (0, weighty(first), facing(first));
     for (i, h) in hits.iter().enumerate().skip(1) {
@@ -108,7 +112,8 @@ pub fn pick(world: &CollisionWorld, hits: &[Contact], centre: Vec3) -> Option<(S
         }
         let b = &hits[best];
         let id = |c: &Contact| world.source(c.tri).map(|s| s.instance);
-        if h.depth > b.depth || (h.depth == b.depth && id(h) < id(b)) {
+        let (dh, db) = (far(h), far(b));
+        if dh < db || (dh == db && id(h) < id(b)) {
             best = i;
         }
     }

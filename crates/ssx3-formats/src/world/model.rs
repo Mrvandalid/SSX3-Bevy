@@ -410,6 +410,9 @@ pub struct Instance {
     /// (`instance_query`, `0x334350`; the instance's box at 0x60 fits the
     /// scaled model). Half the instances have one, 0.6 to 1.5.
     pub scale: f32,
+    /// The rows as stored (`+0x10`–`+0x4C`): a rotation and the place,
+    /// without the scale (what `instance_query` multiplies by).
+    pub rows: [[f32; 4]; 4],
     pub model: ObjectId,
     /// The word at 0x90: `0xFFFF` for 39,910 instances, `0x1FFFF` for 1,203.
     /// Bit 16 marks trees (the 1,203 use 90 models, textured with bark and pine).
@@ -452,6 +455,7 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     r.seek(0x80)?;
     let model = object_id(r.u32_le()?);
     let scale = r.f32_le()?;
+    let rows = matrix;
     for row in &mut matrix[..3] {
         for x in &mut row[..3] {
             *x *= scale;
@@ -462,7 +466,7 @@ pub fn parse_instance(data: &[u8]) -> Result<Instance> {
     r.seek(0x98)?;
     let tail = r.u32_le()? as usize;
     let colours = instance_colours(data, tail)?;
-    Ok(Instance { id, matrix, scale, model, flags, bounds, sphere, colours, stream })
+    Ok(Instance { id, matrix, scale, rows, model, flags, bounds, sphere, colours, stream })
 }
 
 /// The vertex colours in an instance's tail (at `tail`, the word at 0x98,

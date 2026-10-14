@@ -19,6 +19,7 @@ use ssx3_formats::world::{World, names, patch::Patch};
 
 use crate::rail::Rails;
 
+pub mod exact;
 mod near;
 pub use near::{NearSet, PatchCache, rider_bounds};
 
@@ -126,6 +127,7 @@ pub struct Builder {
     sources: Vec<(u32, Source)>,
     sided: Vec<bool>,
     rests: Vec<Mat4>,
+    locals: Vec<Option<Arc<exact::LocalMesh>>>,
     trees: Vec<Tree>,
     groups: Vec<u32>,
     patches: Vec<(u32, Patch)>,
@@ -185,6 +187,12 @@ impl Builder {
     /// Adds a mesh. `normals`, if given, are per vertex and mark the triangles
     /// [`SMOOTH`]. Degenerate triangles are dropped.
     pub fn add_mesh(&mut self, positions: &[Vec3], normals: Option<&[Vec3]>, triangles: impl IntoIterator<Item = [u32; 3]>, surface: u16, location: u8, flags: u8) {
+        self.add_mesh_kept(positions, normals, triangles, surface, location, flags);
+    }
+
+    /// [`Self::add_mesh`], returning the index among `triangles` of each
+    /// triangle kept.
+    fn add_mesh_kept(&mut self, positions: &[Vec3], normals: Option<&[Vec3]>, triangles: impl IntoIterator<Item = [u32; 3]>, surface: u16, location: u8, flags: u8) -> Vec<u32> {
         let base = self.positions.len() as u32;
         self.positions.extend_from_slice(positions);
         match normals {
@@ -192,12 +200,15 @@ impl Builder {
             None => self.normals.extend(std::iter::repeat_n(Vec3::ZERO, positions.len())),
         }
         let flags = flags | if normals.is_some() { SMOOTH } else { 0 };
-        for t in triangles {
+        let mut kept = Vec::new();
+        for (k, t) in triangles.into_iter().enumerate() {
             let [a, b, c] = t.map(|k| positions[k as usize]);
             if (b - a).cross(c - a).length_squared() > 1e-6 {
                 self.tris.push(Tri { v: t.map(|k| base + k), surface, flags, location });
+                kept.push(k as u32);
             }
         }
+        kept
     }
 
     /// Marks the triangles added from now on as coming from `source`,
@@ -206,6 +217,7 @@ impl Builder {
         self.sources.push((self.tris.len() as u32, source));
         self.sided.push(false);
         self.rests.push(rest);
+        self.locals.push(None);
         self.group();
     }
 
@@ -249,7 +261,7 @@ impl Builder {
 
     /// Bins the triangles on a grid of `cell`-sized squares (cm) in the XY plane.
     pub fn build(self, cell: f32) -> CollisionWorld {
-        let Builder { positions, normals, tris, sources, sided, rests, trees, mut groups, patches, patch_grids, parts } = self;
+        let Builder { positions, normals, tris, sources, sided, rests, locals, trees, mut groups, patches, patch_grids, parts } = self;
         groups.dedup();
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for p in &positions {
@@ -324,6 +336,7 @@ impl Builder {
             sources,
             sided,
             rests,
+            locals,
             bounds,
             by_instance,
             moving: HashMap::new(),
@@ -419,6 +432,10 @@ pub struct CollisionWorld {
     /// Per source: the matrix that placed its triangles, and a sphere round
     /// them.
     rests: Vec<Mat4>,
+    /// Per source, its mesh as the game holds it, where the port has it
+    /// (an instance's collision block mesh): what the rider's tree meets
+    /// in the game's arithmetic ([`exact`]).
+    locals: Vec<Option<Arc<exact::LocalMesh>>>,
     bounds: Vec<(Vec3, f32)>,
     /// Each instance's sources.
     by_instance: HashMap<ObjectId, Vec<usize>>,
@@ -1270,7 +1287,22 @@ impl CollisionWorld {
         });
         seen.sort_unstable();
         seen.dedup();
+        // The tree in the last part's frame met (`0x32F308`).
+        let mut local: Option<LocalQuery> = None;
         for i in seen {
+            if let Some((k, mesh, t)) = self.local(i) {
+                if local.as_ref().is_none_or(|l| l.0 != k) {
+                    let lb = mesh.frame.sphere_into(bound);
+                    let meets = mesh.object_box.is_none_or(|b| exact::bound_meets(lb, b));
+                    local = Some((k, spheres.iter().map(|&s| mesh.frame.sphere_into(s)).collect(), lb, meets));
+                }
+                let (_, ls, lb, meets) = local.as_ref().unwrap();
+                if *meets
+                    && let Some((point, normal, depth)) = mesh.contact(t, ls, *lb, reference) {
+                    keep(Contact::new(point, normal, depth, i));
+                }
+                continue;
+            }
             if let Some(c) = tree_triangle(self.corners(i), spheres, bound, reference, self.two_sided(i)) {
                 keep(Contact { tri: i, ..c });
             }
@@ -1613,7 +1645,22 @@ fn add_instance_as(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, loc
                     let [a, b, c] = t.map(u32::from);
                     if mirrored { [a, b, c] } else { [a, c, b] }
                 });
-                b.add_mesh(&positions, None, tris, surface, location, f);
+                let kept = b.add_mesh_kept(&positions, None, tris, surface, location, f);
+                // The mesh as the game meets it, in its object's frame.
+                let frame = exact::Frame::new(object_rows(model, &inst.rows, inst.scale, k), inst.scale);
+                let local = exact::LocalMesh {
+                    frame,
+                    verts: mesh.vertices.iter().map(|&v| Vec3::from(v)).collect(),
+                    tris: mesh.triangles.clone(),
+                    normals: mesh.normals.iter().map(|&n| Vec3::from(n)).collect(),
+                    kept,
+                    two_sided: obj.mesh_flags & 1 != 0,
+                    object_box: obj.bounds.map(|(lo, hi)| (Vec3::from(lo), Vec3::from(hi))),
+                    boxes: mesh.boxes.iter().map(|&(lo, hi)| (Vec3::from(lo), Vec3::from(hi))).collect(),
+                };
+                if let Some(l) = b.locals.last_mut() {
+                    *l = Some(Arc::new(local));
+                }
             }
             None => {
                 for mesh in &obj.meshes {
@@ -1626,7 +1673,40 @@ fn add_instance_as(b: &mut Builder, w: &World, s: &Scripts, inst: &Instance, loc
     }
 }
 
+/// The tree in a part's frame: the source, the spheres, the bound and
+/// whether the bound meets the object's box.
+type LocalQuery = (usize, Vec<(Vec3, f32)>, (Vec3, f32), bool);
+
+/// Model object `k`'s world rows as `instance_query` (`0x334350`) makes
+/// them: its matrix through its parent's rows, a root's through the
+/// instance's stored rows ([`exact::object_rows`]).
+fn object_rows(model: &ssx3_formats::world::model::Model, rows: &[[f32; 4]; 4], scale: f32, k: usize) -> [Vec4; 4] {
+    let mut chain = vec![k];
+    while let Some(p) = model.objects[*chain.last().unwrap()].parent {
+        if chain.len() > model.objects.len() || p >= model.objects.len() {
+            break;
+        }
+        chain.push(p);
+    }
+    let mut w = rows.map(Vec4::from_array);
+    for &i in chain.iter().rev() {
+        w = exact::object_rows(&w, model.objects[i].matrix.as_ref(), scale);
+    }
+    w
+}
+
 impl CollisionWorld {
+    /// A triangle's mesh as the game holds it ([`exact::LocalMesh`]), its
+    /// source and its index there.
+    fn local(&self, tri: u32) -> Option<(usize, &exact::LocalMesh, usize)> {
+        if self.tris.get(tri as usize)?.flags & HULL == 0 {
+            return None;
+        }
+        let k = self.sources.partition_point(|&(first, _)| first <= tri).checked_sub(1)?;
+        let l = self.locals.get(k)?.as_deref()?;
+        Some((k, l, *l.kept.get((tri - self.sources[k].0) as usize)? as usize))
+    }
+
     /// The model boxes a sphere meets (near it on the grid, and those
     /// moved), in their order: the sphere taken into each object's space
     /// against its box (`sphere_box`).
