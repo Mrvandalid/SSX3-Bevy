@@ -274,7 +274,7 @@ Contact: `ssx3_ride::collide::from_world` places each instance's collision by it
 | `0x222818` | `luno_run` | read | The VM. Above. |
 | `0x222500` | `luno_call` | read | Registers, the argument, then `luno_run`. |
 | `0x222690` | — | skim | A call from a script. |
-| `0x309C40` | `scripts_start` | read | The startup scripts of every loaded location. |
+| `0x309C40` | `scripts_start` | read | `slides_free`, the challenge group cleared (`+0x2C0`), then for each location of the zone table whose script slot (the World, `+0x28C`, `+0x04` → `+0x04`, 12 bytes) is in state 3 (its block linked, `scripts_block_link`; cleared with its table by `wscript_location_unload`) its startup scripts run (`world_loc_startups`, each through `0x3099B0`), the manager's `+0x00` held at −1 meanwhile and its words `+0x290`–`+0x298`, `+0x2A4`, `+0x2A8` cleared before and after. Read again 2026-10-15: every loaded location with scripts, as the port's `Scripts::restart` (the locations with a table). |
 | `0x3099B0` | `script_run_id` | read | Run a script by id. |
 | `0x308AE0` | `challenges_put_away` | read | Every location's challenges but the one under way (`+0x2A0`): their `+0x4C` scripts. |
 | `0x308988` | `challenges_start` | read | In mode 4 with a challenge chosen, each challenge set up (`0x309290`); then `0x308AE0`. Called as a race starts (`0x234738`) and elsewhere. |

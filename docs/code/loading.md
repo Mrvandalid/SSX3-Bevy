@@ -182,7 +182,7 @@ Built inside the cache (`stream_man_new`, `0x3A68A0`):
 | 21 radar | `0x210618` |
 | 22 slides | `slides_set_data` ([world.md](../formats/world.md) §2) |
 
-**At unload** (`chunkresolve_block_unloaded`, `0x3AAFE8`, table `0x494980`): kinds 1, 3, 5, 6, 7, 8 leave the octree (`0x3289F0`, `0x327F80`); 9 and 10 are released by the renderer (`gfx` `+0x194`); 11 `0x242448`, 13 `0x2B6858`, 14 `0x12A490`, 15 `0x2BB2D0`, 17 `0x16CF88`, 18 `scriptengine_nis_block_detach`, 19 `0x154850`, 20 `0x286A40`, 21 `0x210650`, 22 `0x2D9868`; kinds 0, 2, 4, 12 and 16 need nothing.
+**At unload** (`chunkresolve_block_unloaded`, `0x3AAFE8`, table `0x494980`): kinds 1, 3, 5, 6, 7, 8 leave the octree (`0x3289F0`, `0x327F80`); 9 and 10 are released by the renderer (`gfx` `+0x194`); 11 `0x242448`, 13 `0x2B6858`, 14 `0x12A490`, 15 `0x2BB2D0`, 17 `0x16CF88`, 18 `scriptengine_nis_block_detach`, 19 `0x154850`, 20 `0x286A40`, 21 `0x210650`, 22 `0x2D9868`; kinds 0, 2, 4, 12 and 16 need nothing. Ported for the riding by location (2026-10-15: `ssx3_ride::collide::CollisionWorld::set_location`, from `ssx3-game`'s `stream.rs`: the patches, instances and spline segments filed and the roots grown at a location's load, every query leaving them at its unload with each removal counted; a location's blocks all come in its base page).
 
 ## The world-script cache (`cWScriptCache`)
 
