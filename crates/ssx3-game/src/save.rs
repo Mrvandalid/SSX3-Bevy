@@ -139,7 +139,7 @@ impl FromWorld for Career {
             }
             t
         });
-        let career = Career {
+        Career {
             card,
             // With each character's new-career outfit from the outfit data.
             tables: exe.as_ref().and_then(ssx3_save::CareerTables::read).map(|t| match std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
@@ -172,8 +172,7 @@ impl FromWorld for Career {
             screen_pos: (0, 0),
             options_block: boot_options_block(),
             replay: None,
-        };
-        career
+        }
     }
 }
 

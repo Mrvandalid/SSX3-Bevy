@@ -1023,15 +1023,15 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         rs.last_level = Some((focus, level));
         // `takeoff_cue_retry` for each rider's flag while racing,
         // `takeoff_cue_clear` otherwise.
-        for k in 0..racers.len().min(rs.takeoff_retry.len()) {
-            if !rs.takeoff_retry[k] {
+        for (k, (r, retry)) in racers.iter().zip(rs.takeoff_retry.iter_mut()).enumerate() {
+            if !*retry {
                 continue;
             }
-            let p = &racers[k].board.predictor;
+            let p = &r.board.predictor;
             if !racing {
-                rs.takeoff_retry[k] = false;
+                *retry = false;
             } else if matches!(p.status, 1 | 3) {
-                rs.takeoff_retry[k] = false;
+                *retry = false;
                 sp.takeoff_line(&speaker(k), p.time, setup.event_kind, &deck.state(), now);
             }
         }
