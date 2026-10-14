@@ -492,6 +492,12 @@ pub fn pick<'a>(lights: impl IntoIterator<Item = &'a Light>, p: Vec3, n: usize) 
 /// The farthest a placed light reaches (cm; gp−0x23C0, 5000.0).
 const MOST_RANGE: f32 = 5000.0;
 
+/// Whether the loader places a light in the octree (`0x3AA7A0`): a spot or
+/// a point without flag 0x100.
+pub fn placed(light: &Light) -> bool {
+    light.flags & 0x100 == 0 && (kind::SPOT..=kind::POINT).contains(&light.kind)
+}
+
 /// The world's lights as the loader places them in the octree, and the
 /// near sets the picking reads them from.
 #[derive(Clone, Debug, Default)]
@@ -512,10 +518,15 @@ impl WorldLights {
     /// and ambient lights never reach a near set); an accepted light's range
     /// is held to 5000 cm.
     pub fn new(lights: impl IntoIterator<Item = Light>) -> Self {
-        let mut w = WorldLights::default();
+        Self::new_in(&crate::octree::Roots::default(), lights)
+    }
+
+    /// [`Self::new`] into the world's one octree, whose roots everything
+    /// filed in it has grown (`crate::octree::world_roots`).
+    pub fn new_in(roots: &crate::octree::Roots, lights: impl IntoIterator<Item = Light>) -> Self {
+        let mut w = WorldLights { octree: crate::octree::Octree::with_roots(roots), ..Default::default() };
         for mut light in lights {
-            let placed = light.flags & 0x100 == 0 && (kind::SPOT..=kind::POINT).contains(&light.kind);
-            if placed {
+            if placed(&light) {
                 if MOST_RANGE < light.range {
                     light.range = MOST_RANGE;
                 }

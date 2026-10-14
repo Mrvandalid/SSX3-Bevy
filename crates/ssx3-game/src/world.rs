@@ -119,6 +119,8 @@ struct WorldLoad {
 /// What the stages hand on.
 struct Staged {
     w: world::World,
+    /// The roots of the world's one octree ([`ssx3_fx::octree::world_roots`]).
+    roots: ssx3_fx::octree::Roots,
     stage: Stage,
     textures: TextureCache,
     lo: Vec3,
@@ -232,7 +234,11 @@ fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) ->
     if let Some(stream) = stream {
         l.commands.insert_race_resource(stream);
     }
-    Staged { w, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO, models: None, budget }
+    // The world's one octree: every object's tree is filed under the roots
+    // everything the loader files has grown.
+    let roots = ssx3_fx::octree::world_roots(&w);
+    l.commands.insert_race_resource(WorldRoots(roots));
+    Staged { w, roots, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO, models: None, budget }
 }
 
 /// Runs the next stage; returns the stage run.
@@ -279,7 +285,7 @@ fn stage_terrain(l: &mut Loader, s: &mut Staged) {
     // The light glows sit on the halos (`crate::lens`).
     l.commands.insert_race_resource(crate::lens::Halos(w.halos.iter().map(|(_, h)| *h).collect()));
     // The light points (`crate::points`): the particle instances.
-    l.commands.insert_race_resource(crate::points::PointObjects::new(w));
+    l.commands.insert_race_resource(crate::points::PointObjects::new(w, &s.roots));
     l.commands.insert_race_resource(crate::in_view::Curtains(w.vis_curtains.iter().map(|(l, c)| (*l, c.into())).collect()));
     // The riders' lighting (`crate::rider_light`): the light sets, the
     // default set of the event raced (`0x22E170`; Snow Jam's when none) and
@@ -293,7 +299,7 @@ fn stage_terrain(l: &mut Loader, s: &mut Staged) {
         if let Some(irr) = irr {
             let default = irr.find(ssx3_fx::light::default_set_name(event));
             s.default_set = default;
-            let lights = ssx3_fx::light::WorldLights::new(w.lights.iter().map(|(_, l)| l.clone()));
+            let lights = ssx3_fx::light::WorldLights::new_in(&s.roots, w.lights.iter().map(|(_, l)| l.clone()));
             l.commands.insert_race_resource(crate::rider_light::Lighting { irr, default, lights });
         }
     }
@@ -309,7 +315,7 @@ fn stage_terrain(l: &mut Loader, s: &mut Staged) {
         let material = l.materials.add(StandardMaterial { perceptual_roughness: 0.95, cull_mode: None, double_sided: true, ..default() });
         l.commands.spawn((Mesh3d(l.meshes.add(mesh)), MeshMaterial3d(material)));
     } else {
-        s.vertices = spawn_terrain(w, &mut l.commands, &mut l.meshes, &mut l.terrain_materials, &mut l.images, &mut s.textures, &mut l.buffers);
+        s.vertices = spawn_terrain(w, &s.roots, &mut l.commands, &mut l.meshes, &mut l.terrain_materials, &mut l.images, &mut s.textures, &mut l.buffers);
     }
 }
 
@@ -356,7 +362,7 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     // The scripts' show draws on its own generator seeded from a draw of
     // `rand_clock`: as unrepeatable as the game's one stream.
     let show = ssx3_script::rand::Rand::seeded(l.clock.draw());
-    let spawn = ModelSpawn::new(w, irr, s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
+    let spawn = ModelSpawn::new(w, &s.roots, irr, s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
     // The sky of the event riding the location (Snow Jam's when the
     // viewer is given none).
     let at = setup.location.or(args.follow).unwrap_or(8);
@@ -575,8 +581,10 @@ impl TextureCache {
 /// passes ([`crate::gs::TerrainMaterial`]). Every patch starts with 4
 /// vertices along each edge, the far terrain's; `crate::tess` tessellates
 /// the cells near the camera again each frame. Returns the vertex count.
+#[allow(clippy::too_many_arguments)]
 fn spawn_terrain(
     w: &world::World,
+    roots: &ssx3_fx::octree::Roots,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<crate::gs::TerrainMaterial>,
@@ -633,7 +641,7 @@ fn spawn_terrain(
     }
     commands.insert_race_resource(looks);
     info!("terrain: {} meshes", cells_built.len());
-    commands.insert_race_resource(crate::tess::TerrainTess::new(cells_built, w.patches.iter().map(|(_, p)| p), hidden));
+    commands.insert_race_resource(crate::tess::TerrainTess::new(roots, cells_built, w.patches.iter().map(|(_, p)| p), hidden));
     vertices
 }
 
@@ -692,6 +700,11 @@ enum Shade {
     /// `IRR.DAT` ([`lit_set`]).
     Lit(usize),
 }
+
+/// The roots of the world's one octree (`ssx3_fx::octree::world_roots`),
+/// under which each kind of object's tree is filed.
+#[derive(Resource, Clone, Copy)]
+pub(crate) struct WorldRoots(pub ssx3_fx::octree::Roots);
 
 /// Which meshes a model's pieces are built for: the model and the shade.
 type PiecesKey = (world::model::ObjectId, Shade);
@@ -930,21 +943,15 @@ pub(crate) struct ModelSpawn {
 
 impl ModelSpawn {
     #[allow(clippy::too_many_arguments)]
-    fn new(w: &world::World, irr: Option<ssx3_formats::irradiance::Irradiance>, default_set: usize, (modes, show): ([i32; 3], ssx3_script::rand::Rand), collected: &ssx3_script::world::Collected, options: u32, skies: &[u8]) -> ModelSpawn {
-        // The world's octree as the draw walks it, for the occluders: each
-        // root grown to hold the instances' and patches' cells (`octree_insert`;
-        // the game's also holds the lights, halos, splines and triggers).
-        // Its instances' lists hold each instance by its place in the world's
-        // list, for the draw's walk (`crate::cull`).
-        let mut tree = ssx3_fx::octree::Octree::<u32>::default();
+    fn new(w: &world::World, roots: &ssx3_fx::octree::Roots, irr: Option<ssx3_formats::irradiance::Irradiance>, default_set: usize, (modes, show): ([i32; 3], ssx3_script::rand::Rand), collected: &ssx3_script::world::Collected, options: u32, skies: &[u8]) -> ModelSpawn {
+        // The world's octree as the draw walks it, for the occluders: its
+        // instances' lists (each instance by its place in the world's list,
+        // for the draw's walk, `crate::cull`) under the one octree's roots.
+        let mut tree = ssx3_fx::octree::Octree::<u32>::with_roots(roots);
         let boxed = |lo: [f32; 3], hi: [f32; 3]| (Vec3::from(lo), Vec3::from(hi));
         for (k, (_, i)) in w.instances.iter().enumerate() {
             let (lo, hi) = boxed(i.bounds.0, i.bounds.1);
             tree.insert(lo, hi, k as u32);
-        }
-        for (_, p) in &w.patches {
-            let (lo, hi) = boxed(p.bounds_min, p.bounds_max);
-            tree.make_cell(lo, hi);
         }
         ModelSpawn {
             next: 0,

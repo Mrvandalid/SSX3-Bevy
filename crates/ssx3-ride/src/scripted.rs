@@ -121,50 +121,11 @@ fn tick_roller(body: &mut ssx3_script::roller::Roller, at: ObjectId, world: Opti
 /// the first node on its path below level 14: its ancestor at level 13, or
 /// its own node when filed higher, or its octant's root when that is below
 /// 14. That node's cell grown by 0.2 of its side on every face is what a
-/// player's box must meet. The roots are the octree's as everything filed
-/// in it makes them (`octree_insert`'s callers): the patches and instances
-/// as their blocks load, the spline segments, the world sound triggers
-/// with a volume and a loaded instance (`wtrig_insert` `0x2B7040`, their
-/// volumes' box about the instance) and the camera triggers live in play
-/// (`cam_triggers_set_modes(2)` `0x16CFB8`: mode bit 1, their position ±
-/// the largest of their scales, `0x172230`, `0x1728B0`).
+/// player's box must meet. The roots are the world's one octree's as
+/// everything filed in it makes them (`ssx3_fx::octree::world_roots`).
 fn activation_reach(w: &World) -> HashMap<u8, HashMap<u32, (Vec3, Vec3)>> {
-    use ssx3_fx::octree::{Key, Octree, key};
-    let mut tree: Octree<()> = Octree::default();
-    for (_, p) in &w.patches {
-        tree.insert(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max), ());
-    }
-    for (_, inst) in &w.instances {
-        tree.insert(Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1), ());
-    }
-    for (_, _, s) in &w.splines {
-        for seg in &s.segments {
-            tree.insert(Vec3::from(seg.bounds.0), Vec3::from(seg.bounds.1), ());
-        }
-    }
-    let places: HashMap<ObjectId, [f32; 3]> = w.instances.iter().map(|(_, i)| (i.id, [i.matrix[3][0], i.matrix[3][1], i.matrix[3][2]])).collect();
-    for (_, t) in &w.sound_triggers {
-        for e in t.entries.iter().filter(|e| !e.volumes.is_empty()) {
-            if let Some(at) = e.instance.and_then(|i| places.get(&i)) {
-                let (lo, hi) = ssx3_formats::world::sndtrig::bounds_about(&e.volumes, *at);
-                tree.insert(Vec3::from(lo), Vec3::from(hi), ());
-            }
-        }
-    }
-    for (_, t) in &w.camera_triggers {
-        for trig in t.triggers.iter().filter(|t| t.modes & 2 != 0) {
-            let (pos, k) = (Vec3::from(trig.volume.at.pos), trig.volume.at.scale);
-            // The largest scale (`0x173230`).
-            let r = if k[1] < k[0] {
-                if k[2] < k[0] { k[0] } else { k[2] }
-            } else if k[2] < k[1] {
-                k[1]
-            } else {
-                k[2]
-            };
-            tree.insert(pos - Vec3::splat(r), pos + Vec3::splat(r), ());
-        }
-    }
+    use ssx3_fx::octree::{Key, key};
+    let tree = ssx3_fx::octree::world_roots(w);
     // The level below which a node is taken whole.
     const WHOLE: i32 = 14;
     let mut out: HashMap<u8, HashMap<u32, (Vec3, Vec3)>> = HashMap::new();

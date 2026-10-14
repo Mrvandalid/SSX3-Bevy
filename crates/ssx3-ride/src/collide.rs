@@ -1868,6 +1868,8 @@ pub fn from_world(w: &World, names: &names::Names) -> CollisionWorld {
     for (_, inst) in &w.instances {
         world.set_static_box(inst.id, Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1));
     }
+    // Filed in the world's one octree, under the roots everything grows.
+    world.spline_tree = ssx3_fx::octree::Octree::with_roots(&ssx3_fx::octree::world_roots(w));
     for (location, id, s) in &w.splines {
         for (k, seg) in s.segments.iter().enumerate() {
             let (lo, hi) = seg.bounds;

@@ -75,10 +75,10 @@ impl LitInstance {
 /// once): each view's draw list, the unclipped then the clipped, the
 /// first view's then the second's, over an octree of the lit instances by
 /// their boxes moved with them (`octree_move`); then the rest in load order.
-fn ask_order(lit: &[(Listed, Vec3)], views: &crate::in_view::ViewOccluders) -> Vec<usize> {
+fn ask_order(lit: &[(Listed, Vec3)], views: &crate::in_view::ViewOccluders, roots: &ssx3_fx::octree::Roots) -> Vec<usize> {
     let mut by_load: Vec<usize> = (0..lit.len()).collect();
     by_load.sort_by_key(|&k| lit[k].0.order);
-    let mut tree = ssx3_fx::octree::Octree::<u32>::default();
+    let mut tree = ssx3_fx::octree::Octree::<u32>::with_roots(roots);
     let moved = |k: usize| {
         let (l, at) = &lit[k];
         let d = *at - l.placed;
@@ -137,7 +137,7 @@ pub fn light_instances(
     meshes: Query<&MeshMaterial3d<ModelMaterial>>,
     mut materials: ResMut<Assets<ModelMaterial>>,
     mut dynamic: ResMut<crate::dynamic::Dynamic<ModelMaterial>>,
-    views: Res<crate::in_view::ViewOccluders>,
+    (views, roots): (Res<crate::in_view::ViewOccluders>, Option<Res<crate::world::WorldRoots>>),
 ) {
     let records = records.get(&race_epoch);
     let Some(lighting) = lighting else { return };
@@ -161,7 +161,7 @@ pub fn light_instances(
         }
     }
     let lit: Vec<(Listed, Vec3)> = drawn.iter().map(|d| d.1).collect();
-    for k in ask_order(&lit, &views) {
+    for k in ask_order(&lit, &views, &roots.map(|r| r.0).unwrap_or_default()) {
         let Ok((_, mut inst, root)) = instances.get_mut(drawn[k].0) else { continue };
         let (location, id) = inst.id;
         let has_object = scripts.as_ref().and_then(|s| s.scripts.runtimes.get(&location)).is_some_and(|rt| rt.objects.contains_key(&id));

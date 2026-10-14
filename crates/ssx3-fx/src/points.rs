@@ -158,7 +158,13 @@ pub fn frame(tree: &Octree<u32>, objects: &[Object], drawn: impl Fn(u32) -> bool
 /// The tree of `objects` by their boxes, each at the head of its cell's
 /// list as it is loaded.
 pub fn tree(objects: &[Object]) -> Octree<u32> {
-    let mut t = Octree::default();
+    tree_in(&crate::octree::Roots::default(), objects)
+}
+
+/// [`tree`] in the world's one octree, whose roots everything filed in it
+/// has grown ([`crate::octree::world_roots`]).
+pub fn tree_in(roots: &crate::octree::Roots, objects: &[Object]) -> Octree<u32> {
+    let mut t = Octree::with_roots(roots);
     for (k, o) in objects.iter().enumerate() {
         t.insert(o.bounds.lo, o.bounds.hi, k as u32);
     }

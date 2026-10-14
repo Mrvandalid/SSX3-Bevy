@@ -55,14 +55,14 @@ pub struct PointObjects {
 }
 
 impl PointObjects {
-    pub fn new(w: &ssx3_formats::world::World) -> Self {
+    pub fn new(w: &ssx3_formats::world::World, roots: &ssx3_fx::octree::Roots) -> Self {
         let (mut locations, mut objects) = (Vec::new(), Vec::new());
         for (location, inst) in &w.particle_instances {
             let groups = w.particle_models.get(&inst.model).map(|m| m.groups.clone()).unwrap_or_default();
             locations.push(*location);
             objects.push(Object { matrix: inst.matrix, bounds: ssx3_fx::points::bounds(inst.bounds.0, inst.bounds.1, inst.sphere), groups });
         }
-        let tree = ssx3_fx::points::tree(&objects);
+        let tree = ssx3_fx::points::tree_in(roots, &objects);
         PointObjects { locations, objects, tree }
     }
 }

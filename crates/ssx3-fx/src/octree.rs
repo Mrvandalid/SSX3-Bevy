@@ -8,6 +8,11 @@
 //! near a box when its cell, grown by 0.2 of its side all round, meets it,
 //! whatever the light's own reach.
 //!
+//! The game keeps one octree for every object; the port files each kind in
+//! a tree of its own, each under the roots everything the loader files
+//! grows ([`world_roots`], [`Octree::with_roots`]), so that every kind's
+//! cells, nodes and walks are those of the one tree.
+//!
 //! `ssx3-audio`'s sound triggers keep their own copy of the key
 //! (`wtrig.rs`).
 
@@ -376,6 +381,114 @@ impl<T> Octree<T> {
     }
 }
 
+/// The eight roots' cells of an octree (none for an empty octant).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Roots([Option<Key>; 8]);
+
+impl Roots {
+    /// The roots `octree_insert` grows for every box of `boxes` (in any
+    /// order: each root ends as the lowest cell, at a level no less than
+    /// any of its keys', that holds them all).
+    pub fn of(boxes: impl IntoIterator<Item = (Vec3, Vec3)>) -> Self {
+        let mut tree: Octree<()> = Octree::default();
+        for (lo, hi) in boxes {
+            tree.make_cell(lo, hi);
+        }
+        tree.roots()
+    }
+
+    /// The key of the root whose octant holds `k`, if it has one.
+    pub fn root_of(&self, k: Key) -> Option<Key> {
+        self.0[octant(k)]
+    }
+}
+
+/// The root slot of a cell's octant: 4 × (x < 0) + 2 × (y < 0) + (z < 0).
+fn octant(k: Key) -> usize {
+    4 * usize::from(k.cell[0] < 0) + 2 * usize::from(k.cell[1] < 0) + usize::from(k.cell[2] < 0)
+}
+
+impl<T> Octree<T> {
+    /// Its roots' cells.
+    pub fn roots(&self) -> Roots {
+        Roots(self.roots.map(|r| r.map(|r| r.key)))
+    }
+
+    /// An empty octree with the roots `roots` (their nodes made, empty):
+    /// one kind of object filed into the world's one octree, whose roots
+    /// everything else filed has grown ([`world_roots`]). A walk finds
+    /// nothing in the nodes the other objects alone would have made.
+    pub fn with_roots(roots: &Roots) -> Self {
+        let mut t = Octree::default();
+        for (slot, key) in roots.0.iter().enumerate() {
+            if let Some(key) = *key {
+                let node = t.node();
+                t.roots[slot] = Some(Root { key, node });
+            }
+        }
+        t
+    }
+}
+
+/// Every box the world's loaded blocks file in its one octree, in load
+/// order (`octree_insert`'s callers, [world.md](../../../docs/code/world.md),
+/// *The octree*; `chunkresolve_block_loaded` `0x3AA9B8`'s kinds): the
+/// patches (type 1, `+0x158`–`+0x16C`), the instances (type 0, `+0x60`–
+/// `+0x74`), the particle instances (kind 5, `+0x68`–`+0x7C`), the placed
+/// lights (kind 6: spots and points without flag 0x100, `+0x44`–`+0x58`),
+/// the halos (kind 7: the position ± the glow's size by kind, `0x2E2510`),
+/// the spline segments (kind 8, `+0x6C`–`+0x80`), the sound triggers with a
+/// volume and an instance (`wtrig_insert` `0x2B7040`: their volumes' box
+/// about the instance) and the camera triggers live in play
+/// (`cam_triggers_set_modes(2)` `0x16CFB8`: mode bit 1, their position ±
+/// the largest of their scales). What the scripts file at run time (the
+/// RailModifiers, MultiSplineModifiers, FlexRails and spline rails) isn't
+/// among them.
+pub fn world_boxes(w: &ssx3_formats::world::World) -> Vec<(Vec3, Vec3)> {
+    let v = Vec3::from;
+    let mut out = Vec::new();
+    out.extend(w.patches.iter().map(|(_, p)| (v(p.bounds_min), v(p.bounds_max))));
+    out.extend(w.instances.iter().map(|(_, i)| (v(i.bounds.0), v(i.bounds.1))));
+    out.extend(w.particle_instances.iter().map(|(_, p)| (v(p.bounds.0), v(p.bounds.1))));
+    out.extend(w.lights.iter().filter(|(_, l)| crate::light::placed(l)).map(|(_, l)| (v(l.bounds[0]), v(l.bounds[1]))));
+    out.extend(w.halos.iter().map(|(_, h)| {
+        let size = crate::lens::glow_kind(h.flags).map_or(0.0, |k| k.size);
+        (v(h.position) - Vec3::splat(size), v(h.position) + Vec3::splat(size))
+    }));
+    for (_, _, s) in &w.splines {
+        out.extend(s.segments.iter().map(|seg| (v(seg.bounds.0), v(seg.bounds.1))));
+    }
+    let places: std::collections::HashMap<ssx3_formats::world::model::ObjectId, [f32; 3]> = w.instances.iter().map(|(_, i)| (i.id, [i.matrix[3][0], i.matrix[3][1], i.matrix[3][2]])).collect();
+    for (_, t) in &w.sound_triggers {
+        for e in t.entries.iter().filter(|e| !e.volumes.is_empty()) {
+            if let Some(at) = e.instance.and_then(|i| places.get(&i)) {
+                let (lo, hi) = ssx3_formats::world::sndtrig::bounds_about(&e.volumes, *at);
+                out.push((v(lo), v(hi)));
+            }
+        }
+    }
+    for (_, t) in &w.camera_triggers {
+        for trig in t.triggers.iter().filter(|t| t.modes & 2 != 0) {
+            let (pos, k) = (v(trig.volume.at.pos), trig.volume.at.scale);
+            // The largest scale (`0x173230`).
+            let r = if k[1] < k[0] {
+                if k[2] < k[0] { k[0] } else { k[2] }
+            } else if k[2] < k[1] {
+                k[1]
+            } else {
+                k[2]
+            };
+            out.push((pos - Vec3::splat(r), pos + Vec3::splat(r)));
+        }
+    }
+    out
+}
+
+/// The roots of the world's one octree ([`world_boxes`]).
+pub fn world_roots(w: &ssx3_formats::world::World) -> Roots {
+    Roots::of(world_boxes(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,6 +564,28 @@ mod tests {
         assert_eq!(o.near(lo, hi), vec![&'b']);
         let (lo, hi) = cube(Vec3::new(1000.0, 1000.0, 1000.0), 1000.0);
         assert_eq!(o.near(lo, hi), vec![&'a']);
+    }
+
+    #[test]
+    fn one_kind_under_the_shared_roots_is_filed_as_in_one_tree() {
+        // A light filed alone takes its own cell as the root; under the
+        // roots another object grew it is filed lower down, as when both
+        // share one tree.
+        let near = cube(Vec3::new(1000.0, 1000.0, 1000.0), 10.0);
+        let far = cube(Vec3::new(100_000.0, 1000.0, 1000.0), 10.0);
+        let roots = Roots::of([near, far]);
+        assert_eq!(roots.root_of(key(near.0, near.1)), Some(Key { level: 17, cell: [0, 0, 0] }));
+        let mut shared = Octree::with_roots(&roots);
+        shared.insert(near.0, near.1, 'a');
+        let mut both = Octree::default();
+        both.insert(far.0, far.1, 'x');
+        both.insert(near.0, near.1, 'a');
+        assert_eq!(shared.roots(), both.roots());
+        let (lo, hi) = cube(Vec3::new(1000.0, 1000.0, 1000.0), 1000.0);
+        assert_eq!(shared.near(lo, hi), vec![&'a']);
+        assert_eq!(both.near(lo, hi), vec![&'a']);
+        // The order the boxes come in doesn't matter.
+        assert_eq!(Roots::of([far, near]), roots);
     }
 
     #[test]

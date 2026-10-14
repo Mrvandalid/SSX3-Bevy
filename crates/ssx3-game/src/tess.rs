@@ -181,7 +181,7 @@ impl TerrainTess {
     /// takes the patches in that order, each at the head of its cell's list
     /// (`octree_insert` `0x3286E8`, from `chunkresolve_block_loaded` as each
     /// patch block arrives).
-    pub fn new<'a>(cells: Vec<Cell>, patches: impl ExactSizeIterator<Item = &'a Patch>, hidden: Handle<ShaderBuffer>) -> Self {
+    pub fn new<'a>(roots: &ssx3_fx::octree::Roots, cells: Vec<Cell>, patches: impl ExactSizeIterator<Item = &'a Patch>, hidden: Handle<ShaderBuffer>) -> Self {
         let mut cell_of = vec![u32::MAX; patches.len()];
         for (c, cell) in cells.iter().enumerate() {
             for &k in &cell.patches {
@@ -189,7 +189,7 @@ impl TerrainTess {
             }
         }
         let mut squares: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        let mut tree = Octree::default();
+        let mut tree = Octree::with_roots(roots);
         let count = patches.len();
         for (k, p) in patches.enumerate() {
             tree.insert(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max), k as u32);
