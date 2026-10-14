@@ -5092,9 +5092,14 @@ impl Board {
             if flags != 0xFFFF {
                 self.ground_flags = flags;
             }
+            // In the VU0's arithmetic (`0x137918`–`0x137B98`): the speed
+            // into the ground and the height by `vmul` dots; the velocity
+            // + n × −into (`vmulx`, `vadd`); under the snow, lifted by
+            // n × −h (`rider_move`). The frame stays as it was.
+            use crate::fpu::{add3, dot3, scale3, sub3};
             let n = g.outward;
-            let into = self.vel.dot(n);
-            let h = (self.pos - g.point).dot(n);
+            let into = dot3(self.vel, n);
+            let h = dot3(sub3(self.pos, g.point), n);
             if g.t >= 160.0 && into <= 0.0 && h <= 10.0 {
                 self.predictor = Predictor::start(self.pos, self.vel);
                 self.sync_prediction();
@@ -5102,22 +5107,22 @@ impl Board {
                 self.puffs.push(PuffAsk { strength: into.abs(), place: g.point, normal: n });
                 (self.normal, self.surface, self.height, self.ground_point) = (n, world.tris[g.tri as usize].surface, h, g.point);
                 self.ground_vel = world.motion(g.tri, g.copy, g.point);
-                self.vel -= n * into;
+                self.vel = add3(self.vel, scale3(n, -into));
                 if h < 0.0 {
-                    self.rider_move(n * -h);
+                    self.rider_move(scale3(n, -h));
                 }
                 self.grounded = true;
-                if let Some(f) = flatten(self.heading, n) {
-                    self.heading = f;
-                }
                 return true;
             }
         }
-        self.rider_move(nh * (c.depth * 1.1));
-        if ground.is_none_or(|g| g.outward.dot(nh) < 0.9) {
-            let into = self.vel.dot(nh);
+        // Pushed out by (nh × 1.1) × the depth (`0x137BA8`–`0x137BE8`); the
+        // speed into it taken off (`vmulx`, `vsub`).
+        use crate::fpu::{dot3, scale3, sub3};
+        self.rider_move(scale3(scale3(nh, 1.1), c.depth));
+        if ground.is_none_or(|g| dot3(g.outward, nh) < 0.9) {
+            let into = dot3(nh, self.vel);
             if into < 0.0 {
-                self.vel -= nh * into;
+                self.vel = sub3(self.vel, scale3(nh, into));
             }
         }
         self.predict();
