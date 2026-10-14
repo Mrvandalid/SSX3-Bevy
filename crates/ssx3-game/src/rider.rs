@@ -49,6 +49,15 @@ pub struct Rider {
     pub flap_rest: [[Quat; 3]; 2],
 }
 
+/// A part's mesh at a level of detail (0 the highest, `…_H`; 1 `…_M`; 2
+/// `…_L`) and the rider's root: `rider_draw` (`0x122448`) draws the model
+/// at the level `rider_lod` gave it (`Rider+0x898`, `crate::in_view`).
+#[derive(Component, Clone, Copy)]
+pub struct RiderLevel {
+    pub level: u8,
+    pub root: Entity,
+}
+
 /// A part with bones of its own (a file id other than 0's): its joints,
 /// parented as its bones say (to a skeleton bone or one of its own).
 pub struct Accessory {
@@ -405,16 +414,18 @@ pub fn spawn_model(
     let rider = prefix.as_str();
 
     let mut parts = Vec::new();
+    let mut lower = Vec::new();
     let mut skeleton = None;
     // Part files by lower-case name: the outfit data spells them in lower case.
     let files: std::collections::HashMap<String, PathBuf> = std::fs::read_dir(char_dir.join("MDLPS2.BIG"))
         .map(|dir| dir.filter_map(|e| e.ok().map(|e| e.path())).map(|p| (p.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase(), p)).collect())
         .unwrap_or_default();
-    for model in fixed_parts(&files, &look)? {
+    for (model, levels) in fixed_parts(&files, &look)? {
         if skeleton.is_none() && model.file_id == 0 && !model.bones.is_empty() {
             skeleton = Some(model.bones.clone());
         }
         parts.push(model);
+        lower.push(levels);
     }
     let skeleton = skeleton.ok_or("no part carries the skeleton")?;
 
@@ -496,7 +507,12 @@ pub fn spawn_model(
     // Each slot's material and, blended, its failing pixels' (`RiderMaterial::failing`).
     let mut slot_materials: std::collections::HashMap<String, (Handle<RiderMaterial>, Option<Handle<RiderMaterial>>)> = Default::default();
     let textures = TextureFiles::load(&look.textures);
-    for model in &parts {
+    // Each part at the three levels of detail; a part with none of its own
+    // at a level keeps its highest there.
+    let leveled = parts.iter().zip(&lower).flat_map(|(model, [middle, low])| {
+        [(0u8, model), (1, middle.as_ref().unwrap_or(model)), (2, low.as_ref().unwrap_or(model))]
+    });
+    for (level, model) in leveled {
         for m in &model.meshes {
             let slot = model.materials.get(m.material).cloned().unwrap_or_default();
             let (material, failing) = slot_materials
@@ -530,11 +546,15 @@ pub fn spawn_model(
             // Every part sorts by the root bone (`crate::gs_sort`).
             let sort = crate::gs_sort::SortPoint::Rider(joints.first().copied().unwrap_or(root));
             // A blended part twice: its failing pixels drawn after it.
+            // Only the highest level shows until a race draws the rider
+            // (`crate::in_view`).
+            let shown = if level == 0 { Visibility::Inherited } else { Visibility::Hidden };
+            let level = RiderLevel { level, root };
             if let Some(failing) = failing {
-                let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone(), sort)).id();
+                let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone(), sort, level, shown)).id();
                 commands.entity(root).add_child(child);
             }
-            let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), skin, cull, sort)).id();
+            let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), skin, cull, sort, level, shown)).id();
             commands.entity(root).add_child(child);
         }
     }
@@ -1221,6 +1241,10 @@ pub fn board(
     Ok(out)
 }
 
+/// A part at its highest level of detail (with its shadow meshes) and its
+/// middle and lowest.
+type Leveled = (mpf::Model, [Option<mpf::Model>; 2]);
+
 /// The drawn parts (`look.parts`, each its picked model carrying its shadow
 /// meshes) with their blend lists fixed up as `model_finish` fixes them
 /// (`ssx3_formats::rider::blend`): the model's slots, every worn item's
@@ -1229,8 +1253,10 @@ pub fn board(
 /// the palette. A part the port loads in place of a cutscene part (the
 /// in-game head and hands, [`outfit`]) is a slot of its own at its id, its
 /// first model alone (its shadow meshes as [`Outfit::pick`] gives them,
-/// unmerged).
-fn fixed_parts(files: &std::collections::HashMap<String, PathBuf>, look: &Outfit) -> Result<Vec<mpf::Model>, String> {
+/// unmerged). Each with its middle and lowest levels of detail (`…_M`,
+/// `…_L`, fixed up alike; none for a substitute), which `rider_draw` draws
+/// by the rider's level ([`RiderLevel`]).
+fn fixed_parts(files: &std::collections::HashMap<String, PathBuf>, look: &Outfit) -> Result<Vec<Leveled>, String> {
     use ssx3_formats::rider::blend;
     let mut cache: std::collections::HashMap<&str, Vec<mpf::Model>> = Default::default();
     for name in look.slots.iter().map(|(f, _)| f).chain(&look.parts) {
@@ -1273,9 +1299,9 @@ fn fixed_parts(files: &std::collections::HashMap<String, PathBuf>, look: &Outfit
     for part in &look.parts {
         let Some(k) = slots.iter().position(|(f, _, _)| f == part) else { continue };
         let (_, substitute, _) = slots[k];
-        let [high, _, _, shadow] = &fix[k].levels;
+        let [high, middle, low, shadow] = &fix[k].levels;
         let Some(mut model) = high.clone() else {
-            out.extend(cache.get(part.as_str()).cloned().and_then(|m| look.pick(m)));
+            out.extend(cache.get(part.as_str()).cloned().and_then(|m| look.pick(m)).map(|m| (m, [None, None])));
             continue;
         };
         model.shadow = if substitute {
@@ -1283,7 +1309,7 @@ fn fixed_parts(files: &std::collections::HashMap<String, PathBuf>, look: &Outfit
         } else {
             shadow.as_ref().map(|s| s.shadow.clone()).unwrap_or_default()
         };
-        out.push(model);
+        out.push((model, [middle.clone(), low.clone()]));
     }
     Ok(out)
 }
@@ -1554,6 +1580,37 @@ mod tests {
     /// The blend lists' fix-up (`model_finish`): every list keeps its bones,
     /// and the weights the merge copies differ from the file's by at most
     /// the history's tolerances (0.10, 0.20, 0.20); some do change.
+    /// Each part's lower levels of detail (`…_M`, `…_L`) as fixed up: as
+    /// many skinned parts as the highest, their meshes over the same
+    /// height (within the highest grown by 15 cm) with weights on the same bones' files.
+    #[test]
+    fn the_lower_levels_cover_the_highest() {
+        let Some(dir) = char_dir() else { return };
+        let files: std::collections::HashMap<String, PathBuf> =
+            std::fs::read_dir(dir.join("MDLPS2.BIG")).unwrap().filter_map(|e| e.ok().map(|e| e.path())).map(|p| (p.file_name().unwrap().to_string_lossy().to_ascii_lowercase(), p)).collect();
+        let span = |m: &mpf::Model| {
+            let z = m.meshes.iter().flat_map(|m| &m.positions).map(|p| p[2]);
+            (z.clone().fold(f32::MAX, f32::min), z.fold(f32::MIN, f32::max))
+        };
+        let mut levels = 0;
+        for rider in ["mac", "zoe", "kaori", "psymon", "moby", "elise"] {
+            let (look, _) = outfit(&dir, rider, None).unwrap();
+            for (high, lower) in fixed_parts(&files, &look).unwrap() {
+                for m in lower.iter().flatten() {
+                    levels += 1;
+                    assert!(!m.meshes.is_empty(), "{rider} {}: no meshes", m.name);
+                    let (a, b) = (span(&high), span(m));
+                    assert!(b.0 > a.0 - 15.0 && b.1 < a.1 + 15.0 && b.0 < b.1, "{rider} {} {:?} against {} {:?}", m.name, b, high.name, a);
+                    for inf in m.meshes.iter().flat_map(|m| &m.influences).flatten() {
+                        assert!(inf.file_id == 0 || i16::from(inf.file_id) == high.file_id, "{rider} {}: bone of file {}", m.name, inf.file_id);
+                    }
+                }
+            }
+        }
+        assert!(levels > 0);
+        eprintln!("{levels} lower levels");
+    }
+
     #[test]
     fn the_fixup_merges_near_lists() {
         let Some(dir) = char_dir() else { return };
@@ -1564,7 +1621,7 @@ mod tests {
             let (look, _) = outfit(&dir, rider, None).unwrap();
             let fixed = fixed_parts(&files, &look).unwrap();
             assert_eq!(fixed.len(), look.parts.iter().filter(|p| files.contains_key(*p)).count());
-            for (name, model) in look.parts.iter().filter(|p| files.contains_key(*p)).zip(&fixed) {
+            for (name, (model, _)) in look.parts.iter().filter(|p| files.contains_key(*p)).zip(&fixed) {
                 let raw = look.pick(mpf::parse(&std::fs::read(&files[name]).unwrap()).unwrap()).unwrap();
                 for (a, b) in model.meshes.iter().flat_map(|m| &m.influences).zip(raw.meshes.iter().flat_map(|m| &m.influences)) {
                     lists += 1;

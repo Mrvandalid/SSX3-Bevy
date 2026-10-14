@@ -182,6 +182,9 @@ fn visible(ride: &crate::ride::Ride, alpha: f32, v: &View, occluders: &Occluders
         .collect()
 }
 
+/// A rider's part at a level of detail and its visibility.
+type LevelParts = (&'static crate::rider::RiderLevel, &'static mut Visibility);
+
 #[allow(clippy::too_many_arguments)]
 fn decide(
     ride: Option<Res<crate::ride::Ride>>,
@@ -193,6 +196,7 @@ fn decide(
     mut in_view: ResMut<InView>,
     mut models: Query<(&RacerIndex, &mut Visibility), Without<BoardOf>>,
     mut boards: Query<(&BoardOf, &mut Visibility)>,
+    mut levels: Query<LevelParts, (Without<RacerIndex>, Without<BoardOf>)>,
     riders: Query<(&RacerIndex, &crate::rider::Rider)>,
     globals: Query<&GlobalTransform>,
     curtains: Option<Res<Curtains>>,
@@ -286,5 +290,11 @@ fn decide(
     }
     for (of, mut visibility) in &mut boards {
         visibility.set_if_neq(shown(of.0));
+    }
+    // The model at the level `rider_draw` last drew it.
+    for (part, mut visibility) in &mut levels {
+        let Ok((index, _)) = riders.get(part.root) else { continue };
+        let lod = in_view.1.get(index.0).map_or(0, |d| d.lod);
+        visibility.set_if_neq(if part.level == lod { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
