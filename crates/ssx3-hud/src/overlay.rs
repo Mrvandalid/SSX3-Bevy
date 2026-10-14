@@ -589,6 +589,13 @@ pub struct Overlays {
     pub requests: Vec<Request>,
     /// The UI sounds played (`OVUISound`), since last taken.
     pub sounds: Vec<u32>,
+    /// The front-end sounds asked by number (`fe_sound`, `0x294CA0`: the
+    /// race screens' 14 as they set up or start), since last taken.
+    pub fe_sounds: Vec<u32>,
+    /// The PA's intro asked by the screens before a race and a trick
+    /// event (`pa_line_20c0`, `0x2A2EE8`: `cue_speech`'s command 0
+    /// without its song), since last taken.
+    pub pa_intro: u32,
     /// A frame count for the PDA's thermometer (the game object's `+0x1C`).
     pub ticks: u32,
     /// The stack operations a state's handlers asked for while it ran.
@@ -1119,12 +1126,13 @@ impl Overlays {
             Kind::PreTrick => self.pre_trick_setup(ctx, s),
             // `ov_rival_pre_setup` (`0x1FD2B0`): `68rival_pre` with thread 0
             // as the screen, `OV_darkblue` with its thread 0, the HUD
-            // hidden, `fe_sound(14)` (not played: the UI sounds).
+            // hidden, `fe_sound(14)`.
             Kind::RivalPre => {
                 if load(ctx, s, "68rival_pre", true) {
                     load(ctx, s, "OV_darkblue", false);
                 }
                 self.hide += 1;
+                self.fe_sounds.push(14);
             }
             Kind::Finish(_) if s.id == 0xD => self.trick_finish_setup(ctx, s),
             Kind::Finish(_) => self.finish_setup(ctx, s),
@@ -2155,6 +2163,17 @@ impl Overlays {
                 }
             }
         }
+        // Their starts end with `fe_sound(14)`: before a trick event
+        // (`0x1FC7B0`) and a Multiplayer one (`ov_mpfspre_start`), the
+        // standings (`0x1E7618`), the freestyle standings (`0x1E6510`) and a
+        // peak challenge's results (`0x1E8F18`).
+        // Before a trick event `pa_line_20c0` too (`0x1FC89C`).
+        if let Kind::PreTrick = s.kind {
+            self.pa_intro += 1;
+        }
+        if matches!(s.kind, Kind::PreTrick | Kind::MpFsPre | Kind::Standings(_) | Kind::FsStandings | Kind::PeakResults) {
+            self.fe_sounds.push(14);
+        }
     }
 
     /// The update (`+0x64`): `ov_update` (`0x20E948`) passes the input to
@@ -2350,6 +2369,9 @@ impl Overlays {
             }
         }
         set_raw(s, "topTime", &time_text(self.records.value(info.event_id, info.event_type, 0)));
+        self.fe_sounds.push(14);
+        // `pa_line_20c0` (`0x1FBBE8`).
+        self.pa_intro += 1;
     }
 
     /// Before a Multiplayer trick event (`ov_mpfspre_setup` `0x1FC8C0`):
@@ -2661,6 +2683,8 @@ impl Overlays {
             set_shown(s, "screendata", false);
             set_shown(s, "3D Ov", false);
         }
+        // `fe_sound(14)` whatever the panel, unlike 12's.
+        self.fe_sounds.push(14);
     }
 
     /// The finish (`ov_finish_setup`, `0x1E7BF8`): `finishov` from its thread
@@ -2701,6 +2725,8 @@ impl Overlays {
         if info.mode == 2 || info.player_out || (6..=8).contains(&info.event_type) {
             set_shown(s, "screendata", false);
             set_shown(s, "3D Ov", false);
+        } else {
+            self.fe_sounds.push(14);
         }
         let _ = ctx;
     }
@@ -2910,6 +2936,7 @@ impl Overlays {
             let value = self.records.value(event, ty, i);
             set_raw(s, &format!("time0{n}"), &if times { time_text(value) } else { value.to_string() });
         }
+        self.fe_sounds.push(14);
     }
 
     /// The overlays' draw (`uistack_draw`, `0x39E730`): the stack's drawn

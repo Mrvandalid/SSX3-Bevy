@@ -1110,6 +1110,15 @@ pub fn tick(
     }
     // The overlays' UI sounds (`OVUISound`).
     crate::audio::play_ui_sounds(&mut audio, &mixer, std::mem::take(&mut hud.flow.overlays.sounds));
+    // And the front-end sounds they ask by number (`fe_sound`).
+    crate::audio::play_fe_sounds(&mut audio, &mixer, std::mem::take(&mut hud.flow.overlays.fe_sounds));
+    // And the PA's intro they ask (`pa_line_20c0`: the speech's cue
+    // command 0, its checks there).
+    for _ in 0..std::mem::take(&mut hud.flow.overlays.pa_intro) {
+        if let Some(s) = speech.as_deref_mut() {
+            s.cue_commands.push((0, false));
+        }
+    }
     // The async loader's reads (the map's picture): a `|` file of the map's
     // bigfile, its first image uploaded under the id the loader gave it;
     // the ids given back dropped.
