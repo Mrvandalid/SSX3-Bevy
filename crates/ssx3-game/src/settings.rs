@@ -67,6 +67,41 @@ pub struct Settings {
     /// Those `--debug` (or `--bones`) turns on for this run, over
     /// [`Self::debug`]; the overlay, setting one, clears its flag.
     pub debug_flags: DebugView,
+    /// The settings overlay's own colour (`[overlay]`).
+    pub overlay: OverlayColour,
+}
+
+/// The settings overlay's panel colour, as HSL, and how opaque it is when
+/// see-through (`overlay::Shown::Clear`; the strip a little more).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayColour {
+    /// Degrees, 0-350 by 10.
+    pub hue: u16,
+    /// Percent, 0-100 by 5.
+    pub saturation: u8,
+    /// Percent, 0-50 by 1.
+    pub lightness: u8,
+    /// Percent, 30-100 by 5.
+    pub opacity: u8,
+}
+
+impl Default for OverlayColour {
+    /// The panel's dark blue (sRGB 0.03, 0.045, 0.08), 75% when see-through.
+    fn default() -> Self {
+        OverlayColour { hue: 220, saturation: 45, lightness: 6, opacity: 75 }
+    }
+}
+
+impl OverlayColour {
+    /// The panel's colour, with alpha `a`.
+    pub fn color(self, a: f32) -> bevy::color::Color {
+        bevy::color::Color::hsla(f32::from(self.hue), f32::from(self.saturation) / 100.0, f32::from(self.lightness) / 100.0, a)
+    }
+
+    /// Its see-through opacity, 0-1.
+    pub fn see_through(self) -> f32 {
+        f32::from(self.opacity) / 100.0
+    }
 }
 
 /// Where a run's settings come from.
@@ -160,6 +195,10 @@ impl Settings {
                     Some(t) => parse_display(t, &mut s.display, &mut warn),
                     None => warn.push("display: expected a table ([display])".into()),
                 },
+                "overlay" => match value.as_table() {
+                    Some(t) => parse_overlay(t, &mut s.overlay, &mut warn),
+                    None => warn.push("overlay: expected a table ([overlay])".into()),
+                },
                 "debug" => match value.as_table() {
                     Some(t) => parse_debug(t, &mut s.debug, &mut warn),
                     None => warn.push("debug: expected a table ([debug])".into()),
@@ -234,6 +273,13 @@ impl Settings {
              # The game's picture rate: one picture per 50 Hz frame.\n\
              authentic_rate = {}\n\
              \n\
+             # The settings overlay's colour (HSL: hue 0-359, saturation 0-100, lightness 0-50) and its see-through opacity (30-100).\n\
+             [overlay]\n\
+             hue = {}\n\
+             saturation = {}\n\
+             lightness = {}\n\
+             opacity = {}\n\
+             \n\
              # The port's debug drawings and readouts, none of them the game's: all off by default.\n\
              [debug]\n\
              {}",
@@ -246,6 +292,10 @@ impl Settings {
             d.fps_cap.unwrap_or(0),
             scale,
             d.authentic_rate,
+            self.overlay.hue,
+            self.overlay.saturation,
+            self.overlay.lightness,
+            self.overlay.opacity,
             Item::ALL.map(|i| format!("{} = {}\n", i.key(), self.debug.get(i))).concat(),
         )
     }
@@ -371,6 +421,26 @@ fn parse_display(t:&toml::Table, d: &mut Display, warn: &mut Vec<String>) {
         })();
         if let Err(e) = r {
             warn.push(format!("display.{key}: {e}; left at its default"));
+        }
+    }
+}
+
+fn parse_overlay(t: &toml::Table, o: &mut OverlayColour, warn: &mut Vec<String>) {
+    for (key, v) in t {
+        let r: Result<(), String> = (|| {
+            let n = int(v)?;
+            let within = |lo: u32, hi: u32| if (lo..=hi).contains(&n) { Ok(n) } else { Err(format!("{n}: {lo}-{hi}")) };
+            match key.as_str() {
+                "hue" => o.hue = within(0, 359)? as u16,
+                "saturation" => o.saturation = within(0, 100)? as u8,
+                "lightness" => o.lightness = within(0, 50)? as u8,
+                "opacity" => o.opacity = within(30, 100)? as u8,
+                _ => return Err("unknown key".into()),
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            warn.push(format!("overlay.{key}: {e}; left at its default"));
         }
     }
 }
@@ -519,6 +589,7 @@ fade = 1000
             flag_mods: ModSet::default(),
             debug: DebugView { race_line: true, fps: true, ..DebugView::default() },
             debug_flags: DebugView::default(),
+            overlay: OverlayColour { hue: 30, saturation: 60, lightness: 12, opacity: 55 },
         };
         let (back, w) = Settings::parse(&s.to_toml());
         assert!(w.is_empty(), "{w:?}");

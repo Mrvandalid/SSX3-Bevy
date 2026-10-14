@@ -58,6 +58,12 @@ pub enum Row {
     Cap,
     Scale,
     AuthenticRate,
+    /// The overlay's own colour (`Settings::overlay`): hue, saturation,
+    /// lightness, see-through opacity.
+    OverlayHue,
+    OverlaySaturation,
+    OverlayLightness,
+    OverlayOpacity,
     /// No mod at all: the game. The packs' column's first row.
     Original,
     /// A pack, or the mods in none, in the packs' column at a depth (0 a
@@ -78,7 +84,18 @@ impl Row {
     /// gives all three).
     pub fn of(tab: Tab) -> Vec<Row> {
         match tab {
-            Tab::Display => vec![Row::Window, Row::Size, Row::Vsync, Row::Cap, Row::Scale, Row::AuthenticRate],
+            Tab::Display => vec![
+                Row::Window,
+                Row::Size,
+                Row::Vsync,
+                Row::Cap,
+                Row::Scale,
+                Row::AuthenticRate,
+                Row::OverlayHue,
+                Row::OverlaySaturation,
+                Row::OverlayLightness,
+                Row::OverlayOpacity,
+            ],
             Tab::Mods => packs_column(Pack::members),
             Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
         }
@@ -461,6 +478,10 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             not_yet: None,
         },
         Row::AuthenticRate => plain("Authentic 50 Hz rate", on_off(d.authentic_rate), Some(d.authentic_rate), "One picture per 50 Hz frame, as the PAL game draws.", When::Live),
+        Row::OverlayHue => plain("Overlay colour: hue", format!("{} deg", s.overlay.hue), None, "This panel's colour, around the colour wheel.", When::Live),
+        Row::OverlaySaturation => plain("Overlay colour: saturation", format!("{}%", s.overlay.saturation), None, "How strong the panel's colour is: 0 is grey.", When::Live),
+        Row::OverlayLightness => plain("Overlay colour: lightness", format!("{}%", s.overlay.lightness), None, "How light the panel is: low keeps the text readable.", When::Live),
+        Row::OverlayOpacity => plain("Overlay see-through opacity", format!("{}%", s.overlay.opacity), None, "How opaque the panel is when see-through (F2): lower shows more of the picture.", When::Live),
         Row::Original => {
             let on = mods_on(s).is_faithful();
             let flags = !s.flag_mods.is_faithful();
@@ -551,7 +572,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
     }
     let d = s.effective();
     let step_or_on = if step == 0 { 1 } else { step };
-    let before = (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags);
+    let before = (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags, s.overlay);
     match row {
         Row::Window => {
             s.display.window = stepped(&WindowKind::ALL, d.window, step_or_on);
@@ -577,6 +598,12 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             s.display.authentic_rate = !d.authentic_rate;
             s.overrides.authentic_rate = None;
         }
+        // A press (0) steps on, as Right does; the ranges hold at their
+        // ends but the hue, which wraps.
+        Row::OverlayHue => s.overlay.hue = (i32::from(s.overlay.hue) + 10 * step_or_on).rem_euclid(360) as u16,
+        Row::OverlaySaturation => s.overlay.saturation = (i32::from(s.overlay.saturation) + 5 * step_or_on).clamp(0, 100) as u8,
+        Row::OverlayLightness => s.overlay.lightness = (i32::from(s.overlay.lightness) + step_or_on).clamp(0, 50) as u8,
+        Row::OverlayOpacity => s.overlay.opacity = (i32::from(s.overlay.opacity) + 5 * step_or_on).clamp(30, 100) as u8,
         Row::Original => s.mods.clear(),
         Row::Group(g, _) => {
             // All on goes off; off or partly on goes all on.
@@ -612,7 +639,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             s.debug_flags.set(i, false);
         }
     }
-    (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags) != before
+    (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags, s.overlay) != before
 }
 
 #[cfg(test)]

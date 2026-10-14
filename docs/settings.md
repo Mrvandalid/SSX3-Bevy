@@ -47,6 +47,12 @@ fps_cap = 0              # pictures a second at most; 0 = no cap
 render_scale = 1.0       # 1.0 = the window's resolution, 0.25-4.0, or "authentic"
 authentic_rate = false   # one picture per 50 Hz frame, as the game draws
 
+[overlay]                # the settings overlay's own colour (HSL) and see-through opacity
+hue = 220
+saturation = 45
+lightness = 6
+opacity = 75
+
 [debug]                  # the port's own drawings and readouts: all off by default
 race_line = false        # the race line, red
 ai_lines = false         # the AI's lines, yellow
@@ -67,6 +73,7 @@ frame_graph = false      # the last 240 frames' times
 | `display.fps_cap` | 0 (none) or 10–1000 (also `"none"`) | 0 | `--fps-cap N\|none` | live |
 | `display.render_scale` | 0.25–4.0, `"native"` (1.0) or `"authentic"` | 1.0 | `--render-scale` | live ([below](#the-render-scale)) |
 | `display.authentic_rate` | `true`, `false` | `false` | `--authentic-rate on\|off` | live |
+| `overlay.hue`, `.saturation`, `.lightness`, `.opacity` | 0–359°; 0–100%; 0–50%; 30–100% (the overlay's rows step 10°, 5%, 1%, 5%) | 220, 45, 6, 75 (the panel's dark blue) | none | live: the panel is its own preview |
 | `debug.*` | `true`, `false` | `false` (all) | `--debug race-line,splines,…\|all` (joins the file's; `--bones` is `bones`) | live |
 
 - **Bad entries:** an unknown key, a value of the wrong type or out of range, or an unknown mod name is warned about on stderr (`warning: settings <path>: …`) and left at its default; a file that isn't TOML is warned about and read as the defaults. Nothing in the file stops the game from starting.
@@ -97,6 +104,8 @@ The mouse works too: a click on a tab, a row (as Cross; on the Mods tab it picks
 **While it's open** the keyboard, the mouse and the pads are its alone: the game sees nothing pressed (the keyboard's and the mouse's `ButtonInput`, every `Gamepad`'s buttons and sticks), and a key or button still held as it closes stays hidden until let go, so the press that closes it never reaches the game. A race underneath takes the game's own pause, as Start would (`hud.rs`, `pause`: the pause menu opens and the sound pauses), wherever the game allows a pause; where it doesn't (the countdown, a cinematic that can't be paused, the results) and in the front end, the game runs on without input, and its pause comes as soon as it may. Closing the overlay ends the pause it took the way the player would, by the pause menu's Back (Triangle; `hud.rs`, `pause`, presses it each tick until the menu, done with its transition in, takes it), so the menu, the game-state word and the sound end as the game's do; a pause the player took before opening the overlay stays. A `--trace` replay isn't paused (the replay is the trace's), only its keys held; nor is a race under `--overlay`'s overlay, open from the start for pictures of it over the game.
 
 **Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate. All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
+
+**The overlay's colour** is a setting (`[overlay]`, `settings::OverlayColour`): hue, saturation and lightness, and the opacity the see-through look uses (the strip takes 10% more), as the Display tab's last four rows, applied to the panel each frame so it shows the change as it's made. Rows rather than bevy_immediate's colour picker (Bevy's feathers widgets: a colour plane and sliders), which is mouse-only and needs features the port doesn't build.
 
 **Looks** (`overlay::Shown`): F2, or R3 on a pad, cycles how the overlay is drawn, so the picture behind it can be watched while a setting changes: *solid* (the panel over a dimmed picture, as it opens), *see-through* (no dimming, the panel's ground 75% opaque) and *minimised* (a strip at the bottom with the tab, the focused setting and its value, which the keys still move and change). The look lasts for the run; a script's key is `look` (`SSX3_OVERLAY_KEYS`).
 

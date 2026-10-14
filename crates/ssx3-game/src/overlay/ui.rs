@@ -28,12 +28,6 @@ const DIM: Color = Color::srgba(0.0, 0.0, 0.0, 0.5);
 /// Opaque: the race doesn't show through the panel. (At 0.97 it did,
 /// faintly: before the overlay had a picture of its own, the dim was
 /// drawn again each frame over the last and the panel sat on black.)
-const PANEL: Color = Color::srgb(0.03, 0.045, 0.08);
-/// The panel's ground when see-through (`Shown::Clear`): enough to read
-/// the muted text over sunlit snow.
-const PANEL_CLEAR: Color = Color::srgba(0.03, 0.045, 0.08, 0.75);
-/// The strip's (`Shown::Mini`), a smaller block over the picture.
-const STRIP: Color = Color::srgba(0.03, 0.045, 0.08, 0.85);
 const EDGE: Color = Color::srgba(0.35, 0.6, 0.95, 0.8);
 /// A column without the focus: its edge, and its picked row.
 const EDGE_DIM: Color = Color::srgba(0.35, 0.6, 0.95, 0.22);
@@ -117,6 +111,11 @@ pub fn build(
     let mut clicks = Vec::new();
     let mut shown = Vec::new();
     let look = overlay.look;
+    // The panel's ground (`Settings::overlay`): opaque when solid, its
+    // see-through opacity otherwise; the strip a little more opaque.
+    let colour = settings.overlay;
+    let panel = colour.color(if look == Shown::Solid { 1.0 } else { colour.see_through() });
+    let strip_ground = colour.color((colour.see_through() + 0.1).min(1.0));
     // The focused setting, for the strip (`Shown::Mini`).
     let focused: Option<View> = if mods_tab { col_views[nav.focus].get(nav.pick[nav.focus]).map(|(_, v)| v.clone()) } else { views.get(picked).map(|(_, v)| v.clone()) };
     let mut root = ctx.build_immediate_root("ssx3-settings-overlay");
@@ -141,7 +140,7 @@ pub fn build(
         })
         .add(|ui| {
             if look == Shown::Mini {
-                strip(ui, tab, focused.as_ref());
+                strip(ui, tab, focused.as_ref(), strip_ground);
                 return;
             }
             // Keyed by the tab's shape: the mods tab's columns take the
@@ -162,10 +161,11 @@ pub fn build(
                             overflow: Overflow::clip(),
                             ..default()
                         },
-                        BackgroundColor(if look == Shown::Solid { PANEL } else { PANEL_CLEAR }),
                         BorderColor::all(EDGE),
                     )
                 })
+                // The colour each frame: the settings' rows change it live.
+                .background_color(panel)
                 .add(|ui| {
                     header(ui, &mut clicks);
                     tabs(ui, tab, &mut clicks);
@@ -631,7 +631,7 @@ pub fn one_click(mut click: On<Pointer<bevy::picking::events::Click>>, tracked: 
 
 /// The overlay minimised (`Shown::Mini`): a strip at the bottom with the tab,
 /// the focused setting and its value; the keys still move and change it.
-fn strip(ui: &mut Imm<CapsUi>, tab: Tab, focused: Option<&View>) {
+fn strip(ui: &mut Imm<CapsUi>, tab: Tab, focused: Option<&View>, ground: Color) {
     ui.ch_id("strip")
         .on_spawn_insert(|| {
             (
@@ -645,10 +645,10 @@ fn strip(ui: &mut Imm<CapsUi>, tab: Tab, focused: Option<&View>) {
                     max_width: vw(94.0),
                     ..default()
                 },
-                BackgroundColor(STRIP),
                 BorderColor::all(EDGE),
             )
         })
+        .background_color(ground)
         .add(|ui| {
             let line = match focused {
                 Some(v) if v.value.is_empty() => format!("{}  |  {}", tab.title(), v.label),
