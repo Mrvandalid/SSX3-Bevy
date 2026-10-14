@@ -80,9 +80,13 @@ fn attach_tint(mut commands: Commands, cameras: Query<Entity, (With<Camera3d>, W
     }
 }
 
-fn update_tint(tint: Res<CameraTint>, mut cameras: Query<(&mut ScreenTint, Has<crate::views::SecondView>)>) {
+/// Each view's values as `vfx_view_settings_apply` takes them: through the
+/// getters `0x2EE898`–`0x2EEA78`, which give (1, 1, 1, 0, 0, 0), no tint,
+/// while a cinematic's cue list holds an interval (gp+0xA88).
+fn update_tint(tint: Res<CameraTint>, ride: Option<Res<crate::ride::Ride>>, mut cameras: Query<(&mut ScreenTint, Has<crate::views::SecondView>)>) {
+    let cued = ride.is_some_and(|r| r.cine.nis.snow_off);
     for (mut screen, second) in &mut cameras {
-        screen.0 = Tint::new(tint.0[usize::from(second)].values);
+        screen.0 = Tint::new(if cued { [1.0, 1.0, 1.0, 0.0, 0.0, 0.0] } else { tint.0[usize::from(second)].values });
     }
 }
 
