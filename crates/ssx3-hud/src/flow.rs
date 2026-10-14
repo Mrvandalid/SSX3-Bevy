@@ -73,6 +73,11 @@ pub enum Event {
     /// view slot its camera doesn't use, radius 45,000 (gp−0x5170; the
     /// view on, `zones_view_set`).
     StreamArrival,
+    /// State 13's phase 1 (World Circuit's retry, the riders set up): the
+    /// stream asked for the player's start point (`rider_start_point`) in
+    /// the view slot its camera doesn't use, radius 45,000 (gp−0x5178;
+    /// `zones_view_set`).
+    StreamStart,
     /// State 11's phase 1: the relocation over (`+0x1C8` cleared) and the
     /// event loaded (`section_load_event(…, event, 7)`: activated).
     LoadEvent,
@@ -166,6 +171,12 @@ pub struct Status {
     /// location (`zones_view_radius_all`) at least 20,000 (gp−0x516C), and
     /// the view's camera controller idle.
     pub arrival_in: bool,
+    /// The retry's view ([`Event::StreamStart`]) streamed in: its loaded
+    /// radius over every loaded location at least 20,000 (gp−0x5174).
+    pub start_view_in: bool,
+    /// The event's handler's `+0x98` (the heats on): the retry's intro
+    /// is the riders' and the gate's (3) with it, else the gate's (2).
+    pub heats_flag: bool,
     /// A replay plays (the GameModule's `Replay` in state 1–9).
     pub replay: bool,
 }
@@ -321,6 +332,9 @@ pub struct Flow {
     pub watching: bool,
     /// A replay plays, as the race's status last said ([`Status::replay`]).
     replay: bool,
+    /// The handler's `+0x98`, as the race's status last said
+    /// ([`Status::heats_flag`]).
+    heats_flag: bool,
     /// The loading text (the GameModule's `+0x94`), which the states want
     /// by their bits ([`crate::loadtext`]).
     pub loadtext: crate::loadtext::LoadText,
@@ -353,6 +367,10 @@ pub struct States {
     wait: bool,
 }
 
+/// World Circuit's retry waits at least this many ticks for a race
+/// (`gamestate_retry_tick`'s 0x78).
+const RETRY_WAIT: i32 = 120;
+
 /// State 14's `+0x18` when it goes nowhere.
 const NO_EVENT: i32 = 23;
 
@@ -376,7 +394,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new(), watching: false, replay: false, loadtext: Default::default() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new(), watching: false, replay: false, heats_flag: false, loadtext: Default::default() }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
@@ -569,6 +587,7 @@ impl Flow {
     /// `0x234E18` and its tick) queues and readies the intro first.
     pub fn tick_with(&mut self, ctx: &Ctx, input: &ui::Input, start: bool, race: &Status, nis: &mut dyn Cinematics) {
         self.replay = race.replay;
+        self.heats_flag = race.heats_flag;
         if self.state == 0 {
             self.load_start(race, nis);
         }
@@ -939,12 +958,34 @@ impl Flow {
                 nis.stop(0);
                 self.open_results();
             }
-            // `gamestate_retry_enter` (`0x235978`): the race reset; Quick
-            // Play goes straight to phase 3.
+            // `gamestate_retry_enter` (`0x235978`): the mission stopped,
+            // the handler set up again and the race reset; the time and
+            // points challenges (kinds 5, 6) and the other modes than World
+            // Circuit go straight to phase 3. World Circuit's (the AI count
+            // and characters written again and the riders placed, which the
+            // port's reset does): for a race (`+0x18` set) the gondola's
+            // flight on channel 1 (`nis_queue_transport(1, 0)`), then
+            // channel 0 stopped, the intro queued (3 with the handler's
+            // `+0x98`, else 2) and readied, the loading text's bit 3;
+            // phase 0, its ticks 0.
             13 => {
                 self.events.push(Event::MissionAbort);
                 self.events.push(Event::Reset);
-                self.phase = 3;
+                let info = &self.overlays.info;
+                if matches!(info.kind, 5 | 6) || info.mode != 0 {
+                    self.phase = 3;
+                } else {
+                    self.wait = info.kind == 0;
+                    if self.wait {
+                        nis.queue_transport(true, false);
+                    }
+                    nis.stop(0);
+                    nis.queue_intro(if self.heats_flag { 3 } else { 2 });
+                    nis.prepare(0);
+                    self.loadtext.show(3);
+                    self.phase = 0;
+                    self.timer = 0;
+                }
             }
             // `gamestate_transport_enter` (`0x236128`): the mission stopped,
             // the riders' PreRace phase, the player's
@@ -1057,6 +1098,9 @@ impl Flow {
             }
             // `0x236D78`: every overlay closed.
             7 => self.overlays.close_all(),
+            // `gamestate_retry_leave` (`0x235DF8`): the loading text's bit
+            // 3 cleared.
+            13 => self.loadtext.hide(3),
             _ => {}
         }
     }
@@ -1149,9 +1193,36 @@ impl Flow {
                     self.request = Some((self.next, self.next_param));
                 }
             }
-            // `gamestate_retry_tick` (`0x235BA0`), phase 3: state 1 with
-            // parameter 3.
-            13 if self.phase == 3 => self.request = Some((1, 3)),
+            // `gamestate_retry_tick` (`0x235BA0`), counting its ticks: phase
+            // 0 once the riders are made (`0x12ABD0`; the port's reset made
+            // them), phase 1 once they are set up (`riders_ready`): the AI
+            // on and the stream asked for the player's start
+            // ([`Event::StreamStart`]); phase 2, for a race, waits until
+            // that view is in to 20,000, 120 ticks have passed, channel 0
+            // isn't loading (`0x278F00`), nothing waits on its start
+            // transition (`0x278FC0`) and view 0's camera is idle (the
+            // port's always is), then the gondola on past its flight
+            // (`nis_transport_arrive`); phase 3: state 1 with parameter 3.
+            13 => {
+                self.timer += 1;
+                match self.phase {
+                    0 => self.phase = 1,
+                    1 => {
+                        self.events.push(Event::StreamStart);
+                        self.phase = 2;
+                    }
+                    2 => {
+                        if self.wait {
+                            if !race.start_view_in || self.timer < RETRY_WAIT || nis.load_state(0) == 1 || nis.waiting() {
+                                return;
+                            }
+                            nis.transport_arrive();
+                        }
+                        self.phase = 3;
+                    }
+                    _ => self.request = Some((1, 3)),
+                }
+            }
             14 => self.transport_tick(nis),
             // `gamestate_teleport_tick` (`0x236070`): state 1, parameter 0.
             15 => self.request = Some((1, 0)),
@@ -1722,6 +1793,41 @@ mod tests {
             assert_eq!(f.overlays.after, after, "choice {choice}");
             assert_eq!((f.overlays.showing(0x17), f.overlays.showing(0x18)), (dialog == Some(0x17), dialog == Some(0x18)), "choice {choice}");
         }
+    }
+
+    /// World Circuit's retry of a race (`gamestate_retry_enter`, its
+    /// tick): the gondola's flight and the intro queued, the loading text's
+    /// bit 3, the stream asked for the start, then the wait for that view
+    /// and 120 ticks before the gondola goes on and state 1 is asked for.
+    #[test]
+    fn world_circuits_retry_waits_for_its_view_and_the_flight() {
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, kind: 0, event_type: 0, event_id: 0, ..info() };
+        let mut nis = Flights::default();
+        f.heats_flag = true;
+        f.set_state(13, 0, true, &Status::default(), &mut nis);
+        assert_eq!(f.state, 13);
+        assert_eq!(nis.queued, Some(true));
+        assert!(f.events.contains(&Event::Reset));
+        assert_eq!(f.loadtext.wanted & 8, 8);
+        let mut ticks = 0;
+        let streamed = Status { start_view_in: true, ..Status::default() };
+        while f.state == 13 && ticks < 300 {
+            let race = if ticks < 50 { Status::default() } else { streamed };
+            f.step(&race, &mut nis);
+            ticks += 1;
+        }
+        assert!(f.events.contains(&Event::StreamStart));
+        assert_eq!(f.state, 1);
+        assert!(!nis.flying, "the gondola on past its flight");
+        assert!(ticks > RETRY_WAIT as usize, "{ticks}");
+        assert_eq!(f.loadtext.wanted & 8, 0);
+        // Quick Play's goes straight to phase 3.
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 1, kind: 0, ..info() };
+        let mut nis = Flights::default();
+        f.set_state(13, 0, true, &Status::default(), &mut nis);
+        assert_eq!((f.phase, nis.queued), (3, None));
     }
 
     #[test]

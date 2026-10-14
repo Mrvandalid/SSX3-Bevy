@@ -784,7 +784,7 @@ pub fn tick(
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_ride::race::Control::Ai(_)));
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, ..Default::default() };
+    let status = ssx3_hud::flow::Status { started: ride.last.started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), ..Default::default() };
     let status = match stream.as_deref_mut() {
         Some(s) => change_status(s, status),
         None => status,
@@ -1265,7 +1265,7 @@ pub fn tick(
             }
             // The event change's others (`in_place`); none without a ride
             // to change.
-            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart => {}
+            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart => {}
             // The transport's calls on the music (`music_set_next_event`,
             // `music_game_event(20, 1)`), made in its next tick.
             ssx3_hud::flow::Event::MusicNextEvent(event) => {
@@ -1735,13 +1735,15 @@ fn change_status(stream: &mut crate::stream::WorldStream, status: ssx3_hud::flow
     let s = &mut stream.streaming;
     let relocating = s.sections.relocating;
     let event_in = s.sections.event_in(s.sections.event);
-    let arrival_in = relocating && s.cache.views[ARRIVAL_VIEW].on && s.cache.view_radius_all(ARRIVAL_VIEW).is_some_and(|r| r >= ARRIVAL_STREAMED);
-    ssx3_hud::flow::Status { relocating, event_in, arrival_in, ..status }
+    let view_in = s.cache.views[ARRIVAL_VIEW].on && s.cache.view_radius_all(ARRIVAL_VIEW).is_some_and(|r| r >= ARRIVAL_STREAMED);
+    let arrival_in = relocating && view_in;
+    ssx3_hud::flow::Status { relocating, event_in, arrival_in, start_view_in: view_in, ..status }
 }
 
 /// The view slot state 11 streams the arrival in (`(+0xB0 == 0)` of the
 /// player's camera: the other one), its radius (gp−0x5170) and how far
-/// round it must be in (gp−0x516C).
+/// round it must be in (gp−0x516C); state 13's retry likewise (gp−0x5178,
+/// gp−0x5174: the same values).
 const ARRIVAL_VIEW: usize = 1;
 const ARRIVAL_RADIUS: f32 = 45_000.0;
 const ARRIVAL_STREAMED: f32 = 20_000.0;
@@ -1826,6 +1828,15 @@ fn in_place(
         // State 11's phase 0: the arrival's view at the player's spawn
         // point (`rider_spawn_point`, its position once placed).
         Event::StreamArrival => {
+            let at = ride.race.racers.first().map_or(Vec3::ZERO, |r| r.board.pos);
+            let cache = &mut stream.streaming.cache;
+            cache.views[ARRIVAL_VIEW].on = true;
+            cache.view_set(ARRIVAL_VIEW, ARRIVAL_RADIUS, at);
+            true
+        }
+        // State 13's phase 1: the view at the player's start point
+        // (`rider_start_point`: its slot's, where the reset put it).
+        Event::StreamStart => {
             let at = ride.race.racers.first().map_or(Vec3::ZERO, |r| r.board.pos);
             let cache = &mut stream.streaming.cache;
             cache.views[ARRIVAL_VIEW].on = true;
