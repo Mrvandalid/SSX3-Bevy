@@ -1783,10 +1783,23 @@ impl Tricks {
     /// and its anim, with their draws in that place among the tick's; the
     /// step after the contacts takes the result.
     pub fn touchdown(&mut self, board: &mut Board, events: &Events, rand: &mut crate::rand::Rand) {
+        self.touchdown_land(board, events, rand);
+        self.touchdown_walls(board, events, rand);
+    }
+
+    /// [`Tricks::touchdown`]'s landing: its tricks and crash checks, which
+    /// `air_touchdown` runs before the body meets the walls
+    /// ([`Board::air_touchdown`]).
+    pub fn touchdown_land(&mut self, board: &mut Board, events: &Events, rand: &mut crate::rand::Rand) {
         // A rail caught in the state step landed there ([`Tricks::catch_landing`]).
         if let Some(into) = events.landed.filter(|_| !std::mem::take(&mut self.caught_landed)) {
             self.touched_down = Some(self.land(board, into, events.landing_puff, events.crouching, rand));
         }
+    }
+
+    /// [`Tricks::touchdown`] after the walls: the post-step's crashes
+    /// ([`Tricks::post_crash`]).
+    pub fn touchdown_walls(&mut self, board: &mut Board, events: &Events, rand: &mut crate::rand::Rand) {
         let landed = self.touched_down.take();
         self.touched_down = self.post_crash(board, events, landed, rand);
         self.post_checked = true;

@@ -16,7 +16,7 @@
 //! end, and ollies off it. A crash (`crate::crash`) takes the board over
 //! until the rider is up again: the game's tumble physics (mode 2).
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use glam::{Mat3, Quat, Vec3, Vec4};
 
@@ -76,34 +76,6 @@ pub fn pad_field(v: f32) -> f32 {
     crate::fpu::pad_field(v)
 }
 
-
-/// `air_orient` (`0x121AA0`) on a frame (its up and forward): the target is
-/// the shortest rotation that brings the up onto `n`, then, given a
-/// direction, the turn about `n` that brings the forward onto it; the
-/// frame turns toward it, as one rotation, by min(`cap`, `f` × its angle)
-/// × `dt`. The new (up, forward).
-fn turn_frame(up: Vec3, heading: Vec3, n: Vec3, dir: Option<Vec3>, f: f32, cap: f32, dt: f32) -> (Vec3, Vec3) {
-    let frame = |fwd: Vec3, up: Vec3| {
-        let fwd = (fwd - up * fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
-        Quat::from_mat3(&glam::Mat3::from_cols(fwd.cross(up), fwd, up))
-    };
-    let now = frame(heading, up);
-    let mut target = Quat::from_rotation_arc(up, n) * now;
-    if let Some(d) = dir {
-        let fwd = target * Vec3::Y;
-        let (fp, dp) = (fwd - n * fwd.dot(n), d - n * d.dot(n));
-        if fp.length() > 1e-6 && dp.length() > 1e-6 {
-            target = Quat::from_axis_angle(n, crate::fpu::atan2(fp.cross(dp).dot(n), fp.dot(dp))) * target;
-        }
-    }
-    let (axis, angle) = (target * now.inverse()).to_axis_angle();
-    let (axis, angle) = if angle > PI { (-axis, TAU - angle) } else { (axis, angle) };
-    if angle < 1e-5 {
-        return (up, heading);
-    }
-    let q = Quat::from_axis_angle(axis, (f * angle).min(cap) * dt);
-    ((q * up).normalize(), (q * heading).normalize())
-}
 
 /// The direction of a (lean, crouch) pair as `state_fall` takes it:
 /// atan(crouch / lean) turned into the quadrant, ±π/2 along the crouch,
@@ -794,6 +766,10 @@ pub struct Board {
     pub before_physics: (Vec3, Vec3, Vec3, Option<(Vec3, Vec3, u16)>),
     /// The air's post-step is due ([`Board::air_post_step`]).
     pub air_post: bool,
+    /// The touchdown left the air state this post-step (`air_touchdown`
+    /// moves state 5 on to 0xD, `0x139D70`), so a crash it begins leaves
+    /// 0xD, which has no exit, not the air's again.
+    pub air_exited: bool,
     /// The board flying off on its own, from an Uber crash or crash 0x168
     /// until the rider is placed again ([`LostBoard`]).
     pub lost_board: Option<LostBoard>,
@@ -1563,6 +1539,7 @@ impl Board {
             predicted: None,
             before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
             air_post: false,
+            air_exited: false,
             tumble_post: None,
             puffs: Vec::new(),
             lost_board: None,
@@ -1730,15 +1707,16 @@ impl Board {
     }
 
     /// The tumble's turn toward the landing (`phys_tumble_air`, `0x137750`):
-    /// [`Board::air_orient`] onto its normal and direction, at most 6.63
-    /// rad/s, whatever the surface.
-    fn tumble_orient(&mut self, dt: f32) {
+    /// `air_orient` on the root ([`Board::air_orient_root`]) onto the
+    /// predictor's normal and direction (`+0x10`, `+0x20`), at most the
+    /// time scale × 6.63 rad/s (`mul.s`), whatever the surface.
+    fn tumble_orient(&mut self) {
         let p = &self.predictor;
         if !matches!(p.status, 1 | 3) {
             return;
         }
         let (n, d) = (p.normal, p.dir);
-        self.air_orient(n, Some(d), self.landing_fraction(), 6.632_251_7, dt);
+        self.air_orient_root(n, d, self.landing_fraction(), crate::fpu::mul(self.time_scale, 6.632_251_7));
     }
 
     /// The share of the turn left a second (`ride_air_step`, `0x139B14`):
@@ -1748,15 +1726,6 @@ impl Board {
     fn landing_fraction(&self) -> f32 {
         let left = crate::fpu::fsub(self.predictor.time, self.predictor.now);
         if 0.016_666_668 <= left { crate::fpu::fdiv(self.time_scale, left) } else { crate::fpu::mul(self.time_scale, 59.999_996) }
-    }
-
-    /// `air_orient` (`0x121AA0`): the frame's target is the shortest
-    /// rotation that brings its up onto `n`, then, given a direction, the
-    /// turn about `n` that brings its forward onto it; the frame turns
-    /// toward that target, as one rotation, by min(`cap`, `f` × its angle)
-    /// × `dt`.
-    fn air_orient(&mut self, n: Vec3, dir: Option<Vec3>, f: f32, cap: f32, dt: f32) {
-        (self.normal, self.heading) = turn_frame(self.normal, self.heading, n, dir, f, cap, dt);
     }
 
     /// `rider_wall_turn_check` (`0x114DB8`): with a landing predicted, the
@@ -2316,7 +2285,13 @@ impl Board {
         let d_inv = conj(q_d);
         let keep = crate::anim::Root { offset: scale3(quat_rotate(d_inv, t_d), -1.0), rot: Quat::from_vec4(d_inv) };
         self.posed_at += pos - self.pos;
+        // `rider_crash` sets the root (`+0x110`) itself, not by
+        // `rider_move`: the sphere tree stays where the pose put it.
+        if let Some(tree) = self.tree_now() {
+            self.tree = Some(tree);
+        }
         self.pos = pos;
+        self.tree_at = pos;
         // H and S both hold the stance flag's half turn of the roots
         // (`anim_pose_once` plays the crash anim as the controller has it),
         // so D turns the frame round with the flag as the port's heading
@@ -2354,7 +2329,8 @@ impl Board {
         }
         // `rider_crash` first leaves the state (`0x11FEC8(rider, 0xD)`):
         // from the air's, its rotation into the frame (`state_air_exit`).
-        if self.physics_mode() == crate::camera::Mode::Air && !self.falling && !self.crouch_air {
+        // (Not again after the touchdown's own exit: state 0xD has none.)
+        if self.physics_mode() == crate::camera::Mode::Air && !self.falling && !self.crouch_air && !self.air_exited {
             self.air_exit();
         }
         // Across a rail (grind stance 3, 4) the root turns back a quarter
@@ -2474,6 +2450,20 @@ impl Board {
     /// (`air_body_collide`, the air's response even when just down). A rail
     /// in reach is caught in the next state step ([`Board::state_catch`]).
     pub fn air_post_step(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, ev: &mut Events) {
+        if self.air_touchdown(world, t, ev) {
+            self.air_post_walls(world, t, dt, ev);
+        }
+    }
+
+    /// The air's post-step up to the touchdown ([`Board::air_post_step`]):
+    /// the tumble's or the rail's post-step, or the touchdown; whether the
+    /// air's post-step goes on to the body's walls
+    /// ([`Board::air_post_walls`]). The touchdown's tricks (its crash
+    /// checks, `rider_crash` among them) come between, as `air_touchdown`
+    /// runs them before `rider_bounds` and `air_body_collide`
+    /// (`0x13A530`, `0x13A724`, `0x13A744`).
+    pub fn air_touchdown(&mut self, world: &CollisionWorld, t: &Tuning, ev: &mut Events) -> bool {
+        self.air_exited = false;
         if let Some(dt) = self.tumble_post.take() {
             self.tumble_post_step(world, t, dt);
             // `tumble_ground_post`, `tumble_air_post`: `rider_bounds` after
@@ -2485,9 +2475,16 @@ impl Board {
             self.mark_bounds();
         }
         if !std::mem::take(&mut self.air_post) {
-            return;
+            return false;
         }
         self.land(world, ev);
+        true
+    }
+
+    /// The air's post-step after the touchdown and its tricks
+    /// ([`Board::air_touchdown`]): `rider_bounds`, the body's walls, and a
+    /// board down as the step's end leaves it.
+    pub fn air_post_walls(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, ev: &mut Events) {
         // `air_touchdown`: `rider_bounds` after the touchdown, before the
         // body's collision.
         self.mark_bounds();
@@ -3286,17 +3283,22 @@ impl Board {
         } else {
             // The flight (`phys_tumble_air`): the landing searched on and
             // turned toward, as a jump's; the body's turn slows by 1.5/s.
-            // The air's normal is the rider's frame, as it went up.
+            // The port's air normal is the rider's frame (the game's
+            // `+0x370` keeps the touchdown's; nothing compared reads it).
             self.normal = self.up;
-            crash.spin *= 1.0 - 1.5 * dt;
             // The place and velocity the predictor's flight's
             // (`air_predictor_step`).
             let (start, moved) = (self.pos, self.vel);
             let (place, vel) = self.predictor.step(dt, world, t, start, moved);
             self.vel = vel;
             self.sync_prediction();
-            self.tumble_orient(dt);
             self.pos = place;
+            self.tumble_orient();
+            // The spin × (1 − dt × 1.5) (`mul.s`, `sub.s`), then
+            // `rider_sync_frame`.
+            crash.spin = crate::fpu::mul(crash.spin, crate::fpu::fsub(1.0, crate::fpu::mul(dt, 1.5)));
+            self.sync_frame(self.frame_quat());
+            self.normal = self.up;
         }
         // The body against the world comes in the post-step, after the
         // tick's pose (`tumble_post`).
@@ -4573,6 +4575,7 @@ impl Board {
         // (Not the wobble's, state 3, nor the fall's or the crouch's.)
         if !self.falling && !self.crouch_air && self.wobble.is_none() {
             self.air_exit();
+            self.air_exited = true;
         }
         // On a patch whose flags have bit 1 it's no landing but a fall back
         // to the path (`rider_reset_to_path(…, 1)`).
@@ -5881,8 +5884,14 @@ impl Board {
                     }
                     // `rider_hit_wall`'s wall count; in the air the hit
                     // starts the landing's search again (`predictor_start`).
-                    self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
-                    self.last_wall = n;
+                    // Tumbling (a crash the touchdown just began) it only
+                    // marks the hit for the crash state.
+                    if self.crash.is_some() {
+                        self.record_tumble_hit();
+                    } else {
+                        self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
+                        self.last_wall = n;
+                    }
                     if air && !self.grounded {
                         self.predictor = Predictor::start(self.pos, self.vel);
                         self.sync_prediction();

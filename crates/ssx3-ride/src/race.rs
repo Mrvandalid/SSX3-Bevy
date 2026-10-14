@@ -1228,13 +1228,21 @@ impl Race {
                 r.board.lost_board_collide(world, &mut self.rand);
                 note(&mut self.draws, tick, k, "lost board", before, self.rand);
             }
-            r.board.air_post_step(world, &self.tuning, dt, &mut events);
-            r.board.ground_post_step(world, &self.tuning, &mut events);
-            // The touchdown's tricks, before the contacts (their draws among
-            // the tick's in the game's order).
+            // The touchdown's tricks, before the walls and the contacts
+            // (their draws among the tick's in the game's order: a crash's
+            // move before the body's collision, `air_touchdown`).
             let before = self.rand;
+            let touched = r.board.air_touchdown(world, &self.tuning, &mut events);
+            if touched {
+                r.tricks.touchdown_land(&mut r.board, &events, &mut self.rand);
+                r.board.air_post_walls(world, &self.tuning, dt, &mut events);
+            }
+            r.board.ground_post_step(world, &self.tuning, &mut events);
             post_ollies(&mut ev, k, &mut r.board);
-            r.tricks.touchdown(&mut r.board, &events, &mut self.rand);
+            if !touched {
+                r.tricks.touchdown_land(&mut r.board, &events, &mut self.rand);
+            }
+            r.tricks.touchdown_walls(&mut r.board, &events, &mut self.rand);
             note(&mut self.draws, tick, k, "touchdown", before, self.rand);
             // `air_touchdown`: the tricks named, then its landing's post
             // at its end on the clean way (a crash's way leaves before it).
