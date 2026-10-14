@@ -33,7 +33,7 @@ pub struct LoadScreenPlugin;
 
 impl Plugin for LoadScreenPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Hints>().add_systems(OnEnter(AppState::Loading), enter).add_systems(Update, run.run_if(resource_exists::<Loading>));
+        app.init_resource::<Hints>().add_systems(OnEnter(AppState::Loading), enter).add_systems(Update, (run, loading_bank, overlay_sound).chain().run_if(resource_exists::<Loading>));
     }
 }
 
@@ -83,6 +83,11 @@ pub struct Loading {
     /// The indicator's image and sprite.
     sprite: Option<Entity>,
     lag: f32,
+    /// The overlay music's sound asked for (`music_overlay_sound`, as the
+    /// screen enters) or stopped (`music_overlay_sound_stop`, as it
+    /// leaves), and its voice (the sound object's `+0x62A8`).
+    sound: Option<bool>,
+    voice: Option<crate::audio::Voice>,
 }
 
 impl Loading {
@@ -102,6 +107,8 @@ impl Loading {
             camera: None,
             sprite: None,
             lag: 0.0,
+            sound: None,
+            voice: None,
         }
     }
 
@@ -307,6 +314,32 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
     loading.ui = Some(ui);
 }
 
+/// The loading screens' bank (`sound_load_loading_bank` `0x28F428`, from
+/// `sound_construct`: `data/audio/LoadingScreen.bnk` into bank 13 at boot,
+/// kept for the session; the port's banks are made anew with each race
+/// and front end, so it is loaded again when it's wanted and missing).
+const LOADING_BANK: u8 = 13;
+
+fn loading_bank(args: Res<crate::Args>, loading: Option<Res<Loading>>, mut sounds: ResMut<crate::audio::Sounds>) {
+    if loading.is_none_or(|l| l.sound != Some(true)) || args.screenshot.is_some() || sounds.has_bank(LOADING_BANK) {
+        return;
+    }
+    let path = extracted(&args).join("DATA/AUDIO/AUDIO.BIG/data/audio/LoadingScreen.bnk");
+    if !sounds.load_bank(LOADING_BANK, &path) {
+        info!("sound: no LoadingScreen.bnk (run `ssx3-extract audio`)");
+    }
+}
+
+/// `music_overlay_sound` (`0x28F490`, from `gameloadscreen_enter` and
+/// `feload_enter`): bank 13's sound 0 unplaced at volume 127 in the
+/// music's category (`sound_mix_scalar(1)`), its voice kept.
+fn overlay_sound(loading: Option<ResMut<Loading>>, mut audio: crate::audio::Audio, mixer: Res<crate::audio::Mixer>) {
+    let Some(mut loading) = loading else { return };
+    if loading.sound.take() == Some(true) {
+        loading.voice = audio.play_unplaced(LOADING_BANK, 0, &mixer, ssx3_audio::mix::cat::MUSIC, 0, 127, 1.0);
+    }
+}
+
 /// A frame of `main_loop` while a loading mode is current: the switch, the
 /// mode's ticks, its draw.
 #[allow(clippy::too_many_arguments)]
@@ -361,14 +394,20 @@ fn run(
             next_state.set(target);
         }
         // cGameLoadScreen's or FELoad's enter (`0x233138`, `0x2337A0`): the
-        // GameModule or the FEModule the next mode (the overlay music's
-        // sound isn't ported).
+        // GameModule or the FEModule the next mode, the overlay music's
+        // sound started.
         (Step::Swap, Mode::Pre { .. }) => {
             loading.mode = Mode::Screen;
             loading.next = true;
+            loading.sound = Some(true);
         }
-        // The module enters: the loading modes taken down.
+        // The module enters: the loading modes taken down, the overlay
+        // music's sound stopped over 1 s (`gameloadscreen_leave`
+        // `0x2331C0`, `feload_leave` `0x233808`).
         (Step::Swap, Mode::Screen) => {
+            if let Some(v) = loading.voice.take() {
+                v.stop_over(1.0);
+            }
             commands.remove_resource::<ModeHeld>();
             commands.remove_resource::<ModeLoad>();
             commands.remove_resource::<Loading>();
