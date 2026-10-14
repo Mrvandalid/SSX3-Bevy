@@ -798,6 +798,12 @@ impl Scripts {
         self.runtimes.values_mut().flat_map(|rt| std::mem::take(&mut rt.cam_shakes)).collect()
     }
 
+    /// The lightning strikes the scripts asked since the last call
+    /// (native 92).
+    pub fn take_lightnings(&mut self) -> u32 {
+        self.runtimes.values_mut().map(|rt| std::mem::take(&mut rt.lightnings)).sum()
+    }
+
     /// What the scripts did to riders since the last call (native 27).
     pub fn take_effects(&mut self) -> Vec<(usize, ssx3_script::world::RiderEffect)> {
         self.runtimes.values_mut().flat_map(|rt| std::mem::take(&mut rt.rider_effects)).collect()

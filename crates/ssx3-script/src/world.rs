@@ -1248,6 +1248,8 @@ pub struct Runtime {
     /// player's index and the distance, for its camera's row 0
     /// (`cam_shake_ask`).
     pub cam_shakes: Vec<(usize, f32)>,
+    /// The lightning strikes asked since the last take (native 92).
+    pub lightnings: u32,
     /// Whether the rider touching is a player (its interface's `+0x44`).
     toucher_player: bool,
     /// The rider whose touch is being handled (the manager's first word,
@@ -1475,6 +1477,7 @@ impl Runtime {
             riders: Vec::new(),
             players: Vec::new(),
             cam_shakes: Vec::new(),
+            lightnings: 0,
             toucher_player: false,
             toucher: None,
             touch: Touch::default(),
@@ -3086,6 +3089,15 @@ impl Host for Runtime {
                     } else if let Some(k) = self.toucher.filter(|_| self.toucher_player) {
                         self.cam_shakes.push((k, 0.0));
                     }
+                }
+            }
+            // A lightning strike (`native_lightning` `0x305388`; its one
+            // argument read and unused): for a touching rider whose
+            // interface answers `+0x44` (a player's), `lightning_start(0)`
+            // (`0x390A18`, which acts only while lightning is on).
+            92 => {
+                if self.toucher.is_some() && self.toucher_player {
+                    self.lightnings += 1;
                 }
             }
             // Whether the instance's animation passed a frame on its last

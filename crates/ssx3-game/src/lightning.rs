@@ -76,7 +76,7 @@ pub struct LightningFlash(Option<Flash>);
 /// then the audio frame's thunder (`0x390A48` → `sound_thunder`: bank 8
 /// slot 16, mix 5, no place; the last one stopped first).
 #[allow(clippy::too_many_arguments)]
-fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, scripts: Option<ResMut<crate::world::WorldScripts>>) {
     let Some(painters) = painters else { return };
     let places = view_places(&ride, &cameras, &args);
     if places[0].is_none() {
@@ -88,6 +88,12 @@ fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: 
     }
     if let Some(ride) = &ride {
         replay_step(s, &ride.race);
+    }
+    // The scripts' strikes this tick (native 92, in the riders' touches,
+    // before the lightning's tick): `lightning_start(0)`, the thunder at
+    // once.
+    for _ in 0..scripts.map_or(0, |mut w| w.scripts.take_lightnings()) {
+        s.lightning.start(0.0);
     }
     // gp+0x153C is one global that `vfx_view_settings_apply` writes for
     // each view drawn in turn (`vfx_man_tick` `0x2F07C0`), so with two views
