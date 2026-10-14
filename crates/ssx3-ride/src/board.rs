@@ -36,8 +36,6 @@ pub struct Tuning {
     pub air_drag: f32,
     /// No speed past this, anywhere (cm/s); the speed cap in the air.
     pub speed_cap: f32,
-    /// Spin rate in the air from the stick alone (rad/s).
-    pub spin_rate: f32,
     /// How far below the end of an air step a landing still finds the
     /// ground (cm).
     pub stick: f32,
@@ -60,7 +58,6 @@ impl Default for Tuning {
             air_drag: 0.2,
             speed_cap: 3333.3335,
             // The stick alone doesn't spin the board in the air; spins come with tricks.
-            spin_rate: 0.0,
             stick: 3.0,
             land_min_nz: 0.35,
             body_radius: 35.0,
@@ -1005,24 +1002,27 @@ impl Predictor {
     /// time backed off by the hit's share of the stretch and its velocity
     /// between the two ends.
     fn search(&mut self, world: &CollisionWorld, t: &Tuning) {
+        // In the game's arithmetic, op by op (`0x113200`–`0x1135B0`).
+        use crate::fpu::{add3, dot3, fadd, fdiv, fsub, mul, scale3, sub3, vrsqrt};
         let (start, v_start) = (self.pos, self.vel);
-        let dir0 = v_start.normalize_or_zero();
-        let budget = 270_000.0 / t.speed_cap;
+        let dir0 = scale3(v_start, vrsqrt(dot3(v_start, v_start)));
+        let budget = fdiv(270_000.0, t.speed_cap);
         let mut steps = 0.0;
         loop {
-            steps += 1.0;
-            self.time += 1.0 / 60.0;
             let z = self.pos.z;
+            self.time = fadd(self.time, 0.016_666_668);
+            steps = fadd(steps, 1.0);
             let speed = flight_substep(&mut self.pos, &mut self.vel, t);
             if z <= self.pos.z {
                 self.apex = self.time;
             }
-            if steps > budget || dir0.dot(self.vel) < speed * 0.99 {
+            if budget < steps || dot3(dir0, self.vel) < mul(speed, 0.99) {
                 break;
             }
         }
-        let d = (self.pos - start) * 0.02;
-        let (from, to) = (self.pos + d, start - d);
+        let d = scale3(sub3(self.pos, start), 0.02);
+        let (from, to) = (add3(self.pos, d), sub3(start, d));
+        let seg = sub3(to, from);
         let len = from.distance(to);
         if len <= 0.0 {
             return;
@@ -1048,16 +1048,30 @@ impl Predictor {
         }
         // A patch gives the query one hit, the first of its triangles met
         // in grid order once the skipped ones are out (`world_query_pick`
-        // with no cache, `patch_segment_hit`).
-        hits.retain(|h| way.dot(h.outward) <= 0.8);
-        world.one_hit_a_patch(&mut hits);
-        if let Some(hit) = hits.into_iter().min_by(|a, b| b.t.total_cmp(&a.t).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri)))) {
+        // with no cache, `patch_segment_hit`), each triangle as
+        // `segquery_triangle` meets it (`0x32DF98`): the fraction, point
+        // and stored normal in the game's arithmetic, and its own inside
+        // test (the port's ray finds the candidates).
+        let mut met: Vec<(f32, Hit)> = Vec::with_capacity(hits.len());
+        for h in hits {
+            match world.segquery_patch(h.tri, from, seg) {
+                Some((f, point, n)) => met.push((f, Hit { point, normal: n, face_normal: n, outward: n, ..h })),
+                None if world.patch_cell(&h).is_none() => met.push((h.t / len, h)),
+                None => {}
+            }
+        }
+        met.retain(|(_, h)| way.dot(h.outward) <= 0.8);
+        let mut kept: Vec<Hit> = met.iter().map(|(_, h)| *h).collect();
+        world.one_hit_a_patch(&mut kept);
+        met.retain(|(_, h)| kept.iter().any(|k| k.tri == h.tri && k.copy == h.copy));
+        // `world_query_pick` (`0x336318`): the fraction nearest the
+        // query's value, 1.
+        if let Some((f, hit)) = world.pick_nearest(met, |(f, _)| *f, |(_, h)| h.tri, 1.0) {
             let normal = hit.outward;
-            if d.dot(normal) < 0.0 {
-                let f = hit.t / len;
+            if dot3(d, normal) < 0.0 {
                 self.point = hit.point;
-                self.time -= steps * f / 60.0;
-                self.dir = v_start * f + self.vel * (1.0 - f);
+                self.time = fsub(self.time, mul(steps, mul(f, 0.016_666_668)));
+                self.dir = add3(scale3(v_start, f), scale3(self.vel, fsub(1.0, f)));
                 (self.status, self.normal, self.surface) = if again { (3, Vec3::Z, 0xD) } else { (1, normal, world.tris[hit.tri as usize].surface) };
                 self.flags = if again { 0xFFFF } else { world.patch_flags(hit.tri) };
                 self.patch = if again { None } else { world.patch_cell(&hit) };
@@ -1079,18 +1093,18 @@ impl Predictor {
                 self.status = 2;
             }
         } else {
-            if self.status == 1 && self.time - self.now < -0.2 {
+            if self.status == 1 && crate::fpu::fsub(self.time, self.now) < -0.2 {
                 self.restart(pos, vel);
             }
             if matches!(self.status, 0 | 2) {
                 let s = self.status;
                 self.search(world, t);
-                while self.status == s && self.time < self.now + dt {
+                while self.status == s && self.time < crate::fpu::fadd(self.now, dt) {
                     self.search(world, t);
                 }
             }
         }
-        self.now += dt;
+        self.now = crate::fpu::fadd(self.now, dt);
     }
 
     /// The time to the landing, or to how far the search has got
@@ -1586,16 +1600,22 @@ impl Board {
     /// normal's z under 0.3) or the flight left a stall's arc, and never
     /// while spinning (the adjustment past 5°); then the forward also turns
     /// onto the landing's direction (or its reverse, whichever is nearer).
-    fn orient_to_landing(&mut self, dt: f32) {
+    fn orient_to_landing(&mut self) {
         let p = &self.predictor;
         if !matches!(p.status, 1 | 3) || p.surface == 0x12 || p.flags == 0xFFFF || p.flags & 8 == 0 {
             return;
         }
         let (n, d) = (p.normal, p.dir);
-        let dir = (!self.air_spinning && (n.z < 0.3 || self.from_arc)).then(|| if d.dot(self.heading) < 0.0 { -d } else { d });
+        // The direction's test (`0x139BE4`) sums the VU0's lanes.
+        let dir = if !self.air_spinning && (n.z < 0.3 || self.from_arc) {
+            if crate::fpu::dot3(d, self.heading) < 0.0 { crate::fpu::scale3(d, -1.0) } else { d }
+        } else {
+            Vec3::ZERO
+        };
         // `air_orient` turns the root quaternion +0x120, independently
-        // of the drawn-up copy that `ride_air_step` left in +0x370.
-        (self.up, self.heading) = turn_frame(self.up, self.heading, n, dir, self.landing_fraction(), 1.396_263_6, dt);
+        // of the drawn-up copy that `ride_air_step` left in +0x370, at
+        // most 1.3962636 rad/s × the time scale (`gp−0x71C8`).
+        self.air_orient_root(n, dir, self.landing_fraction(), crate::fpu::mul(self.time_scale, 1.396_263_6));
     }
 
     /// The tumble's turn toward the landing (`phys_tumble_air`, `0x137750`):
@@ -1610,11 +1630,13 @@ impl Board {
         self.air_orient(n, Some(d), self.landing_fraction(), 6.632_251_7, dt);
     }
 
-    /// The share of the turn left a second: 1 / the time to the landing, 60
-    /// once less than a tick is left (or it's past).
+    /// The share of the turn left a second (`ride_air_step`, `0x139B14`):
+    /// the time scale over the time to the landing (`div.s`), or the time
+    /// scale × 59.999996 (`gp−0x71CC`) once less than 0.016666668 is left
+    /// (or it's past).
     fn landing_fraction(&self) -> f32 {
-        let left = self.predictor.time_left();
-        if left >= 1.0 / 60.0 { 1.0 / left } else { 60.0 }
+        let left = crate::fpu::fsub(self.predictor.time, self.predictor.now);
+        if 0.016_666_668 <= left { crate::fpu::fdiv(self.time_scale, left) } else { crate::fpu::mul(self.time_scale, 59.999_996) }
     }
 
     /// `air_orient` (`0x121AA0`): the frame's target is the shortest
@@ -2501,14 +2523,52 @@ impl Board {
     /// cross), w = ((r.w q.w − r.x q.x) − r.y q.y) − r.z q.z; then
     /// `rider_sync_frame`.
     pub fn rider_rotate(&mut self, angle: f32, axis: Vec3) {
-        use crate::fpu::{add, mul, sub};
+        use crate::fpu::mul;
         let (s, c) = crate::fpu::sincos(mul(angle, 0.5));
         let r = Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c);
+        let q = crate::fpu::quat_mul(r, Vec4::from(self.frame_quat()));
+        self.sync_frame(Quat::from_vec4(q));
+    }
+
+    /// `air_orient` (`0x121AA0`) on the root's rotation (`+0x120`), op by
+    /// op: the up taken from the rotation as the EE sums it (2(zx + wy),
+    /// 2(zy − wx), 1 − 2(x² + y²)), the target the rotation turned by
+    /// `quat_rotate_between` from that up onto `n`; given a direction (not
+    /// the zero vector), the target turned about `n` by −atan2 of the
+    /// direction in its frame (x over y), so its forward points along it.
+    /// The turn left is target ⊗ q̄: its angle 2(π/2 − asin |w|) (w held
+    /// within ±1), its axis the vector over sin(angle/2), flipped for a
+    /// negative w; under 0.00001 rad the X axis. The root turns by
+    /// min(`cap`, angle × `f`) × 0.016666668 about it (r ⊗ q), and
+    /// `rider_sync_frame`.
+    fn air_orient_root(&mut self, n: Vec3, dir: Vec3, f: f32, cap: f32) {
+        use crate::fpu::{asin, atan2, fadd, fsub, mul, quat_mul, quat_rotate_between, quat_unrotate, scale3, sin, sincos, vrecip};
+        use std::f32::consts::FRAC_PI_2;
         let q = Vec4::from(self.frame_quat());
-        let cross = crate::fpu::cross3(r.truncate(), q.truncate());
-        let lane = |k: usize| add(add(mul(r[k], q.w), mul(q[k], r.w)), cross[k]);
-        let w = sub(sub(sub(mul(r.w, q.w), mul(r.x, q.x)), mul(r.y, q.y)), mul(r.z, q.z));
-        self.sync_frame(Quat::from_xyzw(lane(0), lane(1), lane(2), w));
+        let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+        let sq = fadd(mul(x, x), mul(y, y));
+        let a = fsub(mul(z, y), mul(w, x));
+        let b = fadd(mul(z, x), mul(w, y));
+        let up = Vec3::new(fadd(b, b), fadd(a, a), fsub(1.0, fadd(sq, sq)));
+        let mut target = quat_rotate_between(q, up, n);
+        if dir != Vec3::ZERO {
+            let l = quat_unrotate(target, dir);
+            let (s, c) = sincos(mul(-atan2(l.x, l.y), 0.5));
+            target = quat_mul(Vec4::new(mul(s, n.x), mul(s, n.y), mul(s, n.z), c), target);
+        }
+        let d = quat_mul(target, Vec4::new(-x, -y, -z, w));
+        let (angle, half) = if 0.0 < d.w {
+            let t = fsub(FRAC_PI_2, asin(d.w.min(1.0)));
+            (fadd(t, t), 0.5)
+        } else {
+            let t = fsub(FRAC_PI_2, asin(-d.w.max(-1.0)));
+            (fadd(t, t), -0.5)
+        };
+        let axis = if 0.000_01 <= angle { scale3(d.truncate(), vrecip(sin(mul(angle, half)))) } else { Vec3::X };
+        let step = mul(cap.min(mul(angle, f)), 0.016_666_668);
+        let (s, c) = sincos(mul(step, 0.5));
+        let r = quat_mul(Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c), q);
+        self.sync_frame(Quat::from_vec4(r));
     }
 
     /// `rider_sync_frame` (`0x11E098`): the rotation normalised (a
@@ -2607,7 +2667,7 @@ impl Board {
                 // `0x1216E0`), without reading the pad again.
                 self.air_time = crate::fpu::add(self.air_time, dt);
                 self.ground_time = 0.0;
-                self.air_physics(world, t, dt, 0.0);
+                self.air_physics(world, t, dt);
                 let speed = self.vel.length();
                 if speed > t.speed_cap {
                     self.vel *= t.speed_cap / speed;
@@ -3752,7 +3812,7 @@ impl Board {
                 ev.respawn = true;
                 return ev;
             }
-            self.air_physics(world, t, dt, steer);
+            self.air_physics(world, t, dt);
         }
         // The turn round plays on, once, on the snow (riding or crouching),
         // at the controller's rate it started at.
@@ -3781,15 +3841,11 @@ impl Board {
 
     /// Air physics after the state and checks (`ride_air_step`, `0x139A70`).
     /// Callers advance time and smooth aims; this does not run state input.
-    fn air_physics(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32, steer: f32) {
+    fn air_physics(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32) {
         // Copy the previous pose's drawn up +0x180 into normal +0x370;
         // keep the physics frame separate and clear ground velocity.
         self.normal = self.model_rot.map_or(self.up, |q| q * Vec3::Z);
         self.ground_vel = Vec3::ZERO;
-        if let Some(h) = flatten(self.heading, self.up) {
-            self.heading = h;
-        }
-        self.heading = Quat::from_rotation_z(-steer * t.spin_rate * dt) * self.heading;
         // `air_substep`: position uses the old velocity; weaker gravity
         // rising, horizontal drag, then predictor search and orientation.
         let start = self.pos;
@@ -3797,7 +3853,9 @@ impl Board {
         flight_velocity(&mut self.vel, t, dt);
         self.predictor.step(dt, world, t, start, moved);
         self.sync_prediction();
-        self.orient_to_landing(dt);
+        self.orient_to_landing();
+        // `rider_sync_frame` again at the step's end (`0x139C64`).
+        self.sync_frame(self.frame_quat());
         // `air_substep`'s place (`vmulx`, `vadd`), rounded toward zero.
         self.pos = crate::fpu::add3(start, crate::fpu::scale3(moved, dt));
         // Touchdown and body walls run after this tick's pose.
@@ -5604,8 +5662,9 @@ mod tests {
         b.step(&Input::default(), &w, &Tuning::default(), DT);
         assert!(!b.grounded);
         assert_eq!(b.normal, drawn * Vec3::Z);
-        assert_eq!(b.up, Vec3::Z);
-        assert_eq!(b.heading, Vec3::X);
+        // The frame only renormalised (`rider_sync_frame`), not turned.
+        assert!(b.up.abs_diff_eq(Vec3::Z, 1e-6), "{}", b.up);
+        assert!(b.heading.abs_diff_eq(Vec3::X, 1e-6), "{}", b.heading);
     }
 
     /// A speed boost (a pad's, `Rider+0x2E8`) pushes on flat snow with no

@@ -193,6 +193,46 @@ pub fn dot3(a: glam::Vec3, b: glam::Vec3) -> f32 {
     add(add(p.x, p.y), p.z)
 }
 
+/// r ⊗ q as the VU0 multiplies quaternions (`rider_rotate`,
+/// `quat_rotate_between`, `air_orient`): xyz = (r q.w + q r.w) + r × q
+/// (`vmulaw`, `vmaddaw`, then `vmaddw` of the `vopmula`/`vopmsub` cross),
+/// w = ((r.w q.w − r.x q.x) − r.y q.y) − r.z q.z (`vsubax`, `vmsubay`,
+/// `vmsubz` of the lanes' products).
+pub fn quat_mul(r: glam::Vec4, q: glam::Vec4) -> glam::Vec4 {
+    let c = cross3(r.truncate(), q.truncate());
+    let lane = |k: usize| add(add(mul(r[k], q.w), mul(q[k], r.w)), c[k]);
+    let w = sub(sub(sub(mul(r.w, q.w), mul(r.x, q.x)), mul(r.y, q.y)), mul(r.z, q.z));
+    glam::Vec4::new(lane(0), lane(1), lane(2), w)
+}
+
+/// `v` turned by q's inverse as `air_orient` takes it (`0x121BC0`): with
+/// c = q × v and e = q × c, ((v − c q.w) − c q.w) + e + e, lane by lane in
+/// the VU0's accumulator.
+pub fn quat_unrotate(q: glam::Vec4, v: glam::Vec3) -> glam::Vec3 {
+    let c = cross3(q.truncate(), v);
+    let e = cross3(q.truncate(), c);
+    let m = scale3(c, q.w);
+    add3(add3(sub3(sub3(v, m), m), e), e)
+}
+
+/// `quat_rotate_between` (`0x31B5F8`): q turned after by the shortest
+/// rotation taking `a` onto `b`. The axis a × b over its length (`vsqrt`,
+/// `vdiv`; none when the length is 0), the sine the length held to 0.99999
+/// (gp−0x2ED8), the angle its asin, or π − it when a · b < 0; then
+/// (axis × sin(angle/2), cos(angle/2)) ⊗ q ([`sincos`], [`quat_mul`]).
+pub fn quat_rotate_between(q: glam::Vec4, a: glam::Vec3, b: glam::Vec3) -> glam::Vec4 {
+    let c = cross3(a, b);
+    let len = sqrt(dot3(c, c));
+    if len == 0.0 {
+        return q;
+    }
+    let axis = scale3(c, vrecip(len));
+    let s = if 0.999_99 < len { 0.999_99 } else { len };
+    let angle = if dot3(a, b) < 0.0 { fsub(std::f32::consts::PI, asin(s)) } else { asin(s) };
+    let (sn, cs) = sincos(mul(angle, 0.5));
+    quat_mul(glam::Vec4::new(mul(sn, axis.x), mul(sn, axis.y), mul(sn, axis.z), cs), q)
+}
+
 /// An unsigned word as a float (rounded toward zero).
 pub fn from_u32(v: u32) -> f32 {
     chop(f64::from(v))

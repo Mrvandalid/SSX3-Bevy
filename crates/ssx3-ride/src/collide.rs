@@ -1002,6 +1002,54 @@ impl CollisionWorld {
         Some((patch.id, u, v, Hit { t: hit.t, point, normal, face_normal: normal, outward, tri: hit.tri, copy: hit.copy }))
     }
 
+    /// A patch triangle's corners in the order `patch_segment_hit`
+    /// (`0x32B1A8`) hands them on: the far one's (r+1, c+1), (r+1, c),
+    /// (r, c+1), the near one's (r, c+1), (r+1, c), (r, c). `None` for any
+    /// other triangle.
+    fn patch_corners(&self, tri: u32) -> Option<[Vec3; 3]> {
+        self.patch_index(tri)?;
+        let [a, b, c] = self.corners(tri);
+        Some([b, c, a])
+    }
+
+    /// A patch triangle's normal as `patch_segment_hit` makes it on first
+    /// use (`0x32B34C`, `0x32B4E8`): (p0 − p1) × (p1 − p2) by `vopmula`/
+    /// `vopmsub`, times `vrsqrt` of its squared length; `None` where that
+    /// reciprocal passes 10 (a normal under 0.1 long, which the scan passes
+    /// over).
+    pub fn patch_normal(&self, tri: u32) -> Option<Vec3> {
+        use crate::fpu::{cross3, dot3, scale3, sub3, vrsqrt};
+        let [p0, p1, p2] = self.patch_corners(tri)?;
+        let n = cross3(sub3(p0, p1), sub3(p1, p2));
+        let q = vrsqrt(dot3(n, n));
+        (q <= 10.0).then(|| scale3(n, q))
+    }
+
+    /// A segment query's test of a patch triangle (`segquery_triangle`,
+    /// `0x32DF98`), in the VU0's and FPU's arithmetic: from `start` along
+    /// `seg` (the query's end − start), d · n at least 10⁻¹⁰ either way, the
+    /// fraction ((p0 − start) · n) / (d · n) (`div.s`) within [0, 1], the
+    /// point start + d × it, inside the triangle by VU0's test
+    /// ([`inside_triangle`]). The fraction, the point and the stored
+    /// normal ([`Self::patch_normal`]); `None` for a miss or another
+    /// triangle.
+    pub fn segquery_patch(&self, tri: u32, start: Vec3, seg: Vec3) -> Option<(f32, Vec3, Vec3)> {
+        use crate::fpu::{add3, dot3, fdiv, scale3, sub3};
+        let [p0, p1, p2] = self.patch_corners(tri)?;
+        let n = self.patch_normal(tri)?;
+        let dn = dot3(seg, n);
+        if dn.abs() < 1e-10 {
+            return None;
+        }
+        let t = fdiv(dot3(sub3(p0, start), n), dn);
+        #[allow(clippy::manual_range_contains)]
+        if t < 0.0 || 1.0 < t {
+            return None;
+        }
+        let point = add3(start, scale3(seg, t));
+        inside_triangle(p0, p1, p2, point).then_some((t, point, n))
+    }
+
     /// The first hit of a ray, on the curved patch ([`Self::on_surface`]).
     pub fn raycast_surface(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<Hit> {
         self.raycast(origin, dir, max_t).map(|h| self.on_surface(&h, origin, dir))
@@ -1270,6 +1318,30 @@ impl CollisionWorld {
         };
         Some(Contact::new(point, normal, radius - dist, i))
     }
+}
+
+/// Whether `p` lies in the triangle (a, b, c) as VU0's program at 0x6E0
+/// (`0x32B170`) tests it: with e1 = b − a, e2 = c − a, n = e1 × e2 and
+/// m = n × e2, the determinant e1 · m beyond ±10⁻¹⁰ (`clipw`), then
+/// s = ((p − a) · m) / det and t = (n · ((p − a) × e1)) / det (`div Q`,
+/// `mulq`), each dot summed (x + y) + z; inside when neither s nor t is
+/// negative (the sign flag, which a −0 sets), and s − 1 and (s − 1) + t
+/// are. All rounded toward zero.
+fn inside_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> bool {
+    use crate::fpu::{add, cross3, dot3, mul, sub, sub3, vrecip};
+    let (e1, e2, e7) = (sub3(b, a), sub3(c, a), sub3(p, a));
+    let n = cross3(e1, e2);
+    let r = cross3(e7, e1);
+    let m = cross3(n, e2);
+    let det = dot3(e1, m);
+    if det.abs() <= 1e-10 {
+        return false;
+    }
+    let q = vrecip(det);
+    let s = mul(dot3(e7, m), q);
+    let t = mul(dot3(n, r), q);
+    let s1 = sub(s, 1.0);
+    !s.is_sign_negative() && !t.is_sign_negative() && s1.is_sign_negative() && add(s1, t).is_sign_negative()
 }
 
 /// Möller–Trumbore, two-sided: `(t, u, v)` with the hit at `a + u·(b − a) + v·(c − a)`.
@@ -1620,11 +1692,14 @@ pub const PATCH_CELLS: usize = 9;
 fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
     b.patches.push((b.positions.len() as u32, p.clone()));
     let n = PATCH_CELLS;
+    // `grid_build` (`0x3276C8`): VU0's program at 0 (`vu0_call16`) takes
+    // each row of v's weights, then each of u's, from the table it was sent
+    // with (`0x43C8B8`, [`GRID_WEIGHTS`]), rows of v outermost.
     let mut positions = Vec::with_capacity((n + 1) * (n + 1));
-    for j in 0..=n {
-        for i in 0..=n {
-            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
-            positions.push(Vec3::from(p.eval(u, v)));
+    for wv in GRID_WEIGHTS {
+        let rows = patch_rows(p, wv);
+        for wu in GRID_WEIGHTS {
+            positions.push(patch_combine(&rows, wu));
         }
     }
     let row = n as u32 + 1;
@@ -1648,28 +1723,56 @@ fn add_patch(b: &mut Builder, p: &Patch, location: u8) {
 /// Returns the point, ∂/∂u and ∂/∂v.
 fn patch_vu(p: &Patch, u: f32, v: f32) -> (Vec3, Vec3, Vec3) {
     use crate::fpu::{add, mul};
-    let c = |i: usize, j: usize| Vec3::from(p.coeffs[4 * i + j]);
-    let lanes = |f: &dyn Fn(usize) -> f32| Vec3::new(f(0), f(1), f(2));
-    // `vmulax`, `vmadday`, `vmaddaz`, `vmaddw`: (c[i][3] w₀ + c[i][2] w₁) + …
-    let rows = |w: [f32; 4]| {
-        [3, 2, 1, 0].map(|i| {
-            lanes(&|k| {
-                let mut acc = mul(c(i, 3)[k], w[0]);
-                acc = add(acc, mul(c(i, 2)[k], w[1]));
-                acc = add(acc, mul(c(i, 1)[k], w[2]));
-                add(acc, mul(c(i, 0)[k], w[3]))
-            })
-        })
-    };
-    // `vmul`, then `vadday.x`, `vmaddaz.x` and `vmaddw.x` by 1.
-    let combine = |r: &[Vec3; 4], w: [f32; 4]| lanes(&|k| add(add(add(mul(w[0], r[0][k]), mul(w[1], r[1][k])), mul(w[2], r[2][k])), mul(w[3], r[3][k])));
     let (u2, v2) = (mul(u, u), mul(v, v));
     let (u3, v3) = (mul(u, u2), mul(v, v2));
-    let r = rows([v3, v2, v, 1.0]);
-    let point = combine(&r, [u3, u2, u, 1.0]);
-    let du = combine(&r, [mul(u2, 3.0), add(u, u), 1.0, 0.0]);
-    let dv = combine(&rows([mul(v2, 3.0), add(v, v), 1.0, 0.0]), [u3, u2, u, 1.0]);
+    let r = patch_rows(p, [v3, v2, v, 1.0]);
+    let point = patch_combine(&r, [u3, u2, u, 1.0]);
+    let du = patch_combine(&r, [mul(u2, 3.0), add(u, u), 1.0, 0.0]);
+    let dv = patch_combine(&patch_rows(p, [mul(v2, 3.0), add(v, v), 1.0, 0.0]), [u3, u2, u, 1.0]);
     (point, du, dv)
+}
+
+/// The weights (t³, t², t, 1) of t = i / 9, i = 0 … 9, as the collision
+/// grid's VU0 program takes them from its table (`0x43C8B8`, sent with the
+/// microcode by `vu0_upload_microcode`), not computed.
+const GRID_WEIGHTS: [[f32; 4]; 10] = [
+    [0.0, 0.0, 0.0, 1.0],
+    [0.001_371_742_1, 0.012_345_679, 0.111_111_11, 1.0],
+    [0.010_973_937, 0.049_382_716, 0.222_222_22, 1.0],
+    [0.037_037_037, 0.111_111_11, 0.333_333_3, 1.0],
+    [0.087_791_495, 0.197_530_87, 0.444_444_45, 1.0],
+    [0.171_467_77, 0.308_641_97, 0.555_555_5, 1.0],
+    [0.296_296_3, 0.444_444_45, 0.666_666_6, 1.0],
+    [0.470_507_53, 0.604_938_27, 0.777_777_73, 1.0],
+    [0.702_331_96, 0.790_123_46, 0.888_888_9, 1.0],
+    [1.0, 1.0, 1.0, 1.0],
+];
+
+/// The patch's four rows (its stored coefficients, `+0x40` on, u³'s row
+/// first, each highest power of v first) each combined with v's weights
+/// `w` by `vmulax`, `vmadday`, `vmaddaz`, `vmaddw`: ((c₀ w₀ + c₁ w₁) + c₂ w₂)
+/// + c₃ w₃, rounded toward zero (the refine `0x32E468` and the grid's
+/// program at VU0 address 0 alike).
+fn patch_rows(p: &Patch, w: [f32; 4]) -> [Vec3; 4] {
+    use crate::fpu::{add, mul};
+    let c = |i: usize, j: usize| Vec3::from(p.coeffs[4 * i + j]);
+    [3, 2, 1, 0].map(|i| {
+        let lane = |k: usize| {
+            let mut acc = mul(c(i, 3)[k], w[0]);
+            acc = add(acc, mul(c(i, 2)[k], w[1]));
+            acc = add(acc, mul(c(i, 1)[k], w[2]));
+            add(acc, mul(c(i, 0)[k], w[3]))
+        };
+        Vec3::new(lane(0), lane(1), lane(2))
+    })
+}
+
+/// The rows ([`patch_rows`]) combined with u's weights `w` in the same
+/// accumulator order (`vmul`, then the lanes summed by 1).
+fn patch_combine(r: &[Vec3; 4], w: [f32; 4]) -> Vec3 {
+    use crate::fpu::{add, mul};
+    let lane = |k: usize| add(add(add(mul(w[0], r[0][k]), mul(w[1], r[1][k])), mul(w[2], r[2][k])), mul(w[3], r[3][k]));
+    Vec3::new(lane(0), lane(1), lane(2))
 }
 
 /// Where the line from `origin` along `seg` (the query's start and end −

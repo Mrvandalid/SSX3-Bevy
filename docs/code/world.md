@@ -62,7 +62,7 @@ Each tree test returns a push; the wrappers turn it into a depth (its length) an
 | `0x32C540` | `spheretree_triangle` | read | A tree against a triangle: masks unpacked, children ordered (`0x32D608`), best depth 0, then the node test; hit if the best is below 0. |
 | `0x32CF38` | `spheretree_triangle_node` | read | One node: one-sided at the root; pruned unless nearer the plane than the best; a leaf (no children, or level 3) whose foot is in the triangle sets the best (depth, foot, the triangle's normal); a node reaching the triangle (foot inside, or for nodes ≥ 20 cm the first corner or an edge) goes down. |
 | `0x32CF08` | `point_in_triangle` | read | Calls `0x32B170`. |
-| `0x32B170` | `vu0_point_in_triangle` | read | VU0 microprogram `0xDC` (`MPG 0x43B934`): barycentric u, v ≥ 0, u + v ≤ 1. |
+| `0x32B170` | `vu0_point_in_triangle` | read | VU0 microprogram `0xDC` (`MPG 0x43B934`), read op by op 2026-10-14: e₁ = b − a, e₂ = c − a, n = e₁ × e₂, m = n × e₂; the determinant e₁ · m beyond ±10⁻¹⁰ (`clipw` against `loi 1e-10`); s = ((p − a) · m) / det, t = (n · ((p − a) × e₁)) / det (`div Q`, `mulq`); inside when the sign flags (read by `fsand` four cycles on) show s and t not negative and s − 1, (s − 1) + t negative: no tolerance (the 0.0001 its callers load is never passed). Ported `collide::inside_triangle`, for the landing search's patch triangles. |
 | `0x32FEB8` | `treequery_new` | read | A query from a collision object's tree: its box, mode, class `0x48DF60`. |
 | `0x3301A0` | `treequery_own_value` | read | The value hits are picked by (`+0x1C`): −1 in mode 1, else twice the tree's radius. |
 | `0x330250` | `treequery_triangle` | read | The class's triangle test (`+0x24`): `spheretree_triangle`; the depth and the unit normal out. |
