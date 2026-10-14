@@ -4284,8 +4284,9 @@ mod tests {
         assert!(!o.paused());
         o.tick(&ctx, &next);
         // The manager's check (state 6's 60 ticks), then the save's busy
-        // message from its making the directory (0xF).
-        run(&mut o, 90);
+        // message from its making the directory (0xF), the card device's
+        // calls a poll each.
+        run(&mut o, 100);
         assert_eq!(popup(&o), Some((memcard::Buttons::None, true)));
         // (The writing's 60 ticks, 0x11 and 0x12.)
         run(&mut o, 70);
