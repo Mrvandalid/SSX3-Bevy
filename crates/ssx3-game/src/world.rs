@@ -131,6 +131,12 @@ struct Staged {
     trace: bool,
     from: Vec3,
     to: Vec3,
+    /// The models' spawn under way ([`ModelSpawn`]), with the skies to
+    /// spawn after it and the one shown.
+    models: Option<(Box<ModelSpawn>, Vec<u8>, Option<u8>)>,
+    /// How long a frame's stage may take, with a loading screen up (none:
+    /// the whole stage at once).
+    budget: Option<std::time::Duration>,
 }
 
 /// The load's stages, a frame each while the loading screen is up.
@@ -138,7 +144,7 @@ struct Staged {
 enum Stage {
     /// The world's resources and the terrain.
     Terrain,
-    /// The models and the skies.
+    /// The models and the skies, over as many frames as their spawn takes.
     Models,
     /// The riders' manager (`AI`, after which the game's load sets 55 %):
     /// the lines, the event's riders and the ride.
@@ -178,7 +184,7 @@ fn load(mut l: Loader) {
         return;
     }
     let parsed = parse(world_path, tracks, location, players, collide).unwrap_or_else(|e| panic!("{e}"));
-    let mut staged = begin(&mut l, parsed);
+    let mut staged = begin(&mut l, parsed, None);
     while staged.stage != Stage::Done {
         stage(&mut l, &mut staged);
     }
@@ -193,7 +199,7 @@ fn step_load(mut l: Loader, load: Option<ResMut<WorldLoad>>) {
         let Some(parsed) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) else { return };
         load.parse = None;
         info!("the world parsed in {:.1?}", load.started.elapsed());
-        load.staged = Some(Box::new(begin(&mut l, parsed.unwrap_or_else(|e| panic!("{e}")))));
+        load.staged = Some(Box::new(begin(&mut l, parsed.unwrap_or_else(|e| panic!("{e}")), Some(MODEL_BUDGET))));
         return;
     }
     let Some(staged) = load.staged.as_mut() else { return };
@@ -215,13 +221,18 @@ fn step_load(mut l: Loader, load: Option<ResMut<WorldLoad>>) {
     }
 }
 
+/// How long a frame of the race's load may spend spawning models with the
+/// loading screen up: the screen's frame not stalled (the game's load runs
+/// beside its ticks and draws, `main_loop`'s switch).
+const MODEL_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
 /// What the stages start from.
-fn begin(l: &mut Loader, parsed: Parsed) -> Staged {
+fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) -> Staged {
     let Parsed { w, stream, collision } = parsed;
     if let Some(stream) = stream {
         l.commands.insert_race_resource(stream);
     }
-    Staged { w, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO }
+    Staged { w, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO, models: None, budget }
 }
 
 /// Runs the next stage; returns the stage run.
@@ -230,7 +241,12 @@ fn stage(l: &mut Loader, s: &mut Staged) -> Stage {
     let t = std::time::Instant::now();
     match run {
         Stage::Terrain => stage_terrain(l, s),
-        Stage::Models => stage_models(l, s),
+        Stage::Models => {
+            if !stage_models(l, s) {
+                debug!("load stage {run:?} (part): {:.1?}", t.elapsed());
+                return run;
+            }
+        }
         Stage::Ride => stage_ride(l, s),
         Stage::Riders => stage_riders(l, s),
         Stage::Upload | Stage::Done => {}
@@ -297,11 +313,24 @@ fn stage_terrain(l: &mut Loader, s: &mut Staged) {
     }
 }
 
-/// The models and the skies.
-fn stage_models(l: &mut Loader, s: &mut Staged) {
+/// The models and the skies: whether they are all spawned.
+fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     let (args, setup, w) = (&*l.args, &*l.setup, &s.w);
     if args.no_models {
-        return;
+        return true;
+    }
+    if let Some((spawn, _, _)) = s.models.as_mut() {
+        if !spawn.step(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, s.budget) {
+            return false;
+        }
+        let Some((spawn, skies, shown)) = s.models.take() else { return true };
+        let (scripts, cull) = spawn.finish(w);
+        l.commands.insert_race_resource(scripts);
+        l.commands.insert_race_resource(cull);
+        for &sky in &skies {
+            crate::sky::spawn(&mut l.commands, &mut l.meshes, &mut l.sky_materials, &mut l.images, &mut s.textures, w, (sky, Some(sky) == shown));
+        }
+        return true;
     }
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
@@ -327,16 +356,13 @@ fn stage_models(l: &mut Loader, s: &mut Staged) {
     // The scripts' show draws on its own generator seeded from a draw of
     // `rand_clock`: as unrepeatable as the game's one stream.
     let show = ssx3_script::rand::Rand::seeded(l.clock.draw());
-    let (scripts, cull) = spawn_models(w, &mut l.commands, &mut l.meshes, &mut l.model_materials, &mut l.images, &mut s.textures, irr.as_ref(), s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
-    l.commands.insert_race_resource(scripts);
-    l.commands.insert_race_resource(cull);
+    let spawn = ModelSpawn::new(w, irr, s.default_set, (modes, show), &collected, setup.rules(args).race, &skies);
     // The sky of the event riding the location (Snow Jam's when the
     // viewer is given none).
     let at = setup.location.or(args.follow).unwrap_or(8);
     let shown = ssx3_fx::sky::sky_location(&locations, at);
-    for &sky in &skies {
-        crate::sky::spawn(&mut l.commands, &mut l.meshes, &mut l.sky_materials, &mut l.images, &mut s.textures, w, (sky, Some(sky) == shown));
-    }
+    s.models = Some((Box::new(spawn), skies, shown));
+    stage_models(l, s)
 }
 
 /// The lines, the event's riders and the ride.
@@ -853,225 +879,275 @@ impl PieceBuilder<'_> {
 /// ([`lit_set`]); meshes are built once per model and shade. Models whose objects animate are spawned as a tree of
 /// object entities (meshes in their object's space) so their tracks can
 /// move them; the rest have the hierarchy baked in. The instances of the
-/// `skies` locations are left to the sky (`crate::sky`). Returns the world
-/// scripts, one runtime per loaded location that has them.
-#[allow(clippy::too_many_arguments)]
-fn spawn_models(
-    w: &world::World,
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<crate::gs::ModelMaterial>,
-    images: &mut Assets<Image>,
-    textures: &mut TextureCache,
-    irr: Option<&ssx3_formats::irradiance::Irradiance>,
+/// `skies` locations are left to the sky (`crate::sky`). The instances are
+/// spawned in the order the world lists them, as many a call as a time
+/// budget lets ([`Self::step`]: the load's frames don't stall), the
+/// builder's caches kept between calls; then the world scripts, one runtime
+/// per loaded location that has them, and the draw's lists
+/// ([`Self::finish`]).
+pub(crate) struct ModelSpawn {
+    /// The next instance to spawn.
+    next: usize,
+    cache: std::collections::HashMap<PieceMaterialKey, PieceMaterials>,
+    /// Static models' pieces baked, with each piece's object and slot.
+    baked: std::collections::HashMap<PiecesKey, (ModelPieces, Vec<usize>, Vec<usize>)>,
+    /// Animated models' pieces per object, in the object's own space.
+    by_object: std::collections::HashMap<PiecesKey, Vec<ModelPieces>>,
+    /// Each instance's rest pose, for its copies.
+    built: std::collections::HashMap<(u8, u32), ModelPieces>,
+    tree: ssx3_fx::octree::Octree<u32>,
+    cull: crate::cull::Builder,
+    spawned: usize,
+    parts: usize,
+    irr: Option<ssx3_formats::irradiance::Irradiance>,
     default_set: usize,
-    (modes, show): ([i32; 3], ssx3_script::rand::Rand),
-    collected: &ssx3_script::world::Collected,
+    modes: [i32; 3],
+    show: ssx3_script::rand::Rand,
+    collected: ssx3_script::world::Collected,
     options: u32,
-    skies: &[u8],
-) -> (WorldScripts, crate::cull::InstanceCull) {
-    use std::collections::HashMap;
-    let (axes, axes_inv) = (axes(), axes().inverse());
-    let mut builder = PieceBuilder { w, meshes, materials, images, textures, irr, cache: HashMap::new() };
-    // Static models' pieces baked, with each piece's object and slot.
-    let mut baked: HashMap<PiecesKey, (ModelPieces, Vec<usize>, Vec<usize>)> = HashMap::new();
-    // Animated models' pieces per object, in the object's own space.
-    let mut by_object: HashMap<PiecesKey, Vec<ModelPieces>> = HashMap::new();
-    // Each instance's rest pose, for its copies.
-    let mut built: HashMap<(u8, u32), ModelPieces> = HashMap::new();
-    let entry_flags: HashMap<u8, &[u16]> = w.scripts.iter().map(|(l, s)| (*l, s.instance_flags.as_slice())).collect();
-    // The world's octree as the draw walks it, for the occluders: each
-    // root grown to hold the instances' and patches' cells (`octree_insert`;
-    // the game's also holds the lights, halos, splines and triggers).
-    // Its instances' lists hold each instance by its place in the world's
-    // list, for the draw's walk (`crate::cull`).
-    let mut tree = ssx3_fx::octree::Octree::<u32>::default();
-    let boxed = |lo: [f32; 3], hi: [f32; 3]| (Vec3::from(lo), Vec3::from(hi));
-    for (k, (_, i)) in w.instances.iter().enumerate() {
-        let (lo, hi) = boxed(i.bounds.0, i.bounds.1);
-        tree.insert(lo, hi, k as u32);
-    }
-    for (_, p) in &w.patches {
-        let (lo, hi) = boxed(p.bounds_min, p.bounds_max);
-        tree.make_cell(lo, hi);
-    }
-    let mut cull = crate::cull::Builder::new(w.instances.len());
-    let occludable = |inst: &world::model::Instance| {
-        let (lo, hi) = boxed(inst.bounds.0, inst.bounds.1);
-        let cell = ssx3_fx::octree::key(lo, hi);
-        crate::in_view::Occludable { root: tree.root_of(cell).unwrap_or(cell), cell, sphere: Vec4::from_array(inst.sphere) }
-    };
-    let (mut spawned, mut parts) = (0, 0);
-    for (order, (location, inst)) in w.instances.iter().enumerate() {
-        if skies.contains(location) {
-            continue;
+    skies: Vec<u8>,
+}
+
+impl ModelSpawn {
+    #[allow(clippy::too_many_arguments)]
+    fn new(w: &world::World, irr: Option<ssx3_formats::irradiance::Irradiance>, default_set: usize, (modes, show): ([i32; 3], ssx3_script::rand::Rand), collected: &ssx3_script::world::Collected, options: u32, skies: &[u8]) -> ModelSpawn {
+        // The world's octree as the draw walks it, for the occluders: each
+        // root grown to hold the instances' and patches' cells (`octree_insert`;
+        // the game's also holds the lights, halos, splines and triggers).
+        // Its instances' lists hold each instance by its place in the world's
+        // list, for the draw's walk (`crate::cull`).
+        let mut tree = ssx3_fx::octree::Octree::<u32>::default();
+        let boxed = |lo: [f32; 3], hi: [f32; 3]| (Vec3::from(lo), Vec3::from(hi));
+        for (k, (_, i)) in w.instances.iter().enumerate() {
+            let (lo, hi) = boxed(i.bounds.0, i.bounds.1);
+            tree.insert(lo, hi, k as u32);
         }
-        let Some(model) = w.models.get(&inst.model) else { continue };
-        let entry_flag = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).copied().unwrap_or(0);
-        let lit = entry_flag & 0x4000 != 0;
-        // A lit instance's place in the octree's lists (load order) and its
-        // box and sphere from the disc, for the order it asks for its set.
-        let listed = || crate::instance_light::Listed {
-            order: order as u32,
-            bounds: ssx3_fx::patch_lists::Bounds {
-                lo: Vec3::from(inst.bounds.0),
-                hi: Vec3::from(inst.bounds.1),
-                centre: Vec3::new(inst.sphere[0], inst.sphere[1], inst.sphere[2]),
-                radius: inst.sphere[3],
-            },
-            placed: Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]),
+        for (_, p) in &w.patches {
+            let (lo, hi) = boxed(p.bounds_min, p.bounds_max);
+            tree.make_cell(lo, hi);
+        }
+        ModelSpawn {
+            next: 0,
+            cache: Default::default(),
+            baked: Default::default(),
+            by_object: Default::default(),
+            built: Default::default(),
+            tree,
+            cull: crate::cull::Builder::new(w.instances.len()),
+            spawned: 0,
+            parts: 0,
+            irr,
+            default_set,
+            modes,
+            show,
+            collected: collected.clone(),
+            options,
+            skies: skies.to_vec(),
+        }
+    }
+
+    /// Spawns instances until `budget` has gone (none: all of them);
+    /// whether every one is spawned.
+    #[allow(clippy::too_many_arguments)]
+    fn step(&mut self, w: &world::World, commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<crate::gs::ModelMaterial>, images: &mut Assets<Image>, textures: &mut TextureCache, budget: Option<std::time::Duration>) -> bool {
+        use std::collections::HashMap;
+        let t = std::time::Instant::now();
+        let (axes, axes_inv) = (axes(), axes().inverse());
+        let ModelSpawn { next, cache, baked, by_object, built, tree, cull, spawned, parts, irr, default_set, skies, .. } = self;
+        let (irr, default_set, skies) = (irr.as_ref(), *default_set, skies.as_slice());
+        let mut builder = PieceBuilder { w, meshes, materials, images, textures, irr, cache: std::mem::take(cache) };
+        let entry_flags: HashMap<u8, &[u16]> = w.scripts.iter().map(|(l, s)| (*l, s.instance_flags.as_slice())).collect();
+        let boxed = |lo: [f32; 3], hi: [f32; 3]| (Vec3::from(lo), Vec3::from(hi));
+        let occludable = |inst: &world::model::Instance| {
+            let (lo, hi) = boxed(inst.bounds.0, inst.bounds.1);
+            let cell = ssx3_fx::octree::key(lo, hi);
+            crate::in_view::Occludable { root: tree.root_of(cell).unwrap_or(cell), cell, sphere: Vec4::from_array(inst.sphere) }
         };
-        let shade = match irr {
-            Some(irr) if lit => Shade::Lit(lit_set(w.painter(inst.id.0), irr, inst.matrix[3][0], inst.matrix[3][1], default_set)),
-            _ if lit => Shade::Lit(usize::MAX),
-            _ => Shade::Colours(inst.colours.clone()),
-        };
-        let key: PiecesKey = (inst.model, shade.clone());
-        let rest = baked.entry(key.clone()).or_insert_with(|| builder.baked(model, &shade));
-        built.insert(inst.id, rest.0.clone());
-        let animated = model.objects.iter().any(|o| o.track.is_some());
-        // A lit instance's set is its own (`crate::instance_light`), so are
-        // its materials.
-        let own_set = matches!(shade, Shade::Lit(k) if k != usize::MAX);
-        let follows = entry_flag & 0x1000 != 0;
-        let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix), stream: inst.stream };
-        let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
-        // The centre of the instance's box, where its environment maps face
-        // the camera from, in the instance's own space (Bevy axes).
-        let (lo, hi) = inst.bounds;
-        let centre = (Vec3::from(lo) + Vec3::from(hi)) * 0.5;
-        let centre = (axes * game_matrix(&inst.matrix) * axes_inv).inverse().transform_point3(axes.transform_point3(centre));
-        if animated {
-            let objects = by_object.entry(key).or_insert_with(|| {
-                let mut first = 0;
-                model
-                    .objects
-                    .iter()
-                    .map(|obj| {
-                        let pieces = builder.object(model, obj, Mat4::IDENTITY, &shade, first).into_iter().map(|(p, _)| p).collect();
-                        first += obj.meshes.len();
-                        pieces
-                    })
-                    .collect()
-            });
-            let objects: Vec<ModelPieces> = objects
-                .iter()
-                .enumerate()
-                .map(|(k, ps)| {
-                    // In the object's space, at its rest pose.
-                    let centre = (axes * object_to_model(model, k) * axes_inv).inverse().transform_point3(centre);
-                    ps.iter().map(|(m, mat)| (m.clone(), own_material(builder.materials, mat, own_set, centre))).collect()
-                })
-                .collect();
-            let root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst))).id();
-            if let Some(s) = Sways::of(inst) {
-                commands.entity(root).insert(s);
+        for (order, (location, inst)) in w.instances.iter().enumerate().skip(*next) {
+            if budget.is_some_and(|b| t.elapsed() >= b) {
+                *next = order;
+                *cache = builder.cache;
+                return false;
             }
-            let mut entities = Vec::with_capacity(model.objects.len());
-            for (k, obj) in model.objects.iter().enumerate() {
-                let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
-                let mut e = commands.spawn((Transform::from_matrix(axes * local * axes_inv), Visibility::default()));
-                if obj.track.is_some() {
-                    e.insert(ScriptObject { location: inst.id.0, id: inst.id.1, model: inst.model, object: k });
-                }
-                e.with_children(|c| {
-                    for (mesh, material) in &objects[k] {
-                        let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
-                        if sorted(builder.materials, material) {
-                            piece.insert(crate::gs_sort::SortPoint::Object(Vec3::ZERO));
-                        }
-                    }
+            if skies.contains(location) {
+                continue;
+            }
+            let Some(model) = w.models.get(&inst.model) else { continue };
+            let entry_flag = entry_flags.get(&inst.id.0).and_then(|f| f.get(inst.id.1 as usize)).copied().unwrap_or(0);
+            let lit = entry_flag & 0x4000 != 0;
+            // A lit instance's place in the octree's lists (load order) and its
+            // box and sphere from the disc, for the order it asks for its set.
+            let listed = || crate::instance_light::Listed {
+                order: order as u32,
+                bounds: ssx3_fx::patch_lists::Bounds {
+                    lo: Vec3::from(inst.bounds.0),
+                    hi: Vec3::from(inst.bounds.1),
+                    centre: Vec3::new(inst.sphere[0], inst.sphere[1], inst.sphere[2]),
+                    radius: inst.sphere[3],
+                },
+                placed: Vec3::new(inst.matrix[3][0], inst.matrix[3][1], inst.matrix[3][2]),
+            };
+            let shade = match irr {
+                Some(irr) if lit => Shade::Lit(lit_set(w.painter(inst.id.0), irr, inst.matrix[3][0], inst.matrix[3][1], default_set)),
+                _ if lit => Shade::Lit(usize::MAX),
+                _ => Shade::Colours(inst.colours.clone()),
+            };
+            let key: PiecesKey = (inst.model, shade.clone());
+            let rest = baked.entry(key.clone()).or_insert_with(|| builder.baked(model, &shade));
+            built.insert(inst.id, rest.0.clone());
+            let animated = model.objects.iter().any(|o| o.track.is_some());
+            // A lit instance's set is its own (`crate::instance_light`), so are
+            // its materials.
+            let own_set = matches!(shade, Shade::Lit(k) if k != usize::MAX);
+            let follows = entry_flag & 0x1000 != 0;
+            let script_instance = ScriptInstance { location: inst.id.0, id: inst.id.1, scale: inst.scale, rest: game_matrix(&inst.matrix), stream: inst.stream };
+            let transform = Transform::from_matrix(axes * game_matrix(&inst.matrix) * axes_inv);
+            // The centre of the instance's box, where its environment maps face
+            // the camera from, in the instance's own space (Bevy axes).
+            let (lo, hi) = inst.bounds;
+            let centre = (Vec3::from(lo) + Vec3::from(hi)) * 0.5;
+            let centre = (axes * game_matrix(&inst.matrix) * axes_inv).inverse().transform_point3(axes.transform_point3(centre));
+            if animated {
+                let objects = by_object.entry(key).or_insert_with(|| {
+                    let mut first = 0;
+                    model
+                        .objects
+                        .iter()
+                        .map(|obj| {
+                            let pieces = builder.object(model, obj, Mat4::IDENTITY, &shade, first).into_iter().map(|(p, _)| p).collect();
+                            first += obj.meshes.len();
+                            pieces
+                        })
+                        .collect()
                 });
-                entities.push(e.id());
-            }
-            for (k, obj) in model.objects.iter().enumerate() {
-                let parent = obj.parent.and_then(|p| entities.get(p).copied()).unwrap_or(root);
-                commands.entity(parent).add_child(entities[k]);
-            }
-            if own_set {
-                let object0 = entities.first().map_or(crate::instance_light::Object0::Placed(Vec3::ZERO), |&e| crate::instance_light::Object0::Entity(e));
-                commands.entity(root).insert(crate::instance_light::LitInstance::new(inst.id, follows, object0, listed()));
-            }
-            spawned += 1;
-            parts += objects.iter().map(Vec::len).sum::<usize>();
-            continue;
-        }
-        let (pieces, objects_of, slots_of) = &*rest;
-        if pieces.is_empty() {
-            continue;
-        }
-        let mut root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst)));
-        if let Some(s) = Sways::of(inst) {
-            root.insert(s);
-        }
-        // Drawn by the draw's lists (`crate::cull`), its pieces too.
-        cull.add(&mut root, order, inst);
-        let culled = cull.piece();
-        root.with_children(|c| {
-            for (n, (mesh, material)) in pieces.iter().enumerate() {
-                let object = objects_of[n];
-                let from_model = ssx3_script::world::object_to_model(model, object).inverse();
-                let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model }));
-                culled(&mut piece);
-                if sorted(builder.materials, material) {
-                    // The object's origin in the instance's space (Bevy axes).
-                    piece.insert(crate::gs_sort::SortPoint::Object((axes * object_to_model(model, object)).w_axis.truncate()));
+                let objects: Vec<ModelPieces> = objects
+                    .iter()
+                    .enumerate()
+                    .map(|(k, ps)| {
+                        // In the object's space, at its rest pose.
+                        let centre = (axes * object_to_model(model, k) * axes_inv).inverse().transform_point3(centre);
+                        ps.iter().map(|(m, mat)| (m.clone(), own_material(builder.materials, mat, own_set, centre))).collect()
+                    })
+                    .collect();
+                let root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst))).id();
+                if let Some(s) = Sways::of(inst) {
+                    commands.entity(root).insert(s);
                 }
+                let mut entities = Vec::with_capacity(model.objects.len());
+                for (k, obj) in model.objects.iter().enumerate() {
+                    let local = obj.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
+                    let mut e = commands.spawn((Transform::from_matrix(axes * local * axes_inv), Visibility::default()));
+                    if obj.track.is_some() {
+                        e.insert(ScriptObject { location: inst.id.0, id: inst.id.1, model: inst.model, object: k });
+                    }
+                    e.with_children(|c| {
+                        for (mesh, material) in &objects[k] {
+                            let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                            if sorted(builder.materials, material) {
+                                piece.insert(crate::gs_sort::SortPoint::Object(Vec3::ZERO));
+                            }
+                        }
+                    });
+                    entities.push(e.id());
+                }
+                for (k, obj) in model.objects.iter().enumerate() {
+                    let parent = obj.parent.and_then(|p| entities.get(p).copied()).unwrap_or(root);
+                    commands.entity(parent).add_child(entities[k]);
+                }
+                if own_set {
+                    let object0 = entities.first().map_or(crate::instance_light::Object0::Placed(Vec3::ZERO), |&e| crate::instance_light::Object0::Entity(e));
+                    commands.entity(root).insert(crate::instance_light::LitInstance::new(inst.id, follows, object0, listed()));
+                }
+                *spawned += 1;
+                *parts += objects.iter().map(Vec::len).sum::<usize>();
+                continue;
             }
-        });
-        if own_set {
-            // Object 0's origin in the instance's space (Bevy axes).
-            let object0 = (axes * object_to_model(model, 0)).w_axis.truncate();
-            root.insert(crate::instance_light::LitInstance::new(inst.id, follows, crate::instance_light::Object0::Placed(object0), listed()));
+            let (pieces, objects_of, slots_of) = &*rest;
+            if pieces.is_empty() {
+                continue;
+            }
+            let mut root = commands.spawn((transform, Visibility::default(), script_instance, occludable(inst)));
+            if let Some(s) = Sways::of(inst) {
+                root.insert(s);
+            }
+            // Drawn by the draw's lists (`crate::cull`), its pieces too.
+            cull.add(&mut root, order, inst);
+            let culled = cull.piece();
+            root.with_children(|c| {
+                for (n, (mesh, material)) in pieces.iter().enumerate() {
+                    let object = objects_of[n];
+                    let from_model = ssx3_script::world::object_to_model(model, object).inverse();
+                    let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model }));
+                    culled(&mut piece);
+                    if sorted(builder.materials, material) {
+                        // The object's origin in the instance's space (Bevy axes).
+                        piece.insert(crate::gs_sort::SortPoint::Object((axes * object_to_model(model, object)).w_axis.truncate()));
+                    }
+                }
+            });
+            if own_set {
+                // Object 0's origin in the instance's space (Bevy axes).
+                let object0 = (axes * object_to_model(model, 0)).w_axis.truncate();
+                root.insert(crate::instance_light::LitInstance::new(inst.id, follows, crate::instance_light::Object0::Placed(object0), listed()));
+            }
+            *spawned += 1;
+            *parts += pieces.len();
         }
-        spawned += 1;
-        parts += pieces.len();
+        *next = w.instances.len();
+        *cache = builder.cache;
+        true
     }
-    info!("{spawned} instances, {} sets of pieces, {parts} mesh entities", baked.len());
-    // The world scripts of each loaded location (`docs/code/scripts.md`),
-    // under the mode bytes (outside World Circuit the challenge group, the
-    // collectables, goes) and the saved game's collectables.
-    // Native 99 tests the race's rules (`options`, `0x5302D0`).
-    let scripts = ssx3_ride::scripted::Scripts::new_with_show(w, |_| true, modes, options, collected, show);
-    // The quads a flag can wave (one object, one mesh of four corners), in
-    // model space, with their UVs.
-    let quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])> = w
-        .models
-        .iter()
-        .filter_map(|(id, m)| {
-            let [obj] = m.objects.as_slice() else { return None };
-            let [mesh] = obj.meshes.as_slice() else { return None };
-            if mesh.positions.len() != 4 || mesh.uvs.len() != 4 {
-                return None;
-            }
-            let to_model = object_to_model(m, 0);
-            let q: [Vec3; 4] = std::array::from_fn(|k| to_model.transform_point3(Vec3::from(mesh.positions[k])));
-            let uv: [Vec2; 4] = std::array::from_fn(|k| Vec2::from(mesh.uvs[k]));
-            Some((*id, (q, uv)))
-        })
-        .collect();
-    let mesh_slots = w.models.iter().map(|(id, m)| (*id, m.objects.iter().map(|o| o.meshes.iter().map(|m| m.material).collect()).collect())).collect();
-    let first_quads = w
-        .models
-        .iter()
-        .filter_map(|(id, m)| {
-            let p = &m.objects.first()?.meshes.first()?.positions;
-            (p.len() >= 4).then(|| (*id, std::array::from_fn(|k| Vec3::from(p[k]))))
-        })
-        .collect();
-    // Each four-cornered instance's corner colours (its tail's, RGBA 5551),
-    // which a flag group's grid takes from its first flag.
-    let quad_colours = w
-        .instances
-        .iter()
-        .filter(|(_, i)| quads.contains_key(&i.model))
-        .filter_map(|(_, i)| {
-            let c = i.colours.first().filter(|c| c.len() >= 4)?;
-            Some(((i.id.0, i.id.1), [c[0], c[1], c[2], c[3]]))
-        })
-        .collect();
-    let scripts = WorldScripts { scripts, built, quads, quad_colours, mesh_slots, first_quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() };
-    (scripts, cull.finish(tree))
+
+    /// The scripts and the draw's lists, once every instance is spawned.
+    fn finish(self, w: &world::World) -> (WorldScripts, crate::cull::InstanceCull) {
+        let ModelSpawn { baked, built, tree, cull, spawned, parts, modes, show, collected, options, .. } = self;
+        let collected = &collected;
+        info!("{spawned} instances, {} sets of pieces, {parts} mesh entities", baked.len());
+        // The world scripts of each loaded location (`docs/code/scripts.md`),
+        // under the mode bytes (outside World Circuit the challenge group, the
+        // collectables, goes) and the saved game's collectables.
+        // Native 99 tests the race's rules (`options`, `0x5302D0`).
+        let scripts = ssx3_ride::scripted::Scripts::new_with_show(w, |_| true, modes, options, collected, show);
+        // The quads a flag can wave (one object, one mesh of four corners), in
+        // model space, with their UVs.
+        let quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])> = w
+            .models
+            .iter()
+            .filter_map(|(id, m)| {
+                let [obj] = m.objects.as_slice() else { return None };
+                let [mesh] = obj.meshes.as_slice() else { return None };
+                if mesh.positions.len() != 4 || mesh.uvs.len() != 4 {
+                    return None;
+                }
+                let to_model = object_to_model(m, 0);
+                let q: [Vec3; 4] = std::array::from_fn(|k| to_model.transform_point3(Vec3::from(mesh.positions[k])));
+                let uv: [Vec2; 4] = std::array::from_fn(|k| Vec2::from(mesh.uvs[k]));
+                Some((*id, (q, uv)))
+            })
+            .collect();
+        let mesh_slots = w.models.iter().map(|(id, m)| (*id, m.objects.iter().map(|o| o.meshes.iter().map(|m| m.material).collect()).collect())).collect();
+        let first_quads = w
+            .models
+            .iter()
+            .filter_map(|(id, m)| {
+                let p = &m.objects.first()?.meshes.first()?.positions;
+                (p.len() >= 4).then(|| (*id, std::array::from_fn(|k| Vec3::from(p[k]))))
+            })
+            .collect();
+        // Each four-cornered instance's corner colours (its tail's, RGBA 5551),
+        // which a flag group's grid takes from its first flag.
+        let quad_colours = w
+            .instances
+            .iter()
+            .filter(|(_, i)| quads.contains_key(&i.model))
+            .filter_map(|(_, i)| {
+                let c = i.colours.first().filter(|c| c.len() >= 4)?;
+                Some(((i.id.0, i.id.1), [c[0], c[1], c[2], c[3]]))
+            })
+            .collect();
+        let scripts = WorldScripts { scripts, built, quads, quad_colours, mesh_slots, first_quads, models: w.models.iter().filter(|(_, m)| m.objects.iter().any(|o| o.track.is_some())).map(|(id, m)| (*id, m.clone())).collect() };
+        (scripts, cull.finish(tree))
+    }
 }
 
 /// Object to model space: the object's matrix, then each parent's.
