@@ -203,6 +203,8 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     // the frame, this pixel's own (mode 17: context 2's FRAME masks the
     // alpha), under COLCLAMP 1.
     var e = vec3<f32>(0.0);
+    // The second pass's own alpha (TEST_2): the map's, MODULATEd.
+    var ea = 0.0;
 #ifndef SKY
     if params.env.x != 0u && params.off.y == 0u {
         // CLAMP_2 both ways; the level by the depth, as the first's.
@@ -210,11 +212,20 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
         let s = round(textureSampleLevel(env_texture, env_sampler, clamp(in.env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         e = min(floor(s.rgb * c.rgb / 128.0), vec3<f32>(255.0));
+        ea = min(floor(s.a * c.a / 128.0), 255.0);
         if params.env.x == 2u {
             e = floor(e * a / 128.0);
         }
     }
 #endif
+#ifdef ENV_DEPTH
+    // The second pass's depth (`gs.rs`, `ModelMaterial::env_depth`): written
+    // where the map's alpha passes the test (ATST GREATER, TEST_2 as TEST_1).
+    if (ea <= params.aref) {
+        discard;
+    }
+    return vec4<f32>(0.0);
+#else
 #ifdef ENV_PASS
     // A blended mesh's map, its own draw (`gs.rs`, `ModelMaterial::env_pass`):
     // added to the frame's values the blend left, on every pixel.
@@ -265,6 +276,7 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
 #else
     // Blending reads alpha 0x80 as 1.0.
     return vec4<f32>((min(rgb + e, vec3<f32>(255.0)) / 255.0), a / 128.0);
+#endif
 #endif
 #endif
 }

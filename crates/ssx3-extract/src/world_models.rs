@@ -563,6 +563,15 @@ pub fn env_maps(ssb_path: &Path) -> Result {
     for (k, v) in &rows {
         println!("  {k:x?}: {v:?}");
     }
+    // The second textures' alpha: the second context's alpha test (TEST_2,
+    // GREATER 20 on a tested mesh) takes the map's As, T.a × C.a >> 7.
+    let seconds: std::collections::BTreeSet<i16> = rows.keys().map(|k| k.4).filter(|&s| s >= 0).collect();
+    for s in seconds {
+        let Some(t) = w.textures.get(&(s as u32)).and_then(|b| ssx3_formats::world::texture::decode(b).ok()) else { continue };
+        let a: Vec<u8> = t.rgba.chunks_exact(4).map(|p| p[3]).collect();
+        let (lo, hi) = (a.iter().min().copied().unwrap_or(0), a.iter().max().copied().unwrap_or(0));
+        println!("second texture {s}: alpha {lo:#x}..{hi:#x}, {} of {} at 20 or below", a.iter().filter(|&&x| x <= 20).count(), a.len());
+    }
     // The instances' tails: what the model packet of each flagged group
     // (relative to the model's data base) holds.
     let model_data: std::collections::HashMap<_, _> = models.iter().map(|(id, d)| (*id, d)).collect();

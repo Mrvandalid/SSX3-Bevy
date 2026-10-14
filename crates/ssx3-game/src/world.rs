@@ -18,20 +18,22 @@ use ssx3_formats::world::{self, mesh, names::Names, texture};
 use ssx3_hud::loading::{self, Ease};
 
 use crate::Args;
+use crate::mode::RaceApp;
 use crate::flycam::FlyCam;
 
 pub struct WorldPlugin;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.init_gizmo_group::<RaceGizmos>()
+        app.init_race_resource::<GridBits>()
+            .init_gizmo_group::<RaceGizmos>()
             .init_gizmo_group::<crate::rider::SkeletonGizmos>()
             .add_systems(OnEnter(crate::mode::AppState::Race), (load, configure_gizmos))
             .add_systems(FixedUpdate, step_scripts)
             // The race's load as it runs over frames behind its loading screen.
             .add_systems(Update, step_load.run_if(resource_exists::<WorldLoad>))
             .add_systems(PostUpdate, crate::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
-            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, draw_cables, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, late_models.after(wave_flags).after(fade_pieces), draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, draw_cables, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
             // Counts every frame, the front end's too.
             .add_systems(Update, screenshot);
     }
@@ -804,12 +806,19 @@ fn piece_order(instance: usize, piece: usize) -> u32 {
 /// ([`crate::gs::ModelMaterial::failing`]), and blended with a texture whose
 /// alpha passes 0x80, the blend's part past the source
 /// ([`crate::gs::ModelMaterial::carry`]).
-type PieceMaterials = (Handle<crate::gs::ModelMaterial>, Option<Handle<crate::gs::ModelMaterial>>, Option<Handle<crate::gs::ModelMaterial>>, Option<Handle<crate::gs::ModelMaterial>>);
+type PieceMaterials = (
+    Handle<crate::gs::ModelMaterial>,
+    Option<Handle<crate::gs::ModelMaterial>>,
+    Option<Handle<crate::gs::ModelMaterial>>,
+    Option<Handle<crate::gs::ModelMaterial>>,
+    Option<Handle<crate::gs::ModelMaterial>>,
+);
 
 /// What a mesh's materials are shared by: texture, material flags, mesh
 /// flags, light set, the environment map with whether it faces the
-/// camera, and the model's flag 8 (layer 7).
-type PieceMaterialKey = (i16, u16, u16, Option<usize>, Option<(i16, bool)>, bool);
+/// camera, the model's flag 8 (layer 7), and the material's second texture
+/// (in the draw records' key whether drawn or not: [`late_models`]).
+type PieceMaterialKey = (i16, u16, u16, Option<usize>, Option<(i16, bool)>, bool, i16);
 
 /// What building a model's pieces needs, shared across instances.
 struct PieceBuilder<'a> {
@@ -874,8 +883,9 @@ impl PieceBuilder<'_> {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
             mesh.insert_indices(Indices::U32(m.indices.clone()));
             let env_id = env_id.filter(|_| !layer7);
-            let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k), env_id.map(|e| (e, facing)), layer7);
-            let (material, failing, carry, env) = match self.cache.get(&key) {
+            let second = material_id.and_then(|id| self.w.material_env.get(id)).copied().unwrap_or(-1);
+            let key = (tex_id, flags, m.flags & 8, set.map(|(k, _)| k), env_id.map(|e| (e, facing)), layer7, second);
+            let (material, failing, carry, env, env_depth) = match self.cache.get(&key) {
                 Some(h) => h.clone(),
                 None => {
                     let texture = self.textures.image(tex_id, self.w, self.images);
@@ -895,12 +905,14 @@ impl PieceBuilder<'_> {
                     // A blended mesh's map, a draw of its own after it (and
                     // its carry).
                     let env = material.env_pass().map(|e| self.materials.add(e));
+                    // Its depth where the map passes the alpha test.
+                    let env_depth = material.env_depth().map(|e| self.materials.add(e));
                     let failing = material.failing().map(|f| self.materials.add(f));
                     // The vertex colours' alpha is at most 0x80 (RGBA 5551,
                     // or the light routine's 128), so only the texture's
                     // takes the blend past the source.
                     let carry = material.carry().filter(|_| self.textures.alpha_past_one(tex_id, self.w, self.images)).map(|c| self.materials.add(c));
-                    let h = (self.materials.add(material), failing, carry, env);
+                    let h = (self.materials.add(material), failing, carry, env, env_depth);
                     self.cache.insert(key, h.clone());
                     h
                 }
@@ -916,7 +928,10 @@ impl PieceBuilder<'_> {
                 out.push(((mesh.clone(), carry), m.material));
             }
             if let Some(env) = env {
-                out.push(((mesh, env), m.material));
+                out.push(((mesh.clone(), env), m.material));
+            }
+            if let Some(depth) = env_depth {
+                out.push(((mesh, depth), m.material));
             }
         }
         out
@@ -1507,7 +1522,7 @@ fn fade_pieces(
                     let at = (axes * piece.from_model.inverse()).w_axis.truncate();
                     let point = crate::gs_sort::SortPoint::model(crate::gs_sort::SortAt::Object(at), crate::gs_sort::texture_bits(piece.textures.0, piece.textures.1), piece.order);
                     commands.entity(e).insert((Faded { original, sort_before }, point));
-                    if !own.failing && !own.env_pass {
+                    if !own.failing && !own.env_pass && !own.env_depth {
                         let prepass = materials.add(own.faded(alpha, true));
                         let carry = own.faded(alpha, false).carry().map(|m| materials.add(m));
                         let env = env.map(|m| materials.add(m));
@@ -1960,6 +1975,7 @@ fn wave_flags(
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut grids: Local<crate::mode::Fresh<std::collections::HashMap<(u8, usize), Handle<Mesh>>>>,
     mut drawn: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
+    mut grid_bits: ResMut<GridBits>,
 ) {
     let grids = grids.get(&race_epoch);
     let drawn = drawn.get(&race_epoch);
@@ -2050,7 +2066,7 @@ fn wave_flags(
         // its failing ones (alpha 0: nothing under mode 5) and its blend's
         // part past the source where the texture's alpha passes 0x80 (the
         // quad's own carry says so) or FIX 0xFF carries it.
-        let own: Vec<_> = materials.iter().filter_map(|h| model_materials.get(h).cloned()).filter(|m| !m.failing && !m.env_pass).collect();
+        let own: Vec<_> = materials.iter().filter_map(|h| model_materials.get(h).cloned()).filter(|m| !m.failing && !m.env_pass && !m.env_depth).collect();
         let past_one = own.iter().any(|m| m.carry);
         materials.clear();
         if let Some(m) = own.iter().find(|m| !m.carry) {
@@ -2063,6 +2079,9 @@ fn wave_flags(
             }
             materials.push(model_materials.add(grid));
         }
+        if let Some(s) = sort.filter(|s| grid_bits.0.is_none_or(|b| s.texture > b)) {
+            grid_bits.0 = Some(s.texture);
+        }
         commands.entity(e).with_children(|c| {
             for material in materials {
                 let mut grid = c.spawn((Mesh3d(handle.clone()), MeshMaterial3d(material), FlagGrid, crate::mesh_changes::DynamicMesh));
@@ -2071,6 +2090,62 @@ fn wave_flags(
                 }
             }
         });
+    }
+}
+
+/// The highest texture bits of the flags' grids drawn this race
+/// ([`wave_flags`]), which [`late_models`] puts the opaque models below.
+#[derive(Resource, Default)]
+pub struct GridBits(pub Option<u16>);
+
+/// The opaque models drawn after a flag's grid. The game sends layer 4's
+/// opaque bucket by the kind's rank, then the texture pair's bits
+/// descending (`render_sort_key` `0x363D08`), and a flag group's grid is a
+/// kind-3 record of that bucket (`flag_group_draw` `0x34B478`: the default
+/// state, its quad's texture alone), so an opaque model whose bits are
+/// below a grid's goes down after the grid, which blends (mode 5) and
+/// writes its depth where its alpha passes GREATER 0: such a model behind
+/// the flag fails the depth test there and never shows through it. Those
+/// models' materials are drawn in the blended phase's opaque band
+/// ([`crate::gs::ModelMaterial::late`]), where `crate::gs_sort` orders them
+/// with the grids by texture (each mesh's instances together, the same
+/// state's records one after another: among opaque records the order
+/// changes nothing else); the rest stay binned, drawn before. (A model of
+/// the grid's own bits ties with it, the order the records were made in:
+/// left before.)
+#[allow(clippy::type_complexity)]
+fn late_models(
+    mut commands: Commands,
+    grid: Res<GridBits>,
+    mut materials: ResMut<Assets<crate::gs::ModelMaterial>>,
+    all: Query<(Entity, &Piece, &Mesh3d, &MeshMaterial3d<crate::gs::ModelMaterial>, Has<crate::gs_sort::SortPoint>)>,
+    new: Query<(), Or<(Added<Piece>, Changed<MeshMaterial3d<crate::gs::ModelMaterial>>)>>,
+) {
+    let Some(g) = grid.0 else { return };
+    let every = grid.is_changed();
+    for (e, piece, mesh, material, has_point) in &all {
+        if !every && !new.contains(e) {
+            continue;
+        }
+        let Some(m) = materials.get(&material.0) else { continue };
+        if m.blend || m.layer7 || m.prepass {
+            continue;
+        }
+        let bits = crate::gs_sort::texture_bits(piece.textures.0, piece.textures.1);
+        let late = bits < g;
+        if m.late != late
+            && let Some(mut m) = materials.get_mut(&material.0)
+        {
+            m.late = late;
+        }
+        if late && !has_point {
+            // Each mesh's instances together, for the batches.
+            let order = match mesh.0.id() {
+                AssetId::Index { index, .. } => index.to_bits() as u32,
+                AssetId::Uuid { .. } => 0,
+            };
+            commands.entity(e).insert(crate::gs_sort::SortPoint::model(crate::gs_sort::SortAt::Unkeyed, bits, order));
+        }
     }
 }
 
