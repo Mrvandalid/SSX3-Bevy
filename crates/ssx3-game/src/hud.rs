@@ -1703,9 +1703,9 @@ pub fn race_posts(
         // the scripts having checked the rider: modes 3 and 4 the game
         // states (the transport map, the lodge); 0 and 2 the event's
         // sections streamed or loaded with the change's kind, 5 the skies'
-        // swap allowed (the section manager's). Only in World Circuit, as
-        // [`ssx3_hud::flow::Flow::zone`]: a Quick Play race's world keeps
-        // the hubs' and links' volumes the game wouldn't have loaded.
+        // swap allowed (the section manager's). In every mode, as the
+        // game's: only the loaded locations' scripts run (a Quick Play
+        // race's event's links have theirs, its stations not).
         // The collectables taken (native 39, `group_collect` `0x30B6C8`):
         // the saved game's bit, then `rider_collectible_found` (`0x10F338`)
         // with the race's current peak (`newrace_current_peak`) and its
@@ -1736,14 +1736,12 @@ pub fn race_posts(
                     // Mode 3's sound (`0x2A4710`): the music's transport
                     // mark for 30 s.
                     if z.mode == 3
-                        && hud.flow.overlays.info.mode == 0
                         && let Some(m) = music.as_deref_mut()
                     {
                         m.transport_zone(&mut timers.table());
                     }
                     hud.flow.zone(z.mode as u8);
                 }
-                _ if hud.flow.overlays.info.mode != 0 => {}
                 mode => {
                     if let Some(st) = stream.as_deref_mut() {
                         crate::stream::zone(&mut st.streaming, mode, z.order, z.kind);

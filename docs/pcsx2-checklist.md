@@ -98,8 +98,8 @@ The riding-side round (2026-10-14): a Boost's push read live by native 59; the r
 |---|---|---|---|---|---|
 | Random numbers (outside riding) | 0 | 2 | 0 | 0 | |
 | Course scripts | 0 | 0 | 0 | 2 | (A script's read of the rider's speed after a Boost's push in the same tick, live: d; The Boosts and the bags' RollerModifiers in group 1's list, the slides after it as group 6's, a Debounce in its object's place and the particle lists in their wrappers' second pass ported) |
-| Course scripts, open points | 1 | 0 | 0 | 0 | The octree's roots with the streaming |
-| The save | 1 | 0 | 0 | 1 | The Score statistics' other fields (rotations, tricks by id, ratings, pots, best sequence) and `0x12B180`'s bests at an event's entry. (`score_update_bests`, `charsave_set_best` ported: d) |
+| Course scripts, open points | 1 | 0 | 0 | 1 | The roots grown as each later block arrives (a leaf page, a location streamed in; `octree_remove` never frees a root). (The roots of the locations the load leaves loaded, for the reach, the collision's splines and the draw: d) |
+| The save | 1 | 0 | 0 | 2 | The block's crash losses (`trick+0x1A0`, its writers to read). (The rotations, tricks below 0x13, ratings, combos' tricks and pot, best sequence, and `0x12B180`'s bests and reset at an event's entry ported; `score_update_bests`, `charsave_set_best` were: d) |
 | Model lighting | 0 | 0 | 1 | 4 | (The lit instances' order as the draw asks: those their objects draw first, by their moving bounds and copies; the loaded locations' lights only, a location's closing clearing the boxes and re-picking: ported. The octree's other objects by the loaded locations: *Streaming*) |
 | The riders' outfits | 0 | 2 | 0 | 8 | (The points board's override name and money by the options' language ported; the player's override and the icons' archive were: d) |
 | Blending | 2 | 1 | 0 | 0 | A mesh's strips one by one; the carry by a frame read-back. (The sort key ported for the models, flag grids and riders; the sprites' and a rider's textures' ids: b) |
@@ -117,7 +117,7 @@ The riding-side round (2026-10-14): a Boost's push read live by native 59; the r
 | Frame pacing | 0 | 0 | 1 | 0 | (Smoother than the game by choice) |
 | Sprites at the screen's edges | 0 | 1 | 0 | 0 | (Two views' draw order: the effect textures' ids, a PCSX2 read: b) |
 | The WorldPainter's queries | 0 | 0 | 0 | 3 | (The ambience music's query ported) |
-| Streaming | 2 | 0 | 1 | 3 | Only the event's locations for the collision (the riding's, with the traces) and, in World Circuit, a location's scripts taken up and dropped as its blocks come and go (`race_location_loaded` `0x230420`, `wscript_location_unload`: the start of a script set mid-race to read); native 68 outside World Circuit (after it). (Outside World Circuit only the loaded locations' scripts run: ported. State 11's view off at states 1's and 10's leave ported, state 13's wait was; EA's reader at the drive's own speed is the console's: c) |
+| Streaming | 1 | 0 | 1 | 5 | World Circuit's collision by the locations as they come and go (made once, every location's). (The race's collision by its event's locations, with `ride-sim` and `ride-trace`, the traces accepted; World Circuit's scripts taken up as a location loads, `0x230420`'s table alone, and dropped as it goes, `0x230350`; native 68 in every mode: ported, d. Outside World Circuit only the loaded locations' scripts run: ported. State 11's view off at states 1's and 10's leave ported, state 13's wait was; EA's reader at the drive's own speed is the console's: c) |
 | Sound effects | 0 | 4 | 1 | 2 | (The timers and the sequencer at the passes' own moments, on the mixer's thread with every voice: ported. The kind-20 banks in the stream's order and the records of kinds 2 and 3 ported; the bank's asynchronous load is the reader's timing: b) |
 | Sound, open points | 0 | 1 | 0 | 2 | (The library's ticks at their own moments on the mixer's thread: ported) |
 | The race's flow | 0 | 1 | 1 | 0 | (`--ride` alone seats the fixed five: a viewer's) |
@@ -132,6 +132,8 @@ The riding-side round (2026-10-14): a Boost's push read live by native 59; the r
 | Movies | 0 | 1 | 2 | 1 | (The four-speaker mode is the IOP driver's DTS bitstream: c) |
 | The load screens | 0 | 1 | 1 | 2 | (The stages in `gamemodule_load`'s order, the riders' models with the riders' manager before 55 %, and the models' spawn over frames ported: d; the FEModule's files kept rather than read again behind FELoad: c) |
 | Multiplayer | 0 | 0 | 0 | 2 | (Each view's instances, riders and their level of detail ported; the flag-8 models', the shadows' and the riders' effects' draws per view ported) |
-| **Total** | **9** | **32** | **16** | **106** | |
+| **Total** | **8** | **32** | **16** | **110** | |
+
+The streaming and save round (2026-10-14): the collision and the octree's roots by the locations the race's load leaves loaded (`collide::from_world_in`, `world_roots_in`; `ride-sim` and `ride-trace` by `Streaming::race_locations`, their replays with those locations' scripts, the traces' partings fewer); a location's scripts taken up and dropped as it is loaded and let go (`race_location_loaded`, `race_location_unloaded`); native 68 in every mode; the run's statistics in full but the crash losses, and `0x12B180`'s bests at an event's entry. Left of (a) here: World Circuit's collision by its loaded locations, the roots' growth by block, the crash losses.
 
 (The counts are of the clauses as each row words them; a long row's list runs together where one change would settle several.)

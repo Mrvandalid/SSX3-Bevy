@@ -389,10 +389,11 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     let mut spawn = ModelSpawn::new(w, &s.roots, irr, s.default_set, (modes, show), &collected, setup.rules().race, &skies);
     // Only the loaded locations' scripts (`wscript_tables_make` `0x3087C8`:
     // a table for each location in state 2 or more with its scripts): a
-    // race's event's sections. World Circuit keeps every location's, as the
-    // event changes it streams bring others in (whose tables the game makes
-    // as their blocks arrive, `race_location_loaded` `0x230420`).
-    if setup.location.is_some() && setup.mode() != 0 {
+    // race's event's sections. Those streamed in later get theirs as their
+    // blocks arrive and lose them as they go (`crate::stream`'s
+    // `location_scripts`: `race_location_loaded` `0x230420`,
+    // `race_location_unloaded` `0x230350`).
+    if setup.location.is_some() {
         spawn.scripted = s.loaded.clone();
     }
     // The sky of the event riding the location (Snow Jam's when the

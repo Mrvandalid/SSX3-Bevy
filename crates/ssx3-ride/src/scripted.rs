@@ -178,6 +178,8 @@ impl Scripts {
     /// [`Scripts::new_with_save`] with the show's random numbers where the
     /// game's `rand_clock` stands (seeded from the console's clock at boot,
     /// so never the same twice).
+    /// Every location's scripts are made ready (their [`Origin`]s), for a
+    /// location whose blocks arrive later ([`Scripts::location_loaded`]).
     pub fn new_with_show(w: &World, keep: impl Fn(u8) -> bool, modes: [i32; 3], options: u32, collected: &ssx3_script::world::Collected, mut show: crate::rand::Rand) -> Self {
         // One generator through every location's start scripts.
         let mut rand = crate::rand::Rand::default();
@@ -185,7 +187,6 @@ impl Scripts {
         let origins: Vec<Origin> = w
             .scripts
             .iter()
-            .filter(|(l, _)| keep(*l))
             .filter_map(|(l, _)| Origin::from_world(w, *l, modes))
             .map(|mut o| {
                 o.options = options;
@@ -195,7 +196,7 @@ impl Scripts {
             })
             .collect();
         let (mut serial, mut group) = (0, None);
-        let runtimes = origins.iter().map(|o| (o.location(), o.start_with(&mut rand, &mut show, &mut serial, &mut group))).collect();
+        let runtimes = origins.iter().filter(|o| keep(o.location())).map(|o| (o.location(), o.start_with(&mut rand, &mut show, &mut serial, &mut group))).collect();
         Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins: std::sync::Arc::new(origins), ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new(), boost_riders: Vec::new() }
     }
 
@@ -208,6 +209,41 @@ impl Scripts {
         for rt in self.runtimes.values_mut() {
             rt.collected = collected.clone();
         }
+    }
+
+    /// A location's blocks arrived (`race_location_loaded` `0x230420`):
+    /// with scripts, its table made (`0x308880`) and nothing run; its
+    /// startup scripts wait for the next [`Scripts::reset`] or
+    /// [`Scripts::restart`] (`scripts_start`). Its instances activate as
+    /// the players near them. Nothing for one already in.
+    pub fn location_loaded(&mut self, location: u8) {
+        if self.runtimes.contains_key(&location) {
+            return;
+        }
+        if let Some(o) = self.origins.iter().find(|o| o.location() == location) {
+            self.runtimes.insert(location, o.table());
+        }
+    }
+
+    /// A location let go (`race_location_unloaded` `0x230350`): its
+    /// scripts' objects (groups 1 and 8, `objects_drop_location`), crowds
+    /// and particles go with its runtime, its missions are destroyed and
+    /// its table released (`wscript_location_unload` `0x308D08`); then,
+    /// given the collision world, what its scripts turned off or moved put
+    /// back.
+    pub fn location_unloaded(&mut self, location: u8, world: Option<&mut CollisionWorld>) {
+        if self.runtimes.remove(&location).is_none() {
+            return;
+        }
+        if let Some(ms) = self.missions.as_mut() {
+            ms.drop_location(location);
+        }
+        self.after_step(world);
+    }
+
+    /// Whether a location's scripts are in (its table made).
+    pub fn has_location(&self, location: u8) -> bool {
+        self.runtimes.contains_key(&location)
     }
 
     /// The locations, in order.
@@ -545,7 +581,10 @@ impl Scripts {
     /// collision brought in line, what the old scripts hid or moved put back.
     pub fn restart(&mut self, rand: &mut crate::rand::Rand, world: &mut CollisionWorld) {
         let (mut serial, mut group, mut show) = (0, None, self.show);
-        self.runtimes = self.origins.iter().map(|o| (o.location(), o.start_with(rand, &mut show, &mut serial, &mut group))).collect();
+        // The locations whose tables are in (`wscriptman_reset` makes the
+        // loaded locations' processes).
+        let held = self.locations();
+        self.runtimes = self.origins.iter().filter(|o| held.contains(&o.location())).map(|o| (o.location(), o.start_with(rand, &mut show, &mut serial, &mut group))).collect();
         self.show = show;
         (self.rand, self.serial, self.group) = (*rand, serial, group);
         self.sync(world);

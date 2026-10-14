@@ -1385,11 +1385,11 @@ impl Origin {
         rt
     }
 
-    /// [`Origin::start_from`] with the challenge group lent too, one for
-    /// every location (`scripts_start` clears it once, then runs each
-    /// location's start scripts), and the show's random numbers
-    /// ([`Runtime::show`]).
-    pub fn start_with(&self, rand: &mut crate::rand::Rand, show: &mut crate::rand::Rand, serial: &mut u64, group: &mut Option<Group>) -> Runtime {
+    /// The runtime made, its scripts not started: a location whose blocks
+    /// arrived mid-race (`race_location_loaded` `0x230420` → `0x308880`:
+    /// the location's table alone; its startup scripts wait for the next
+    /// `scripts_start`).
+    pub fn table(&self) -> Runtime {
         let mut rt = Runtime::new(self.location, self.scripts.clone(), self.instances.clone(), self.splines.clone());
         rt.slides = crate::slide::Slides::new(self.avalanche.clone());
         rt.anim_models = self.anim_models.clone();
@@ -1397,6 +1397,15 @@ impl Origin {
         rt.options = self.options;
         rt.reach = self.reach.clone();
         rt.collected = self.collected.clone();
+        rt
+    }
+
+    /// [`Origin::start_from`] with the challenge group lent too, one for
+    /// every location (`scripts_start` clears it once, then runs each
+    /// location's start scripts), and the show's random numbers
+    /// ([`Runtime::show`]).
+    pub fn start_with(&self, rand: &mut crate::rand::Rand, show: &mut crate::rand::Rand, serial: &mut u64, group: &mut Option<Group>) -> Runtime {
+        let mut rt = self.table();
         (rt.rand, rt.show, rt.serial, rt.group) = (*rand, *show, *serial, group.take());
         rt.start();
         (*rand, *show, *serial, *group) = (rt.rand, rt.show, rt.serial, rt.group.take());

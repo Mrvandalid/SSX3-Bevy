@@ -485,14 +485,9 @@ impl Flow {
     /// person's rider in a zone's volume): mode 3 state 14 with parameter 2
     /// (the transport map; its sound, `0x2A4710`, not played), mode 4
     /// state 14 with parameter 0 (the lodge), as requests
-    /// (`gamemodule_set_state(…, 0)`). Only in World Circuit: the game has
-    /// only the event's sections loaded, so a Quick Play race never meets
-    /// the hubs' and links' volumes the port keeps loaded
-    /// (`docs/deviations.md`, *Streaming*).
+    /// (`gamemodule_set_state(…, 0)`), in any mode (the stations' volumes
+    /// are loaded only where their sections are).
     pub fn zone(&mut self, mode: u8) {
-        if self.overlays.info.mode != 0 {
-            return;
-        }
         match mode {
             3 => self.request = Some((14, 2)),
             4 => self.request = Some((14, 0)),

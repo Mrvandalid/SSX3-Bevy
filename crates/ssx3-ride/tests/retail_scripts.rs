@@ -666,3 +666,25 @@ fn phone_booth_beams_teleport() {
     assert!(board.grounded && board.pos.truncate().distance((to + x * 200.0).truncate()) < 1.0, "{:?} vs {to:?}", board.pos);
     assert!((board.speed() - 1400.0).abs() < 1.0 && board.heading.truncate().normalize().dot(x.truncate().normalize()) > 0.99);
 }
+
+/// A location's scripts taken up as its blocks arrive (`race_location_loaded`:
+/// the table alone, nothing run) and dropped as it goes
+/// (`race_location_unloaded`).
+#[test]
+fn a_location_streamed_in_and_out_takes_its_scripts() {
+    let dir = bam();
+    let Ok(ssb) = std::fs::read(dir.with_extension("ssb")) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).unwrap(), &std::fs::read(dir.with_extension("phm")).unwrap()).unwrap();
+    let w = World::load(&ssb, |l| l == 8 || l == 9).unwrap();
+    let mut world = collide::from_world(&w, &names);
+    let mut scripts = Scripts::new(&w, |l| l == 8);
+    assert!(scripts.has_location(8) && !scripts.has_location(9));
+    scripts.location_loaded(9);
+    assert!(scripts.has_location(9));
+    scripts.step(&[], Some(&mut world));
+    scripts.location_unloaded(9, Some(&mut world));
+    assert!(!scripts.has_location(9) && scripts.has_location(8));
+}

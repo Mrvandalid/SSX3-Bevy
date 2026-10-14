@@ -237,6 +237,24 @@ impl Missions {
         self.lists.push(List::Idle);
     }
 
+    /// `wscript_location_drop` (`0x308C98`) on the missions: every one of
+    /// the location's, on any list, destroyed (`0x30AE10`); the current
+    /// process kept when it is another location's.
+    pub fn drop_location(&mut self, location: u8) {
+        let kept: Vec<usize> = (0..self.list.len()).filter(|&k| self.list[k].location != location).collect();
+        let to = |k: usize| kept.iter().position(|&j| j == k);
+        self.running = self.running.iter().filter_map(|&k| to(k)).collect();
+        self.current = self.current.and_then(to);
+        self.lists = kept.iter().map(|&k| self.lists[k]).collect();
+        let mut list = std::mem::take(&mut self.list);
+        let mut k = 0;
+        list.retain(|_| {
+            k += 1;
+            kept.contains(&(k - 1))
+        });
+        self.list = list;
+    }
+
     /// `0x30B048` on a list: the mission with the id.
     fn find(&self, list: List, id: u32) -> Option<usize> {
         match list {

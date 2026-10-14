@@ -38,6 +38,9 @@ pub struct WorldStream {
     /// The cache's changes when the terrain's and copies' visibility was
     /// last set.
     shown: Option<u64>,
+    /// Which locations were loaded (`zones_location_is_loaded`) as the
+    /// scripts last heard ([`location_scripts`]).
+    loaded: Vec<bool>,
 }
 
 impl WorldStream {
@@ -66,7 +69,8 @@ pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>, players
         }
         None => streaming.cache.all_in(),
     }
-    Some(WorldStream { streaming, held: false, blocking: false, undrawn: false, shown: None })
+    let loaded = (0..names.len()).map(|l| streaming.cache.location_is_loaded(l)).collect();
+    Some(WorldStream { streaming, held: false, blocking: false, undrawn: false, shown: None, loaded })
 }
 
 /// The events' orders (the events table's `+0x5C`, `0x43D550` + 100 ×
@@ -109,8 +113,8 @@ fn eyes(ride: &crate::ride::Ride) -> Option<Vec<Eye>> {
 /// The GameModule's tick, its streaming (`gamemodule_tick` `0x2306A8`):
 /// the world's tick, the sections', and whether the race ticks. Before the
 /// race camera is made (the race's first tick) nothing is held.
-pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::ride::Ride>>) {
-    let (Some(mut stream), Some(ride)) = (stream, ride) else { return };
+pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>) {
+    let (Some(mut stream), Some(mut ride)) = (stream, ride) else { return };
     let Some(eyes) = eyes(&ride) else { return };
     stream.blocking = stream.streaming.blocking();
     let ticks = stream.streaming.tick(&eyes);
@@ -118,6 +122,32 @@ pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<Res<crate::
         info!("streaming: the race {}", if ticks { "goes on" } else if stream.blocking { "is held: a blocking load" } else { "is held: a view isn't streamed in" });
     }
     stream.held = !ticks;
+    if let Some(mut scripts) = scripts {
+        location_scripts(&mut stream, &mut scripts.scripts, &mut ride.world);
+    }
+}
+
+/// The scripts told of the locations that came and went in the world's
+/// tick: a location loaded gets its table (`race_location_loaded`
+/// `0x230420`, from the stream manager as its scripts' block arrives), one
+/// let go loses its scripts, objects and missions (`race_location_unloaded`
+/// `0x230350`, from `section_tick`), the collision brought in line.
+fn location_scripts(stream: &mut WorldStream, scripts: &mut ssx3_ride::scripted::Scripts, world: &mut ssx3_ride::collide::CollisionWorld) {
+    let cache = &stream.streaming.cache;
+    for l in 0..stream.loaded.len() {
+        let now = cache.location_is_loaded(l);
+        if now == stream.loaded[l] {
+            continue;
+        }
+        stream.loaded[l] = now;
+        let Ok(location) = u8::try_from(l) else { continue };
+        if now {
+            scripts.location_loaded(location);
+        } else {
+            scripts.location_unloaded(location, Some(world));
+        }
+        debug!("streaming: location {l} {}", if now { "loaded: its scripts' table made" } else { "let go: its scripts dropped" });
+    }
 }
 
 /// The race held while a view isn't streamed in: a run condition for the
