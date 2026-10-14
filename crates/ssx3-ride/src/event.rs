@@ -213,6 +213,10 @@ pub struct TrickEvent {
     /// The reward value given the player's rider (`Rider+0x2F8`): first
     /// or second place's (gp−0x5164, gp−0x5160), else 0; by place here.
     pub reward_place: Option<usize>,
+    /// Multiplayer's trick events: handler 9 in handler 0's place, with
+    /// the two players' characters and overrides (`newplayer_slot_character`
+    /// and `0x1474C8` of slots 0 and 1).
+    pub multiplayer: Option<[(i32, i32); 2]>,
 }
 
 impl TrickEvent {
@@ -248,7 +252,13 @@ impl TrickEvent {
             dnf: [false; 10],
             through: None,
             reward_place: None,
+            multiplayer: None,
         }
+    }
+
+    /// Multiplayer's trick event (`gamemode_select` → handler 9 in mode 2).
+    pub fn multiplayer(kind: u8, event_type: u8, event: i32, players: [(i32, i32); 2]) -> Self {
+        TrickEvent { multiplayer: Some(players), ..TrickEvent::new(2, kind, event_type, event) }
     }
 
     /// The AI riders on the course (state 1's enter: `+0x10` − `+0x14`).
@@ -256,8 +266,12 @@ impl TrickEvent {
         (self.riders - self.drawn).max(0) as usize
     }
 
-    /// The slots with a score (`+0x10` + 1: the player first).
+    /// The slots with a score (`+0x10` + 1: the player first; the two
+    /// players in handler 9's, which ranks 2).
     pub fn slots(&self) -> usize {
+        if self.multiplayer.is_some() {
+            return 2;
+        }
         (self.riders + 1).clamp(0, 10) as usize
     }
 
@@ -268,6 +282,10 @@ impl TrickEvent {
     /// Handler 0's set-up (`0x238CF8`, each time the event is set up:
     /// `gamemode_init_handler`).
     pub fn setup(&mut self, table: &[HeatRecord], seat: &Seat, rng: &mut Rand) {
+        if let Some(players) = self.multiplayer {
+            self.mp_setup(table, players);
+            return;
+        }
         self.goal_on = false;
         self.goal = 0;
         if self.mode != 0 {
@@ -352,6 +370,54 @@ impl TrickEvent {
         }
     }
 
+    /// Handler 9's set-up (`gmhandler_mptrick_setup`, `0x239C60`): `+0x68`
+    /// and the location `+0x6C` −1, the timer on (`+0x88`), the last heat,
+    /// the heat and the next 3, heats on (`+0x98`); `+0x80`, the new
+    /// event's flag `+0x84`, `+0x90`, `+0x94`, the event done `+0x9C`, the
+    /// riders `+0x10` and `+0x14`, the goal and its flag 0; the limit the
+    /// event's time for heat 3 (`newrace_event_time`) × 60; the characters
+    /// −1, the results cleared (the handler's `+0x24`); the two players'
+    /// characters and overrides; its two checkpoint counters 0 (the race's,
+    /// `Race::checkpoint_counts`).
+    fn mp_setup(&mut self, table: &[HeatRecord], players: [(i32, i32); 2]) {
+        self.location = -1;
+        self.timed = true;
+        self.last = 3;
+        self.heats_on = true;
+        self.heat = 3;
+        self.next = 3;
+        (self.fresh, self.w90, self.w94, self.done) = (false, 0, 0, false);
+        (self.riders, self.drawn, self.goal, self.goal_on) = (0, 0, 0, false);
+        self.limit = u32::from(event_time(table, self.event, 3).unwrap_or(0xFFFF)) * 60;
+        self.characters = [-1; 10];
+        self.clear_results();
+        for (k, (c, o)) in players.into_iter().enumerate() {
+            self.characters[k] = c;
+            self.overrides[k] = o;
+        }
+    }
+
+    /// Handler 9's results (`gmhandler_mptrick_results`, `0x239DA0`, its
+    /// `+0x44`): rider `k`'s score (its statistics' `+0x9C`, the run
+    /// score) or 0 and the DNF mark (`Rider+0x480`); once the race is over
+    /// the event done (`+0x9C`, and `+0x84`), the two ranked by score, and
+    /// a rider not first loses its `+0x100`.
+    fn mp_result(&mut self, k: usize, score: i32, dnf: bool, over: bool) {
+        if k < 10 {
+            self.results[k] = if dnf { 0 } else { score };
+            self.dnf[k] = dnf;
+        }
+        if !over {
+            return;
+        }
+        self.done = true;
+        self.fresh = true;
+        self.rank(2);
+        if self.places[k] > 0 {
+            self.set_through(k, false);
+        }
+    }
+
     /// The handler's `+0x24` (`0x238C08`, the results cleared): the
     /// places to 9, the results to 0, the DNF marks.
     fn clear_results(&mut self) {
@@ -422,6 +488,10 @@ impl TrickEvent {
     /// heat 2 up for first and down past third, the final up in the first
     /// three and down past them; heat 1 never. Returns that drift.
     pub fn result(&mut self, k: usize, score: i32, dnf: bool, over: bool, still_riding: &[bool], projected: impl Fn(usize) -> i32) -> Option<Drift> {
+        if self.multiplayer.is_some() {
+            self.mp_result(k, score, dnf, over);
+            return None;
+        }
         let row = (self.heat - 1).clamp(0, 2) as usize;
         if k < 10 {
             self.rows[row][k] = if dnf { 0 } else { score };
@@ -1400,6 +1470,25 @@ mod tests {
             HeatRecord { event: 8, heat: 2, scores: [600, 420, 200, 120, 50], seconds: 60 },
             HeatRecord { event: 8, heat: 3, scores: [700, 520, 240, 140, 80], seconds: 60 },
         ]
+    }
+
+    /// Handler 9: the two players alone in the final, the heat's limit;
+    /// each run its score or 0 with DNF; at the race's end ranked by score,
+    /// the second losing its `+0x100`.
+    #[test]
+    fn multiplayer_trick_event() {
+        let seat = Seat { character: 4, character_override: 0, rival: 3, difficulty: 1 };
+        let mut e = TrickEvent::multiplayer(2, 3, 8, [(4, 0), (7, 0)]);
+        e.setup(&table(), &seat, &mut Rand::seeded(1));
+        assert_eq!((e.heat, e.next, e.last, e.limit, e.timed, e.heats_on), (3, 3, 3, 3600, true, true));
+        assert_eq!((e.ai_on_course(), e.slots()), (0, 2));
+        assert_eq!(&e.characters[..3], &[4, 7, -1]);
+        assert_eq!(e.result(1, 5_000, false, false, &[], |_| 0), None);
+        assert!(!e.done);
+        e.result(0, 9_000, true, true, &[], |_| 0);
+        assert!(e.done);
+        assert_eq!((e.results[0], e.dnf[0], e.places[0], e.places[1]), (0, true, 1, 0));
+        assert_eq!(e.through, Some(false));
     }
 
     #[test]

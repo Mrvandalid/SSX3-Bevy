@@ -311,12 +311,13 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
                 None => warn!("the loading screen: no picture {}", file.display()),
             }
             let stats = if p == 0 { career.stats(c) } else { ssx3_ride::stats::Stats::default() };
-            let (run, place, time) = results[p];
+            let (run, place, time, score) = results[p];
             players[p] = loading::MpStat {
                 place: place as i32,
                 level: stats.average_level() as i32,
-                // The set-up's kind 0 (a race): the time.
-                result: if matches!(fe.kind, 0 | 5) { loading::MpResult::Time(time) } else { loading::MpResult::Score(0) },
+                // The set-up's kind 0 or 5: the time; else the slot's
+                // result, a trick event's score.
+                result: if matches!(fe.kind, 0 | 5) { loading::MpResult::Time(time) } else { loading::MpResult::Score(score) },
                 knockdowns: run.knockdowns as i32,
                 wipeouts: run.wipeouts as i32,
                 tricks: run.sequences as i32,

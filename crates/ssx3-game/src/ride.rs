@@ -174,7 +174,7 @@ impl Ride {
 
 /// The kinds the port runs as trick events: slope style (one AI rider on
 /// the course), big air and half pipe (the player alone).
-fn runs_as_trick(kind: u8) -> bool {
+pub(crate) fn runs_as_trick(kind: u8) -> bool {
     use ssx3_ride::event::kind;
     matches!(kind, kind::SLOPE_STYLE | kind::BIG_AIR | kind::HALF_PIPE)
 }
@@ -205,7 +205,14 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
     };
     // The set-up's mode: World Circuit's heats (each heat's scores drawn,
     // the rival in slot 1, the final's first three done) or Quick Play's.
-    let mut ev = ssx3_ride::event::TrickEvent::new(setup.mode(args), kind, event_type, i32::from(event));
+    // Multiplayer's: handler 9, the two players (`crate::views::players`).
+    let mut ev = if crate::views::players(args, setup) == 2 {
+        let second = setup.rider2(args);
+        let c2 = ssx3_ride::board::character(crate::rider::base_of(&second)).unwrap_or(4) as i32;
+        ssx3_ride::event::TrickEvent::multiplayer(kind, event_type, i32::from(event), [(seat.character, seat.character_override), (c2, crate::rider::override_of(&second))])
+    } else {
+        ssx3_ride::event::TrickEvent::new(setup.mode(args), kind, event_type, i32::from(event))
+    };
     ev.setup(&table, &seat, &mut rng);
     Some(Trick { event: ev, table, seat, rng })
 }
@@ -754,9 +761,10 @@ pub fn setup(
     // flights take their marks from.
     let transp = names.locations.iter().position(|n| n == "TRANSP").and_then(|l| u8::try_from(l).ok());
     let location_names = names.locations.clone();
-    // Multiplayer's race (`crate::views`): two human players, in the first
-    // two slots.
-    let players = if players == 2 && trace.is_none() && trick.is_none() && heats.is_none() && challenge.is_none() && !free_ride && riders.len() >= 2 { 2 } else { 1 };
+    // Multiplayer's race and trick events (`crate::views`): two human
+    // players, in the first two slots.
+    let mp_trick = trick.as_ref().is_none_or(|t| t.event.multiplayer.is_some());
+    let players = if players == 2 && trace.is_none() && mp_trick && heats.is_none() && challenge.is_none() && !free_ride && riders.len() >= 2 { 2 } else { 1 };
     let started = std::time::Instant::now();
     let pilot = None;
     // A trace's replay makes the race and its world itself (`crate::trace_view`).

@@ -2143,9 +2143,23 @@ impl Overlays {
                 }
                 v
             }
+            // `ov_standings_start` (`0x1E7618`): the first player's line;
+            // in Multiplayer the second's too, but in its trick events and
+            // challenges (kinds 1–3, 5, 6) neither.
             Kind::Standings(_) => {
-                let at = self.info.player_place() + 1;
-                vec![format!("rider{at}"), format!("timePoints{at}")]
+                let mp = self.info.mode == 2;
+                let players = if mp && matches!(self.info.kind, 1..=3 | 5 | 6) {
+                    0
+                } else if mp {
+                    2
+                } else {
+                    1
+                };
+                let place = |k: usize| if k == 0 { self.info.player_place() } else { self.info.places.get(k).copied().unwrap_or(k) };
+                (0..players).flat_map(|k| {
+                    let at = place(k) + 1;
+                    [format!("rider{at}"), format!("timePoints{at}")]
+                }).collect()
             }
             // The freestyle standings' (`0x1E6510`): the player's name and
             // this heat's run on its place's line (at most the sixth).

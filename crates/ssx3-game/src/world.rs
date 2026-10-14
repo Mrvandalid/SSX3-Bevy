@@ -421,6 +421,8 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
         // Multiplayer's race (handler 8): the two players, then the four AI
         // riders `gmhandler_mp_seat` seats (`crate::views::mp_riders`).
         None if trick.is_none() && heats.is_none() && !free_ride && crate::views::players(args, setup) == 2 => crate::views::mp_riders(&you, &setup.rider2(args), race_rng),
+        // Multiplayer's trick event (handler 9): the two players alone.
+        None if trick.as_ref().is_some_and(|t| t.event.multiplayer.is_some()) => vec![you.clone(), setup.rider2(args)],
         None if challenge.is_some() => challenge.as_ref().map(|c| c.riders(&you)).unwrap_or_default(),
         None if quick.is_some() => quick.unwrap_or_default(),
         None => crate::ride::event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride),

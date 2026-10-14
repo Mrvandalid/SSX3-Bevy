@@ -82,10 +82,10 @@ pub(crate) fn mp_riders(you: &str, rider2: &str, mut rng: Rand) -> Vec<String> {
 }
 
 /// The human players a race from `setup` has: two in Multiplayer's race
-/// (handler 8; its trick events, handler 9, aren't ported, and a trace's
-/// replay is one player's), else one.
+/// (handler 8) and trick events (handler 9) (a trace's replay is one
+/// player's), else one.
 pub(crate) fn players(args: &crate::Args, setup: &crate::mode::RaceSetup) -> usize {
-    let race = setup.event(args).is_none_or(|e| e.1 == ssx3_ride::event::kind::RACE);
+    let race = setup.event(args).is_none_or(|e| e.1 == ssx3_ride::event::kind::RACE || crate::ride::runs_as_trick(e.1));
     if setup.players(args) == 2 && args.trace.is_none() && race { 2 } else { 1 }
 }
 
