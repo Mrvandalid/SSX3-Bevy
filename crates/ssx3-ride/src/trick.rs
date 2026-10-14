@@ -293,14 +293,20 @@ impl GrabAnim {
 
     /// Played out (forward) to its end, where its end behaviour (5)
     /// crossfades to the air idle.
+    /// Its clip's length: the frames less one × 1/30 (`mul.s` by
+    /// 0.033333335, as the track instance's `+0x10`).
+    fn length(&self) -> f32 {
+        crate::fpu::mul(f32::from(self.clip.frames - 1), crate::anim::FRAME_TIME)
+    }
+
     fn played_out(&self) -> bool {
-        self.rate > 0.0 && self.time >= f32::from(self.clip.frames - 1) / 30.0
+        self.rate > 0.0 && self.time >= self.length()
     }
 
     /// Plays on by `dt`, held at the ends (a clip's length is its frame
     /// count less one, over 30).
     fn advance(&mut self, dt: f32) {
-        let length = f32::from(self.clip.frames - 1) / 30.0;
+        let length = self.length();
         // As `anim_track_advance` sums it, in the EE's arithmetic.
         let (from, to) = (self.time, crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt)).clamp(0.0, length));
         for (i, &m) in self.clip.markers.iter().enumerate() {
@@ -1427,6 +1433,16 @@ impl Tricks {
         // `+0xA0`), with a landing found (status 1 or 3).
         let landing_in = matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left());
         let stance = board.stance();
+        // Played out, a grab's anim gives way to the air idle (its end
+        // behaviour, 5), and the air state's anims take over again. The
+        // anim update does that as the instance reaches its end
+        // (`anim_controller_tick`), after the instances' step: the pose
+        // that holds the grab at its end starts the idle (at 0, its weight
+        // 0), which the state step after it finds playing.
+        if self.anim.is_some_and(|a| a.played_out()) {
+            self.anim = None;
+            self.air_anim = Some(AirPlay::new(air::anim::IDLE, board.anim_rate));
+        }
         self.grab_step(grab_index(input.grabs), input.tweak, board.character, board.anim_rate, grab_rate(&board.stats));
         self.grab_layer = self.anim.is_some();
         let before = self.rotation.piece;
@@ -1505,12 +1521,6 @@ impl Tricks {
         }
         if let Some(a) = &mut self.anim {
             a.advance(dt);
-            // Played out, a grab's anim gives way to the air idle (its end
-            // behaviour, 5), and the air state's anims take over again.
-            if a.played_out() {
-                self.anim = None;
-                self.air_anim = Some(AirPlay::new(air::anim::IDLE, board.anim_rate));
-            }
         }
         if let Some(a) = &mut self.air_anim {
             a.advance(dt, board.anim_rate);

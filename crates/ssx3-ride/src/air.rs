@@ -221,8 +221,15 @@ impl Rotation {
     /// scored rotation (`+0x30`, `+0x34`) is untouched, so what the flip
     /// turns on to its negated target after it takes back from the score.
     pub fn wall_turn(&mut self) {
-        let s = self.turned[0] + PI;
-        self.turned[0] = s - ((s / TAU) + 0.5).floor() * TAU;
+        // Op by op (`0x135C00`–`0x135C68`): s = turned + π, the whole turns
+        // ⌊s × 0.15915494 + 0.5⌋ (`cvt.w.s`, less 1 when that rounded up)
+        // × 2π taken off, by `add.s`, `mul.s`, `sub.s`.
+        use crate::fpu::{fadd, fsub, mul};
+        let s = fadd(self.turned[0], PI);
+        let x = fadd(mul(s, 0.159_154_94), 0.5);
+        let k = x as i32 as f32;
+        let k = if x < k { fsub(k, 1.0) } else { k };
+        self.turned[0] = fsub(s, mul(k, TAU));
         self.turned[1] = -self.turned[1];
         self.adjust[1] = -self.adjust[1];
         self.angle[1] = -self.angle[1];
