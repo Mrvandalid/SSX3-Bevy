@@ -67,6 +67,50 @@ pub struct Scripts {
     /// landing, trick, crash, reset: `0x309570`-`0x309720`), after the
     /// touches each location's runtime queued.
     events: Vec<ssx3_script::world::ScriptEvent>,
+    /// The riders as the Boosts' ticks meet them this tick
+    /// ([`Scripts::apply_boosts`]): taken before the scripts' tick, pushed
+    /// in it, given back with [`Scripts::apply_effects`].
+    boost_riders: Vec<BoostRider>,
+}
+
+/// A rider as a Boost's tick meets it (`boost_tick` `0x341098`): its
+/// velocity, the instances its last instance contact hit (its interface's
+/// `+0x1C`, `Rider+0x5B8`), whether a person rides it (`+0x4C`), and
+/// whether a Boost pushed it.
+#[derive(Debug, Clone, Default)]
+struct BoostRider {
+    vel: Vec3,
+    hits: Vec<ObjectId>,
+    human: bool,
+    pushed: bool,
+}
+
+/// A Boost's push of the riders touching its instance `at`
+/// ([`ssx3_script::world::Boost::push`]); a mode-2 boost passes over the
+/// riders whose interface's `+0x4C` says so (the AI's: native 72 reads a
+/// person from it). Whether any rider was in it.
+fn boost_push(b: &ssx3_script::world::Boost, at: ObjectId, riders: &mut [BoostRider]) -> bool {
+    let mut inside = false;
+    for r in riders.iter_mut().filter(|r| r.hits.contains(&at) && (b.mode != 2 || r.human)) {
+        r.vel = b.push(r.vel, crate::sim::DT);
+        r.pushed = true;
+        inside = true;
+    }
+    inside
+}
+
+/// A RollerModifier's tick ([`ssx3_script::roller::Roller`]), as its
+/// wrapper's motion modifier: a body that moved meets the world through
+/// its sphere tree, placed at its matrix (`0x32C110` with scale 1);
+/// without a world it falls.
+fn tick_roller(body: &mut ssx3_script::roller::Roller, at: ObjectId, world: Option<&CollisionWorld>) {
+    if body.tick() {
+        let hit = world.and_then(|w| {
+            let tree = w.tree(at, 0)?.tree.clone();
+            w.tree_contact(&crate::spheretree::Placed { tree, matrix: body.matrix() }, &mut body.cache)
+        });
+        body.collide(hit.map(|h| (h.point, h.normal, h.depth)));
+    }
 }
 
 /// Where `world_activate` (`0x101B60`) meets each instance, by location and
@@ -184,7 +228,7 @@ impl Scripts {
             .collect();
         let (mut serial, mut group) = (0, None);
         let runtimes = origins.iter().map(|o| (o.location(), o.start_with(&mut rand, &mut show, &mut serial, &mut group))).collect();
-        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins: std::sync::Arc::new(origins), ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new() }
+        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins: std::sync::Arc::new(origins), ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new(), boost_riders: Vec::new() }
     }
 
     /// The saved game's collectables changed (one found): what a restart's
@@ -460,7 +504,7 @@ impl Scripts {
     /// every location's objects together, newest first
     /// ([`ssx3_script::world::Runtime::ticking`]: one list in the game);
     /// then the rest of each location's.
-    fn tick_all(&mut self, players: &[Vec3]) {
+    fn tick_all(&mut self, players: &[Vec3], world: Option<&CollisionWorld>) {
         let locations = self.locations();
         let (mut new, mut left) = (Vec::new(), Vec::new());
         for &l in &locations {
@@ -482,9 +526,28 @@ impl Scripts {
                 self.events.extend(rt.take_events());
             }
         }
-        let mut ticks: Vec<(u64, u8, u32)> = self.runtimes.iter().flat_map(|(l, rt)| rt.ticking().into_iter().map(move |(n, id)| (n, *l, id))).collect();
+        // Group 1's list in its order: the wrappers (a crash bag's
+        // RollerModifier first, its motion modifier), and the Boosts.
+        let mut ticks: Vec<(u64, u8, u32, bool)> = self
+            .runtimes
+            .iter()
+            .flat_map(|(l, rt)| rt.ticking().into_iter().map(move |(n, id)| (n, *l, id, false)).chain(rt.boost_ticks().map(move |(n, id)| (n, *l, id, true))))
+            .collect();
         ticks.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
-        for (serial, l, id) in ticks {
+        for (serial, l, id, boost) in ticks {
+            if boost {
+                let riders = &mut self.boost_riders;
+                if let Some(rt) = self.runtimes.get_mut(&l) {
+                    rt.tick_boost(id, serial, |b| boost_push(b, (l, id), riders));
+                }
+                continue;
+            }
+            if let Some(rt) = self.runtimes.get_mut(&l)
+                && rt.serial_of(id) == Some(serial)
+                && let Some(body) = rt.rollers.get_mut(&id)
+            {
+                tick_roller(body, (l, id), world);
+            }
             self.lend(l, |rt| rt.tick_object(id, serial));
         }
         for &l in &locations {
@@ -527,7 +590,7 @@ impl Scripts {
     /// A tick: activation near `players` and the objects; then, given the
     /// collision world, what the scripts turned off or back on.
     pub fn step(&mut self, players: &[Vec3], world: Option<&mut CollisionWorld>) {
-        self.tick_all(players);
+        self.tick_all(players, world.as_deref());
         self.after_step(world);
     }
 
@@ -540,28 +603,10 @@ impl Scripts {
         r
     }
 
-    /// The knocked crash bags' tick against the slope, then the sync.
+    /// The sync after the scripts' tick.
     fn after_step(&mut self, world: Option<&mut CollisionWorld>) {
-        self.tick_rollers(world.as_deref());
         if let Some(world) = world {
             self.sync(world);
-        }
-    }
-
-    /// The RollerModifiers' tick ([`ssx3_script::roller::Roller`]): each
-    /// body that moved meets the world through its sphere tree, placed at
-    /// its matrix (`0x32C110` with scale 1); without a world it falls.
-    fn tick_rollers(&mut self, world: Option<&CollisionWorld>) {
-        for (l, rt) in &mut self.runtimes {
-            for (id, body) in &mut rt.rollers {
-                if body.tick() {
-                    let hit = world.and_then(|w| {
-                        let tree = w.tree((*l, *id), 0)?.tree.clone();
-                        w.tree_contact(&crate::spheretree::Placed { tree, matrix: body.matrix() }, &mut body.cache)
-                    });
-                    body.collide(hit.map(|h| (h.point, h.normal, h.depth)));
-                }
-            }
         }
     }
 
@@ -586,7 +631,7 @@ impl Scripts {
         for rt in self.runtimes.values_mut() {
             rt.riders = riders.to_vec();
         }
-        self.tick_all(players);
+        self.tick_all(players, world.as_deref());
         self.after_step(world);
     }
 
@@ -764,30 +809,27 @@ impl Scripts {
         }
     }
 
-    /// The Boosts' tick (native 7, `boost_tick` `0x341098`): each rider
-    /// touching a boost's instance (its interface's `+0x1C`: the instances
-    /// its last instance contact hit, `Rider+0x5B8`,
-    /// [`crate::board::Board::hit_instances`]) is pushed
-    /// ([`ssx3_script::world::Boost::push`]), but a mode-2 boost passes
-    /// over riders whose interface's `+0x4C` says so (the AI's: native 72
-    /// reads a person from it); a mode-1 boost past its time with no rider
-    /// in it ends.
+    /// The riders as the Boosts will meet them in the scripts' next tick
+    /// (native 7, `boost_tick` `0x341098`, each in its place in group 1's
+    /// list: [`Runtime::tick_boost`]): each rider's velocity, the
+    /// instances its last instance contact hit (its interface's `+0x1C`,
+    /// `Rider+0x5B8`, [`crate::board::Board::hit_instances`]) and whether a
+    /// person rides it. The pushes are given back to the boards by
+    /// [`Scripts::apply_effects`], before the riders' next step as the
+    /// game's group 1 tick gives them.
+    ///
+    /// [`Runtime::tick_boost`]: ssx3_script::world::Runtime::tick_boost
     pub fn apply_boosts<'a>(&mut self, _world: &CollisionWorld, boards: impl Iterator<Item = &'a mut crate::board::Board>) {
-        let mut inside: HashSet<ObjectId> = HashSet::new();
-        for b in boards {
-            for id in b.hit_instances.clone() {
-                let Some(rt) = self.runtimes.get(&id.0) else { continue };
-                for (_, boost) in rt.boosts.iter().filter(|(i, k)| *i == id.1 && k.active() && (k.mode != 2 || b.human)) {
-                    b.vel = boost.push(b.vel, crate::sim::DT);
-                    inside.insert(id);
-                }
-            }
-        }
-        for (l, rt) in &mut self.runtimes {
-            for (id, b) in &mut rt.boosts {
-                if b.mode == 1 && b.age >= b.time && !inside.contains(&(*l, *id)) {
-                    b.done = true;
-                }
+        self.boost_riders = boards.map(|b| BoostRider { vel: b.vel, hits: b.hit_instances.clone(), human: b.human, pushed: false }).collect();
+    }
+
+    /// The velocities the Boosts pushed in the scripts' last tick, given
+    /// back to the boards [`Scripts::apply_boosts`] took them from (in the
+    /// same order).
+    pub fn give_boosts<'a>(&mut self, boards: impl IntoIterator<Item = &'a mut crate::board::Board>) {
+        for (r, b) in std::mem::take(&mut self.boost_riders).into_iter().zip(boards) {
+            if r.pushed {
+                b.vel = r.vel;
             }
         }
     }
@@ -813,6 +855,9 @@ impl Scripts {
     /// the reset planes' resets.
     pub fn apply_effects(&mut self, race: &mut crate::race::Race) {
         use ssx3_script::world::RiderEffect;
+        // The Boosts' pushes in this tick (group 1's, before the touches'
+        // scripts).
+        self.give_boosts(race.racers.iter_mut().map(|r| &mut r.board));
         for (k, e) in self.take_effects() {
             let Some(r) = race.racers.get_mut(k) else { continue };
             match e {

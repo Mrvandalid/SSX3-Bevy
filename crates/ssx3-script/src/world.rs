@@ -984,6 +984,9 @@ pub struct Boost {
     pub direction: Option<Vec3>,
     /// A mode-1 boost that ended (`+0x114`).
     pub done: bool,
+    /// Its creation serial: its place in group 1's list (it is an object
+    /// of the group, type 8, `boost_new` `0x340E50`).
+    pub serial: u64,
 }
 
 impl Boost {
@@ -1551,12 +1554,39 @@ impl Runtime {
     pub fn step(&mut self, players: &[Vec3]) {
         self.activate(players);
         self.take_events();
-        let mut ticks = self.ticking();
+        let mut ticks: Vec<(u64, u32, bool)> = self.ticking().into_iter().map(|(n, id)| (n, id, false)).chain(self.boost_ticks().map(|(n, id)| (n, id, true))).collect();
         ticks.sort_unstable_by_key(|t| std::cmp::Reverse(t.0));
-        for (serial, id) in ticks {
-            self.tick_object(id, serial);
+        for (serial, id, boost) in ticks {
+            if boost {
+                self.tick_boost(id, serial, |_| false);
+            } else {
+                self.tick_object(id, serial);
+            }
         }
         self.tick_rest();
+    }
+
+    /// The serial of the instance's object, if it has one.
+    pub fn serial_of(&self, id: u32) -> Option<u64> {
+        self.serials.get(&id).copied()
+    }
+
+    /// The Boosts in group 1's list, with their serials.
+    pub fn boost_ticks(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
+        self.boosts.iter().map(|(id, b)| (b.serial, *id))
+    }
+
+    /// A Boost's tick in its place in the list (`boost_tick` `0x341098`),
+    /// if it is still the one made with `serial`: `push` pushes the riders
+    /// touching it (the caller's, who has them) and says whether any was;
+    /// a mode-1 boost past its time with none in it ends; then its age.
+    pub fn tick_boost(&mut self, id: u32, serial: u64, mut push: impl FnMut(&Boost) -> bool) {
+        let Some((_, b)) = self.boosts.iter_mut().find(|(i, b)| *i == id && b.serial == serial) else { return };
+        let inside = b.active() && push(b);
+        if b.mode == 1 && b.age >= b.time && !inside {
+            b.done = true;
+        }
+        b.age += 1;
     }
 
     /// Activation (`world_activate`, `0x101B60`, at the end of the riders'
@@ -1776,6 +1806,14 @@ impl Runtime {
         if let Some(u) = self.uv_scrolls.get_mut(&id) {
             u.tick();
         }
+        // A slide follower's modifier (`slidefollow_tick` `0x3572E8`): its
+        // piece's matrix as the slides' last tick left it (they tick in
+        // group 6, after group 1, `aivfx_man_tick` → `slides_update`).
+        if let Some(now) = self.slides.matrix(id)
+            && let Some(m) = self.slide_followers.get_mut(&id)
+        {
+            *m = now;
+        }
         if self.objects.get(&id) == Some(&ObjectKind::Debounce) {
             if let Some(d) = self.debounces.get_mut(&id)
                 && d.ticks >= 1
@@ -1881,8 +1919,7 @@ impl Runtime {
     }
 
     /// The rest of the location's tick: the flags' wind and quads, the
-    /// MultiParticles, the crowds, the Boosts, the slides and the objects
-    /// following their pieces, the touch delays.
+    /// MultiParticles, the crowds, the slides, the touch delays.
     pub fn tick_rest(&mut self) {
         self.wind.t += TICK;
         if self.wind.t >= 1.0 {
@@ -1906,18 +1943,11 @@ impl Runtime {
             m.emitter.tick(TICK);
         }
         self.crowds.tick();
-        for (_, b) in &mut self.boosts {
-            b.age += 1;
-        }
-        // The slides, then the instances following their pieces (native
-        // 95's modifier, `0x3572E8`); an ended piece's object goes.
+        // The slides (group 6's `AIVisualEffectsMan`, after group 1: the
+        // instances following their pieces take the new places at their
+        // objects' next tick); an ended piece's object goes.
         for id in self.slides.tick() {
             self.release(id);
-        }
-        for (id, m) in &mut self.slide_followers {
-            if let Some(now) = self.slides.matrix(*id) {
-                *m = now;
-            }
         }
         self.cooldowns.retain(|_, t| {
             *t -= 1;
@@ -3388,7 +3418,8 @@ impl Host for Runtime {
                         direction = direction.map(|d| m.transform_vector3(-d).normalize_or_zero());
                         speed = -speed;
                     }
-                    let boost = Boost { mode, time: (f(&p, 2) * 60.0) as i32, age: 0, factor: f(&p, 3), speed, direction, done: false };
+                    let serial = self.next_serial();
+                    let boost = Boost { mode, time: (f(&p, 2) * 60.0) as i32, age: 0, factor: f(&p, 3), speed, direction, done: false, serial };
                     self.boosts.push((id, boost));
                 }
             }
@@ -4293,7 +4324,7 @@ mod tests {
         assert_eq!(rt.flags[0].instances, vec![1]);
         rt.release(1);
         assert!(rt.flags.is_empty());
-        rt.boosts.push((2, Boost { mode: 0, time: 0, age: 0, factor: 1.0, speed: 1.0, direction: None, done: false }));
+        rt.boosts.push((2, Boost { mode: 0, time: 0, age: 0, factor: 1.0, speed: 1.0, direction: None, done: false, serial: 0 }));
         rt.followers.insert(2, (0, 0, Vec3::ZERO));
         rt.release(2);
         assert!(rt.boosts.is_empty() && rt.followers.is_empty());

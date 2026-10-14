@@ -374,19 +374,26 @@ fn one_way_volumes_push_back() {
     let mut board = ssx3_ride::board::Board::spawn(&world, o, glam::Vec3::X);
     board.human = true;
     board.hit_instances = vec![(3, id)];
+    // The boosts push in their places in group 1's list, in the scripts'
+    // tick.
+    let mut tick = |board: &mut ssx3_ride::board::Board| {
+        scripts.apply_boosts(&world, std::iter::once(&mut *board));
+        scripts.step(&everywhere, None);
+        scripts.give_boosts(std::iter::once(board));
+    };
     // Against the way: pushed back along the given direction (−d).
     board.vel = d * 1000.0;
-    scripts.apply_boosts(&world, std::iter::once(&mut board));
+    tick(&mut board);
     let gained = (board.vel - d * 1000.0).dot(-d);
     assert!((gained - 2778.0 * 0.9 / 60.0).abs() < 0.5, "{gained}");
     // With it: nothing.
     board.vel = -d * 1000.0;
-    scripts.apply_boosts(&world, std::iter::once(&mut board));
+    tick(&mut board);
     assert_eq!(board.vel, -d * 1000.0);
     // An AI rider: a mode-2 boost passes over it (its interface's `+0x4C`).
     board.human = false;
     board.vel = d * 1000.0;
-    scripts.apply_boosts(&world, std::iter::once(&mut board));
+    tick(&mut board);
     assert_eq!(board.vel, d * 1000.0);
 }
 
