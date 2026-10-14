@@ -295,66 +295,85 @@ pub fn lightmap_fit(ssb_path: &Path, track: u8) -> Result {
 }
 
 /// `world-seams <ssb> [location]`: the patch edges two patches share, by
-/// what changes across them: the texture, or with the same texture its
-/// mapping (the corner UVs apart by more than a whole number of repeats).
+/// what changes across them (the texture or not) and how the two mappings
+/// compare (`ssx3_mods::soft_seams::fit`: the neighbour's mapping carried
+/// over the patch, against the patch's own: the same up to whole repeats,
+/// shifted, scaled, turned, mirrored). Also the earlier test (the UVs at
+/// the edge's two corners equal up to whole repeats), which passes a
+/// neighbour mapped at another scale or turned whenever the corners sit on
+/// whole numbers; the diagonal neighbours at corners; and a few seams of
+/// each kind between snow textures, with where they are.
 pub fn seams(ssb_path: &Path, location: Option<u8>) -> Result {
+    use ssx3_mods::soft_seams::{Around, Fit, Neighbour, is_snow};
     let file = std::fs::read(ssb_path)?;
     let w = ssx3_formats::world::World::load(&file, |t| location.is_none_or(|l| l == t))?;
-    // Edges as corner index pairs, in corner order P00, P10, P01, P11.
-    const EDGES: [(usize, usize); 4] = [(0, 1), (1, 3), (2, 3), (0, 2)];
-    let key = |q: [f32; 3]| q.map(|x| (x / 2.0).round() as i64);
-    let mut by_corner: EdgeIndex = Default::default();
-    for (i, (_, p)) in w.patches.iter().enumerate() {
-        for (e, &(a, b)) in EDGES.iter().enumerate() {
-            let (ka, kb) = (key(p.corners[a]), key(p.corners[b]));
-            let (k, flipped) = if ka <= kb { ((ka, kb), false) } else { ((kb, ka), true) };
-            by_corner.entry(k).or_default().push((i, e, flipped));
-        }
-    }
-    // Two UVs the same up to whole repeats.
-    let wraps = |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(x, y)| ((x - y) - (x - y).round()).abs() < 0.02);
-    let (mut same, mut jump, mut differ, mut differ_aligned, mut scale_jump) = (0, 0, 0, 0, 0);
+    let patches: Vec<&ssx3_formats::world::patch::Patch> = w.patches.iter().map(|(_, p)| p).collect();
+    let around = Around::find(&patches);
+    let mut snow: std::collections::HashMap<i16, bool> = Default::default();
+    let mut is_snow = |t: i16| *snow.entry(t).or_insert_with(|| w.textures.get(&(t as u32)).and_then(|b| ssx3_formats::world::texture::decode_raw(b).ok()).is_some_and(|x| is_snow(&x.rgba)));
+    // (same texture, kind) → (count, the earlier test passed, snow pairs).
+    let mut edges: BTreeMap<(bool, Fit), (usize, usize, usize)> = BTreeMap::new();
+    let mut corners: BTreeMap<Fit, usize> = BTreeMap::new();
     let mut kinds: std::collections::HashMap<(i16, i16), usize> = Default::default();
-    for list in by_corner.values().filter(|l| l.len() == 2) {
-        let ((i, ei, fi), (j, ej, fj)) = (list[0], list[1]);
-        let (pi, pj) = (&w.patches[i].1, &w.patches[j].1);
-        if pi.texture < 0 || pj.texture < 0 {
-            continue;
-        }
-        // Each patch's UVs at the edge's two world ends, in the same order.
-        let ends = |p: &ssx3_formats::world::patch::Patch, e: usize, f: bool| {
-            let (a, b) = EDGES[e];
-            if f { (p.uvs[b], p.uvs[a]) } else { (p.uvs[a], p.uvs[b]) }
-        };
-        let ((a0, a1), (b0, b1)) = (ends(pi, ei, fi), ends(pj, ej, fj));
-        let len = |u: [f32; 2], v: [f32; 2]| ((u[0] - v[0]).powi(2) + (u[1] - v[1]).powi(2)).sqrt();
-        let aligned = wraps(a0, b0) && wraps(a1, b1);
-        if pi.texture == pj.texture {
-            if aligned {
-                same += 1;
-            } else {
-                jump += 1;
-                let (la, lb) = (len(a0, a1), len(b0, b1));
-                if (la - lb).abs() > 0.05 * la.max(lb) {
-                    scale_jump += 1;
-                }
+    let mut examples: BTreeMap<Fit, Vec<String>> = BTreeMap::new();
+    // A patch lying nearly flat (its diagonals' cross product within 25° of
+    // up), for examples one can look down on.
+    let flat = |p: &ssx3_formats::world::patch::Patch| {
+        let (a, b) = (glam::Vec3::from(p.corners[3]) - glam::Vec3::from(p.corners[0]), glam::Vec3::from(p.corners[2]) - glam::Vec3::from(p.corners[1]));
+        a.cross(b).normalize_or_zero().z.abs() > 0.9
+    };
+    let textured = |n: &Neighbour, i: usize| patches[i].texture >= 0 && patches[n.patch as usize].texture >= 0;
+    for (i, a) in around.iter().enumerate() {
+        let p = patches[i];
+        for (e, n) in a.edges.iter().enumerate() {
+            let Some(n) = n.filter(|n| n.patch as usize > i && textured(n, i)) else { continue };
+            let q = patches[n.patch as usize];
+            let same = p.texture == q.texture;
+            let snowy = !same && is_snow(p.texture) && is_snow(q.texture);
+            let entry = edges.entry((same, n.fit)).or_default();
+            entry.0 += 1;
+            entry.1 += usize::from(n.continuous);
+            entry.2 += usize::from(snowy);
+            if !same {
+                *kinds.entry((p.texture.min(q.texture), p.texture.max(q.texture))).or_default() += 1;
             }
-        } else {
-            differ += 1;
-            differ_aligned += usize::from(aligned);
-            *kinds.entry((pi.texture.min(pj.texture), pi.texture.max(pj.texture))).or_default() += 1;
+            let list = examples.entry(n.fit).or_default();
+            if snowy && list.len() < 4 && n.fit != Fit::Same && flat(p) && flat(q) {
+                let (c0, c1) = (ssx3_mods::soft_seams::EDGES[e].0, ssx3_mods::soft_seams::EDGES[e].1);
+                let m: [f32; 3] = std::array::from_fn(|k| (p.corners[c0][k] + p.corners[c1][k]) / 2.0);
+                list.push(format!("patches {i} (tex {}) | {} (tex {}) at {:.0},{:.0},{:.0} (Bevy {:.2},{:.2},{:.2}); uvs {:?} | {:?}", p.texture, n.patch, q.texture, m[0], m[1], m[2], m[0] / 100.0, m[2] / 100.0, -m[1] / 100.0, p.uvs, q.uvs));
+            }
+        }
+        for n in a.corners.iter().flatten().filter(|n| n.patch as usize > i && textured(n, i) && patches[n.patch as usize].texture != p.texture) {
+            *corners.entry(n.fit).or_default() += 1;
         }
     }
-    let total = same + jump + differ;
-    let pc = |n: usize| 100.0 * n as f64 / total.max(1) as f64;
-    println!("{total} shared edges between textured patches");
-    println!("  same texture, mapping continuous: {same} ({:.1}%)", pc(same));
-    println!("  same texture, mapping jumps:      {jump} ({:.1}%), {scale_jump} of them in scale", pc(jump));
-    println!("  texture changes:                  {differ} ({:.1}%), {differ_aligned} with the mapping continuous", pc(differ));
+    let total: usize = edges.values().map(|v| v.0).sum();
+    let pc = |n: usize, of: usize| 100.0 * n as f64 / of.max(1) as f64;
+    println!("{} patches; {total} shared edges between textured patches", patches.len());
+    for same in [true, false] {
+        let of: usize = edges.iter().filter(|(k, _)| k.0 == same).map(|(_, v)| v.0).sum();
+        let old: usize = edges.iter().filter(|(k, _)| k.0 == same).map(|(_, v)| v.1).sum();
+        println!("  {}: {of} ({:.1}%), {old} passing the corner test", if same { "same texture" } else { "texture changes" }, pc(of, total));
+        for ((_, fit), (n, cont, snowy)) in edges.iter().filter(|(k, _)| k.0 == same) {
+            println!("    {fit:<9?} {n:>6} ({:>5.1}%), {cont:>6} passing the corner test{}", pc(*n, of), if same { String::new() } else { format!(", {snowy:>6} snow | snow") });
+        }
+    }
+    let of: usize = corners.values().sum();
+    println!("  diagonal neighbours with another texture: {of}");
+    for (fit, n) in &corners {
+        println!("    {fit:<9?} {n:>6} ({:>5.1}%)", pc(*n, of));
+    }
     let mut kinds: Vec<_> = kinds.into_iter().collect();
     kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
     let top: Vec<String> = kinds.iter().take(12).map(|((a, b), n)| format!("{a}|{b} {n}")).collect();
     println!("  most common texture pairs: {}", top.join(", "));
+    println!("  examples (snow | snow, edge midpoint in game cm; Bevy = x, z, -y times 0.01):");
+    for (fit, list) in &examples {
+        for line in list {
+            println!("    {fit:?}: {line}");
+        }
+    }
     Ok(())
 }
 

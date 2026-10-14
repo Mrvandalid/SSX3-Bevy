@@ -4998,6 +4998,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "ssx3-formats",
+ "ssx3-mods",
 ]
 
 [[package]]
