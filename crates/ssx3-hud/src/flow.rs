@@ -857,7 +857,7 @@ impl Flow {
         self.done = false;
         // `+0x04`: 0 from each state's constructor; only state 10's enter
         // writes it (`0x235554`: 1 for World Circuit's back country, whose
-        // next is 1, which the port hasn't; else 0).
+        // next is 1; else 0).
         self.next_param = 0;
         self.next = match state {
             // `gamestate_start_enter` (`0x235498`): World Circuit outside the
