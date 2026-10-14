@@ -698,14 +698,27 @@ impl Default for Crowd {
     }
 }
 
-/// A source's share against the loudest so far (the game divides as the
-/// EE does; a 0 / 0, a silent source on silence, is taken as no share).
+/// A source's share against the loudest so far (`div.s`): the EE knows
+/// no infinity or NaN, and a division by 0, 0 / 0 too (a silent source on
+/// silence), gives the largest float with the signs' sign (PCSX2's
+/// `checkDivideByZero`), here both +0.
 fn share(volume: i32, with: i32) -> f32 {
-    if with == 0 { 0.0 } else { volume as f32 / with as f32 }
+    if with == 0 { f32::MAX } else { volume as f32 / with as f32 }
 }
 
+/// A result as the EE's FPU holds it: an overflow at the largest float of
+/// its sign.
+fn held(x: f32) -> f32 {
+    if x.is_infinite() { f32::MAX.copysign(x) } else { x }
+}
+
+/// a + (b − a) × f per lane (`sub.s`, `mul.s`, `add.s`), each held
+/// as the EE holds it: after a 0 / 0 the place goes out to the largest
+/// float where the two differ, and a later share of 1 brings it back to 0
+/// (the largest less a place is the largest).
 fn lerp(a: V3, b: V3, f: f32) -> V3 {
-    [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
+    let l = |a: f32, b: f32| held(a + held(held(b - a) * f));
+    [l(a[0], b[0]), l(a[1], b[1]), l(a[2], b[2])]
 }
 
 impl Crowd {
@@ -842,6 +855,17 @@ impl Crowd {
 mod tests {
     use super::*;
     use ssx3_formats::watrig::Info;
+
+    /// Two silent sources: 0 / 0 is the largest float, so the place goes
+    /// out to it where they differ; a louder third (a share of 1) brings
+    /// those lanes to 0, not to itself.
+    #[test]
+    fn a_silent_source_on_silence_sends_the_place_out() {
+        assert_eq!((share(0, 0), share(1, 4)), (f32::MAX, 0.25));
+        let out = lerp([100.0, 5.0, -3.0], [200.0, 5.0, -4.0], share(0, 0));
+        assert_eq!(out, [f32::MAX, 5.0, -f32::MAX]);
+        assert_eq!(lerp(out, [7.0, 8.0, 9.0], share(10, 10)), [0.0, 8.0, 0.0]);
+    }
 
     #[test]
     fn the_curves() {
