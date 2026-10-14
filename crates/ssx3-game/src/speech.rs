@@ -45,6 +45,9 @@ struct Queued {
     right: f32,
     pitch: f32,
     speaker: i32,
+    /// Its voice record (kind 3, `speech_play_stream` → `voice_start`),
+    /// held while its request is queued or playing.
+    _record: Option<Voice>,
 }
 
 impl Queued {
@@ -408,7 +411,7 @@ fn fe_load(mut commands: Commands, args: Res<Args>, mut sources: ResMut<Assets<S
 /// rider views asked for (`fe_rider_line`), then channel 0's tick, its
 /// segments flat at their category's scalar (the options' mix, the front
 /// end's trims).
-fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSpeech>>, career: Res<crate::save::Career>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSpeech>>, career: Res<crate::save::Career>, mut clock: ResMut<crate::rand_clock::RandClock>, mut records: ResMut<audio::VoiceRecords>) {
     let (Some(mut fe), Some(mut fs)) = (fe, fs) else { return };
     let lines = fe.fe.take_lines();
     let fs = &mut *fs;
@@ -432,10 +435,13 @@ fn fe_tick(fe: Option<ResMut<crate::frontend::Fe>>, fs: Option<ResMut<FrontEndSp
     let mixer = Mixer(mix);
     let speakers = ssx3_audio::snd::Speakers::stereo();
     for seg in segs {
+        // `voice_start(…, 3)`: with no record free the stream's voice is
+        // stopped at once.
+        let Some(record) = records.claim() else { continue };
         let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
         let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
         let g = mixer.gain_for(seg.category, seg.speaker);
-        deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker });
+        deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker, _record: Some(record) });
     }
     if !fs.audible {
         let mut scratch = vec![0.0; (OUT_RATE / 60 * 2) as usize];
@@ -956,9 +962,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             rs.heard.clear();
         }
         for seg in segs {
+            // `voice_start(…, 3)`: with no record free the stream's voice
+            // is stopped at once.
+            let Some(record) = audio.claim_record() else { continue };
             let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
             let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
-            deck.queue.push_back(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker });
+            deck.queue.push_back(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker, _record: Some(record) });
             rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, azimuth: 0, sent_azimuth: None, view: None, begun: false });
         }
         // A segment coming up takes its category's scalar
@@ -1075,7 +1084,8 @@ mod tests {
     use super::*;
 
     fn seg(frames: usize, rate: u32) -> Queued {
-        Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0 }
+        Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0, _record: None }
+
     }
 
     /// A line in another format waits for the next service pass after the

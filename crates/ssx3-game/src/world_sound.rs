@@ -117,6 +117,8 @@ struct SeqPlaying {
     stopped: bool,
     /// The view whose camera hears it.
     view: usize,
+    /// Its voice record (kind 2), held while it plays.
+    _record: Voice,
 }
 
 /// The library's voices as the sequencer plays its notes on them.
@@ -362,11 +364,19 @@ impl Player for Out<'_, '_, '_> {
             return None;
         }
         let handle = self.seq.play(s.seq, u16::from(bank), -1, 0, 0, 0x1000, 0x1000)?;
+        // `voice_start(…, 2)`: with no record free the sequence stops at
+        // once (`seq_stop`) and none is returned.
+        let Some(record) = self.audio.claim_record() else {
+            let (seq, mut notes) = self.notes();
+            seq.stop(handle, &mut notes);
+            return None;
+        };
         if crate::audio::log_on() {
             info!("crowd: a sequence at {}, volume {}", Vec3::from(s.at), s.volume);
         }
         *self.next += 1;
-        self.sequences.insert(*self.next, SeqPlaying { handle, spatial: Spatial::unattenuated(), volume: s.volume, at: Vec3::from(s.at), cat: s.cat, sent: -1, sent_azimuth: None, sent_pitch: ssx3_audio::snd::PITCH_UNSENT, stopped: false, view: s.view.min(1) });
+        self.sequences.insert(*self.next, SeqPlaying { handle, spatial: Spatial::unattenuated(), volume: s.volume, at: Vec3::from(s.at), cat: s.cat, sent: -1, sent_azimuth: None, sent_pitch: ssx3_audio::snd::PITCH_UNSENT, stopped: false, view: s.view.min(1), _record: record });
+
         Some(*self.next)
     }
 

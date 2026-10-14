@@ -1103,6 +1103,17 @@ impl Audio<'_, '_> {
         Some(voice)
     }
 
+    /// A voice record for a voice of another kind (`voice_start` with
+    /// kind 2, a crowd sequence, from `0x2A83E0`; kind 3, a speech
+    /// segment's stream, from `speech_play_stream` `0x285220`): held while
+    /// the marker returned lives (the record ends with its sequence or its
+    /// stream request, `0x2AB768`); none when all 64 are taken
+    /// (`voice_record_find_free` `0x2ACC88`), when the caller stops what
+    /// it started.
+    pub fn claim_record(&mut self) -> Option<Voice> {
+        self.records.claim()
+    }
+
     /// A sequencer's note (`0x3B8AC8` → `0x3B6370`): the slot played at the
     /// request's level (the library's, 0–127), key, velocity, bend,
     /// azimuth (0x10000 a turn) and pitch (4.12), at the driver's master.
@@ -1177,7 +1188,9 @@ pub fn azimuth_int(radians: f32) -> i32 {
 
 /// The voice manager's records (`+0x8EC`, 64 of them): every voice the
 /// sound object started (`voice_start` `0x2ACD08`), which its pause and
-/// resume walk.
+/// resume walk; a crowd sequence's and a speech segment's (kinds 2 and 3)
+/// by a marker ([`Audio::claim_record`]).
+
 #[derive(Resource, Default)]
 pub struct VoiceRecords(Vec<Weak<VoiceCtrl>>);
 
@@ -1185,7 +1198,21 @@ impl VoiceRecords {
     /// The records (`0x2ACC88` walks 64).
     pub const COUNT: usize = 64;
 
+    /// [`Audio::claim_record`].
+    pub fn claim(&mut self) -> Option<Voice> {
+        if self.live().count() >= Self::COUNT {
+            if log_on() {
+                info!("sound: no free voice record for a sequence or stream");
+            }
+            return None;
+        }
+        let marker = Voice(Arc::new(VoiceCtrl { alive: AtomicU32::new(1), ..Default::default() }));
+        self.0.push(Arc::downgrade(&marker.0));
+        Some(marker)
+    }
+
     fn live(&mut self) -> impl Iterator<Item = Voice> + '_ {
+
         self.0.retain(|w| w.strong_count() > 0);
         self.0.iter().filter_map(Weak::upgrade).map(Voice).filter(Voice::playing)
     }
@@ -1719,7 +1746,17 @@ mod tests {
     /// The pause: every live record pitch 0 and level 0 (one stopping
     /// left alone); the resume pitch 0x1000 and the level left at 0.
     #[test]
+    fn sequences_and_streams_take_records() {
+        let mut records = VoiceRecords::default();
+        let held: Vec<Voice> = (0..VoiceRecords::COUNT).map(|_| records.claim().expect("a record free")).collect();
+        assert!(records.claim().is_none(), "all 64 taken");
+        drop(held);
+        assert!(records.claim().is_some(), "freed as their markers go");
+    }
+
+    #[test]
     fn the_pause_walks_the_records() {
+
         let pitch = |voice: &Voice| f32::from_bits(voice.0.pitch.load(Ordering::Relaxed));
         let mut records = VoiceRecords::default();
         let make = |level: i32| {
