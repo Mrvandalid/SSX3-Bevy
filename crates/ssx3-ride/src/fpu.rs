@@ -215,6 +215,16 @@ pub fn quat_unrotate(q: glam::Vec4, v: glam::Vec3) -> glam::Vec3 {
     add3(add3(sub3(sub3(v, m), m), e), e)
 }
 
+/// `v` turned by q as the VU0 does it (`model_fk`, `rider_lean`,
+/// `air_apply_rotation`): with c = q × v and e = q × c, (((v + c q.w) +
+/// c q.w) + e) + e, lane by lane in the accumulator.
+pub fn quat_rotate(q: glam::Vec4, v: glam::Vec3) -> glam::Vec3 {
+    let c = cross3(q.truncate(), v);
+    let e = cross3(q.truncate(), c);
+    let m = scale3(c, q.w);
+    add3(add3(add3(add3(v, m), m), e), e)
+}
+
 /// `quat_rotate_between` (`0x31B5F8`): q turned after by the shortest
 /// rotation taking `a` onto `b`. The axis a × b over its length (`vsqrt`,
 /// `vdiv`; none when the length is 0), the sine the length held to 0.99999

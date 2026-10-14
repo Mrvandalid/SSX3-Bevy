@@ -124,12 +124,15 @@ impl Smoothed {
 }
 
 /// `0x1211F8`'s rule for each of the rider's smoothed values: move toward the
-/// target by at most `rate`, landing on it when within reach.
+/// target by at most `rate`, landing on it when within reach; in the EE's
+/// `add.s`/`sub.s` (the target ± the rate against the value, then the
+/// value ∓ the rate).
 pub fn approach(value: f32, target: f32, rate: f32) -> f32 {
-    if target + rate < value {
-        value - rate
-    } else if value < target - rate {
-        value + rate
+    use crate::fpu::{fadd, fsub};
+    if fadd(target, rate) < value {
+        fsub(value, rate)
+    } else if value < fsub(target, rate) {
+        fadd(value, rate)
     } else {
         target
     }

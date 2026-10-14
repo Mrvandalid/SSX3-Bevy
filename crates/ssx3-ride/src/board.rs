@@ -824,6 +824,10 @@ pub struct Board {
     /// The drawn rider's matrix (`Rider+0x160`–`+0x180`, as `rider_pose`
     /// writes it), from the last pose: X the side, Y forward, Z up.
     pub model_rot: Option<Quat>,
+    /// That matrix's up (`+0x180`) in the game's arithmetic
+    /// ([`Board::pose_up`]), from the last pose: what the air step takes as
+    /// its normal.
+    pub drawn_up: Option<Vec3>,
     /// The drawn model's place in the world as the last pose left it
     /// (`+0x190`: the feet a hit's height is measured from).
     pub model_at: Option<Vec3>,
@@ -1471,6 +1475,7 @@ impl Board {
             posed_at: Vec3::ZERO,
             board_rot: None,
             model_rot: None,
+            drawn_up: None,
             model_at: None,
             ik_weight: 1.0,
             predictor: Predictor::default(),
@@ -2528,6 +2533,82 @@ impl Board {
         let r = Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c);
         let q = crate::fpu::quat_mul(r, Vec4::from(self.frame_quat()));
         self.sync_frame(Quat::from_vec4(q));
+    }
+
+    /// The drawn rider's up (`+0x180`) as `rider_pose` (`0x11EB98`) makes
+    /// it, op by op: the root's rotation (`+0x120`); in the air state
+    /// `air_apply_rotation` (`0x134DD0`) turning it on the right by
+    /// −(spin + its adjustment) about Z, then by the flip about
+    /// (−(1 − share), share, 0) made unit (`vrsqrt`); `rider_lean`
+    /// (`0x11FA10`) by the pitch (`+0x208`) × 0.52359885 about X and the
+    /// lean (`+0x1F0`) × 0.78539824 about Y, each less twice the brake
+    /// (`+0x214`) down to 0 (none when both are 0), then the stall's tilt
+    /// (`+0x250`) × 0.78539824 about X; the matrix's third row from that
+    /// rotation as the VU0 sums it (`0x11F328`: (2zx + 2yw, 2yz − 2xw,
+    /// (1 − 2x²) − 2y²), not normalised).
+    pub fn pose_up(&self) -> Vec3 {
+        use crate::fpu::{add, mul, sub};
+        let q = self.pose_root(None).1;
+        let (x2, y2, z2) = (add(q.x, q.x), add(q.y, q.y), add(q.z, q.z));
+        Vec3::new(add(add(0.0, mul(z2, q.x)), mul(y2, q.w)), sub(add(0.0, mul(y2, q.z)), mul(x2, q.w)), sub(sub(1.0, mul(x2, q.x)), mul(y2, q.y)))
+    }
+
+    /// The model's root as `rider_pose` makes it, op by op (the place
+    /// `+0x110` and rotation `+0x120`): `air_apply_rotation` in the air
+    /// state, about the hips' place (`hips`, the bone's local place × the
+    /// scale; the root moves by q·h before the turns and by q′·(−h) after),
+    /// then `rider_lean` about `pivot` (`board_rootg`'s local place × the
+    /// scale) the same way, then the stall's tilt, then the lean's shift
+    /// along the ground's side (`+0x3B0` × (the size × (the lean × 45))).
+    /// Without a pivot (or hips) the place's moves are left out.
+    fn pose_root(&self, pivot: Option<(Vec3, Vec3)>) -> (Vec3, Vec4) {
+        use crate::fpu::{add3, dot3, fadd, fsub, mul, quat_mul, quat_rotate, scale3, sincos, sub, vrsqrt};
+        let turn = |q: Vec4, axis: Vec3, half: f32| {
+            let (s, c) = sincos(half);
+            quat_mul(q, Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c))
+        };
+        let mut q = Vec4::from(self.frame_quat());
+        let mut p = self.pos;
+        if self.drawn != [0.0; 2] {
+            if let Some((_, h)) = pivot {
+                p = add3(p, quat_rotate(q, h));
+            }
+            q = turn(q, Vec3::Z, mul(-self.drawn[0], 0.5));
+            let share = self.drawn_share;
+            let axis = Vec3::new(sub(0.0, fsub(1.0, share)), sub(share, 0.0), 0.0);
+            q = turn(q, scale3(axis, vrsqrt(dot3(axis, axis))), mul(self.drawn[1], 0.5));
+            if let Some((_, h)) = pivot {
+                p = add3(p, quat_rotate(q, scale3(h, -1.0)));
+            }
+        }
+        let less = |v: f32| {
+            let b = self.brake.value.abs();
+            let d = fsub(v.abs(), fadd(b, b));
+            if d < 0.0 {
+                0.0
+            } else if v < 0.0 {
+                -d
+            } else {
+                d
+            }
+        };
+        let (pitch, lean) = (less(self.pitch.value), less(self.lean.value));
+        if lean != 0.0 || pitch != 0.0 {
+            if let Some((b, _)) = pivot {
+                p = add3(p, quat_rotate(q, b));
+            }
+            q = turn(q, Vec3::X, mul(mul(pitch, 0.523_598_85), 0.5));
+            q = turn(q, Vec3::Y, mul(mul(lean, 0.785_398_24), 0.5));
+            if let Some((b, _)) = pivot {
+                p = add3(p, quat_rotate(q, scale3(b, -1.0)));
+            }
+        }
+        let tilt = self.stall.map_or(0.0, |s| s.tilt);
+        if tilt != 0.0 {
+            q = turn(q, Vec3::X, mul(mul(tilt, 0.785_398_24), 0.5));
+        }
+        p = add3(p, scale3(self.ground_side, mul(self.size(), mul(self.lean.value, 45.0))));
+        (p, q)
     }
 
     /// `air_orient` (`0x121AA0`) on the root's rotation (`+0x120`), op by
@@ -3844,7 +3925,7 @@ impl Board {
     fn air_physics(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32) {
         // Copy the previous pose's drawn up +0x180 into normal +0x370;
         // keep the physics frame separate and clear ground velocity.
-        self.normal = self.model_rot.map_or(self.up, |q| q * Vec3::Z);
+        self.normal = self.drawn_up.or(self.model_rot.map(|q| q * Vec3::Z)).unwrap_or(self.up);
         self.ground_vel = Vec3::ZERO;
         // `air_substep`: position uses the old velocity; weaker gravity
         // rising, horizontal drag, then predictor search and orientation.
@@ -4148,7 +4229,7 @@ impl Board {
     /// put on the surface. On a patch with flag bit 1 it's a reset instead
     /// (the surfaces' own reset float 17 is never set in a race).
     fn land(&mut self, world: &CollisionWorld, ev: &mut Events) {
-        self.prev_normal = self.normal;
+        use crate::fpu::{add3, dot3, fsub, scale3, sub3, vlen};
         // Along the rider's up now, through the board root as the last
         // pose left it.
         let (up, at) = match self.bone_at {
@@ -4164,8 +4245,13 @@ impl Board {
         // which the refine onto the curved patch leaves as it was
         // ([`CollisionWorld::on_surface`]): the board lands where the grid
         // reaches it, up to a few cm before the curved snow does.
+        // The segment (`0x13A7F8`–`0x13A870`): the bone ∓ the up × 200,
+        // its own end − start the refine solves along.
+        let reach = scale3(up, 200.0);
+        let (from, to) = (sub3(at, reach), add3(at, reach));
+        let seg = sub3(to, from);
         let mut hits = Vec::new();
-        world.near_segment_hits(&self.near, &mut self.segment_cache, at - up * 200.0, up, 400.0, &mut hits);
+        world.near_segment_hits_along(&self.near, &mut self.segment_cache, from, up, 400.0, seg, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| ((h.t - 230.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
@@ -4182,12 +4268,12 @@ impl Board {
         // object's motion at the hit (`air_contact` asks its `+0x154`).
         let n = hit.outward;
         let ground = world.motion(hit.tri, hit.copy, hit.point);
-        let into = (self.vel - ground).dot(n);
+        let into = dot3(sub3(self.vel, ground), n);
         if into >= 0.0 {
             return;
         }
         // The speed at the touchdown (`0x139D54`), a clean landing's puff.
-        let speed = self.vel.length();
+        let speed = vlen(self.vel);
         // Out of the air state (`state_air_exit`, from `air_touchdown` in
         // state 5): the drawn rotation into the frame, before the lift.
         if !self.falling && !self.crouch_air {
@@ -4208,27 +4294,34 @@ impl Board {
         // The ground instance the effects sample: the patch landed on and
         // the (s, t) there, or none on anything else (`0x139E98`–`0x139ED8`:
         // `Rider+0x430` the patch's id or −1, `+0xAAC`, `+0xAB0`).
-        self.ground_patch = world.patch_hit(&hit, at - up * 200.0, up).map(|(id, u, v, _)| (id, u, v));
+        self.ground_patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
         let s = surface::surface(self.surface);
+        // In the game's arithmetic (`0x139DE8`–`0x139F9C`, `0x13A0C0`–
+        // `0x13A148`): the lift out by the depth past the spring's long
+        // length, the velocity into the ground × the surface's share taken
+        // away (n × −into, then × the share), what's left into it held to
+        // the surface's most, the normal (and the last one, `+0x380`, with
+        // it), the ground's forward and side, the height.
         let height = match self.bone {
             Some(_) => {
-                let depth = (hit.point - self.pos).dot(n) - s.spring[1];
-                if depth > 0.0 {
-                    self.rider_move(n * depth);
+                let depth = fsub(dot3(sub3(hit.point, self.pos), n), s.spring[1]);
+                if 0.0 < depth {
+                    self.rider_move(scale3(n, depth));
                 }
-                (self.pos - hit.point).dot(n)
+                dot3(sub3(self.pos, hit.point), n)
             }
             None => {
                 self.pos = hit.point;
                 0.0
             }
         };
-        self.vel -= n * (into * s.land[0]);
-        let left = self.vel.dot(n);
-        if -left > s.land[1] {
-            self.vel -= n * (left + s.land[1]);
+        self.vel = add3(self.vel, scale3(scale3(n, -into), s.land[0]));
+        let left = -dot3(self.vel, n);
+        if s.land[1] < left {
+            self.vel = add3(self.vel, scale3(n, fsub(left, s.land[1])));
         }
         self.normal = n;
+        self.prev_normal = n;
         // The ground's forward and side (`+0x3A0`, `+0x3B0`) from the frame
         // as the air's exit left it and the hit's normal, which the first
         // ground step's probe moves sideways along by the lean.
@@ -4540,6 +4633,21 @@ impl Board {
     pub fn pose_bone(&mut self, bone: Option<Vec3>) {
         self.bone = bone;
         self.posed_at = self.pos;
+        // In the game's arithmetic but across a rail's grind stance (3, 4:
+        // the model's roots turned a quarter, `anim_turn_roots`), `model_fk`
+        // (`0x30FF28`) placing the root bone: the leaned root's place + its
+        // rotation applied to the bone's local place. The stance flag's
+        // half turn of the roots (`anim_turn_roots` with (0, 0, ±1, 0))
+        // takes the locals' x and y negated, exactly.
+        if let Some(b) = bone.filter(|_| !matches!(self.grind_stance(), 3 | 4)) {
+            use crate::fpu::{add3, quat_rotate, scale3};
+            let turned = |v: Vec3| if self.stance() { Vec3::new(-v.x, -v.y, v.z) } else { v };
+            let b = turned(b);
+            let (p, q) = self.pose_root(Some((b, turned(self.hips_pivot))));
+            let raise = if self.align.value != 0.0 && 0.0 < self.raise { scale3(scale3(self.normal, self.raise), self.align.value) } else { Vec3::ZERO };
+            self.bone_at = Some((add3(add3(quat_rotate(q, b), p), raise), self.pose_up()));
+            return;
+        }
         self.bone_at = bone.map(|b| {
             let f = self.pose_frame();
             let (root, rot) = crate::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, b, self.hips_pivot);
@@ -5317,7 +5425,7 @@ impl Board {
     /// the air's, the ground's, the rail's and the tumble's body, the
     /// instance push, the rail post and the riders' contact.
     pub(crate) fn rider_move(&mut self, d: Vec3) {
-        self.pos += d;
+        self.pos = crate::fpu::add3(self.pos, d);
         self.bounds = (self.bounds.0 + d, self.bounds.1 + d);
     }
 

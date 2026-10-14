@@ -462,16 +462,18 @@ mod tests {
         let rate = f32::from_bits(0x3D4CCCCE);
         assert_eq!((b.lean.target, b.lean.anim_target), (0.0, 0.0));
         assert_eq!((b.lean.rate, b.lean.anim_rate), (rate, rate));
-        assert_eq!((b.lean.value, b.lean.anim, b.pitch.value), (0.5 - rate, -0.5 + rate, 0.5 - rate));
+        // Each step in the EE's `sub.s`/`add.s` (`rider_smooth_values`).
+        let (less, more) = (|v: f32| crate::fpu::fsub(v, rate), |v: f32| crate::fpu::fadd(v, rate));
+        assert_eq!((b.lean.value, b.lean.anim, b.pitch.value), (less(0.5), more(-0.5), less(0.5)));
         b.step(&held, &w, &t, 1.0 / 60.0);
-        assert_eq!(b.lean.value, (0.5 - rate) - rate);
+        assert_eq!(b.lean.value, less(less(0.5)));
         let s = b.stall.as_mut().unwrap();
         s.phase = 2;
         s.arc_time = s.arc + 1.0;
         b.lean.value = 0.5;
         b.lean.anim = -0.5;
         b.step(&held, &w, &t, 1.0 / 60.0);
-        assert_eq!((b.lean.value, b.lean.anim), (0.5 - rate, -0.5 + rate));
+        assert_eq!((b.lean.value, b.lean.anim), (less(0.5), more(-0.5)));
         assert_eq!(b.stall.unwrap().phase, 2);
     }
 
@@ -492,7 +494,7 @@ mod tests {
             b.stall = Some(s);
             for n in 1..=2 {
                 b.step(&Input::default(), &w, &t, 1.0 / 60.0);
-                let expected = (0..n).fold(0.5, |v, _| v - 0.050000004);
+                let expected = (0..n).fold(0.5, |v, _| crate::fpu::fsub(v, 0.050000004));
                 assert_eq!(b.lean.anim, expected, "phase {phase}, step {n}");
                 assert_eq!(b.pitch.value, expected, "phase {phase}, step {n}");
             }
@@ -530,7 +532,7 @@ mod tests {
         assert_eq!((b.lean.value, b.lean.target, b.lean.rate), (0.0, 0.0, 0.0));
         assert_eq!(b.pitch, crate::lean::Smoothed::default());
         assert_eq!((b.lean.anim_target, b.lean.anim_rate), (0.0, 0.050000004));
-        assert_eq!(b.lean.anim, 0.5 - 0.050000004);
+        assert_eq!(b.lean.anim, crate::fpu::fsub(0.5, 0.050000004));
         let s = b.stall.unwrap();
         assert_eq!((s.phase, s.tilt, s.balance), (4, 0.0, 0.25));
     }

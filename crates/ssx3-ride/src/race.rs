@@ -1646,11 +1646,12 @@ fn pose_racer(r: &mut Racer, anims: Option<&crate::anim::Library>, dt: f32) {
     let bone = anims.map(|lib| {
         r.anim.advance(&lib.bank(), dt);
         // With no instance writing the board's bones the model keeps them.
-        r.anim.board_root(lib).map_or_else(|| r.board.bone.unwrap_or(lib.rest() * r.board.size()), |v| v * r.board.size())
+        r.anim.board_root(lib).map_or_else(|| r.board.bone.unwrap_or(crate::fpu::scale3(lib.rest(), r.board.size())), |v| crate::fpu::scale3(v, r.board.size()))
     });
     let body = anims.and_then(|lib| lib.body(&r.anim, &r.board));
     (r.board.body, r.board.hips, r.board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
     (r.board.model_rot, r.board.model_at) = (body.map(|b| b.model), body.map(|b| r.board.pos + b.at));
+    r.board.drawn_up = body.map(|_| r.board.pose_up());
     r.board.last_frame = body.map(|b| b.frame);
     if let Some(b) = body {
         r.anim.board_kept = Some(b.board_local);

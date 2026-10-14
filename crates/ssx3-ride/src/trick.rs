@@ -3026,7 +3026,7 @@ mod tests {
         assert_eq!(board.press, 0);
         let p = tricks.press.unwrap();
         assert_eq!((p.hold.target, p.depth.target), (0.0, 0.0));
-        assert_eq!((p.hold.value, p.depth.value), (1.0 - 1.0 / 60.0, 1.0 - 1.0 / 30.0));
+        assert_eq!((p.hold.value, p.depth.value), (crate::fpu::fsub(1.0, 1.0 / 60.0), crate::fpu::fsub(1.0, 1.0 / 30.0)));
         board.finish = Some(crate::board::Finish { phase: 0, braking: false, turning: None, standing: 0.0, rate: 1.0 });
         tricks.finish();
         assert_eq!((tricks.score, tricks.reset_banked), (500, 1000));
