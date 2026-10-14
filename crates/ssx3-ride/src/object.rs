@@ -165,12 +165,20 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
     board.hit_instances.sort_unstable();
     board.hit_instances.dedup();
     let Some((source, mut c)) = pick(world, &hits, bound.0) else { return (None, Push::None) };
-    if board.on_ground() {
-        let g = board.normal;
-        let flat = c.normal - g * c.normal.dot(g);
-        c.normal = if flat.length() < 0.001 { g } else { flat.normalize() };
-    } else if let Some(d) = board.rail_post {
-        c.normal = if c.normal.dot(d) > 0.0 { d } else { -d };
+    // In the game's arithmetic (`0x105420`–`0x105578`): the part along
+    // the ground's normal (`+0x370`) taken away, over its length (`vsqrt`,
+    // `vdiv`; the normal itself under 0.001); on the rail the rail step's
+    // direction, or its negation (`vmulx` by −1) unless n · d > 0.
+    {
+        use crate::fpu::{dot3, scale3, sub3, vlen, vrecip};
+        if board.on_ground() {
+            let g = board.normal;
+            let flat = sub3(c.normal, scale3(g, dot3(c.normal, g)));
+            let l = vlen(flat);
+            c.normal = if l < 0.001 { g } else { scale3(flat, vrecip(l)) };
+        } else if let Some(d) = board.rail_post {
+            c.normal = if 0.0 < dot3(c.normal, d) { d } else { scale3(d, -1.0) };
+        }
     }
     let flags = world.flags(c.tri);
     // A touch keeps the hit for the next step as it is now, before the
@@ -216,36 +224,48 @@ pub struct Impact {
 /// hit (`rider_hit_wall`).
 #[allow(clippy::too_many_arguments)]
 fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact, drawn_up: Vec3, category: u8, ev: &mut Events, rand: &mut Rand) -> Push {
+    // In the game's arithmetic (`0x1057B8`): the dots the VU0's, the
+    // response's terms by `mul.s`/`add.s`/`sub.s`/`div.s`/`sqrt.s`.
+    use crate::fpu::{add3, dot3, fadd, fdiv, fsqrt, fsub, mul, scale3, sub3, vlen};
     let n = c.normal;
-    let closing = n.dot(c.vel - board.vel).max(0.0);
+    let closing = dot3(n, sub3(c.vel, board.vel)).max(0.0);
     if body.mass == 0.0 {
         crate::rivals::bump(board, n, closing, rand);
         return Push::Bumped;
     }
-    let e = body.bounce.clamp(0.0, 1.0);
+    let e = if 0.0 <= body.bounce { body.bounce.min(1.0) } else { 0.0 };
     let dv = if moving {
-        let q = 1.0 / (100.0 / body.mass + 1.0);
-        ((closing * q).powi(2) - (1.0 - e) * q).max(0.0).sqrt() - closing * q
+        let q = fdiv(1.0, fadd(fdiv(100.0, body.mass), 1.0));
+        let cq = mul(closing, q);
+        fsub(fsqrt(fsub(mul(cq, cq), mul(fsub(1.0, e), q)).max(0.0)), cq)
     } else {
-        board.rider_move(n * (c.depth * 1.1));
+        board.rider_move(scale3(n, mul(c.depth, 1.1)));
         if board.physics_mode() == crate::camera::Mode::Ground {
             board.wall_turn(n);
+        } else {
+            // `rider_sync_frame` after the push either way (`0x10599C`).
+            board.sync_frame(board.frame_quat());
         }
-        closing + (e * closing).clamp(55.555_557, 1_388.888_9)
+        let b = mul(e, closing);
+        fadd(closing, if 55.555_557 <= b { b.min(1_388.888_9) } else { 55.555_557 })
     };
-    let d = drawn_up.dot(n);
+    let d = dot3(drawn_up, n);
     // In mode 1 (the rail's post-step keeps mode 4 the tick it lets go).
     let airborne = board.post_mode() == crate::camera::Mode::Air;
     // The tumble's own in-air flag (the machine's `+0x30`), not the crash
     // state's phase.
     let tumbling_in_air = board.crash.is_some() && !board.grounded;
-    if (airborne || tumbling_in_air) && board.speed() < 833.333_4 {
-        board.object_count += (2.5 - d) * n.z.max(0.2);
+    if (airborne || tumbling_in_air) && vlen(board.vel) < 833.333_4 {
+        board.object_count = fadd(board.object_count, mul(fsub(2.5, d), if 0.2 <= n.z { n.z } else { 0.2 }));
     }
-    if airborne && LANDING_CATEGORIES.contains(&category) && d > 0.3 {
-        let w = board.vel - c.vel + n * closing;
-        let len = w.length();
-        board.vel = w * ((len + 555.555_54) * 0.5 / len.max(27.777_779)) + n * (dv - closing).max(277.777_77);
+    if airborne && LANDING_CATEGORIES.contains(&category) && 0.3 < d {
+        let w = add3(sub3(board.vel, c.vel), scale3(n, closing));
+        let len = vlen(w);
+        let up = fsub(dv, closing);
+        let up = if 277.777_77 < up { up } else { 277.777_77 };
+        let k = mul(fadd(len, 555.555_54), 0.5);
+        let k = if len <= 27.777_779 { fdiv(k, 27.777_779) } else { fdiv(k, len) };
+        board.vel = add3(scale3(w, k), scale3(n, up));
         board.predict();
         // The landing's tricks ask a puff of that speed at the hit
         // (`rider_land_tricks(len, …, hit)`; `crate::trick` decides whether
@@ -253,7 +273,7 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
         ev.object_puff = Some(crate::board::PuffAsk { strength: len, place: c.point, normal: n });
         return Push::Landed(len);
     }
-    board.vel += n * dv;
+    board.vel = add3(board.vel, scale3(n, dv));
     // `rider_hit_wall`: the wall count, then the crash rules by the speed
     // into it (`Events::wall`); in the air the landing predictor restarts.
     board.wall_count += 1.0 - n.dot(board.last_wall).max(0.0);
