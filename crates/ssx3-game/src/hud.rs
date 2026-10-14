@@ -33,7 +33,18 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (load, read_ui, fit, draw).chain().after(crate::rider::animate).in_set(crate::mode::RaceSystems));
+        app.add_systems(Update, (load, read_ui, fit, draw).chain().after(crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(FixedUpdate, game_state.after(tick).in_set(crate::ride::RaceTick));
+    }
+}
+
+/// The GameModule's state as the riders' step reads it: racing (4), as
+/// this tick's state step left it for the next tick's world (the game
+/// steps the states before the world, `gamemodule_tick` step 4;
+/// `rider_time_limit` `0x125228` reads its `+0x214` for the Give Up).
+fn game_state(hud: Option<Res<GameHud>>, ride: Option<ResMut<crate::ride::Ride>>) {
+    if let (Some(hud), Some(mut ride)) = (hud, ride) {
+        ride.race.game_racing = Some(hud.flow.state == 4);
     }
 }
 

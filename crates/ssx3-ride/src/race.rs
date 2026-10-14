@@ -182,6 +182,10 @@ pub struct Race {
     pub clock: f32,
     /// Waiting at the gate: the countdown runs, the race not yet started.
     pub counting: bool,
+    /// The GameModule in its racing state (4), as its state step last
+    /// left it (the HUD's flow sets it); none without one (the tools),
+    /// taken as past the countdown.
+    pub game_racing: Option<bool>,
     /// The riders' tick (`game_tick`: the riders' manager's `+0x08`), 0 as
     /// the countdown starts.
     pub tick: i64,
@@ -449,7 +453,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = crate::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2] }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2] }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -1390,8 +1394,9 @@ impl Race {
             }
             // Its other end: a human player marked out (`Rider+0x480`, the
             // Give Up dialog's `rider_mark_dnf`) is finished while the game
-            // races (the GameModule's state 4: past the countdown).
-            if r.finished.is_none() && matches!(r.control, Control::Player) && r.dnf && !self.counting {
+            // races (the GameModule's state 4; without one, past the
+            // countdown).
+            if r.finished.is_none() && matches!(r.control, Control::Player) && r.dnf && self.game_racing.unwrap_or(!self.counting) {
                 r.finished = Some(self.clock);
                 r.board.finished = true;
                 ev.finished.push(k);
