@@ -192,9 +192,12 @@ pub struct WorldSounds {
     zone: Zone,
     /// The last audio frame taken.
     frame_seen: u64,
-    /// The location whose banks 8 and 9 are loaded, and which are.
-    banks_of: Option<u8>,
+    /// The location whose banks 8 and 9 are loaded (each rid's noted,
+    /// `+0x6C78` + 4r), and which are; the locations the stream had in at
+    /// the last look.
+    banks_of: [Option<u8>; 2],
     banks: [bool; 2],
+    streamed: std::collections::HashSet<u8>,
     /// The zone loop (`zone_sound_tick` `0x29CFB8`): the first rider's
     /// location last seen (`+0x5FC0`), the loop's on flag (`+0x5FC4`) and
     /// voice (`+0x5FC8`).
@@ -426,28 +429,80 @@ fn load_zone(args: Res<Args>, mut ws: ResMut<WorldSounds>, mut sounds: ResMut<So
 /// changes; a location without them leaves the last ones. Replacing one
 /// unloads the last (`0x286A40`: the zone loop and the bank's voices
 /// stopped).
-fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, mut ws: ResMut<WorldSounds>, mut sounds: ResMut<Sounds>) {
+fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, stream: Option<Res<crate::stream::WorldStream>>, mut ws: ResMut<WorldSounds>, mut sounds: ResMut<Sounds>) {
     let Some(ride) = ride else { return };
-    // Location 0 is the board's before its first ground (the game's −1).
-    let Some(location) = ride.race.racers.first().map(|r| r.board.location).filter(|&l| l != 0) else { return };
-    if ws.banks_of == Some(location) {
-        return;
-    }
-    ws.banks_of = Some(location);
-    for rid in 0..2u8 {
-        let path = PathBuf::from(format!("{}.l{location:02}r{rid}.bnk", args.world));
-        if !path.is_file() {
-            continue;
-        }
-        let bank = crate::audio::bank::LOCATION + rid;
-        if ws.banks[usize::from(rid)] {
-            ws.zone_stop(0.0);
-            for p in ws.voices.values_mut().filter(|p| p.bank == bank) {
-                p.voice.stop();
-                p.stopped = true;
+    // With the stream: each location's banks as its base page (which
+    // holds its kind-20 blocks) comes in, in the order the pages arrived
+    // (`chunkresolve_block_loaded` `0x3AA9B8` → `0x2869D0`), each let go
+    // as its location goes, while still that location's (`0x286A40`).
+    if let Some(stream) = stream {
+        let cache = &stream.streaming.cache;
+        let locations = &cache.index().locations;
+        let mut came: Vec<(u64, u8)> = Vec::new();
+        for (l, loc) in locations.iter().enumerate() {
+            let Ok(id) = u8::try_from(l) else { continue };
+            let base = i16::try_from(loc.base_page).unwrap_or(-1);
+            if cache.location_is_loaded(l) {
+                if ws.streamed.insert(id) {
+                    came.push((cache.arrived(base), id));
+                }
+            } else if cache.location_is_unloaded(l) && ws.streamed.remove(&id) {
+                for rid in 0..2u8 {
+                    if ws.banks_of[usize::from(rid)] == Some(id) {
+                        ws.location_bank_go(rid);
+                        sounds.unload_bank(crate::audio::bank::LOCATION + rid);
+                        ws.banks_of[usize::from(rid)] = None;
+                    }
+                }
             }
         }
-        ws.banks[usize::from(rid)] = sounds.load_bank(bank, &path);
+        came.sort_unstable();
+        for (_, location) in came {
+            ws.location_banks_load(&args, location, &mut sounds);
+        }
+        return;
+    }
+    // Without it (no stream index): the first rider's location's, as it
+    // changes. Location 0 is the board's before its first ground (the
+    // game's −1).
+    let Some(location) = ride.race.racers.first().map(|r| r.board.location).filter(|&l| l != 0) else { return };
+    if ws.streamed.contains(&location) {
+        return;
+    }
+    ws.streamed = std::iter::once(location).collect();
+    ws.location_banks_load(&args, location, &mut sounds);
+}
+
+impl WorldSounds {
+    /// `0x2869D0`: a location's kind-20 banks, rid r into bank 8 + r, the
+    /// location noted; one it hasn't leaves the last.
+    fn location_banks_load(&mut self, args: &Args, location: u8, sounds: &mut Sounds) {
+        for rid in 0..2u8 {
+            let path = PathBuf::from(format!("{}.l{location:02}r{rid}.bnk", args.world));
+            if !path.is_file() {
+                continue;
+            }
+            if self.banks[usize::from(rid)] {
+                self.location_bank_go(rid);
+            }
+            self.banks[usize::from(rid)] = sounds.load_bank(crate::audio::bank::LOCATION + rid, &path);
+            self.banks_of[usize::from(rid)] = Some(location);
+            if crate::audio::log_on() {
+                info!("world sounds: bank {} is location {location}'s", crate::audio::bank::LOCATION + rid);
+            }
+        }
+    }
+
+    /// A location bank replaced or let go (`0x286A40`): the zone loop and
+    /// the bank's voices stopped.
+    fn location_bank_go(&mut self, rid: u8) {
+        let bank = crate::audio::bank::LOCATION + rid;
+        self.zone_stop(0.0);
+        for p in self.voices.values_mut().filter(|p| p.bank == bank) {
+            p.voice.stop();
+            p.stopped = true;
+        }
+        self.banks[usize::from(rid)] = false;
     }
 }
 

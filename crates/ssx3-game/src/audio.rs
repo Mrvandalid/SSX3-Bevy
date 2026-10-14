@@ -863,6 +863,11 @@ impl Sounds {
     pub fn has_bank(&self, bank: u8) -> bool {
         self.banks.contains_key(&bank)
     }
+
+    /// A bank let go (its sounds no longer start).
+    pub fn unload_bank(&mut self, bank: u8) {
+        self.banks.remove(&bank);
+    }
 }
 
 /// The listener (`0x285658`, the sound object's per-viewport listener):

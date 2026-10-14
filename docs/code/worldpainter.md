@@ -198,7 +198,7 @@ A debug view (`0x2BB3E0` → `0x2BB408`, from `0x38F350`) draws the current loca
 ## Open questions
 
 - ~~Banks 8 and 9; the crowd request's meaning; what `0x2A31F8` does for id 77.~~ The location's kind-20 banks, the last streamed in (*The trigger infos*); a request frame and the crowd instance's sources (*The crowd's sources*); the PA's rider line.
-- Which location's kind-20 banks are loaded at a place follows the stream's load order (`0x3AA9B8`), not read.
+- Which location's kind-20 banks are loaded at a place follows the stream's load order (`0x3AA9B8`): a location's base page holds its blocks but its streamed textures and lightmaps, so its banks come in with its base page. Ported 2026-10-14 (`world_sound.rs`, `load_location_banks`, by `ssx3_fx::stream::Cache`'s arrivals).
 - What the audio does with the music pair, the mix and the ambience values (`0x28D6B0`, `0x2899C0`, `0x289720`), and the effects with theirs; the fields of Sun, Light glow, Lighting and Weather.
 - The location index gp+0x788 is one for both players, and only view 0's rider sets it (`fx_view_step`, read again 2026-10-09): with two players, the second's queries ask the first's location.
 - The defaults (`0x4D3518`–`0x4D3894`, and the constants at `0x49E784` the Fog constructor reads) are not matched to types.
