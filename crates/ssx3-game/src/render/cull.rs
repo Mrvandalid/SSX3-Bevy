@@ -196,6 +196,7 @@ fn cull_instances(
     cameras: Query<(Entity, &Camera, Option<&RenderLayers>), With<Camera3d>>,
     unseen: (Query<&MeshMaterial3d<crate::render::gs::ModelMaterial>>, Res<Assets<crate::render::gs::ModelMaterial>>),
     mut split: ResMut<crate::render::in_view::SplitDraw>,
+    mut send: ResMut<crate::render::gs_sort::SendOrder>,
 ) {
     let Some(mut cull) = cull else { return };
     let cull = &mut *cull;
@@ -260,17 +261,24 @@ fn cull_instances(
     let first = views.1.as_ref().map(|v| (&views.0, v));
     let second = views.2.as_ref().map(|(o, v)| (o, v));
     let mut each: Vec<Vec<bool>> = Vec::new();
-    for (occluders, view) in first.into_iter().chain(second) {
+    // Each view's sending order (`crate::render::gs_sort::SendOrder`).
+    for ranks in &mut send.0 {
+        ranks.clear();
+    }
+    for (v, (occluders, view)) in first.map(|f| (0, f)).into_iter().chain(second.map(|s| (1, s))) {
         let list = draw_list(&cull.tree, drawn, view, occluders);
+        let ranks = &mut send.0[v];
+        ranks.resize(cull.next.len(), crate::render::gs_sort::NOT_SENT);
         let mut mine = vec![false; cull.next.len()];
         let objects = by_object.iter().copied().filter(|&k| {
             let e = &instances[k as usize];
             let b = &e.bounds;
             streamed(e) && ssx3_fx::view::box_test(view, b.lo, b.hi) != ssx3_fx::view::BoxTest::Outside && !occluders.hides_sphere(b.centre, b.radius)
         });
-        for k in list.drawn().map(|(k, _)| k).chain(objects) {
+        for (sent, k) in list.drawn().map(|(k, _)| k).chain(objects).enumerate() {
             cull.next[k as usize] = true;
             mine[k as usize] = true;
+            ranks[k as usize] = sent as u32;
         }
         each.push(mine);
     }

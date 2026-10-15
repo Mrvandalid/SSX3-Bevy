@@ -819,7 +819,13 @@ fn sort_point(at: Vec3, textures: (i16, i16), instance: usize, piece: usize) -> 
 
 /// A piece's place among the records of one state and texture.
 fn piece_order(instance: usize, piece: usize) -> u32 {
-    ((instance as u32) << 12) | (piece as u32).min(0xFFF)
+    crate::render::gs_sort::model_order(instance, piece)
+}
+
+/// A world model's piece's instance, textures and place in its model, the
+/// order its records are made in (`crate::render::gs_sort`).
+fn of_instance(instance: usize, textures: (i16, i16), piece: usize) -> crate::render::gs_sort::OfInstance {
+    crate::render::gs_sort::OfInstance { instance: instance as u32, texture: crate::render::gs_sort::texture_bits(textures.0, textures.1), piece: piece.min(0xFFFF) as u16 }
 }
 
 /// A mesh's material, alpha-tested its failing pixels'
@@ -1140,9 +1146,9 @@ impl ModelSpawn {
                     }
                     e.with_children(|c| {
                         for (j, (mesh, material)) in objects[k].iter().enumerate() {
-                            let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                            let textures = slots[k].get(j).map_or((-1, -1), |&s| slot_textures(w, model, s));
+                            let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), of_instance(order, textures, n)));
                             if sorted(builder.materials, material) {
-                                let textures = slots[k].get(j).map_or((-1, -1), |&s| slot_textures(w, model, s));
                                 piece.insert(sort_point(Vec3::ZERO, textures, order, n));
                             }
                             n += 1;
@@ -1178,7 +1184,7 @@ impl ModelSpawn {
                     let object = objects_of[n];
                     let from_model = ssx3_script::world::object_to_model(model, object).inverse();
                     let textures = slot_textures(w, model, slots_of[n]);
-                    let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model, textures, order: piece_order(order, n) }));
+                    let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(own_material(builder.materials, material, own_set, centre)), Piece { object, slot: slots_of[n], from_model, textures, order: piece_order(order, n) }, of_instance(order, textures, n)));
                     culled(&mut piece);
                     if sorted(builder.materials, material) {
                         // The object's origin in the instance's space (Bevy axes).
@@ -2132,9 +2138,9 @@ const LATE_ORDER: u32 = 1 << 31;
 /// the flag fails the depth test there and never shows through it. Those
 /// models' materials are drawn in the blended phase's opaque band
 /// ([`crate::render::gs::ModelMaterial::late`]), where `crate::render::gs_sort` orders them
-/// with the grids by texture (each mesh's instances together, the same
-/// state's records one after another: among opaque records the order
-/// changes nothing else); the rest stay binned, drawn before. A model of
+/// with the grids by texture, then in the order the records are made (the
+/// instances as the lists send them); the rest stay binned, drawn before. A
+/// model of
 /// the grid's own bits ties with it, and ties go in the order the records
 /// were made (the list build `0x3628B0` files them as they were sent, a
 /// node per state and texture pair, the radix sort `0x363B18` stable): the
@@ -2147,12 +2153,12 @@ fn late_models(
     mut commands: Commands,
     grid: Res<GridBits>,
     mut materials: ResMut<Assets<crate::render::gs::ModelMaterial>>,
-    all: Query<(Entity, &Piece, &Mesh3d, &MeshMaterial3d<crate::render::gs::ModelMaterial>, Has<crate::render::gs_sort::SortPoint>)>,
+    all: Query<(Entity, &Piece, &MeshMaterial3d<crate::render::gs::ModelMaterial>, Has<crate::render::gs_sort::SortPoint>)>,
     new: Query<(), Or<(Added<Piece>, Changed<MeshMaterial3d<crate::render::gs::ModelMaterial>>)>>,
 ) {
     let Some(g) = grid.0 else { return };
     let every = grid.is_changed();
-    for (e, piece, mesh, material, has_point) in &all {
+    for (e, piece, material, has_point) in &all {
         if !every && !new.contains(e) {
             continue;
         }
@@ -2168,12 +2174,8 @@ fn late_models(
             m.late = late;
         }
         if late && !has_point {
-            // Each mesh's instances together, for the batches.
-            let order = match mesh.0.id() {
-                AssetId::Index { index, .. } => index.to_bits() as u32,
-                AssetId::Uuid { .. } => 0,
-            };
-            commands.entity(e).insert(crate::render::gs_sort::SortPoint::model(crate::render::gs_sort::SortAt::Unkeyed, bits, LATE_ORDER | (order & !LATE_ORDER)));
+            // In the order the records are made (`crate::render::gs_sort`).
+            commands.entity(e).insert(crate::render::gs_sort::SortPoint::model(crate::render::gs_sort::SortAt::Unkeyed, bits, LATE_ORDER | piece.order));
         }
     }
 }
