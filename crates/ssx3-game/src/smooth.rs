@@ -1,11 +1,12 @@
-//! The `smooth-motion` mod (`docs/mods.md`): above 60 fps, what the port
-//! draws as the last tick left it is drawn between its last two ticks
-//! instead, blended by the frame's place between them (the fixed clock's
-//! overstep), so a 120–240 Hz display shows that many distinct pictures.
-//! The riders racing and the race's cameras are blended already, mod or
-//! not (`crate::ride`'s `place_visuals` and `chase_camera`,
-//! `crate::views`; `docs/deviations.md`, *Frame pacing*); this blends the
-//! rest that moves by the tick's state through a `Transform`: the scripts'
+//! The display setting `motion = "smooth"` (`docs/settings.md`,
+//! `crate::display::Motion`), for what moves by a `Transform`: above 60
+//! fps, what the port draws as the last tick left it is drawn between its
+//! last two ticks instead, blended by the frame's place between them (the
+//! fixed clock's overstep), so a 120–240 Hz display shows that many
+//! distinct pictures. The riders racing and the race's cameras blend in
+//! their own placing (`crate::ride`'s `place_visuals` and `chase_camera`,
+//! `crate::views`, by `crate::display::Blend`); this blends the rest that
+//! moves by the tick's state through a `Transform`: the scripts'
 //! animated and moving models, their copies and flying pieces
 //! (`crate::world`), a cinematic's riders and a lost board (`crate::ride`),
 //! and keeps a camera from being blended across a cut ([`camera_alpha`]).
@@ -16,8 +17,8 @@
 //! `cur` (its `prev` the one before, when a tick came between) and writes
 //! the blend to what's drawn. At the next frame's start [`restore`] puts the
 //! logic's transform back, and the drawn global transforms with it, so the
-//! next ticks and `Update`'s writers see what they would without the mod
-//! (the cinematic's actor tick reads the riders' drawn bones).
+//! next ticks and `Update`'s writers see what they would with `tick` (the
+//! cinematic's actor tick reads the riders' drawn bones).
 //!
 //! Not blended: the particles and the board trails' strips (the emitters
 //! keep no particles, each frame's are walked anew from the emitter's clock,
@@ -27,8 +28,6 @@
 
 use bevy::prelude::*;
 
-use crate::Args;
-use crate::mods::Mod;
 
 pub struct SmoothPlugin;
 
@@ -68,7 +67,7 @@ const CAMERA_CUT: f32 = 400.0;
 struct Track {
     prev: Transform,
     cur: Transform,
-    /// Whether the mod blends it at `prev`'s and at `cur`'s tick.
+    /// Whether it is blended at `prev`'s and at `cur`'s tick.
     prev_eligible: bool,
     eligible: bool,
     /// The transform drawn this frame when it isn't `cur`.
@@ -84,7 +83,7 @@ struct Smoothed {
     restored_us: u128,
 }
 
-/// What the mod tracks: the scripts' models, a race's riders and boards
+/// What this tracks: the scripts' models, a race's riders and boards
 /// (only while a cinematic drives them or a board is lost: [`eligible`]).
 type Tracked = Or<(
     With<crate::world::ScriptObject>,
@@ -95,11 +94,11 @@ type Tracked = Or<(
     With<crate::ride::BoardVisual>,
 )>;
 
-/// The mod's seam on a camera blended from its last step by `alpha`:
-/// with the mod on, a camera whose eye or look-at moved further than a cut
-/// in one tick (game space, cm) is drawn where it now is.
-pub(crate) fn camera_alpha(args: &Args, alpha: f32, prev: (Vec3, Vec3), view: Vec3, look: Vec3) -> f32 {
-    if crate::mods::on(args, Mod::SmoothMotion) && (prev.0.distance(view) > CAMERA_CUT || prev.1.distance(look) > CAMERA_CUT) {
+/// A camera blended from its last step by `alpha` (`Blend::alpha`, 1 with
+/// `tick`): one whose eye or look-at moved further than a cut in one tick
+/// (game space, cm) is drawn where it now is.
+pub(crate) fn camera_alpha(alpha: f32, prev: (Vec3, Vec3), view: Vec3, look: Vec3) -> f32 {
+    if alpha < 1.0 && (prev.0.distance(view) > CAMERA_CUT || prev.1.distance(look) > CAMERA_CUT) {
         CUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         1.0
     } else {
@@ -140,7 +139,7 @@ fn restore(mut smoothed: ResMut<Smoothed>, mut transforms: Query<(&mut Transform
     smoothed.restored_us = started.elapsed().as_micros();
 }
 
-/// Whether the mod blends this entity now: every script model; a rider or
+/// Whether this blends the entity now: every script model; a rider or
 /// its board only while a cinematic drives it (the race blends a racing
 /// rider itself), a board also while it's lost.
 fn eligible(ride: Option<&crate::ride::Ride>, racer: Option<&crate::ride::RacerIndex>, board: Option<&crate::ride::BoardVisual>) -> bool {
@@ -165,23 +164,30 @@ fn mix(a: Transform, b: Transform, f: f32) -> Transform {
 fn blend(
     mut commands: Commands,
     mut smoothed: ResMut<Smoothed>,
-    args: Res<Args>,
     ticks: Res<Ticks>,
-    fixed: Res<Time<Fixed>>,
+    blend: crate::display::Blend,
     ride: Option<Res<crate::ride::Ride>>,
     mut tracked: Query<(Entity, &mut Transform, Option<&mut Track>, Option<&crate::ride::RacerIndex>, Option<&crate::ride::BoardVisual>), Tracked>,
     mut log: Local<Option<bool>>,
     mut sample: Local<Option<Entity>>,
 ) {
-    if !crate::mods::on(&args, Mod::SmoothMotion) {
+    let log = *log.get_or_insert_with(|| std::env::var_os("SSX3_SMOOTH_LOG").is_some());
+    // Racer 0's drawn root, for the log: with `tick` the same all through a
+    // tick, with `smooth` moving each frame.
+    let rider0 = |tracked: &Query<(Entity, &mut Transform, Option<&mut Track>, Option<&crate::ride::RacerIndex>, Option<&crate::ride::BoardVisual>), Tracked>| {
+        tracked.iter().find(|(_, _, _, r, _)| r.is_some_and(|r| r.0 == 0)).map(|(_, t, ..)| t.translation)
+    };
+    if !blend.smooth() {
+        if log {
+            info!("smooth: motion tick, tick {} rider 0 drawn at {:?}", ticks.0, rider0(&tracked));
+        }
         return;
     }
-    let log = *log.get_or_insert_with(|| std::env::var_os("SSX3_SMOOTH_LOG").is_some());
     let started = std::time::Instant::now();
     let s = &mut *smoothed;
     let stepped = ticks.0 - s.tick;
     s.tick = ticks.0;
-    let alpha = fixed.overstep_fraction();
+    let alpha = blend.alpha();
     let ride = ride.as_deref();
     let (mut blended, mut riders) = (0, 0);
     let mut fastest = (None, 0.0);
@@ -238,6 +244,7 @@ fn blend(
             *sample = fastest.0;
         }
         let at = sample.and_then(|e| tracked.get(e).ok()).map(|(_, t, ..)| t.translation);
+        info!("smooth: tick {} rider 0 drawn at {:?}", ticks.0, rider0(&tracked));
         info!("smooth: ticks +{stepped} alpha {alpha:.3} blended {blended} (riders, boards {riders}) sample {at:?} blend {} us restore {} us camera cuts {}", started.elapsed().as_micros(), s.restored_us, CUTS.load(std::sync::atomic::Ordering::Relaxed));
     }
 }

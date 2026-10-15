@@ -156,7 +156,7 @@ fn game_dir(v: Vec3) -> Vec3 {
 /// the matrices `rider_pose` left before phase 11.
 fn record_bones(
     ride: Option<Res<crate::ride::Ride>>,
-    fixed: Res<Time<Fixed>>,
+    blend: crate::display::Blend,
     poses: Res<TickPoses>,
     riders: Query<(&crate::shadow::ShadowCaster, &crate::rider::BoardPose, &crate::ride::RacerIndex, &GlobalTransform)>,
     globals: Query<&GlobalTransform>,
@@ -167,7 +167,7 @@ fn record_bones(
     ribbons.bones.resize(racers.len(), None);
     for (caster, board, index, root) in &riders {
         let (Some(racer), Some(prev)) = (racers.get(index.0), ride.prev.get(index.0)) else { continue };
-        let drawn = prev.pos.lerp(racer.board.pos, fixed.overstep_fraction());
+        let drawn = prev.pos.lerp(racer.board.pos, blend.alpha());
         if ribbons.bones.get(index.0).is_some_and(Option::is_some) && poses.get(index.0).is_some() {
             continue;
         }

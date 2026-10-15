@@ -59,7 +59,7 @@ pub use ssx3_ride::anim::{RideState, clip_name, pick_motion};
 /// run on by the time since the last step so they move smoothly.
 fn sync_clips(
     ride: Option<Res<Ride>>,
-    fixed: Res<Time<Fixed>>,
+    blend: crate::display::Blend,
     anim: Option<Res<crate::rider::Animation>>,
     inspect: Option<Res<crate::inspect::Inspect>>,
     mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>, Option<&mut crate::rider::Flap>)>,
@@ -71,7 +71,7 @@ fn sync_clips(
     // clips as it left them, not run on; likewise while the race's flow
     // holds the riders (no step runs, so none is between two).
     let held = hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused());
-    let extra = if inspect.is_some_and(|i| i.frozen) || held { 0.0 } else { fixed.overstep().as_secs_f32() };
+    let extra = if inspect.is_some_and(|i| i.frozen) || held { 0.0 } else { blend.since_tick() };
     for (index, mut c, lean, flap) in &mut riders {
         let Some(r) = ride.race.racers.get(index.0) else { continue };
         // The wind the flap anims read: the board's velocity, and a stall.
@@ -88,7 +88,7 @@ fn sync_clips(
         // The lean, brake, grind and press between the steps (a stance
         // switch negates the lean and the brake with the frame).
         if let Some(p) = ride.prev_inputs.get(index.0) {
-            let alpha = fixed.overstep_fraction();
+            let alpha = blend.alpha();
             let s = if p.mirror != a.inputs.mirror { -1.0 } else { 1.0 };
             let lerp = |from: f32, to: f32| from + (to - from) * alpha;
             let i = &mut a.inputs;
@@ -2109,14 +2109,14 @@ pub(crate) fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Quat) {
 }
 
 fn place_visuals(
-    fixed: Res<Time<Fixed>>,
+    blend: crate::display::Blend,
     ride: Option<Res<Ride>>,
     mut riders: Query<(Entity, &Rider, &RacerIndex, &mut BoardPose)>,
     mut transforms: Query<&mut Transform>,
     boards: Query<(Entity, &BoardVisual)>,
 ) {
     let Some(ride) = ride else { return };
-    let alpha = fixed.overstep_fraction();
+    let alpha = blend.alpha();
     let mut board_at = vec![None; ride.race.racers.len()];
     for (root, rider, index, mut board) in &mut riders {
         // A racer a cinematic drives: its model at its root in its frame
@@ -2185,10 +2185,10 @@ fn place_visuals(
 /// projection scaled by the renderer's screen window (the screen mode's
 /// and the letterbox's, `render_set_projection`) as the display shows it
 /// (`crate::screen`).
-pub(crate) fn chase_camera(fixed: Res<Time<Fixed>>, args: Res<Args>, ride: Option<Res<Ride>>, screen: Res<crate::screen::Screen>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
+pub(crate) fn chase_camera(blend: crate::display::Blend, ride: Option<Res<Ride>>, screen: Res<crate::screen::Screen>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
     let Some(c) = &ride.camera else { return };
-    let a = crate::smooth::camera_alpha(&args, fixed.overstep_fraction(), ride.cam_prev, c.view, c.look);
+    let a = crate::smooth::camera_alpha(blend.alpha(), ride.cam_prev, c.view, c.look);
     let (eye, look) = (ride.cam_prev.0.lerp(c.view, a), ride.cam_prev.1.lerp(c.look, a));
     // A script camera's roll turns the up about the view (`0x169898`: the
     // camera's frame turned about its forward X by the roll before the

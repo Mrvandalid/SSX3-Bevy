@@ -3,8 +3,8 @@
 //! draw, after the frame's logic ticks, with the ticks counted since the
 //! last one (the GameModule's `+0xAC`: `gamemodule_tick` adds one at
 //! `0x230D80`, the draw clears it after the audio frame) × 1/60 as its
-//! time. The port draws at the display's rate (`docs/deviations.md`,
-//! *Frame pacing*), so the audio frame is counted off the game's ticks as
+//! time. The port draws at the display's rate (a display setting,
+//! `docs/settings.md`), so the audio frame is counted off the game's ticks as
 //! the game's main loop would draw them: [`Pacing`].
 //!
 //! The main loop (`main_loop` `0x316C28`, read again 2026-10-11): each

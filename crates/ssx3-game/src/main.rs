@@ -11,7 +11,7 @@
 //!           [--rules super-ai,unlimited-boost,head-start=5,…] [--players 2 [--rider2 mac]]
 //!           [--settings <file> | --no-settings] [--window windowed|borderless|fullscreen]
 //!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
-//!           [--render-scale 1.0|authentic] [--authentic-rate on|off]
+//!           [--render-scale 1.0|authentic] [--authentic-rate on|off] [--motion smooth|tick]
 //!           [--overlay display|mods|debug|overlay] [--debug race-line,splines,…|all]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
@@ -73,8 +73,10 @@
 //! `--trace`, `--screenshot` and `--frames` runs unless `--settings` is
 //! given, so what agents render stays reproducible. The display flags
 //! (`--window`, `--window-size`, `--vsync`, `--fps-cap`, `--render-scale`,
-//! `--authentic-rate`) override the file's for the run; the logic ticks at
-//! 60 Hz whatever the cap. The settings overlay (F1, or L3 + Select;
+//! `--authentic-rate`, `--motion smooth|tick`) override the file's for the
+//! run; the logic ticks at 60 Hz whatever the cap. A `--trace`,
+//! `--screenshot` or `--frames` run draws with `--motion tick` unless
+//! `--motion` or `--settings` says otherwise. The settings overlay (F1, or L3 + Select;
 //! `overlay/`) edits and saves the file in the game; a `--trace`,
 //! `--screenshot` or `--frames` run never opens it unless `--overlay <tab>`
 //! (open from the start on that tab) or `SSX3_OVERLAY_KEYS` asks.
@@ -363,7 +365,14 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     // The settings file's mods join `--mod`'s; a reproducible run ignores
     // the file unless `--settings` names it (`settings.rs`).
     let reproducible = args.trace.is_some() || args.screenshot.is_some() || frames_given;
+    let named = named_settings.is_some();
     let mut settings = settings::Settings::choose(settings::Choice::of(named_settings, no_settings, reproducible, settings::default_path())?);
+    // A reproducible run draws each tick as it stands unless `--motion` or
+    // a named file says otherwise: a blend by the overstep would make its
+    // pictures depend on the machine's frame times.
+    if reproducible && !named && overrides.motion.is_none() {
+        overrides.motion = Some(display::Motion::Tick);
+    }
     settings.overrides = overrides;
     settings.flag_mods = args.mods.clone();
     settings.debug_flags = debug_flags;

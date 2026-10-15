@@ -196,8 +196,7 @@ impl Plugin for ViewsPlugin {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn place_views(
     mut commands: Commands,
-    fixed: Res<Time<Fixed>>,
-    args: Res<crate::Args>,
+    blend: crate::display::Blend,
     ride: Option<Res<crate::ride::Ride>>,
     frame: Res<crate::present::Frame>,
     mut images: ResMut<Assets<Image>>,
@@ -273,7 +272,7 @@ fn place_views(
         }
     }
     let Some(c) = &s.camera else { return };
-    let a = crate::smooth::camera_alpha(&args, fixed.overstep_fraction(), s.cam_prev, c.view, c.look);
+    let a = crate::smooth::camera_alpha(blend.alpha(), s.cam_prev, c.view, c.look);
     let (eye, look) = (s.cam_prev.0.lerp(c.view, a), s.cam_prev.1.lerp(c.look, a));
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);

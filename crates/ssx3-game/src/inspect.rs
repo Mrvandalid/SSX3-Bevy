@@ -320,14 +320,14 @@ type Cameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Option<&'stati
 /// the camera before (a fly camera where it was). The one camera is driven,
 /// not a second spawned: the sky, the terrain's LOD and many effects take
 /// the first `Camera3d`.
-fn switch_camera(mut commands: Commands, mut inspect: ResMut<Inspect>, ride: Option<Res<Ride>>, fixed: Res<Time<Fixed>>, far: Res<crate::flycam::ViewerFar>, cams: Cameras) {
+fn switch_camera(mut commands: Commands, mut inspect: ResMut<Inspect>, ride: Option<Res<Ride>>, blend: crate::display::Blend, far: Res<crate::flycam::ViewerFar>, cams: Cameras) {
     let Some(ride) = ride else {
         inspect.camera = false;
         return;
     };
     for (e, t, fly, inspecting) in &cams {
         if inspect.camera && !inspecting {
-            let Some((focus, heading)) = target(&ride, 0, fixed.overstep_fraction()) else { continue };
+            let Some((focus, heading)) = target(&ride, 0, blend.alpha()) else { continue };
             inspect.fly = fly.map(|f| (*t, f.yaw, f.pitch, f.speed));
             commands.entity(e).remove::<(ChaseCam, FlyCam)>().insert(from_eye(t.translation, focus, heading, false, 0));
         } else if !inspect.camera && inspecting {
@@ -351,7 +351,7 @@ fn switch_camera(mut commands: Commands, mut inspect: ResMut<Inspect>, ride: Opt
 #[allow(clippy::too_many_arguments)]
 fn orbit(
     real: Res<Time<Real>>,
-    fixed: Res<Time<Fixed>>,
+    blend: crate::display::Blend,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -363,7 +363,7 @@ fn orbit(
     let n = ride.race.racers.len();
     let dt = real.delta_secs().min(MAX_DT);
     let key = |k: KeyCode| if keys.pressed(k) { 1.0 } else { 0.0 };
-    let alpha = fixed.overstep_fraction();
+    let alpha = blend.alpha();
     for (mut cam, mut t) in &mut cams {
         // The next or previous rider; a race made again with fewer keeps the
         // index in range.

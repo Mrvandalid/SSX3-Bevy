@@ -8,7 +8,7 @@ use ssx3_mods::{Kind, Member, Mod, ModSet, Pack};
 
 use super::Intent;
 use crate::debug::Item;
-use crate::display::{RenderScale, WindowKind};
+use crate::display::{Motion, RenderScale, WindowKind};
 use crate::settings::Settings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -62,6 +62,7 @@ pub enum Row {
     Cap,
     Scale,
     AuthenticRate,
+    Motion,
     /// The overlay's own colour (`Settings::overlay`): hue, saturation,
     /// lightness, see-through opacity.
     OverlayHue,
@@ -95,6 +96,7 @@ impl Row {
                 Row::Cap,
                 Row::Scale,
                 Row::AuthenticRate,
+                Row::Motion,
             ],
             Tab::Mods => packs_column(Pack::members),
             Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
@@ -479,6 +481,16 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             not_yet: None,
         },
         Row::AuthenticRate => plain("Authentic 50 Hz rate", on_off(d.authentic_rate), Some(d.authentic_rate), "One picture per 50 Hz frame, as the PAL game draws.", When::Live),
+        Row::Motion => plain(
+            "Motion",
+            match d.motion {
+                Motion::Smooth => "Smooth".into(),
+                Motion::Tick => "Each tick".into(),
+            },
+            None,
+            "Smooth: what moves drawn between its last two 60 Hz ticks. Each tick: every tick's picture as it stands, as the PS2's.",
+            When::Live,
+        ),
         Row::OverlayHue => plain("Hue", format!("{} deg", s.overlay.hue), None, "This panel's colour, around the colour wheel.", When::Live),
         Row::OverlaySaturation => plain("Saturation", format!("{}%", s.overlay.saturation), None, "How strong the panel's colour is: 0 is grey.", When::Live),
         Row::OverlayLightness => plain("Lightness", format!("{}%", s.overlay.lightness), None, "How light the panel is: low keeps the text readable.", When::Live),
@@ -598,6 +610,10 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
         Row::AuthenticRate => {
             s.display.authentic_rate = !d.authentic_rate;
             s.overrides.authentic_rate = None;
+        }
+        Row::Motion => {
+            s.display.motion = stepped(&Motion::ALL, d.motion, step_or_on);
+            s.overrides.motion = None;
         }
         // A press (0) steps on, as Right does; the ranges hold at their
         // ends but the hue, which wraps.
@@ -886,6 +902,6 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SmoothMotion, Mod::SharpTextures, Mod::SmoothLightmaps]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps]);
     }
 }

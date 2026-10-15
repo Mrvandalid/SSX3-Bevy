@@ -273,6 +273,8 @@ impl Settings {
              render_scale = {}\n\
              # The game's picture rate: one picture per 50 Hz frame.\n\
              authentic_rate = {}\n\
+             # \"smooth\" (what moves drawn between its last two ticks) or \"tick\" (each 60 Hz tick as it stands, as the PS2's).\n\
+             motion = {}\n\
              \n\
              # The settings overlay's colour (HSL: hue 0-359, saturation 0-100, lightness 0-50) and its opacity (30-100).\n\
              [overlay]\n\
@@ -293,6 +295,7 @@ impl Settings {
             d.fps_cap.unwrap_or(0),
             scale,
             d.authentic_rate,
+            quote(d.motion.name()),
             self.overlay.hue,
             self.overlay.saturation,
             self.overlay.lightness,
@@ -419,6 +422,10 @@ fn parse_display(t:&toml::Table, d: &mut Display, warn: &mut Vec<String>) {
                     }
                 }
                 "authentic_rate" => d.authentic_rate = v.as_bool().ok_or("expected true or false")?,
+                "motion" => {
+                    let s = v.as_str().ok_or("expected a string")?;
+                    d.motion = display::Motion::from_name(s).ok_or_else(|| format!("{s:?}: smooth or tick"))?;
+                }
                 _ => return Err("unknown key".into()),
             }
             Ok(())
@@ -478,20 +485,21 @@ mod tests {
 
     #[test]
     fn a_full_file() {
-        let text = "mods = [\"qol\", \"no-hud\"]\n[display]\nwindow = \"fullscreen\"\nwidth = 1280\nheight = 720\nvsync = false\nfps_cap = 144\nrender_scale = \"authentic\"\nauthentic_rate = true\n";
+        let text = "mods = [\"qol\", \"no-hud\"]\n[display]\nwindow = \"fullscreen\"\nwidth = 1280\nheight = 720\nvsync = false\nfps_cap = 144\nrender_scale = \"authentic\"\nauthentic_rate = true\nmotion = \"tick\"\n";
         let (s, w) = Settings::parse(text);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(s.mods, ["qol", "no-hud"]);
         assert!(s.mod_set().on(Mod::SkipMovies) && s.mod_set().on(Mod::NoHud));
         let d = s.display;
         assert_eq!((d.window, d.size, d.vsync, d.fps_cap, d.render_scale, d.authentic_rate), (WindowKind::Fullscreen, (1280, 720), false, Some(144), RenderScale::Authentic, true));
+        assert_eq!(d.motion, display::Motion::Tick);
     }
 
     #[test]
     fn bad_entries_fall_back() {
-        let text = "colour = 3\nmods = [\"qol\", \"warp-speed\", 7]\n[display]\nwindow = \"huge\"\nwidth = 10\nheight = 720\nvsync = \"maybe\"\nfps_cap = 3\nrender_scale = 99.0\nshiny = true\n";
+        let text = "colour = 3\nmods = [\"qol\", \"warp-speed\", 7]\n[display]\nwindow = \"huge\"\nwidth = 10\nheight = 720\nvsync = \"maybe\"\nfps_cap = 3\nrender_scale = 99.0\nmotion = \"blurry\"\nshiny = true\n";
         let (s, w) = Settings::parse(text);
-        assert_eq!(w.len(), 9, "{w:#?}");
+        assert_eq!(w.len(), 10, "{w:#?}");
         assert_eq!(s.mods, ["qol"]);
         let d = Display { size: (1600, 720), ..Display::default() };
         assert_eq!(s.display, d);
@@ -581,7 +589,7 @@ fade = 1000
     fn round_trip() {
         let s = Settings {
             path: None,
-            display: Display { window: WindowKind::Borderless, size: (1920, 1080), vsync: false, fps_cap: Some(75), render_scale: RenderScale::Scale(0.5), authentic_rate: true },
+            display: Display { window: WindowKind::Borderless, size: (1920, 1080), vsync: false, fps_cap: Some(75), render_scale: RenderScale::Scale(0.5), authentic_rate: true, motion: display::Motion::Tick },
             mods: vec!["qol".into(), "low-gravity".into()],
             mod_options: {
                 let mut o = Options::default();

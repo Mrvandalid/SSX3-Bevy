@@ -1,6 +1,6 @@
 //! The display settings (`docs/settings.md`): the window's mode and size,
-//! vsync, a frame-rate cap, the render scale and the game's own picture
-//! rate. They sit outside the port's rule (AGENTS.md, *Display settings*):
+//! vsync, a frame-rate cap, the render scale, the game's own picture
+//! rate and the motion between ticks ([`Motion`]). They sit outside the port's rule (AGENTS.md, *Display settings*):
 //! they show the game's state more or less sharply and smoothly, never
 //! change it. The logic ticks in `FixedUpdate` at the game's 60 Hz whatever
 //! the cap; only how often a picture is drawn follows these.
@@ -117,6 +117,63 @@ impl RenderScale {
     }
 }
 
+/// How a picture drawn between two logic ticks shows what moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    /// Each moving thing drawn between its last two ticks by the frame's
+    /// place between them (the fixed clock's overstep): the riders and
+    /// boards (`crate::ride`'s `place_visuals`, their anims run on), the
+    /// cameras (`chase_camera`, `crate::views`) and the rest that moves by a
+    /// tick's `Transform` (`crate::smooth`). The picture a tick behind.
+    #[default]
+    Smooth,
+    /// The PS2's: each tick's state drawn as it stands, nothing blended.
+    Tick,
+}
+
+impl Motion {
+    pub const ALL: [Motion; 2] = [Motion::Smooth, Motion::Tick];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Motion::Smooth => "smooth",
+            Motion::Tick => "tick",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Motion> {
+        Motion::ALL.into_iter().find(|m| m.name().eq_ignore_ascii_case(name.trim()))
+    }
+}
+
+/// What a drawing system blends the last two ticks by, as the motion
+/// setting asks ([`Motion`]): the fixed clock's overstep with `smooth`,
+/// none (the last tick as it stands) with `tick`.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Blend<'w> {
+    fixed: Res<'w, Time<Fixed>>,
+    settings: Option<Res<'w, crate::settings::Settings>>,
+}
+
+impl Blend<'_> {
+    /// Whether the frame blends between ticks.
+    pub fn smooth(&self) -> bool {
+        self.settings.as_ref().is_none_or(|s| s.effective().motion == Motion::Smooth)
+    }
+
+    /// The share of the way from the tick before the last to the last:
+    /// the overstep's fraction, or 1.
+    pub fn alpha(&self) -> f32 {
+        if self.smooth() { self.fixed.overstep_fraction() } else { 1.0 }
+    }
+
+    /// The time since the last tick a drawing runs its anims on by: the
+    /// overstep, or none.
+    pub fn since_tick(&self) -> f32 {
+        if self.smooth() { self.fixed.overstep().as_secs_f32() } else { 0.0 }
+    }
+}
+
 /// The display settings in force.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display {
@@ -130,11 +187,13 @@ pub struct Display {
     /// The game's picture rate: one picture per 50 Hz frame (a 50 fps cap,
     /// over `fps_cap`). Off by default.
     pub authentic_rate: bool,
+    /// What moves drawn between ticks, or each tick as it is.
+    pub motion: Motion,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Display { window: WindowKind::Windowed, size: (1600, 900), vsync: true, fps_cap: None, render_scale: RenderScale::default(), authentic_rate: false }
+        Display { window: WindowKind::Windowed, size: (1600, 900), vsync: true, fps_cap: None, render_scale: RenderScale::default(), authentic_rate: false, motion: Motion::Smooth }
     }
 }
 
@@ -213,11 +272,12 @@ pub struct Overrides {
     pub fps_cap: Option<Option<u32>>,
     pub render_scale: Option<RenderScale>,
     pub authentic_rate: Option<bool>,
+    pub motion: Option<Motion>,
 }
 
 impl Overrides {
     /// The flags this takes (each with a value).
-    pub const FLAGS: [&'static str; 6] = ["--window", "--window-size", "--vsync", "--fps-cap", "--render-scale", "--authentic-rate"];
+    pub const FLAGS: [&'static str; 7] = ["--window", "--window-size", "--vsync", "--fps-cap", "--render-scale", "--authentic-rate", "--motion"];
 
     /// Takes display flag `flag` with `value`.
     pub fn flag(&mut self, flag: &str, value: &str) -> Result<(), String> {
@@ -229,6 +289,7 @@ impl Overrides {
             "--fps-cap" => self.fps_cap = Some(parse_cap(value).map_err(err)?),
             "--render-scale" => self.render_scale = Some(RenderScale::parse(value).map_err(err)?),
             "--authentic-rate" => self.authentic_rate = Some(parse_switch(value).map_err(err)?),
+            "--motion" => self.motion = Some(Motion::from_name(value).ok_or_else(|| err(format!("{value:?}: smooth or tick")))?),
             _ => return Err(format!("{flag}: not a display flag")),
         }
         Ok(())
@@ -243,6 +304,7 @@ impl Overrides {
             fps_cap: self.fps_cap.unwrap_or(d.fps_cap),
             render_scale: self.render_scale.unwrap_or(d.render_scale),
             authentic_rate: self.authentic_rate.unwrap_or(d.authentic_rate),
+            motion: self.motion.unwrap_or(d.motion),
         }
     }
 }
@@ -367,6 +429,7 @@ mod tests {
         assert_eq!(d.present_mode(), PresentMode::Fifo);
         assert_eq!(d.frame_cap(), None);
         assert!(d.render_scale.is_native());
+        assert_eq!(d.motion, Motion::Smooth);
     }
 
     #[test]
@@ -383,12 +446,15 @@ mod tests {
         o.flag("--vsync", "off").unwrap();
         o.flag("--fps-cap", "none").unwrap();
         o.flag("--render-scale", "authentic").unwrap();
+        o.flag("--motion", "Tick").unwrap();
         let d = o.apply(Display { fps_cap: Some(30), ..Display::default() });
         assert_eq!(d.window, WindowKind::Borderless);
         assert_eq!(d.size, (1280, 720));
         assert!(!d.vsync);
         assert_eq!(d.fps_cap, None);
         assert_eq!(d.render_scale, RenderScale::Authentic);
+        assert_eq!(d.motion, Motion::Tick);
+        assert!(o.flag("--motion", "blur").is_err());
         assert!(o.flag("--window", "huge").is_err());
         assert!(o.flag("--window-size", "10x10").is_err());
         assert!(o.flag("--fps-cap", "5").is_err());

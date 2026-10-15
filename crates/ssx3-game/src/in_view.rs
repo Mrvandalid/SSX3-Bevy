@@ -327,7 +327,7 @@ type BoardPartsOnly = (Without<RacerIndex>, Without<BoardOf>, Without<crate::rid
 #[allow(clippy::too_many_arguments)]
 fn decide(
     ride: Option<Res<crate::ride::Ride>>,
-    fixed: Res<Time<Fixed>>,
+    blend: crate::display::Blend,
     cameras: Query<(&Camera, &GlobalTransform, &Projection, Has<crate::ride::ChaseCam>), crate::views::MainView>,
     second: Query<(&Camera, &GlobalTransform, &Projection), With<crate::views::SecondView>>,
     race_epoch: Res<crate::mode::RaceEpoch>,
@@ -375,7 +375,7 @@ fn decide(
         occluders.2 = Some((o, v2));
     }
     let Some(ride) = ride else { return };
-    let alpha = fixed.overstep_fraction();
+    let alpha = blend.alpha();
     // Each racer's hips bone in the world (game axes, cm).
     let mut hips = vec![None; ride.race.racers.len()];
     for (index, rider) in &riders {
