@@ -519,6 +519,14 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
         }
         let num = |n: &str| -> Result<f32, Box<dyn Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
         let int = |n: &str| -> Result<u32, Box<dyn Error>> { Ok(f.get(col(n)?).ok_or("short row")?.parse()?) };
+        // A recording left running past the race reads the race's freed
+        // memory: its ticks leap ahead (det-h's last three rows, 7188 →
+        // 4801560); the race ended at the row before.
+        if let (Some(last), Ok(tick)) = (rows.last().map(|r: &Row| r.tick), int("tick"))
+            && tick > last + 600
+        {
+            break;
+        }
         let v3 = |n: &str| -> Result<Vec3, Box<dyn Error>> { Ok(Vec3::new(num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?)) };
         // A rider's hidden state, by its columns' prefix.
         let hidden = |p: &str| {
