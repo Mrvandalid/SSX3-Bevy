@@ -1108,8 +1108,26 @@ impl Replay {
             let (input, tricks) = self.map.controls(&self.buttons);
             race.scripted = true;
             let ev = match &words {
-                Some(w) => race.step_words(world, &mut |k, _| if k == 0 { w[n] } else { [0, 0] }),
-                None => race.step(world, &input, &tricks),
+                Some(w) => race.step_words(world, &mut |k, state| {
+                    if k != 0 {
+                        return [0, 0];
+                    }
+                    // `PADX`: where the words packed from the samples
+                    // aren't the game's (the bits apart, by word).
+                    if std::env::var_os("PADX").is_some() {
+                        let ours = ssx3_rider::pad_word::pack(state, &input, &tricks, false);
+                        if ours != w[n] {
+                            println!("PADX {t} state {state}: game {:08x} {:08x} samples {:08x} {:08x} (apart {:08x} {:08x})", w[n][0], w[n][1], ours[0], ours[1], w[n][0] ^ ours[0], w[n][1] ^ ours[1]);
+                        }
+                    }
+                    w[n]
+                }),
+                None => {
+                    if std::env::var_os("PADX").is_some() {
+                        println!("PADX {t} no words");
+                    }
+                    race.step(world, &input, &tricks)
+                }
             };
             let before = race.rand;
             // The scripts' tick (group 1 after the riders), then what the

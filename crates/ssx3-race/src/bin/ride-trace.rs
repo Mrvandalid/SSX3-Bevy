@@ -682,6 +682,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let (d, anim) = (b.pos - o.seen.pos, b.crash.map(|c| c.anim));
                 let drawn = ssx3_rider::crash::Axes::drawn(b.rail_model_heading(), b.up, b.air.drawn[0], b.air.drawn[1], b.air.drawn_share).up;
                 println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.6} game fwd {:.6} line {:.6?}", k + 1, b.air.drawn[0], b.air.drawn[1], b.air.drawn_share, b.heading, o.seen.fwd, b.ai.line_dir);
+                let pr = &b.landing.predictor;
+                println!("    other {}: predictor port ({}, {:.6}, {:.6}) game {:?}", k + 1, pr.status, pr.time, pr.now, o.seen.pred);
                 if std::env::var_os("INSTBITS").is_some() {
                     println!("    other {}: exact drawn {:?} share {:?} rates {:?} game {:?} pitch {:?} game {:?} lean {:?} brake {:?} posed drawn up {:?}", k + 1, b.air.drawn, b.air.drawn_share, race.racers[k + 1].tricks.rotation.rate, o.seen.hidden.ground_spin, b.smooth.pitch, o.seen.hidden.pitch, b.smooth.lean.value, b.smooth.brake.value, b.posed.drawn_up);
                 }
