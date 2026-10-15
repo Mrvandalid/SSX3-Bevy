@@ -246,7 +246,7 @@ So a point at height z leans by z·s along y (the directions being 0), its x and
 |---|---|---|---|
 | `0x3762A8` | `gfx_view_pop` | read | vtable `+0xB4` (above). |
 | `0x376478` | `gfx_viewport_clamp` | read | (above). |
-| `0x3766D0`, `0x376750`, `0x376768` | — | read | vtable `+0xE4` (render.md: the viewport as floats), `+0xEC`, `+0xF4` (above). |
+| `0x3766D0`, `0x376750`, `0x376768` | — | read | vtable `+0xE4` (render.md: the viewport as floats), `+0xEC` (the current viewport slot's fov, `+0x6D38` + 0x230 × `+0x10DC`, as `render_set_projection` last stored it), `+0xF4` (above). |
 | `0x377490`, `0x377520` | `gfx_set_window_mode`, `gfx_set_window` | read | vtable `+0x144`, `+0x14C` (above). |
 | `0x378B68` | `gfx_draw_glyphs16` | read | (above). |
 | `0x379710` | `gfx_draw_triangles` | read | (above). |

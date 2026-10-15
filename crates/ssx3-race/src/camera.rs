@@ -2599,6 +2599,30 @@ mod tests {
         assert!((vertical_fov(c.fov).to_degrees() - 70.3).abs() < 0.2);
     }
 
+    /// The fov the renderer keeps (`render_set_projection` stores its
+    /// argument at the viewport slot's `+0x18`, `gfx+0x6D38` for slot 0),
+    /// which `rider_lod` and so the spray read: the race camera's, one
+    /// value through a race (read in PCSX2, 2026-10-15: 43.196° on one
+    /// course, through boosts and big air), as no chase camera's fov has a
+    /// speed or boost term.
+    #[test]
+    fn the_chase_fov_holds_through_boosts_and_air() {
+        let w = flat_world();
+        let mut t = riding(Vec3::ZERO, 3000.0);
+        let mut c = Camera::new(MID, &t);
+        ride(&mut t, &mut c, &w, 120);
+        assert!((c.fov.to_degrees() - 43.196).abs() < 1e-3, "{}", c.fov.to_degrees());
+        let held = c.fov;
+        t.boost = 1.0;
+        ride(&mut t, &mut c, &w, 120);
+        t.mode = Mode::Air;
+        ride(&mut t, &mut c, &w, 120);
+        assert_eq!(c.fov, held);
+        for p in [NEAR, MID, FAR] {
+            assert_eq!((p.fov[0], p.fov[2]), (0.0, 1.0));
+        }
+    }
+
     #[test]
     fn faster_is_farther_and_lower() {
         let w = flat_world();
