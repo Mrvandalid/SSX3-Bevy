@@ -286,3 +286,45 @@ det-h.csv	value: crouch	130	4
 det-h.csv	value: height	15	3
 det-h.csv	value: lean	14	3
 det-h.csv	value: speed cap	1	1
+fr2ev-a-free.csv	player: game mode 3, port 0, in state 13	180	3
+fr2ev-a-free.csv	player: game mode 3, port 1, in state 13	78	3
+fr2ev-a-free.csv	player: over 10 cm, in state 5	2	1
+fr2ev-a-free.csv	player: within 10 cm, in state 0	6	6
+fr2ev-a-free.csv	player: within 10 cm, in state 2	1	1
+fr2ev-a-free.csv	player: within 10 cm, in state 7	14	2
+fr2ev-a-free.csv	random state	194	15
+fr2ev-a-free.csv	value: air normal	2	2
+fr2ev-a-free.csv	value: align	155	2
+fr2ev-a-free.csv	value: board root	360	18
+fr2ev-a-free.csv	value: body	377	12
+fr2ev-a-free.csv	value: crouch	8	1
+fr2ev-a-free.csv	value: height	256	3
+fr2ev-a-free.csv	value: lean	10	1
+fr2ev-a-free.csv	value: meter	264	1
+fr2ev-a-free.csv	value: speed cap	257	2
+fr2ev-a-free.csv	value: stance	2	1
+fr2ev-a-event.csv	player: game mode 0, port 1, in state 0	10	1
+fr2ev-a-event.csv	player: game mode 0, port 4, in state 0	91	1
+fr2ev-a-event.csv	player: game mode 1, port 4, in state 5	9	1
+fr2ev-a-event.csv	player: over 10 cm, in state 3	1	1
+fr2ev-a-event.csv	player: over 10 cm, in state 5	1	1
+fr2ev-a-event.csv	player: over 10 cm, in state 7	2	2
+fr2ev-a-event.csv	player: within 10 cm, in state 0	5	5
+fr2ev-a-event.csv	player: within 10 cm, in state 2	3	3
+fr2ev-a-event.csv	player: within 10 cm, in state 5	1	1
+fr2ev-a-event.csv	player: within 10 cm, in state 8	1	1
+fr2ev-a-event.csv	random state	14	5
+fr2ev-a-event.csv	value: air normal	76	7
+fr2ev-a-event.csv	value: align	38	1
+fr2ev-a-event.csv	value: board root	379	29
+fr2ev-a-event.csv	value: body	467	26
+fr2ev-a-event.csv	value: crouch	42	4
+fr2ev-a-event.csv	value: height	46	5
+fr2ev-a-event.csv	value: lean	98	2
+fr2ev-a-event.csv	value: meter	73	4
+fr2ev-a-event.csv	value: near rails	32	6
+fr2ev-a-event.csv	value: pitch	1	1
+fr2ev-a-event.csv	value: speed cap	146	7
+fr2ev-a-event.csv	value: spring	26	1
+fr2ev-a-event.csv	value: stance	101	2
+fr2ev-a-event.csv	value: surface	101	1

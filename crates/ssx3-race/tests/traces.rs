@@ -34,7 +34,13 @@ use ssx3_race::save_state::SaveState;
 /// solo; and the Intimidator race on Peak 2 (location 32, `DRA4`, event 3)
 /// against five AI riders; and that race again in Quick Play from a save
 /// state PCSX2 can replay its inputs from (`reference/recordings/det-h.csv`,
-/// ticks 0–7188, the whole race, its state read by the probe). The career and set-up a
+/// ticks 0–7188, the whole race, its state read by the probe). On that
+/// career too, solo, a free ride into an event (`fr2ev-a.csv`, a PCSX2
+/// input recording replayed): the free ride on Peak 2's lodge area D
+/// (location 27, event 20; ticks 203–3628, into the slope style's start,
+/// whose locations native 68 streamed in on the way, `also`) and the slope
+/// style it entered (DSS2, location 35, event 6; ticks 0–12417, its state
+/// the event's set-up). The career and set-up a
 /// trace was ridden on come from its save state beside it
 /// (`<trace>.state.toml`; the first two World Circuit traces' written by
 /// hand, `docs/traces.md`); a trace without one is a new
@@ -46,13 +52,16 @@ struct Trace {
     rider: &'static str,
     /// The model sizes the trace doesn't hold (`--size`).
     sizes: &'static [(usize, f32)],
+    /// The locations of the events the trace rode into, streamed in under
+    /// it (`ride-trace --also`, `Options::streamed`).
+    also: &'static [u8],
 }
 
 const fn new(file: &'static str, location: u8, rider: &'static str, sizes: &'static [(usize, f32)]) -> Trace {
-    Trace { file, location, rider, sizes }
+    Trace { file, location, rider, sizes, also: &[] }
 }
 
-const TRACES: [Trace; 14] = [
+const TRACES: [Trace; 16] = [
     new("snowjam-zoe-5.csv", 8, "zoe", &[(2, 1.0)]),
     new("snowjam-zoe-6.csv", 8, "zoe", &[(2, 1.0)]),
     new("snowjam-zoe-7.csv", 8, "zoe", &[]),
@@ -67,6 +76,8 @@ const TRACES: [Trace; 14] = [
     new("peak1-race-a.csv", 6, "zoe", &[]),
     new("intimidator-zoe-race.csv", 32, "zoe", &[]),
     new("det-h.csv", 32, "zoe", &[]),
+    Trace { file: "fr2ev-a-free.csv", location: 27, rider: "zoe", sizes: &[], also: &[35] },
+    new("fr2ev-a-event.csv", 35, "zoe", &[]),
 ];
 
 /// A trace's save state: the one beside it, else the repository's copy
@@ -107,7 +118,7 @@ fn reference_traces_keep_their_score() {
     let anims = ssx3_rider::anim::Library::load(&root.join("extracted/DATA/CHAR")).map(Arc::new);
     let mut now = String::new();
     let mut present = BTreeSet::new();
-    for Trace { file: name, location, rider, sizes } in TRACES {
+    for Trace { file: name, location, rider, sizes, also } in TRACES {
         // The recorded races (`reference/recordings/`) beside the traces.
         let path = [traces.join(name), root.join("reference/recordings").join(name)].into_iter().find(|p| p.is_file()).unwrap_or_else(|| traces.join(name));
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -122,6 +133,7 @@ fn reference_traces_keep_their_score() {
             sizes: sizes.to_vec(),
             save: save_state(&path),
             locations: replay::race_locations(&ssb, location),
+            streamed: replay::streamed_locations(&ssb, also),
             ..Options::default()
         };
         let score = replay::score(&w, &names, location, rows, map.clone(), anims.clone(), &opts).unwrap();
