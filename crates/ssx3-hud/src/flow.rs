@@ -107,6 +107,17 @@ pub enum Event {
     /// State 1's phase 3 for a solo placement, the hidden riders settled:
     /// the AI riders and the actors deleted (`0x12B030`, `0x12B000`).
     RidersDelete,
+    /// State 1's phase 1 outside a solo placement: in World Circuit with
+    /// no AI riders, the actors wanted made (`0x128998`: `+0x94` 0 for a
+    /// race, else 2, then `riders_create_actors` `0x129FF8` the missing
+    /// ones; nothing outside World Circuit), and `+0x8C` cleared.
+    ActorsMake,
+    /// State 1's phase 3 (each tick once channel 1 is idle): the actors on
+    /// (`+0x8C` = 1 when there are any, `+0x84`): ticked and drawn.
+    ActorsOn,
+    /// State 1's leave (`gamestate_setup_leave` `0x234628`): the actors
+    /// off (`+0x8C` = 0), kept but neither ticked nor drawn.
+    ActorsOff,
     /// The side sequence's phase 2, the hidden riders settled: the game
     /// mode selected (free ride's after the transport), the AI count and
     /// characters written and the riders placed (`0x12B030`, `0x12B000`
@@ -1206,6 +1217,9 @@ impl Flow {
                 if self.state == 1 && self.overlays.info.kind != 4 {
                     self.events.push(Event::RidersRestart);
                 }
+                if self.state == 1 {
+                    self.events.push(Event::ActorsOff);
+                }
                 self.events.push(Event::OtherViewOff);
             }
             _ => {}
@@ -1263,6 +1277,8 @@ impl Flow {
                     1 => {
                         if self.solo_placement() {
                             self.events.push(Event::RidersHide);
+                        } else {
+                            self.events.push(Event::ActorsMake);
                         }
                         self.phase = 2;
                     }
@@ -1271,6 +1287,7 @@ impl Flow {
                         if nis.status(1) != 0 {
                             return;
                         }
+                        self.events.push(Event::ActorsOn);
                         // Started without its transition's fade in with
                         // the AI on (`nis_play(0, +0x14 == 0, 1)`).
                         if nis.load_state(0) == 2 {

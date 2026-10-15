@@ -936,16 +936,36 @@ pub fn mark_frame(rows: [[f32; 4]; 4]) -> (Vec3, f32, f32) {
     (Vec3::new(rows[3][0], rows[3][1], rows[3][2]), z.asin(), yaw)
 }
 
-/// The racer cast in `role` (`0x279C40`, by the riders' manager's lists):
-/// 3 the player (the players' list, `+0x40`), 5–9 the AI riders (`+0x48`,
-/// then the others' `+0x5C`), 15–20 every rider (`+0x28`); the race's
-/// racers are the player then the AI riders. Roles 0–2 (the queue entry's
-/// cast) and 10–14 aren't a race's.
-pub fn cast_racer(role: usize) -> Option<usize> {
+/// The riders' manager's lists as the cast reads them: the players
+/// (`+0x40`, count `+0x7C`), the AI riders (`+0x48`, `+0x80`) and the
+/// actors (`+0x5C`, `+0x84`: `riders_create_actors`' riders, which only
+/// act), in the riders' list (`+0x28`, count `+0x78`) in that order. The
+/// default is a race's: you and five AI riders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cast {
+    pub players: usize,
+    pub ai: usize,
+    pub actors: usize,
+}
+
+impl Default for Cast {
+    fn default() -> Self {
+        Cast { players: 1, ai: 5, actors: 0 }
+    }
+}
+
+/// The rider cast in `role` (`nis_cast_rider` `0x279C40`, by the riders'
+/// manager's lists `cast`), as its index in the riders' list: 3–4 the
+/// players, 5–9 the AI riders then the actors, 10–14 the actors then the
+/// AI riders, 15–20 every rider; none past a list's end. Roles 0–2 (the
+/// queue entry's cast) are the engine's ([`Nis::cast`]).
+pub fn cast_racer(role: usize, cast: Cast) -> Option<usize> {
+    let Cast { players, ai, actors } = cast;
     match role {
-        3 => Some(0),
-        5..=9 => Some(role - 4),
-        15..=20 => Some(role - 15),
+        3..=4 => Some(role - 3).filter(|&i| i < players),
+        5..=9 => Some(role - 5).filter(|&i| i < ai + actors).map(|i| players + i),
+        10..=14 => Some(role - 10).filter(|&i| i < ai + actors).map(|i| if i < actors { players + ai + i } else { players + i - actors }),
+        15..=20 => Some(role - 15).filter(|&i| i < players + ai + actors),
         _ => None,
     }
 }
@@ -975,11 +995,13 @@ pub struct WorldPlaces<'a> {
     pub starts: &'a [(Vec3, f32, f32)],
     /// Section 43's marks (`TRANSP`'s table), as `marks`.
     pub transp: &'a [Option<(Vec3, f32, f32)>],
+    /// The riders' lists ([`cast_racer`]).
+    pub cast: Cast,
 }
 
 impl Places for WorldPlaces<'_> {
     fn rider(&self, role: usize) -> Option<(Vec3, f32, f32)> {
-        self.starts.get(cast_racer(role)?).copied()
+        self.starts.get(cast_racer(role, self.cast)?).copied()
     }
 
     fn mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
@@ -1412,6 +1434,9 @@ pub struct Nis {
     /// The engine's polls of its loads (`scriptengine_poll_loads`
     /// `0x278640`, one each GameModule tick before its state step).
     pub polls: u64,
+    /// The riders' manager's lists the roles are cast from
+    /// ([`cast_racer`]), as the race last set them.
+    pub cast: Cast,
 }
 
 /// A sequence's tick; the one that starts it raises its script's counter
@@ -1555,7 +1580,7 @@ impl Nis {
             let c = self.players[ch].queue.first()?.cast[role];
             return usize::try_from(c).ok();
         }
-        cast_racer(role)
+        cast_racer(role, self.cast)
     }
 
     /// `0x27A820`: the race's intro on channel 0 by `which` (0 the set-up's
@@ -3727,9 +3752,23 @@ mod tests {
         assert_eq!((p, pitch, yaw), (Vec3::new(1.0, 2.0, 3.0), 0.0, -std::f32::consts::FRAC_PI_2));
         assert_eq!(start_frame(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0)).1, -std::f32::consts::FRAC_PI_2);
         assert!((start_frame(Vec3::ZERO, Vec3::new(-1.0, 0.0, -1.0)).1 + std::f32::consts::FRAC_PI_4).abs() < 2e-5); // the game's atan series
-        assert_eq!(cast_racer(16), Some(1));
-        assert_eq!(cast_racer(3), Some(0));
-        assert_eq!(cast_racer(11), None);
+        let race = Cast::default();
+        assert_eq!(cast_racer(16, race), Some(1));
+        assert_eq!(cast_racer(3, race), Some(0));
+        assert_eq!(cast_racer(4, race), None);
+        // A race's roles 10–14: no actors, so the AI riders.
+        assert_eq!(cast_racer(10, race), Some(1));
+        assert_eq!(cast_racer(14, race), Some(5));
+        // A World Circuit half pipe: you and two actors (riders 1 and 2).
+        let pipe = Cast { players: 1, ai: 0, actors: 2 };
+        assert_eq!((cast_racer(5, pipe), cast_racer(6, pipe), cast_racer(7, pipe)), (Some(1), Some(2), None));
+        assert_eq!((cast_racer(10, pipe), cast_racer(11, pipe), cast_racer(17, pipe)), (Some(1), Some(2), Some(2)));
+        // A slope style: one AI rider, no actors.
+        let slope = Cast { players: 1, ai: 1, actors: 0 };
+        assert_eq!((cast_racer(10, slope), cast_racer(6, slope)), (Some(1), None));
+        // AI riders and actors both: 5–9 the AI first, 10–14 the actors.
+        let both = Cast { players: 1, ai: 1, actors: 2 };
+        assert_eq!((cast_racer(5, both), cast_racer(6, both), cast_racer(10, both), cast_racer(12, both)), (Some(1), Some(2), Some(2), Some(1)));
     }
 
     /// A rider cast in role 15 (every rider's first), referenced to its own

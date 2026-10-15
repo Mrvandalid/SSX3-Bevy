@@ -835,8 +835,7 @@ pub fn setup(
     } else {
         let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
         let code = ssx3_rider::rivals::course_code(&world, location);
-        let characters: Vec<usize> = race.racers.iter().map(|r| r.board.character).collect();
-        crate::nis::Cine::load(extracted, code.as_deref(), w, location, transp, &characters, 1)
+        crate::nis::Cine::load(extracted, code.as_deref(), w, location, transp, (&race.characters(), race.cast()), 1)
     };
     let log = match &args.ride_log {
         Some(p) => {
@@ -1060,6 +1059,7 @@ pub(crate) fn hiding(ride: &Ride, frames: u64) -> bool {
 /// by `commands`.
 pub(crate) fn delete_ai(ride: &mut Ride, commands: &mut Commands) {
     ride.ai_hidden = None;
+    ride.race.delete_actors();
     let players = ride.race.racers.iter().take_while(|r| matches!(r.control, ssx3_race::race::Control::Player)).count();
     if players == ride.race.racers.len() {
         return;
@@ -1078,6 +1078,95 @@ pub(crate) fn delete_ai(ride: &mut Ride, commands: &mut Commands) {
             }
         }
     });
+}
+
+/// The character each actor is made as (`riders_create_actors`
+/// `0x129FF8`): the riders' manager's `+0x20`/`+0x24` into its NewPlayer
+/// slot (`0x147338`, the slot's `+0x11`), with no profile
+/// (`newplayer_set_profile(…, −1)`) and no override (`0x1473D0` with 0).
+/// `riders_reset` (`0x128818`) zeroes both words and only a saved replay's
+/// load (`0x12BAC0`, from `gamemodule_load`) writes them, so both actors
+/// are character 0, Moby (a computer slot, bit 2 of `+0x10`, would take
+/// the player's character instead, but free ride's, the only one, is
+/// undone as the event's kind is set, `newplayer_clear_computer`
+/// `0x147898` from `newrace_set_kind`).
+const ACTOR_RIDER: &str = "moby";
+
+/// State 1's phase 1 outside a solo placement (`gamestate_setup_tick`
+/// `0x234288`): in World Circuit (`0x128998`: the set-up's mode
+/// `0x535611` 0) with no AI riders (`+0x80`), the actors wanted (`+0x94`:
+/// 0 for a race, kind 0; else 2, so a big air's and a half pipe's, which
+/// have no AI rider) made as `riders_create_actors` makes them, off
+/// ([`ssx3_race::race::Race::create_actors`]).
+pub(crate) fn actors_make(ride: &mut Ride, setup: Option<&crate::mode::RaceSetup>) {
+    let Some(setup) = setup else { return };
+    if setup.mode() != 0 || ride.race.cast().ai != 0 {
+        return;
+    }
+    let kind = setup.event().map_or(ssx3_race::event::kind::RACE, |e| e.1);
+    let wanted = if kind == ssx3_race::event::kind::RACE { 0 } else { 2 };
+    ride.race.create_actors(&ride.world, wanted, |_, b| seat_rider(b, ACTOR_RIDER));
+    if !ride.race.actors.is_empty() {
+        info!("actors: {} ({ACTOR_RIDER})", ride.race.actors.len());
+    }
+    set_cast(ride);
+}
+
+/// The actors on (state 1's phase 3: `+0x8C` = 1): the last racers again,
+/// on their slots, their models made.
+pub(crate) fn actors_on(ride: &mut Ride) {
+    if ride.race.actors.is_empty() {
+        return;
+    }
+    let m = ride.race.racers.len();
+    ride.race.actors_show(&ride.world);
+    for k in m..ride.race.racers.len() {
+        let r = &ride.race.racers[k];
+        ride.names.truncate(k);
+        ride.names.push(crate::ui::frontend::RIDERS.get(r.board.character).copied().unwrap_or(ACTOR_RIDER).to_string());
+        ride.prev.truncate(k);
+        ride.prev.push(r.board.clone());
+        ride.prev_inputs.truncate(k);
+        ride.prev_inputs.push(r.anim.inputs);
+        if !ride.reseat.contains(&k) {
+            ride.reseat.push(k);
+        }
+    }
+    set_cast(ride);
+}
+
+/// The actors off (state 1's leave: `+0x8C` = 0): kept in the race's
+/// lists for the cast, neither ticked nor drawn: their models taken down
+/// by `commands`.
+pub(crate) fn actors_off(ride: &mut Ride, commands: &mut Commands) {
+    if ride.race.actors_on == 0 {
+        return;
+    }
+    ride.race.actors_hide();
+    let n = ride.race.racers.len();
+    ride.names.truncate(n);
+    ride.prev.truncate(n);
+    ride.prev_inputs.truncate(n);
+    ride.reseat.retain(|&k| k < n);
+    ride.cine.acting.truncate(n);
+    set_cast(ride);
+    commands.queue(move |w: &mut bevy::ecs::world::World| {
+        let mut doomed: Vec<Entity> = w.query::<(Entity, &RacerIndex)>().iter(w).filter(|(_, i)| i.0 >= n).map(|(e, _)| e).collect();
+        doomed.extend(w.query::<(Entity, &BoardVisual)>().iter(w).filter(|(_, i)| i.0 >= n).map(|(e, _)| e));
+        for e in doomed {
+            if let Ok(e) = w.get_entity_mut(e) {
+                e.despawn();
+            }
+        }
+    });
+}
+
+/// The cinematics' cast from the race's riders (`nis_cast_masks`,
+/// `nis_cast_rider`: every rider's character, the players, AI riders and
+/// actors).
+pub(crate) fn set_cast(ride: &mut Ride) {
+    let (characters, cast) = (ride.race.characters(), ride.race.cast());
+    ride.cine.set_cast(&characters, cast);
 }
 
 /// The start sequence's placement after native 68's event change (its
@@ -1137,8 +1226,7 @@ pub(crate) fn side_place(ride: &mut Ride, args: &Args, setup: Option<&crate::mod
         ride.reseat.push(k);
     }
     ride.names.extend(new);
-    let characters: Vec<usize> = ride.race.racers.iter().map(|r| r.board.character).collect();
-    ride.cine.set_cast(&characters);
+    set_cast(ride);
 }
 
 /// An event's riders put away for free ride (state 10's start sequence,
@@ -1154,6 +1242,7 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
     }
     ride.challenge = None;
     ride.ai_hidden = None;
+    ride.race.delete_actors();
     ride.race.racers.truncate(1);
     ride.names.truncate(1);
     // The race's generator is one: what the event drew stays drawn.
@@ -1233,8 +1322,7 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     ride.was_resetting = false;
     ride.pilot = None;
     ride.begun = false;
-    let characters: Vec<usize> = ride.race.racers.iter().map(|r| r.board.character).collect();
-    ride.cine.set_cast(&characters);
+    set_cast(ride);
     let target = camera_target(ride, 0);
     if let Some(c) = ride.camera.as_mut() {
         c.restart(&target);
@@ -1886,6 +1974,11 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
 /// the heats' results drift, else the freestyle one), and every AI rider's
 /// model made again.
 pub(crate) fn ai_anew(ride: &mut Ride, career: &crate::save::Career) {
+    // `0x12B000` only with two AI riders or more (`0x535604`).
+    if ride.race.cast().ai >= 2 {
+        ride.race.delete_actors();
+        set_cast(ride);
+    }
     ride.race.renew_ai(&ride.world);
     let code = ssx3_rider::rivals::course_code(&ride.world, ride.location);
     ride.race.set_ai_stats(code.as_deref().map_or(0, ssx3_rider::stats::event_peak));

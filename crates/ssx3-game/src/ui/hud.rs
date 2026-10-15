@@ -1092,7 +1092,7 @@ pub fn tick(
             ssx3_hud::flow::Event::AiAnew => crate::ride::ai_anew(&mut ride, &career),
             // The event change's others (`in_place`); none without a ride
             // to change.
-            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart | ssx3_hud::flow::Event::RidersHide | ssx3_hud::flow::Event::RidersDelete | ssx3_hud::flow::Event::SidePlace | ssx3_hud::flow::Event::PlayerRestart | ssx3_hud::flow::Event::RidersRestart => {}
+            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart | ssx3_hud::flow::Event::RidersHide | ssx3_hud::flow::Event::RidersDelete | ssx3_hud::flow::Event::ActorsMake | ssx3_hud::flow::Event::ActorsOn | ssx3_hud::flow::Event::ActorsOff | ssx3_hud::flow::Event::SidePlace | ssx3_hud::flow::Event::PlayerRestart | ssx3_hud::flow::Event::RidersRestart => {}
             // The transport's calls on the music (`music_set_next_event`,
             // `music_game_event(20, 1)`), made in its next tick.
             ssx3_hud::flow::Event::MusicNextEvent(event) => {
@@ -1306,7 +1306,7 @@ pub fn engine(
             let marks = r.cine.marks.clone();
             let rows = r.cine.rows.clone();
             let transp = r.cine.transp.clone();
-            let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp };
+            let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp, cast: r.cine.nis.cast };
             r.cine.nis.tick(&r.cine.lib, &r.cine.roles, &mut clock.0, pressed[1], &places);
             // The end of `scriptengine_tick`: while one plays, with the
             // `hud` state found (a resident from the race's load, so
@@ -1352,7 +1352,7 @@ pub fn engine(
                 let marks = r.cine.marks.clone();
                 let rows = r.cine.rows.clone();
                 let transp = r.cine.transp.clone();
-                let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp };
+                let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp, cast: r.cine.nis.cast };
                 let voices = &r.cine.cue_voices;
                 let playing = |k: usize| voices.get(k).and_then(Option::as_ref).is_some_and(crate::audio::Voice::playing);
                 let free = speech.as_deref().is_none_or(crate::audio::speech::RaceSpeech::channel_idle);
@@ -1942,6 +1942,19 @@ fn in_place(
         }
         Event::RidersDelete => {
             crate::ride::delete_ai(ride, commands);
+            return true;
+        }
+        // The actors (`0x128998`, `+0x8C`).
+        Event::ActorsMake => {
+            crate::ride::actors_make(ride, setup.as_deref());
+            return true;
+        }
+        Event::ActorsOn => {
+            crate::ride::actors_on(ride);
+            return true;
+        }
+        Event::ActorsOff => {
+            crate::ride::actors_off(ride, commands);
             return true;
         }
         // `riders_restart`: the riders' tick count back to 0 (the riders

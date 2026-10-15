@@ -138,9 +138,10 @@ fn bank_clip(bank: &afl::Bank, value: u32) -> Option<usize> {
 use ssx3_formats::rider::afl;
 
 /// The racer an actor binds (`rider_actor_binds`, `0x280180`): the rider
-/// cast in its role (`0x279C40`: 3 the player, 5–9 the AI riders, 15–20
-/// every rider, 0–2 the playing entry's cast; role 0 any, the first
-/// registered), if the object is made
+/// cast in its role (`0x279C40`, `ssx3_race::nis::cast_racer`: 3–4 the
+/// players, 5–9 the AI riders then the actors, 10–14 the actors then the
+/// AI riders, 15–20 every rider, 0–2 the playing entry's cast; role 0 any,
+/// the first registered), if the object is made
 /// for its character.
 fn cast(nis: &Nis, role: u8, characters: u16, racers: &[usize]) -> Option<usize> {
     let k = if role == 0 { 0 } else { nis.cast(usize::from(role) - 1)? };
@@ -190,7 +191,7 @@ impl Cine {
     /// `code`'s files ([`Self::load_event_files`]), every location's NIS
     /// table's marks (`location`'s the race's, `transp`'s section 43's);
     /// `characters` the riders' (you first).
-    pub fn load(extracted: &Path, code: Option<&str>, w: &World, location: u8, transp: Option<u8>, characters: &[usize], mode: usize) -> Cine {
+    pub fn load(extracted: &Path, code: Option<&str>, w: &World, location: u8, transp: Option<u8>, (characters, cast): (&[usize], ssx3_race::nis::Cast), mode: usize) -> Cine {
         let dir = extracted.join("DATA/SCRIPTS/SCDAT.BIG/data/scripts");
         let mut lib = Library::default();
         if let Ok(m) = std::fs::read(dir.join("scmaster.dat")).map_err(|e| e.to_string()).and_then(|d| files::parse_master(&d).map_err(|e| e.to_string())) {
@@ -201,7 +202,7 @@ impl Cine {
         let (marks, rows) = tables.get(&location).cloned().unwrap_or_default();
         let transp = transp.and_then(|l| tables.get(&l)).map(|t| t.0.clone()).unwrap_or_default();
         let mut cine = Cine { nis: Nis::default(), lib, roles: [0; 21], marks, rows, transp, tables, mode, cuts_seen: 0, ..Default::default() };
-        cine.set_cast(characters);
+        cine.set_cast(characters, cast);
         // `scriptengine_race_setup` (`0x278080`): data slot 0 the shared
         // scripts' BIG.
         cine.load_big(&dir.join("scdat_main.big"), SOUND_BANK_MAIN);
@@ -289,21 +290,25 @@ impl Cine {
         scripts
     }
 
-    /// The cast's roles by the riders' characters (you first): you role 3,
-    /// the AI riders 5–9, every rider 15–20 by its slot.
-    pub fn set_cast(&mut self, characters: &[usize]) {
+    /// The cast's roles (`nis_cast_masks` `0x27BAE0`) by every rider's
+    /// character (`characters`, the riders' list in order: the players, the
+    /// AI riders, the actors) and the lists `cast`: the players roles 3–4,
+    /// the AI riders 5–9, the actors 10–14, every rider 15–20 by its slot;
+    /// and the lists the roles are cast from (`nis_cast_rider`).
+    pub fn set_cast(&mut self, characters: &[usize], cast: ssx3_race::nis::Cast) {
         let bit = |c: usize| 1u32 << c;
         let roles = &mut self.roles;
         *roles = [0; 21];
-        if let Some(&you) = characters.first() {
-            roles[3] = bit(you);
-        }
-        for (k, &c) in characters.iter().skip(1).take(5).enumerate() {
-            roles[5 + k] = bit(c);
+        let lists = [(3, 0, cast.players.min(2)), (5, cast.players, cast.ai.min(5)), (10, cast.players + cast.ai, cast.actors.min(5))];
+        for (role, from, n) in lists {
+            for (k, &c) in characters.iter().skip(from).take(n).enumerate() {
+                roles[role + k] = bit(c);
+            }
         }
         for (k, &c) in characters.iter().take(6).enumerate() {
             roles[15 + k] = bit(c);
         }
+        self.nis.cast = cast;
     }
 
     /// The race event's marks those of `location`'s table (the event the
@@ -386,13 +391,13 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 
     fn queue_transport(&mut self, gondola: bool, departure: bool) {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp, cast: c.nis.cast };
         c.nis.queue_transport(gondola, departure, self.players, &c.lib, &c.roles, self.clock, &places);
     }
 
     fn transport_arrive(&mut self) -> bool {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp, cast: c.nis.cast };
         c.nis.transport_arrive(&c.lib, &c.roles, self.clock, &places)
     }
 
@@ -412,7 +417,7 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 
     fn start(&mut self, ch: usize, with_transition: bool, now: bool) -> u8 {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp, cast: c.nis.cast };
         c.nis.start(ch, with_transition, now, &c.lib, self.clock, &places)
     }
 
@@ -611,13 +616,17 @@ pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo,
     };
     // `0x27A988`'s second half: the player's slot (`newplayer_nth_used_slot`
     // 0), its override not 10–20, the intro not shown and the rival
-    // challenge open; the cast the first AI rider (`+0x48`), −1 for none.
+    // challenge open; the cast the first AI rider (`+0x48`), else the
+    // first actor (`+0x5C`), −1 for none.
     let you_override = overrides.first().copied().unwrap_or(0);
     let code = usize::try_from(info.event_id).ok().and_then(|e| ssx3_hud::eventselect::EVENTS.get(e)).map_or("", |e| e.1);
     let peak = ssx3_rider::stats::event_peak(code) as i32;
     let due = !(10..=20).contains(&you_override) && ssx3_race::nis::challenge_intro_due(flags, peak, info.kind == 0);
-    let first_ai = (0..n).find(|&k| !human[k]).map_or(-1, |k| k as i32);
-    Some(ssx3_race::nis::FinishCast { kind: info.kind, mode: info.mode, results: heats, views: 1, racers: n, players, human, places, order, overrides, challenge: due.then_some(first_ai) })
+    let cast = ride.race.cast();
+    let first_ai = if cast.ai + cast.actors > 0 { cast.players as i32 } else { -1 };
+    // The riders' list (`+0x78`) holds the actors, off or on.
+    let racers = cast.players + cast.ai + cast.actors;
+    Some(ssx3_race::nis::FinishCast { kind: info.kind, mode: info.mode, results: heats, views: 1, racers, players, human, places, order, overrides, challenge: due.then_some(first_ai) })
 }
 
 /// `SSX3_NIS=situation[:a,b,c]` (a tool's, `crate::ui::hud`): the situation
@@ -638,7 +647,7 @@ pub fn tool_play(calls: &mut Calls) {
     if cine.nis.prepare(0, &cine.lib, &cine.roles, calls.clock) == 1 {
         cine.nis.poll_loads();
     }
-    let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts, transp: &cine.transp };
+    let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts, transp: &cine.transp, cast: cine.nis.cast };
     let state = cine.nis.start(0, true, true, &cine.lib, calls.clock, &places);
     info!("SSX3_NIS: situation {s} cast {c:?}: state {state}");
 }

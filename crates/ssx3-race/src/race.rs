@@ -259,6 +259,13 @@ pub struct Race {
     /// `wscript_post_reset`), handed on with the next step's
     /// ([`RaceEvents::scripts`]).
     pub posted: Vec<(usize, ssx3_script::world::ScriptEvent)>,
+    /// The actors (the riders' manager's `+0x5C`, count `+0x84`:
+    /// `riders_create_actors` `0x129FF8`'s riders, which only act in the
+    /// intros) while they are off (`+0x8C` clear: neither ticked nor drawn,
+    /// `riders_tick` `0x128AF0` and the draw `0x1291E0` gathering them only
+    /// with it); on, they are the last [`Race::actors_on`] racers.
+    pub actors: Vec<Racer>,
+    pub actors_on: usize,
 }
 
 /// What `rider_restart` (`0x11D390`) reads of the game mode to choose a
@@ -599,7 +606,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = ssx3_rider::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: ssx3_rider::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new() }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: ssx3_rider::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new(), actors: Vec::new(), actors_on: 0 }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -684,7 +691,7 @@ impl Race {
     /// again ([`Race::set_ai_stats`], [`Race::set_ai_skill`]). The players
     /// are left as they are.
     pub fn renew_ai(&mut self, world: &CollisionWorld) {
-        for k in 0..self.racers.len() {
+        for k in 0..self.racers.len() - self.actors_on {
             if !matches!(self.racers[k].control, Control::Ai(_)) {
                 continue;
             }
@@ -823,12 +830,116 @@ impl Race {
         }
         self.cool = cool;
         self.racers.truncate(m);
+        self.actors_on = 0;
         self.rows.truncate(m);
         for row in &mut self.rows {
             for r in row.iter_mut().skip(m) {
                 *r = ssx3_rider::glance::Row::default();
             }
         }
+    }
+
+    /// The racers' lists (the rows, the contact pairs) from `m` racers to
+    /// `n`, the pairs among the first kept; the new racers' rows empty, as
+    /// the others' rows for them.
+    fn resize_lists(&mut self, m: usize, n: usize) {
+        let pair = |lo: usize, hi: usize, n: usize| lo * n - lo * (lo + 1) / 2 + (hi - lo - 1);
+        let mut cool = vec![[0; 3]; n * n.saturating_sub(1) / 2];
+        for lo in 0..m.min(n) {
+            for hi in lo + 1..m.min(n) {
+                cool[pair(lo, hi, n)] = self.cool[pair(lo, hi, m)];
+            }
+        }
+        self.cool = cool;
+        self.rows.truncate(n);
+        for row in &mut self.rows {
+            for r in row.iter_mut().skip(m.min(n)) {
+                *r = if n > m { ssx3_rider::glance::Row { used: true, ..Default::default() } } else { ssx3_rider::glance::Row::default() };
+            }
+            for r in row.iter_mut().skip(n) {
+                *r = ssx3_rider::glance::Row::default();
+            }
+        }
+        for k in self.rows.len()..n {
+            self.rows.push(std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != k && j < n, ..Default::default() }));
+        }
+    }
+
+    /// The actors (`riders_create_actors`, `0x129FF8`, through `0x128998`
+    /// with the count wanted, `+0x94`): the missing ones made after every
+    /// rider (`+0x94` − `+0x84` of them), each an AI machine made as an
+    /// actor (`machine_new_ai(…, 1, 1)`: `Rider+0x878` = 1, `ai_reset` and
+    /// nothing of `ai_init`, `ai_set_be_level` or `ai_apply_cheats`) seated
+    /// by `seat` (its new-actor index and the board to give its character)
+    /// and placed on its slot by its set-up's last step (`rider_restart`,
+    /// [`Racer::at_start`]); made off (`+0x8C` 0, [`Race::actors`]).
+    pub fn create_actors(&mut self, world: &CollisionWorld, wanted: usize, mut seat: impl FnMut(usize, &mut Board)) {
+        let have = self.actors.len() + self.actors_on;
+        let base = self.racers.len() + self.actors.len();
+        for i in 0..wanted.saturating_sub(have) {
+            let mut like = Board::fresh(Vec3::ZERO, Vec3::X);
+            seat(i, &mut like);
+            self.actors.push(Racer::at_start(world, &self.course, base + i, &like, None));
+        }
+    }
+
+    /// The actors on (`+0x8C` = 1: state 1's phase 3, `gamestate_setup_tick`
+    /// `0x234288`, with actors made): ticked and drawn again as the last
+    /// racers, on their slots (phase 3's `riders_restart(0)` restarts them
+    /// with the AI riders, `rider_iface_restarts` `0x140BC8` asking only
+    /// that they aren't human).
+    pub fn actors_show(&mut self, world: &CollisionWorld) {
+        if self.actors.is_empty() {
+            return;
+        }
+        let m = self.racers.len();
+        let actors = std::mem::take(&mut self.actors);
+        self.actors_on += actors.len();
+        self.racers.extend(actors);
+        self.resize_lists(m, self.racers.len());
+        for k in m..self.racers.len() {
+            let old = &self.racers[k];
+            self.racers[k] = Racer::at_start(world, &self.course, k, &old.board, Some(&old.control));
+            self.start_rider(world, k);
+        }
+    }
+
+    /// The actors off (`+0x8C` = 0: state 1's leave `0x234628`, the
+    /// countdown's and the race's enter): kept, but neither ticked nor
+    /// drawn.
+    pub fn actors_hide(&mut self) {
+        if self.actors_on == 0 {
+            return;
+        }
+        let n = self.racers.len();
+        let m = n - self.actors_on;
+        let mut off: Vec<Racer> = self.racers.drain(m..).collect();
+        off.append(&mut self.actors);
+        self.actors = off;
+        self.actors_on = 0;
+        self.resize_lists(n, m);
+    }
+
+    /// The actors deleted (`0x12B000`: `0x12AED0`, the list and its count
+    /// emptied).
+    pub fn delete_actors(&mut self) {
+        self.actors_hide();
+        self.actors.clear();
+    }
+
+    /// The riders' lists the cinematics cast from
+    /// ([`crate::nis::cast_racer`]): the players, the AI riders and the
+    /// actors, on or off.
+    pub fn cast(&self) -> crate::nis::Cast {
+        let players = self.racers.iter().take_while(|r| matches!(r.control, Control::Player)).count();
+        let actors = self.actors_on + self.actors.len();
+        crate::nis::Cast { players, ai: self.racers.len() - players - self.actors_on, actors }
+    }
+
+    /// Every rider's character in the riders' list (`+0x28`): the racers,
+    /// then the actors off.
+    pub fn characters(&self) -> Vec<usize> {
+        self.racers.iter().chain(&self.actors).map(|r| r.board.character).collect()
     }
 
     /// AI riders made after the players (`riders_create_ai`, `0x128958`:
