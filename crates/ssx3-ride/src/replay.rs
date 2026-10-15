@@ -929,7 +929,7 @@ impl Replay {
         race.set_ai_stats(code.as_deref().map_or(0, crate::stats::event_peak));
         // Their skills by the difficulty and the event (`ai_init`).
         let difficulty = opts.difficulty.or(save.and_then(SaveState::difficulty));
-        race.set_ai_skill(difficulty.unwrap_or(crate::ai::DIFFICULTY), code.as_deref().and_then(crate::stats::event_index));
+        race.set_ai_skill(difficulty.unwrap_or(crate::ai::DIFFICULTY), code.as_deref().and_then(crate::stats::event_index), race.start.kind);
         if let Some(points) = opts.stats.or(save.and_then(|s| s.stats)) {
             race.racers[0].board.stats = crate::stats::Stats::of(points);
         }
@@ -1152,6 +1152,11 @@ impl Replay {
                 take_landing(&mut race.racers[0].board, &row.seen(), inst);
             }
         }
+        // Its path's projection where it was taken (the game's phase 8 ran
+        // there).
+        if out.player.resynced {
+            race.path_taken(0);
+        }
         // Layer 1's reactions and glances, and the glance timer: resyncing,
         // the game's.
         if self.resync && let Some(game) = row.inst1 {
@@ -1218,6 +1223,9 @@ impl Replay {
                 take_layer1(r, game);
             }
             let resynced = resynced || down;
+            if resynced {
+                race.path_taken(k + 1);
+            }
             out.others.push(Apart { dp, dv, mode, apart, resynced });
         }
         Some(out)

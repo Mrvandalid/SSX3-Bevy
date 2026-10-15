@@ -476,7 +476,7 @@ pub(crate) fn make_race(
     let character = race.racers[0].board.character;
     let race_kind = seated.trick.is_none() && seated.challenge.is_none();
     let difficulty = if race_kind { career.race_difficulty(character) } else { career.difficulty(character) };
-    race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index));
+    race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index), seated.start.kind);
     if career.card.profile.is_some() {
         // The points only: the rules' level (`+0xB34`) stays.
         race.racers[0].board.stats.points = career.stats(race.racers[0].board.character).points;
@@ -1129,7 +1129,7 @@ pub(crate) fn side_place(ride: &mut Ride, args: &Args, setup: Option<&crate::mod
     let character = ride.race.racers[0].board.character;
     let race_kind = ride.trick.is_none() && ride.challenge.is_none();
     let difficulty = if race_kind { career.race_difficulty(character) } else { career.difficulty(character) };
-    ride.race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index));
+    ride.race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index), kind);
     info!("event change: {} AI riders made anew ({})", new.len(), new.join(", "));
     for (k, r) in ride.race.racers.iter().enumerate().skip(players) {
         ride.prev.push(r.board.clone());
@@ -1892,7 +1892,7 @@ pub(crate) fn ai_anew(ride: &mut Ride, career: &crate::save::Career) {
     let character = ride.race.racers[0].board.character;
     let race_kind = ride.trick.is_none() && ride.challenge.is_none();
     let difficulty = if race_kind { career.race_difficulty(character) } else { career.difficulty(character) };
-    ride.race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index));
+    ride.race.set_ai_skill(difficulty.map_or(ssx3_ride::ai::DIFFICULTY, |d| d.max(0) as u32), code.as_deref().and_then(ssx3_ride::stats::event_index), ride.race.start.kind);
     for (k, r) in ride.race.racers.iter().enumerate() {
         if matches!(r.control, ssx3_ride::race::Control::Ai(_)) {
             if let Some(p) = ride.prev.get_mut(k) {

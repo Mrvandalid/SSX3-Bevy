@@ -132,7 +132,7 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 
 Paused (gp−0x6A0 bit 0), only `0x120ED8` runs for each rider: `rider_sync_frame`, and unless interface-driven the anim time and the pose. Then `world_activate` (`0x101B60`), `0x1013A8`, and the tick count at `+0x08`.
 
-The port (`Race::step`) follows the phases as its riding code splits them: every rider's controller first (the AI reading the riders as they stood); then each rider's states and physics (`Board::step`, phases 2's state step, 3, 5 and 7), its instance contact and, in the same post-step, its contacts with the other riders (`rider_contact`: each pair's bump once, in the first one's post-step, every rider's physics done and the later riders' post-steps not yet run; each rider's own punch in its own post-step); then every rider's touches and tricks (phase 8) and the race's own book-keeping. The random draws within a phase follow the port's code, not checked against the game's.
+The port (`Race::step`) follows the phases as its riding code splits them: every rider's controller first (the AI reading the riders as they stood); then each rider's states and physics (`Board::step`, phases 2's state step, 3, 5 and 7), its instance contact and, in the same post-step, its contacts with the other riders (`rider_contact`: each pair's bump once, in the first one's post-step, every rider's physics done and the later riders' post-steps not yet run; each rider's own punch in its own post-step); then every rider's touches, race pieces, AI path (`rider_ai_path_update`, `Brain::path_update`) and tricks (phase 8) and the race's own book-keeping. The random draws within a phase follow the port's code, not checked against the game's.
 
 ## Functions
 

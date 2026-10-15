@@ -152,9 +152,10 @@ struct Preference {
 /// and y); 100 for the revenge target's path; else max(0, 100 − 1.6×10⁻⁵
 /// d²) / 4.4 + kind / 66 + the crowding (100 with no other AI rider on it,
 /// 25 with one, 0 with more) / 4.4 + the lane weight / 22, + 100 / 4.4 on a
-/// special path allowed. (The set-up's kinds 1, 5 and 6 add a random 0–9;
-/// the port's race is kind 0.)
-fn path_score(path: &AiPath, p: &Preference) -> f32 {
+/// special path allowed, + with the random flag (`+0xE08`, [`Brain::random`])
+/// `rand()` % 100 × 0.09090909, a random 0–9 drawn for each path that gets
+/// this far.
+fn path_score(path: &AiPath, p: &Preference, rand: Option<&mut crate::rand::Rand>) -> f32 {
     let flags = path.flags;
     let (c, k) = ((flags >> 7) & 7, (flags >> 4) & 7);
     let w = lane_weight(p.class, flags);
@@ -187,8 +188,10 @@ fn path_score(path: &AiPath, p: &Preference) -> f32 {
         _ => 0.0,
     };
     let special = if flags & 1 != 0 { 22.727_272 } else { 0.0 };
-    // The kind's term as the game has it: k × ⅓ × 1/22.
-    (100.0 - d * d * 1.6e-5).max(0.0) * 0.227_272_73 + k as f32 * 0.333_333_34 * 0.045_454_547 + crowd * 0.227_272_73 + w / 22.0 + special
+    let random = rand.map_or(0.0, |r| (r.draw() % 100) as f32 * 0.090_909_09);
+    // The kind's term as the game has it: k × ⅓ × 1/22; the seven terms
+    // summed in order.
+    (100.0 - d * d * 1.6e-5).max(0.0) * 0.227_272_73 + k as f32 * 0.333_333_34 * 0.045_454_547 + crowd * 0.227_272_73 + w / 22.0 + special + random
 }
 
 /// The grind state (7) for [`Around::grind`]: on a rail neither pressing
@@ -424,6 +427,10 @@ pub struct Brain {
     /// Set up with Super AI (`ai_init`, the rules' `0x5302D0` bit 2):
     /// [`Brain::super_ai`].
     pub super_ai: bool,
+    /// The random flag (`machine+0xE08`, `ai_init`: the set-up's kind
+    /// `0x535610` 1, 5 or 6, slope style and the challenges): its path
+    /// preference adds a random 0–9 ([`path_score`]).
+    pub random: bool,
     /// The grab in the air (`+0xE0C`) and whether it's tweaked (`+0xE28`) or
     /// an Uber (`+0xE24`); the time before the landing to let go (`+0xE2C`),
     /// the time left when it was chosen (`+0xE30`), the time left below
@@ -526,11 +533,13 @@ impl Brain {
     /// Its skills as `ai_init` (`0x10C758`) sets them for a race: its slot's
     /// preset at `difficulty` (`ai_set_skill`, [`preset`]), then, unless
     /// with Super AI ([`Brain::super_ai`], which returns before it), the
+    /// random flag by the set-up's kind `kind` ([`Brain::random`]), and the
     /// trick skill raised by the event (`newrace_event`, the set-up's index
     /// into the events table, [`crate::stats::event_index`]): by a quarter
     /// for event 4, a tenth (`0x49AD54`) for 2 and 3, and at most 1.
-    pub fn set_skill(&mut self, difficulty: u32, event: Option<usize>) {
+    pub fn set_skill(&mut self, difficulty: u32, event: Option<usize>, kind: u8) {
         (self.skill, self.trick_skill) = preset(self.slot, difficulty);
+        self.random = matches!(kind, 1 | 5 | 6);
         if self.super_ai {
             self.super_ai();
             return;
@@ -597,6 +606,7 @@ impl Brain {
             skill: preset(seed, DIFFICULTY).0,
             trick_skill: preset(seed, DIFFICULTY).1,
             super_ai: false,
+            random: false,
             grab: None,
             tweak: false,
             uber: false,
@@ -615,7 +625,7 @@ impl Brain {
             off_count: 0,
             reset_asked: false,
         };
-        b.choose(paths, board, None);
+        b.choose(paths, board.pos, board.vel, None, None);
         b
     }
 
@@ -659,15 +669,6 @@ impl Brain {
         Brain { last_punch: self.last_punch, ..self.restarted(paths, board) }
     }
 
-    /// Follows its path as a rider's path is tracked (`rider_path_update`),
-    /// without riding it: the player's.
-    pub fn track(&mut self, paths: &[AiPath], board: &Board) {
-        self.frame = self.frame.wrapping_add(1);
-        if !paths.is_empty() {
-            self.follow(paths, board);
-        }
-    }
-
     /// Put back on the course on `path` at distance `s` (the reset's,
     /// `rider_path_update`: `race::reset_point`), its cache cleared. The
     /// rest of the controller is kept as it was: nothing in the game clears
@@ -681,6 +682,16 @@ impl Brain {
         }
     }
 
+    /// The path's projection taken again at `pos`, as phase 8 would have
+    /// left it there, without a choice: a replay's resync, which takes the
+    /// game's place after the port's phase 8 ran at its own.
+    pub fn taken_at(&mut self, paths: &[AiPath], pos: Vec3) {
+        if self.path < paths.len() {
+            self.project(paths, pos);
+            self.aim_target = self.target;
+        }
+    }
+
     /// Projects onto the path as the game does each tick (flat, from the
     /// cached step: [`crate::line::Line::project_flat`]): the distance
     /// along (`+0x4C4`), the nearest point (`+0x490`), the distance off it
@@ -691,12 +702,14 @@ impl Brain {
         self.target = line.at(crate::fpu::fadd(self.s, AHEAD));
     }
 
-    /// `0x112A50`: from a probe 796 cm ahead along the velocity, the path
-    /// among the six nearest whose point 796 cm on lies nearest the probe and
-    /// which is nearest the rider, skipping paths within 2 m of their end (and
-    /// `exclude`, the path being left).
-    fn choose(&mut self, paths: &[AiPath], board: &Board, exclude: Option<usize>) {
-        let probe = board.pos + board.vel.normalize_or_zero() * AHEAD;
+    /// `0x112A50`: from a probe 796 cm ahead along the velocity `vel`
+    /// (from `pos`), the path among the six nearest whose point 796 cm on
+    /// lies nearest the probe and which is nearest the rider, skipping paths
+    /// within 2 m of their end (and `exclude`, the path being left). An AI
+    /// rider scores them by its preference ([`path_score`], drawing from
+    /// `rand` with the random flag; none given, nothing is drawn).
+    fn choose(&mut self, paths: &[AiPath], pos: Vec3, vel: Vec3, exclude: Option<usize>, mut rand: Option<&mut crate::rand::Rand>) {
+        let probe = pos + vel.normalize_or_zero() * AHEAD;
         let near: Vec<(usize, f32)> = paths_near(paths, probe, 6)
             .into_iter()
             .filter(|&i| Some(i) != exclude)
@@ -706,14 +719,22 @@ impl Brain {
         let best = if (1..=5).contains(&self.slot) {
             // An AI rider: the highest preference above −1 (the score of
             // a path more than 50 m off, which so never wins: with none
-            // better the path stays).
-            let pref = |i: usize| Preference { class: self.lane_class(), special: self.super_ai || (self.slot == 1 && HEAT == 3), speed: board.speed(), probe, others: self.others.iter().filter(|&&p| p == i).count(), revenge: self.revenge_path == Some(i) };
-            near.iter().map(|&(i, _)| (path_score(&paths[i], &pref(i)), Some(i))).fold((-1.0, None), |best, c| if c.0 > best.0 { c } else { best }).1
+            // better the path stays), each path scored in turn.
+            let mut best = (-1.0, None);
+            for &(i, _) in &near {
+                let pref = Preference { class: self.lane_class(), special: self.super_ai || (self.slot == 1 && HEAT == 3), speed: vel.length(), probe, others: self.others.iter().filter(|&&p| p == i).count(), revenge: self.revenge_path == Some(i) };
+                let draw = if self.random { rand.as_deref_mut() } else { None };
+                let score = path_score(&paths[i], &pref, draw);
+                if score > best.0 {
+                    best = (score, Some(i));
+                }
+            }
+            best.1
         } else {
             near.iter()
                 .map(|&(i, s)| {
                     let line = &paths[i].line;
-                    (probe.distance_squared(line.at(s + AHEAD)) + board.pos.distance_squared(line.at(s)), i)
+                    (probe.distance_squared(line.at(s + AHEAD)) + pos.distance_squared(line.at(s)), i)
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, i)| i)
@@ -726,27 +747,36 @@ impl Brain {
             self.placed = true;
             self.path = i;
             self.cache = None;
-            self.project(paths, board.pos);
+            self.project(paths, pos);
             self.s_prev = self.s;
         }
     }
 
-    /// `0x1125C0`, each step: follow the path, choosing again near its end,
-    /// at a junction, or once a second while more than 5 m off it.
-    fn follow(&mut self, paths: &[AiPath], board: &Board) {
+    /// `rider_ai_path_update` (`0x1125C0`, phase 8, `rider_step_touch_and_tick`,
+    /// for every rider, an actor too) on game tick `tick`, the rider at
+    /// `pos` (`+0x110`) moving at `vel` (`+0x1E0`): the last distance along
+    /// kept, projected again, the target copied for the steering, then,
+    /// before the finish, a choice once a second while more than 5 m off
+    /// the path, else near its end (another), else at a junction passed.
+    /// The other AI riders' paths and the revenge target's (`riders_on_path`,
+    /// `Rider+0xF0`/`+0xF8`) as they stand now: `others`, `revenge`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn path_update(&mut self, paths: &[AiPath], pos: Vec3, vel: Vec3, tick: i64, others: Vec<usize>, revenge: Option<usize>, rand: Option<&mut crate::rand::Rand>) {
+        if paths.is_empty() {
+            return;
+        }
+        (self.others, self.revenge_path) = (others, revenge);
         self.s_prev = self.s;
-        self.project(paths, board.pos);
+        self.project(paths, pos);
         self.aim_target = self.target;
         let p = &paths[self.path];
-        // The game's path update runs after the physics, so on the last
-        // step's tick.
         if self.past_finish {
-        } else if self.lateral > 500.0 && (self.now() - 1).rem_euclid(60) == 0 {
-            self.choose(paths, board, None);
+        } else if self.lateral > 500.0 && tick.rem_euclid(60) == 0 {
+            self.choose(paths, pos, vel, None, rand);
         } else if self.s > p.line.length() - 200.0 {
-            self.choose(paths, board, Some(self.path));
+            self.choose(paths, pos, vel, Some(self.path), rand);
         } else if p.junction_in(self.s_prev, self.s) {
-            self.choose(paths, board, None);
+            self.choose(paths, pos, vel, None, rand);
         }
     }
 
@@ -1053,11 +1083,16 @@ impl Brain {
         self.tick.unwrap_or(i64::from(self.frame))
     }
 
+    /// The path update as the last tick's phase 8 left it, then the
+    /// controls: a rider alone (the autopilot's, the tools').
     pub fn input(&mut self, paths: &[AiPath], board: &Board, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
         let around = Around { grind: grind_state(board, board.rail_spin), ..Around::alone() };
+        self.path_update(paths, board.pos, board.vel, self.now(), Vec::new(), None, Some(&mut *rand));
         self.input_around(paths, board, &around, rand)
     }
 
+    /// The controls (`ai_make_input`), from the path as the last tick's
+    /// phase 8 left it ([`Brain::path_update`]).
     pub fn input_around(&mut self, paths: &[AiPath], board: &Board, around: &Around, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
         self.frame = self.frame.wrapping_add(1);
         self.reset_asked = false;
@@ -1073,11 +1108,6 @@ impl Brain {
         if paths.is_empty() {
             return (input, tricks);
         }
-        // The other AI riders' paths and the revenge target's, as the
-        // preference reads them (`riders_on_path`, `Rider+0xF0`/`+0xF8`).
-        self.others = around.riders.iter().enumerate().filter(|&(i, r)| i != around.me && r.is_some_and(|r| !r.player)).filter_map(|(_, r)| r.and_then(|r| r.path)).collect();
-        self.revenge_path = around.hit_by.and_then(|i| around.riders.get(i).copied().flatten()).and_then(|r| r.path);
-        self.follow(paths, board);
         if let Some((stance, spinning)) = around.grind {
             return self.grind(paths, board, stance, spinning, rand);
         }
@@ -1182,7 +1212,7 @@ impl Brain {
         }
         match (self.jump, jump_ahead) {
             (_, jump) if rival_arm => {
-                self.rival_strategy(paths, board, around, &mut input);
+                self.rival_strategy(paths, board, around, &mut input, rand);
                 if let Some(e) = jump {
                     // A jump event: the jump strategy, the rival let go.
                     self.desired = (e.value >> 4) as f32 * KMH;
@@ -1276,7 +1306,7 @@ impl Brain {
 
     /// Chasing (`ai_strategy_chase`, `0x100F88`) or taking revenge
     /// (`ai_strategy_revenge`, `0x100B90`) on the rival.
-    fn rival_strategy(&mut self, paths: &[AiPath], board: &Board, around: &Around, input: &mut Input) {
+    fn rival_strategy(&mut self, paths: &[AiPath], board: &Board, around: &Around, input: &mut Input, rand: &mut crate::rand::Rand) {
         let Some((i, revenge)) = self.rival else { return };
         let Some(r) = around.riders.get(i).copied().flatten() else { return };
         // The speeds by the VU0 (`vsqrt` of the velocities' dot).
@@ -1303,7 +1333,11 @@ impl Brain {
                     // Overtaking an AI rider: another path if they share it.
                     if !r.player {
                         if r.path == Some(self.path) {
-                            self.choose(paths, board, None);
+                            // `ai_choose_path` from the controller: the
+                            // others' paths as they stand now.
+                            self.others = around.riders.iter().enumerate().filter(|&(i, r)| i != around.me && r.is_some_and(|r| !r.player)).filter_map(|(_, r)| r.and_then(|r| r.path)).collect();
+                            self.revenge_path = around.hit_by.and_then(|i| around.riders.get(i).copied().flatten()).and_then(|r| r.path);
+                            self.choose(paths, board.pos, board.vel, None, Some(rand));
                         }
                         input.steer = Self::steer(board, self.aim(board));
                         self.tuck(input, speed);

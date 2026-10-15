@@ -138,7 +138,7 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_ride::script
     race.rival_character = code.as_deref().map(|c| ssx3_ride::rivals::event_rival(c, 4));
     // The AI's stats by the event's peak (`ai_set_be_level`).
     race.set_ai_stats(code.as_deref().map_or(0, ssx3_ride::stats::event_peak));
-    race.set_ai_skill(ssx3_ride::ai::DIFFICULTY, code.as_deref().and_then(ssx3_ride::stats::event_index));
+    race.set_ai_skill(ssx3_ride::ai::DIFFICULTY, code.as_deref().and_then(ssx3_ride::stats::event_index), race.start.kind);
     let mut wipeouts = [0; 6];
     // The scripts draw from the race's random numbers (`native_random`).
     scripts.with_rand(&mut race.rand, |s| s.fire("StartlightBegin"));

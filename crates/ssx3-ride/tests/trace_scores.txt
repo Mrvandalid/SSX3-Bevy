@@ -21,9 +21,9 @@ snowjam-zoe-5.csv	value: height	1	1
 snowjam-zoe-5.csv	value: meter	616	3
 snowjam-zoe-5.csv	value: speed cap	50	6
 snowjam-zoe-5.csv	value: surface	39	1
-snowjam-zoe-6.csv	others: in another physics mode	289	23
+snowjam-zoe-6.csv	others: in another physics mode	288	22
 snowjam-zoe-6.csv	others: over 10 cm	773	20
-snowjam-zoe-6.csv	others: within 10 cm	3540	175
+snowjam-zoe-6.csv	others: within 10 cm	3541	175
 snowjam-zoe-6.csv	player: game mode 1, port 3, in state 5	7	1
 snowjam-zoe-6.csv	player: over 10 cm, in state 5	1	1
 snowjam-zoe-6.csv	player: within 10 cm, in state 0	5	5
@@ -158,13 +158,13 @@ snowjam-zoe-12.csv	player: within 10 cm, in state 3	2	1
 snowjam-zoe-12.csv	player: within 10 cm, in state 5	3	3
 snowjam-zoe-12.csv	player: within 10 cm, in state 7	2	1
 snowjam-zoe-12.csv	player: within 10 cm, in state 8	1	1
-snowjam-zoe-12.csv	random state	42	9
+snowjam-zoe-12.csv	random state	43	10
 snowjam-zoe-12.csv	value: air normal	1	1
 snowjam-zoe-12.csv	value: board root	40	8
 snowjam-zoe-12.csv	value: body	157	14
 snowjam-zoe-13.csv	others: in another physics mode	17	15
 snowjam-zoe-13.csv	others: over 10 cm	90	15
-snowjam-zoe-13.csv	others: within 10 cm	402	101
+snowjam-zoe-13.csv	others: within 10 cm	403	102
 snowjam-zoe-13.csv	player: game mode 4, port 1, in state 12	2	2
 snowjam-zoe-13.csv	player: within 10 cm, in state 0	19	17
 snowjam-zoe-13.csv	player: within 10 cm, in state 2	3	3
@@ -238,9 +238,9 @@ peak1-race-a.csv	value: crouch	7	1
 peak1-race-a.csv	value: meter	150	1
 intimidator-zoe-race.csv	others: in another physics mode	538	62
 intimidator-zoe-race.csv	others: over 10 cm	784	55
-intimidator-zoe-race.csv	others: value: board root	9974	265
-intimidator-zoe-race.csv	others: value: body	9119	371
-intimidator-zoe-race.csv	others: within 10 cm	6233	1375
+intimidator-zoe-race.csv	others: value: board root	9973	269
+intimidator-zoe-race.csv	others: value: body	9113	370
+intimidator-zoe-race.csv	others: within 10 cm	6231	1374
 intimidator-zoe-race.csv	player: game mode 0, port 1, in state 3	1	1
 intimidator-zoe-race.csv	player: game mode 0, port 2, in state 0	2	2
 intimidator-zoe-race.csv	player: game mode 1, port 4, in state 4	3	1

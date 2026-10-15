@@ -371,6 +371,41 @@ pub struct RaceEvents {
 /// The scripts' events a rider's step has made since `seen` (its tricks
 /// named) and `crashed` (whether it was in a crash), into the step's list
 /// ([`RaceEvents::scripts`]).
+/// Each rider's AI path (`Rider+0xAB8`) and whether it is an AI rider's:
+/// what `riders_on_path` and the revenge target's path read.
+fn paths_now(racers: &[Racer]) -> Vec<Option<(usize, bool)>> {
+    racers
+        .iter()
+        .map(|r| match &r.control {
+            Control::Ai(brain) => Some((brain.path, true)),
+            Control::Player => r.track.as_ref().map(|t| (t.path, false)),
+        })
+        .collect()
+}
+
+/// Phase 8's `rider_ai_path_update` (`0x1125C0`) for racer `k` on game
+/// tick `tick`, at `pos` moving at `vel` (`+0x110`, `+0x1E0`): an AI
+/// rider's path ([`ai::Brain::path_update`], drawing from `rand` with its
+/// random flag), or the path the player's tracked on (the geometric
+/// choice: nothing drawn). `on_path` holds the riders' paths as they stand,
+/// the ones before `k` already moved on this tick, and takes `k`'s.
+fn path_update(r: &mut Racer, k: usize, paths: &[ai::AiPath], on_path: &mut [Option<(usize, bool)>], (pos, vel): (Vec3, Vec3), tick: i64, rand: &mut crate::rand::Rand) {
+    let others: Vec<usize> = on_path.iter().enumerate().filter(|&(j, p)| j != k && p.is_some_and(|p| p.1)).filter_map(|(_, p)| p.map(|p| p.0)).collect();
+    let revenge = r.board.hit_by.and_then(|j| on_path.get(j).copied().flatten()).map(|p| p.0);
+    let past_finish = r.tracking.least <= 0.0;
+    let (brain, ai) = match &mut r.control {
+        Control::Ai(brain) => (Some(&mut **brain), true),
+        Control::Player => (r.track.as_deref_mut(), false),
+    };
+    if let Some(b) = brain {
+        (b.tick, b.past_finish) = (Some(tick), past_finish);
+        b.path_update(paths, pos, vel, tick, others, revenge, ai.then_some(rand));
+        if let Some(slot) = on_path.get_mut(k) {
+            *slot = Some((b.path, ai));
+        }
+    }
+}
+
 fn post_scripts(ev: &mut RaceEvents, k: usize, r: &Racer, seen: &mut usize, crashed: &mut bool) {
     use ssx3_script::world::mission::trick_event;
     for d in r.tricks.named.iter().skip(*seen) {
@@ -710,11 +745,12 @@ impl Race {
     }
 
     /// Every AI rider's skills as `ai_init` sets them for a race at
-    /// `difficulty` on the event at `event` ([`crate::ai::Brain::set_skill`]).
-    pub fn set_ai_skill(&mut self, difficulty: u32, event: Option<usize>) {
+    /// `difficulty` on the event at `event`, the set-up's kind `kind`
+    /// ([`crate::ai::Brain::set_skill`]).
+    pub fn set_ai_skill(&mut self, difficulty: u32, event: Option<usize>, kind: u8) {
         for r in &mut self.racers {
             if let Control::Ai(brain) = &mut r.control {
-                brain.set_skill(difficulty, event);
+                brain.set_skill(difficulty, event, kind);
             }
         }
     }
@@ -907,6 +943,39 @@ impl Race {
         self.posted.push((k, ssx3_script::world::mission::event(5)));
     }
 
+    /// Phase 8's path update for every rider while the race's flow holds
+    /// their own step (the set-up and the intro), on game tick `tick`
+    /// (`rider_step_touch_and_tick` runs `rider_ai_path_update` for every
+    /// rider, an actor too: [`path_update`]): an actor (`at[k]`) at its
+    /// root and velocity (`+0x110`, `+0x1E0`, what `rider_actor_step`
+    /// leaves), any other rider where it stands. In the set-up's kinds 1, 5
+    /// and 6 an AI rider's choices draw `rand` ([`ai::Brain::random`]);
+    /// `rider_restart` sets the paths again at the intro's end.
+    pub fn held_path_update(&mut self, at: &[Option<(Vec3, Vec3)>], tick: i64) {
+        let mut on_path = paths_now(&self.racers);
+        for (k, r) in self.racers.iter_mut().enumerate() {
+            let place = at.get(k).copied().flatten().unwrap_or((r.board.pos, r.board.vel));
+            path_update(r, k, &self.course.ai, &mut on_path, place, tick, &mut self.rand);
+        }
+    }
+
+    /// Racer `k`'s path projection taken again where it now stands
+    /// ([`ai::Brain::taken_at`]): a replay's resync.
+    pub fn path_taken(&mut self, k: usize) {
+        let paths = &self.course.ai;
+        if let Some(r) = self.racers.get_mut(k) {
+            let pos = r.board.pos;
+            match &mut r.control {
+                Control::Ai(brain) => brain.taken_at(paths, pos),
+                Control::Player => {
+                    if let Some(t) = r.track.as_deref_mut() {
+                        t.taken_at(paths, pos);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn script_reset(&mut self, k: usize) {
         if let Some(r) = self.racers.get_mut(k)
             && r.board.reset.is_none()
@@ -1032,14 +1101,20 @@ impl Race {
                     }
                 }
             }
+            // Phase 8's path update, every rider's (`rider_ai_path_update`).
+            let mut on_path = paths_now(&self.racers);
+            for (k, r) in self.racers.iter_mut().enumerate() {
+                let at = (r.board.pos, r.board.vel);
+                path_update(r, k, &self.course.ai, &mut on_path, at, tick, &mut self.rand);
+            }
             self.sections_step(world);
             self.pose_all();
             self.choose_all();
             return ev;
         }
-        // The riders as the AI sees them (`Rider+0x00` rows).
-        // An AI rider's path as it chooses it this tick, seen by the riders
-        // after it (`rider_ai_path_update` runs rider by rider).
+        // The riders as the AI sees them (`Rider+0x00` rows), their paths
+        // as the last tick's phase 8 left them (and a chase's switch, seen
+        // by the riders after it).
         let mut riders: Vec<Option<ai::Rider>> = self
             .racers
             .iter()
@@ -1081,10 +1156,6 @@ impl Race {
             // `rider_boost` (`0x114130`) picks the strength from the meter
             // before that step's drain.
             let meter = r.tricks.meter;
-            if let Some(t) = &mut r.track {
-                (t.tick, t.past_finish) = (Some(tick), r.tracking.least <= 0.0);
-                t.track(&self.course.ai, &r.board);
-            }
             // The AI's rubber band against the player (rider 0): its time
             // scale eases toward the band's by 0.05/s (`0x120090`).
             if let Control::Ai(brain) = &r.control
@@ -1125,9 +1196,7 @@ impl Race {
                     // reset) the AI's controller is `ai_gate`, drawing its
                     // stick as at the gate; pushing off it isn't read, and
                     // back after a reset the port pushes forward at once.
-                    // The path is followed as every step.
-                    (brain.tick, brain.past_finish) = (Some(tick), r.tracking.least <= 0.0);
-                    brain.track(&self.course.ai, &r.board);
+                    brain.tick = Some(tick);
                     // Back after a reset the port pushes forward at once.
                     let s = if r.board.gate.is_some_and(|g| g.respawn.is_some()) { 1.0 } else { ai_gate(k, to_start, &mut brain.desired, &mut self.rand) };
                     let words = crate::pad_word::pack(state, &gate_input(s), &TrickInput::default(), false);
@@ -1144,6 +1213,8 @@ impl Race {
                     let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
                     note(&mut self.draws, tick, k, "ai", before, self.rand);
+                    // A path the chase switched to (`ai_choose_path` from
+                    // the controller), seen by the riders after it.
                     if let Some(Some(me)) = riders.get_mut(k) {
                         me.path = Some(brain.path);
                     }
@@ -1198,9 +1269,7 @@ impl Race {
             // rider is near its path (`+0x4C8`, `+0x498`), which the physics
             // reads: every rider's along its AI path, the player's tracked as
             // the AI's are. The game's `rider_ai_path_update` (`0x1125C0`)
-            // sets them after the last tick's physics; the port follows the
-            // path at the controller's start (above), so they are taken from
-            // there, not from the tick before.
+            // sets them in the last tick's phase 8 ([`path_update`]).
             r.board.near_path = match &r.control {
                 Control::Ai(brain) => brain.near_path(&r.board),
                 Control::Player => false,
@@ -1637,6 +1706,7 @@ impl Race {
         let before: Vec<(Option<f32>, f32)> = if self.taken.is_none() { self.racers.iter().map(|r| (r.finished, r.tracking.left)).collect() } else { Vec::new() };
         let mut take_at = None;
         let players = self.racers.iter().filter(|r| matches!(r.control, Control::Player)).count();
+        let mut on_path = paths_now(&self.racers);
         for (k, r) in self.racers.iter_mut().enumerate() {
             let (_, trick_input, dt) = inputs[k];
             let (events, touch, phase) = stepped[k];
@@ -1661,6 +1731,14 @@ impl Race {
                 let place = finish_times.iter().enumerate().filter(|&(j, t)| t.is_some_and(|t| t < mine || (t == mine && j < k))).count();
                 r.tricks.ask(if place < 3 || !r.tricks.player { crate::reaction::CHEER } else { crate::reaction::SHRUG });
             }
+            // `rider_step_touch_and_tick`'s order: the race pieces
+            // (`rider_track_update`), the AI path (`rider_ai_path_update`),
+            // then the tricks (`trick_tick`).
+            r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
+            let at_finish = r.tracking.update(&self.course.pieces, &self.course.checkpoint_times, r.board.pos, r.board.vel, tick);
+            let before = self.rand;
+            path_update(r, k, &self.course.ai, &mut on_path, (r.board.pos, r.board.vel), tick, &mut self.rand);
+            note(&mut self.draws, tick, k, "path", before, self.rand);
             let before = self.rand;
             let landing = r.tricks.step(&mut r.board, &events, &trick_input, dt, &mut self.rand);
             note(&mut self.draws, tick, k, "tricks", before, self.rand);
@@ -1674,8 +1752,6 @@ impl Race {
             }
             post_ollies(&mut ev, k, &mut r.board);
             post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
-            r.progress = self.course.line.project(r.board.pos, r.progress, 5000.0);
-            let at_finish = r.tracking.update(&self.course.pieces, &self.course.checkpoint_times, r.board.pos, r.board.vel, tick);
             // `rider_checkpoint` (`0x10E558`) for each timed checkpoint
             // passed: unless race rule 9 (No Checkpoints), in a slope style
             // (`0x535612` 1) `trick_checkpoint` (`0x1194C0`) for a human
