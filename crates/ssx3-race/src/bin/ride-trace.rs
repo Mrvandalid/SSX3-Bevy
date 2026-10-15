@@ -27,7 +27,10 @@
 //! apart, with whether the blender's instances are the game's; `INSTS`
 //! lists both); with `POSEX` (`=all` for every row) the game's own anim
 //! layers are posed in the game's arithmetic and the bones compared
-//! (`posex`). The replay itself is `ssx3_race::replay`.
+//! (`posex`). With `PADX` each step whose pad words, packed from the
+//! samples, aren't the game's own (a trace with `pad_run…`) is printed;
+//! with `OBONES=CM` each row where another rider's posed bone is off the
+//! game's by more than CM. The replay itself is `ssx3_race::replay`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -354,6 +357,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     sums[i] += (g[i] - o.seen.pos).distance(*p);
                 }
                 *rows += 1;
+                // `OBONES=CM`: each row whose worst bone is off by more.
+                if let Some(cm) = std::env::var("OBONES").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    let (i, d) = port.iter().enumerate().map(|(i, p)| (i, (g[i] - o.seen.pos).distance(*p))).fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+                    if d > cm {
+                        println!("OBONES {} rider {} state {} bone {i} {d:.2} cm", row.tick, k + 1, o.seen.state);
+                    }
+                }
             }
             if let (Some((_, fwd)), Some(q)) = (o.model, r.board.posed.model_rot) {
                 let e = others_fwd.entry(o.seen.state).or_default();
