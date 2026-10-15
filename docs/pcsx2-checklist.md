@@ -120,7 +120,6 @@ The third riding-side round (2026-10-15): the AI path's update in phase 8 (`ride
 | Rendering's small sums | 0 | 0 | 0 | 2 | (The flag grids among the opaque models by texture, and on a tie the grid first, its record made before the instance lists': ported; retired) |
 | Effects, open points | 0 | 1 | 1 | 1 | (The render scales but `authentic`: the display's choice) |
 | The terrain's lists | 0 | 0 | 0 | 2 | |
-| Frame pacing | 0 | 0 | 1 | 0 | (Smoother than the game by choice) |
 | Sprites at the screen's edges | 0 | 1 | 0 | 0 | (Two views' draw order: the effect textures' ids, a PCSX2 read: b) |
 | The WorldPainter's queries | 0 | 0 | 0 | 3 | (The ambience music's query ported) |
 | Streaming | 0 | 0 | 1 | 6 | (The collision by the locations as their blocks come and go and as they are activated, in every mode: ported, d; `scripts_start` read: its state 3 is the script slot's linked, so the locations with a table, as the port's. The race's collision by its event's locations, with `ride-sim` and `ride-trace`, the traces accepted; World Circuit's scripts taken up as a location loads, `0x230420`'s table alone, and dropped as it goes, `0x230350`; native 68 in every mode: ported, d. Outside World Circuit only the loaded locations' scripts run: ported. State 11's view off at states 1's and 10's leave ported, state 13's wait was; EA's reader at the drive's own speed is the console's: c) |
@@ -138,7 +137,7 @@ The third riding-side round (2026-10-15): the AI path's update in phase 8 (`ride
 | Movies | 0 | 1 | 2 | 1 | (The four-speaker mode is the IOP driver's DTS bitstream: c) |
 | The load screens | 0 | 1 | 1 | 2 | (The stages in `gamemodule_load`'s order, the riders' models with the riders' manager before 55 %, and the models' spawn over frames ported: d; the FEModule's files kept rather than read again behind FELoad: c) |
 | Multiplayer | 0 | 0 | 0 | 2 | (Each view's instances, riders and their level of detail ported; the flag-8 models', the shadows' and the riders' effects' draws per view ported) |
-| **Total** | **3** | **32** | **16** | **115** | |
+| **Total** | **3** | **32** | **15** | **115** | |
 
 The streaming and save round (2026-10-14): the collision and the octree's roots by the locations the race's load leaves loaded (`collide::from_world_in`, `world_roots_in`; `ride-sim` and `ride-trace` by `Streaming::race_locations`, their replays with those locations' scripts, the traces' partings fewer); a location's scripts taken up and dropped as it is loaded and let go (`race_location_loaded`, `race_location_unloaded`); native 68 in every mode; the run's statistics in full but the crash losses, and `0x12B180`'s bests at an event's entry. Left of (a) here: World Circuit's collision by its loaded locations, the roots' growth by block, the crash losses.
 

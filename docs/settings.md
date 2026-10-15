@@ -16,7 +16,7 @@ Code: `crates/ssx3-game/src/settings.rs` (the file), `display.rs` (the display s
 
 ## The faithful checks never read it
 
-`ride-sim`, `ride-trace` and every test outside `ssx3-game` don't link it (it lives in `ssx3-game`). In `ssx3-game`, a `--trace`, `--screenshot` or `--frames` run (what agents run and compare) ignores the file unless `--settings` names one, so those renders don't change with whoever's machine they run on. Don't pass `--settings` to a check.
+`ride-sim`, `ride-trace` and every test outside `ssx3-game` don't link it (it lives in `ssx3-game`). In `ssx3-game`, a `--trace`, `--screenshot` or `--frames` run (what agents run and compare) ignores the file unless `--settings` names one, so those renders don't change with whoever's machine they run on; they draw with `motion = "tick"` unless `--motion` asks ([below](#motion-between-ticks)), so a picture doesn't change with the frame's timing either. Don't pass `--settings` to a check.
 
 ## Format
 
@@ -46,6 +46,7 @@ vsync = true
 fps_cap = 0              # pictures a second at most; 0 = no cap
 render_scale = 1.0       # 1.0 = the window's resolution, 0.25-4.0, or "authentic"
 authentic_rate = false   # one picture per 50 Hz frame, as the game draws
+motion = "smooth"        # "smooth": what moves drawn between ticks; "tick": each tick as it stands
 
 [overlay]                # the settings overlay's own colour (HSL) and opacity
 hue = 220
@@ -73,6 +74,7 @@ frame_graph = false      # the last 240 frames' times
 | `display.fps_cap` | 0 (none) or 10–1000 (also `"none"`) | 0 | `--fps-cap N\|none` | live |
 | `display.render_scale` | 0.25–4.0, `"native"` (1.0) or `"authentic"` | 1.0 | `--render-scale` | live ([below](#the-render-scale)) |
 | `display.authentic_rate` | `true`, `false` | `false` | `--authentic-rate on\|off` | live |
+| `display.motion` | `"smooth"`, `"tick"` ([below](#motion-between-ticks)) | `"smooth"` (`"tick"` in a `--trace`, `--screenshot` or `--frames` run) | `--motion smooth\|tick` | live |
 | `overlay.hue`, `.saturation`, `.lightness`, `.opacity` | 0–359°; 0–100%; 0–50%; 30–100% (the Overlay tab's rows step 10°, 5%, 1%, 5%) | 220, 45, 6, 85 (the panel's dark blue) | none | live: the panel is its own preview |
 | `debug.*` | `true`, `false` | `false` (all) | `--debug race-line,splines,…\|all` (joins the file's; `--bones` is `bones`) | live |
 
@@ -103,7 +105,7 @@ The mouse works too: a click on a tab, a row (as Cross; on the Mods tab it picks
 
 **While it's open** the keyboard, the mouse and the pads are its alone: the game sees nothing pressed (the keyboard's and the mouse's `ButtonInput`, every `Gamepad`'s buttons and sticks), and a key or button still held as it closes stays hidden until let go, so the press that closes it never reaches the game. A race underneath takes the game's own pause, as Start would (`hud.rs`, `pause`: the pause menu opens and the sound pauses), wherever the game allows a pause; where it doesn't (the countdown, a cinematic that can't be paused, the results) and in the front end, the game runs on without input, and its pause comes as soon as it may. Closing the overlay ends the pause it took the way the player would, by the pause menu's Back (Triangle; `hud.rs`, `pause`, presses it each tick until the menu, done with its transition in, takes it), so the menu, the game-state word and the sound end as the game's do; a pause the player took before opening the overlay stays. A `--trace` replay isn't paused (the replay is the trace's), only its keys held; nor is a race under `--overlay`'s overlay, open from the start for pictures of it over the game.
 
-**Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate. All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
+**Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate, motion (Smooth, Each tick). All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
 
 **The Overlay tab** (`[overlay]`, `settings::OverlayColour`): the panel's colour as hue, saturation and lightness, and its opacity (30–100%, 85 by default; the strip takes 10% more), applied each frame so the panel shows a change as it's made; below 100% the picture shows through, so there is no separate see-through look (and no dimming). Rows rather than bevy_immediate's colour picker (Bevy's feathers widgets: a colour plane and sliders), which is mouse-only and needs features the port doesn't build.
 
@@ -123,6 +125,23 @@ SSX3_OVERLAY_KEYS=20:open,30:tab,35:down,40:confirm,50:close ssx3-game --fronten
 ```
 
 **Drawing.** Its own `Camera2d` (order 2000, after the screen's mask at 1000, on render layer 30, active only while open) with the root node targeted at it; the camera is `Hdr` so its picture is its own (cleared to transparent and alpha-blended over the window: sharing the game's cameras' picture, the front end's mask camera went on showing the overlay's last picture after it closed, and the dim was drawn again each frame over the last until the game went black behind it). The UI's blending leaves that picture premultiplied, so it goes onto the window with premultiplied blending. The panel is opaque: at 0.97 the race showed through it faintly, which the black behind it had hidden before; the dim is half. The mask camera is marked `IsDefaultUiCamera` so the game's UI stays on it. Sizes are in `vmin`, so it scales with the window. Bevy's default font: the game's fonts are bitmaps the HUD draws itself.
+
+## Motion between ticks
+
+`display.motion` (`--motion smooth|tick`; the overlay's Display tab, *Motion*): how a picture drawn between two of the logic's 60 Hz ticks shows what moves. The logic ticks in `FixedUpdate` at 60 Hz whatever the frame rate (*Cap and logic* above); the fixed clock's overstep is the frame's place between the last tick and the next.
+
+- **`smooth`** (the default): what moves is drawn between its last two ticks by the overstep, so a 120–240 Hz display shows that many distinct pictures; the picture runs a tick (16.7 ms) behind the logic.
+- **`tick`**: the PS2's: each tick's state drawn as it stands, nothing blended, the riders and the cameras included; above 60 fps a tick's picture is shown again until the next. A `--trace`, `--screenshot` or `--frames` run uses it unless `--motion` or `--settings` says otherwise, so a render depends on the ticks alone, not on the machine's frame times (the overstep at the captured frame).
+
+With `smooth`:
+
+- **Blended:** the riders racing and their boards (`ride.rs`, `place_visuals`: the place lerped, the drawn frame slerped, the lean and brake inputs lerped and the anims run on by the overstep, `sync_clips`), the race's cameras (`chase_camera`; `views.rs`, `place_views`, the second view's; from `cam_prev`), and with them what reads the drawn place (the ribbons' heads, `in_view.rs`'s view, the inspection camera's target); and through `smooth.rs` the scripts' animated objects (their tracks), instances knocked, held, following, on splines or magnets, their copies, and the pieces of a shattered instance (`crate::world`: `ScriptObject`, `ScriptInstance`, `ScriptCopy`, `Piece`); a rider and its board while a cinematic drives it (`ride.cine.acting`), a lost board. Places lerped, turns slerped the short way, scales lerped.
+- **Not blended across a jump:** a move of more than 4 m or a turn of more than 2 rad in a tick, more than three ticks between two frames (a hitch, a replay's seek), a transform set with no tick between (a placing of the port's own), a rider or board entering or leaving a cinematic. After two or three ticks in one frame the tick before the last is taken on the line from the last frame's. A camera whose eye or look-at moved more than 4 m in a tick is drawn where it is (`smooth::camera_alpha`); the cuts the ride knows already reset `cam_prev`.
+- **Not blended:** the particles (sprays, sparks, snow, splashes, the scripts' emitters: an emitter keeps no particles, each frame's are walked anew from its clock, births drawing new seeds, so a sprite has nothing to blend from; their emitters follow the riders' tick places), the board trails' and ribbons' strips (made a segment a tick; the ribbons' heads are blended already), the flag grids, the crowds' flipbooks and the scrolling textures (meshes and materials stepped a tick at a time), a camera's field of view and the replay's and cinematics' zooms, the riders' racing poses (the race's own blend), the inspection camera (the port's, by the real clock).
+
+**How.** Every drawing system blends by `display::Blend` (`alpha()`: the overstep's fraction, or 1 with `tick`; `since_tick()`: the overstep, or 0). `smooth.rs`'s `blend`, after `Update` has written each tracked transform from the ticks' state, keeps it as the entity's `cur` (`smooth::Track`) (and the one before as `prev`, when a tick came between) and writes `prev` to `cur` by the overstep to the `Transform`; `restore`, at the next frame's start, puts `cur` back, and the drawn `GlobalTransform`s of it and its descendants (`G · drawn⁻¹ · cur`), so the ticks and `Update` see what they would with `tick`: the cinematic's actor tick (`crate::nis::actors_tick`) reads the riders' drawn bones, and the blend would otherwise feed a tick. Pause, the race's flow holding the riders and the inspection freeze need nothing: a tick that changes nothing leaves `prev` at `cur`, and a frozen clock keeps the overstep. `SSX3_SMOOTH_LOG=1` logs each frame's tick count and racer 0's drawn root (with `tick` too), the ticks run, overstep, the count blended, the fastest mover's drawn place, the blend's time and the camera cuts.
+
+**Cost.** On BAM's race (`--ride 8`) about 200–330 transforms blended a frame, on Metro City's intro about 1,150 (with the riders the cinematic drives); `smooth.rs`'s two systems about 0.35 ms a frame in a release build (median; 0.6 ms at the 95th percentile, `SSX3_SMOOTH_LOG`'s times), and the blended entities' transforms propagated each frame. A tracked entity is one whose transform has changed since its spawn (`smooth::Track`, put on at its first move), so the still world costs only the walk over it.
 
 ## The render scale
 
