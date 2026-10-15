@@ -16,6 +16,8 @@ use ssx3_ride::board::Tuning;
 
 pub mod fine_terrain;
 pub mod hd_textures;
+pub mod sharp_textures;
+pub mod smooth_lightmaps;
 pub mod soft_seams;
 mod options;
 
@@ -72,11 +74,18 @@ pub enum Mod {
     /// last tick left it: the scripts' moving models and their pieces, a
     /// cinematic's riders, a lost board; and no camera blended across a cut.
     SmoothMotion,
+    /// Each texel's mipmap level from the screen-space rate of its texture
+    /// coordinates, with anisotropic filtering, instead of the GS's level
+    /// by depth: distant and grazing textures as sharp as the frame allows.
+    SharpTextures,
+    /// The terrain's lightmaps sampled bicubically instead of bilinearly:
+    /// the same light without the texels' diamonds and stairs.
+    SmoothLightmaps,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 8] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SmoothMotion];
+    pub const ALL: [Mod; 10] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SmoothMotion, Mod::SharpTextures, Mod::SmoothLightmaps];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -89,6 +98,8 @@ impl Mod {
             Mod::HdTextures => "hd-textures",
             Mod::SoftSeams => "soft-seams",
             Mod::SmoothMotion => "smooth-motion",
+            Mod::SharpTextures => "sharp-textures",
+            Mod::SmoothLightmaps => "smooth-lightmaps",
         }
     }
 
@@ -103,6 +114,8 @@ impl Mod {
             Mod::HdTextures => "an HD texture pack (ssx3-hd-textures/, matched by ssx3-extract hd-match) in place of the PS2 textures it covers, loaded as they come into view",
             Mod::SoftSeams => "the terrain's texture changes between patches faded into each other over a band, instead of a hard line",
             Mod::SmoothMotion => "above 60 fps, every moving thing drawn between its last two ticks (the picture a tick behind), not just the riders and the camera",
+            Mod::SharpTextures => "each texel's mipmap level from the screen (as a PC picks it) with anisotropic filtering, instead of the GS's by depth: sharp distant and grazing textures",
+            Mod::SmoothLightmaps => "the terrain's lightmaps filtered bicubically instead of bilinearly: the same light without the texels' diamonds and stairs",
         }
     }
 
@@ -116,6 +129,8 @@ impl Mod {
             Mod::HdTextures => Kind::Presentation,
             Mod::SoftSeams => Kind::Presentation,
             Mod::SmoothMotion => Kind::Presentation,
+            Mod::SharpTextures => Kind::Presentation,
+            Mod::SmoothLightmaps => Kind::Presentation,
         }
     }
 
@@ -125,6 +140,8 @@ impl Mod {
             Mod::FineTerrain => &fine_terrain::OPTIONS,
             Mod::HdTextures => &hd_textures::OPTIONS,
             Mod::SoftSeams => &soft_seams::OPTIONS,
+            Mod::SharpTextures => &sharp_textures::OPTIONS,
+            Mod::SmoothLightmaps => &smooth_lightmaps::OPTIONS,
             _ => &[],
         }
     }
@@ -188,7 +205,7 @@ impl Pack {
         match self {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies)],
             Pack::Res => &[Member::Mod(Mod::FillWindow), Member::Mod(Mod::SmoothMotion)],
-            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures)],
+            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps)],
         }
     }
 
