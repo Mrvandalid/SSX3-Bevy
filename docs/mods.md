@@ -39,6 +39,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `smooth-lightmaps` | presentation | The terrain's lightmaps filtered bicubically (a B-spline, or Catmull-Rom) instead of bilinearly ([below](#smooth-lightmaps)): the same light without the texels' diamonds and stairs. Option: the filter. | `ssx3_mods::smooth_lightmaps`; `ssx3-game` `looks.rs`, `looks.wgsl` |
 | `far-detail` | presentation | The level-of-detail distances scaled ([below](#far-detail)): the terrain's patch grids (the Bézier manager's near and far distances, and the lists' limits with them) and the mesh each rider is drawn with, so the finer grid and the detailed model are kept farther out and the switches happen deeper in the fog. The models at each level, the fog and the far plane are the game's, and so is the rider's level the ticks read. Option: the scale. | `ssx3_mods::far_detail`; `ssx3-game` `tess.rs` (`tessellate`, `file_lists`), `in_view.rs` (`decide`) |
 | `input-remap` | presentation | The pads' buttons remapped to the game's actions, a table per pad (action → button, the buttons by their places on a PlayStation pad), and the sticks' dead zone and response curve ([below](#input-remap)); set in the overlay, kept in the settings file. The game reads the same actions; only which button makes each changes, as with another controller. | `ssx3_mods::input_remap`; `ssx3-game` `remap.rs`, called from the overlay's gate |
+| `hi-fi-audio` | presentation | Every voice (the sound chip's, at its pitch) and every stream (the music, the speech, a movie's audio) resampled straight to the output's 48 kHz through a windowed-sinc filter instead of linear interpolation, the streams without the EE mix's 36 kHz step and its 16-bit raise; the mix in floating point to the end, a peak limiter in place of the hard clip ([below](#hi-fi-audio)). The samples, volumes, envelopes, pitches, effects and every voice's place in its sample at each pass are the game's. Option: quality (the filter's taps). | `ssx3_mods::hi_fi_audio`; `ssx3-game` `library.rs`, `Service::frame` and `Service::pass` (`Library::set_fine`), `audio.rs`, `VoiceDecoder::frame`, and each stream's `EeStream::mix_fine` |
 
 ## Packs
 
@@ -49,6 +50,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | `qol` | `skip-movies`, `input-remap` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
 | `res` | `fill-window` | Resolution: the picture made for any window and display (its shape, its rate). Presentation mods only. |
 | `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps`, `far-detail` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
+| `sound` | `hi-fi-audio` | Sound: the game's sounds heard with today's resampling and mixing, nothing new in them (no new sounds, effects or levels). Presentation mods only. |
 
 `soft-seams` stays out of `visual`: it draws something the game never does (two textures mixed where the game shows one or the other), a new look rather than the game's drawn more finely.
 
@@ -77,6 +79,7 @@ Seams so far:
 | A terrain patch's counts and its list (each view's patches, each frame) | `tess.rs`: `tessellate` (`Lod::of_at` at `FarDetail::near_far`, the reach scaled with them) and `file_lists` (`patch_lists::file_with` with those counts and `FarDetail::limits`); with the mod off `Lod::of` and `patch_lists::file`, which are `of_at` and `file_with` at the game's distances and limits | `far-detail` |
 | The mesh a rider is drawn with | `in_view.rs`, `decide`: `InView`'s third field, the level whose meshes are shown (`rider_lod` at `FarDetail::rider_depth`); `drawn[k].lod` (`+0x898`), which the spray and the anim blend read, is computed as before. Off: the two are the same | `far-detail` |
 | The pads as the game reads them | `overlay/gate.rs`, `gate`: after the overlay's own keys are read from the true state, `remap::apply` rewrites every `Gamepad`'s sixteen buttons (held, just pressed, just released, analog) and both sticks; the true state goes aside and back before Bevy's input, as when the overlay hides it. `remap::active` is `None` with the mod off or its tables the pads' own, and the gate then returns as before | `input-remap` |
+| The library's service on the mixer's thread: a pass's streams' block, each output frame's voices and the mix's end | `library.rs`: `Service::pass` takes the library's filter (`Lib::fine`, none with the mod off) and has each stream fill the 48 kHz block (`EeStream::mix_fine`) instead of the 36 kHz one (`EeStream::mix`); `Service::frame` takes the block as it is and ends in the limiter instead of the raise; `VoiceDecoder::frame(fine)` reads its sample through the filter. The filter is handed over by `audio.rs`'s `library_frame` (`Library::set_fine`) when the mod or its option changes | `hi-fi-audio` |
 
 ## Options
 
@@ -104,6 +107,7 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `input-remap` | `pad1_<action>`, `pad2_<action>` | for each of the sixteen actions (`cross` … `right`), the button that does it: one of the same names, or `"none"` ([settings.md](settings.md)) | the action's own button |
 | `input-remap` | `dead_zone` | 0–60%, by 5: how far a stick moves before it counts | 20 (the port's) |
 | `input-remap` | `curve` | 1–3, by 0.25: the power on the travel past the dead zone (1 linear, the game's) | 1 |
+| `hi-fi-audio` | `taps` | 16, 32, 64: the filter's length in a source's samples (longer: flatter to the source's Nyquist and a deeper stopband, at more of the mixer's time) | 32 |
 
 Besides numbers (`OptionKind::Choice`, `OptionKind::Range`) an option may be a switch (`OptionKind::Switch`: 1 or 0, `true` or `false` in the file, on and off in the overlay) or a text (`OptionKind::Text { default }`, kept apart in `Options::text`, `Options::set_text`; the overlay shows it and leaves it to the file).
 
@@ -288,6 +292,31 @@ On the disc's world with the defaults 21,179 patches fade (77,788 edges and corn
 **Off**, or every table the pads' own with the port's dead zone and a linear curve: `remap::active` is `None` and the gate does what it did before.
 
 **Checks.** `ssx3-mods`' tests: the defaults are the pad, a table moves the actions (shared buttons, unbound ones, pad 2 and beyond), the sticks' response through the port's dead zone; `ssx3-game`'s settings round trip with the options set. The overlay driven by `SSX3_OVERLAY_KEYS` to qol → input-remap → *Pad 1: Cross* and stepped, saved to a scratch file. A race with the mod on runs through. Not yet tried with a pad in hand.
+
+## hi-fi-audio
+
+**What it changes.** The port plays the sound chip's voices and the EE's software voices (the streams) as the game does: each steps through its sample at its rate × its pitch, reading between two samples by linear interpolation (`VoiceDecoder::frame`; the EE's `eemix_resample`, `eemix::lerp`), the streams mixed at the EE mix's 36 kHz, held to 16 bits and raised to the SPU's 48 kHz by the IOP driver's three-in-four-out blend (`eemix::Raise`). Linear interpolation lets through the images of a source's band above its Nyquist (a 22 kHz voice's 9 kHz tone leaves an image at 13 kHz only 6.5 dB down), dulls its top octave, and the 36 → 48 kHz raise adds images of its own. The mod reads every voice and every stream through a windowed-sinc filter straight at the output's 48 kHz, and keeps the mix in floating point to the end, where a limiter takes the place of the output's hard clip. The samples, their volumes, envelopes and pitches, the effects and every voice's timing are the game's: a voice's position at each output frame is the same, and a stream's position at each pass is the same (its step at 48 kHz is its 36 kHz step × ¾, exactly: the passes' known counts and posts are unchanged, `hi_fi_keeps_the_passes_positions`).
+
+**How** (`ssx3_mods::hi_fi_audio`). A Kaiser-windowed sinc of `taps` zero crossings (β 5, 7, 9 at 16, 32, 64: stopbands of about 54, 72, 90 dB), its cutoff a quarter of the transition band below the source's Nyquist, kept as a polyphase table (256 phases a sample, blended linearly, each normalised so a constant passes unchanged) for a source kept or raised (every stream and nearly every voice), and as a fine table of its half for a voice pitched past 48 kHz, whose cutoff the step lowers (down to a quarter, `MAX_SCALE`) so that nothing folds back. A mono voice away from its loop's join reads its samples as a slice (two eight-lane dot products); at the join the taps follow the loop (past its end its start, once round it before its start its end); a stream's taps run on into the parts queued after the one sounding and back into the last 128 samples of the one before (`library::Tail`, copied in place as a part ends). The streams fill a block of the pass's 512 output frames (`EeStream::mix_fine`) instead of the 384 of the EE mix; the service takes it a sample a frame, adds the voices, and ends in a stereo-linked peak limiter (`Limiter`: nothing below −0.5 dBFS; above, the gain cut at once to hold the peak there and let back over about 100 ms). The filter is made on the game's thread when the mod or its option changes (`audio.rs`, `library_frame` → `Library::set_fine`) and kept in the library, which the service reads at its next pass: the mixer's thread neither allocates nor frees (`the_service_allocates_nothing_with_hi_fi_audio`, at each length).
+
+**Off.** `Lib::fine` is none and every path is the one before the mod: the same samples bit for bit (the crowd's nine sequences and a music excerpt rendered offline through the service, `SSX3_RENDER`, compared byte for byte against the commit before the mod).
+
+**The output's rate.** The mix is made at 48 kHz, the SPU's rate and most devices' own; on a device at another rate rodio converts it, as it converts the game's mix.
+
+**Cost** (2026-10-15, release, `the_service_allocates_nothing_with_hi_fi_audio`: a busy race's sounds, the SPU's 48 voices at most, a stream): the mixer's thread spends 17 ms a second of output off, 37 ms at 16 taps, 39 ms at 32 (the default), 47 ms at 64: 2–3% more of one core at the SPU's full 48 voices (the streams' and the voices' filtering, the voices on the fast path almost always).
+
+**Checks.** Offline renders (`SSX3_RENDER=<folder> SSX3_RENDER_FINE=<taps> cargo test -p ssx3-game --release -- the_crowd_sequences_render a_music_excerpt_renders`, float WAVs), their spectra against the game's mix (Welch, the share of the energy):
+
+| Render | Band | Off | 32 taps | 64 taps |
+|---|---|---|---|---|
+| Music (`mapsel`, 32 kHz) | above 16 kHz (images) | −37.1 dB | −70.9 dB | −77.0 dB |
+| Music | 18–24 kHz (the raise's images) | −37.9 dB | −101.2 dB | −120.4 dB |
+| Music | 12.8–16 kHz (the source's top) | −38.4 dB | −33.5 dB | −32.6 dB |
+| Crowd `Cheer20` | above 11 kHz | −35.5 dB | −73.0 dB | −73.2 dB |
+| Crowd `Ahh20` | above 11 kHz | −37.6 dB | −88.1 dB | −106.1 dB |
+| Crowd `Anticipation20` | above 11 kHz | −37.5 dB | −84.7 dB | −101.6 dB |
+
+The images are gone (35–80 dB less), the music's top octave comes back by about 5 dB (the interpolation's droop), and the level below 4 kHz is the same. A full race with the mod on (`--ride 8 --auto --frames 14000 --screenshot`, five runs) ran through without a panic, its late passes (the library held by the game's thread when a pass fell: 1, 7, 2, 1, 2) as many as without the mod (0, 4, 2, 2: lock contention on a busy machine, not the mixer's time); and, as a screenshot run is silent for the music and speech, an audible race of 250 s each way (`--ride 8 --auto`, music and speech playing: 4 late passes on, 5 off) and the front end for 120 s with the mod (the boot movies' audio and the title's music: 2), none panicking. Late streams' blocks (a deck held by the game's thread at the pass) varied as much (13–44 on, 3–23 off).
 
 ## Adding a mod
 
