@@ -408,6 +408,27 @@ pub struct Board {
     /// over a tick or off the ground.
     pub speed_boost: f32,
     pub trick_boost: f32,
+    /// The trick level as the speed cap reads it (`+0x2F4`, the tricks'
+    /// [`crate::trick::Tricks::level`], set before each step).
+    pub trick_level: u8,
+    /// `+0x308` (1 as the rider is made, `rider_construct`): 0 only with
+    /// the button code entered and its toggle clear
+    /// ([`crate::button_code`]), when the ground step presses the board
+    /// down 1000 more along the normal, snaps it to the ground and leaves
+    /// the ground only with nothing under it.
+    pub lets_go: bool,
+    /// `+0x30C`, `+0x310`, `+0x314` (4,000, 0.18, 0.015, as the rider is
+    /// made): the speed cap and the speed level 11 pulls toward with a
+    /// boost, and its pulls on the heading and on the speed
+    /// ([`crate::button_code::step`]).
+    pub boost_cap: f32,
+    pub heading_pull: f32,
+    pub boost_pull: f32,
+    /// The button code (`machine+0xD20`).
+    pub code: crate::button_code::ButtonCode,
+    /// The probe found the ground higher than P[4] with `+0x308` 0: the
+    /// ground step ends there, on the ground.
+    held_on: bool,
     /// The surface type under the board (see [`crate::collide::Tri::surface`]),
     /// and the location of the ground's object (the low byte of its id,
     /// `Rider+0x430`, as the probes leave it).
@@ -1444,6 +1465,13 @@ impl Board {
             boost: 0.0,
             speed_boost: 0.0,
             trick_boost: 0.0,
+            trick_level: 0,
+            lets_go: true,
+            boost_cap: 4000.0,
+            heading_pull: 0.18,
+            boost_pull: 0.015,
+            code: crate::button_code::ButtonCode::default(),
+            held_on: false,
             surface: 0,
             location: 0,
             section: ssx3_formats::world::sections::DEBUG_TRACK,
@@ -1630,8 +1658,8 @@ impl Board {
     /// gap a 60 Hz step rising, 3% falling. Riding the target is the
     /// surface's row and the crouch's; in the other modes (a crash, a rail,
     /// the gate or a reset, a stall's arc) the fastest row, crouched. Switch
-    /// without boost × 0.98. (Past trick level 10 with boost it would be at
-    /// least `+0x30C`; the level stops at 10.)
+    /// without boost × 0.98. Past trick level 10 with boost (the button
+    /// code's level 11) at least `+0x30C`.
     fn speed_cap_step(&mut self, t: &Tuning) {
         // A rail caught at this state step's start: the tick began in the
         // mode it was caught from.
@@ -1640,6 +1668,11 @@ impl Board {
             self.cap = t.speed_cap;
         } else {
             self.speed_cap_toward(mode);
+        }
+        // Past level 10 with a boost (the button code's), at least
+        // `+0x30C` (`0x11B628`, the air's too).
+        if self.trick_level >= 11 && self.boost_last > 0.0 {
+            self.cap = self.boost_cap.max(self.cap);
         }
     }
 
@@ -2136,6 +2169,8 @@ impl Board {
         // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
         // (`0x111890`) leave them.
         (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
+        // The button code and `+0x308` (`rider_place` leaves them).
+        (b.code, b.lets_go) = (self.code, self.lets_go);
         // `rider_place` clears `+0x2DC`, `+0x2E0` and the boost `+0x2FC` but
         // leaves the speed cap (`+0x2E4`) and the boost pads' times
         // (`+0x2E8`, `+0x2EC`).
@@ -2160,6 +2195,8 @@ impl Board {
         // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
         // (`0x111890`) leave them.
         (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
+        // The button code and `+0x308` (`rider_place` leaves them).
+        (b.code, b.lets_go) = (self.code, self.lets_go);
         // The speed cap (`+0x2E4`) goes on too (`rider_place` leaves it; the
         // reset's entry cleared the boost pads' times).
         (b.cap, b.speed_boost, b.trick_boost) = (self.cap, self.speed_boost, self.trick_boost);
@@ -3040,7 +3077,7 @@ impl Board {
         }
         // The Handplant button near a spot ahead, riding, falling or in the
         // air (`rider_jump_to_target`).
-        if input.plant
+        let plants = input.plant
             && self.crash.is_none()
             && self.rail.is_none()
             && self.press == 0
@@ -3051,9 +3088,13 @@ impl Board {
             && self.finish.is_none()
             && !self.finish_pending()
             && self.gate.is_none()
-            && self.reset.is_none()
-            && let Some(target) = crate::stall::find(world, self, self.grabbing)
-        {
+            && self.reset.is_none();
+        // Each call reports first to the button code
+        // (`fx_cheat_report_action(2)`), found or not.
+        if plants {
+            self.code.report(crate::button_code::JUMP_TO_TARGET);
+        }
+        if plants && let Some(target) = crate::stall::find(world, self, self.grabbing) {
             let mut stall = crate::stall::Stall::start(self, target, self.vel.length());
             // `state_stall_enter` (0x1328B0), gp-0x756C:
             // 0x3D4CCCCE, one ulp above the usual 0.05 literal.
@@ -3954,6 +3995,11 @@ impl Board {
             let edge = add3(scale3(n, fsub(normal, k)), scale3(tilted, k));
             let along = add3(edge, scale3(ground_fwd, fadd(friction, push)));
             let mut acc = add3(add3(along, scale3(side, grip)), Vec3::new(0.0, 0.0, -su.gravity));
+            // With `+0x308` 0 (the button code's), 1000 more into the
+            // ground along the normal (`0x13DDC4`).
+            if !self.lets_go {
+                acc = add3(acc, scale3(n, -1000.0));
+            }
 
             // More than the second length into the ground (`0x13DE08`): the
             // board pushed out along the normal (at most 10 cm), the
@@ -3971,6 +4017,12 @@ impl Board {
                 if into < 0.0 {
                     acc = sub3(acc, scale3(n, into));
                 }
+            }
+            // With `+0x308` 0, a board above the ground snapped down on to
+            // it (`0x13DF30`): the place less the normal × the height.
+            if !self.lets_go && self.height >= 0.0 {
+                self.pos = sub3(self.pos, scale3(n, self.height));
+                self.height = 0.0;
             }
             // Braking to a stop on gentle ground (`0x13DFE0`).
             let slow = dot3(v, v);
@@ -4067,7 +4119,7 @@ impl Board {
                         self.fall_wait = 2;
                         ev.launched = true;
                     }
-                } else {
+                } else if !std::mem::take(&mut self.held_on) {
                     ev.surface_crash = self.surface == 0x12;
                     ev.reset_ground = self.ground_flags & 2 != 0;
                     // Step 13, in contact: the hit within 5 cm of the probe
@@ -4498,6 +4550,13 @@ impl Board {
             self.ground_flags = flags;
         }
         self.ground_bounce(rel);
+        // Higher than P[4] with `+0x308` 0 (the button code's), the
+        // board stays on and the step ends there (`0x13ED4C`: only no
+        // contact leaves then).
+        if h > leave && !self.lets_go {
+            self.held_on = true;
+            return true;
+        }
         h <= leave
     }
 

@@ -520,7 +520,7 @@ pub fn spawn_bars(commands: &mut Commands) {
 /// `game_tick` + 1, from the load's `riders_restart` through the set-up's
 /// phases, back to 0 by [`ssx3_hud::flow::Event::RidersRestart`]), and runs
 /// phase 8's AI path update for every racer
-/// ([`ssx3_ride::race::Race::held_path_update`]). It runs
+/// ([`ssx3_ride::race::Race::held_tick`], with phase 11's button code). It runs
 /// in the race's tick after the racers' step and before their sounds, as
 /// the world's riders' tick runs before the audio frame; not while the
 /// views aren't streamed in (`gamemodule_tick` `0x2306A8` runs no world
@@ -559,7 +559,7 @@ pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crat
     // actor at its root and the velocity its step left.
     if hud.as_ref().is_some_and(|h| !h.race_runs()) {
         let at: Vec<Option<(Vec3, Vec3)>> = ride.cine.acting.iter().map(|a| a.as_ref().and_then(|a| a.interface.as_ref().map(|i| (a.pos, i.velocity)))).collect();
-        ride.race.held_path_update(&at, tick);
+        ride.race.held_tick(&at, tick);
     }
     // Phase 9's view step for your rider (`fx_view_step`), which the race's
     // step makes once it runs: the WorldPainter's location (gp+0x788) from

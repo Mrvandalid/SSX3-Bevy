@@ -214,6 +214,9 @@ pub struct Race {
     /// the race's start is the boot state advanced by every draw since, so
     /// a trace sets it from the game's memory (`0x4FEA30`).
     pub rand: crate::rand::Rand,
+    /// The button code's switch-off (gp+0xAE8, one for every rider):
+    /// [`crate::button_code`].
+    pub code_switch_off: i32,
     /// When kept (`Some`), who drew from `rand` each step and where:
     /// (tick, racer, site, draws). For checking the order against a trace.
     pub draws: Option<Vec<(i64, usize, &'static str, u32)>>,
@@ -505,6 +508,7 @@ fn replace_board(world: &CollisionWorld, r: &mut Racer, point: Vec3, dir: Vec3, 
     let old = &r.board;
     let mut b = Board::placed(world, point, dir, height);
     (b.character, b.goofy, b.outfit_size, b.human, b.stats, b.index, b.location, b.section) = (old.character, old.goofy, old.outfit_size, old.human, old.stats, old.index, old.location, old.section);
+    (b.code, b.lets_go) = (old.code, old.lets_go);
     r.board = b;
 }
 
@@ -592,7 +596,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = crate::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new() }
+        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| crate::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: crate::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new() }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -791,6 +795,7 @@ impl Race {
         race.relations = self.relations.clone();
         race.decay_rivalries();
         race.rand = self.rand;
+        race.code_switch_off = self.code_switch_off;
         race.painter = self.painter;
         race.nis_location = self.nis_location;
         race
@@ -950,13 +955,15 @@ impl Race {
     /// root and velocity (`+0x110`, `+0x1E0`, what `rider_actor_step`
     /// leaves), any other rider where it stands. In the set-up's kinds 1, 5
     /// and 6 an AI rider's choices draw `rand` ([`ai::Brain::random`]);
-    /// `rider_restart` sets the paths again at the intro's end.
-    pub fn held_path_update(&mut self, at: &[Option<(Vec3, Vec3)>], tick: i64) {
+    /// `rider_restart` sets the paths again at the intro's end. Then
+    /// phase 11's button code ([`crate::button_code::step`]).
+    pub fn held_tick(&mut self, at: &[Option<(Vec3, Vec3)>], tick: i64) {
         let mut on_path = paths_now(&self.racers);
         for (k, r) in self.racers.iter_mut().enumerate() {
             let place = at.get(k).copied().flatten().unwrap_or((r.board.pos, r.board.vel));
             path_update(r, k, &self.course.ai, &mut on_path, place, tick, &mut self.rand);
         }
+        self.codes_step();
     }
 
     /// Racer `k`'s path projection taken again where it now stands
@@ -1108,6 +1115,7 @@ impl Race {
                 path_update(r, k, &self.course.ai, &mut on_path, at, tick, &mut self.rand);
             }
             self.sections_step(world);
+            self.codes_step();
             self.pose_all();
             self.choose_all();
             return ev;
@@ -1397,6 +1405,32 @@ impl Race {
             // (`state_crash` calls `rider_boost` with nothing held). The
             // riding state's hand-over to the fall returns before
             // `rider_boost`: the boost stays as it was.
+            // The button code's reports from `rider_rail_jump` and
+            // `rider_boost` with their press arguments (a human player's:
+            // only a player's code steps): the riding, press and grind
+            // states' jump press (their `rider_rail_jump`, which hands
+            // over to the crouch, returning before `rider_boost`), then
+            // their boost press (`WipeoutRecover`'s bit) and the wobble's
+            // and Uber grind's on the snow; the gate (6) and the crash (8)
+            // pass the state machine as the press (`state_gate`,
+            // `state_crash`), so they report one every tick.
+            if matches!(r.control, Control::Player) {
+                use crate::button_code::{BOOST, RAIL_JUMP};
+                let free = !r.board.finish_pending() && !r.board.handing_to_fall() && r.board.reset.is_none() && !caught_now;
+                let jumps = free && matches!(state, 0 | 1 | 7) && input.jump_pressed == Some(true);
+                if jumps {
+                    r.board.code.report(RAIL_JUMP);
+                }
+                let boost = match state {
+                    6 | 8 => true,
+                    0 | 1 | 7 | 0xC => free && !jumps && input.recover,
+                    3 => free && r.board.grounded && input.recover,
+                    _ => false,
+                };
+                if boost {
+                    r.board.code.report(BOOST);
+                }
+            }
             if !caught_now && !r.board.finish_pending() && !r.board.handing_to_fall() {
                 r.board.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boost) {
                     (false, _) => 0.0,
@@ -1472,6 +1506,7 @@ impl Race {
                 r.board.gate_hold(sticks[k], dt);
             }
             let crash_anim = r.board.crash.map(|c| c.anim);
+            r.board.trick_level = r.tricks.level;
             let mut events = r.board.step_physics(&input, world, &self.tuning, dt);
             // The meter's tick in the checks between the state step and the
             // physics (`rider_tick_checks` → `rider_meter_tick`): before the
@@ -1885,6 +1920,7 @@ impl Race {
             self.painter.step(self.nis_location, r.board.ground_patch.map(|(id, _, _)| id as u8));
         }
         self.sections_step(world);
+        self.codes_step();
         // Reset completion only hands over to state 4; that state's input
         // chooses its next motion on the next tick (0x12F398).
         for (k, r) in self.racers.iter_mut().enumerate() {
@@ -1906,6 +1942,18 @@ impl Race {
         for r in &mut self.racers {
             if r.board.location != 0 {
                 r.board.section = world.section(r.board.location);
+            }
+        }
+    }
+
+    /// Phase 11's button code for each human player's rider
+    /// ([`crate::button_code::step`]); an AI rider's does nothing.
+    fn codes_step(&mut self) {
+        for r in &mut self.racers {
+            if matches!(r.control, Control::Player) {
+                let mut code = r.board.code;
+                crate::button_code::step(&mut code, &mut r.board, &mut r.tricks, &mut self.code_switch_off);
+                r.board.code = code;
             }
         }
     }

@@ -7,6 +7,7 @@ pub mod ai;
 pub mod air;
 pub mod anim;
 pub mod board;
+pub mod button_code;
 pub mod camera;
 pub mod collide;
 pub mod crash;

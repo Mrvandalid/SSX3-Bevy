@@ -98,7 +98,7 @@ The sixth rendering round (2026-10-14): a blend past the source (an alpha over 0
 
 The second riding-side round (2026-10-15): native 68's event change making the game mode's AI riders anew (`gamestate_start_side_tick`'s phase 2: the mode selected again for the set-up's type outside 6–11, its count made by `riders_create_ai`); the riders' tick count through the set-up and the intro as `riders_tick` keeps it (reset by `riders_restart` at state 1's phase 3 and leave); the intro's board loops from the probe's readings; the touches and the button code's reset settled as nothing (d). Left: the AI path's update for the intro's actors.
 
-The third riding-side round (2026-10-15): the AI path's update in phase 8 (`rider_ai_path_update` after the race pieces' update and before `trick_tick`, every rider's, in the countdown, the set-up and the intro too, an actor at its root and its step's velocity), the AI's random flag (`ai_init`'s `+0xE08`, the set-up's kinds 1, 5 and 6: `ai_path_score`'s random 0–9).
+The third riding-side round (2026-10-15): the AI path's update in phase 8 (`rider_ai_path_update` after the race pieces' update and before `trick_tick`, every rider's, in the countdown, the set-up and the intro too, an actor at its root and its step's velocity), the AI's random flag (`ai_init`'s `+0xE08`, the set-up's kinds 1, 5 and 6: `ai_path_score`'s random 0–9); the button code (`fx_cheat_step`, its reports, `+0x308` in the ground step and level 11 in the speed cap: `ssx3_ride::button_code`, its row retired).
 
 | Row | a | b | c | d | The (a) left, in short |
 |---|---|---|---|---|---|
