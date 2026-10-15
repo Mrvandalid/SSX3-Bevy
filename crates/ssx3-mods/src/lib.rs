@@ -66,11 +66,17 @@ pub enum Mod {
     /// into the other's texture over a band along the edge (and the
     /// diagonal neighbour's at a corner): a gradient instead of a hard line.
     SoftSeams,
+    /// The pictures between the 60 Hz ticks drawn from the last two ticks'
+    /// states, blended by the frame's place between them (the picture a
+    /// tick behind the logic), for what the port otherwise draws as the
+    /// last tick left it: the scripts' moving models and their pieces, a
+    /// cinematic's riders, a lost board; and no camera blended across a cut.
+    SmoothMotion,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 7] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams];
+    pub const ALL: [Mod; 8] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SmoothMotion];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -82,6 +88,7 @@ impl Mod {
             Mod::FineTerrain => "fine-terrain",
             Mod::HdTextures => "hd-textures",
             Mod::SoftSeams => "soft-seams",
+            Mod::SmoothMotion => "smooth-motion",
         }
     }
 
@@ -95,6 +102,7 @@ impl Mod {
             Mod::FineTerrain => "the terrain tessellated finer near the camera: the same surfaces, smoother, and the trails' grooves shown on concave snow",
             Mod::HdTextures => "an HD texture pack (ssx3-hd-textures/, matched by ssx3-extract hd-match) in place of the PS2 textures it covers, loaded as they come into view",
             Mod::SoftSeams => "the terrain's texture changes between patches faded into each other over a band, instead of a hard line",
+            Mod::SmoothMotion => "above 60 fps, every moving thing drawn between its last two ticks (the picture a tick behind), not just the riders and the camera",
         }
     }
 
@@ -107,6 +115,7 @@ impl Mod {
             Mod::FineTerrain => Kind::Presentation,
             Mod::HdTextures => Kind::Presentation,
             Mod::SoftSeams => Kind::Presentation,
+            Mod::SmoothMotion => Kind::Presentation,
         }
     }
 
@@ -178,7 +187,7 @@ impl Pack {
     pub fn members(self) -> &'static [Member] {
         match self {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies)],
-            Pack::Res => &[Member::Mod(Mod::FillWindow)],
+            Pack::Res => &[Member::Mod(Mod::FillWindow), Member::Mod(Mod::SmoothMotion)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures)],
         }
     }

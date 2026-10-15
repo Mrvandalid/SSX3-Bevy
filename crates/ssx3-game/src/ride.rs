@@ -754,7 +754,7 @@ pub struct RacerIndex(pub usize);
 pub struct ChaseCam;
 
 #[derive(Component)]
-struct BoardVisual(usize);
+pub(crate) struct BoardVisual(pub(crate) usize);
 
 #[derive(Component)]
 pub(crate) struct Hud;
@@ -2185,10 +2185,10 @@ fn place_visuals(
 /// projection scaled by the renderer's screen window (the screen mode's
 /// and the letterbox's, `render_set_projection`) as the display shows it
 /// (`crate::screen`).
-pub(crate) fn chase_camera(fixed: Res<Time<Fixed>>, ride: Option<Res<Ride>>, screen: Res<crate::screen::Screen>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
+pub(crate) fn chase_camera(fixed: Res<Time<Fixed>>, args: Res<Args>, ride: Option<Res<Ride>>, screen: Res<crate::screen::Screen>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
     let Some(c) = &ride.camera else { return };
-    let a = fixed.overstep_fraction();
+    let a = crate::smooth::camera_alpha(&args, fixed.overstep_fraction(), ride.cam_prev, c.view, c.look);
     let (eye, look) = (ride.cam_prev.0.lerp(c.view, a), ride.cam_prev.1.lerp(c.look, a));
     // A script camera's roll turns the up about the view (`0x169898`: the
     // camera's frame turned about its forward X by the roll before the

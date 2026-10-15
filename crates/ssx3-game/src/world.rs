@@ -1282,7 +1282,7 @@ pub struct ScriptInstance {
 /// belongs to, with that object's matrix out of model space: placed on its
 /// own while the instance's MeshAnim runs.
 #[derive(Component)]
-struct Piece {
+pub(crate) struct Piece {
     object: usize,
     /// The model material slot its mesh uses (`usize::MAX`: unknown).
     slot: usize,
