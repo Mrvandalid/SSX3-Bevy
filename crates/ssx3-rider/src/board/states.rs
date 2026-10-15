@@ -538,10 +538,19 @@ impl Board {
             let board = self.board_world();
             let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.ground.surface, finished: self.finished, root, board, anim_rate: self.anim.rate };
             crash.difficulty = self.recover_difficulty;
+            let was = crash.phase;
             let out = crash.step(press, &under, &mut vel, dt);
             self.vel = vel;
             if let Some((vel, spin, at)) = crash.board_launch.take() {
                 self.launch_board(vel, spin, at);
+            }
+            // `phys_tumble_launch` (`0x136DE0`) at the crash anim's end: in
+            // the tumble's air it starts the landing's search again
+            // (`predictor_start` from the root and the velocity), where the
+            // port had flown on with the search from before (det-h's rider
+            // 1 at 6100: the new search meets another face).
+            if was == crate::crash::Phase::Crash && crash.phase != was && !self.grounded {
+                self.predict();
             }
             match out {
                 Outcome::Down => {
