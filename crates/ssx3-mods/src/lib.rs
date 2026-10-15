@@ -14,11 +14,13 @@ use std::fmt;
 
 use ssx3_ride::board::Tuning;
 
+pub mod clean_edges;
 pub mod far_detail;
 pub mod fine_terrain;
 pub mod hd_textures;
 pub mod hi_fi_audio;
 pub mod input_remap;
+pub mod sharp_shadows;
 pub mod sharp_textures;
 pub mod smooth_lightmaps;
 pub mod soft_seams;
@@ -90,11 +92,17 @@ pub enum Mod {
     /// linear interpolation, and the mix kept in floating point to the end,
     /// a peak limiter in place of the hard clip.
     HiFiAudio,
+    /// The alpha test made per sample under MSAA (alpha to coverage), so
+    /// cut-out edges are anti-aliased; and the MSAA's samples an option.
+    CleanEdges,
+    /// The riders' shadows filled into a larger texture, their shape and
+    /// softness the game's, without the stairs.
+    SharpShadows,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 12] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio];
+    pub const ALL: [Mod; 14] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -111,6 +119,8 @@ impl Mod {
             Mod::FarDetail => "far-detail",
             Mod::InputRemap => "input-remap",
             Mod::HiFiAudio => "hi-fi-audio",
+            Mod::CleanEdges => "clean-edges",
+            Mod::SharpShadows => "sharp-shadows",
         }
     }
 
@@ -129,6 +139,8 @@ impl Mod {
             Mod::FarDetail => "the level-of-detail distances scaled: the terrain's finer grids and the riders' detailed models kept farther out, pop-in moved into the fog",
             Mod::InputRemap => "the pad's buttons remapped to the game's actions (per pad), and the sticks' dead zone and response curve",
             Mod::HiFiAudio => "the voices and streams resampled with a windowed-sinc filter straight to the output's rate, the mix in floating point to the end with a limiter: the game's sounds without the interpolation's aliasing and the 16-bit holds",
+            Mod::CleanEdges => "the alpha test made per sample under MSAA (alpha to coverage): trees', fences' and crowds' cut-out edges anti-aliased instead of crawling; MSAA 1x-8x",
+            Mod::SharpShadows => "the riders' shadows drawn into a texture 2x or 4x the game's, their shape and softness the game's, without the stairs",
         }
     }
 
@@ -148,6 +160,8 @@ impl Mod {
             // a tick does with the word what it always does.
             Mod::InputRemap => Kind::Presentation,
             Mod::HiFiAudio => Kind::Presentation,
+            Mod::CleanEdges => Kind::Presentation,
+            Mod::SharpShadows => Kind::Presentation,
         }
     }
 
@@ -162,6 +176,8 @@ impl Mod {
             Mod::FarDetail => &far_detail::OPTIONS,
             Mod::InputRemap => &input_remap::OPTIONS,
             Mod::HiFiAudio => &hi_fi_audio::OPTIONS,
+            Mod::CleanEdges => &clean_edges::OPTIONS,
+            Mod::SharpShadows => &sharp_shadows::OPTIONS,
             _ => &[],
         }
     }
@@ -230,7 +246,7 @@ impl Pack {
         match self {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap)],
             Pack::Res => &[Member::Mod(Mod::FillWindow)],
-            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail)],
+            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
         }
     }
