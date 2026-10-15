@@ -40,7 +40,7 @@ macro_rules! button {
         ModOption {
             key: concat!("pad", $pad, "_", $key),
             label: concat!("Pad ", $pad, ": ", $label),
-            about: concat!("The button that does what the game's ", $label, " does on gamepad ", $pad, " (by its place on a PlayStation pad: cross is the bottom face button)."),
+            about: concat!("The button for the game's ", $label, " on gamepad ", $pad, ", by its place on a PlayStation pad (cross: the bottom face button)."),
             unit: "",
             kind: OptionKind::Named(&BUTTONS),
             default: $k as f32,
@@ -238,9 +238,9 @@ mod tests {
         // Within the dead zone: nothing.
         assert_eq!(r.stick([0.07, 0.07], PORT), [0.0, 0.0]);
         // Past it, the riding reads ((r − 0.1) / 0.9)², the direction kept.
-        for (x, y) in [(0.3, 0.0), (0.0, -0.55), (0.4, 0.4), (1.0, 0.0), (0.8, 0.8)] {
+        for (x, y) in [(0.3_f32, 0.0_f32), (0.0, -0.55), (0.4, 0.4), (1.0, 0.0), (0.8, 0.8)] {
             let s = r.stick([x, y], PORT);
-            let len = (x * x + y * y as f32).sqrt();
+            let len: f32 = (x * x + y * y).sqrt();
             let want = ((len - 0.1) / 0.9).min(1.0).powi(2);
             assert!((port(s) - want).abs() < 1e-5, "{x} {y}: {} {want}", port(s));
             assert!((s[0] * y - s[1] * x).abs() < 1e-6);

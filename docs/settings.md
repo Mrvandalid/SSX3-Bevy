@@ -38,6 +38,13 @@ ambiguous = true                  # a switch
 snow = true
 budget = 2048                     # MB
 
+[mods.options.input-remap]        # the pads' buttons, by their place on a PlayStation pad
+pad1_cross = "circle"             # gamepad 1: the game's Cross (jump, confirm) on the right face button
+pad1_circle = "cross"
+pad2_l1 = "none"                  # gamepad 2: L1 on no button
+dead_zone = 10                    # % of the stick's travel (20: the port's)
+curve = 1.5                       # 1 linear (the game's), up to 3
+
 [display]
 window = "windowed"      # windowed, borderless or fullscreen
 width = 1600             # the window's size in windowed mode
@@ -83,6 +90,7 @@ frame_graph = false      # the last 240 frames' times
 - **Mods:** the file's mods join `--mod`'s. A modded run is labelled as any (the title, the top right, the log, the ride log). A gameplay mod from the file is refused with `--trace` as `--mod`'s are (which only happens when `--settings` names the file, since a `--trace` run otherwise ignores it).
 - **Cap and logic:** the logic ticks in `FixedUpdate` at the game's 60 Hz whatever the cap; the cap only waits out the rest of a frame before the next picture. `authentic_rate` is a 50 fps cap over `fps_cap`.
 - **Debug:** none of these is the game's; with no file a run draws none, so a `--screenshot` render is the game's picture (until 2026-10-13 the race line and the splines were drawn by default, and the `[autopilot]` mark with `--auto`: renders made before then show them). A tool run that wants one asks with `--debug` (`--trace`'s markers of the game's riders, `trace_view.rs`, are the trace view's and always drawn). B and H are the Bones and Ride readouts rows' keys: a press switches the row as the overlay would, and saves. The race line's old keys 1, 2 and 3 are gone: 1 and 3 are L2's and R2's grabs on the keyboard, so a grab switched the race line.
+- **The pads' remap** (`input-remap`, [mods.md](mods.md#input-remap)): `pad<n>_<action>` for gamepad 1 and 2 (any further pad takes pad 2's table) and each of the PS2 pad's sixteen buttons, `cross`, `circle`, `square`, `triangle`, `l1`, `l2`, `r1`, `r2`, `l3`, `r3`, `select`, `start`, `up`, `down`, `left`, `right`: the button (one of the same names, or `"none"`) that does that action. Names are places on a PlayStation pad, whatever the controller: `cross` is the bottom face button (Xbox A, Switch B), `circle` the right, `square` the left, `triangle` the top. A key left out is its own button; a file of defaults reads back as the defaults. `dead_zone` (0–60, %) and `curve` (1–3) shape both sticks. The keyboard isn't remapped (its keys are the port's, not the game's); the overlay's own keys are read before the mapping, so F1, L3 + Select and the overlay's moves stay where they are whatever the tables say.
 - **Saving:** `Settings::save` writes `settings.toml.tmp` beside the file and renames it over the file, creating the folder if needed; the file is rewritten whole, with comments of its own (comments added by hand are lost).
 
 ## The settings overlay

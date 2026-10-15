@@ -37,6 +37,8 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `soft-seams` | presentation | Where two terrain patches with different textures meet, each fades into the other's texture over a band along the edge, and into the diagonal neighbour's at a corner ([below](#soft-seams)): a gradient instead of the hard line the game draws (43% of the edges two patches share change texture, mostly snow meeting snow), the neighbour's texture at its own scale and angle. Options: the band's width, snow only, the neighbour's mapping or the patch's, matching edges only, how snow with markings takes part. | `ssx3_mods::soft_seams`; `ssx3-game` `soft_seams.rs`, `soft_seams.wgsl` |
 | `sharp-textures` | presentation | Each texel's mipmap level from the screen-space rate of its texture coordinates (as a PC picks it), with anisotropic filtering, instead of the GS's level by depth ([below](#sharp-textures)): distant and grazing textures as sharp as the window's resolution allows. The textures, their levels and the GS's integer arithmetic after the sample are the game's. Options: anisotropy, level bias. | `ssx3_mods::sharp_textures`; `ssx3-game` `looks.rs`, `looks.wgsl` |
 | `smooth-lightmaps` | presentation | The terrain's lightmaps filtered bicubically (a B-spline, or Catmull-Rom) instead of bilinearly ([below](#smooth-lightmaps)): the same light without the texels' diamonds and stairs. Option: the filter. | `ssx3_mods::smooth_lightmaps`; `ssx3-game` `looks.rs`, `looks.wgsl` |
+| `far-detail` | presentation | The level-of-detail distances scaled ([below](#far-detail)): the terrain's patch grids (the Bézier manager's near and far distances, and the lists' limits with them) and the mesh each rider is drawn with, so the finer grid and the detailed model are kept farther out and the switches happen deeper in the fog. The models at each level, the fog and the far plane are the game's, and so is the rider's level the ticks read. Option: the scale. | `ssx3_mods::far_detail`; `ssx3-game` `tess.rs` (`tessellate`, `file_lists`), `in_view.rs` (`decide`) |
+| `input-remap` | presentation | The pads' buttons remapped to the game's actions, a table per pad (action → button, the buttons by their places on a PlayStation pad), and the sticks' dead zone and response curve ([below](#input-remap)); set in the overlay, kept in the settings file. The game reads the same actions; only which button makes each changes, as with another controller. | `ssx3_mods::input_remap`; `ssx3-game` `remap.rs`, called from the overlay's gate |
 
 ## Packs
 
@@ -44,9 +46,9 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 
 | Pack | Members | What it is for |
 |---|---|---|
-| `qol` | `skip-movies` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
+| `qol` | `skip-movies`, `input-remap` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
 | `res` | `fill-window` | Resolution: the picture made for any window and display (its shape, its rate). Presentation mods only. |
-| `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
+| `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps`, `far-detail` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
 
 `soft-seams` stays out of `visual`: it draws something the game never does (two textures mixed where the game shows one or the other), a new look rather than the game's drawn more finely.
 
@@ -72,6 +74,9 @@ Seams so far:
 | An image put in place by `hd-textures` | `hd::HdSet`, `hd::Touched::swapped`, read by `soft_seams::follow_hd` | `soft-seams` |
 | A texel as the GS shaders take it (`gs_terrain`, `gs_terrain_shadow`, `gs_model`, `gs_rider`, `gs_layer7`; `soft_seams.wgsl`'s neighbours): with the header's first word 0, the GS's `textureSampleLevel` at `gs_lod` (the riders' `textureSample`) as before | `looks_bindings.wgsl`, `sharp_on`; the materials' bindings 15–17 (`crate::looks::SHARP_SAMPLER`, `LOOKS`), the same for all; `gs_layer7`'s view uniform (`Looks::sharp`) and its texture group's binding 3 | `sharp-textures` |
 | The terrain's lightmap texel (`gs_terrain`, `gs_terrain_shadow`): the GS's bilinear while the header's last word is 0 | `lightmap_filter`; the terrain materials' binding 18 (`crate::looks::LIGHTMAP_RECTS`, 16 bytes until the mod is first on in a race); the shadow overlays carry the patch index with it on (`shadow.rs`) | `smooth-lightmaps` |
+| A terrain patch's counts and its list (each view's patches, each frame) | `tess.rs`: `tessellate` (`Lod::of_at` at `FarDetail::near_far`, the reach scaled with them) and `file_lists` (`patch_lists::file_with` with those counts and `FarDetail::limits`); with the mod off `Lod::of` and `patch_lists::file`, which are `of_at` and `file_with` at the game's distances and limits | `far-detail` |
+| The mesh a rider is drawn with | `in_view.rs`, `decide`: `InView`'s third field, the level whose meshes are shown (`rider_lod` at `FarDetail::rider_depth`); `drawn[k].lod` (`+0x898`), which the spray and the anim blend read, is computed as before. Off: the two are the same | `far-detail` |
+| The pads as the game reads them | `overlay/gate.rs`, `gate`: after the overlay's own keys are read from the true state, `remap::apply` rewrites every `Gamepad`'s sixteen buttons (held, just pressed, just released, analog) and both sticks; the true state goes aside and back before Bevy's input, as when the overlay hides it. `remap::active` is `None` with the mod off or its tables the pads' own, and the gate then returns as before | `input-remap` |
 
 ## Options
 
@@ -95,6 +100,10 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `sharp-textures` | `aniso` | 1, 2, 4, 8, 16 (×: the most taps along a footprint; 1 is trilinear only) | 16 |
 | `sharp-textures` | `bias` | −1 to +1 levels, by 0.25: added to the hardware's level (below 0 sharper, with more shimmer) | 0 |
 | `smooth-lightmaps` | `filter` | `"b-spline"` or `"catmull-rom"` ([below](#smooth-lightmaps)) | `"b-spline"` |
+| `far-detail` | `scale` | 1–4×, by 0.5: the LOD distances × this (1× the game's) | 2 |
+| `input-remap` | `pad1_<action>`, `pad2_<action>` | for each of the sixteen actions (`cross` … `right`), the button that does it: one of the same names, or `"none"` ([settings.md](settings.md)) | the action's own button |
+| `input-remap` | `dead_zone` | 0–60%, by 5: how far a stick moves before it counts | 20 (the port's) |
+| `input-remap` | `curve` | 1–3, by 0.25: the power on the travel past the dead zone (1 linear, the game's) | 1 |
 
 Besides numbers (`OptionKind::Choice`, `OptionKind::Range`) an option may be a switch (`OptionKind::Switch`: 1 or 0, `true` or `false` in the file, on and off in the overlay) or a text (`OptionKind::Text { default }`, kept apart in `Options::text`, `Options::set_text`; the overlay shows it and leaves it to the file).
 
@@ -251,6 +260,34 @@ On the disc's world with the defaults 21,179 patches fade (77,788 edges and corn
 **Cost of both** (2026-10-15, RTX 5080, release, 2560 × 1440, Snow Jam `--ride 8 --auto --vsync off --frames 4000`, `SSX3_FPS`, two runs each): median frame 6.6–7.1 ms off, 6.2–7.2 ms with both mods; the worst frame of each second 8.8–10.0 ms off, 9.5 ms on (medians): within the noise.
 
 **Checks** (renders at 2560 × 1440, off and on): `--follow 8` (the start: the sign's letters and the snow's grain sharper, the shadows smooth); Snow Jam's snow at a grazing angle (`--follow 8 --at -1356,-2278,-138 --look -1290,-2295,-260`: the far slope's streaks kept instead of smeared); the lightmap close up (`--follow 8 --no-models --at -1356,-2280,-138 --look -1348,-2293,-153`: the bilinear's creases gone, no line at the tiles' edges, with either filter); the same with `hd-textures` and `soft-seams`. A full race with the `visual` pack (`--ride 8 --auto --frames 14000`) runs through.
+
+## far-detail
+
+**What it changes.** The game picks coarser terrain grids and rider models with distance, for the PS2's polygon budget: a patch's edge gets 8 vertices with both ends within about 30 m, 6 out to about 108 m, 4 beyond (`patch_lod_begin`, [code/render.md](code/render.md), *Terrain: LOD*), and a rider is drawn with `_H`, `_M` or `_L` by its depth before the camera (`rider_lod`: depth × tan(fov) under 6 m and 10 m). The mod multiplies those distances by `scale` (2× by default): the 8-vertex grids reach about 60 m, the 6-vertex ones about 216 m, and a rider keeps its `_H` model twice as far, so the switches, and the outlines changing with them, sit deeper in the fog.
+
+**How.** The terrain: `Lod::of_at` at the Bézier manager's near and far distances × `scale` (`FarDetail::lod`), for both the tessellation (`tess.rs`, `tessellate`, over the patches within the scaled reach) and the frame's lists (`patch_lists::file_with`), so a patch's list and its grid agree as in the game. The lists' limits (900, 220, 50, 75 patches) grow by scale², as the area within a distance does: the PS2 drops a patch past its list's limit, and without larger limits the farther fine patches would vanish. The sparkles and the shadow pass take their patches from the lists, so they reach farther too. `fine-terrain` refines the scaled counts as it does the game's. The riders: `in_view.rs` takes the mesh's level from `rider_lod` at the depth / `scale`; the board follows its rider's.
+
+**What it leaves.** The rider's level as `rider_draw` leaves it (`+0x898`) and `+0xB1C`: the spray's emitters (`fx_spray_lod`) and the anim blend's mask go by them, and the spray draws from the clock's random, which the camera's shake and the sounds share, so scaling them would change more than the picture. So between the game's farthest level and the mod's, a rider is drawn with its `_H` model while its accessories take their rest pose (`+0xB1C`), as the game's `_L` does. The world's models have no level of detail (the instance draw test, [code/render.md](code/render.md), has no distance in it), the particles no draw distance of their own past the spray's levels, and the streaming wants pages within the far plane: none of these is scaled. The fog and the far plane are the game's look and stay.
+
+**Off.** `Lod::of` and `patch_lists::file` are `of_at` and `file_with` at the game's distances and limits (the same arithmetic); the rider's mesh level is `rider_lod`'s as before. `--follow 8 --motion tick` renders pixel for pixel as master's.
+
+**Cost** (2026-10-15, release, a 1920 × 1080 window at 150%, 2880 × 1620; Snow Jam `--ride 8 --auto --vsync off --frames 4000`, `SSX3_FPS`): median frame 7.4 ms off, 7.3 ms at 2×, 7.7 ms at 4×; the worst frame of each second 10.0, 9.8 and 10.7 ms (medians). The tessellation re-runs only where a patch's counts change.
+
+**Checks.** `ssx3-mods`' tests (1× is the game's counts, limits and depth; 2× never coarser and finer at 45 m). Renders off and on at Snow Jam (`--follow 8 --no-models --at -1356,-2278,-90 --look -1000,-2250,-330`, 1×, 2×, 4×): the far ridges' outlines and the lightmaps' shading at the grids' vertices change, nothing near the camera but the sparkles. A full race with `visual,qol` (`--ride 8 --auto --frames 14000`) runs through.
+
+## input-remap
+
+**What it changes.** Which of the controller's buttons does each of the game's actions, a table per pad, and how the sticks answer. The actions are the PS2 pad's sixteen buttons, which the game's control map (`DATA/CONFIG/INPUT.MAP`) binds its actions to (Cross jumps and confirms, Square boosts, L1 … R2 grab, …); the buttons they're mapped to are named by their places on a PlayStation pad whatever the controller (`cross` the bottom face button: Xbox A, a Switch's B). An action takes one button or none; two may share a button. Gamepads 1 and 2 (in the order the port reads them, by entity, as `ride.rs` does) have a table each; any further pad takes the second's. The sticks: a radial dead zone (default 20%, the port's own) and a power curve on the travel past it (default 1, linear, the game's).
+
+**How** (`remap.rs`; the tables and curves are `ssx3_mods::input_remap`'s). In the overlay's gate, once it has read its own keys (F1, L3 + Select, its moves) from the true state, each pad's sixteen buttons are set from their action's button: held, just pressed and just released as it is (`ButtonInput::press`, `release`, `clear_just_pressed`), with its analog value (the triggers'); other buttons are left. Both sticks go through the mod's dead zone and curve and are handed back where the port's own dead zone (`ride.rs`, `STICK_DEADZONE`) gives out exactly that response: `0.2 + 0.8 × ((r − dead zone) / (1 − dead zone))^curve` along the stick's direction; the front end's stick directions read the same values. The true state is put aside and back before Bevy's next input, as the gate does when it hides the input, so presses and releases count right. Everything of the game's reading a `Gamepad` (the riding, the front end, the HUD's screens, the replays) reads the remapped pad. The keyboard isn't remapped: its keys are the port's, not the game's.
+
+**Kind.** Presentation: a tick does with the pad word what it always does; the mod changes which buttons make the word, as another controller would. A `--trace` replay reads the trace's pad, not the live one.
+
+**Options** in the overlay's Mods tab (qol → input-remap: *Pad 1: Cross* … *Pad 2: Right*, a named choice each, Left and Right stepping through the buttons; the stick's dead zone and response), kept in the file (`[mods.options.input-remap]`, [settings.md](settings.md)). There is no "press a button to bind": in the overlay a press is its own (Cross confirms, Circle goes back).
+
+**Off**, or every table the pads' own with the port's dead zone and a linear curve: `remap::active` is `None` and the gate does what it did before.
+
+**Checks.** `ssx3-mods`' tests: the defaults are the pad, a table moves the actions (shared buttons, unbound ones, pad 2 and beyond), the sticks' response through the port's dead zone; `ssx3-game`'s settings round trip with the options set. The overlay driven by `SSX3_OVERLAY_KEYS` to qol → input-remap → *Pad 1: Cross* and stepped, saved to a scratch file. A race with the mod on runs through. Not yet tried with a pad in hand.
 
 ## Adding a mod
 
