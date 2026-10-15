@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use ssx3_mods::input_remap as remap;
 use ssx3_mods::{Kind, Member, Mod, ModSet, Pack};
 
 use super::Intent;
@@ -295,6 +296,18 @@ fn mods_press_in(nav: &mut ModsNav, s: &mut Settings, run: Run, i: Intent, membe
     false
 }
 
+/// The pad table and action of the `input-remap` button row the mods tab's
+/// settings column has focused, if that is where the focus is: Cross on
+/// it captures the next press (`ssx3_mods::input_remap::Capture`).
+pub fn binding_row(nav: &ModsNav) -> Option<(usize, usize)> {
+    let mut nav = nav.clone();
+    let cols = columns(&mut nav);
+    match cols[OPTIONS].get(nav.pick[OPTIONS]) {
+        Some(&Row::ModOption(Mod::InputRemap, k)) if nav.focus == OPTIONS => remap::binding_of(k),
+        _ => None,
+    }
+}
+
 /// The window sizes offered (the present one joins them if it isn't one).
 pub const SIZES: [(u32, u32); 8] = [(1024, 768), (1280, 720), (1280, 960), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
 /// The frame caps offered (the present one joins them if it isn't one).
@@ -549,6 +562,8 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 // A text (a folder) is shown, set in the file.
                 value: match o.kind {
                     ssx3_mods::OptionKind::Text { .. } => s.mod_options.text(m, o.key).to_string(),
+                    // A pad's button by its PlayStation name (Cross, …).
+                    _ if m == Mod::InputRemap && remap::binding_of(k).is_some() => remap::NAMES.get(s.mod_options.get(m, o.key) as usize).copied().unwrap_or("?").into(),
                     _ => o.text(s.mod_options.get(m, o.key)),
                 },
                 on: None,
@@ -819,6 +834,29 @@ mod tests {
         let [_, mods, options] = columns(&mut nav);
         assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None), Row::Mod(Mod::HdTextures, None), Row::Mod(Mod::SharpTextures, None), Row::Mod(Mod::SmoothLightmaps, None), Row::Mod(Mod::FarDetail, None), Row::Mod(Mod::CleanEdges, None), Row::Mod(Mod::SharpShadows, None)]);
         assert_eq!(options, [Row::ModOption(Mod::FineTerrain, 0), Row::ModOption(Mod::FineTerrain, 1)]);
+    }
+
+    #[test]
+    fn a_remap_button_row_captures_and_shows_the_pad_s_names() {
+        let mut nav = ModsNav { focus: MODS, pick: [1, 0, 0] };
+        let cols = columns(&mut nav);
+        let m = cols[MODS].iter().position(|r| matches!(r, Row::Mod(Mod::InputRemap, _))).unwrap();
+        nav.select(MODS, m);
+        // Not focused on the settings: no capture.
+        assert_eq!(binding_row(&nav), None);
+        nav.focus = OPTIONS;
+        assert_eq!(binding_row(&nav), Some((0, 0)));
+        nav.select(OPTIONS, 18);
+        assert_eq!(binding_row(&nav), Some((1, 2)));
+        // The dead zone's row is no button.
+        nav.select(OPTIONS, 32);
+        assert_eq!(binding_row(&nav), None);
+        let mut s = Settings::default();
+        let run = Run::default();
+        assert_eq!(view(Row::ModOption(Mod::InputRemap, 3), &s, run).value, "Triangle");
+        // `<` / `>` still step through the buttons.
+        assert!(change(Row::ModOption(Mod::InputRemap, 3), &mut s, run, 1));
+        assert_eq!(view(Row::ModOption(Mod::InputRemap, 3), &s, run).value, "L1");
     }
 
     #[test]

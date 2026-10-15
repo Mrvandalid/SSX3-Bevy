@@ -14,13 +14,17 @@
 //! the arrows, the D-pad or the left stick move (held, they repeat);
 //! Enter / Space or Cross change; Backspace or Circle go back (the mods
 //! tab's focus one column left, else close); Esc or Start close; Tab /
-//! Page Up / Page Down or L1 / R1 switch tabs.
+//! Page Up / Page Down or L1 / R1 switch tabs. While `input-remap`'s
+//! press-to-bind waits (`Overlay::capture`), the pads' buttons go to it
+//! instead (Start cancels, as Esc does; L3 + Select still closes).
 
 use std::collections::{HashMap, HashSet};
 
 use bevy::input::gamepad::GamepadInput;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
+
+use ssx3_mods::input_remap as remap;
 
 use super::{Intent, Overlay};
 
@@ -138,9 +142,59 @@ pub fn gate(
     if toggle {
         overlay.open = !overlay.open;
         overlay.pause = true;
+        // The opener (F1, L3 + Select) is never captured: it ends a capture.
+        if overlay.capture.take().is_some() {
+            overlay.status = "Binding cancelled".into();
+        }
     }
 
-    if overlay.open && !toggle {
+    // The pads as the remap's tables take them (`crate::mods::remap::apply`'s
+    // order: pad 1 the first entity), and each table's first pad's labels.
+    let mut order: Vec<Entity> = if no_pad { Vec::new() } else { pads.iter().map(|(e, _)| e).collect() };
+    order.sort();
+    if overlay.open {
+        let mut labels = [None; remap::PADS];
+        for (t, l) in labels.iter_mut().enumerate() {
+            *l = order.get(t).and_then(|&e| pads.get(e).ok()).and_then(|(_, p)| p.vendor_id()).and_then(remap::labels);
+        }
+        overlay.pad_labels = labels;
+    }
+
+    if overlay.open && !toggle && let Some(mut c) = overlay.capture {
+        // `input-remap`'s press-to-bind: the table's pads' raw buttons (the
+        // remap is applied only after this, and not while open), Esc to
+        // cancel; nothing else of the overlay's moves meanwhile.
+        let (mut pressed, mut held) = (Vec::new(), Vec::new());
+        for (k, &e) in order.iter().enumerate() {
+            let Ok((_, pad)) = pads.get(e) else { continue };
+            if k.min(remap::PADS - 1) != c.table {
+                continue;
+            }
+            for (b, &button) in crate::mods::remap::BUTTONS.iter().enumerate() {
+                if pad.just_pressed(button) {
+                    pressed.push(b);
+                }
+                if pad.pressed(button) {
+                    held.push(b);
+                }
+            }
+        }
+        pressed.sort();
+        pressed.dedup();
+        held.sort();
+        held.dedup();
+        match c.frame(&pressed, &held, keys.just_pressed(KeyCode::Escape), time.delta_secs()) {
+            Some(end) => {
+                overlay.capture = None;
+                overlay.captured = Some((c, end));
+            }
+            None => overlay.capture = Some(c),
+        }
+        intents.clear();
+        // What's held as it ends (a D-pad direction just bound) doesn't move.
+        gate.dirs = [true; 4];
+        gate.repeat = REPEAT_FIRST;
+    } else if overlay.open && !toggle {
         // The directions held, from every device.
         let mut dirs = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
         let mut press = |cond: bool, i: Intent| {

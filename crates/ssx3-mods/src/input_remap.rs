@@ -173,6 +173,146 @@ impl Remap {
     }
 }
 
+/// The buttons' names on a PlayStation pad, as the overlay shows them
+/// ([`BUTTONS`]' order, `None` last).
+pub const NAMES: [&str; 17] = ["Cross", "Circle", "Square", "Triangle", "L1", "L2", "R1", "R2", "L3", "R3", "Select", "Start", "Up", "Down", "Left", "Right", "None"];
+
+/// The same places' labels on another maker's pad (by its USB vendor id),
+/// when they differ from the PlayStation's: Microsoft's (Xbox) and
+/// Nintendo's (a Switch Pro Controller: its B is the bottom face button).
+pub fn labels(vendor: u16) -> Option<&'static [&'static str; ACTIONS]> {
+    const XBOX: [&str; ACTIONS] = ["A", "B", "X", "Y", "LB", "LT", "RB", "RT", "LS", "RS", "View", "Menu", "Up", "Down", "Left", "Right"];
+    const NINTENDO: [&str; ACTIONS] = ["B", "A", "Y", "X", "L", "ZL", "R", "ZR", "LS", "RS", "Minus", "Plus", "Up", "Down", "Left", "Right"];
+    match vendor {
+        0x045e => Some(&XBOX),
+        0x057e => Some(&NINTENDO),
+        _ => None,
+    }
+}
+
+/// The option ([`OPTIONS`], by place) of pad table `table`'s action `action`.
+pub fn option_of(table: usize, action: usize) -> usize {
+    table * ACTIONS + action
+}
+
+/// Which table and action an option ([`OPTIONS`], by place) binds, if a button.
+pub fn binding_of(option: usize) -> Option<(usize, usize)> {
+    (option < PADS * ACTIONS).then_some((option / ACTIONS, option % ACTIONS))
+}
+
+/// What [`bind`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    pub table: usize,
+    pub action: usize,
+    pub button: usize,
+    /// The action's button before (`None`: none).
+    pub was: Option<usize>,
+    /// The table's other actions that had `button`: they take `was`
+    /// (swapped), or none when the action had none (cleared).
+    pub others: Vec<usize>,
+}
+
+impl Bound {
+    /// What it did, in words, for the overlay's status line.
+    pub fn text(&self) -> String {
+        let mut t = format!("Pad {}: {} on {}", self.table + 1, NAMES[self.action], NAMES[self.button]);
+        for &o in &self.others {
+            match self.was {
+                Some(w) => t += &format!("; {} swapped onto {}", NAMES[o], NAMES[w]),
+                None => t += &format!("; {} cleared (was {})", NAMES[o], NAMES[self.button]),
+            }
+        }
+        t
+    }
+}
+
+/// Binds `button` to pad table `table`'s action `action` in `options`.
+/// The swap rule: any other action of the table on `button` takes the
+/// action's old button, so no button is lost and none does two things;
+/// when the action had none, they are cleared instead. Binding the button
+/// it already has changes nothing.
+pub fn bind(options: &mut Options, table: usize, action: usize, button: usize) -> Bound {
+    let key = |a: usize| OPTIONS[option_of(table, a)].key;
+    let now = |o: &Options, a: usize| {
+        let b = o.get(Mod::InputRemap, key(a)) as usize;
+        (b < ACTIONS).then_some(b)
+    };
+    let was = now(options, action);
+    let mut others = Vec::new();
+    if was != Some(button) {
+        others = (0..ACTIONS).filter(|&a| a != action && now(options, a) == Some(button)).collect();
+        for &a in &others {
+            let _ = options.set(Mod::InputRemap, key(a), was.unwrap_or(ACTIONS) as f32);
+        }
+        let _ = options.set(Mod::InputRemap, key(action), button as f32);
+    }
+    Bound { table, action, button, was, others }
+}
+
+/// How long a capture waits for a press (s).
+pub const CAPTURE_SECONDS: f32 = 5.0;
+/// The buttons a capture treats apart: L3 and Select together open and
+/// close the overlay; Start cancels.
+const L3: usize = 8;
+const SELECT: usize = 10;
+const START: usize = 11;
+
+/// The overlay's press-to-bind: waiting for the next button pressed on
+/// table `table`'s pads, read raw (before the remap), for `action`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Capture {
+    pub table: usize,
+    pub action: usize,
+    /// Seconds left before it gives up.
+    pub left: f32,
+    /// L3 or Select pressed alone: bound when let go, unless the other
+    /// joins it (the overlay's opener, never bound).
+    alone: Option<usize>,
+}
+
+/// How a capture ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Captured {
+    Button(usize),
+    /// Esc, Start, or the overlay's opener (L3 + Select).
+    Cancelled,
+    TimedOut,
+}
+
+impl Capture {
+    pub fn new(table: usize, action: usize) -> Capture {
+        Capture { table, action, left: CAPTURE_SECONDS, alone: None }
+    }
+
+    /// One frame: the buttons just pressed and those held on the table's
+    /// pads ([`BUTTONS`]' places, in that order), whether a cancel key
+    /// (Esc) was pressed, and the frame's time. Start cancels; L3 or Select
+    /// alone waits to be let go (other presses meanwhile are ignored), and
+    /// with the other is the opener (cancelled: the overlay closes on it as
+    /// ever); any other button is bound at once.
+    pub fn frame(&mut self, pressed: &[usize], held: &[usize], cancel: bool, dt: f32) -> Option<Captured> {
+        if cancel || pressed.contains(&START) {
+            return Some(Captured::Cancelled);
+        }
+        let opener = held.contains(&L3) && held.contains(&SELECT);
+        if opener && (self.alone.is_some() || pressed.contains(&L3) || pressed.contains(&SELECT)) {
+            return Some(Captured::Cancelled);
+        }
+        if let Some(b) = self.alone {
+            if !held.contains(&b) {
+                return Some(Captured::Button(b));
+            }
+        } else if let Some(&b) = pressed.iter().find(|&&b| b < ACTIONS && b != L3 && b != SELECT) {
+            return Some(Captured::Button(b));
+        } else if let Some(&b) = pressed.iter().find(|&&b| b == L3 || b == SELECT) {
+            self.alone = Some(b);
+        }
+        self.left -= dt;
+        (self.left <= 0.0).then_some(Captured::TimedOut)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +392,90 @@ mod tests {
         let r = Remap { dead_zone: 0.4, curve: 1.0, ..Remap::default() };
         assert_eq!(port(r.stick([0.35, 0.0], PORT)), 0.0);
         assert!((port(r.stick([0.7, 0.0], PORT)) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_capture_binds_the_next_press() {
+        let mut c = Capture::new(0, 0);
+        assert_eq!(c.frame(&[], &[], false, 0.1), None);
+        assert_eq!(c.frame(&[1], &[1], false, 0.1), Some(Captured::Button(1)));
+        // Several at once: the first in the pad's order.
+        assert_eq!(Capture::new(0, 0).frame(&[2, 6], &[2, 6], false, 0.0), Some(Captured::Button(2)));
+        // A button held from before (the Cross that started it) isn't a press.
+        assert_eq!(Capture::new(0, 0).frame(&[], &[0], false, 0.0), None);
+    }
+
+    #[test]
+    fn a_capture_cancels_and_times_out() {
+        assert_eq!(Capture::new(0, 3).frame(&[], &[], true, 0.0), Some(Captured::Cancelled));
+        assert_eq!(Capture::new(0, 3).frame(&[START], &[START], false, 0.0), Some(Captured::Cancelled));
+        // Start with another button the same frame: still a cancel.
+        assert_eq!(Capture::new(0, 3).frame(&[0, START], &[0, START], false, 0.0), Some(Captured::Cancelled));
+        let mut c = Capture::new(1, 3);
+        let mut t = 0.0;
+        let end = loop {
+            t += 1.0 / 60.0;
+            if let Some(e) = c.frame(&[], &[], false, 1.0 / 60.0) {
+                break e;
+            }
+        };
+        assert_eq!(end, Captured::TimedOut);
+        assert!((t - CAPTURE_SECONDS).abs() < 0.05, "{t}");
+    }
+
+    #[test]
+    fn the_opener_is_never_captured() {
+        // L3 then Select: the opener, not a binding.
+        let mut c = Capture::new(0, 0);
+        assert_eq!(c.frame(&[L3], &[L3], false, 0.0), None);
+        assert_eq!(c.frame(&[SELECT], &[L3, SELECT], false, 0.0), Some(Captured::Cancelled));
+        // Both the same frame.
+        assert_eq!(Capture::new(0, 0).frame(&[L3, SELECT], &[L3, SELECT], false, 0.0), Some(Captured::Cancelled));
+        // Select alone, let go: bound then; other presses meanwhile wait.
+        let mut c = Capture::new(0, 0);
+        assert_eq!(c.frame(&[SELECT], &[SELECT], false, 0.0), None);
+        assert_eq!(c.frame(&[0], &[0, SELECT], false, 0.0), None);
+        assert_eq!(c.frame(&[], &[0], false, 0.0), Some(Captured::Button(SELECT)));
+        // L3 alone the same.
+        let mut c = Capture::new(0, 0);
+        assert_eq!(c.frame(&[L3], &[L3], false, 0.0), None);
+        assert_eq!(c.frame(&[], &[], false, 0.0), Some(Captured::Button(L3)));
+    }
+
+    #[test]
+    fn binding_swaps_or_clears() {
+        let mut o = Options::default();
+        // Cross onto circle: circle takes cross.
+        let b = bind(&mut o, 0, 0, 1);
+        assert_eq!((b.was, b.others.clone()), (Some(0), vec![1]));
+        let r = Remap::of(&o);
+        assert_eq!((r.source(0, 0), r.source(0, 1)), (Some(1), Some(0)));
+        assert_eq!(b.text(), "Pad 1: Cross on Circle; Circle swapped onto Cross");
+        // Pad 2 untouched.
+        assert_eq!(r.pads[1], Remap::default().pads[1]);
+        // The same button again: nothing.
+        let before = o.clone();
+        assert!(bind(&mut o, 0, 0, 1).others.is_empty());
+        assert_eq!(o, before);
+        // An unbound action takes R1: R1's own action is cleared.
+        o.set_named(Mod::InputRemap, "pad2_square", "none").unwrap();
+        let b = bind(&mut o, 1, 2, 6);
+        assert_eq!((b.was, b.others.clone()), (None, vec![6]));
+        let r = Remap::of(&o);
+        assert_eq!((r.source(1, 2), r.source(1, 6)), (Some(6), None));
+        assert_eq!(b.text(), "Pad 2: Square on R1; R1 cleared (was R1)");
+        // Two actions sharing the button both take the old one.
+        let mut o = Options::default();
+        o.set_named(Mod::InputRemap, "pad1_triangle", "circle").unwrap();
+        let b = bind(&mut o, 0, 0, 1);
+        assert_eq!(b.others, vec![1, 3]);
+        let r = Remap::of(&o);
+        assert_eq!((r.source(0, 0), r.source(0, 1), r.source(0, 3)), (Some(1), Some(0), Some(0)));
+        // Back to the pad's own: the defaults.
+        bind(&mut o, 0, 1, 1);
+        bind(&mut o, 0, 3, 3);
+        assert!(o.is_default(), "{o:?}");
+        assert_eq!((option_of(1, 2), binding_of(18), binding_of(32)), (18, Some((1, 2)), None));
+        assert_eq!(labels(0x057e).map(|l| l[0]), Some("B"));
     }
 }

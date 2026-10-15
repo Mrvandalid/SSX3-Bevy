@@ -24,7 +24,10 @@
 //! The mods tab is three columns, as a file browser's: the packs, the
 //! picked pack's mods, the picked mod's details and options
 //! (`model::columns`, `model::mods_press`). Right moves the focus right,
-//! Left (or Back) left; Cross switches the focused row.
+//! Left (or Back) left; Cross switches the focused row. On one of
+//! `input-remap`'s button rows Cross instead waits for the next button
+//! pressed on that table's pads ([`Overlay::capture`], read by the gate
+//! from the true state, before the remap) and binds it.
 
 mod gate;
 pub mod model;
@@ -35,6 +38,7 @@ use bevy::input::InputSystems;
 use bevy::prelude::*;
 use bevy_immediate::BevyImmediatePlugin;
 use bevy_immediate::ui::CapsUi;
+use ssx3_mods::input_remap::{Capture, Captured};
 
 pub use model::Tab;
 
@@ -112,6 +116,14 @@ pub struct Overlay {
     /// The lists follow their picked rows (a key or a click); a turn of
     /// the wheel leaves them where it scrolled them.
     pub follow: bool,
+    /// `input-remap`'s press-to-bind, waiting for a button (Cross on a
+    /// button's row starts it; the gate feeds it the pads' true state).
+    pub capture: Option<Capture>,
+    /// How it ended this frame, for the build to apply and say.
+    pub captured: Option<(Capture, Captured)>,
+    /// Each pad table's first pad's own labels, when its maker's differ
+    /// from the PlayStation's (`ssx3_mods::input_remap::labels`).
+    pub pad_labels: [Option<&'static [&'static str; ssx3_mods::input_remap::ACTIONS]>; ssx3_mods::input_remap::PADS],
 }
 
 impl Overlay {

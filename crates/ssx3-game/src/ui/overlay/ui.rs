@@ -23,6 +23,8 @@ use super::model::{self, MODS, ModsNav, OPTIONS, PACKS, Row, Run, Tab, View, Whe
 use super::{Intent, Overlay, OverlayCamera, Shown};
 use crate::display::{self, FrameCap};
 use crate::settings::Settings;
+use ssx3_mods::Mod;
+use ssx3_mods::input_remap::{self as remap, Capture, Captured};
 
 /// Opaque: the race doesn't show through the panel. (At 0.97 it did,
 /// faintly: before the overlay had a picture of its own, the dim was
@@ -86,6 +88,8 @@ pub fn build(
     }
     if !overlay.open {
         overlay.intents.clear();
+        overlay.capture = None;
+        overlay.captured = None;
         return;
     }
     let run = Run { trace: overlay.trace };
@@ -96,6 +100,19 @@ pub fn build(
     for i in intents {
         changed |= press(&mut overlay, &mut settings, run, i);
     }
+    // A press-to-bind ended (`gate`): bound (swapping), or not.
+    let mut note = None;
+    if let Some((c, end)) = overlay.captured.take() {
+        note = Some(match end {
+            Captured::Button(b) => {
+                let bound = remap::bind(&mut settings.mod_options, c.table, c.action, b);
+                changed |= true;
+                bound.text()
+            }
+            Captured::Cancelled => "Binding cancelled".into(),
+            Captured::TimedOut => "Binding timed out: no button pressed".into(),
+        });
+    }
 
     let tab = overlay.tab;
     let mods_tab = tab == Tab::Mods;
@@ -105,7 +122,22 @@ pub fn build(
     let mut nav = overlay.mods.clone();
     let cols = model::columns(&mut nav);
     overlay.mods = nav.clone();
-    let col_views: [Vec<(Row, View)>; 3] = std::array::from_fn(|c| cols[c].iter().map(|&r| (r, model::view(r, &settings, run))).collect());
+    let mut col_views: [Vec<(Row, View)>; 3] = std::array::from_fn(|c| cols[c].iter().map(|&r| (r, model::view(r, &settings, run))).collect());
+    // `input-remap`'s buttons: the connected pad's own label beside the
+    // PlayStation's name, and the row waiting for a press says so.
+    for (row, v) in &mut col_views[OPTIONS] {
+        let Row::ModOption(Mod::InputRemap, k) = *row else { continue };
+        let Some((t, a)) = remap::binding_of(k) else { continue };
+        if let Some(c) = overlay.capture.filter(|c| (c.table, c.action) == (t, a)) {
+            v.value = format!("press a button... {:.0} s", c.left.ceil());
+            continue;
+        }
+        let b = settings.mod_options.get(Mod::InputRemap, remap::OPTIONS[k].key) as usize;
+        if let Some(l) = overlay.pad_labels[t].and_then(|l| l.get(b)).filter(|l| **l != v.value) {
+            v.value = format!("{} ({l})", v.value);
+        }
+    }
+    let prompt = overlay.capture.map(|c| format!("Press a button on pad {} for {}... (Esc or Start to cancel)", c.table + 1, remap::NAMES[c.action]));
     let status = overlay.status.clone();
     let mut clicks = Vec::new();
     let mut shown = Vec::new();
@@ -174,11 +206,15 @@ pub fn build(
                         let (l, r) = list(ui, tab, picked, &views, &mut clicks);
                         shown.extend(r.map(|r| (l, r)));
                     }
-                    footer(ui, tab, &status);
+                    footer(ui, tab, &status, prompt.as_deref());
                 });
         });
 
     overlay.shown = shown;
+    // A click ends a press-to-bind (a mouse can't be bound).
+    if !clicks.is_empty() && overlay.capture.take().is_some() {
+        note = Some("Binding cancelled".into());
+    }
     for c in clicks {
         overlay.follow = true;
         match c {
@@ -203,6 +239,9 @@ pub fn build(
     if changed {
         commit(&settings, &mut overlay, &mut args, &mut windows, &mut cap);
     }
+    if let Some(n) = note {
+        overlay.status = if changed { format!("{n}. {}", overlay.status) } else { n };
+    }
 }
 
 /// A key's or a button's press. Returns whether the settings changed.
@@ -212,6 +251,8 @@ fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent) ->
         Intent::Tab(s) => overlay.tab = tab.step(s),
         Intent::Close => overlay.open = false,
         Intent::Look => overlay.look = overlay.look.next(),
+        // Cross on an `input-remap` button: wait for the new button (`gate`).
+        Intent::Confirm if tab == Tab::Mods && let Some((t, a)) = model::binding_row(&overlay.mods) => overlay.capture = Some(Capture::new(t, a)),
         _ if tab == Tab::Mods => return model::mods_press(&mut overlay.mods, settings, run, i),
         _ => {
             let rows = Row::of(tab);
@@ -659,13 +700,19 @@ fn strip(ui: &mut Imm<CapsUi>, tab: Tab, focused: Option<&View>, ground: Color) 
         });
 }
 
-fn footer(ui: &mut Imm<CapsUi>, tab: Tab, status: &str) {
+/// The keys, and the last save's outcome; while a press-to-bind waits,
+/// its prompt in place of the keys.
+fn footer(ui: &mut Imm<CapsUi>, tab: Tab, status: &str, prompt: Option<&str>) {
     ui.ch_id("footer").on_spawn_insert(|| Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.3), margin: UiRect::top(vmin(0.6)), ..default() }).add(|ui| {
-        let keys = match tab {
-            Tab::Mods => "Up / Down: move   Right: next column, or change   Left: change, or back   Enter, Cross: switch   Backspace, Circle: back   F2, R3: minimise   Esc: close",
-            _ => "Up / Down: move    Left / Right: change    Enter, Cross: switch    F2, R3: minimise    Esc, Circle: close",
-        };
-        text(ui, "keys", keys, SMALL, MUTED);
+        if let Some(p) = prompt {
+            text(ui, "prompt", p.to_string(), NORMAL, ACCENT);
+        } else {
+            let keys = match tab {
+                Tab::Mods => "Up / Down: move   Right: next column, or change   Left: change, or back   Enter, Cross: switch (a pad's button: press the new one)   Backspace, Circle: back   F2, R3: minimise   Esc: close",
+                _ => "Up / Down: move    Left / Right: change    Enter, Cross: switch    F2, R3: minimise    Esc, Circle: close",
+            };
+            text(ui, "keys", keys, SMALL, MUTED);
+        }
         if !status.is_empty() {
             text(ui, "status", status.to_string(), SMALL, MUTED);
         }
