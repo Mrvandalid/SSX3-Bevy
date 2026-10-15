@@ -1240,4 +1240,33 @@ mod tests {
         block(&mut d);
         assert_eq!((d.cur, d.main.len()), (0, 1));
     }
+
+    /// A music excerpt through the library's service offline: the map
+    /// select's first six parts (32 kHz) on the main stream, ten seconds of
+    /// the output when the dump has them. With `SSX3_RENDER` set to a folder
+    /// it is written there (`music.wav`).
+    #[test]
+    fn a_music_excerpt_renders() {
+        let root = std::env::var_os("SSX3_EXTRACTED").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        let dir = root.join("DATA/AUDIO/MUSIC.BIG/data/audio");
+        let parts: Vec<Segment> = (1..=6)
+            .filter_map(|k| std::fs::read(dir.join(format!("mapsel.mpf.{k}.wav"))).ok())
+            .filter_map(|b| Pcm::from_wav(&b, None))
+            .map(|p| Segment { frames: p.frames(), rate: p.rate, pcm: Some(Arc::new(p)), held: false })
+            .collect();
+        if parts.len() < 6 {
+            return;
+        }
+        let deck = Deck { gain: 1.0, main: parts.into(), ..Deck::default() };
+        let lib = crate::library::Library::default();
+        lib.set_stream(crate::library::StreamKind::FeMusic, Some(Arc::new(Mutex::new(deck)) as crate::library::Stream));
+        let mut service = crate::library::Service::offline(&lib);
+        let out: Vec<f32> = (0..crate::audio::OUT_RATE * 10).flat_map(|_| service.frame()).collect();
+        let peak = out.iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.05, "peak {peak}");
+        if let Some(dir) = std::env::var_os("SSX3_RENDER").map(PathBuf::from) {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("music.wav"), crate::audio::tests::wav_stereo(&out)).unwrap();
+        }
+    }
 }

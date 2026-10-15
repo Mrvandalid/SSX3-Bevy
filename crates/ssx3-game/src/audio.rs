@@ -2180,17 +2180,18 @@ pub(crate) mod tests {
         assert_eq!(rendered, 9);
     }
 
-    /// 16-bit stereo at the output's rate.
-    fn wav_stereo(samples: &[f32]) -> Vec<u8> {
-        let data: Vec<u8> = samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+    /// 32-bit float stereo at the output's rate (the mix's samples as they
+    /// are, unclipped and unrounded, so renders compare exactly).
+    pub(crate) fn wav_stereo(samples: &[f32]) -> Vec<u8> {
+        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         let mut b = b"RIFF".to_vec();
         b.extend(((36 + data.len()) as u32).to_le_bytes());
         b.extend(b"WAVEfmt ");
         b.extend(16u32.to_le_bytes());
-        b.extend([1, 0, 2, 0]);
+        b.extend([3, 0, 2, 0]);
         b.extend(OUT_RATE.to_le_bytes());
-        b.extend((OUT_RATE * 4).to_le_bytes());
-        b.extend([4, 0, 16, 0]);
+        b.extend((OUT_RATE * 8).to_le_bytes());
+        b.extend([8, 0, 32, 0]);
         b.extend(b"data");
         b.extend((data.len() as u32).to_le_bytes());
         b.extend(data);
