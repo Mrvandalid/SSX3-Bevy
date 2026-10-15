@@ -42,6 +42,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `hi-fi-audio` | presentation | Every voice (the sound chip's, at its pitch) and every stream (the music, the speech, a movie's audio) resampled straight to the output's 48 kHz through a windowed-sinc filter instead of linear interpolation, the streams without the EE mix's 36 kHz step and its 16-bit raise; the mix in floating point to the end, a peak limiter in place of the hard clip ([below](#hi-fi-audio)). The samples, volumes, envelopes, pitches, effects and every voice's place in its sample at each pass are the game's. Option: quality (the filter's taps). | `ssx3_mods::hi_fi_audio`; `ssx3-game` `audio/library.rs`, `Service::frame` and `Service::pass` (`Library::set_fine`), `audio.rs`, `VoiceDecoder::frame`, and each stream's `EeStream::mix_fine` |
 | `clean-edges` | presentation | The GS's alpha test (trees, fences, crowds, railings, banners, the riders' hair) made per sample under MSAA, alpha to coverage ([below](#clean-edges)): the alpha sharpened around AREF into a one-pixel ramp whose value is the share of the pixel's samples that pass, so only those take the pixel's depth; the depth fog averaged over the samples. The cut-outs' edges anti-aliased instead of crawling; their colour and blend the game's. Option: MSAA 1×, 2×, 4×, 8×. | `ssx3_mods::clean_edges`; `ssx3-game` `render/gs_model.wgsl`, `render/gs_rider.wgsl` (`mods/looks.wgsl`, `edge_cover`), `render/fog.wgsl`, `render/present.rs` |
 | `sharp-shadows` | presentation | The riders' projected shadows filled into a texture 2× or 4× the game's 128 texels a side, then averaged over one game texel ([below](#sharp-shadows)): the game's shape and one-texel softness without its stairs. Option: the scale. | `ssx3_mods::sharp_shadows`; `ssx3_fx::shadow::Frame::fill_scaled`; `ssx3-game` `shadow.rs` |
+| `carve` | gameplay | The riding turn grips more straight down the fall line and for small leans ([below](#carve)): the board lines up with less lean, as into a rail. Every rider's turn (the AI's too), from the next race. Options: downhill grip, small lean bite. | `ssx3_mods::carve`, through `ModSet::tuning` (`Tuning::turn_grip_floor`, `turn_lean_bite`), used by `ride.rs`'s `setup` |
 
 ## Packs
 
@@ -67,7 +68,7 @@ Seams so far:
 
 | Seam | Where | Used by |
 |---|---|---|
-| The board's constants as the race is made | `ride.rs`, `setup`: `Race::new(…, args.mods.tuning(), …)` | `low-gravity` |
+| The board's constants as the race is made | `ride.rs`, `setup`: `Race::new(…, args.mods.tuning(&args.mod_options), …)`; the turn's grip, `ssx3_rider::board::turn_grip`, reads `Tuning::turn_grip_floor` (`None`: the surface's) and `turn_lean_bite` (0.9) | `low-gravity`, `carve` |
 | The race HUD's draw | `ui/hud.rs`, `draw` | `no-hud` |
 | The boot movies' skip | `frontend.rs`, `tick`: `Boot::skip_any`, read by `Boot::tick` | `skip-movies` |
 | The display's shape in the window | `render/screen.rs`, `update_screen`: `Display::filling` | `fill-window` |
@@ -116,6 +117,8 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `hi-fi-audio` | `taps` | 16, 32, 64: the filter's length in a source's samples (longer: flatter to the source's Nyquist and a deeper stopband, at more of the mixer's time) | 32 |
 | `clean-edges` | `msaa` | 1, 2, 4, 8 (samples a pixel; 1 is no MSAA, so nothing smoothed; held to what the GPU can draw) | 4 |
 | `sharp-shadows` | `scale` | 2, 4 (× the game's 128 texels a side) | 4 |
+| `carve` | `downhill_grip` | 0.1–1, by 0.05: the turn's grip straight down the fall line, in place of the surface's floor (0.1, the game's) | 0.6 |
+| `carve` | `small_lean` | 1–3×, by 0.25: × the same-way lean's 0.9, that grip held to 1 (1×, the game's) | 1.5 |
 
 Besides numbers (`OptionKind::Choice`, `OptionKind::Range`) an option may be a switch (`OptionKind::Switch`: 1 or 0, `true` or `false` in the file, on and off in the overlay) or a text (`OptionKind::Text { default }`, kept apart in `Options::text`, `Options::set_text`; the overlay shows it and leaves it to the file).
 
@@ -348,13 +351,23 @@ The images are gone (35–80 dB less), the music's top octave comes back by abou
 
 **Cost of both** (2026-10-15, RTX 5080, release, 2560 × 1440, Snow Jam `--ride 8 --auto --vsync off --frames 4000`, `SSX3_FPS`, median of the seconds' mean frame; the worst frame of each second in brackets): off 7.0–7.5 ms (9.3–10.4); `clean-edges` alone at 1× 8.2 (12.4), 2× 7.1 (10.3), 4× 6.8 (9.0), 8× 6.9 (9.4): within the noise at every level, the frame being the CPU's; `sharp-shadows` at 2× 7.4 (9.9), at 4× 8.3 (11.1): the fill at 16× the texels (on a thread a shadow) and the softening, about 1.3 ms of CPU at 4×, 0.35 at 2×, against 0.7 ms for the game's 128 texels; both at 4× 8.4 (11.0), both with 8× MSAA 8.3 (10.8). The atlas uploaded each frame: 1.5 MB at 4× (0.4 MB of RGBA before; 96 KB now with the mod off).
 
+## carve
+
+The riding state's turn ([physics.md](code/physics.md), step 9) turns the board toward its travel plus the lean's aim, by a grip q that grows across the fall line: the surface's floor (0.1 on every surface) running straight down it, 1 across it; or 0.9 × the lean when the lean turns the same way and that is more. Straight down the fall line, where most rails are met, a small correction barely turns the board (a 0.2 lean grips 0.18), so lining up takes a big lean and then overshoots.
+
+The mod raises the floor (`downhill_grip`, 0.6 by default) and multiplies the lean's 0.9 (`small_lean`, 1.5×: a 0.2 lean bites 0.27, a 0.75 lean the whole 1), that grip held to 1 as q is. Across the slope nothing changes (q is 1 there already), nor the turn's aim, its rate with speed, the one-turn-a-second cap or the ground spin's lack of grip.
+
+**How it feels.** Heading down the fall line the board follows the stick at once instead of drifting: small taps line it up with a rail or a gap, and at the default it holds a light lean about as firmly as the game holds a carve across the slope. A high floor (0.8–1) makes it twitchy at speed, every touch of the stick turning the board fully to its aim; `small_lean` alone (floor 0.1) keeps the game's loose straight line but answers a deliberate small lean. The AI rides the same turn and its lines were made for the game's grip, so expect its riders to weave a little more.
+
+**Off.** `Tuning::default()` keeps the surface's floor and the 0.9, and `turn_grip`'s arithmetic is the game's in its order (the cap at 1 can't be reached at 0.9); the traces and literals pass unchanged.
+
 ## Adding a mod
 
 1. Add it to `Mod` in `crates/ssx3-mods/src/lib.rs`: the variant, `ALL`, its `name`, `summary` and `kind`.
 2. Put its change where its kind says. Pure data (constants, rules tables) goes in `ssx3-mods`, with a test that it changes only what it says. Drawing, the camera, the HUD or sound go in `ssx3-game`, behind `mods::on`.
 3. Reuse a seam, or add one. A seam is a check at one place that leaves the faithful path untouched when the mod is off. Don't patch the game's code around a mod, and don't put a mod's logic inside the faithful functions: it would ride along with every audit of that code.
 4. Add it to the catalogue above, with its seam.
-5. Check that the guard still holds: `ModSet::default()` is faithful and its `tuning()` is `Tuning::default()` (`no_mod_is_the_game`), and the reference traces pass unchanged.
+5. Check that the guard still holds: `ModSet::default()` is faithful and its `tuning(…)` is `Tuning::default()` whatever the options (`no_mod_is_the_game`), and the reference traces pass unchanged.
 
 Rules:
 - A mod is never on by default, in a test other than its own, or in `ride-sim`, `ride-trace` and `tests/traces.rs`.

@@ -446,7 +446,7 @@ pub(crate) fn make_race(
     // The board's constants: the game's, unless a gameplay mod changes
     // them (`crate::mods`). Free ride has no countdown (state 3 goes on at
     // once).
-    let mut race = Race::new_players(world, course, args.mods.tuning(), players + ai, players, if seated.countdown { COUNTDOWN } else { 0.0 });
+    let mut race = Race::new_players(world, course, args.mods.tuning(&args.mod_options), players + ai, players, if seated.countdown { COUNTDOWN } else { 0.0 });
     // A trick event's or a challenge's time limit (`+0x78` while `+0x88`).
     race.time_limit = seated.trick.and_then(|t| t.event.timed.then_some(t.event.limit)).or_else(|| seated.challenge.and_then(|c| c.event.timed.then_some(c.event.limit as u32)));
     // The event's type (`0x535612`): a slope style's checkpoints add time.

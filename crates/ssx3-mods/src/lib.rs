@@ -14,6 +14,7 @@ use std::fmt;
 
 use ssx3_rider::board::Tuning;
 
+pub mod carve;
 pub mod clean_edges;
 pub mod far_detail;
 pub mod fine_terrain;
@@ -98,11 +99,15 @@ pub enum Mod {
     /// The riders' shadows filled into a larger texture, their shape and
     /// softness the game's, without the stairs.
     SharpShadows,
+    /// The riding turn's grip raised straight down the fall line and for
+    /// small leans, so the board lines up with less lean (rails); options:
+    /// the floor and the lean's multiplier.
+    Carve,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 14] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows];
+    pub const ALL: [Mod; 15] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -121,6 +126,7 @@ impl Mod {
             Mod::HiFiAudio => "hi-fi-audio",
             Mod::CleanEdges => "clean-edges",
             Mod::SharpShadows => "sharp-shadows",
+            Mod::Carve => "carve",
         }
     }
 
@@ -141,6 +147,7 @@ impl Mod {
             Mod::HiFiAudio => "the voices and streams resampled with a windowed-sinc filter straight to the output's rate, the mix in floating point to the end with a limiter: the game's sounds without the interpolation's aliasing and the 16-bit holds",
             Mod::CleanEdges => "the alpha test made per sample under MSAA (alpha to coverage): trees', fences' and crowds' cut-out edges anti-aliased instead of crawling; MSAA 1x-8x",
             Mod::SharpShadows => "the riders' shadows drawn into a texture 2x or 4x the game's, their shape and softness the game's, without the stairs",
+            Mod::Carve => "the turn grips more straight down the fall line and for small leans: easier to line up with rails",
         }
     }
 
@@ -162,6 +169,7 @@ impl Mod {
             Mod::HiFiAudio => Kind::Presentation,
             Mod::CleanEdges => Kind::Presentation,
             Mod::SharpShadows => Kind::Presentation,
+            Mod::Carve => Kind::Gameplay,
         }
     }
 
@@ -178,6 +186,7 @@ impl Mod {
             Mod::HiFiAudio => &hi_fi_audio::OPTIONS,
             Mod::CleanEdges => &clean_edges::OPTIONS,
             Mod::SharpShadows => &sharp_shadows::OPTIONS,
+            Mod::Carve => &carve::OPTIONS,
             _ => &[],
         }
     }
@@ -331,13 +340,16 @@ impl ModSet {
         self.0.iter().copied()
     }
 
-    /// The board's constants with the gameplay mods' changes: the game's
-    /// ([`Tuning::default`]) with none on.
-    pub fn tuning(&self) -> Tuning {
+    /// The board's constants with the gameplay mods' changes, at the run's
+    /// `options`: the game's ([`Tuning::default`]) with none on.
+    pub fn tuning(&self, options: &Options) -> Tuning {
         let mut t = Tuning::default();
         if self.on(Mod::LowGravity) {
             t.gravity_rise *= 0.5;
             t.gravity_fall *= 0.5;
+        }
+        if self.on(Mod::Carve) {
+            carve::apply(&mut t, options);
         }
         t
     }
@@ -410,7 +422,7 @@ mod tests {
     fn no_mod_is_the_game() {
         let none = ModSet::default();
         assert!(none.is_faithful() && none.iter().next().is_none());
-        assert_eq!(none.tuning(), Tuning::default());
+        assert_eq!(none.tuning(&Options::default()), Tuning::default());
         assert_eq!(ModSet::parse("").unwrap(), none);
         assert_eq!(none.to_string(), "none");
     }
@@ -438,14 +450,44 @@ mod tests {
 
     #[test]
     fn a_presentation_mod_leaves_the_constants_alone() {
-        assert_eq!(ModSet::parse("no-hud").unwrap().tuning(), Tuning::default());
+        assert_eq!(ModSet::parse("no-hud").unwrap().tuning(&Options::default()), Tuning::default());
         assert!(ModSet::parse("no-hud").unwrap().gameplay().next().is_none());
     }
 
     #[test]
     fn low_gravity_halves_only_the_gravity() {
-        let (t, d) = (ModSet::parse("low-gravity").unwrap().tuning(), Tuning::default());
+        let (t, d) = (ModSet::parse("low-gravity").unwrap().tuning(&Options::default()), Tuning::default());
         assert_eq!((t.gravity_rise, t.gravity_fall), (d.gravity_rise * 0.5, d.gravity_fall * 0.5));
         assert_eq!(Tuning { gravity_rise: d.gravity_rise, gravity_fall: d.gravity_fall, ..t }, d);
+    }
+
+    /// `carve`: off, the game's turn grip (straight down the fall line a
+    /// 0.2 lean gets 0.9 × 0.2); on, the downhill floor and the lean's bite
+    /// held to 1; only the turn's two fields change.
+    #[test]
+    fn carve_grips_downhill() {
+        use ssx3_rider::board::turn_grip;
+        let snow = [1.1, 0.1];
+        let d = Tuning::default();
+        let (t, opts) = (ModSet::parse("carve").unwrap().tuning(&Options::default()), Options::default());
+        assert_eq!(Tuning { turn_grip_floor: None, turn_lean_bite: d.turn_lean_bite, ..t.clone() }, d);
+        // Straight down (lined 1), fast, rate 1.
+        assert_eq!(turn_grip(&d, snow, 1000.0, 1.0, 0.2, 1.0), 0.9 * 0.2);
+        assert_eq!(turn_grip(&d, snow, 1000.0, 1.0, 0.0, 1.0), 0.1);
+        assert_eq!(turn_grip(&t, snow, 1000.0, 1.0, 0.0, 1.0), 0.6);
+        assert_eq!(turn_grip(&t, snow, 1000.0, 1.0, 0.2, 1.0), 0.6);
+        assert!((turn_grip(&t, snow, 1000.0, 1.0, 0.6, 1.0) - 0.81).abs() < 1e-6);
+        assert_eq!(turn_grip(&t, snow, 1000.0, 1.0, 0.9, 1.0), 1.0);
+        // Across the slope the grip is 1 either way.
+        assert_eq!(turn_grip(&d, snow, 1000.0, 0.0, 0.2, 1.0), 1.0);
+        assert_eq!(turn_grip(&t, snow, 1000.0, 0.0, 0.2, 1.0), 1.0);
+        // The options reach it.
+        let mut o = opts;
+        o.set(Mod::Carve, "downhill_grip", 0.3).unwrap();
+        o.set(Mod::Carve, "small_lean", 1.0).unwrap();
+        let t = ModSet::parse("carve").unwrap().tuning(&o);
+        assert_eq!((t.turn_grip_floor, t.turn_lean_bite), (Some(0.3), 0.9));
+        // And a carve off with options set is still the game's.
+        assert_eq!(ModSet::default().tuning(&o), d);
     }
 }

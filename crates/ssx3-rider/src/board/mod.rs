@@ -41,6 +41,7 @@ mod frame;
 mod grind;
 mod ground;
 mod states;
+pub use states::turn_grip;
 mod tumble;
 pub use fields::*;
 pub use flight::Predictor;
@@ -81,6 +82,12 @@ pub struct Tuning {
     /// The rider's body for walls: a sphere this big, centred this high above the board (cm).
     pub body_radius: f32,
     pub body_height: f32,
+    /// The riding state's turn grip (`0x13E2B4`): its floor in place of the
+    /// surface's (`Surface::grip[1]`); `None`, the game's, keeps the surface's.
+    pub turn_grip_floor: Option<f32>,
+    /// The same-way lean's grip, × the lean (the game's 0.9). Above 0.9 (a
+    /// mod's) it is held to 1, as the grip is.
+    pub turn_lean_bite: f32,
 }
 
 impl Default for Tuning {
@@ -99,6 +106,9 @@ impl Default for Tuning {
             land_min_nz: 0.35,
             body_radius: 35.0,
             body_height: 90.0,
+            // The turn's grip as the code has it.
+            turn_grip_floor: None,
+            turn_lean_bite: 0.9,
             // Rails: guesses.
         }
     }

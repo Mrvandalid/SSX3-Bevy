@@ -1270,10 +1270,8 @@ impl Board {
                 let e = if 0.001 < len { cross3(n, scale3(across, crate::fpu::vrecip(len))) } else { self.heading };
                 let rate = mul(mul(mul(su.grip_growth, mul(speed, 0.000_001)), speed), dt).min(1.0);
                 let lined = fdiv(dot3(v, e).abs(), speed);
-                let q = mul(mul(fdiv(speed, 555.555_54).min(1.0), fsub(0.5, lined)), fadd(su.grip[0], su.grip[0])).max(0.0);
-                let q = fadd(su.grip[1], q).min(1.0);
                 let side = if yaw <= 0.0 { -l } else { l };
-                let grip = if q <= mul(side, 0.9) { mul(mul(rate, 0.9), side) } else { mul(rate, q) };
+                let grip = turn_grip(t, su.grip, speed, lined, side, rate);
                 // No grip during a ground spin.
                 let grip = if self.ground_spin != 0.0 { 0.0 } else { grip };
                 let (turn, most) = (mul(yaw, grip), mul(dt, 6.283_186));
@@ -1819,5 +1817,25 @@ impl Board {
     pub fn flourish_by(&mut self) {
         let lean = if self.stance() { -self.smooth.lean.anim } else { self.smooth.lean.anim };
         self.anim.flourish = Some((if lean < 0.0 { 0x10 } else { 0x11 }, 0.0));
+    }
+}
+
+/// The riding turn's grip (`0x13E2B4`–`0x13E4E8`, step 9 of
+/// `docs/code/physics.md`): `rate` (the growth with speed) × q, where
+/// q = min(1, floor + max(0, min(1, speed / 555.56) × (0.5 − `lined`) × 2·gain))
+/// grows from the floor straight down the fall line (`lined` = 1) to 1 across
+/// it, or × 0.9·`side` when the lean turns the same way (`side`, the lean
+/// signed by the turn) and that is more. `grip` is the surface's (gain,
+/// floor). The floor and the 0.9 come through `t` (the game's by default;
+/// the `carve` mod sets them), the lean's grip held to 1 above 0.9.
+pub fn turn_grip(t: &Tuning, grip: [f32; 2], speed: f32, lined: f32, side: f32, rate: f32) -> f32 {
+    use crate::fpu::{fadd, fdiv, fsub, mul};
+    let q = mul(mul(fdiv(speed, 555.555_54).min(1.0), fsub(0.5, lined)), fadd(grip[0], grip[0])).max(0.0);
+    let q = fadd(t.turn_grip_floor.unwrap_or(grip[1]), q).min(1.0);
+    let bite = mul(side, t.turn_lean_bite);
+    if q <= bite {
+        if 1.0 < bite { rate } else { mul(mul(rate, t.turn_lean_bite), side) }
+    } else {
+        mul(rate, q)
     }
 }
