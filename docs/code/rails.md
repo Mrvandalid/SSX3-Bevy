@@ -1,6 +1,6 @@
 # Rails
 
-Catching a rail, the grind state (7) and the rail step (physics mode 4). Ported in `crates/ssx3-rider/src/board.rs` (the catch and the step) and `ssx3_race::race` (the AI's controls).
+Catching a rail, the grind state (7) and the rail step (physics mode 4). Ported in `crates/ssx3-rider/src/board/grind.rs` (the catch and the step) and `ssx3_race::race` (the AI's controls).
 
 ## The catch (`rider_catch_rail`, `0x106848`)
 
