@@ -1,6 +1,6 @@
 # Trick events (slope style, big air, half pipe)
 
-What differs from a race when the event is a trick event, read 2026-10-11 (PAL 1.0). The flow's states are [gameflow.md](gameflow.md)'s; the back end's tables are [backend.md](backend.md)'s; the overlays [ui.md](ui.md)'s. Ported end to end (`ssx3_ride::event`): slope style (`ssx3-game --event ASS1`, its AI rider on the course), big air (`ABA1`) and half pipe (`BHP1`); what stays is in [deviations](../deviations.md), *The back end, open points*.
+What differs from a race when the event is a trick event, read 2026-10-11 (PAL 1.0). The flow's states are [gameflow.md](gameflow.md)'s; the back end's tables are [backend.md](backend.md)'s; the overlays [ui.md](ui.md)'s. Ported end to end (`ssx3_race::event`): slope style (`ssx3-game --event ASS1`, its AI rider on the course), big air (`ABA1`) and half pipe (`BHP1`); what stays is in [deviations](../deviations.md), *The back end, open points*.
 
 ## The set-up (handler 0, `gmhandler_trick_setup`, `0x238CF8`)
 

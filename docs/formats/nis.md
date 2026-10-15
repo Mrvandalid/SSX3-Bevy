@@ -15,7 +15,7 @@ The cinematics' files: which exist, when each loads, how one is chosen per situa
 
 ## The scripts (`scrNNNNNNNN.isb`)
 
-Read by the sequences (`seq_init` `0x2742E8`, `seqobj_init` `0x2736E0`, `seqobj_begin` `0x2737D0`, the track kinds' openers; [docs/code/nis.md](../code/nis.md)); parsed by `ssx3_formats::nis::parse_script`, which every one of the 167 parses (`crates/ssx3-ride/tests/retail_nis.rs`). Little-endian; times are frames (game ticks).
+Read by the sequences (`seq_init` `0x2742E8`, `seqobj_init` `0x2736E0`, `seqobj_begin` `0x2737D0`, the track kinds' openers; [docs/code/nis.md](../code/nis.md)); parsed by `ssx3_formats::nis::parse_script`, which every one of the 167 parses (`crates/ssx3-race/tests/retail_nis.rs`). Little-endian; times are frames (game ticks).
 
 **The header**: u8 1, u8 **the object count**, u16 the header's size (0x2C on the disc; above 12 an extension follows at `+0x0C`, `0x274960`), u32 a hash, u32 the file's size. **The extension** (0x20 bytes): `+0x00` u8 0 when the script's places and handlers are the race event's location's (`0x27BD98`'s byte; else the engine's own table), `+0x08` **the start transition** (u8 the wipe's kind: 0 and 8 none, 1 a plain colour, 2–6 wipes, 7 another; u8 its colour, 0 black, 1 white; i16 fade in, i16 hold, i16 fade out, frames; `nis_player_start` `0x2760B0`), `+0x10` the end transition (the same; a movie entry's, `0x2776A8`), `+0x18` u32 the script's index in `scmaster.dat`, `+0x1C` the anim bank's id once loaded (written at run time).
 

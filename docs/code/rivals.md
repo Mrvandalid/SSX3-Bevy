@@ -1,6 +1,6 @@
 # Riders against riders
 
-Bumps between riders, punches and blocks, the knocks they give, the wobble or crash that follows, and the AI's rivals: whom it chases, when it punches or blocks, and when it resets itself. Ported in `crates/ssx3-ride/src/rivals.rs` and `ssx3_ride::ai`.
+Bumps between riders, punches and blocks, the knocks they give, the wobble or crash that follows, and the AI's rivals: whom it chases, when it punches or blocks, and when it resets itself. Ported in `crates/ssx3-rider/src/rivals.rs` and `ssx3_race::ai`.
 
 ## The other riders (`Rider+0x00`, 0x24 bytes each)
 
