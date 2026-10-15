@@ -978,12 +978,12 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> 
     let Some(spot) = spot else {
         ride.race.paths_load(course);
         if let Some(p) = ride.pilot.as_mut() {
-            *p = p.paths_started(&ride.race.course.ai, &ride.race.racers[0].board);
+            *p = p.paths_started(&ride.race.course.ai, &ride.race.racers[0].board, ride.race.course.start_path(0));
         }
         if let Some(s) = ride.second.as_deref_mut()
             && let (Some(p), Some(r)) = (s.pilot.as_mut(), ride.race.racers.get(1))
         {
-            *p = p.paths_started(&ride.race.course.ai, &r.board);
+            *p = p.paths_started(&ride.race.course.ai, &r.board, ride.race.course.start_path(1));
         }
         return true;
     };

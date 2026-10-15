@@ -34,7 +34,9 @@ pub struct Marker {
     pub position: Vec3,
     /// A unit direction: the way a start slot faces, or the race's direction at a checkpoint.
     pub direction: Vec3,
-    /// For start slots, the grid order (a permutation of 0..6); for checkpoints, not understood.
+    /// The AI path (index into [`Paths::ai`]) the marker sets out on: a start
+    /// slot's rider starts on it (`pathman_read_starts` `0x26B5A8` keeps it
+    /// at the record's `+0x24`, `rider_paths_start` `0x112180` reads it).
     pub order: u32,
     /// The race-line piece (index into [`Paths::track`]) the marker lies on.
     pub piece: u32,

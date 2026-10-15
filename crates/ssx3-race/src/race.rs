@@ -556,13 +556,16 @@ impl Racer {
         (board.ground_mode.left_ground, board.ground_mode.touched, board.boosts.cap) = (like.ground_mode.left_ground, like.ground_mode.touched, like.boosts.cap);
         // Its index in the race's list (`Rider+0x86C`): the players first.
         board.index = k as u32;
+        // The AI path is the start record's (`rider_paths_start`), for the
+        // players' tracking too.
+        let path = course.start_path(k);
         let control = match control {
-            Some(Control::Ai(brain)) => Control::Ai(Box::new(brain.restarted(&course.ai, &board))),
+            Some(Control::Ai(brain)) => Control::Ai(Box::new(brain.restarted(&course.ai, &board, path))),
             Some(Control::Player) => Control::Player,
             None if board.human => Control::Player,
-            None => Control::Ai(Box::new(Brain::new(&course.ai, &board, k as u32))),
+            None => Control::Ai(Box::new(Brain::at_start(&course.ai, &board, k as u32, path))),
         };
-        let track = matches!(control, Control::Player).then(|| Box::new(Brain::new(&course.ai, &board, 0)));
+        let track = matches!(control, Control::Player).then(|| Box::new(Brain::at_start(&course.ai, &board, 0, path)));
         let piece = course.start_pieces.get(k).or(course.start_pieces.first()).copied().unwrap_or(0);
         let tracking = crate::track::Tracking::start(&course.pieces, piece, board.pos);
         let length = tracking.left;
@@ -881,11 +884,12 @@ impl Race {
             let k = r.board.index as usize;
             let piece = course.start_pieces.get(k).or(course.start_pieces.first()).copied().unwrap_or(0);
             r.tracking = crate::track::Tracking::start(&course.pieces, piece, r.board.pos);
+            let path = course.start_path(k);
             if let Control::Ai(b) = &mut r.control {
-                **b = b.paths_started(&course.ai, &r.board);
+                **b = b.paths_started(&course.ai, &r.board, path);
             }
             if let Some(t) = r.track.as_mut() {
-                **t = t.paths_started(&course.ai, &r.board);
+                **t = t.paths_started(&course.ai, &r.board, path);
             }
         }
     }

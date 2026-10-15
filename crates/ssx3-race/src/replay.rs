@@ -961,9 +961,11 @@ impl Replay {
             r.board.index = o.index;
             take_meter(r, &o.seen.hidden);
             r.glance.timer = o.glance.unwrap_or(0.0);
-            // The brain picks its path from where the rider now is, its grid
-            // slot the race's index.
-            r.control = crate::race::Control::Ai(Box::new(crate::ai::Brain::new(&race.course.ai, &r.board, o.index)));
+            // Its grid slot the race's index. At the gate its path is its
+            // start record's (`rider_paths_start`); seated later, the brain
+            // picks one from where the rider now is.
+            let path = (o.seen.state == 6).then(|| race.course.start_path(o.index as usize)).flatten();
+            r.control = crate::race::Control::Ai(Box::new(crate::ai::Brain::at_start(&race.course.ai, &r.board, o.index, path)));
             // Its AI's own fields as the game had them (kept from the last race).
             if let (Some(g), crate::race::Control::Ai(brain)) = (o.ai, &mut r.control) {
                 brain.take_recorded(&g);

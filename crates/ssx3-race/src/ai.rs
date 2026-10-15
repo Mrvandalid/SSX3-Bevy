@@ -577,8 +577,20 @@ impl Brain {
         }
     }
 
-    /// An AI starting at `board`, on the best path for where it's heading.
+    /// An AI at `board`, on the best path for where it's heading
+    /// ([`Brain::choose`]): a controller placed away from a start record
+    /// (the port's autopilot, `ride-sim`'s, a replay seated mid-race).
     pub fn new(paths: &[AiPath], board: &Board, seed: u32) -> Self {
+        Brain::at_start(paths, board, seed, None)
+    }
+
+    /// An AI starting at `board` on `path`, its start record's AI path
+    /// (`rider_paths_start`, `0x112180`: `+0xAB8` the record's `+0x24`,
+    /// projected flat from the rider's place with the cache cleared, the
+    /// distance along `+0x4C4` and `+0x4C0`, the target 796 cm on; no
+    /// choice). Without one (a course with no start records), the path is
+    /// chosen as [`Brain::new`] chooses it.
+    pub fn at_start(paths: &[AiPath], board: &Board, seed: u32, path: Option<usize>) -> Self {
         let mut b = Brain {
             path: 0,
             slot: seed,
@@ -625,7 +637,14 @@ impl Brain {
             off_count: 0,
             reset_asked: false,
         };
-        b.choose(paths, board.pos, board.vel, None, None);
+        match path.filter(|&p| p < paths.len()) {
+            Some(p) => {
+                (b.path, b.placed, b.cache) = (p, true, None);
+                b.project(paths, board.pos);
+                b.s_prev = b.s;
+            }
+            None => b.choose(paths, board.pos, board.vel, None, None),
+        }
         b
     }
 
@@ -633,7 +652,7 @@ impl Brain {
     /// rider's path fields set from there as at the set-up
     /// (`rider_paths_start`, `0x112180`: the path, its cache, the distance
     /// along and to the finish, the nearest point and the target; the path
-    /// chosen as [`Brain::new`] chooses it), and the last punch's tick
+    /// the start record's, `path`: [`Brain::at_start`]), and the last punch's tick
     /// cleared (`Rider+0xF4`). The controller keeps the rest: `ai_reset`
     /// (`0x108E88`) runs only as the machine is made, so the desired speed,
     /// the skills, the air's grab, plan and flags, the prepared rotation,
@@ -641,8 +660,8 @@ impl Brain {
     /// of each grab, the block and the strategy (`+0xDF0`–`+0xF38`) stay as
     /// the last race left them, and so does the far-landing count
     /// (`Rider+0x484`), which the restart doesn't clear.
-    pub fn restarted(&self, paths: &[AiPath], board: &Board) -> Brain {
-        let fresh = Brain::new(paths, board, self.slot);
+    pub fn restarted(&self, paths: &[AiPath], board: &Board, path: Option<usize>) -> Brain {
+        let fresh = Brain::at_start(paths, board, self.slot, path);
         Brain {
             path: fresh.path,
             placed: fresh.placed,
@@ -665,8 +684,8 @@ impl Brain {
     /// `0x12A340` as the race's path block loads again: an event change):
     /// the path fields set from where the rider is, as [`Brain::restarted`]
     /// sets them, without `rider_restart`'s own clearing of the last punch.
-    pub fn paths_started(&self, paths: &[AiPath], board: &Board) -> Brain {
-        Brain { last_punch: self.last_punch, ..self.restarted(paths, board) }
+    pub fn paths_started(&self, paths: &[AiPath], board: &Board, path: Option<usize>) -> Brain {
+        Brain { last_punch: self.last_punch, ..self.restarted(paths, board, path) }
     }
 
     /// Put back on the course on `path` at distance `s` (the reset's,
@@ -1510,6 +1529,22 @@ impl Brain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `rider_paths_start` puts the rider on its start record's path, not
+    /// the one a choice would take from its place.
+    #[test]
+    fn the_start_is_on_the_records_path() {
+        let board = Board::fresh(Vec3::new(0.0, 300.0, 0.0), Vec3::X);
+        let near = AiPath::of_line(Line::new(vec![Vec3::new(0.0, 300.0, 0.0), Vec3::new(10000.0, 300.0, 0.0)]));
+        let far = AiPath::of_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]));
+        let paths = vec![near, far];
+        assert_eq!(Brain::new(&paths, &board, 0).path, 0);
+        let b = Brain::at_start(&paths, &board, 0, Some(1));
+        assert_eq!((b.path, b.s, b.s_prev, b.lateral), (1, 0.0, 0.0, 300.0));
+        assert_eq!(b.target, Vec3::X * AHEAD);
+        // No record: chosen.
+        assert_eq!(Brain::at_start(&paths, &board, 0, None).path, 0);
+    }
 
     #[test]
     fn released_crouch_keeps_jump_strategy_through_landing() {
