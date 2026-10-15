@@ -238,6 +238,9 @@ Rules:
 
 ## Ideas, not yet made
 
+The improvements today's hardware allows (smoother motion, sharper textures, cleaner edges, better audio …) are listed in [improvements.md](improvements.md), the straight ones being made in rounds, the rest waiting for a decision.
+
+
 - **The constants from a file.** A gameplay mod reading a `Tuning` (and `TrickTuning`) from a file, for physics experiments without a rebuild.
 - **Hooks in the race.** Some gameplay mods will need logic, not constants: a few named hooks in `ssx3-ride` (a rules struct whose default is the game's), added when such a mod needs one.
 - **More options.** An option of another kind (a colour) when a mod needs one; a text edited in the overlay; a `--mod-option` flag if tool runs need options without a settings file.
