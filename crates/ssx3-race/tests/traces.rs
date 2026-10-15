@@ -33,7 +33,7 @@ use ssx3_race::save_state::SaveState;
 /// back country (location 6, the course `ABC1`, event 14) in free ride,
 /// solo; and the Intimidator race on Peak 2 (location 32, `DRA4`, event 3)
 /// against five AI riders; and that race again in Quick Play from a save
-/// state PCSX2 can replay its inputs from (`reference/recordings/det-f.csv`,
+/// state PCSX2 can replay its inputs from (`reference/recordings/det-g.csv`,
 /// ticks 0–7188, the whole race, its state read by the probe). The career and set-up a
 /// trace was ridden on come from its save state beside it
 /// (`<trace>.state.toml`; the first two World Circuit traces' written by
@@ -66,7 +66,7 @@ const TRACES: [Trace; 14] = [
     new("metrocity-allegra-2-race.csv", 16, "allegra", &[]),
     new("peak1-race-a.csv", 6, "zoe", &[]),
     new("intimidator-zoe-race.csv", 32, "zoe", &[]),
-    new("det-f.csv", 32, "zoe", &[]),
+    new("det-g.csv", 32, "zoe", &[]),
 ];
 
 /// A trace's save state: the one beside it, else the repository's copy
