@@ -25,8 +25,6 @@
 //! tick places), the scripts' flag grids and crowds' flipbooks (meshes and
 //! materials, stepped a tick at a time), a camera's field of view.
 
-use std::collections::HashMap;
-
 use bevy::prelude::*;
 
 use crate::Args;
@@ -64,7 +62,9 @@ const MAX_TICKS: u64 = 3;
 /// space: 240 m/s) has cut.
 const CAMERA_CUT: f32 = 400.0;
 
-/// One entity's last two tick transforms, and the blend drawn this frame.
+/// One entity's last two tick transforms, and the blend drawn this frame:
+/// put on an entity the first time its transform changes after its spawn.
+#[derive(Component)]
 struct Track {
     prev: Transform,
     cur: Transform,
@@ -75,12 +75,11 @@ struct Track {
     drawn: Option<Transform>,
 }
 
-/// The entities tracked, and the tick count at the last frame.
+/// The tick count at the last frame, and the entities drawn blended.
 #[derive(Resource, Default)]
 struct Smoothed {
-    tracks: HashMap<Entity, Track>,
     tick: u64,
-    frames: u32,
+    drawn: Vec<Entity>,
     /// [`restore`]'s time this frame (µs), for `SSX3_SMOOTH_LOG`.
     restored_us: u128,
 }
@@ -114,16 +113,16 @@ static CUTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0)
 /// The logic's transforms back before the frame's ticks and `Update` run,
 /// and the drawn global transforms of each and its descendants with them
 /// (`G · drawn⁻¹ · cur`, the descendants by the same change).
-fn restore(mut smoothed: ResMut<Smoothed>, args: Res<Args>, mut transforms: Query<(&mut Transform, &mut GlobalTransform)>, children: Query<&Children>, mut below: Local<Vec<Entity>>) {
-    let on = crate::mods::on(&args, Mod::SmoothMotion);
-    if !on && smoothed.tracks.is_empty() {
+fn restore(mut smoothed: ResMut<Smoothed>, mut transforms: Query<(&mut Transform, &mut GlobalTransform)>, mut tracks: Query<&mut Track>, children: Query<&Children>, mut below: Local<Vec<Entity>>) {
+    if smoothed.drawn.is_empty() {
         return;
     }
     let started = std::time::Instant::now();
-    smoothed.tracks.retain(|&e, track| {
-        let Some(drawn) = track.drawn.take() else { return true };
+    for e in std::mem::take(&mut smoothed.drawn) {
+        let Ok(mut track) = tracks.get_mut(e) else { continue };
+        let Some(drawn) = track.drawn.take() else { continue };
         let change = {
-            let Ok((mut t, mut g)) = transforms.get_mut(e) else { return false };
+            let Ok((mut t, mut g)) = transforms.get_mut(e) else { continue };
             *t = track.cur;
             let old = g.affine();
             let new = old * drawn.compute_affine().inverse() * track.cur.compute_affine();
@@ -137,12 +136,8 @@ fn restore(mut smoothed: ResMut<Smoothed>, args: Res<Args>, mut transforms: Quer
                 *g = GlobalTransform::from(change * g.affine());
             }
         }
-        true
-    });
-    smoothed.restored_us = started.elapsed().as_micros();
-    if !on {
-        smoothed.tracks.clear();
     }
+    smoothed.restored_us = started.elapsed().as_micros();
 }
 
 /// Whether the mod blends this entity now: every script model; a rider or
@@ -168,12 +163,13 @@ fn mix(a: Transform, b: Transform, f: f32) -> Transform {
 /// last two written to what's drawn.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn blend(
+    mut commands: Commands,
     mut smoothed: ResMut<Smoothed>,
     args: Res<Args>,
     ticks: Res<Ticks>,
     fixed: Res<Time<Fixed>>,
     ride: Option<Res<crate::ride::Ride>>,
-    mut tracked: Query<(Entity, &mut Transform, Option<&crate::ride::RacerIndex>, Option<&crate::ride::BoardVisual>), Tracked>,
+    mut tracked: Query<(Entity, &mut Transform, Option<&mut Track>, Option<&crate::ride::RacerIndex>, Option<&crate::ride::BoardVisual>), Tracked>,
     mut log: Local<Option<bool>>,
     mut sample: Local<Option<Entity>>,
 ) {
@@ -187,16 +183,23 @@ fn blend(
     s.tick = ticks.0;
     let alpha = fixed.overstep_fraction();
     let ride = ride.as_deref();
-    let mut blended = 0;
+    let (mut blended, mut riders) = (0, 0);
     let mut fastest = (None, 0.0);
-    for (e, mut t, racer, board) in &mut tracked {
-        // Untouched since the last frame and not blended: as it was.
-        if !t.is_changed() && !s.tracks.get(&e).is_some_and(|k| k.prev != k.cur) {
-            continue;
-        }
+    for (e, mut t, track, racer, board) in &mut tracked {
+        let changed = t.is_changed() && !t.is_added();
         let now = *t;
         let ok = eligible(ride, racer, board);
-        let track = s.tracks.entry(e).or_insert(Track { prev: now, cur: now, prev_eligible: false, eligible: ok, drawn: None });
+        let Some(mut track) = track else {
+            // Tracked from its first move.
+            if changed {
+                commands.entity(e).insert(Track { prev: now, cur: now, prev_eligible: false, eligible: ok, drawn: None });
+            }
+            continue;
+        };
+        // Untouched since the last frame and still: as it was.
+        if !changed && track.prev == track.cur {
+            continue;
+        }
         if stepped > 0 {
             // After more than one tick, the one before the last taken as
             // on the line from the last frame's (the ticks between unseen).
@@ -208,6 +211,7 @@ fn blend(
         } else if now != track.cur {
             // Moved with no tick between: a placing of its own, not motion.
             *track = Track { prev: now, cur: now, prev_eligible: false, eligible: ok, drawn: None };
+            continue;
         }
         if !track.prev_eligible || !track.eligible {
             continue;
@@ -222,7 +226,9 @@ fn blend(
         let drawn = mix(a, b, alpha);
         *t = drawn;
         track.drawn = Some(drawn);
+        s.drawn.push(e);
         blended += 1;
+        riders += usize::from(racer.is_some() || board.is_some());
         if log && moved > fastest.1 {
             fastest = (Some(e), moved);
         }
@@ -232,11 +238,6 @@ fn blend(
             *sample = fastest.0;
         }
         let at = sample.and_then(|e| tracked.get(e).ok()).map(|(_, t, ..)| t.translation);
-        info!("smooth: ticks +{stepped} alpha {alpha:.3} blended {blended} sample {at:?} blend {} us restore {} us camera cuts {}", started.elapsed().as_micros(), s.restored_us, CUTS.load(std::sync::atomic::Ordering::Relaxed));
-    }
-    // Despawned entities' tracks, now and then.
-    s.frames += 1;
-    if s.frames.is_multiple_of(600) {
-        s.tracks.retain(|&e, _| tracked.contains(e));
+        info!("smooth: ticks +{stepped} alpha {alpha:.3} blended {blended} (riders, boards {riders}) sample {at:?} blend {} us restore {} us camera cuts {}", started.elapsed().as_micros(), s.restored_us, CUTS.load(std::sync::atomic::Ordering::Relaxed));
     }
 }
