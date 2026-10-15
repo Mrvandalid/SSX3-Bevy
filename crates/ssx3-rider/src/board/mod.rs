@@ -536,7 +536,7 @@ impl Board {
         let mut hits = Vec::new();
         world.raycast_all_surface(point - Vec3::Z * BELOW, Vec3::Z, LEN, &mut hits);
         // One a patch (`world_query_pick`, no cache).
-        world.one_hit_a_patch(&mut hits);
+        world.one_hit_a_patch(&mut hits, point - Vec3::Z * BELOW, point + Vec3::Z * 200.0);
         let off = |h: &Hit| (h.t / LEN - 0.979_166_7).abs();
         // At equal distance an instance's hit beats the terrain's.
         let hit = hits.iter().min_by(|a, b| off(a).total_cmp(&off(b)).then_with(|| world.source(b.tri).is_some().cmp(&world.source(a.tri).is_some())));

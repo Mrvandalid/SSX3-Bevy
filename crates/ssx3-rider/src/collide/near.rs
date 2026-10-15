@@ -537,10 +537,14 @@ impl CollisionWorld {
     /// `world_query_patch` `0x335428` with no cache: `rider_place`, the
     /// landing predictor) held to one a patch, as `patch_segment_hit`
     /// gives them: of each patch's triangles met, the first in grid order;
-    /// triangles whose normal is under 0.1 long passed over. Hits on
+    /// triangles whose normal is under 0.1 long passed over. Only a patch
+    /// `world_query_patch` takes gives one: its flags with 0x01 and 0x40
+    /// (its location activated, not merely in memory) and its box crossing
+    /// the query's `lo`–`hi` (the segment's own bounds) strictly. Hits on
     /// anything else stay. `hits` must hold every triangle the query
     /// takes (a one-sided query's skipped ones already out).
-    pub fn one_hit_a_patch(&self, hits: &mut Vec<Hit>) {
+    pub fn one_hit_a_patch(&self, hits: &mut Vec<Hit>, lo: Vec3, hi: Vec3) {
+        hits.retain(|h| self.patch_index(h.tri).is_none_or(|k| self.patch_taken(k, lo, hi)));
         let mut first: HashMap<u32, u32> = HashMap::new();
         for h in hits.iter() {
             if let Some(k) = self.patch_index(h.tri)

@@ -450,8 +450,9 @@ impl Board {
     }
 
     /// The tumble's body on the ground (`tumble_ground_post`, `0x138640`):
-    /// the sphere tree against the world, floors within 0.8 of the ground's
-    /// normal left out, the deepest hit; a hit pointing into the ground is
+    /// the sphere tree against the near set, floors within 0.8 of the
+    /// ground's normal left out, the patches' coarse grid and the
+    /// shallowest hit for every rider; a hit pointing into the ground is
     /// taken square to it (straight down, nothing); out by 1.1 × the depth,
     /// and coming in (or still) the velocity gains n × (the speed in +
     /// clamp(half of it, 27.8, 555.6)). Below 50 cm/s the velocity stops,
@@ -459,7 +460,9 @@ impl Board {
     /// `rider_instance_contact`, `rider_contact`: [`Board::post_step`]).
     pub(super) fn tumble_ground_post(&mut self, world: &CollisionWorld, t: &Tuning) {
         let (spheres, bound) = crate::object::spheres(self, t);
-        if let Some(c) = world.near_body_contact(&self.contacts.near, &mut self.contacts.body_cache, &spheres, bound, self.normal, true) {
+        // Its query is made with 1 (`li a2, 1` at `0x138644`), whoever
+        // rides: the human flag clear, as the AI riders' body queries.
+        if let Some(c) = world.near_body_contact(&self.contacts.near, &mut self.contacts.body_cache, &spheres, bound, self.normal, false) {
             let g = self.normal;
             let along = c.normal.dot(g);
             if along > -0.9999 {

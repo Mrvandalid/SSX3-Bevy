@@ -146,19 +146,18 @@ impl Predictor {
         if len <= 0.0 {
             return;
         }
-        // The query is one-sided (`0x32DBC8` with 1; `patch_segment_hit`
-        // skips a triangle facing the stretch's way past 0.8): a surface the
-        // flight would leave through nearly head-on isn't met. Of the rest
-        // the query keeps the one whose fraction is nearest 1 (`0x335840`),
-        // on a tie an instance's, then the lower id; by its own facing
-        // (`Hit::outward`) it is a landing if the flight meets its front. (Taking the normal on
-        // whichever side the ray met it once turned a rider skimming a steep
-        // slope upside down toward a far surface's back, so that it never
-        // touched down and fell through.) Searching again, the query meets
-        // instances only, tagged parts and untagged (`0x337388`), never the
-        // terrain.
+        // The query is two-sided: `0x32DBC8` clears its `+0x08`, so
+        // `patch_segment_hit` and `mesh_query` skip no triangle by its
+        // facing (the 1 it is passed is its `+0x00`, the fine grid). Of
+        // the hits the query keeps the one whose fraction is nearest 1
+        // (`0x335840`, `world_query_pick`), on a tie an instance's, then
+        // the lower id; by its own facing (`Hit::outward`) it is a landing
+        // if the flight meets its front, else the search goes on (det-g's
+        // rider 2 at 5786, through the back of a patch before the fronts
+        // below it; `docs/traces.md`). Searching again, the query meets
+        // instances only, tagged parts and untagged (`0x337388`), never
+        // the terrain.
         let mut hits = Vec::new();
-        let way = (self.pos - start).normalize_or_zero();
         let again = self.status == 2;
         if again {
             world.raycast_all_instances(from, (to - from) / len, len, &mut hits);
@@ -166,7 +165,7 @@ impl Predictor {
             world.raycast_all(from, (to - from) / len, len, &mut hits);
         }
         // A patch gives the query one hit, the first of its triangles met
-        // in grid order once the skipped ones are out (`world_query_pick`
+        // in grid order (`world_query_pick`
         // with no cache, `patch_segment_hit`), each triangle as
         // `segquery_triangle` meets it (`0x32DF98`): the fraction, point
         // and stored normal in the game's arithmetic, and its own inside
@@ -179,9 +178,8 @@ impl Predictor {
                 None => {}
             }
         }
-        met.retain(|(_, h)| way.dot(h.outward) <= 0.8);
         let mut kept: Vec<Hit> = met.iter().map(|(_, h)| *h).collect();
-        world.one_hit_a_patch(&mut kept);
+        world.one_hit_a_patch(&mut kept, from.min(to), from.max(to));
         met.retain(|(_, h)| kept.iter().any(|k| k.tri == h.tri && k.copy == h.copy));
         // `world_query_pick` (`0x336318`): the fraction nearest the
         // query's value, 1.
