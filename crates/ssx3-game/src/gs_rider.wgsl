@@ -8,7 +8,8 @@
 
 #import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
 #import bevy_pbr::mesh_view_bindings::view
-#import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler}
+#import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler, edges_on}
+#import ssx3::looks::edge_cover
 #ifdef SKINNED
 #import bevy_pbr::skinning
 #endif
@@ -116,19 +117,47 @@ fn vertex(vertex: Vertex) -> RiderVertexOutput {
     return out;
 }
 
+// The `clean-edges` mod's samples of the pixel written (all of them
+// without it): `shade` sets it, `fragment` hands it on with the view's
+// samples (`SAMPLES`, `gs.rs`).
+var<private> cover: u32 = 0xFFFFFFFFu;
+
+#ifdef SAMPLES
+struct Covered {
+    @location(0) colour: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+
+@fragment
+fn fragment(in: RiderVertexOutput) -> Covered {
+    let colour = shade(in);
+    return Covered(colour, cover);
+}
+#else
 @fragment
 fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+#endif
+
+fn shade(in: RiderVertexOutput) -> vec4<f32> {
     if in.outside > 0.0 {
         discard;
     }
-    var t = round(textureSample(base_texture, base_sampler, in.uv) * 255.0);
+    // The texel unrounded (`clean-edges` takes its alpha), then the GS's.
+    var texel = textureSample(base_texture, base_sampler, in.uv) * 255.0;
     let duv = vec4<f32>(dpdx(in.uv), dpdy(in.uv));
     if sharp_on() {
         // The `sharp-textures` mod's seam: anisotropic, with its bias
         // (looks.wgsl); the hardware's level either way.
         let g = sharp(duv.xy, duv.zw, vec2<f32>(textureDimensions(base_texture)));
-        t = round(textureSampleGrad(base_texture, sharp_sampler, in.uv, g.dx, g.dy) * 255.0);
+        texel = textureSampleGrad(base_texture, sharp_sampler, in.uv, g.dx, g.dy) * 255.0;
     }
+    let t = round(texel);
+#ifdef SAMPLES
+    // `clean-edges`: the test turns where the rounded alpha passes AREF.
+    let a_rate = fwidth(texel.a);
+#endif
     let c = in.color;
     // HIGHLIGHT2: (T * C) >> 7 + Av per channel, at most 255; the alpha At.
     let rgb = min(floor(t.rgb * c.rgb / 128.0) + c.a, vec3<f32>(255.0));
@@ -139,14 +168,40 @@ fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
     // depth, its second (FB_ONLY, `gs.rs`, `fb_only_pipeline`) the failing
     // ones, without; of those, one of alpha 0 would leave the pixel as it
     // was (mode 5 at As 0 is Cd), so it is skipped.
+    // With the `clean-edges` mod the test is made per sample (looks.wgsl,
+    // `edge_cover`): the first draw writes the samples passing, with their
+    // depth, the second the rest, without.
 #ifdef FB_ONLY
+#ifdef SAMPLES
+    if edges_on() {
+        let passing = edge_cover(texel.a, params.aref + 0.5, a_rate, u32(#{SAMPLES}));
+        if (passing == (1u << u32(#{SAMPLES})) - 1u || a == 0.0) {
+            discard;
+        }
+        cover = ~passing;
+    } else if (a > params.aref || a == 0.0) {
+        discard;
+    }
+#else
     if (a > params.aref || a == 0.0) {
+        discard;
+    }
+#endif
+#else
+#ifdef SAMPLES
+    if (edges_on() && params.aref >= 0.0) {
+        cover = edge_cover(texel.a, params.aref + 0.5, a_rate, u32(#{SAMPLES}));
+        if (cover == 0u) {
+            discard;
+        }
+    } else if (params.aref >= 0.0 && a <= params.aref) {
         discard;
     }
 #else
     if (params.aref >= 0.0 && a <= params.aref) {
         discard;
     }
+#endif
 #endif
     // Blending (ALPHA_1 mode 5) reads alpha 0x80 as 1.0; mode 1 writes Cs.
     return vec4<f32>((rgb / 255.0), select(1.0, a / 128.0, params.blend != 0u));

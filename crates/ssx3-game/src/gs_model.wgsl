@@ -6,9 +6,9 @@
 
 #import bevy_pbr::{mesh_functions, view_transformations::{position_world_to_clip, position_world_to_view}}
 #import bevy_pbr::mesh_view_bindings::{view, view_transmission_texture}
-#import ssx3::looks::Grad
+#import ssx3::looks::{Grad, edge_cover}
 #ifndef SKY
-#import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler}
+#import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler, edges_on}
 #endif
 
 struct ModelParams {
@@ -186,8 +186,30 @@ fn gs_lod(depth: f32, levels: u32, k: f32) -> f32 {
     return clamp(log2(max(depth, 1.0)) + k, 0.0, f32(levels - 1u));
 }
 
+// The `clean-edges` mod's samples of the pixel written (all of them
+// without it): `shade` sets it, `fragment` hands it on with the view's
+// samples (`SAMPLES`, `gs.rs`).
+var<private> cover: u32 = 0xFFFFFFFFu;
+
+#ifdef SAMPLES
+struct Covered {
+    @location(0) colour: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+
+@fragment
+fn fragment(in: ModelVertexOutput) -> Covered {
+    let colour = shade(in);
+    return Covered(colour, cover);
+}
+#else
 @fragment
 fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+#endif
+
+fn shade(in: ModelVertexOutput) -> vec4<f32> {
     if params.off.x != 0u || in.past_far > 0.0 {
         discard;
     }
@@ -213,20 +235,28 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
 #endif
     let half = 0.5 / vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     uv = select(uv, clamp(uv, half, 1.0 - half), params.clamp.xy != vec2<u32>(0u));
-    var t: vec4<f32>;
+    // The texel unrounded (`clean-edges` takes its alpha), then the GS's.
+    var texel: vec4<f32>;
 #ifndef SKY
     if sharpened {
-        t = round(textureSampleGrad(base_texture, sharp_sampler, uv, g.dx, g.dy) * 255.0);
+        texel = textureSampleGrad(base_texture, sharp_sampler, uv, g.dx, g.dy) * 255.0;
     } else {
-        t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+        texel = textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0;
     }
 #else
-    t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+    texel = textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0;
 #endif
+    let t = round(texel);
     let c = in.color;
     // MODULATE: (T * C) >> 7 per channel, at most 255.
     let rgb = min(floor(t.rgb * c.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * c.a / 128.0), 255.0);
+#ifdef SAMPLES
+    // `clean-edges`: the alpha before the GS's rounding, and its change
+    // across the pixel; the test turns where the floored alpha passes AREF.
+    let a_smooth = texel.a * c.a / 128.0;
+    let a_rate = fwidth(a_smooth);
+#endif
     // The second pass, in context 2 right after each batch's first: the map
     // MODULATEd by the same vertex colours (routine 1644 rewrites only ST),
     // added (ALPHA_2 mode 2) or added by the alpha the first pass left in
@@ -282,17 +312,43 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
     // ones, without; of those, one of alpha 0 would leave the pixel as it
     // was (mode 5 at As 0 is Cd), so it is skipped unless a map is added.
     // The sky writes no depth, so it draws every pixel.
+    // With the `clean-edges` mod the test is made per sample (looks.wgsl,
+    // `edge_cover`): the first draw writes the samples passing, with their
+    // depth, the second the rest, without.
 #ifdef FB_ONLY
+#ifdef SAMPLES
+    if edges_on() {
+        let passing = edge_cover(a_smooth, params.aref + 1.0, a_rate, u32(#{SAMPLES}));
+        if (passing == (1u << u32(#{SAMPLES})) - 1u || (a == 0.0 && params.fix.x < 0.0 && all(e == vec3<f32>(0.0)))) {
+            discard;
+        }
+        cover = ~passing;
+    } else if (a > params.aref || (a == 0.0 && params.fix.x < 0.0 && all(e == vec3<f32>(0.0)))) {
+        discard;
+    }
+#else
     if (a > params.aref || (a == 0.0 && params.fix.x < 0.0 && all(e == vec3<f32>(0.0)))) {
         discard;
     }
+#endif
 #else
 #ifndef SKY
 #ifndef CARRY
     // (The carry's draw takes the failing pixels too: they blend alike.)
+#ifdef SAMPLES
+    if (edges_on() && params.aref >= 0.0) {
+        cover = edge_cover(a_smooth, params.aref + 1.0, a_rate, u32(#{SAMPLES}));
+        if (cover == 0u) {
+            discard;
+        }
+    } else if (params.aref >= 0.0 && a <= params.aref) {
+        discard;
+    }
+#else
     if (params.aref >= 0.0 && a <= params.aref) {
         discard;
     }
+#endif
 #endif
 #endif
 #endif

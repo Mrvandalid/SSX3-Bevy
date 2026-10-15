@@ -111,6 +111,9 @@ pub struct DepthFog {
     near: f32,
     far: f32,
     finite: bool,
+    /// The `clean-edges` mod: the blend averaged over the pixel's samples,
+    /// each by its own depth (else sample 0's, as before).
+    every_sample: bool,
 }
 
 /// The game's eye and location for the camera's queries (effects record
@@ -174,8 +177,10 @@ fn attach_fog(mut commands: Commands, cameras: Query<Entity, (With<Camera3d>, Wi
 /// the game's camera's near and far; looking round, 30 and 30,000, the
 /// game's set-up), each view's camera with its own query
 /// (`gfx_apply_view_settings` `0x386190`, per view).
-fn update_fog(fog: Res<CameraFog>, mut cameras: Query<(&mut DepthFog, &Projection, Has<crate::views::SecondView>)>) {
+fn update_fog(fog: Res<CameraFog>, mut cameras: Query<(&mut DepthFog, &Projection, Has<crate::views::SecondView>)>, args: Res<crate::Args>) {
+    let every_sample = crate::mods::on(&args, ssx3_mods::Mod::CleanEdges);
     for (mut depth_fog, projection, second) in &mut cameras {
+        depth_fog.every_sample = every_sample;
         let query = &fog.0[usize::from(second)];
         let (near, far, finite) = match projection {
             Projection::Custom(c) => match c.get::<crate::projection::Clipped>() {
@@ -203,7 +208,9 @@ pub struct FogUniform {
     far: f32,
     finite: u32,
     enabled: u32,
-    pad: UVec2,
+    /// 1: the blend averaged over the samples (`clean-edges`).
+    every_sample: u32,
+    pad: u32,
     /// The view's rectangle (`crate::views::view_rect`).
     rect: Vec4,
     alpha: [UVec4; 64],
@@ -230,7 +237,7 @@ impl ExtractComponent for DepthFog {
             None => (Vec4::ZERO, 0),
         };
         let p = item.projection.unwrap_or(FogProjection { m22: 0.0, m32: 0.0 });
-        Some(FogUniform { colour, m22: p.m22, m32: p.m32, near: item.near, far: item.far, finite: u32::from(item.finite), enabled, pad: UVec2::ZERO, rect: crate::views::view_rect(camera), alpha })
+        Some(FogUniform { colour, m22: p.m22, m32: p.m32, near: item.near, far: item.far, finite: u32::from(item.finite), enabled, every_sample: u32::from(item.every_sample), pad: 0, rect: crate::views::view_rect(camera), alpha })
     }
 }
 

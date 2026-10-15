@@ -7,8 +7,9 @@
 //! What the materials bind (terrain, its shadows' redraw, models, riders;
 //! `gs.rs`), the same for all of them, so switching a mod or an option
 //! touches no material:
-//! - [`LOOKS`]: four words (`ssx3_mods::sharp_textures::header`), all zero
-//!   with both mods off, written in place when they change;
+//! - [`LOOKS`]: eight words, the header (`ssx3_mods::sharp_textures::header`)
+//!   then `clean-edges`' switch ([`Looks::edges`]) and three unused, all
+//!   zero with the mods off, written in place when they change;
 //! - [`SHARP_SAMPLER`]: a 1 × 1 image whose sampler is linear within and
 //!   across levels, repeating, with 16× anisotropy; the shaders use it only
 //!   with `sharp-textures` on;
@@ -50,6 +51,8 @@ impl Plugin for LooksPlugin {
 #[derive(Resource, Clone, Copy, Default, PartialEq, ExtractResource)]
 pub struct Looks {
     pub header: [u32; 4],
+    /// `clean-edges`: 1 on (the GS shaders' alpha test made per sample).
+    pub edges: u32,
 }
 
 impl Looks {
@@ -64,7 +67,7 @@ impl Looks {
 }
 
 fn add_assets(mut buffers: ResMut<Assets<ShaderBuffer>>, mut images: ResMut<Assets<Image>>) {
-    let _ = buffers.insert(LOOKS.id(), ShaderBuffer::new(&[0_u8; 16], RenderAssetUsages::default()));
+    let _ = buffers.insert(LOOKS.id(), ShaderBuffer::new(&[0_u8; 32], RenderAssetUsages::default()));
     let _ = buffers.insert(LIGHTMAP_RECTS.id(), ShaderBuffer::new(&[0_u8; 16], RenderAssetUsages::default()));
     let _ = images.insert(SHARP_SAMPLER.id(), sharp_image());
 }
@@ -115,11 +118,13 @@ fn sync(
     let sharp = crate::mods::on(&args, Mod::SharpTextures).then(|| sharp_textures::SharpTextures::of(&args.mod_options));
     let filter = if smooth { smooth_lightmaps::filter(&args.mod_options) } else { 0 };
     let header = sharp_textures::header(sharp, filter);
-    if header == looks.header {
+    let edges = u32::from(crate::mods::on(&args, Mod::CleanEdges));
+    if header == looks.header && edges == looks.edges {
         return;
     }
     if let Some(mut b) = buffers.get_mut(LOOKS.id()) {
-        b.data = Some(header.iter().flat_map(|w| w.to_le_bytes()).collect());
+        b.data = Some(header.iter().chain(&[edges, 0, 0, 0]).flat_map(|w| w.to_le_bytes()).collect());
         looks.header = header;
+        looks.edges = edges;
     }
 }

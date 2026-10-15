@@ -11,7 +11,8 @@
 // `SHARP_SAMPLER`); binding 15 is its 1 × 1 image, unread.
 @group(#{MATERIAL_BIND_GROUP}) @binding(16) var sharp_sampler: sampler;
 // `ssx3_mods::sharp_textures::header`: on, anisotropy, bias, the lightmaps'
-// filter (0 the GS's bilinear, 1 B-spline, 2 Catmull-Rom).
+// filter (0 the GS's bilinear, 1 B-spline, 2 Catmull-Rom); then whether
+// `clean-edges` is on, and three words unused.
 @group(#{MATERIAL_BIND_GROUP}) @binding(17) var<storage, read> look_table: array<u32>;
 
 // Whether `sharp-textures` is on.
@@ -27,4 +28,10 @@ fn sharp(dx: vec2<f32>, dy: vec2<f32>, size: vec2<f32>) -> Grad {
 // The lightmaps' filter (0 the GS's).
 fn lightmap_filter() -> u32 {
     return look_table[3];
+}
+
+// Whether `clean-edges` is on (word 4; `looks.rs`, `Looks::edges`). The
+// shaders ask only when the view has more than one sample (`SAMPLES`).
+fn edges_on() -> bool {
+    return look_table[4] != 0u;
 }

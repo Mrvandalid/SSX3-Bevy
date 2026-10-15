@@ -86,3 +86,13 @@ fn bicubic(lm: texture_2d<f32>, uv: vec2<f32>, lo: vec2<i32>, hi: vec2<i32>, cat
     }
     return clamp(sum, vec4<f32>(0.0), vec4<f32>(1.0));
 }
+
+// `clean-edges` (`ssx3_mods::clean_edges`): the samples of `n` that pass
+// the alpha test, as the sample mask's lowest bits: the alpha `a` (0-255,
+// unrounded) sharpened around the threshold `t` into a ramp one pixel wide
+// (`w`, the alpha's `fwidth`), its value the share of samples covered.
+fn edge_cover(a: f32, t: f32, w: f32, n: u32) -> u32 {
+    let c = clamp((a - t) / max(w, 1.0e-4) + 0.5, 0.0, 1.0);
+    let k = u32(round(c * f32(n)));
+    return select((1u << k) - 1u, 0xFFFFFFFFu, k >= 32u);
+}

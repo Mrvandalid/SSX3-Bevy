@@ -126,7 +126,12 @@ impl Plugin for PresentPlugin {
         app.init_resource::<Frame>()
             .add_systems(Startup, spawn_presenter)
             .add_systems(RunFixedMainLoop, update_frame.in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop))
-            .add_systems(PostUpdate, (retarget, present).before(bevy::camera::CameraUpdateSystems).before(bevy::transform::TransformSystems::Propagate));
+            .add_systems(PostUpdate, (retarget, present).before(bevy::camera::CameraUpdateSystems).before(bevy::transform::TransformSystems::Propagate))
+            // Again for a camera spawned after it this frame: the cameras on
+            // the window share its main texture but not their depth, so one
+            // left at the default 4 samples beside 2 or 8 (the `clean-edges`
+            // mod) would fail its pass.
+            .add_systems(Last, retarget.run_if(|args: Res<crate::Args>| crate::mods::on(&args, ssx3_mods::Mod::CleanEdges)));
     }
 }
 
@@ -230,8 +235,10 @@ fn retarget(
     frame: Res<Frame>,
     primary: Query<Entity, With<PrimaryWindow>>,
     mut cameras: Query<(Entity, &Camera, &mut RenderTarget, &mut Projection, &mut Msaa, Has<OnFrame>, Has<crate::views::SecondView>), Without<Presenter>>,
+    (args, adapter): (Res<crate::Args>, Option<Res<bevy::render::renderer::RenderAdapter>>),
 ) {
     let primary = primary.iter().next();
+    let samples = samples(&args, adapter.as_deref());
     for (e, camera, mut target, mut projection, mut msaa, on_frame, second) in &mut cameras {
         let on_window = matches!(target.normalize(primary), Some(NormalizedRenderTarget::Window(w)) if Some(w.entity()) == primary);
         let ours = on_frame || (on_window && camera.order < ORDER);
@@ -258,9 +265,39 @@ fn retarget(
             crate::projection::set_pixel_aspect(&mut projection, frame.pixel_aspect);
             // The GS's frame has one sample a pixel: at the authentic scale
             // the passes see it as the game's do (each pixel's own depth
-            // and colour); else the port's four.
-            msaa.set_if_neq(if frame.nearest { Msaa::Off } else { Msaa::Sample4 });
+            // and colour); else the port's four, or the `clean-edges` mod's
+            // option ([`samples`]).
+            msaa.set_if_neq(if frame.nearest { Msaa::Off } else { samples });
+        } else if on_window && frame.image.is_none() {
+            // A camera over them on the window (the screen's mask, the
+            // settings overlay) shares their main texture, so their
+            // samples too (the port's 4 without `clean-edges`, as before).
+            msaa.set_if_neq(samples);
         }
+    }
+}
+
+/// The 3D views' samples a pixel: the port's four, or with the
+/// `clean-edges` mod its option's (1, 2, 4 or 8), the most at or below it
+/// the adapter can draw into the views' colour (`Rgba8UnormSrgb`) and depth
+/// (`Depth32Float`) at once.
+fn samples(args: &crate::Args, adapter: Option<&bevy::render::renderer::RenderAdapter>) -> Msaa {
+    let on = crate::mods::on(args, ssx3_mods::Mod::CleanEdges);
+    let asked = ssx3_mods::clean_edges::samples(on, &args.mod_options);
+    if !on {
+        return Msaa::Sample4;
+    }
+    let drawable = |n: u32| {
+        adapter.is_none_or(|a| {
+            [TextureFormat::Rgba8UnormSrgb, TextureFormat::Depth32Float].iter().all(|&f| a.get_texture_format_features(f).flags.sample_count_supported(n))
+        })
+    };
+    let n = [8, 4, 2].into_iter().find(|&n| n <= asked && drawable(n)).unwrap_or(1);
+    match n {
+        8 => Msaa::Sample8,
+        4 => Msaa::Sample4,
+        2 => Msaa::Sample2,
+        _ => Msaa::Off,
     }
 }
 

@@ -75,6 +75,18 @@ fn fb_only_pipeline(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
+/// The view's samples a pixel, for the `clean-edges` mod's seam in the
+/// shaders (`SAMPLES`: the alpha test per sample, `looks.wgsl`,
+/// `edge_cover`): with one sample (or the mod off, `looks_bindings.wgsl`'s
+/// `edges_on`) the shaders test as the GS does.
+fn samples_def(descriptor: &mut RenderPipelineDescriptor, samples: u32) {
+    if samples > 1
+        && let Some(fragment) = descriptor.fragment.as_mut()
+    {
+        fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt("SAMPLES".into(), samples));
+    }
+}
+
 /// How much nearer (metres) a mesh's failing pixels' draw sorts than its
 /// passing ones' (Bevy sorts the blended draws by distance plus this), so it
 /// comes straight after them.
@@ -965,6 +977,7 @@ impl Material for ModelMaterial {
 
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
+        samples_def(descriptor, key.mesh_key.msaa_samples());
         if key.bind_group_data.failing {
             fb_only_pipeline(descriptor);
         }
@@ -1177,6 +1190,7 @@ impl Material for RiderMaterial {
 
     fn specialize(_: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         gs_pipeline(descriptor);
+        samples_def(descriptor, key.mesh_key.msaa_samples());
         if key.bind_group_data.failing {
             fb_only_pipeline(descriptor);
         }
