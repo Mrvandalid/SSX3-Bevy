@@ -51,7 +51,7 @@ The EE's tag buffer (`DAT_0050B3B0`) holds, from `+0x20`, an 8-byte record per S
 
 **On the EE** (`0x3C0DE8`, in each pass right after the report is copied to `0x50AF00`): for each SPU voice with an address whose record leads its voice (`+0x28` = −1, as `voice_alloc` `0x3B9C00` marks the first record; the others hold its index), a report for an older address is taken as "still at its start"; a report of 0 frees every channel of the voice (its tag address 0, `voice_free`). So a one-shot's channels are let go in the first pass after its sample ends, and the library's handle stops playing then.
 
-What follows for the port (`ssx3-game`'s `audio.rs`):
+What follows for the port (`ssx3-game`'s `audio/mod.rs`):
 - A stolen channel (its voice still keyed on: `voice_alloc` stops the old voice and gives the new one its records in the same buffer) is keyed off by the driver at that buffer and the new voice keyed on at the next: a pass late (`SpuFlags::late`). A channel freed by a stop, a kill or the end of its sample was keyed off at an earlier buffer, so its successor keys on at once.
 - A voice whose sample has played out stays the library's (busy for `voice_alloc`, playing for the game's queries) until the next pass (`VoiceDecoder::over`).
 

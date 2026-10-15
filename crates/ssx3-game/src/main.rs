@@ -26,7 +26,7 @@
 //! settings overlay's Debug tab, the file's `[debug]` or `--debug` turns
 //! them on; B switches the bones and H the readouts (`--bones` is
 //! `--debug bones`);
-//! F1 (or L3 + Select on a pad) opens the settings overlay (`overlay/`,
+//! F1 (or L3 + Select on a pad) opens the settings overlay (`ui/overlay/`,
 //! `docs/settings.md`); Shift+F1 lists the drawing passes, F2–F12 and
 //! Shift+F2–F6 switch them off and on, and `--off` starts with those it
 //! names off (`passes.rs`);
@@ -77,86 +77,30 @@
 //! run; the logic ticks at 60 Hz whatever the cap. A `--trace`,
 //! `--screenshot` or `--frames` run draws with `--motion tick` unless
 //! `--motion` or `--settings` says otherwise. The settings overlay (F1, or L3 + Select;
-//! `overlay/`) edits and saves the file in the game; a `--trace`,
+//! `ui/overlay/`) edits and saves the file in the game; a `--trace`,
 //! `--screenshot` or `--frames` run never opens it unless `--overlay <tab>`
 //! (open from the start on that tab) or `SSX3_OVERLAY_KEYS` asks.
 
-mod anger;
-mod beam;
-mod cable;
-mod anim_viewer;
-mod canvas;
-mod cull;
-mod debug;
-mod dynamic;
-mod encoding;
-mod display;
-mod challenge;
 mod audio;
-mod flycam;
-mod fog;
-mod frontend;
+mod challenge;
+mod display;
+mod fx;
 mod game_replay;
-mod glow;
-mod gs;
-mod gs_layer7;
-mod gs_frame;
-mod gs_layers;
-mod gs_sort;
-mod hd;
-mod hud;
-mod in_view;
-mod inspect;
-mod instance_light;
-mod lens;
-mod library;
-mod lightning;
-mod looks;
-mod loadscreen;
-mod mesh_changes;
-mod movie;
 mod mode;
 mod mods;
 mod nis;
-mod overlay;
-mod pass_buffers;
-mod passes;
 mod procon;
-mod punch;
-mod projection;
-mod race_music;
 mod rand_clock;
-mod remap;
-mod ribbon;
+mod render;
 mod ride;
-mod ride_sound;
-mod settings;
 mod rider;
-mod rider_light;
-mod rider_view;
 mod save;
-mod screen;
-mod shadow;
-mod sky;
-mod points;
-mod present;
-mod snow;
+mod settings;
 mod smooth;
-mod soft_seams;
-mod splash;
-mod sparkle;
-mod sparks;
-mod speech;
-mod spray;
-mod stream;
-mod tess;
-mod tint;
-mod trail;
 mod trace_view;
+mod ui;
 mod views;
-mod wipe;
 mod world;
-mod world_sound;
 
 use bevy::image::{ImageAddressMode, ImageSamplerDescriptor};
 use bevy::prelude::*;
@@ -247,7 +191,7 @@ pub struct Args {
     pub rider2: Option<String>,
     /// `--overlay <tab>`: the settings overlay open from the start on that
     /// tab (`overlay.rs`), for pictures of it.
-    pub overlay: Option<overlay::Tab>,
+    pub overlay: Option<ui::overlay::Tab>,
     /// Whether F1 and L3 + Select open the overlay: not in a `--trace`,
     /// `--screenshot` or `--frames` run unless `--overlay` or
     /// `SSX3_OVERLAY_KEYS` asks for it.
@@ -266,7 +210,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     let (mut named_settings, mut no_settings, mut frames_given) = (None, false, false);
     let mut overrides = display::Overrides::default();
     // `--debug`'s and `--bones`'s drawings, on for the run (`debug.rs`).
-    let mut debug_flags = debug::DebugView::default();
+    let mut debug_flags = ui::debug::DebugView::default();
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -334,7 +278,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             "--ride" => args.ride = Some(value.parse().map_err(|e| format!("--ride: {e}"))?),
             "--ride-log" => args.ride_log = Some(value),
             "--anim" => args.anim = Some(value),
-            "--off" => args.off = passes::Passes::parse(&value)?,
+            "--off" => args.off = render::passes::Passes::parse(&value)?,
             "--far" => args.far = Some(value.parse().map_err(|e| format!("--far: {e}"))?),
             "--frames" => {
                 args.frames = value.parse().map_err(|e| format!("--frames: {e}"))?;
@@ -356,8 +300,8 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
                 let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;
                 args.sizes.push((k.parse().map_err(|e| format!("--size: {e}"))?, v.parse().map_err(|e| format!("--size: {e}"))?));
             }
-            "--overlay" => args.overlay = Some(overlay::Tab::from_name(&value).ok_or_else(|| format!("--overlay: {value:?}: display, mods, debug or overlay"))?),
-            "--debug" => debug_flags = debug_flags.or(debug::DebugView::parse(&value).map_err(|e| format!("--debug: {e}"))?),
+            "--overlay" => args.overlay = Some(ui::overlay::Tab::from_name(&value).ok_or_else(|| format!("--overlay: {value:?}: display, mods, debug or overlay"))?),
+            "--debug" => debug_flags = debug_flags.or(ui::debug::DebugView::parse(&value).map_err(|e| format!("--debug: {e}"))?),
             "--mod" if value == "list" => args.list_mods = true,
             "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
@@ -436,14 +380,14 @@ fn main() -> AppExit {
         .insert_resource(settings)
         .add_plugins(display::DisplayPlugin)
         .init_resource::<rand_clock::RandClock>()
-        .add_plugins((mode::ModePlugin, frontend::FrontendPlugin, loadscreen::LoadScreenPlugin, movie::MoviePlugin, screen::ScreenPlugin, present::PresentPlugin))
-        .add_plugins((gs::GsPlugin, mesh_changes::MeshChangesPlugin, world::WorldPlugin, flycam::FlyCamPlugin, ride::RidePlugin, hud::HudPlugin, anim_viewer::AnimViewerPlugin, audio::SoundPlugin, race_music::RaceMusicPlugin, speech::SpeechPlugin, trace_view::TraceViewPlugin, world_sound::WorldSoundPlugin, stream::StreamPlugin, save::SavePlugin, wipe::WipePlugin))
-        .add_plugins((sky::SkyPlugin, fog::FogPlugin, glow::GlowPlugin, tint::TintPlugin, lightning::LightningPlugin, trail::TrailPlugin, sparkle::SparklePlugin, snow::SnowPlugin, spray::SprayPlugin, sparks::SparksPlugin, punch::PunchPlugin, ribbon::RibbonPlugin, rider_light::RiderLightPlugin, shadow::ShadowPlugin, lens::LensPlugin))
-        .add_plugins(points::PointsPlugin)
-        .add_plugins(beam::BeamPlugin)
-        .add_plugins((anger::AngerPlugin, splash::SplashPlugin, passes::PassesPlugin, projection::FarCullPlugin, in_view::InViewPlugin, cull::CullPlugin, tess::TessPlugin, inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
-        .add_plugins((overlay::OverlayPlugin, debug::DebugPlugin, encoding::EncodingPlugin, hd::HdPlugin, soft_seams::SoftSeamsPlugin, smooth::SmoothPlugin))
-        .add_plugins((dynamic::DynamicPlugin::<gs::ModelMaterial>::default(), dynamic::DynamicPlugin::<gs::RiderMaterial>::default(), pass_buffers::PassBuffersPlugin));
+        .add_plugins((mode::ModePlugin, ui::frontend::FrontendPlugin, ui::loadscreen::LoadScreenPlugin, ui::movie::MoviePlugin, render::screen::ScreenPlugin, render::present::PresentPlugin))
+        .add_plugins((render::gs::GsPlugin, render::mesh_changes::MeshChangesPlugin, world::WorldPlugin, ui::flycam::FlyCamPlugin, ride::RidePlugin, ui::hud::HudPlugin, ui::anim_viewer::AnimViewerPlugin, audio::SoundPlugin, audio::race_music::RaceMusicPlugin, audio::speech::SpeechPlugin, trace_view::TraceViewPlugin, audio::world_sound::WorldSoundPlugin, world::stream::StreamPlugin, save::SavePlugin, fx::wipe::WipePlugin))
+        .add_plugins((render::sky::SkyPlugin, render::fog::FogPlugin, render::glow::GlowPlugin, render::tint::TintPlugin, fx::lightning::LightningPlugin, fx::trail::TrailPlugin, fx::sparkle::SparklePlugin, fx::snow::SnowPlugin, fx::spray::SprayPlugin, fx::sparks::SparksPlugin, fx::punch::PunchPlugin, fx::ribbon::RibbonPlugin, render::rider_light::RiderLightPlugin, render::shadow::ShadowPlugin, render::lens::LensPlugin))
+        .add_plugins(fx::points::PointsPlugin)
+        .add_plugins(fx::beam::BeamPlugin)
+        .add_plugins((fx::anger::AngerPlugin, fx::splash::SplashPlugin, render::passes::PassesPlugin, render::projection::FarCullPlugin, render::in_view::InViewPlugin, render::cull::CullPlugin, render::tess::TessPlugin, ui::inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
+        .add_plugins((ui::overlay::OverlayPlugin, ui::debug::DebugPlugin, render::encoding::EncodingPlugin, mods::hd::HdPlugin, mods::soft_seams::SoftSeamsPlugin, smooth::SmoothPlugin))
+        .add_plugins((render::dynamic::DynamicPlugin::<render::gs::ModelMaterial>::default(), render::dynamic::DynamicPlugin::<render::gs::RiderMaterial>::default(), render::pass_buffers::PassBuffersPlugin));
 
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {

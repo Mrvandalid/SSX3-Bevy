@@ -228,7 +228,7 @@ EA's AV library (`AV::VideoStreamBuffer`, `AV::AudioStreamBuffer`, `AV::audiobuf
 ## For the port
 
 - **`ssx3_fx::stream`** keeps none of the block memory (loading.md's deviation stands); nothing here changes what it models. `hullpage_drop_least` (`0x3A8518`) is unreachable.
-- **`ssx3-game`'s `movie.rs`**: the movie's clock should stop while the stream is paused (speed 0) and resume where it stopped. The boot movies never pause, so only the NIS video player's pause (`0x2534B8`) would show it; the gap between `movie_player_begin`'s pause and its play is a few calls, not time.
+- **`ssx3-game`'s `ui/movie.rs`**: the movie's clock should stop while the stream is paused (speed 0) and resume where it stopped. The boot movies never pause, so only the NIS video player's pause (`0x2534B8`) would show it; the gap between `movie_player_begin`'s pause and its play is a few calls, not time.
 - The caption parser is unused by the game; nothing to port.
 - The UI tail's constants (type ids, `0x1204B`, `0x218`, the state's default answers 0x101) are what `ssx3_hud::ui` already uses.
 

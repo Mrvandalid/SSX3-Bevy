@@ -110,7 +110,7 @@ ticks (`world_sound`, the library's tick count) take it. The passes for a
 held table are still dropped.
 
 Since 2026-10-14 the ticks run on the mixer's thread at the passes' own
-moments, with the voices' (`ssx3-game`'s `library.rs`, *The library's
+moments, with the voices' (`ssx3-game`'s `audio/library.rs`, *The library's
 thread* in [sound.md](sound.md)); `timer::Clock` counts them off the game's
 ticks only in tests. Left: the wakes' phase against the game's timer (a
 PCSX2 read, `0x50A4A8` against the tick count).

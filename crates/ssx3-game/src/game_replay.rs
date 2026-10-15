@@ -81,7 +81,7 @@ struct Keys {
 pub(crate) struct Watch(pub(crate) Option<ReplayFile>);
 
 /// `--watch <n>`: the card's (`--save`'s) replay file `n` watched, as the
-/// load replay starts it (`crate::frontend`'s `start_race`); false when
+/// load replay starts it (`crate::ui::frontend`'s `start_race`); false when
 /// there is none to watch.
 pub(crate) fn watch_from_args(args: &crate::Args, commands: &mut Commands) -> bool {
     let Some(n) = args.watch else { return false };
@@ -256,7 +256,7 @@ fn read_keys(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, args: Res<c
 }
 
 /// This tick's buttons: those latched, and the key script's for this tick.
-fn take_keys(replay: &mut GameReplay, hud: &crate::hud::GameHud) -> Keys {
+fn take_keys(replay: &mut GameReplay, hud: &crate::ui::hud::GameHud) -> Keys {
     let mut k = std::mem::take(&mut replay.pressed);
     replay.pressed.circle_held = k.circle_held;
     for (_, key) in hud.script.iter().filter(|(t, _)| *t == hud.ticks) {
@@ -284,7 +284,7 @@ fn buttons(k: &Keys) -> Buttons {
 /// game-state word holds the world (the pause menu, the replay menu's
 /// popup); the finish's request (`replay_finish` from the finish state's
 /// entry, `0x26F778`) first. Then the replay menu's view of it.
-pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, watch: Option<ResMut<Watch>>, (mut music, career): (Option<ResMut<crate::race_music::RaceMusic>>, Option<ResMut<crate::save::Career>>)) {
+pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::ui::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, watch: Option<ResMut<Watch>>, (mut music, career): (Option<ResMut<crate::audio::race_music::RaceMusic>>, Option<ResMut<crate::save::Career>>)) {
     let (Some(mut replay), Some(mut ride), Some(mut hud)) = (replay, ride, hud) else { return };
     if trace.is_some() {
         return;
@@ -334,7 +334,7 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     let (sounds, calls) = (std::mem::take(&mut game.sounds), std::mem::take(&mut game.music));
     hud.flow.overlays.sounds.extend(sounds);
     if let Some(m) = music.as_deref_mut() {
-        m.calls.extend(calls.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
+        m.calls.extend(calls.iter().map(|&on| if on { crate::audio::race_music::MusicCall::ReplayStart } else { crate::audio::race_music::MusicCall::ReplayStop }));
     }
 }
 
@@ -343,7 +343,7 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
 /// the flow made after it: the loop's return frame restored before the race
 /// is reset, as the game's order has it. The flow's own states stay those it
 /// went on to (the state entered after the end).
-pub(crate) fn race_end(replay: Option<&mut GameReplay>, ride: &mut crate::ride::Ride, scripts: Option<&mut crate::world::WorldScripts>, hud: &mut crate::hud::GameHud, music: Option<&mut crate::race_music::RaceMusic>, career: &mut crate::save::Career) {
+pub(crate) fn race_end(replay: Option<&mut GameReplay>, ride: &mut crate::ride::Ride, scripts: Option<&mut crate::world::WorldScripts>, hud: &mut crate::ui::hud::GameHud, music: Option<&mut crate::audio::race_music::RaceMusic>, career: &mut crate::save::Career) {
     let Some(replay) = replay else { return };
     let states = hud.flow.states();
     let name = hud.player_name();
@@ -353,12 +353,12 @@ pub(crate) fn race_end(replay: Option<&mut GameReplay>, ride: &mut crate::ride::
     hud.flow.set_states(&states);
     hud.flow.overlays.sounds.extend(sounds);
     if let Some(m) = music {
-        m.calls.extend(calls.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
+        m.calls.extend(calls.iter().map(|&on| if on { crate::audio::race_music::MusicCall::ReplayStart } else { crate::audio::race_music::MusicCall::ReplayStop }));
     }
 }
 
 /// What the replay menu reads of the replay and the keys.
-fn view(r: &Replay<Snapshot, Word>, hud: &mut crate::hud::GameHud, k: &Keys) {
+fn view(r: &Replay<Snapshot, Word>, hud: &mut crate::ui::hud::GameHud, k: &Keys) {
     let any = k.start || k.cross || k.r1 || k.l1 || k.circle || k.triangle || k.square || k.up || k.down;
     hud.flow.overlays.replay = ssx3_hud::overlay::ReplayView {
         tick: r.tick,
@@ -373,7 +373,7 @@ fn view(r: &Replay<Snapshot, Word>, hud: &mut crate::hud::GameHud, k: &Keys) {
 /// order (the race's reset and the countdown's enter reset it, the
 /// countdown's restarts it: `0x26EF50`, `0x26F4E0`); the replay camera's
 /// return to the chosen after 10 s (`cam_ctrl_update`'s end).
-pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::hud::GameHud>>, mut career: Option<ResMut<crate::save::Career>>, setup: Option<Res<crate::mode::RaceSetup>>, mut music: Option<ResMut<crate::race_music::RaceMusic>>) {
+pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, hud: Option<ResMut<crate::ui::hud::GameHud>>, mut career: Option<ResMut<crate::save::Career>>, setup: Option<Res<crate::mode::RaceSetup>>, mut music: Option<ResMut<crate::audio::race_music::RaceMusic>>) {
     let (Some(mut replay), Some(mut ride), Some(mut hud)) = (replay, ride, hud) else { return };
     let keys = std::mem::take(&mut replay.taken);
     let hud = &mut *hud;
@@ -412,7 +412,7 @@ pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crat
     let (sounds, calls) = (std::mem::take(&mut game.sounds), std::mem::take(&mut game.music));
     hud.flow.overlays.sounds.extend(sounds);
     if let Some(m) = music.as_deref_mut() {
-        m.calls.extend(calls.iter().map(|&on| if on { crate::race_music::MusicCall::ReplayStart } else { crate::race_music::MusicCall::ReplayStop }));
+        m.calls.extend(calls.iter().map(|&on| if on { crate::audio::race_music::MusicCall::ReplayStart } else { crate::audio::race_music::MusicCall::ReplayStop }));
     }
 }
 

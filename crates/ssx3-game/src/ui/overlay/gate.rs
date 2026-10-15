@@ -1,0 +1,278 @@
+//! The overlay's hold on the input: while it's open the game below sees no
+//! key, mouse button, pad button or stick (the keyboard's `ButtonInput`,
+//! the mouse's, every `Gamepad`'s, a Pro Controller's among them,
+//! `crate::procon`), and what was held as it closed stays hidden until it
+//! is let go, so the press that closes it never reaches the game.
+//!
+//! The true state is kept aside each frame it is hidden and put back
+//! before Bevy reads the frame's input events ([`restore`]), so the press
+//! and release counts stay right; a frame with nothing hidden touches
+//! nothing.
+//!
+//! The overlay's own presses are read here from the true state: F1 or L3 +
+//! Select (on any pad; L3 + Minus on a Pro Controller) opens and closes it;
+//! the arrows, the D-pad or the left stick move (held, they repeat);
+//! Enter / Space or Cross change; Backspace or Circle go back (the mods
+//! tab's focus one column left, else close); Esc or Start close; Tab /
+//! Page Up / Page Down or L1 / R1 switch tabs.
+
+use std::collections::{HashMap, HashSet};
+
+use bevy::input::gamepad::GamepadInput;
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::prelude::*;
+
+use super::{Intent, Overlay};
+
+/// An input that can be held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Held {
+    Key(KeyCode),
+    Mouse(MouseButton),
+    Pad(Entity, GamepadButton),
+}
+
+/// A pad's buttons and axes, put aside.
+type PadState = (ButtonInput<GamepadButton>, Vec<(GamepadInput, f32)>);
+
+/// The state put aside while hidden, and what stays hidden after closing.
+#[derive(Resource, Default)]
+pub struct Gate {
+    keys: Option<ButtonInput<KeyCode>>,
+    mouse: Option<ButtonInput<MouseButton>>,
+    pads: HashMap<Entity, PadState>,
+    swallow: HashSet<Held>,
+    was_open: bool,
+    /// The directions held (up, down, left, right) and the time to the next repeat.
+    dirs: [bool; 4],
+    repeat: f32,
+    /// `SSX3_OVERLAY_KEYS`: (frame, key) to press, a tool's.
+    script: Vec<(u32, String)>,
+    frame: u32,
+}
+
+impl Gate {
+    pub fn new() -> Gate {
+        let script = std::env::var("SSX3_OVERLAY_KEYS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|s| s.split_once(':'))
+            .filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_ascii_lowercase())))
+            .collect();
+        Gate { script, ..Gate::default() }
+    }
+}
+
+/// The first press of a held direction moves at once; held, it repeats.
+const REPEAT_FIRST: f32 = 0.4;
+const REPEAT_NEXT: f32 = 0.09;
+/// How far a stick goes to count as a direction.
+const STICK: f32 = 0.6;
+
+/// Puts the true state back before the frame's input is read.
+pub fn restore(mut gate: ResMut<Gate>, mut keys: ResMut<ButtonInput<KeyCode>>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut pads: Query<(Entity, &mut Gamepad)>) {
+    if let Some(k) = gate.keys.take() {
+        *keys = k;
+    }
+    if let Some(m) = gate.mouse.take() {
+        *mouse = m;
+    }
+    let mut saved = std::mem::take(&mut gate.pads);
+    for (e, mut pad) in &mut pads {
+        if let Some((digital, analog)) = saved.remove(&e) {
+            *pad.digital_mut() = digital;
+            let a = pad.analog_mut();
+            *a = Axis::default();
+            for (k, v) in analog {
+                a.set(k, v);
+            }
+        }
+    }
+}
+
+/// Reads the overlay's presses and hides the input from the game while
+/// it's open (and what it closed with until let go).
+#[allow(clippy::too_many_arguments)]
+pub fn gate(
+    mut gate: ResMut<Gate>,
+    mut overlay: ResMut<Overlay>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut motion: ResMut<AccumulatedMouseMotion>,
+    mut scroll: ResMut<AccumulatedMouseScroll>,
+    mut pads: Query<(Entity, &mut Gamepad)>,
+    args: Res<crate::Args>,
+    time: Res<Time<Real>>,
+) {
+    let gate = &mut *gate;
+    gate.frame += 1;
+    let no_pad = args.no_pad;
+
+    // The opener: F1 (Shift+F1 is the passes' list), or L3 + Select.
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let mut toggle = overlay.allowed && keys.just_pressed(KeyCode::F1) && !shift;
+    if overlay.allowed && !no_pad {
+        for (_, pad) in &pads {
+            let (l3, select) = (GamepadButton::LeftThumb, GamepadButton::Select);
+            toggle |= pad.pressed(l3) && pad.pressed(select) && (pad.just_pressed(l3) || pad.just_pressed(select));
+        }
+    }
+    let mut intents = Vec::new();
+    for (_, k) in gate.script.iter().filter(|(f, _)| *f == gate.frame) {
+        match k.as_str() {
+            "open" if !overlay.open => toggle = true,
+            "close" if overlay.open => toggle = true,
+            "toggle" => toggle = true,
+            "up" => intents.push(Intent::Up),
+            "down" => intents.push(Intent::Down),
+            "left" => intents.push(Intent::Left),
+            "right" => intents.push(Intent::Right),
+            "confirm" => intents.push(Intent::Confirm),
+            "back" => intents.push(Intent::Back),
+            "tab" => intents.push(Intent::Tab(1)),
+            "prevtab" => intents.push(Intent::Tab(-1)),
+            "look" => intents.push(Intent::Look),
+            _ => {}
+        }
+    }
+    if toggle {
+        overlay.open = !overlay.open;
+        overlay.pause = true;
+    }
+
+    if overlay.open && !toggle {
+        // The directions held, from every device.
+        let mut dirs = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
+        let mut press = |cond: bool, i: Intent| {
+            if cond {
+                intents.push(i);
+            }
+        };
+        press(keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]), Intent::Confirm);
+        press(keys.just_pressed(KeyCode::Escape), Intent::Close);
+        press(keys.just_pressed(KeyCode::F2), Intent::Look);
+        press(keys.just_pressed(KeyCode::Backspace), Intent::Back);
+        press(keys.just_pressed(KeyCode::Tab) && !shift || keys.just_pressed(KeyCode::PageDown), Intent::Tab(1));
+        press(keys.just_pressed(KeyCode::Tab) && shift || keys.just_pressed(KeyCode::PageUp), Intent::Tab(-1));
+        if !no_pad {
+            for (_, pad) in &pads {
+                stick(&mut dirs, pad.left_stick());
+                for (d, b) in [GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight].into_iter().enumerate() {
+                    dirs[d] |= pad.pressed(b);
+                }
+                press(pad.just_pressed(GamepadButton::South), Intent::Confirm);
+                press(pad.just_pressed(GamepadButton::East), Intent::Back);
+                press(pad.just_pressed(GamepadButton::Start), Intent::Close);
+                press(pad.just_pressed(GamepadButton::RightThumb), Intent::Look);
+                press(pad.just_pressed(GamepadButton::RightTrigger), Intent::Tab(1));
+                press(pad.just_pressed(GamepadButton::LeftTrigger), Intent::Tab(-1));
+            }
+        }
+        // A new direction moves at once; one held repeats.
+        let fresh = (0..4).any(|d| dirs[d] && !gate.dirs[d]);
+        gate.repeat -= time.delta_secs();
+        let fire = if fresh {
+            gate.repeat = REPEAT_FIRST;
+            true
+        } else if dirs.iter().any(|&d| d) && gate.repeat <= 0.0 {
+            gate.repeat = REPEAT_NEXT;
+            true
+        } else {
+            false
+        };
+        if fire {
+            for (d, i) in [Intent::Up, Intent::Down, Intent::Left, Intent::Right].into_iter().enumerate() {
+                if dirs[d] && (!fresh || !gate.dirs[d]) {
+                    intents.push(i);
+                }
+            }
+        }
+        gate.dirs = dirs;
+    } else {
+        gate.dirs = [false; 4];
+    }
+    for i in intents {
+        if i == Intent::Close || i == Intent::Back && overlay.back_closes() {
+            overlay.open = false;
+        } else if overlay.open {
+            overlay.intents.push(i);
+            overlay.follow = true;
+        }
+    }
+
+    // Closed this frame (or by the mouse last frame): what's held stays
+    // hidden until let go.
+    if gate.was_open && !overlay.open {
+        gate.swallow.extend(keys.get_pressed().map(|&k| Held::Key(k)));
+        gate.swallow.extend(mouse.get_pressed().map(|&m| Held::Mouse(m)));
+        for (e, pad) in &pads {
+            gate.swallow.extend(pad.get_pressed().map(|&b| Held::Pad(e, b)));
+        }
+    }
+    if gate.was_open != overlay.open {
+        info!("settings overlay {} (frame {})", if overlay.open { "open" } else { "shut" }, gate.frame);
+    }
+    gate.was_open = overlay.open;
+    // The `input-remap` mod's seam (`crate::mods::remap`): the pads rewritten
+    // after the overlay's own keys were read above, from the true state,
+    // which goes aside with the rest and back before the next frame.
+    let remap = crate::mods::remap::active(&args);
+    if !overlay.open && gate.swallow.is_empty() && remap.is_none() {
+        return;
+    }
+
+    // Put the true state aside, then hide it.
+    gate.keys = Some(keys.clone());
+    gate.mouse = Some(mouse.clone());
+    for (e, pad) in &pads {
+        gate.pads.insert(e, (pad.digital().clone(), pad.analog().all_axes_and_values().map(|(k, v)| (*k, v)).collect()));
+    }
+    if overlay.open {
+        keys.reset_all();
+        mouse.reset_all();
+        motion.delta = Vec2::ZERO;
+        scroll.delta = Vec2::ZERO;
+        for (_, mut pad) in &mut pads {
+            pad.digital_mut().reset_all();
+            *pad.analog_mut() = Axis::default();
+        }
+        return;
+    }
+    let pad_held: HashSet<(Entity, GamepadButton)> = pads.iter().flat_map(|(e, p)| p.get_pressed().map(move |&b| (e, b))).collect();
+    gate.swallow.retain(|h| match *h {
+        Held::Key(k) => keys.pressed(k),
+        Held::Mouse(m) => mouse.pressed(m),
+        Held::Pad(e, b) => pad_held.contains(&(e, b)),
+    });
+    if let Some(r) = remap {
+        // What closed the overlay stays hidden: let go of before the mapping.
+        swallow(&gate.swallow, &mut keys, &mut mouse, &mut pads);
+        crate::mods::remap::apply(&r, &mut pads);
+        return;
+    }
+    swallow(&gate.swallow, &mut keys, &mut mouse, &mut pads);
+}
+
+/// Hides what `held` holds.
+fn swallow(held: &HashSet<Held>, keys: &mut ButtonInput<KeyCode>, mouse: &mut ButtonInput<MouseButton>, pads: &mut Query<(Entity, &mut Gamepad)>) {
+    for h in held.iter().copied() {
+        match h {
+            Held::Key(k) => keys.reset(k),
+            Held::Mouse(m) => mouse.reset(m),
+            Held::Pad(e, b) => {
+                if let Ok((_, mut pad)) = pads.get_mut(e) {
+                    pad.digital_mut().reset(b);
+                    pad.analog_mut().set(GamepadInput::Button(b), 0.0);
+                }
+            }
+        }
+    }
+}
+
+/// A stick past [`STICK`] as directions (up, down, left, right).
+fn stick(dirs: &mut [bool; 4], s: Vec2) {
+    dirs[0] |= s.y > STICK;
+    dirs[1] |= s.y < -STICK;
+    dirs[2] |= s.x < -STICK;
+    dirs[3] |= s.x > STICK;
+}

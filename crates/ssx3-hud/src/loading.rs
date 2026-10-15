@@ -9,7 +9,7 @@
 //! after a finished event the run's statistics, `100QPStat`, `0x245890`,
 //! `0x247478`).
 //!
-//! Plain logic: the game side (`ssx3-game`'s `loadscreen.rs`) loads the
+//! Plain logic: the game side (`ssx3-game`'s `ui/loadscreen.rs`) loads the
 //! files, draws, and puts the modes in order.
 
 use crate::ui::{self, Ctx, Owner, Screen};

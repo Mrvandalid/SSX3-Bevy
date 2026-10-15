@@ -151,7 +151,7 @@ impl Plugin for ProConPlugin {
         app.init_resource::<ProCon>()
             .add_systems(Startup, connect)
             .add_systems(PreUpdate, poll.before(InputSystems))
-            .add_systems(PreUpdate, hide_copy.after(InputSystems).before(crate::overlay::InputGate));
+            .add_systems(PreUpdate, hide_copy.after(InputSystems).before(crate::ui::overlay::InputGate));
     }
 }
 

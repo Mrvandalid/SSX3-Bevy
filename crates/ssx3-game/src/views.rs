@@ -21,7 +21,7 @@
 //! [`vertical_fov`].
 //!
 //! Here the second view is a second 3D camera (`SecondView`) drawing into
-//! the right half of the display (`crate::screen`); the HUD's camera still covers the whole
+//! the right half of the display (`crate::render::screen`); the HUD's camera still covers the whole
 //! display, as the game's HUD is drawn over the whole frame.
 
 use bevy::asset::RenderAssetUsages;
@@ -75,9 +75,9 @@ pub type MainView = (With<Camera3d>, Without<SecondView>);
 /// riders `gmhandler_mp_seat` (`0x23AF80`) seats from the race's generator
 /// (`ssx3_ride::multiplayer::seat`).
 pub(crate) fn mp_riders(you: &str, rider2: &str, mut rng: Rand) -> Vec<String> {
-    let id = |n: &str| crate::frontend::RIDERS.iter().position(|r| *r == n).map_or(-1, |k| k as i32);
+    let id = |n: &str| crate::ui::frontend::RIDERS.iter().position(|r| *r == n).map_or(-1, |k| k as i32);
     let slots = ssx3_ride::multiplayer::seat([id(you), id(rider2)], &mut rng);
-    let ai = slots[ssx3_ride::multiplayer::PLAYERS..ssx3_ride::multiplayer::RIDERS].iter().map(|&c| crate::frontend::RIDERS[c.clamp(0, 9) as usize].to_string());
+    let ai = slots[ssx3_ride::multiplayer::PLAYERS..ssx3_ride::multiplayer::RIDERS].iter().map(|&c| crate::ui::frontend::RIDERS[c.clamp(0, 9) as usize].to_string());
     [you.to_string(), rider2.to_string()].into_iter().chain(ai).collect()
 }
 
@@ -198,23 +198,23 @@ fn place_views(
     mut commands: Commands,
     blend: crate::display::Blend,
     ride: Option<Res<crate::ride::Ride>>,
-    frame: Res<crate::present::Frame>,
+    frame: Res<crate::render::present::Frame>,
     mut images: ResMut<Assets<Image>>,
-    mut main: Query<&mut Camera, (MainView, Without<crate::inspect::InspectCam>)>,
-    mut second: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &RenderTarget), (With<SecondView>, Without<crate::inspect::InspectCam>)>,
+    mut main: Query<&mut Camera, (MainView, Without<crate::ui::inspect::InspectCam>)>,
+    mut second: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &RenderTarget), (With<SecondView>, Without<crate::ui::inspect::InspectCam>)>,
     mut pictures: Query<(Entity, &mut Visibility, &mut Sprite, &mut Transform), (With<SecondViewPicture>, Without<SecondView>)>,
-    screen: Res<crate::screen::Screen>,
+    screen: Res<crate::render::screen::Screen>,
 ) {
     let two = ride.as_ref().and_then(|r| r.second.as_ref()).is_some_and(|s| s.views == 2);
     // The display the screen mode is for, fitted in the window
-    // (`crate::screen`), or the render scale's picture of it
-    // (`crate::present`): the views share it.
+    // (`crate::render::screen`), or the render scale's picture of it
+    // (`crate::render::present`): the views share it.
     let display = screen.display;
     let (at, whole) = (frame.at, frame.rect);
     let half = UVec2::new((whole.x / 2).max(1), whole.y.max(1));
     if ride.is_some() {
         for mut c in &mut main {
-            crate::screen::set_viewport(&mut c, Some(Viewport { physical_position: at, physical_size: if two { half } else { whole }, ..default() }));
+            crate::render::screen::set_viewport(&mut c, Some(Viewport { physical_position: at, physical_size: if two { half } else { whole }, ..default() }));
         }
     }
     let Some(s) = ride.as_ref().and_then(|r| r.second.as_deref()) else {
@@ -231,10 +231,10 @@ fn place_views(
         let image = images.add(Image::new_target_texture(half.x, half.y, TextureFormat::Rgba8UnormSrgb, None));
         commands.spawn((
             Camera3d::default(),
-            crate::gs::gs_compositing(),
+            crate::render::gs::gs_compositing(),
             Camera { is_active: false, order: -1, ..default() },
             RenderTarget::from(image.clone()),
-            crate::projection::viewer(300.0),
+            crate::render::projection::viewer(300.0),
             Tonemapping::None,
             Transform::default(),
             SecondView,
@@ -257,7 +257,7 @@ fn place_views(
         cam.is_active = two;
     }
     // The right half of the frame's part the display shows, in the HUD's
-    // space (the frame's 640 × 480, `crate::screen::fit_frame`; wider on
+    // space (the frame's 640 × 480, `crate::render::screen::fit_frame`; wider on
     // the `fill-window` mod's display).
     let space = display.space();
     let size = Vec2::new(space.x * 0.5, space.y);
@@ -276,9 +276,9 @@ fn place_views(
     let (eye, look) = (s.cam_prev.0.lerp(c.view, a), s.cam_prev.1.lerp(c.look, a));
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
-    crate::projection::set(&mut projection, vertical_fov(c.fov, s.views), c.near / 100.0, c.far / 100.0);
+    crate::render::projection::set(&mut projection, vertical_fov(c.fov, s.views), c.near / 100.0, c.far / 100.0);
     // The renderer's one window scales both views (`render_set_projection`).
-    crate::projection::set_scale(&mut projection, screen.scales());
+    crate::render::projection::set_scale(&mut projection, screen.scales());
 }
 
 /// The render layers of the terrain and the sky each view draws: player
@@ -300,7 +300,7 @@ struct TerrainCopy;
 /// `0x22ADC8`, per view in the GameModule's draw), so a patch past a list's
 /// limit or behind an occluder in one view may be drawn in the other. The
 /// patches left out are a bit each in a `hidden` buffer the terrain's
-/// materials read (`crate::tess`); with two views each cell gets a copy
+/// materials read (`crate::render::tess`); with two views each cell gets a copy
 /// whose material reads the second view's buffer and whose mesh is
 /// tessellated by the second view's eye (`patch_lod_begin` in each view's
 /// draw), the cells drawn by player 1's camera alone and the copies by
@@ -309,15 +309,15 @@ struct TerrainCopy;
 fn split_terrain(
     mut commands: Commands,
     ride: Option<Res<crate::ride::Ride>>,
-    tess: Option<ResMut<crate::tess::TerrainTess>>,
-    terrain: Option<Res<crate::trail::Terrain>>,
+    tess: Option<ResMut<crate::render::tess::TerrainTess>>,
+    terrain: Option<Res<crate::fx::trail::Terrain>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-    mut materials: ResMut<Assets<crate::gs::TerrainMaterial>>,
+    mut materials: ResMut<Assets<crate::render::gs::TerrainMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    cells: Query<(Entity, &Mesh3d, &MeshMaterial3d<crate::gs::TerrainMaterial>, &crate::stream::Streamed, &Visibility), (Without<TerrainCopy>, Without<RenderLayers>)>,
+    cells: Query<(Entity, &Mesh3d, &MeshMaterial3d<crate::render::gs::TerrainMaterial>, &crate::world::stream::Streamed, &Visibility), (Without<TerrainCopy>, Without<RenderLayers>)>,
     main: Query<Entity, (MainView, Without<RenderLayers>)>,
     race_epoch: Res<crate::mode::RaceEpoch>,
-    mut made: Local<crate::mode::Fresh<std::collections::HashMap<AssetId<crate::gs::TerrainMaterial>, Handle<crate::gs::TerrainMaterial>>>>,
+    mut made: Local<crate::mode::Fresh<std::collections::HashMap<AssetId<crate::render::gs::TerrainMaterial>, Handle<crate::render::gs::TerrainMaterial>>>>,
 ) {
     let made = made.get(&race_epoch);
     if ride.is_none_or(|r| r.second.is_none()) {
@@ -325,9 +325,9 @@ fn split_terrain(
     }
     let (Some(mut tess), Some(terrain)) = (tess, terrain) else { return };
     if tess.second.is_none() {
-        let words = crate::tess::hidden_words(&tess);
+        let words = crate::render::tess::hidden_words(&tess);
         let hidden = buffers.add(ShaderBuffer::new(&vec![0_u8; words * 4], RenderAssetUsages::default()));
-        tess.second = Some(crate::tess::ViewLists::new(hidden));
+        tess.second = Some(crate::render::tess::ViewLists::new(hidden));
     }
     let Some(hidden) = tess.second.as_ref().map(|s| s.hidden.clone()) else { return };
     for e in &main {
@@ -339,15 +339,15 @@ fn split_terrain(
             Some(h) => h.clone(),
             None => {
                 let Some(m) = materials.get(&material.0).cloned() else { continue };
-                let h = materials.add(crate::gs::TerrainMaterial { hidden: hidden.clone(), ..m });
+                let h = materials.add(crate::render::gs::TerrainMaterial { hidden: hidden.clone(), ..m });
                 made.insert(material.0.id(), h.clone());
                 h
             }
         };
-        // Its own mesh, tessellated by the second view's eye (`crate::tess`).
+        // Its own mesh, tessellated by the second view's eye (`crate::render::tess`).
         let Some(copy_mesh) = tess.make_copy(mesh.0.id(), &terrain, &mut meshes) else { continue };
         commands.entity(e).insert(RenderLayers::layer(TERRAIN_LAYERS[0]));
-        commands.spawn((Mesh3d(copy_mesh), MeshMaterial3d(copy), *visibility, *streamed, RenderLayers::layer(TERRAIN_LAYERS[1]), TerrainCopy, crate::mesh_changes::DynamicMesh));
+        commands.spawn((Mesh3d(copy_mesh), MeshMaterial3d(copy), *visibility, *streamed, RenderLayers::layer(TERRAIN_LAYERS[1]), TerrainCopy, crate::render::mesh_changes::DynamicMesh));
         made_now += 1;
     }
     if made_now > 0 {
@@ -364,18 +364,18 @@ struct SkyCopied;
 
 /// The sky for each view: the `SkyBox` draws its dome at the camera of the
 /// view being drawn (`skybox_draw`, `0x3535D8`, per view in the GameModule's
-/// draw; `crate::sky`), so with two views each sky gets a copy at player
+/// draw; `crate::render::sky`), so with two views each sky gets a copy at player
 /// 2's camera, the sky drawn by player 1's camera alone and the copy by
 /// player 2's, shown as the sky is.
 #[allow(clippy::type_complexity)]
 fn split_sky(
     mut commands: Commands,
     ride: Option<Res<crate::ride::Ride>>,
-    skies: Query<(Entity, &crate::sky::Sky, &Transform, &Visibility, &Children), Without<SkyCopied>>,
-    shown: Query<&Visibility, (With<crate::sky::Sky>, Without<SkyCopy>)>,
-    parts: Query<(&Mesh3d, &MeshMaterial3d<crate::gs::SkyMaterial>)>,
+    skies: Query<(Entity, &crate::render::sky::Sky, &Transform, &Visibility, &Children), Without<SkyCopied>>,
+    shown: Query<&Visibility, (With<crate::render::sky::Sky>, Without<SkyCopy>)>,
+    parts: Query<(&Mesh3d, &MeshMaterial3d<crate::render::gs::SkyMaterial>)>,
     second: Query<&Transform, (With<SecondView>, Without<SkyCopy>)>,
-    mut copies: Query<(&SkyCopy, &mut Transform, &mut Visibility), (Without<crate::sky::Sky>, Without<SecondView>)>,
+    mut copies: Query<(&SkyCopy, &mut Transform, &mut Visibility), (Without<crate::render::sky::Sky>, Without<SecondView>)>,
 ) {
     if ride.is_none_or(|r| r.second.is_none()) {
         return;

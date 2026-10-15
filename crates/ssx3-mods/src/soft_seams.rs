@@ -18,7 +18,7 @@
 //! This crate finds the neighbours ([`Around::find`], once per world) and
 //! makes the shader's table ([`table`], again when an option changes); the
 //! game's side (the texture arrays, the shader) is `ssx3-game`'s
-//! `soft_seams.rs` and `gs_terrain.wgsl`.
+//! `soft_seams.rs` and `render/gs_terrain.wgsl`.
 //!
 //! **The weights** (a patch's own `(u, v)` in 0..1, `w` the band's width as
 //! a fraction of the patch): `f(d) = ½ (1 − smoothstep(0, w, d))` of the

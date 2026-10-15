@@ -7,7 +7,7 @@
 //! An entry that is unknown or bad is warned about and left at its
 //! default; a file that doesn't parse at all, the same for all of it.
 //! [`Settings::save`] writes it atomically (a temporary file renamed over
-//! it), for the settings overlay (`crate::overlay`).
+//! it), for the settings overlay (`crate::ui::overlay`).
 //!
 //! The faithful checks never read it: `ssx3-ride`'s tools and tests don't
 //! link this crate, and `--trace`, `--screenshot` and `--frames` runs
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::Resource;
 use ssx3_mods::{Mod, ModSet, OptionKind, Options};
 
-use crate::debug::{DebugView, Item};
+use crate::ui::debug::{DebugView, Item};
 use crate::display::{self, Display, Overrides, RenderScale, WindowKind};
 
 /// The folder in the user's config folder, and the file in it.
@@ -61,7 +61,7 @@ pub struct Settings {
     /// The command line's mods (`--mod`): on for this run whatever the
     /// file says, never saved (the overlay shows them on and fixed).
     pub flag_mods: ModSet,
-    /// The file's debug drawings and readouts (`crate::debug`), all off by
+    /// The file's debug drawings and readouts (`crate::ui::debug`), all off by
     /// default.
     pub debug: DebugView,
     /// Those `--debug` (or `--bones`) turns on for this run, over

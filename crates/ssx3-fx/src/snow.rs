@@ -326,7 +326,7 @@ impl View {
 /// and y scales × the half-size × scale) × Q, with Q = 1 / w, and goes to
 /// the GS through `FTOI4` (12.4 fixed point, saturating) of which the XYZ2
 /// register keeps the low 16 bits: a corner past 4096 pixels wraps, and a
-/// flake behind the eye (w < 0) comes out mirrored (`snow.wgsl`).
+/// flake behind the eye (w < 0) comes out mirrored (`fx/snow.wgsl`).
 pub fn screen_transform(views: usize, index: usize, top: f32, height: f32) -> [f32; 4] {
     let width = 512.0 / views.max(1) as f32;
     let (hw, hh) = (width * 0.5, 512.0 * height * 0.5);

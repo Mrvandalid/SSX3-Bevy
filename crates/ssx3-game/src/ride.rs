@@ -9,7 +9,7 @@
 //! line, T autopilot on/off, C chase/fly camera, V the game's Mid, Far or
 //! Near chase camera (`ssx3_ride::camera`); G freezes the race, N steps it a
 //! tick, U slows it, Y an inspection camera that orbits and follows a rider
-//! (`crate::inspect`).
+//! (`crate::ui::inspect`).
 //! Tricks as in the original (`ssx3_ride::trick`): hold a D-pad direction while
 //! crouching to prepare a spin (left/right) or a flip (up front, down back) and
 //! keep it held in the air to turn on, or press one in the air; WASD (the
@@ -47,7 +47,7 @@ use ssx3_ride::sim::{self, Sample};
 use ssx3_ride::trick::{L1, L2, Landing, R1, R2, TrickInput};
 
 use crate::Args;
-use crate::flycam::FlyCam;
+use crate::ui::flycam::FlyCam;
 use crate::rider::{BoardPose, Clips, Lean, Rider};
 
 pub struct RidePlugin;
@@ -61,13 +61,13 @@ fn sync_clips(
     ride: Option<Res<Ride>>,
     blend: crate::display::Blend,
     anim: Option<Res<crate::rider::Animation>>,
-    inspect: Option<Res<crate::inspect::Inspect>>,
+    inspect: Option<Res<crate::ui::inspect::Inspect>>,
     mut riders: Query<(&RacerIndex, &mut Clips, Option<&mut Lean>, Option<&mut crate::rider::Flap>)>,
-    hud: Option<Res<crate::hud::GameHud>>,
+    hud: Option<Res<crate::ui::hud::GameHud>>,
 ) {
     let Some(ride) = ride else { return };
     let bank = anim.as_ref().and_then(|a| ssx3_formats::rider::afl::parse(&a.data).ok());
-    // Frozen (`crate::inspect`), the drawn frame is the tick last run's: the
+    // Frozen (`crate::ui::inspect`), the drawn frame is the tick last run's: the
     // clips as it left them, not run on; likewise while the race's flow
     // holds the riders (no step runs, so none is between two).
     let held = hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused());
@@ -246,7 +246,7 @@ impl Heats {
 fn seated_riders(event: &ssx3_ride::event::RaceEvent) -> Vec<String> {
     (0..=event.ai_on_course())
         .map(|k| {
-            let base = crate::frontend::RIDERS[event.characters[k].clamp(0, 9) as usize];
+            let base = crate::ui::frontend::RIDERS[event.characters[k].clamp(0, 9) as usize];
             match crate::rider::EXTRA_RIDERS.get((event.overrides[k] - 10).max(0) as usize).filter(|_| event.overrides[k] >= 10) {
                 Some(over) => crate::rider::dressed(over, base),
                 None => base.to_string(),
@@ -312,17 +312,17 @@ pub(crate) fn race_event(setup: &crate::mode::RaceSetup, you: &str, mut rng: ssx
 /// Racer `k`'s board (`rider`'s, in the outfit `worn`), drawn where its
 /// rider's pose puts it.
 #[allow(clippy::too_many_arguments)]
-fn spawn_board(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<crate::gs::RiderMaterial>, images: &mut Assets<Image>, extracted: &std::path::Path, k: usize, rider: &str, worn: Option<&[i16]>) {
+fn spawn_board(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<crate::render::gs::RiderMaterial>, images: &mut Assets<Image>, extracted: &std::path::Path, k: usize, rider: &str, worn: Option<&[i16]>) {
     let pieces = crate::rider::board_leveled(meshes, materials, images, extracted, rider, worn).unwrap_or_else(|e| {
         warn!("board for {rider}: {e}");
         Vec::new()
     });
     let lit = crate::rider::RiderMaterials(pieces.iter().map(|(_, m, _)| m.clone()).collect());
-    let shadow = crate::shadow::BoardShadow(crate::rider::board_shadow(extracted, rider, worn));
-    commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k), lit, shadow, crate::rider_light::BoardOf(k))).with_children(|c| {
+    let shadow = crate::render::shadow::BoardShadow(crate::rider::board_shadow(extracted, rider, worn));
+    commands.spawn((Transform::default(), Visibility::default(), BoardVisual(k), lit, shadow, crate::render::rider_light::BoardOf(k))).with_children(|c| {
         for (mesh, material, level) in pieces {
             // The meshes are in the board part's model space (cm), skinned by `BoardPose::board_matrix`,
-            // at the rider's level of detail (`crate::in_view`).
+            // at the rider's level of detail (`crate::render::in_view`).
             let shown = if level == 0 { Visibility::Inherited } else { Visibility::Hidden };
             c.spawn((Mesh3d(mesh), MeshMaterial3d(material), crate::rider::BoardLevel(level), shown));
         }
@@ -340,7 +340,7 @@ fn reseat(
     boards: Query<(Entity, &BoardVisual)>,
     args: Res<Args>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<crate::gs::RiderMaterial>>,
+    mut materials: ResMut<Assets<crate::render::gs::RiderMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
@@ -523,7 +523,7 @@ pub(crate) fn event_riders(you: &str, trick: Option<&Trick>, heats: Option<&Heat
     match (trick, heats) {
         (None, _) if free_ride => vec![you.to_string()],
         (None, Some(h)) => h.riders(),
-        (Some(t), _) => std::iter::once(you.to_string()).chain((1..=t.event.ai_on_course()).map(|k| crate::frontend::RIDERS[t.event.characters[k].clamp(0, 9) as usize].to_string())).collect(),
+        (Some(t), _) => std::iter::once(you.to_string()).chain((1..=t.event.ai_on_course()).map(|k| crate::ui::frontend::RIDERS[t.event.characters[k].clamp(0, 9) as usize].to_string())).collect(),
         (None, None) => std::iter::once(you.to_string()).chain(AI_RIDERS.iter().map(|s| s.to_string())).collect(),
     }
 }
@@ -540,33 +540,33 @@ impl Plugin for RidePlugin {
             .add_plugins(crate::procon::ProConPlugin)
             .add_systems(Update, (reseat, sync_clips).chain().before(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate).in_set(crate::mode::RaceSystems))
-            .init_race_resource::<crate::ride_sound::RideSounds>()
+            .init_race_resource::<crate::audio::ride_sound::RideSounds>()
             // The race's tick in `gamemodule_tick`'s order: the pause, the UI
-            // and the state step (`crate::hud::tick`), the replay's tick,
+            // and the state step (`crate::ui::hud::tick`), the replay's tick,
             // the script engine's, their calls on the music, the world (the race's step, the riders'
             // tick for the racers a cinematic drives, `crate::nis::actors_tick`, the sounds),
-            // then what the riders' step posted (`crate::hud::race_posts`).
+            // then what the riders' step posted (`crate::ui::hud::race_posts`).
             // Held while the camera's view isn't streamed in
-            // (`crate::stream`); while a blocking load holds it, the HUD's
+            // (`crate::world::stream`); while a blocking load holds it, the HUD's
             // tick runs the state step alone.
             .add_systems(
                 FixedUpdate,
                 (
-                    crate::hud::pause.run_if(crate::stream::race_ticks),
-                    (crate::hud::tick, crate::hud::game_state, crate::game_replay::after).chain().run_if(crate::stream::state_steps),
-                    (crate::game_replay::tick, crate::hud::engine, crate::race_music::flow_calls, step, crate::nis::actors_tick.run_if(riders_tick), crate::ride_sound::tick, crate::hud::race_posts).chain().run_if(crate::stream::race_ticks),
+                    crate::ui::hud::pause.run_if(crate::world::stream::race_ticks),
+                    (crate::ui::hud::tick, crate::ui::hud::game_state, crate::game_replay::after).chain().run_if(crate::world::stream::state_steps),
+                    (crate::game_replay::tick, crate::ui::hud::engine, crate::audio::race_music::flow_calls, step, crate::nis::actors_tick.run_if(riders_tick), crate::audio::ride_sound::tick, crate::ui::hud::race_posts).chain().run_if(crate::world::stream::race_ticks),
                 )
                     .chain()
                     .in_set(RaceTick),
             )
             // The scripts' sound banks, loaded as their BIGs come in.
-            .add_systems(FixedUpdate, crate::nis::load_sound_banks.before(crate::hud::tick))
+            .add_systems(FixedUpdate, crate::nis::load_sound_banks.before(crate::ui::hud::tick))
             // The script engine's video player, after its tick in the HUD's.
             .init_race_resource::<crate::nis::NisMovie>()
-            .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::hud::engine).in_set(RaceTick).run_if(crate::stream::state_steps))
+            .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::ui::hud::engine).in_set(RaceTick).run_if(crate::world::stream::state_steps))
             // The scripts' counters kept from race to race (`crate::nis::NisPlays`).
             .init_resource::<crate::nis::NisPlays>()
-            .add_systems(FixedUpdate, (crate::nis::restore_plays.before(crate::hud::pause), crate::nis::keep_plays.after(crate::nis::movie_tick)));
+            .add_systems(FixedUpdate, (crate::nis::restore_plays.before(crate::ui::hud::pause), crate::nis::keep_plays.after(crate::nis::movie_tick)));
     }
 }
 
@@ -579,7 +579,7 @@ impl Plugin for RidePlugin {
 /// the screen before the race (1) and the pause menu (2) (`docs/code/gameflow.md`,
 /// *The game-state word*). Through the set-up and the intro the word is at
 /// kind 0 and they run, though the race's flow holds the racers' own step.
-pub(crate) fn riders_tick(hud: Option<Res<crate::hud::GameHud>>) -> bool {
+pub(crate) fn riders_tick(hud: Option<Res<crate::ui::hud::GameHud>>) -> bool {
     !hud.is_some_and(|h| h.paused())
 }
 
@@ -588,7 +588,7 @@ pub(crate) fn riders_tick(hud: Option<Res<crate::hud::GameHud>>) -> bool {
 pub(crate) struct RaceTick;
 
 /// The ride's frame: the input read, the toggles, the riders and the chase
-/// camera placed (`crate::inspect` goes either side).
+/// camera placed (`crate::ui::inspect` goes either side).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RideFrame;
 
@@ -606,7 +606,7 @@ pub struct Ride {
     /// takes between the steps as it does the position.
     pub(crate) prev_inputs: Vec<ssx3_ride::anim::Inputs>,
     /// The last step's events and your input to it (for the sounds,
-    /// `crate::ride_sound`).
+    /// `crate::audio::ride_sound`).
     pub(crate) last: RaceEvents,
     /// The scripts' camera shakes this tick for your view (native 91: the
     /// distances).
@@ -693,7 +693,7 @@ pub struct Ride {
     /// WorldPainter's queries (`machine_reset` `0x111890` →
     /// `wp_queries_restart`): every rider's reset or placing, and the
     /// race's restart; the effects' queries snap when it moves
-    /// (`crate::fog::queries_restarted`).
+    /// (`crate::render::fog::queries_restarted`).
     pub(crate) wp_restarts: u32,
 }
 
@@ -775,7 +775,7 @@ pub(crate) fn dir_to_bevy(v: Vec3) -> Vec3 {
 pub fn setup(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<crate::gs::RiderMaterial>,
+    materials: &mut Assets<crate::render::gs::RiderMaterial>,
     images: &mut Assets<Image>,
     w: &World,
     args: &Args,
@@ -957,7 +957,7 @@ impl EventWorld {
 /// (`Race::paths_load`, `race_paths_load` `0x12A340`), the clock and the
 /// camera kept. Whether it could: a location without a course stays put.
 /// The world's one octree's roots grown by a location streamed in
-/// (`crate::stream`): every camera trigger set filed under them again
+/// (`crate::world::stream`): every camera trigger set filed under them again
 /// (theirs are entries of that octree).
 pub(crate) fn set_roots(ride: &mut Ride, roots: ssx3_fx::octree::Roots) {
     let second = ride.second.as_mut().and_then(|s| s.triggers.as_mut());
@@ -1339,12 +1339,12 @@ fn read_input(
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut trust: Local<crate::mode::Fresh<PadTrust>>,
     mut input: ResMut<PadInput>,
-    inspect: Option<Res<crate::inspect::Inspect>>,
+    inspect: Option<Res<crate::ui::inspect::Inspect>>,
     ride: Option<Res<Ride>>,
     setup: Option<Res<crate::mode::RaceSetup>>,
 ) {
     let trust = trust.get(&race_epoch);
-    // Frozen (`crate::inspect`), the input stays as the freeze found it: a
+    // Frozen (`crate::ui::inspect`), the input stays as the freeze found it: a
     // step rides on with it, and the cameras' keys don't reach the rider.
     if inspect.is_some_and(|i| i.frozen) {
         return;
@@ -1548,7 +1548,7 @@ fn pilot_toward(input: &mut Input, targets: &mut Vec<u32>, touched: &[u32], b: &
 /// `+0x14` vector, its w 0) × the game manager's `+0x14` (`[gp−0x848]`,
 /// set by `game_run` from gp−0x2F00: 1/60), so cm a tick.
 #[allow(clippy::too_many_arguments)]
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>, mut replay: Option<ResMut<crate::game_replay::GameReplay>>, mut pilot_to: Local<Option<Vec<u32>>>) {
+fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::ui::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>, mut replay: Option<ResMut<crate::game_replay::GameReplay>>, mut pilot_to: Local<Option<Vec<u32>>>) {
     let boost_was = boost_was.get(&race_epoch);
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
@@ -1577,7 +1577,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     }
     // Before the countdown the race's flow holds the riders (set-up, the
     // screen before the race), and the pause menu up the game-state word
-    // does (`crate::hud`).
+    // does (`crate::ui::hud`).
     if hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused()) {
         ride.last = RaceEvents::default();
         hold_cameras(ride);
@@ -1979,7 +1979,7 @@ impl ViewCamera<'_> {
     fn step(self, target: &camera::Target, you: &Board, far: Option<f32>, placed: bool, restart: bool, chosen: u32, world: &CollisionWorld, painter: Option<&ssx3_formats::world::painter::Painter>, clock: &mut ssx3_ride::rand::Rand) {
         let params = camera::chase(chosen);
         match self.camera.as_mut() {
-            // The script controller holds the camera (`crate::hud`'s tick
+            // The script controller holds the camera (`crate::ui::hud`'s tick
             // steps it with the cinematic).
             Some(c) if c.scripted() => {}
             Some(c) => {
@@ -2024,7 +2024,7 @@ impl ViewCamera<'_> {
 
 // The drawn camera, unless the inspection camera drives it, and whether it
 /// chases.
-type ToggledCameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Has<ChaseCam>), (crate::views::MainView, Without<crate::inspect::InspectCam>)>;
+type ToggledCameras<'w, 's> = Query<'w, 's, (Entity, &'static Transform, Has<ChaseCam>), (crate::views::MainView, Without<crate::ui::inspect::InspectCam>)>;
 
 #[allow(clippy::too_many_arguments)]
 fn toggles(
@@ -2034,13 +2034,13 @@ fn toggles(
     mut choices: ResMut<CameraChoices>,
     cams: ToggledCameras,
     trace: Option<Res<crate::trace_view::TraceView>>,
-    far: Res<crate::flycam::ViewerFar>,
-    inspect: Option<Res<crate::inspect::Inspect>>,
+    far: Res<crate::ui::flycam::ViewerFar>,
+    inspect: Option<Res<crate::ui::inspect::Inspect>>,
 ) {
     let Some(mut ride) = ride else { return };
     // A trace view's race follows the trace: no reset or autopilot.
     let racing = trace.is_none();
-    // Frozen (`crate::inspect`), no respawn: it would move the race outside
+    // Frozen (`crate::ui::inspect`), no respawn: it would move the race outside
     // a tick. The inspection camera keeps C from the camera it drives.
     let frozen = inspect.is_some_and(|i| i.frozen);
     if racing && !frozen && keys.just_pressed(KeyCode::KeyR) {
@@ -2060,7 +2060,7 @@ fn toggles(
         for (e, t, chasing) in &cams {
             if chasing {
                 let (cam, _) = FlyCam::looking_at(t.translation, t.translation + t.forward().as_vec3());
-                commands.entity(e).remove::<ChaseCam>().insert((cam, crate::projection::viewer(far.0)));
+                commands.entity(e).remove::<ChaseCam>().insert((cam, crate::render::projection::viewer(far.0)));
             } else {
                 commands.entity(e).remove::<FlyCam>().insert(ChaseCam);
             }
@@ -2184,8 +2184,8 @@ fn place_visuals(
 /// 4:3 picture: `camera::vertical_fov`) and its near and far planes; the
 /// projection scaled by the renderer's screen window (the screen mode's
 /// and the letterbox's, `render_set_projection`) as the display shows it
-/// (`crate::screen`).
-pub(crate) fn chase_camera(blend: crate::display::Blend, ride: Option<Res<Ride>>, screen: Res<crate::screen::Screen>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
+/// (`crate::render::screen`).
+pub(crate) fn chase_camera(blend: crate::display::Blend, ride: Option<Res<Ride>>, screen: Res<crate::render::screen::Screen>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
     let Some(c) = &ride.camera else { return };
     let a = crate::smooth::camera_alpha(blend.alpha(), ride.cam_prev, c.view, c.look);
@@ -2206,8 +2206,8 @@ pub(crate) fn chase_camera(blend: crate::display::Blend, ride: Option<Res<Ride>>
     let scale = screen.scales();
     for (mut t, mut projection) in &mut cams {
         *t = Transform::from_translation(eye).looking_at(look, up);
-        crate::projection::set(&mut projection, crate::views::vertical_fov(c.fov, crate::views::count(&ride)), c.near / 100.0, c.far / 100.0);
-        crate::projection::set_scale(&mut projection, scale);
+        crate::render::projection::set(&mut projection, crate::views::vertical_fov(c.fov, crate::views::count(&ride)), c.near / 100.0, c.far / 100.0);
+        crate::render::projection::set_scale(&mut projection, scale);
     }
 }
 
@@ -2219,7 +2219,7 @@ fn results(race: &ssx3_ride::race::Race) -> String {
     let mut s = String::from("
 ");
     for (place, (k, t, projected)) in times.iter().enumerate() {
-        let name = if *k == 0 { "you" } else { race.racers.get(*k).and_then(|r| crate::frontend::RIDERS.get(r.board.character)).copied().unwrap_or("?") };
+        let name = if *k == 0 { "you" } else { race.racers.get(*k).and_then(|r| crate::ui::frontend::RIDERS.get(r.board.character)).copied().unwrap_or("?") };
         s += &format!("{} {name} {}{}   ", ordinal(place + 1), clock(*t), if *projected { "*" } else { "" });
     }
     s
@@ -2264,8 +2264,8 @@ fn fade(
     mut commands: Commands,
     ride: Option<Res<Ride>>,
     mut fades: Query<(Entity, &mut BackgroundColor, &mut Node, Option<&Children>), With<Fade>>,
-    mut irises: Query<(&MaterialNode<crate::wipe::IrisMaterial>, &mut Visibility), With<crate::wipe::IrisNode>>,
-    mut iris_materials: ResMut<Assets<crate::wipe::IrisMaterial>>,
+    mut irises: Query<(&MaterialNode<crate::fx::wipe::IrisMaterial>, &mut Visibility), With<crate::fx::wipe::IrisNode>>,
+    mut iris_materials: ResMut<Assets<crate::fx::wipe::IrisMaterial>>,
 ) {
     let Some(ride) = ride else { return };
     // A cinematic's transition in the view's transition object, else the
@@ -2273,7 +2273,7 @@ fn fade(
     // with the alpha × t; a slide (`wipe_slide_draw` `0x2EB968`) the
     // colour whole, offset by (dx, −dy) × (1 − t) of the screen; an iris
     // (`0x2EBD88`) the colour whole outside a circle closing on its centre
-    // (`crate::wipe`).
+    // (`crate::fx::wipe`).
     let (white, t, wipe) = match ride.cine.nis.fade {
         Some(f) => (f.white, f.alpha(), f.wipe()),
         None => (true, transition_alpha(ride.transition), Some(ssx3_ride::nis::Wipe::Plain)),
@@ -2285,14 +2285,14 @@ fn fade(
         Some(_) => (t, (0.0, 0.0)),
     };
     let iris = match wipe {
-        Some(ssx3_ride::nis::Wipe::Iris { centre }) if t > 0.0 => Some((crate::wipe::iris(centre, t), Vec4::new(v, v, v, 1.0))),
+        Some(ssx3_ride::nis::Wipe::Iris { centre }) if t > 0.0 => Some((crate::fx::wipe::iris(centre, t), Vec4::new(v, v, v, 1.0))),
         _ => None,
     };
-    crate::wipe::show(iris, &mut irises, &mut iris_materials);
+    crate::fx::wipe::show(iris, &mut irises, &mut iris_materials);
     for (e, mut c, mut node, children) in &mut fades {
         // The iris's node, inside the fade's (made the first time).
         if children.is_none_or(|c| c.is_empty()) {
-            let child = crate::wipe::spawn(&mut commands, &mut iris_materials);
+            let child = crate::fx::wipe::spawn(&mut commands, &mut iris_materials);
             commands.entity(e).add_child(child);
         }
         c.0 = Color::srgba(v, v, v, a);
@@ -2305,8 +2305,8 @@ fn fade(
 }
 
 /// The viewer's own readouts and the autopilot's mark, a debug readout
-/// (`crate::debug`: the Debug tab's Ride readouts, H), off unless asked
-/// (the game's HUD is `crate::hud`).
+/// (`crate::ui::debug`: the Debug tab's Ride readouts, H), off unless asked
+/// (the game's HUD is `crate::ui::hud`).
 fn hud(ride: Option<Res<Ride>>, settings: Res<crate::settings::Settings>, mut text: Query<&mut Text, With<Hud>>, trace: Option<Res<crate::trace_view::TraceView>>) {
     let Some(ride) = ride else { return };
     // A trace view writes its own (`crate::trace_view`).

@@ -15,7 +15,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ssx3_formats::rider::{afl, bolt, mpf};
 use ssx3_formats::ssh;
 
-use crate::gs::RiderMaterial;
+use crate::render::gs::RiderMaterial;
 
 /// A spawned rider: its root and its joints, in skeleton order.
 #[derive(Component)]
@@ -51,7 +51,7 @@ pub struct Rider {
 
 /// A part's mesh at a level of detail (0 the highest, `…_H`; 1 `…_M`; 2
 /// `…_L`) and the rider's root: `rider_draw` (`0x122448`) draws the model
-/// at the level `rider_lod` gave it (`Rider+0x898`, `crate::in_view`).
+/// at the level `rider_lod` gave it (`Rider+0x898`, `crate::render::in_view`).
 #[derive(Component, Clone, Copy)]
 pub struct RiderLevel {
     pub level: u8,
@@ -402,7 +402,7 @@ pub fn spawn_worn(
 }
 
 /// [`spawn_worn`]; `race` also hands the race its anim bank
-/// ([`Animation`]), which the front end's views (`crate::rider_view`,
+/// ([`Animation`]), which the front end's views (`crate::ui::rider_view`,
 /// their own bank) don't.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_model(
@@ -521,7 +521,7 @@ pub fn spawn_model(
     let leveled = parts.iter().zip(&lower).flat_map(|(model, [middle, low])| {
         [(0u8, model), (1, middle.as_ref().unwrap_or(model)), (2, low.as_ref().unwrap_or(model))]
     });
-    // The textures' ids for the draw records' order (`crate::gs_sort`):
+    // The textures' ids for the draw records' order (`crate::render::gs_sort`):
     // `model_finish` looks the materials up level by level, part by part
     // (`texmgr_find`, by the name cut to four characters), each new name registered in a dynamic slot; taken
     // here as ascending in that order.
@@ -553,7 +553,7 @@ pub fn spawn_model(
                     if texture.is_none() {
                         warn!("{rider}: no texture for slot {slot}");
                     }
-                    let material = RiderMaterial::new(texture, &slot).lit(&crate::rider_light::neutral());
+                    let material = RiderMaterial::new(texture, &slot).lit(&crate::render::rider_light::neutral());
                     let failing = material.failing().map(|f| materials.add(f));
                     (materials.add(material), failing)
                 })
@@ -571,16 +571,16 @@ pub fn spawn_model(
             // Bevy's frustum test would take the part's box in its bind
             // pose, wherever the clip moves it (a cinematic's clips carry
             // the rider metres from its root): the game culls a rider only
-            // by `rider_visible` (`crate::in_view`) and draws every triangle
+            // by `rider_visible` (`crate::render::in_view`) and draws every triangle
             // in view, so the parts opt out.
             let cull = bevy::camera::visibility::NoFrustumCulling;
-            // Every part sorts by the root bone (`crate::gs_sort`).
-            let texture = crate::gs_sort::texture_bits(texture_ids.get(&slot.chars().take(4).collect::<String>()).map_or(-1, |&t| t as i16), -1);
-            let sort = crate::gs_sort::SortPoint::rider(joints.first().copied().unwrap_or(root), texture, order);
+            // Every part sorts by the root bone (`crate::render::gs_sort`).
+            let texture = crate::render::gs_sort::texture_bits(texture_ids.get(&slot.chars().take(4).collect::<String>()).map_or(-1, |&t| t as i16), -1);
+            let sort = crate::render::gs_sort::SortPoint::rider(joints.first().copied().unwrap_or(root), texture, order);
             order += 1;
             // A blended part twice: its failing pixels drawn after it.
             // Only the highest level shows until a race draws the rider
-            // (`crate::in_view`).
+            // (`crate::render::in_view`).
             let shown = if level == 0 && slot_shown(model.file_id, false) { Visibility::Inherited } else { Visibility::Hidden };
             let level = RiderLevel { level, root, slot: model.file_id };
             if let Some(failing) = failing {
@@ -651,13 +651,13 @@ pub fn spawn_model(
     let masks = ssx3_ride::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
     // The shadow meshes and the bones that bound the shadow
     // (`shadow_set_bones` `0x374820`: head, hands, feet, hips).
-    let shadow = crate::shadow::ShadowCaster {
+    let shadow = crate::render::shadow::ShadowCaster {
         parts: parts
             .iter()
             .flat_map(|model| model.shadow.iter().map(move |m| (model.file_id, m)))
             .map(|(part_id, m)| {
                 let (joints, weights) = skin_of(&m.influences);
-                crate::shadow::ShadowPart { part_id, positions: m.positions.iter().map(|&p| Vec3::from(p)).collect(), joints, weights, indices: m.indices.clone() }
+                crate::render::shadow::ShadowPart { part_id, positions: m.positions.iter().map(|&p| Vec3::from(p)).collect(), joints, weights, indices: m.indices.clone() }
             })
             .collect(),
         joints: skin_joints.clone(),
@@ -890,7 +890,7 @@ type Animated = (Entity, &'static Rider, Option<&'static mut Clips>, Option<&'st
 /// A rider with [`Clips`] plays its own, its layers blended as the game's
 /// blender blends them (`ssx3_ride::anim::blend`, as
 /// `ssx3_ride::pose::Skeleton::anim_pose` does). A racer last drawn at the
-/// farthest level of detail (`Rider+0xB1C`, `crate::in_view`) has its
+/// farthest level of detail (`Rider+0xB1C`, `crate::render::in_view`) has its
 /// accessories at rest. While riding, the arrows and Space steer and jump,
 /// so `,`/`.` step clips and P pauses.
 #[allow(clippy::too_many_arguments)]
@@ -898,8 +898,8 @@ pub fn animate(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     riding: Option<Res<crate::ride::Ride>>,
-    viewer: Option<Res<crate::anim_viewer::Viewer>>,
-    in_view: Option<Res<crate::in_view::InView>>,
+    viewer: Option<Res<crate::ui::anim_viewer::Viewer>>,
+    in_view: Option<Res<crate::render::in_view::InView>>,
     anim: Option<ResMut<Animation>>,
     mut riders: Query<Animated>,
     mut joints: Query<&mut Transform>,
@@ -1184,7 +1184,7 @@ fn accessory_locals(a: &Accessory, values: &[f32], mirror: bool) -> Vec<(Option<
 #[derive(Default, Reflect, bevy::gizmos::config::GizmoConfigGroup)]
 pub struct SkeletonGizmos;
 
-/// The skeletons shown while the Debug tab's Bones is on (`crate::debug`:
+/// The skeletons shown while the Debug tab's Bones is on (`crate::ui::debug`:
 /// B, `--bones`, `[debug] bones`), the trace view's too.
 pub fn show_skeleton(settings: Res<crate::settings::Settings>, mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {
     let on = settings.debug_view().bones;
@@ -1216,7 +1216,7 @@ pub type Pieces = Vec<(Handle<Mesh>, Handle<RiderMaterial>)>;
 pub type LeveledPieces = Vec<(Handle<Mesh>, Handle<RiderMaterial>, u8)>;
 
 /// The materials a rider's model or board is drawn with, which take its
-/// light set each frame (`crate::rider_light`).
+/// light set each frame (`crate::render::rider_light`).
 #[derive(Component)]
 pub struct RiderMaterials(pub Vec<Handle<RiderMaterial>>);
 
@@ -1250,7 +1250,7 @@ fn board_levels(char_dir: &Path, look: &Outfit) -> Result<Vec<(u8, mpf::Model)>,
 }
 
 /// A board's mesh at a level of detail, drawn at its rider's
-/// (`crate::in_view`): the board is a part of the game's model, which
+/// (`crate::render::in_view`): the board is a part of the game's model, which
 /// `rider_draw` draws at one level.
 #[derive(Component, Clone, Copy)]
 pub struct BoardLevel(pub u8);
@@ -1296,7 +1296,7 @@ pub fn board_leveled(
                 .entry(slot.clone())
                 .or_insert_with(|| {
                     let texture = textures.upload(&slot, images);
-                    materials.add(RiderMaterial::new(texture, &slot).lit(&crate::rider_light::neutral()))
+                    materials.add(RiderMaterial::new(texture, &slot).lit(&crate::render::rider_light::neutral()))
                 })
                 .clone();
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
@@ -1395,14 +1395,14 @@ fn highest_with_shadow(models: Vec<mpf::Model>) -> Option<mpf::Model> {
 /// The board's shadow meshes (the worn deck's and bindings' `_Shdw`
 /// levels, [`board_models`]), unskinned in the board's own space as
 /// [`board`]'s meshes are.
-pub fn board_shadow(extracted: &Path, rider: &str, worn: Option<&[i16]>) -> Vec<crate::shadow::ShadowPart> {
+pub fn board_shadow(extracted: &Path, rider: &str, worn: Option<&[i16]>) -> Vec<crate::render::shadow::ShadowPart> {
     let char_dir = extracted.join("DATA/CHAR");
     let Ok((look, _)) = outfit(&char_dir, rider, worn) else { return Vec::new() };
     let mut out = Vec::new();
     for model in board_models(&char_dir, &look).unwrap_or_default() {
         for m in &model.shadow {
             let n = m.positions.len();
-            out.push(crate::shadow::ShadowPart { part_id: model.file_id, positions: m.positions.iter().map(|&p| Vec3::from(p)).collect(), joints: vec![[0; 4]; n], weights: vec![[1.0, 0.0, 0.0, 0.0]; n], indices: m.indices.clone() });
+            out.push(crate::render::shadow::ShadowPart { part_id: model.file_id, positions: m.positions.iter().map(|&p| Vec3::from(p)).collect(), joints: vec![[0; 4]; n], weights: vec![[1.0, 0.0, 0.0, 0.0]; n], indices: m.indices.clone() });
         }
     }
     out
@@ -1576,10 +1576,10 @@ impl TextureFiles {
     }
 
     /// [`TextureFiles::slot`]'s image uploaded (the hd-textures mod's seam,
-    /// `crate::hd`: the image's file and its index there are its key).
+    /// `crate::mods::hd`: the image's file and its index there are its key).
     fn upload(&self, slot: &str, images: &mut Assets<Image>) -> Option<Handle<Image>> {
         let (path, k, image) = self.find(slot)?;
-        Some(crate::hd::add(images, image, || crate::hd::key(path, k), crate::hd::Use::Raw { gs_lod: false }))
+        Some(crate::mods::hd::add(images, image, || crate::mods::hd::key(path, k), crate::mods::hd::Use::Raw { gs_lod: false }))
     }
 
     /// The image a material slot (`suit`, `head`, …) draws with, as the

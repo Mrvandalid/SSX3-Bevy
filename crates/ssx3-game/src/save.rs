@@ -115,7 +115,7 @@ pub struct Career {
     pub cheat_character: u32,
     /// The screen position: the options block's bytes 6 (x) and 5 (y),
     /// which the options' screen position popup sets (the picture moved by
-    /// them: `crate::screen::Position`).
+    /// them: `crate::render::screen::Position`).
     pub screen_pos: (i8, i8),
     /// The rest of the live options block (`0x535298`, 0x288 bytes) as the
     /// global save takes it whole (`save_settings_build`): the word and the
@@ -171,7 +171,7 @@ impl FromWorld for Career {
             session: ssx3_save::Session::default(),
             // The console's screen setting: 4:3, or for a look at the
             // widescreen modes `SSX3_CONSOLE_SCREEN=1` (full: anamorphic) or
-            // `2` (16:9), as `0x14F4F8` takes them (`crate::screen`).
+            // `2` (16:9), as `0x14F4F8` takes them (`crate::render::screen`).
             options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000)
                 | ssx3_hud::draw::console_screen_bits(std::env::var("SSX3_CONSOLE_SCREEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
                 | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
@@ -1021,7 +1021,7 @@ impl Career {
 /// save (`Career::card_job`) or World Circuit's save question says Yes
 /// (`Career::write_card`), as the game saves only from its memory card
 /// screens.
-fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, mut career: ResMut<Career>) {
+fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::ui::hud::GameHud>>, trace: Option<Res<crate::trace_view::TraceView>>, mut career: ResMut<Career>) {
     let (Some(ride), Some(hud)) = (ride, hud) else { return };
     if trace.is_some() {
         return;
@@ -1044,7 +1044,7 @@ fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::hud::Gam
 
 /// The event done once the results are ranked, and Multiplayer's two
 /// runs. (The player's run statistics as it crosses the line,
-/// `score_submit`'s, are taken in the finish's step: `crate::hud::tick`.)
+/// `score_submit`'s, are taken in the finish's step: `crate::ui::hud::tick`.)
 fn submit(ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, mut career: ResMut<Career>) {
     let Some(ride) = ride else { return };
     if trace.is_some() {

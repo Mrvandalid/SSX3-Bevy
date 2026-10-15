@@ -2,7 +2,7 @@
 //! pack's mapping (`ssx3-extract hd-match`'s `ssx3-port-mapping.toml`, a
 //! PS2 texture's key to a DDS and what to do with it), the DDS files, and
 //! the HD image made from one as the PS2 texture's draw expects it. The
-//! game's side (`ssx3-game`'s `hd.rs`) asks for these off the frame and
+//! game's side (`ssx3-game`'s `mods/hd.rs`) asks for these off the frame and
 //! puts the result in place of the PS2 image.
 //!
 //! What the mapping says, and what is done here so the HD texture lands as

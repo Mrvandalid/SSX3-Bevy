@@ -1,5 +1,5 @@
 //! The game's modes in one app (`docs/code/main.md`, *The modes*): the
-//! front end (the FEModule, `crate::frontend`) and the race (the
+//! front end (the FEModule, `crate::ui::frontend`) and the race (the
 //! GameModule: the mountain, the riders, the camera, the HUD, the sounds,
 //! the scripts…), as a Bevy state.
 //!
@@ -40,12 +40,12 @@ pub enum AppState {
     /// place before a mode is entered.
     #[default]
     Boot,
-    /// The FEModule (`crate::frontend`).
+    /// The FEModule (`crate::ui::frontend`).
     FrontEnd,
     /// The GameModule: the race, the viewer of the mountain and the
     /// animation viewer.
     Race,
-    /// The loading modes between them (`crate::loadscreen`: PreGameLoad and
+    /// The loading modes between them (`crate::ui::loadscreen`: PreGameLoad and
     /// cGameLoadScreen, PreFELoad and FELoad).
     Loading,
 }
@@ -59,14 +59,14 @@ pub struct ModeHeld;
 /// The next mode's load running over frames while the loading screen
 /// before it ticks and draws (`main_loop`'s phase 1; inserted with
 /// [`ModeHeld`]; the race's load is `crate::world`'s, the front end's
-/// `crate::frontend`'s): the calls
+/// `crate::ui::frontend`'s): the calls
 /// its stages make on the progress (the game manager's `+0x38`), which the
 /// loading screen applies, and whether it is done (the platform's `+0x54`).
 #[derive(Resource, Default)]
 pub struct ModeLoad {
     pub calls: Vec<ssx3_hud::loading::Ease>,
     pub done: bool,
-    /// The load's stage (the front end's, `crate::frontend`).
+    /// The load's stage (the front end's, `crate::ui::frontend`).
     pub stage: u8,
 }
 
@@ -79,8 +79,8 @@ pub struct ModeLoad {
 /// and draws meanwhile, under its fade ([`ModeFade`]).
 #[derive(Resource)]
 pub struct RaceLeave {
-    /// The loading modes to enter (`crate::loadscreen`).
-    next: fn() -> crate::loadscreen::Loading,
+    /// The loading modes to enter (`crate::ui::loadscreen`).
+    next: fn() -> crate::ui::loadscreen::Loading,
     passes: u32,
 }
 
@@ -88,7 +88,7 @@ impl RaceLeave {
     /// `race_leave`'s next mode asked for; a second ask while one is
     /// pending changes only the mode (`game_set_next_mode` stores it, the
     /// switch's phase going on).
-    pub fn ask(commands: &mut Commands, next: fn() -> crate::loadscreen::Loading) {
+    pub fn ask(commands: &mut Commands, next: fn() -> crate::ui::loadscreen::Loading) {
         commands.queue(move |world: &mut World| match world.get_resource_mut::<RaceLeave>() {
             Some(mut l) => l.next = next,
             None => world.insert_resource(RaceLeave { next, passes: 0 }),
@@ -191,7 +191,7 @@ impl RaceSetup {
             let names = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok())?;
             names.iter().position(|n| n.eq_ignore_ascii_case(code)).map(|k| k as u8)
         });
-        let character = |r: Option<&str>| r.and_then(|r| crate::frontend::RIDERS.iter().position(|&x| x == r)).map(|k| k as u8);
+        let character = |r: Option<&str>| r.and_then(|r| crate::ui::frontend::RIDERS.iter().position(|&x| x == r)).map(|k| k as u8);
         let rider2 = args.rider2.clone().filter(|r| character(Some(r)).is_none());
         RaceSetup {
             location,
@@ -257,7 +257,7 @@ impl RaceSetup {
     /// Player 2's rider: the setup's second character (or `--rider2`'s
     /// rider outside the ten).
     pub fn rider2(&self) -> String {
-        self.rider2.clone().unwrap_or_else(|| crate::frontend::RIDERS[usize::from(self.newrace().characters[1]).min(9)].to_string())
+        self.rider2.clone().unwrap_or_else(|| crate::ui::frontend::RIDERS[usize::from(self.newrace().characters[1]).min(9)].to_string())
     }
 
     /// The race's rules (`0x5302B8`–`0x5302D4`).
@@ -358,13 +358,13 @@ impl Plugin for ModePlugin {
 }
 
 /// The first mode: with `--frontend` the boot's loading modes and card
-/// check (`crate::loadscreen`, `Loading::boot`) then the front end (straight
+/// check (`crate::ui::loadscreen`, `Loading::boot`) then the front end (straight
 /// to it, the card loaded at once, with `SSX3_MOVIES=0`, a tool's start:
 /// `docs/deviations.md`, *Tools only*), else the race.
 fn first_mode(args: Res<crate::Args>, mut commands: Commands, mut next: ResMut<NextState<AppState>>, mut career: ResMut<crate::save::Career>) {
     if args.frontend && std::env::var("SSX3_MOVIES").ok().is_none_or(|v| v != "0") {
         commands.insert_resource(RaceSetup::from_args(&args));
-        commands.insert_resource(crate::loadscreen::Loading::boot());
+        commands.insert_resource(crate::ui::loadscreen::Loading::boot());
         next.set(AppState::Loading);
         return;
     }
@@ -391,7 +391,7 @@ fn enter_race(world: &mut World) {
 }
 
 /// The race taken down: every entity and resource it made, and the time
-/// it may have frozen or slowed (`crate::inspect`) running again.
+/// it may have frozen or slowed (`crate::ui::inspect`) running again.
 pub(crate) fn leave_race(world: &mut World) {
     let Some(kept) = world.resource_mut::<Entered>().entities.take() else { return };
     let kept_resources = std::mem::take(&mut world.resource_mut::<Entered>().resources);

@@ -3,7 +3,7 @@
 //! no longer show as diamonds and stairs across a sharp frame. The light
 //! and the GS's arithmetic on it are the game's.
 //!
-//! The shaders (`ssx3-game` `looks.wgsl`, `bicubic`) take 16 texels
+//! The shaders (`ssx3-game` `mods/looks.wgsl`, `bicubic`) take 16 texels
 //! (`textureLoad`), each held inside the patch's tile of the lightmap atlas
 //! (its rectangle and the one-texel gutter around it, the texels the GS's
 //! bilinear reads at the rectangle's edge), weighted by a cubic B-spline (the

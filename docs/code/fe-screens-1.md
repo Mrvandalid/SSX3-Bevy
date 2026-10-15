@@ -178,7 +178,7 @@ Its vtable: destroy `fe_messenger_destroy` (`0x1A3ED8`: the parent's `+0x104`, t
 
 - **The profile screen's answers** (`ssx3_hud::memcard`, `ProfileLoad::answer`, citing `0x18EEF0`): the port answers chosen with 1 or 0 (the sound alone, or nothing) and Circle (9) with both when a delete is allowed in a save; the game answers chosen with 0x101 or 0x100 by the card, and 9 always with 0x100. Ported 2026-10-12.
 - **The rider details' cheat character greyed out**: the game's `fe_riderdetail_predraw` (`0x1835C0`) greys `Option_2` in the character setup's rider details when the character owns no extra character; ported 2026-10-12 beside the lodge's (`Option_3`, `0x1F43C8`).
-- **The rider's front-end lines**: choosing a character (`+0xC20`) and leaving Equip Gear (`+0xC1C`) make the character setup speak the rider's line (`rider_view_speak` `0x1A0390` → `0x2A13D8` / `0x2A14A0`); ported 2026-10-12 (`ssx3_hud::rider_view::Views::ask_line`, `Speech::fe_rider_line`, `ssx3-game`'s `speech.rs` `FrontEndSpeech`).
+- **The rider's front-end lines**: choosing a character (`+0xC20`) and leaving Equip Gear (`+0xC1C`) make the character setup speak the rider's line (`rider_view_speak` `0x1A0390` → `0x2A13D8` / `0x2A14A0`); ported 2026-10-12 (`ssx3_hud::rider_view::Views::ask_line`, `Speech::fe_rider_line`, `ssx3-game`'s `audio/speech.rs` `FrontEndSpeech`).
 - The options menu keeps the last pad used (gp+0x3AC) for `gamemodule_load`'s replay path; not ported (replays aren't).
 - The outfit cache's limits (10,000,000 bytes, 256 entries a character), its read order (by name) and its eviction aren't ported; the port's views load their files at once ([frontend.md](frontend.md), *The 3D rider view*, already a stand-in).
 

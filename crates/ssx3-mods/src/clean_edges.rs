@@ -7,7 +7,7 @@
 //! failing it all the same, only without its depth (AFAIL FB_ONLY); the port
 //! draws such a mesh twice, the passing pixels with their depth, then the
 //! failing ones without (`ssx3-game` `gs.rs`, `fb_only_pipeline`). With the
-//! mod the test is made per sample: the shaders (`ssx3-game` `looks.wgsl`,
+//! mod the test is made per sample: the shaders (`ssx3-game` `mods/looks.wgsl`,
 //! `edge_cover`) sharpen the alpha around the reference into a ramp one
 //! pixel wide (by its screen-space rate, `fwidth`) and take the ramp's value
 //! as the share of the pixel's samples that pass ([`coverage`], [`mask`]).
@@ -15,7 +15,7 @@
 //! `@builtin(sample_mask)`), the second the rest (colour only): every sample
 //! still gets the pixel's colour, blended as the game blends it, but only
 //! the passing ones its depth. The depth fog then averages its blend over
-//! the samples, each by its own depth (`ssx3-game` `fog.wgsl`).
+//! the samples, each by its own depth (`ssx3-game` `render/fog.wgsl`).
 
 use crate::{Mod, ModOption, OptionKind, Options};
 

@@ -46,7 +46,7 @@ impl Challenge {
     pub(crate) fn riders(&self, you: &str) -> Vec<String> {
         let mut v = vec![you.to_string()];
         if self.event.riders > 0 {
-            v.push(crate::frontend::RIDERS[self.event.characters[1].clamp(0, 9) as usize].to_string());
+            v.push(crate::ui::frontend::RIDERS[self.event.characters[1].clamp(0, 9) as usize].to_string());
         }
         v
     }

@@ -2,7 +2,7 @@
 //! the script engine with its files (`DATA/SCRIPTS/SCDAT.BIG`: the scripts'
 //! counters, the event's choice table and the scripts it names) and the
 //! places the event's NIS table marks; the race's flow calls on it
-//! ([`Calls`], `ssx3_hud::flow::Cinematics`) and `crate::hud`'s tick runs
+//! ([`Calls`], `ssx3_hud::flow::Cinematics`) and `crate::ui::hud`'s tick runs
 //! it after the state step, unless the game-state word holds it.
 
 use std::path::Path;
@@ -103,7 +103,7 @@ pub struct Acting {
     /// tick.
     pub interface: Option<ssx3_ride::nis::Interface>,
     /// The puff its probe asked for this tick (`rider_spray_puff`), which
-    /// the spray takes before its step (`crate::spray`).
+    /// the spray takes before its step (`crate::fx::spray`).
     pub puff: Option<ssx3_ride::board::PuffAsk>,
 }
 
@@ -471,8 +471,8 @@ pub struct BottomBar;
 /// view's pass: they are the screen outside the window's viewport, which
 /// the HUD's 2D draws over (the song box, "Press X to skip").
 #[allow(clippy::type_complexity)]
-pub fn bars(screen: Res<crate::screen::Screen>, mut bars: Query<(Entity, &mut Node, Option<&UiTargetCamera>, Has<BottomBar>), With<Bar>>, view: Query<Entity, crate::views::MainView>, mut commands: Commands) {
-    // The window's picture on the display (`crate::screen`): in mode 0 the
+pub fn bars(screen: Res<crate::render::screen::Screen>, mut bars: Query<(Entity, &mut Node, Option<&UiTargetCamera>, Has<BottomBar>), With<Bar>>, view: Query<Entity, crate::views::MainView>, mut commands: Commands) {
+    // The window's picture on the display (`crate::render::screen`): in mode 0 the
     // letterbox's band; mode 1's band is the display, and mode 2's
     // letterbox has none.
     let (top, height) = screen.display.window(&screen.window);
@@ -525,7 +525,7 @@ pub fn spawn_bars(commands: &mut Commands) {
 /// the world's riders' tick runs before the audio frame; not while the
 /// views aren't streamed in (`gamemodule_tick` `0x2306A8` runs no world
 /// then).
-pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crate::hud::GameHud>>, riders: Query<(&crate::ride::RacerIndex, &crate::rider::BoardPose, &crate::shadow::ShadowCaster, &GlobalTransform)>, globals: Query<&GlobalTransform>) {
+pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crate::ui::hud::GameHud>>, riders: Query<(&crate::ride::RacerIndex, &crate::rider::BoardPose, &crate::render::shadow::ShadowCaster, &GlobalTransform)>, globals: Query<&GlobalTransform>) {
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
     let mut posed = vec![None; ride.race.racers.len()];
@@ -535,7 +535,7 @@ pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crat
     }
     for (index, board, caster, model) in &riders {
         let hips = caster.bones[5].and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation()) * 100.0);
-        let root = crate::spray::bone(model, board.root.1, board.root.0)[3];
+        let root = crate::fx::spray::bone(model, board.root.1, board.root.0)[3];
         if let Some(slot) = posed.get_mut(index.0) {
             *slot = Some((hips, root));
         }
@@ -620,7 +620,7 @@ pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo,
     Some(ssx3_ride::nis::FinishCast { kind: info.kind, mode: info.mode, results: heats, views: 1, racers: n, players, human, places, order, overrides, challenge: due.then_some(first_ai) })
 }
 
-/// `SSX3_NIS=situation[:a,b,c]` (a tool's, `crate::hud`): the situation
+/// `SSX3_NIS=situation[:a,b,c]` (a tool's, `crate::ui::hud`): the situation
 /// queued on channel 0 with racers a, b, c in roles 0–2, readied and played
 /// with its start transition.
 pub fn tool_play(calls: &mut Calls) {
@@ -686,12 +686,12 @@ pub fn keep_plays(ride: Option<Res<crate::ride::Ride>>, mut kept: ResMut<NisPlay
 
 /// The script engine's video player in the game (`+0x500`; `docs/code/nis.md`,
 /// *The back country's movies*): the movie its entry opened, played through
-/// `crate::movie` once it plays, and the voices it paused.
+/// `crate::ui::movie` once it plays, and the voices it paused.
 #[derive(Resource, Default)]
 pub struct NisMovie {
     /// The path opened (`nis_video_open`), played at `nis_video_play`.
     path: Option<std::path::PathBuf>,
-    movie: Option<crate::movie::Movie>,
+    movie: Option<crate::ui::movie::Movie>,
     /// A black backdrop behind the picture over the whole window (the
     /// console's frame is the movie's alone).
     backdrop: Option<Entity>,
@@ -703,7 +703,7 @@ pub struct NisMovie {
 
 impl NisMovie {
     /// A movie plays: `nis_video_play` holds the renderer's screen mode at
-    /// 0 till its close (`crate::screen`).
+    /// 0 till its close (`crate::render::screen`).
     pub fn playing(&self) -> bool {
         self.movie.is_some()
     }
@@ -733,7 +733,7 @@ pub fn movie_tick(
     mut state: ResMut<NisMovie>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
-    library: Res<crate::library::Library>,
+    library: Res<crate::audio::library::Library>,
     mut audio: crate::audio::Audio,
     mut frame: ResMut<crate::audio::AudioFrame>,
 ) {
@@ -743,11 +743,11 @@ pub fn movie_tick(
         match call {
             ssx3_ride::nis::MovieCall::Open(path) => {
                 let name = path.rsplit('/').next().unwrap_or(path);
-                state.path = Some(crate::movie::find(&crate::audio::extracted(&args).join("DATA/MOVIES"), name));
+                state.path = Some(crate::ui::movie::find(&crate::audio::extracted(&args).join("DATA/MOVIES"), name));
             }
             ssx3_ride::nis::MovieCall::Play => {
                 state.ticks = 0;
-                let movie = state.path.as_deref().and_then(|p| crate::movie::Movie::open(p, 0, args.screenshot.is_none(), &mut commands, &mut images, &library));
+                let movie = state.path.as_deref().and_then(|p| crate::ui::movie::Movie::open(p, 0, args.screenshot.is_none(), &mut commands, &mut images, &library));
                 match movie {
                     Some(m) => {
                         state.backdrop = Some(commands.spawn((Sprite { color: Color::BLACK, custom_size: Some(Vec2::new(8000.0, 8000.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 49.0))).id());

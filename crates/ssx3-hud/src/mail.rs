@@ -399,7 +399,7 @@ pub fn pick_variant(id: usize, draw: &mut dyn FnMut() -> u32) -> u8 {
 
 /// Every [`Mailbox::add`] so far in this run of the app: `msgcenter_add`
 /// finds the HUD on the UI stack and sends it message 8, which the race
-/// does for each add it sees counted (`ssx3-game`'s `hud.rs`).
+/// does for each add it sees counted (`ssx3-game`'s `ui/hud.rs`).
 static ADDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The count of messages added so far ([`Mailbox::add`]).

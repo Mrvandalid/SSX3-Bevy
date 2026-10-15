@@ -11,7 +11,7 @@
 //! ([`Overrides`]). [`apply`] puts them on the window at run time, for the
 //! settings overlay: the window's mode and size, vsync and the cap take
 //! effect at once; the render scale ([`RenderScale`], drawn by
-//! `crate::present`) follows the settings each frame.
+//! `crate::render::present`) follows the settings each frame.
 
 use std::time::{Duration, Instant};
 
@@ -68,7 +68,7 @@ impl WindowKind {
 
 /// The resolution the game's picture (the 3D, its passes, the HUD, the
 /// front end) is drawn at, then put on the display's place in the window
-/// (`crate::present`): `Scale(1.0)` straight into the window; another scale
+/// (`crate::render::present`): `Scale(1.0)` straight into the window; another scale
 /// into an image that much larger or smaller, filtered linearly;
 /// `Authentic` into the game's 512 × 512 frame, by nearest texel. It
 /// applies at once.
@@ -349,7 +349,7 @@ impl Plugin for DisplayPlugin {
 /// `WindowResized` message (which comes from the window system, a frame or
 /// more after a size set on [`Window::resolution`], as [`apply`] does) or
 /// when that camera changes (its viewport, its projection). A camera whose
-/// viewport follows the window (`crate::screen`, `crate::views`) would take
+/// viewport follows the window (`crate::render::screen`, `crate::views`) would take
 /// the new size at once and the others the old one, and the cameras on a
 /// window share its frame textures (one depth texture, one colour texture,
 /// each sized by whichever camera Bevy prepares first): a pass then pairs
@@ -368,9 +368,9 @@ fn follow_window_size(windows: Query<(Entity, &Window)>, primary: Query<Entity, 
 }
 
 /// Puts `d` on the window and the cap, at run time (the settings overlay,
-/// `crate::overlay`).
+/// `crate::ui::overlay`).
 /// The window's mode and size, vsync and the cap change at once; the
-/// render scale is read each frame (`crate::present`).
+/// render scale is read each frame (`crate::render::present`).
 pub fn apply(d: &Display, window: &mut Window, cap: &mut FrameCap) {
     // A change of kind only: the start-up's primary monitor is left as it is.
     if WindowKind::of_mode(window.mode) != d.window {

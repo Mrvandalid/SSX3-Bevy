@@ -7,7 +7,7 @@
 //! This crate holds what doesn't need Bevy: the catalogue ([`Mod`]), the
 //! set a run asks for ([`ModSet`]) and the gameplay mods' changes to the
 //! riding crate's constants ([`ModSet::tuning`]). The game's own seams for
-//! mods (drawing, the camera, the HUD) are in `ssx3-game`'s `mods.rs`.
+//! mods (drawing, the camera, the HUD) are in `ssx3-game`'s `mods/mod.rs`.
 
 use std::collections::BTreeSet;
 use std::fmt;

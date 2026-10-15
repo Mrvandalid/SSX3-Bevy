@@ -4,7 +4,7 @@
 //! at any resolution). The textures, their levels and the GS's integer
 //! colour arithmetic after the sample are the game's.
 //!
-//! The shaders (`ssx3-game` `looks.wgsl`) take the coordinates' gradients
+//! The shaders (`ssx3-game` `mods/looks.wgsl`) take the coordinates' gradients
 //! (`dpdx`, `dpdy`), lengthen the shorter one so that the longer is at most
 //! `aniso` times it (the hardware then takes at most that many taps along
 //! the longer, at the shorter's level), scale both by 2^`bias`, and sample
@@ -55,7 +55,7 @@ impl SharpTextures {
 /// header (`crate::smooth_lightmaps`): 0 the GS's bilinear.
 pub type LightmapFilter = u32;
 
-/// The presentation mods' table's header, four words, as `looks.wgsl` reads
+/// The presentation mods' table's header, four words, as `mods/looks.wgsl` reads
 /// it: 1 when `sharp-textures` is on, its anisotropy and bias (f32 bits),
 /// and the lightmaps' filter (0 bilinear, the game's; 1 B-spline; 2
 /// Catmull-Rom). All zero with both mods off.
