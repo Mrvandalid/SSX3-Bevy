@@ -120,16 +120,35 @@ impl Frame {
     /// grey every channel holds) in `value`: every pixel whose sample point
     /// lies inside it, edges on the top and left.
     pub fn fill(&self, texture: &mut [u8], tri: [Vec3; 3], value: u8) {
-        let [a, b, c] = tri.map(|p| self.pixel(p));
+        self.fill_scaled(texture, 1, tri, value);
+    }
+
+    /// [`Frame::fill`] into a texture `scale` times as fine (`scale` × 128
+    /// texels a side; the `sharp-shadows` mod, `ssx3_mods::sharp_shadows`):
+    /// fine texel j samples the game's texture coordinates at
+    /// (j + ½) / `scale` − ½ (in game texels), so that the fine texels'
+    /// centres lie where the game's samples, shifted by the half texel the
+    /// game's texel centres add, fall between them. `scale` 1 is `fill`.
+    pub fn fill_scaled(&self, texture: &mut [u8], scale: usize, tri: [Vec3; 3], value: u8) {
+        let size = SIZE * scale;
+        let fine = |(x, y): (f32, f32)| {
+            if scale == 1 {
+                (x, y)
+            } else {
+                let k = scale as f32;
+                ((x + 0.5) * k - 0.5, (y + 0.5) * k - 0.5)
+            }
+        };
+        let [a, b, c] = tri.map(|p| fine(self.pixel(p)));
         let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
         if area == 0.0 || !area.is_finite() {
             return;
         }
         let (a, b, c) = if area < 0.0 { (a, c, b) } else { (a, b, c) };
         let x0 = a.0.min(b.0).min(c.0).ceil().max(0.0) as usize;
-        let x1 = a.0.max(b.0).max(c.0).floor().min((SIZE - 1) as f32);
+        let x1 = a.0.max(b.0).max(c.0).floor().min((size - 1) as f32);
         let y0 = a.1.min(b.1).min(c.1).ceil().max(0.0) as usize;
-        let y1 = a.1.max(b.1).max(c.1).floor().min((SIZE - 1) as f32);
+        let y1 = a.1.max(b.1).max(c.1).floor().min((size - 1) as f32);
         if x1 < 0.0 || y1 < 0.0 {
             return;
         }
@@ -137,6 +156,7 @@ impl Frame {
         // Top-left: an edge going up or left on the screen keeps its pixels.
         let owns = |p: (f32, f32), q: (f32, f32)| q.1 < p.1 || (q.1 == p.1 && q.0 < p.0);
         for y in y0..=y1 as usize {
+            let mut was_inside = false;
             for x in x0..=x1 as usize {
                 let (fx, fy) = (x as f32, y as f32);
                 let inside = [(a, b), (b, c), (c, a)].iter().all(|&(p, q)| {
@@ -144,8 +164,12 @@ impl Frame {
                     e > 0.0 || (e == 0.0 && owns(p, q))
                 });
                 if inside {
-                    texture[y * SIZE + x] = value;
+                    texture[y * size + x] = value;
+                } else if was_inside {
+                    // A triangle's pixels in a row are one run.
+                    break;
                 }
+                was_inside = inside;
             }
         }
     }

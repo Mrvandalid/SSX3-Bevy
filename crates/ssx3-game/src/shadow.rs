@@ -55,19 +55,25 @@ pub struct ShadowCaster {
 #[derive(Component)]
 pub struct BoardShadow(pub Vec<ShadowPart>);
 
-/// The shadow textures side by side, the GS's values.
+/// The shadow textures side by side, the GS's values (the grey every
+/// channel of the game's holds, one channel here).
 #[derive(Resource)]
 struct Atlas(Handle<Image>);
 
 fn make_atlas(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let image = Image::new(
-        Extent3d { width: (SIZE * MOST) as u32, height: SIZE as u32, depth_or_array_layers: 1 },
+    commands.insert_race_resource(Atlas(images.add(atlas_image(SIZE))));
+}
+
+/// The atlas of six squares `side` texels a side: the game's 128, or the
+/// `sharp-shadows` mod's 2 or 4 × that.
+fn atlas_image(side: usize) -> Image {
+    Image::new(
+        Extent3d { width: (side * MOST) as u32, height: side as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        vec![0; SIZE * MOST * SIZE * 4],
-        TextureFormat::Rgba8Unorm,
+        vec![0; side * MOST * side],
+        TextureFormat::R8Unorm,
         RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
-    );
-    commands.insert_race_resource(Atlas(images.add(image)));
+    )
 }
 
 fn game(v: Vec3) -> Vec3 {
@@ -79,6 +85,10 @@ fn game(v: Vec3) -> Vec3 {
 /// drawn in (0 with one view; split screen's views each their own,
 /// `rider_shadow_if_visible` from each view's `riders_draw`).
 type OverlayKey = (TerrainKey, u32, u8);
+
+/// A shadow to fill: its rider, frame, whether on the ground, and its
+/// meshes (part id, positions in game space, indices).
+type Cast<'a> = (usize, Frame, bool, Vec<(i16, Vec<Vec3>, &'a [u32])>);
 
 /// The overlays drawn last frame.
 #[derive(Default)]
@@ -118,8 +128,15 @@ fn cast(
         }
         return;
     }
-    let mut texels = vec![0u8; MOST * SIZE * SIZE];
+    // The `sharp-shadows` mod's seam: the squares `scale` × the game's
+    // side, each softened back to the game's one-texel ramp
+    // (`ssx3_mods::sharp_shadows`); 1, the game's, with it off.
+    let scale = ssx3_mods::sharp_shadows::scale(crate::mods::on(&args, ssx3_mods::Mod::SharpShadows), &args.mod_options);
+    let side = SIZE * scale;
+    let mut texels = vec![0u8; MOST * side * side];
     let mut frames: [Option<Frame>; MOST] = [None; MOST];
+    // Each shadow's frame, ground and meshes, filled below.
+    let mut casts: Vec<Cast> = Vec::new();
     for (caster, index) in &riders {
         let k = index.0;
         // Only a rider in view (`rider_shadow_if_visible`, `Rider+0xB18`).
@@ -137,7 +154,6 @@ fn cast(
         let up = acting.map_or(racer.board.up, |a| a.axes().2);
         let frame = Frame::new(centre, up, shadow::LIGHT, &bones);
         let on_ground = acting.is_none() && racer.board.physics_mode() == ssx3_ride::camera::Mode::Ground;
-        let square = &mut texels[k * SIZE * SIZE..(k + 1) * SIZE * SIZE];
         // The model's parts in their ids' order, the board's among them.
         let mut drawn: Vec<(i16, Vec<Vec3>, &[u32])> = caster
             .parts
@@ -157,24 +173,43 @@ fn cast(
             }
         }
         drawn.sort_by_key(|d| d.0);
-        for (part_id, world, indices) in &drawn {
-            let grey = shadow::grey(*part_id, on_ground);
+        frames[k] = Some(frame);
+        casts.push((k, frame, on_ground, drawn));
+    }
+    let fill = |square: &mut [u8], (_, frame, on_ground, drawn): &Cast| {
+        for (part_id, world, indices) in drawn {
+            let grey = shadow::grey(*part_id, *on_ground);
             for t in indices.chunks_exact(3) {
                 let at = |i: u32| world.get(i as usize).copied().unwrap_or(Vec3::ZERO);
-                frame.fill(square, [at(t[0]), at(t[1]), at(t[2])], grey);
+                frame.fill_scaled(square, scale, [at(t[0]), at(t[1]), at(t[2])], grey);
             }
         }
-        frames[k] = Some(frame);
+        ssx3_mods::sharp_shadows::soften(square, side, scale);
+    };
+    let mut squares: Vec<Option<&mut [u8]>> = texels.chunks_mut(side * side).map(Some).collect();
+    let work: Vec<_> = casts.iter().filter_map(|c| squares[c.0].take().map(|sq| (sq, c))).collect();
+    if scale == 1 {
+        for (square, cast) in work {
+            fill(square, cast);
+        }
+    } else {
+        // `sharp-shadows`: scale² the texels, each shadow on a thread.
+        std::thread::scope(|s| {
+            for (square, cast) in work {
+                s.spawn(|| fill(square, cast));
+            }
+        });
     }
-    if let Some(mut image) = images.get_mut(&atlas.0)
-        && let Some(data) = image.data.as_mut()
-    {
-        for y in 0..SIZE {
-            for k in 0..MOST {
-                for x in 0..SIZE {
-                    let v = texels[k * SIZE * SIZE + y * SIZE + x];
-                    let at = (y * SIZE * MOST + k * SIZE + x) * 4;
-                    data[at..at + 4].copy_from_slice(&[v, v, v, 0x80]);
+    if let Some(mut image) = images.get_mut(&atlas.0) {
+        if image.width() as usize != side * MOST {
+            // The mod switched, or its scale: the same handle, a new size.
+            *image = atlas_image(side);
+        }
+        if let Some(data) = image.data.as_mut() {
+            for y in 0..side {
+                for k in 0..MOST {
+                    let row = (y * MOST + k) * side;
+                    data[row..row + side].copy_from_slice(&texels[(k * side + y) * side..(k * side + y + 1) * side]);
                 }
             }
         }

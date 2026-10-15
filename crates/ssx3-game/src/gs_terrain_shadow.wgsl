@@ -163,7 +163,8 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
     // routine 364 makes per vertex with Q 1 (the matrix is linear in it).
     let w = in.world_affine;
     let p = vec4<f32>(w.x * 100.0, -w.z * 100.0, w.y * 100.0, 1.0);
-    // One 128-texel square per shadow, side by side.
+    // One 128-texel square per shadow, side by side (the `sharp-shadows`
+    // mod's 256 or 512); the grey in one channel.
     let texel = 0.5 / vec2<f32>(textureDimensions(shadows)) * vec2<f32>(6.0, 1.0);
     for (var k = 0u; k < 6u; k++) {
         if (((params.mask.x >> k) & 1u) == 0u) {
@@ -171,7 +172,7 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
         }
         // CLAMP_2 both ways: the square's edge texels beyond it.
         let st = clamp((params.texture[k] * p).xy, texel, 1.0 - texel);
-        let s = round(textureSample(shadows, shadow_sampler, vec2<f32>((f32(k) + st.x) / 6.0, st.y)) * 255.0);
+        let s = vec3<f32>(round(textureSample(shadows, shadow_sampler, vec2<f32>((f32(k) + st.x) / 6.0, st.y)).r * 255.0));
         // MODULATE by 0x80, then ALPHA_2 mode 8 at As = 0x80: Cd - Cs, held to 0.
         c = max(c - s.rgb, vec3<f32>(0.0));
     }
