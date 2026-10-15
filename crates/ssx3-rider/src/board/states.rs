@@ -110,6 +110,15 @@ impl Gate {
 }
 
 impl Board {
+    /// Seated in the riding state already running (a replay started
+    /// mid-run, `ssx3_race::replay`): its last step was the riding
+    /// state's, so `rider_rail_jump`'s `Rider+0x360` is 1 (only the
+    /// state's entry clears it) and a jump held without a press crouches
+    /// nothing.
+    pub fn seat_riding(&mut self) {
+        self.states.snow_last = true;
+    }
+
     /// Waits at the start gate, rocking on the stick (forward positive).
     pub fn gate_wait(&mut self, stick: f32, dt: f32) {
         // The speed cap goes on (physics mode 3).
@@ -1733,8 +1742,10 @@ impl Board {
     /// hands over to the crouch (state 2) on the press, or on `JumpHeld`
     /// only while `Rider+0x360` is 0 (each of the three states' entry
     /// clears it; the call sets it to 1 on every step it doesn't hand
-    /// over). A jump held on without either crouches nothing: the state
-    /// goes on, and its let-go jumps nothing; so it is taken off. The
+    /// over). A jump held on without either hands nothing over: the state
+    /// goes on, and its let-go jumps nothing; so it is taken off, the
+    /// riding state's crouch still aimed at 1 and its brake at 0 by it (a
+    /// full tuck, no brake). The
     /// Uber grind (`uber`, state 12) doesn't call it.
     pub fn rider_rail_jump(&mut self, input: Input, uber: bool) -> Input {
         let Some(pressed) = input.jump_pressed else { return input };
@@ -1759,7 +1770,14 @@ impl Board {
         self.states.jump_latch = 0;
         let first = !self.states.snow_last && !self.states.crouch_air;
         let riding = self.riding(&Input { jump: false, ..input }) && !self.states.crouch_air;
-        if riding && input.jump && !pressed && !first { Input { jump: false, ..input } } else { input }
+        // Held on into the riding state, the jump still aims its crouch at 1
+        // with no brake: `state_ride_input` (`0x131620`), once
+        // `rider_rail_jump` hasn't handed over, takes `JumpHeld` (bit 15) as
+        // the crouch 1 and the brake 0 (the free ride's trace
+        // `fr2ev-a-free.csv`, ticks 204–206: the crouch's aim 1 in state 0,
+        // the button held since before the trace). A full tuck and no
+        // brake carry it.
+        if riding && input.jump && !pressed && !first { Input { jump: false, tuck: 1.0, brake: 0.0, ..input } } else { input }
     }
 
     pub fn riding(&self, input: &Input) -> bool {
