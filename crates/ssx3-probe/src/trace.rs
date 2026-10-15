@@ -191,7 +191,7 @@ const MORE: [(&str, Base, u32, u32, bool); 73] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 62] = [
+const OTHER: [(&str, Base, u32, u32, bool); 66] = [
     ("pos", Base::Rider, 0x110, 3, false),
     // The root's rotation, which the frame's axes give only to a float
     // (October 2026 on).
@@ -201,6 +201,11 @@ const OTHER: [(&str, Base, u32, u32, bool); 62] = [
     ("up", Base::Rider, 0x1c0, 3, false),
     ("normal", Base::Rider, 0x370, 3, false),
     ("drawn", Base::Rider, 0x180, 3, false),
+    // The drawn rider's matrix's side and forward rows (`+0x160`, `+0x170`,
+    // as `rider_pose` writes it; `drawn` its up), as the player's
+    // `model_side`, `model_fwd` (2026-10-15 on).
+    ("model_side", Base::Rider, 0x160, 3, false),
+    ("model_fwd", Base::Rider, 0x170, 3, false),
     ("lean", Base::Rider, 0x1f0, 1, false),
     ("crouch", Base::Rider, 0x220, 1, false),
     ("brake", Base::Rider, 0x214, 1, false),
@@ -274,6 +279,13 @@ const OTHER: [(&str, Base, u32, u32, bool); 62] = [
     // (`0x100610`), as the player's `nearest`, `target`.
     ("nearest", Base::Rider, 0x490, 3, false),
     ("target", Base::Rider, 0x4a0, 3, false),
+    // Its revenge target (2026-10-15 on): `riders_revenge` (`0x10F878`,
+    // every sixth tick) clears `+0xF0` and sets `+0xF8` to −1, then sets
+    // `+0xF0` to 1 and `+0xF8` to the slot of the last rider toward whom
+    // `ai_aggression` answers 4 (the rider who last hit it, in effect),
+    // which `ai_is_revenge` (`0x10D9E8`) and the revenge strategy read.
+    ("revenge_on", Base::Rider, 0xf0, 1, true),
+    ("revenge", Base::Rider, 0xf8, 1, true),
 ];
 
 /// The anim controller's layers (`Controller+0x50`).
@@ -611,6 +623,20 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         // (`r{slot}_hips`, `_board`: the posed hips and board root; then its
         // sphere tree's bound and spheres, as the player's).
         more.extend(pose_words(&mut p, r, &format!("r{k}_"), &mut names)?);
+        // Its posed bones in the world, as the player's
+        // (`r{slot}_bone{i}p{parent}_{w}`; 2026-10-15 on).
+        let model = word(&mut p, r + 0x780)?;
+        if model != 0 && model < 0x0200_0000 {
+            let bones = word(&mut p, model + 0x2c)?;
+            if bones != 0 && bones < 0x0200_0000 {
+                for (i, parent) in bone_parents(&mut p, model)?.into_iter().enumerate() {
+                    for w in 0..3 {
+                        more.push((bones + 0x20 * i as u32 + 4 * w, false));
+                        names.push(format!("r{k}_bone{i}p{}_{w}", parent.map_or(-1, |p| p as i64)));
+                    }
+                }
+            }
+        }
         nears.push((format!("r{k}_"), word(&mut p, r + 0x860)?));
         anims.push((format!("r{k}_"), word(&mut p, r + 0x784)?));
         others += 1;
@@ -660,9 +686,33 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             }
         }
     }
+    // The player's pad words as its state step took them: the machine's
+    // replay channel (`+0xDF8`, `replay_channel_take`; docs/code/replays.md),
+    // which `replay_pad` (`0x26CEA0`, the end of `player_make_input`
+    // `0x127998`) lengthens each tick the replay records (state 0): runs of
+    // 8 bytes from `+0x0C`, `+0x00` of them, word 0's low 12 bits the run's
+    // length (`replay_channel_record` `0x26CFD8`). The count is polled with
+    // the tick and the last [`SAMPLES`] runs read with the row
+    // (`pad_runs0`, `pad_run{j}_{w}`, newest first); the replay's state,
+    // tick and hold (the GameModule's `+0x28`: `+0x00`, `+0x3C8`, `+0x610`)
+    // say whether it recorded.
+    let channel = word(&mut p, machine + 0xdf8)?;
+    let channel = (channel != 0 && channel < 0x0200_0000).then_some(channel);
+    let runs_at = match channel {
+        Some(c) => word(&mut p, c + 0x0c)?,
+        None => 0,
+    };
+    let replay = word(&mut p, module + 0x28)?;
+    if replay != 0 && replay < 0x0200_0000 {
+        for (name, off) in [("replay_state0", 0x00), ("replay_tick0", 0x3c8), ("replay_held0", 0x610)] {
+            more.push((replay + off, true));
+            names.push(name.into());
+        }
+    }
+    let pad_words = if channel.is_some() { 1 + 2 * SAMPLES as usize } else { 0 };
     let near_names: Vec<String> = nears.iter().flat_map(|(prefix, _)| NEAR_KINDS.iter().map(move |n| format!("{prefix}{n}0"))).collect();
     let nears: Vec<u32> = nears.into_iter().map(|(_, n)| n).collect();
-    eprintln!("{others} other riders, {} words a row", addrs.len() + 3 * 24 + more.len() + heads.len() * DEPTH * 21 + 2);
+    eprintln!("{others} other riders, {} words a row", addrs.len() + 3 * 24 + more.len() + heads.len() * DEPTH * 21 + 2 + pad_words);
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     write!(f, "tick,torn,slot")?;
     for k in 0..24 {
@@ -685,14 +735,24 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
     for n in names.iter().chain(&layer_names).chain(&near_names) {
         write!(f, ",{n}")?;
     }
+    if channel.is_some() {
+        write!(f, ",pad_runs0")?;
+        for j in 0..SAMPLES {
+            write!(f, ",pad_run{j}_0,pad_run{j}_1")?;
+        }
+    }
     writeln!(f)?;
     let started = Instant::now();
     let mut last = u32::MAX;
     let mut rows = 0usize;
     let mut torn = 0usize;
     while started.elapsed().as_secs_f32() < seconds {
-        let polled = p.read_words(&poll)?;
+        let polled = match channel {
+            Some(c) => p.read_words(&[poll[0], poll[1], c])?,
+            None => p.read_words(&poll)?,
+        };
         let (tick, slot) = (polled[0], polled[1]);
+        let runs = polled.get(2).copied().unwrap_or(0);
         if tick == last {
             // Gently: PINE requests are served by the emulator, and polling
             // hard slows it down (the riders' tick then runs under 60 Hz).
@@ -705,10 +765,22 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
             all.extend((0..24).map(|k| cache + 400 * s + 4 + 4 * k));
         }
         all.extend(more.iter().map(|m| m.0));
+        if let Some(c) = channel {
+            // The runs' count again (a row whose count moved is torn), then
+            // the newest runs (the buffer's start for one not there).
+            all.push(c);
+            for j in 0..SAMPLES {
+                let at = if runs > j && runs <= 4096 { runs_at + 8 * (runs - 1 - j) } else { runs_at };
+                all.extend([at, at + 4]);
+            }
+        }
         all.extend(&heads);
         all.extend(poll);
         let v = p.read_words(&all)?;
         let mut is_torn = v[v.len() - 2] != tick || v[v.len() - 1] != slot;
+        let pads = v.len() - 2 - heads.len() - pad_words;
+        let pads = &v[pads..pads + pad_words];
+        is_torn |= pads.first().is_some_and(|&n| n != runs);
         // Each layer's newest instance and those before it (`+0xC8`).
         let mut at: Vec<u32> = v[v.len() - 2 - heads.len()..v.len() - 2].to_vec();
         let mut depths = Vec::new();
@@ -774,6 +846,16 @@ pub fn record(slot: u16, out: &Path, seconds: f32) -> Result<()> {
         }
         for k in &kinds {
             write!(f, ",{k}")?;
+        }
+        if let Some((&n, entries)) = pads.split_first() {
+            write!(f, ",{n}")?;
+            for (j, e) in entries.chunks(2).enumerate() {
+                if (j as u32) < n && n <= 4096 {
+                    write!(f, ",{},{}", e[0], e[1])?;
+                } else {
+                    write!(f, ",,")?;
+                }
+            }
         }
         writeln!(f)?;
         rows += 1;

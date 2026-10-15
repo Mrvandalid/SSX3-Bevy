@@ -237,6 +237,14 @@ pub struct Other {
     /// (`det-e.csv` on).
     pub inst1: Option<Option<Instance>>,
     pub layers: Layers,
+    /// The drawn rider's matrix's side and forward (`r{slot}_model_side`,
+    /// `_model_fwd`: `+0x160`, `+0x170`), as the player's [`Row::model`],
+    /// when the trace has them (2026-10-15 on).
+    pub model: Option<(Vec3, Vec3)>,
+    /// Its revenge target (`r{slot}_revenge0`: `+0xF8`, the slot
+    /// `riders_revenge` set, −1 for none), when the trace has it
+    /// (2026-10-15 on).
+    pub revenge: Option<i32>,
 }
 
 /// A rider's anim layers 0–2 (the controller's tracks, `[[rider+0x784]+0x50]`),
@@ -350,6 +358,50 @@ pub struct Row {
     /// The player's near set's rail segments, as the other riders'
     /// ([`Other::near_rails`]).
     pub near_rails: Option<(u32, u32)>,
+    /// The other riders' posed bones in the world (`r{slot}_bone{i}p{parent}_{w}`),
+    /// in [`Row::others`]' order, as the player's [`Row::bones`]; empty
+    /// for a rider the trace hasn't them for (2026-10-15 on).
+    pub other_bones: Vec<Vec<Vec3>>,
+    /// The player's pad words as its state step took them (its replay
+    /// channel's newest runs, [`PadRuns`]), when the trace has them
+    /// (2026-10-15 on).
+    pub pad_runs: Option<PadRuns>,
+}
+
+/// The newest runs of the player's replay channel (`machine+0xDF8`;
+/// `replay_pad` `0x26CEA0` records the pad words `player_make_input`
+/// `0x127998` built each tick the replay records), as `ssx3-probe` reads
+/// them with a row: the runs' count (`pad_runs0`) and the newest three,
+/// newest first (`pad_run{j}_0`, `_1`: word 0's low 12 bits the run's
+/// length in ticks).
+#[derive(Clone, Copy, Debug)]
+pub struct PadRuns {
+    pub count: u32,
+    pub runs: [Option<ssx3_rider::pad_word::Words>; 3],
+}
+
+impl PadRuns {
+    /// The pad words of the `steps` ticks from `prev`'s row to this one,
+    /// oldest first, where the channel recorded every one of them (the
+    /// runs that grew since `prev` add up to `steps`, the oldest of them
+    /// `prev`'s newest); `None` otherwise (the replay not recording, held,
+    /// or more runs than the row holds).
+    pub fn words_since(&self, prev: &PadRuns, steps: usize) -> Option<Vec<ssx3_rider::pad_word::Words>> {
+        let len = |w: ssx3_rider::pad_word::Words| (w[0] & 0xfff) as usize;
+        let bare = |w: ssx3_rider::pad_word::Words| [w[0] & !0xfff, w[1]];
+        let d = self.count.checked_sub(prev.count)? as usize;
+        let last = prev.runs[0]?;
+        let old = (*self.runs.get(d)?)?;
+        if bare(old) != bare(last) || len(old) < len(last) {
+            return None;
+        }
+        let mut out = vec![bare(old); len(old) - len(last)];
+        for j in (0..d).rev() {
+            let w = self.runs[j]?;
+            out.extend(std::iter::repeat_n(bare(w), len(w)));
+        }
+        (out.len() == steps).then_some(out)
+    }
 }
 
 /// The game's rail step (`machine+0xB0`) and the rail's smoothed values
@@ -406,12 +458,12 @@ pub fn character_of(style: u32) -> Option<usize> {
 
 /// The posed bones' columns (`bone{i}p{parent}_{w}`, the parent −1 for a
 /// root), by bone: its parent and its three coordinates' columns.
-fn bone_columns(header: &HashMap<&str, usize>) -> Vec<(Option<usize>, [usize; 3])> {
+fn bone_columns(header: &HashMap<&str, usize>, prefix: &str) -> Vec<(Option<usize>, [usize; 3])> {
     let mut bones: Vec<(usize, Option<usize>, [usize; 3])> = header
         .iter()
         .filter_map(|(n, &x)| {
-            let (i, parent) = n.strip_prefix("bone")?.strip_suffix("_0")?.split_once('p')?;
-            let c = |w: usize| header.get(format!("bone{i}p{parent}_{w}").as_str()).copied();
+            let (i, parent) = n.strip_prefix(prefix)?.strip_prefix("bone")?.strip_suffix("_0")?.split_once('p')?;
+            let c = |w: usize| header.get(format!("{prefix}bone{i}p{parent}_{w}").as_str()).copied();
             Some((i.parse().ok()?, parent.parse().ok(), [x, c(1)?, c(2)?]))
         })
         .collect();
@@ -423,18 +475,19 @@ fn bone_columns(header: &HashMap<&str, usize>) -> Vec<(Option<usize>, [usize; 3]
 /// trace's [`Row::bones`] hold them; empty for a trace without them.
 pub fn bone_parents(text: &str) -> Vec<Option<usize>> {
     let header: HashMap<&str, usize> = text.lines().next().unwrap_or("").split(',').enumerate().map(|(i, n)| (n, i)).collect();
-    bone_columns(&header).into_iter().map(|(parent, _)| parent).collect()
+    bone_columns(&header, "").into_iter().map(|(parent, _)| parent).collect()
 }
 
 /// The trace's rows, from its CSV.
 pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
     let mut lines = text.lines();
     let header: HashMap<&str, usize> = lines.next().ok_or("empty trace")?.split(',').enumerate().map(|(i, n)| (n, i)).collect();
-    let bones = bone_columns(&header);
+    let bones = bone_columns(&header, "");
     let col = |n: &str| header.get(n).copied().ok_or_else(|| format!("no column {n}"));
     // The other riders' slots, from their columns (`r{slot}_pos0`).
     let mut slots: Vec<u32> = header.keys().filter_map(|n| n.strip_prefix('r')?.strip_suffix("_pos0")?.parse().ok()).collect();
     slots.sort_unstable();
+    let other_bones: Vec<_> = slots.iter().map(|k| bone_columns(&header, &format!("r{k}_"))).collect();
     let mut rows = Vec::new();
     let mut lines = lines.peekable();
     while let Some(line) = lines.next() {
@@ -500,6 +553,11 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
         for (w, r) in rand.iter_mut().enumerate() {
             *r = int(&format!("rand{w}"))?;
         }
+        // Posed bones by their columns ([`bone_columns`]).
+        let posed = |bones: &[(Option<usize>, [usize; 3])]| -> Result<Vec<Vec3>, Box<dyn Error>> {
+            let at = |c: usize| -> Result<f32, Box<dyn Error>> { Ok(f.get(c).ok_or("short row")?.parse()?) };
+            bones.iter().map(|(_, c)| Ok(Vec3::new(at(c[0])?, at(c[1])?, at(c[2])?))).collect()
+        };
         // A layer's instance (`layer<L>_<i>_…`), when it holds one.
         let instance = |p: &str| -> Option<Instance> {
             let p = |n: &str| format!("{p}_{n}");
@@ -592,13 +650,9 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             pred_hit: v3("pred_point").ok().zip(v3("pred_normal").ok()),
             near_rails: int("near_rails0").and_then(|n| Ok((n, int("near_rail_ids0")?))).ok(),
             ground_hit: v3("ground_point").ok().zip(num("ground_st0").ok().zip(num("ground_st1").ok()).map(|(s, t)| [s, t])),
-            bones: bones
-                .iter()
-                .map(|(_, c)| -> Result<Vec3, Box<dyn Error>> {
-                    let at = |c: usize| -> Result<f32, Box<dyn Error>> { Ok(f.get(c).ok_or("short row")?.parse()?) };
-                    Ok(Vec3::new(at(c[0])?, at(c[1])?, at(c[2])?))
-                })
-                .collect::<Result<_, _>>()?,
+            bones: posed(&bones)?,
+            other_bones: other_bones.iter().map(|b| posed(b)).collect::<Result<_, _>>()?,
+            pad_runs: int("pad_runs0").ok().map(|count| PadRuns { count, runs: [0, 1, 2].map(|j| int(&format!("pad_run{j}_0")).ok().zip(int(&format!("pad_run{j}_1")).ok()).map(|(a, b)| [a, b])) }),
             others: slots
                 .iter()
                 .map(|k| -> Result<Other, Box<dyn Error>> {
@@ -657,6 +711,8 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                         near_rails: int(&n("near_rails0")).and_then(|c| Ok((c, int(&n("near_rail_ids0"))?))).ok(),
                         inst1: col(&n("layer1_0_clip0_0")).ok().map(|_| instance(&n("layer1_0"))),
                         layers: layers(&n("")),
+                        model: v3(&n("model_side")).and_then(|s| Ok((s, v3(&n("model_fwd"))?))).ok(),
+                        revenge: num(&n("revenge0")).ok().map(|r| r as i32),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -1029,7 +1085,15 @@ impl Replay {
         if steps.is_empty() || steps.iter().any(|&(_, j)| j >= row.samples.len()) {
             return Err(format!("{} steps from tick {} to {}, their pads not all in the trace", steps.len(), prev.tick, row.tick));
         }
-        for (t, j) in steps {
+        // The player's pad words as the game's step took them, where the
+        // trace has them for every step (its replay channel's runs): fed to
+        // the step as they are, in place of words packed from the buttons
+        // the samples rebuild (deviations.md, *The crouch's entry*).
+        let words = match (prev.pad_runs, row.pad_runs) {
+            (Some(a), Some(b)) if !prev.torn && !row.torn => b.words_since(&a, steps.len()),
+            _ => None,
+        };
+        for (n, (t, j)) in steps.into_iter().enumerate() {
             // From the gate the port's race clock is the game's ticks to
             // the start, until the race has started.
             if self.at_gate
@@ -1041,7 +1105,10 @@ impl Replay {
             self.buttons.update(&row.samples[j]);
             let (input, tricks) = self.map.controls(&self.buttons);
             race.scripted = true;
-            let ev = race.step(world, &input, &tricks);
+            let ev = match &words {
+                Some(w) => race.step_words(world, &mut |k, _| if k == 0 { w[n] } else { [0, 0] }),
+                None => race.step(world, &input, &tricks),
+            };
             let before = race.rand;
             // The scripts' tick (group 1 after the riders), then what the
             // riders touched raises its event 2, at the start of the next
@@ -1896,4 +1963,33 @@ fn take_rail(b: &mut Board, world: &CollisionWorld, r: &RailRow) {
     let smoothed = |v: [f32; 3]| ssx3_rider::lean::Smoothed { value: v[0], rate: v[1], target: v[2] };
     (b.smooth.balance, b.smooth.reach, b.smooth.grind_lean) = (smoothed(r.balance), smoothed(r.reach), smoothed(r.blend));
     (b.grounded, b.fall.falling, b.states.crouch_air) = (true, false, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PadRuns;
+
+    /// A run of `n` ticks of the word `w` (the length in word 0's low 12 bits).
+    fn run(w: u32, n: u32) -> Option<[u32; 2]> {
+        Some([w << 12 | n, 7])
+    }
+
+    #[test]
+    fn pad_runs_give_each_steps_word() {
+        let prev = PadRuns { count: 5, runs: [run(1, 3), run(2, 1), None] };
+        // The same run grown by two ticks.
+        let row = PadRuns { count: 5, runs: [run(1, 5), run(2, 1), None] };
+        assert_eq!(row.words_since(&prev, 2), Some(vec![[1 << 12, 7]; 2]));
+        // One more tick of it, then a new run of one.
+        let row = PadRuns { count: 6, runs: [run(3, 1), run(1, 4), run(2, 1)] };
+        assert_eq!(row.words_since(&prev, 2), Some(vec![[1 << 12, 7], [3 << 12, 7]]));
+        // Two new runs, the old one not grown.
+        let row = PadRuns { count: 7, runs: [run(4, 1), run(3, 1), run(1, 3)] };
+        assert_eq!(row.words_since(&prev, 2), Some(vec![[3 << 12, 7], [4 << 12, 7]]));
+        // Not recording (the count and the run as they were): none.
+        assert_eq!(prev.words_since(&prev, 1), None);
+        // More runs than the row holds: none.
+        let row = PadRuns { count: 9, runs: [run(4, 1), run(3, 1), run(5, 1)] };
+        assert_eq!(row.words_since(&prev, 4), None);
+    }
 }
