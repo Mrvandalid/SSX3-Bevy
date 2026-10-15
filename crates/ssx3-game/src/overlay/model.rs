@@ -719,6 +719,8 @@ mod tests {
         assert_eq!(view(Row::Original, &s, run).on, Some(true));
         assert_eq!(view(qol, &s, run).value, "off");
         change(Row::Mod(Mod::SkipMovies, None), &mut s, run, 0);
+        assert_eq!(s.mods, ["skip-movies"]);
+        change(Row::Mod(Mod::InputRemap, None), &mut s, run, 0);
         // A pack held whole is written as the pack.
         assert_eq!(s.mods, ["qol"]);
         assert_eq!((view(qol, &s, run).on, view(qol, &s, run).value.as_str()), (Some(true), "on"));
@@ -761,7 +763,7 @@ mod tests {
         let trace = Run { trace: true };
         assert!(!change(Row::Mod(Mod::LowGravity, None), &mut s, trace, 0));
         assert!(change(Row::Mod(Mod::NoHud, None), &mut s, trace, 0));
-        s.flag_mods = ModSet::parse("skip-movies").unwrap();
+        s.flag_mods = ModSet::parse("skip-movies,input-remap").unwrap();
         assert!(!view(Row::Mod(Mod::SkipMovies, None), &s, Run::default()).enabled());
         assert!(!view(Row::Group(Group::Pack(Pack::Qol), 0), &s, Run::default()).enabled());
         change(Row::Original, &mut s, Run::default(), 0);
@@ -815,7 +817,7 @@ mod tests {
         assert_eq!(all, Mod::ALL.into_iter().collect());
         nav.pick = [3, 0, 0];
         let [_, mods, options] = columns(&mut nav);
-        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None), Row::Mod(Mod::HdTextures, None), Row::Mod(Mod::SharpTextures, None), Row::Mod(Mod::SmoothLightmaps, None)]);
+        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None), Row::Mod(Mod::HdTextures, None), Row::Mod(Mod::SharpTextures, None), Row::Mod(Mod::SmoothLightmaps, None), Row::Mod(Mod::FarDetail, None)]);
         assert_eq!(options, [Row::ModOption(Mod::FineTerrain, 0), Row::ModOption(Mod::FineTerrain, 1)]);
     }
 
@@ -902,6 +904,6 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap]);
     }
 }

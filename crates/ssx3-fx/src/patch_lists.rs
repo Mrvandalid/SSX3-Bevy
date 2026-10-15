@@ -168,6 +168,22 @@ pub fn draw_list<T: Copy>(tree: &Octree<T>, bounds: impl Fn(T) -> Option<Bounds>
 /// (the patch's location active, its leaf page loaded), filed by
 /// [`draw_list`] (the patch's box `+0x158`, `+0x164` and sphere `+0x140`).
 pub fn file<'a>(tree: &Octree<u32>, patch: impl Fn(u32) -> Option<&'a Patch>, drawn: impl Fn(&Patch) -> bool, view: &View, occluders: &Occluders) -> Lists {
+    let eye = view.eye.to_array();
+    file_with(tree, patch, drawn, view, occluders, |p| Lod::of(p, eye), LIMITS)
+}
+
+/// [`file`] with each patch's counts from `lod` and the lists' `limits`
+/// in place of the game's ([`Lod::of`] at the view's eye, [`LIMITS`]): the
+/// `far-detail` mod's seam.
+pub fn file_with<'a>(
+    tree: &Octree<u32>,
+    patch: impl Fn(u32) -> Option<&'a Patch>,
+    drawn: impl Fn(&Patch) -> bool,
+    view: &View,
+    occluders: &Occluders,
+    lod: impl Fn(&Patch) -> Lod,
+    limits: [usize; 4],
+) -> Lists {
     let bounds = |k: u32| {
         let p = patch(k).filter(|p| drawn(p))?;
         Some(Bounds { lo: Vec3::from(p.bounds_min), hi: Vec3::from(p.bounds_max), centre: Vec3::new(p.sphere[0], p.sphere[1], p.sphere[2]), radius: p.sphere[3] })
@@ -175,13 +191,12 @@ pub fn file<'a>(tree: &Octree<u32>, patch: impl Fn(u32) -> Option<&'a Patch>, dr
     let filed = draw_list(tree, bounds, view, occluders);
     let mut out = Lists { occluded: filed.occluded.clone(), ..Lists::default() };
     // `world_draw_patch_list`: the unclipped, then the clipped.
-    let eye = view.eye.to_array();
     for (k, clipped) in filed.drawn() {
         let Some(p) = patch(k) else { continue };
-        let lod = Lod::of(p, eye);
+        let lod = lod(p);
         let l = list_of(lod);
         out.offered[l] += 1;
-        if out.lists[l].len() < LIMITS[l] {
+        if out.lists[l].len() < limits[l] {
             out.lists[l].push(Filed { patch: k, clipped, lod });
         } else {
             out.over.push(k);

@@ -14,8 +14,10 @@ use std::fmt;
 
 use ssx3_ride::board::Tuning;
 
+pub mod far_detail;
 pub mod fine_terrain;
 pub mod hd_textures;
+pub mod input_remap;
 pub mod sharp_textures;
 pub mod smooth_lightmaps;
 pub mod soft_seams;
@@ -75,11 +77,18 @@ pub enum Mod {
     /// The terrain's lightmaps sampled bicubically instead of bilinearly:
     /// the same light without the texels' diamonds and stairs.
     SmoothLightmaps,
+    /// The level-of-detail distances scaled: the terrain's finer grids and
+    /// the riders' detailed models kept farther out, the switches deeper in
+    /// the fog.
+    FarDetail,
+    /// The pad's buttons remapped to the game's actions, per pad, and the
+    /// sticks' dead zone and response curve.
+    InputRemap,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 9] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps];
+    pub const ALL: [Mod; 11] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -93,6 +102,8 @@ impl Mod {
             Mod::SoftSeams => "soft-seams",
             Mod::SharpTextures => "sharp-textures",
             Mod::SmoothLightmaps => "smooth-lightmaps",
+            Mod::FarDetail => "far-detail",
+            Mod::InputRemap => "input-remap",
         }
     }
 
@@ -108,6 +119,8 @@ impl Mod {
             Mod::SoftSeams => "the terrain's texture changes between patches faded into each other over a band, instead of a hard line",
             Mod::SharpTextures => "each texel's mipmap level from the screen (as a PC picks it) with anisotropic filtering, instead of the GS's by depth: sharp distant and grazing textures",
             Mod::SmoothLightmaps => "the terrain's lightmaps filtered bicubically instead of bilinearly: the same light without the texels' diamonds and stairs",
+            Mod::FarDetail => "the level-of-detail distances scaled: the terrain's finer grids and the riders' detailed models kept farther out, pop-in moved into the fog",
+            Mod::InputRemap => "the pad's buttons remapped to the game's actions (per pad), and the sticks' dead zone and response curve",
         }
     }
 
@@ -122,6 +135,10 @@ impl Mod {
             Mod::SoftSeams => Kind::Presentation,
             Mod::SharpTextures => Kind::Presentation,
             Mod::SmoothLightmaps => Kind::Presentation,
+            Mod::FarDetail => Kind::Presentation,
+            // Which buttons make the pad word, as another controller would:
+            // a tick does with the word what it always does.
+            Mod::InputRemap => Kind::Presentation,
         }
     }
 
@@ -133,6 +150,8 @@ impl Mod {
             Mod::SoftSeams => &soft_seams::OPTIONS,
             Mod::SharpTextures => &sharp_textures::OPTIONS,
             Mod::SmoothLightmaps => &smooth_lightmaps::OPTIONS,
+            Mod::FarDetail => &far_detail::OPTIONS,
+            Mod::InputRemap => &input_remap::OPTIONS,
             _ => &[],
         }
     }
@@ -194,9 +213,9 @@ impl Pack {
     /// What it holds, as written: mods and packs.
     pub fn members(self) -> &'static [Member] {
         match self {
-            Pack::Qol => &[Member::Mod(Mod::SkipMovies)],
+            Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap)],
             Pack::Res => &[Member::Mod(Mod::FillWindow)],
-            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps)],
+            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail)],
         }
     }
 

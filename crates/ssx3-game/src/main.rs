@@ -126,6 +126,7 @@ mod punch;
 mod projection;
 mod race_music;
 mod rand_clock;
+mod remap;
 mod ribbon;
 mod ride;
 mod ride_sound;

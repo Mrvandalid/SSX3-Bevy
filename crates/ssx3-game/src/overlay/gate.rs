@@ -213,7 +213,11 @@ pub fn gate(
         info!("settings overlay {} (frame {})", if overlay.open { "open" } else { "shut" }, gate.frame);
     }
     gate.was_open = overlay.open;
-    if !overlay.open && gate.swallow.is_empty() {
+    // The `input-remap` mod's seam (`crate::remap`): the pads rewritten
+    // after the overlay's own keys were read above, from the true state,
+    // which goes aside with the rest and back before the next frame.
+    let remap = crate::remap::active(&args);
+    if !overlay.open && gate.swallow.is_empty() && remap.is_none() {
         return;
     }
 
@@ -240,7 +244,18 @@ pub fn gate(
         Held::Mouse(m) => mouse.pressed(m),
         Held::Pad(e, b) => pad_held.contains(&(e, b)),
     });
-    for h in gate.swallow.iter().copied() {
+    if let Some(r) = remap {
+        // What closed the overlay stays hidden: let go of before the mapping.
+        swallow(&gate.swallow, &mut keys, &mut mouse, &mut pads);
+        crate::remap::apply(&r, &mut pads);
+        return;
+    }
+    swallow(&gate.swallow, &mut keys, &mut mouse, &mut pads);
+}
+
+/// Hides what `held` holds.
+fn swallow(held: &HashSet<Held>, keys: &mut ButtonInput<KeyCode>, mouse: &mut ButtonInput<MouseButton>, pads: &mut Query<(Entity, &mut Gamepad)>) {
+    for h in held.iter().copied() {
         match h {
             Held::Key(k) => keys.reset(k),
             Held::Mouse(m) => mouse.reset(m),

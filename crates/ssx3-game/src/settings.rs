@@ -595,6 +595,11 @@ fade = 1000
                 let mut o = Options::default();
                 o.set(Mod::FineTerrain, "detail", 8.0).unwrap();
                 o.set(Mod::FineTerrain, "fade", 225.0).unwrap();
+                o.set(Mod::FarDetail, "scale", 3.5).unwrap();
+                o.set_named(Mod::InputRemap, "pad1_cross", "circle").unwrap();
+                o.set_named(Mod::InputRemap, "pad2_l1", "none").unwrap();
+                o.set(Mod::InputRemap, "dead_zone", 10.0).unwrap();
+                o.set(Mod::InputRemap, "curve", 1.75).unwrap();
                 o
             },
             overrides: Overrides::default(),

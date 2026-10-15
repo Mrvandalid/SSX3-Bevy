@@ -1272,7 +1272,7 @@ pub fn chase_cam(feet: Vec3, facing: Vec3) -> (ChaseCam, Transform) {
 
 /// Stick deadzone (of full deflection), and how long a gamepad must rest
 /// before it counts (s).
-const STICK_DEADZONE: f32 = 0.2;
+pub(crate) const STICK_DEADZONE: f32 = 0.2;
 const PAD_REST: f32 = 0.5;
 
 /// Per gamepad: seconds at rest so far, whether it counts, and whether it was

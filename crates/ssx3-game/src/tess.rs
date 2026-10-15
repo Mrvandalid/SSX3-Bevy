@@ -35,6 +35,7 @@ use ssx3_formats::world::mesh::{self, LOD_FAR, LOD_NEAR, Lod, MeshData};
 use ssx3_formats::world::patch::Patch;
 use ssx3_fx::octree::Octree;
 use ssx3_fx::patch_lists::{self, Lists};
+use ssx3_mods::far_detail::FarDetail;
 use ssx3_mods::fine_terrain::{self, FineTerrain};
 
 use crate::world::to_bevy;
@@ -89,6 +90,8 @@ struct Counts {
     eye: Option<[f32; 3]>,
     /// The `fine-terrain` mod's settings the counts were chosen with.
     fine: Option<FineTerrain>,
+    /// The `far-detail` mod's.
+    far: Option<FarDetail>,
     lods: HashMap<usize, Lod>,
     active: Vec<usize>,
 }
@@ -310,16 +313,18 @@ fn retessellate(
     let (Some(terrain), Some(mut tess)) = (terrain, tess) else { return };
     // The `fine-terrain` mod: the game's counts scaled near the camera.
     let fine = crate::mods::on(&args, crate::mods::Mod::FineTerrain).then(|| FineTerrain::of(&args.mod_options));
+    // The `far-detail` mod: the game's distances scaled.
+    let far = far_detail(&args);
     let TerrainTess { cells, cell_of, squares, counts, counts2, fine: cache, .. } = &mut *tess;
     let started = std::time::Instant::now();
     let mut built = 0;
     if let Some(eye) = cameras.iter().next().map(eye) {
-        built += tessellate(&terrain, cells, cell_of, squares, counts, eye, fine, false, cache, &mut meshes);
+        built += tessellate(&terrain, cells, cell_of, squares, counts, eye, fine, far, false, cache, &mut meshes);
     }
     if let Some(eye) = second.iter().find(|(c, _)| c.is_active).map(|(_, g)| eye(g))
         && cells.iter().any(|c| c.copy.is_some())
     {
-        built += tessellate(&terrain, cells, cell_of, squares, counts2, eye, fine, true, cache, &mut meshes);
+        built += tessellate(&terrain, cells, cell_of, squares, counts2, eye, fine, far, true, cache, &mut meshes);
     }
     // The cache keeps the patches the views draw now.
     if built > 0 && !cache.0.is_empty() {
@@ -343,20 +348,24 @@ fn tessellate(
     counts: &mut Counts,
     eye: [f32; 3],
     fine: Option<FineTerrain>,
+    far: Option<FarDetail>,
     copies: bool,
     cache: &mut FineCache,
     meshes: &mut Assets<Mesh>,
 ) -> usize {
-    if counts.eye == Some(eye) && counts.fine == fine {
+    if counts.eye == Some(eye) && counts.fine == fine && counts.far == far {
         return 0;
     }
     counts.eye = Some(eye);
     counts.fine = fine;
+    counts.far = far;
     // How far across the ground a patch's box may lie and still have an
     // edge finer than 4: an edge gets 6 when its corners' squared distances
     // add up to at most near² + far², so one corner within that root
     // (153 m). A metre spare. The mod's fade may reach farther.
-    let reach = (LOD_NEAR * LOD_NEAR + LOD_FAR * LOD_FAR).sqrt().max(fine.map_or(0.0, |f| f.reach())) + 100.0;
+    // The `far-detail` mod's seam: the manager's distances scaled.
+    let (near, far_lod) = far.map_or((LOD_NEAR, LOD_FAR), |f| f.near_far());
+    let reach = (near * near + far_lod * far_lod).sqrt().max(fine.map_or(0.0, |f| f.reach())) + 100.0;
     let Counts { lods, active, .. } = counts;
     lods.clear();
     let mut touched = std::mem::take(active);
@@ -366,7 +375,7 @@ fn tessellate(
             for &k in squares.get(&(x, y)).into_iter().flatten() {
                 let k = k as usize;
                 let Some(p) = terrain.0.patch(k) else { continue };
-                let mut lod = Lod::of(p, eye);
+                let mut lod = far.map_or_else(|| Lod::of(p, eye), |f| f.lod(p, eye));
                 // The mod's seam: the game's choice, scaled near the eye.
                 if let Some(f) = fine {
                     lod = f.lod(p, lod, eye);
@@ -445,6 +454,7 @@ fn file_lists(
     view: Res<crate::in_view::ViewOccluders>,
     stream: Option<Res<crate::stream::WorldStream>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
+    args: Res<crate::Args>,
 ) {
     let (Some(terrain), Some(mut tess)) = (terrain, tess) else { return };
     let tess = &mut *tess;
@@ -470,11 +480,18 @@ fn file_lists(
         }
     }
     let drawn = |p: &Patch| stream.as_ref().is_none_or(|s| s.streaming.cache.patch_drawn(p.stream.0, p.stream.1));
-    tess.lists = patch_lists::file(&tess.tree, |k| terrain.0.patch(k as usize), drawn, &v, &view.0);
+    // The `far-detail` mod's seam: the counts at its distances, the
+    // limits grown with them.
+    let far = far_detail(&args);
+    let file = |v: &ssx3_fx::view::View, o: &ssx3_fx::occluder::Occluders| match far {
+        None => patch_lists::file(&tess.tree, |k| terrain.0.patch(k as usize), drawn, v, o),
+        Some(f) => patch_lists::file_with(&tess.tree, |k| terrain.0.patch(k as usize), drawn, v, o, |p| f.lod(p, v.eye.to_array()), f.limits(patch_lists::LIMITS)),
+    };
+    tess.lists = file(&v, &view.0);
     // The second view's, filed for its own camera into its copies' buffer.
     let words = tess.bits.len();
     if let (Some(second), Some((o, v2))) = (tess.second.as_mut(), view.2.as_ref()) {
-        second.lists = patch_lists::file(&tess.tree, |k| terrain.0.patch(k as usize), drawn, v2, o);
+        second.lists = file(v2, o);
         second.listed.clear();
         second.listed.resize(tess.listed.len(), u8::MAX);
         for (l, list) in second.lists.lists.iter().enumerate() {
@@ -506,4 +523,9 @@ fn file_lists(
         let n = tess.lists.offered;
         info!("terrain lists: offered {} {} {} {}, over {}, occluded {}, {:.3} ms", n[0], n[1], n[2], n[3], tess.lists.over.len(), tess.lists.occluded.len(), started.elapsed().as_secs_f64() * 1000.0);
     }
+}
+
+/// The `far-detail` mod's settings, when it's on.
+pub(crate) fn far_detail(args: &crate::Args) -> Option<FarDetail> {
+    crate::mods::on(args, crate::mods::Mod::FarDetail).then(|| FarDetail::of(&args.mod_options))
 }

@@ -62,9 +62,11 @@ pub struct InViewSet;
 
 /// Each racer's `Rider+0xB18` this frame, and what `rider_draw` left on
 /// it when last drawn in view (`ssx3_fx::view::Drawn`: its level of
-/// detail, `+0x898`, and `+0xB1C`), which the next steps read.
+/// detail, `+0x898`, and `+0xB1C`), which the next steps read; and the
+/// level whose meshes it is shown with: `+0x898`, or with the `far-detail`
+/// mod its level at the mod's distances (the ticks still read the game's).
 #[derive(Resource, Default)]
-pub struct InView(Vec<bool>, Vec<view::Drawn>);
+pub struct InView(Vec<bool>, Vec<view::Drawn>, Vec<u8>);
 
 impl InView {
     /// Racer `k` in view (none without a ride or a camera).
@@ -341,7 +343,7 @@ fn decide(
     curtains: Option<Res<Curtains>>,
     stream: Option<Res<crate::stream::WorldStream>>,
     mut occluders: ResMut<ViewOccluders>,
-    (screen, mut split): (Res<crate::screen::Screen>, ResMut<SplitDraw>),
+    (screen, mut split, args): (Res<crate::screen::Screen>, ResMut<SplitDraw>, Res<crate::Args>),
 ) {
     let last_race = last_race.get(&race_epoch);
     in_view.0.clear();
@@ -424,24 +426,34 @@ fn decide(
     // `rider_draw` for those in view: the level of detail (`rider_lod`, by
     // the rider's depth before the race camera, as the spray takes it) and
     // `+0xB1C`; the others keep what it last left.
-    let InView(now, drawn) = &mut *in_view;
+    let InView(now, drawn, meshes) = &mut *in_view;
     drawn.resize(now.len(), view::Drawn::default());
-    let lod_in = |c: &ssx3_ride::camera::Camera, racer: &ssx3_ride::race::Racer| view::rider_lod((racer.board.pos - c.view).dot((c.look - c.view).normalize_or_zero()), c.fov.tan());
+    meshes.resize(now.len(), 0);
+    let depth = |c: &ssx3_ride::camera::Camera, racer: &ssx3_ride::race::Racer| (racer.board.pos - c.view).dot((c.look - c.view).normalize_or_zero());
+    let lod_in = |c: &ssx3_ride::camera::Camera, racer: &ssx3_ride::race::Racer| view::rider_lod(depth(c, racer), c.fov.tan());
+    // The `far-detail` mod's seam: the meshes at its distances.
+    let far = crate::tess::far_detail(&args);
+    let mesh_in = |c: &ssx3_ride::camera::Camera, racer: &ssx3_ride::race::Racer| match far {
+        None => lod_in(c, racer),
+        Some(f) => view::rider_lod(f.rider_depth(depth(c, racer)), c.fov.tan()),
+    };
     for (k, racer) in ride.race.racers.iter().enumerate().filter(|&(k, _)| seen[k]) {
         let lod = ride.camera.as_ref().map_or(0, |c| lod_in(c, racer));
         drawn[k].draw(lod);
+        meshes[k] = ride.camera.as_ref().map_or(0, |c| mesh_in(c, racer));
     }
     // Split screen: each view's riders drawn at their level there, the
     // first view's then the second's (`riders_draw` per view; the second
     // view's draw leaves `+0x898` and only ever clears `+0xB1C`).
     if let Some(in2) = &in_second {
-        split.lods[0] = drawn.iter().map(|d| d.lod).collect();
+        split.lods[0] = meshes.clone();
         let second_camera = ride.second.as_ref().and_then(|s| s.camera.as_ref());
         for (k, racer) in ride.race.racers.iter().enumerate().filter(|&(k, _)| in2[k]) {
             let lod = second_camera.map_or(0, |c| lod_in(c, racer));
             drawn[k].draw_second(lod);
+            meshes[k] = second_camera.map_or(0, |c| mesh_in(c, racer));
         }
-        split.lods[1] = drawn.iter().map(|d| d.lod).collect();
+        split.lods[1] = meshes.clone();
     }
     let shown = |k: usize| if in_view.of(k) { Visibility::Inherited } else { Visibility::Hidden };
     for (index, mut visibility) in &mut models {
@@ -456,7 +468,7 @@ fn decide(
     // (`crate::rider::slot_shown`).
     for (part, mut visibility) in &mut levels {
         let Ok((index, _)) = riders.get(part.root) else { continue };
-        let lod = in_view.1.get(index.0).map_or(0, |d| d.lod);
+        let lod = in_view.2.get(index.0).copied().unwrap_or(0);
         let at_level = part.level == lod || (split.on && split.lods.iter().any(|l| l.get(index.0) == Some(&part.level)));
         let acting = ride.cine.acting.get(index.0).is_some_and(Option::is_some);
         visibility.set_if_neq(if at_level && crate::rider::slot_shown(part.slot, acting) { Visibility::Inherited } else { Visibility::Hidden });
@@ -464,7 +476,7 @@ fn decide(
     // The board, a part of the game's model, at the same level.
     for (parent, level, mut visibility) in &mut board_levels {
         let Ok((of, _)) = boards.get(parent.parent()) else { continue };
-        let lod = in_view.1.get(of.0).map_or(0, |d| d.lod);
+        let lod = in_view.2.get(of.0).copied().unwrap_or(0);
         let at_level = level.0 == lod || (split.on && split.lods.iter().any(|l| l.get(of.0) == Some(&level.0)));
         visibility.set_if_neq(if at_level { Visibility::Inherited } else { Visibility::Hidden });
     }

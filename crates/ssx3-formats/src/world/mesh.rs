@@ -46,8 +46,15 @@ impl Lod {
     /// picks the count. An edge gets 8 only with both ends within about
     /// 30 m, 6 out to a root-mean-square distance of about 108 m.
     pub fn of(patch: &Patch, eye: Vec3) -> Lod {
-        let near2 = LOD_NEAR * LOD_NEAR + LOD_NEAR * LOD_NEAR;
-        let a = (1.0 - 3.0) / ((LOD_FAR * LOD_FAR + LOD_FAR * LOD_FAR) - near2);
+        Lod::of_at(patch, eye, LOD_NEAR, LOD_FAR)
+    }
+
+    /// [`Lod::of`] with the manager's near and far distances `near`, `far`
+    /// (cm) in place of start-up's (the setters at vtable `+0x34`, `+0x3C`;
+    /// the `far-detail` mod's scaled ones).
+    pub fn of_at(patch: &Patch, eye: Vec3, near: f32, far: f32) -> Lod {
+        let near2 = near * near + near * near;
+        let a = (1.0 - 3.0) / ((far * far + far * far) - near2);
         let b = 3.0 - a * near2;
         let d2 = patch.corners.map(|c| {
             let (x, y, z) = (eye[0] - c[0], eye[1] - c[1], eye[2] - c[2]);
