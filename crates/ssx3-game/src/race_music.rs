@@ -90,6 +90,8 @@ pub struct Deck {
     known: u64,
     front_start: u64,
     cur_start: u64,
+    /// `hi-fi-audio`: the part before the one sounding, its last samples.
+    tail: crate::library::Tail,
 }
 
 impl crate::library::EeStream for Deck {
@@ -99,7 +101,16 @@ impl crate::library::EeStream for Deck {
     /// 36,000, `voice_apply_rate`, interpolating).
     fn mix(&mut self, out: &mut [[f32; 2]; crate::library::BLOCK]) {
         for (i, o) in out.iter_mut().enumerate() {
-            let [l, r] = self.mix36(i == 0);
+            let [l, r] = self.mix36(i == 0, None);
+            o[0] += l;
+            o[1] += r;
+        }
+    }
+
+    /// `hi-fi-audio`: the same voices at the output's rate, through `k`.
+    fn mix_fine(&mut self, out: &mut [[f32; 2]; crate::library::PASS], k: &ssx3_mods::hi_fi_audio::Kernel) {
+        for (i, o) in out.iter_mut().enumerate() {
+            let [l, r] = self.mix36(i == 0, Some(k));
             o[0] += l;
             o[1] += r;
         }
@@ -121,7 +132,12 @@ impl Deck {
     /// played count reaches its total (`sstream_consumed` `0x3B6660`), so a
     /// part stays on the stream after its last sample is mixed, until the
     /// pass that posts it.
-    fn mix36(&mut self, pass: bool) -> [f32; 2] {
+    ///
+    /// With `hi-fi-audio`'s filter (`fine`), a sample of the output's
+    /// 48 kHz instead: the voices step × [`crate::library::FINE_STEP`]
+    /// (the fade too) and are read through the filter.
+    fn mix36(&mut self, pass: bool, fine: Option<&ssx3_mods::hi_fi_audio::Kernel>) -> [f32; 2] {
+        let scale = if fine.is_some() { crate::library::FINE_STEP } else { 1.0 };
         if self.paused {
             return [0.0; 2];
         }
@@ -139,6 +155,7 @@ impl Deck {
                 self.front_start = 0;
                 self.cur_start = 0;
                 self.pos = 0.0;
+                self.tail.clear();
             }
         } else if pass && self.format.is_some() {
             self.known = self.cur_start + self.pos as u64 + 4;
@@ -152,37 +169,74 @@ impl Deck {
         let [mut l, mut r] = [0.0; 2];
         if let Some(seg) = self.main.get(self.cur).filter(|s| !s.held && !waiting) {
             let i = self.pos as usize;
+            let step = ssx3_audio::eemix::step_frames(seg.rate, ssx3_audio::eemix::PITCH) * scale;
             if let Some(p) = &seg.pcm {
                 let after = self.main.get(self.cur + 1).and_then(|s| s.pcm.as_ref());
-                let next = |c| if i + 1 < p.frames() { p.at(i + 1, c) } else { after.map_or(0.0, |q| q.at(0, c)) };
-                l = ssx3_audio::eemix::lerp(p.at(i, 0), next(0), self.pos) * self.gain;
-                r = ssx3_audio::eemix::lerp(p.at(i, 1), next(1), self.pos) * self.gain;
+                if let Some(k) = fine {
+                    let [a, b] = k.sample(self.pos, step, |j| self.tap(j));
+                    (l, r) = (a * self.gain, b * self.gain);
+                } else {
+                    let next = |c| if i + 1 < p.frames() { p.at(i + 1, c) } else { after.map_or(0.0, |q| q.at(0, c)) };
+                    l = ssx3_audio::eemix::lerp(p.at(i, 0), next(0), self.pos) * self.gain;
+                    r = ssx3_audio::eemix::lerp(p.at(i, 1), next(1), self.pos) * self.gain;
+                }
             }
-            self.pos += ssx3_audio::eemix::step_frames(seg.rate, ssx3_audio::eemix::PITCH);
+            self.pos += step;
             while let Some(seg) = self.main.get(self.cur) {
                 if self.pos < seg.frames as f64 || seg.held {
                     break;
+                }
+                if fine.is_some()
+                    && let Some(p) = &seg.pcm
+                {
+                    self.tail.take(p.frames(), |k| [p.at(k, 0), p.at(k, 1)]);
                 }
                 self.pos -= seg.frames as f64;
                 self.cur_start += seg.frames as u64;
                 self.cur += 1;
                 if self.main.get(self.cur).is_some_and(|s| s.held) {
                     self.pos = 0.0;
+                    self.tail.clear();
                 }
             }
             if self.fade != 0.0 {
-                self.gain = (self.gain + self.fade).max(0.0);
+                self.gain = (self.gain + self.fade * scale as f32).max(0.0);
             }
         }
         for s in &mut self.shots {
             let i = s.pos as usize;
             let at = |k: usize, c| if k < s.pcm.frames() { s.pcm.at(k, c) } else { 0.0 };
-            l += ssx3_audio::eemix::lerp(at(i, 0), at(i + 1, 0), s.pos) * s.gain;
-            r += ssx3_audio::eemix::lerp(at(i, 1), at(i + 1, 1), s.pos) * s.gain;
-            s.pos += ssx3_audio::eemix::step_frames(s.pcm.rate, ssx3_audio::eemix::PITCH);
+            let step = ssx3_audio::eemix::step_frames(s.pcm.rate, ssx3_audio::eemix::PITCH) * scale;
+            if let Some(k) = fine {
+                let [a, b] = k.sample(s.pos, step, |j| usize::try_from(j).map_or([0.0; 2], |j| [at(j, 0), at(j, 1)]));
+                l += a * s.gain;
+                r += b * s.gain;
+            } else {
+                l += ssx3_audio::eemix::lerp(at(i, 0), at(i + 1, 0), s.pos) * s.gain;
+                r += ssx3_audio::eemix::lerp(at(i, 1), at(i + 1, 1), s.pos) * s.gain;
+            }
+            s.pos += step;
         }
         self.shots.retain(|s| (s.pos as usize) < s.pcm.frames());
         [l, r]
+    }
+
+    /// `hi-fi-audio`'s tap `j` of the main voice, counted from the part
+    /// sounding's start: before it the part before's tail, past its end the
+    /// parts after (as the voice's decoder hands them on), else silence.
+    fn tap(&self, j: isize) -> [f32; 2] {
+        if j < 0 {
+            return self.tail.at(j);
+        }
+        let mut j = j as usize;
+        for seg in self.main.range(self.cur..) {
+            let Some(p) = &seg.pcm else { return [0.0; 2] };
+            if j < p.frames() {
+                return [p.at(j, 0), p.at(j, 1)];
+            }
+            j -= p.frames();
+        }
+        [0.0; 2]
     }
 
     /// The main stream stopped (`sstream_stop`): its parts dropped, the
@@ -195,6 +249,7 @@ impl Deck {
         self.known = 0;
         self.front_start = 0;
         self.cur_start = 0;
+        self.tail.clear();
     }
 
     /// The front request's samples played as the library counts them.
@@ -1241,6 +1296,30 @@ mod tests {
         assert_eq!((d.cur, d.main.len()), (0, 1));
     }
 
+    /// With `hi-fi-audio`'s block (512 frames at the output's 48 kHz) the
+    /// deck stands where the EE mix's block (384 at 36 kHz) leaves it at
+    /// every pass, the parts posted alike; a constant part comes through at
+    /// its level.
+    #[test]
+    fn hi_fi_keeps_the_passes_positions() {
+        let k = ssx3_mods::hi_fi_audio::Kernel::new(32);
+        let deck = || {
+            let mut d = Deck { gain: 1.0, ..Deck::default() };
+            d.main.extend([seg(400, false), seg(4000, false)]);
+            d
+        };
+        let (mut a, mut b) = (deck(), deck());
+        for pass in 0..6 {
+            block(&mut a);
+            let mut out = [[0.0; 2]; crate::library::PASS];
+            crate::library::EeStream::mix_fine(&mut b, &mut out, &k);
+            assert_eq!((a.pos, a.cur, a.main.len(), a.known), (b.pos, b.cur, b.main.len(), b.known), "pass {pass}");
+            if pass >= 2 {
+                assert!(out.iter().all(|s| (s[0] - 1000.0 / 32768.0).abs() < 1e-6), "pass {pass}");
+            }
+        }
+    }
+
     /// A music excerpt through the library's service offline: the map
     /// select's first six parts (32 kHz) on the main stream, ten seconds of
     /// the output when the dump has them. With `SSX3_RENDER` set to a folder
@@ -1259,6 +1338,7 @@ mod tests {
         }
         let deck = Deck { gain: 1.0, main: parts.into(), ..Deck::default() };
         let lib = crate::library::Library::default();
+        lib.set_fine(std::env::var("SSX3_RENDER_FINE").ok().and_then(|t| t.parse().ok()));
         lib.set_stream(crate::library::StreamKind::FeMusic, Some(Arc::new(Mutex::new(deck)) as crate::library::Stream));
         let mut service = crate::library::Service::offline(&lib);
         let out: Vec<f32> = (0..crate::audio::OUT_RATE * 10).flat_map(|_| service.frame()).collect();

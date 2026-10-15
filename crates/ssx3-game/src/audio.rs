@@ -455,6 +455,9 @@ pub(crate) struct VoiceDecoder {
     over: bool,
     /// A late key-on ([`SpuFlags::late`]) has waited its pass.
     waited: bool,
+    /// The position has come round its loop (`hi-fi-audio`'s filter then
+    /// reads the loop's end before its start).
+    looped: bool,
     /// Whether this pass's ticks are run for it (the library hasn't let it
     /// go before or in them).
     ticking: bool,
@@ -492,6 +495,7 @@ impl VoiceDecoder {
             ended: false,
             over: false,
             waited: false,
+            looped: false,
             ticking: false,
             stamp,
         }
@@ -614,8 +618,11 @@ impl VoiceDecoder {
     }
 
     /// The output's next frame (one of the SPU's samples: the volumes'
-    /// sweeps and the envelope step once); none once it has ended.
-    pub(crate) fn frame(&mut self) -> Option<[f32; 2]> {
+    /// sweeps and the envelope step once); none once it has ended. With
+    /// `hi-fi-audio`'s filter (`fine`), the sample at the position through
+    /// it instead of the linear blend; the position, the end and the gains
+    /// are the same.
+    pub(crate) fn frame(&mut self, fine: Option<&ssx3_mods::hi_fi_audio::Kernel>) -> Option<[f32; 2]> {
         if self.ended {
             return None;
         }
@@ -636,6 +643,7 @@ impl VoiceDecoder {
         if let Some((a, b)) = p.looping {
             while self.pos >= b as f64 {
                 self.pos -= (b - a) as f64;
+                self.looped = true;
             }
         }
         let i = self.pos as usize;
@@ -656,8 +664,37 @@ impl VoiceDecoder {
         let bits = |g: &AtomicU32| f32::from_bits(g.load(Ordering::Relaxed));
         let env = self.env.gain();
         let (left, right) = (LEVEL * self.spu[0].gain() * env, LEVEL * self.spu[1].gain() * env);
-        self.pos += f64::from(p.rate) * f64::from(self.pitch * bits(&self.ctrl.pitch)) / f64::from(OUT_RATE);
-        Some([sample(0) * left, sample(1) * right])
+        let step = f64::from(p.rate) * f64::from(self.pitch * bits(&self.ctrl.pitch)) / f64::from(OUT_RATE);
+        let (s0, s1) = match fine {
+            None => (sample(0), sample(1)),
+            Some(k) => {
+                let tap = |k: isize| -> usize {
+                    match p.looping {
+                        Some((a, b)) if k >= b as isize => a + (k - b as isize) as usize % (b - a),
+                        Some((a, b)) if self.looped && k < a as isize => (k + (b - a) as isize).max(0) as usize,
+                        _ if k < 0 => usize::MAX,
+                        _ => k as usize,
+                    }
+                };
+                let at = |k: usize, c| if k == usize::MAX { 0.0 } else { p.at(k, c) };
+                if p.channels() == 1 {
+                    // Away from the loop's join, straight over the samples.
+                    let h = (k.taps() / 2 + 1) as f64;
+                    let inside = p.looping.is_none_or(|(a, b)| self.pos + h < b as f64 && (!self.looped || self.pos - h >= a as f64));
+                    let s = inside.then(|| k.sample_mono(self.pos, step, &p.data)).flatten();
+                    let s = s.unwrap_or_else(|| k.sample(self.pos, step, |j| [at(tap(j), 0)])[0]);
+                    (s, s)
+                } else {
+                    let [l, r] = k.sample(self.pos, step, |j| {
+                        let t = tap(j);
+                        [at(t, 0), at(t, 1)]
+                    });
+                    (l, r)
+                }
+            }
+        };
+        self.pos += step;
+        Some([s0 * left, s1 * right])
     }
 }
 
@@ -1706,7 +1743,17 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
 /// Each drawn frame: the game's thread's care of the library
 /// ([`crate::library::upkeep`]); outside a race, without an output, the
 /// service run for the frame's time.
-fn library_frame(lib: Res<crate::library::Library>, mixer: Option<Res<Mixer>>, state: Res<State<crate::mode::AppState>>, time: Res<Time<Real>>, mut carry: Local<f64>) {
+///
+/// The `hi-fi-audio` seam: the mod's filter handed to the library when the
+/// mod or its option changes ([`crate::library::Library::set_fine`]; none
+/// with it off, the game's mix).
+#[allow(clippy::too_many_arguments)]
+fn library_frame(lib: Res<crate::library::Library>, mixer: Option<Res<Mixer>>, state: Res<State<crate::mode::AppState>>, time: Res<Time<Real>>, args: Res<crate::Args>, mut fine: Local<Option<usize>>, mut carry: Local<f64>) {
+    let want = crate::mods::on(&args, ssx3_mods::Mod::HiFiAudio).then(|| ssx3_mods::hi_fi_audio::taps(&args.mod_options));
+    if want != *fine {
+        lib.set_fine(want);
+        *fine = want;
+    }
     crate::library::upkeep(&lib, mixer.as_deref());
     if *state.get() != crate::mode::AppState::Race {
         *carry += f64::from(time.delta_secs()) * f64::from(OUT_RATE);
@@ -1919,7 +1966,7 @@ pub(crate) mod tests {
                 }
                 self.d.pass_end();
             }
-            let [l, r] = self.d.frame()?;
+            let [l, r] = self.d.frame(None)?;
             self.right = Some(r);
             Some(l)
         }
@@ -2136,6 +2183,7 @@ pub(crate) mod tests {
             let Ok(data) = std::fs::read(dir.join(format!("{name}.eam"))) else { continue };
             let eam = Arc::new(ssx3_formats::eam::parse(&data).unwrap());
             let lib = crate::library::Library::default();
+            lib.set_fine(std::env::var("SSX3_RENDER_FINE").ok().and_then(|t| t.parse().ok()));
             lib.set_banks(sounds.banks.clone());
             crate::library::upkeep(&lib, None);
             let mut service = crate::library::Service::offline(&lib);

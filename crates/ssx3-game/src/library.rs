@@ -29,6 +29,12 @@
 //! ([`upkeep`]), which also takes back what the service let go (the ended
 //! voices, the controls and holds it dropped), so that nothing is freed on
 //! the audio thread either.
+//!
+//! With the `hi-fi-audio` mod on (`docs/mods.md`), the library holds its
+//! filter ([`Library::set_fine`]): the streams then mix straight into a
+//! block at the output's rate ([`EeStream::mix_fine`]), the voices read
+//! their samples through the filter, and the mix ends in a limiter instead
+//! of the raise; with it off, none of that runs.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,12 +45,22 @@ use bevy::prelude::*;
 use ssx3_audio::music::{TimerPost, TimerView};
 use ssx3_audio::timer::{Call, SoundCall, Timers};
 use ssx3_audio::{eemix, seq, snd};
+use ssx3_mods::hi_fi_audio::{Kernel, Limiter};
 
 use crate::audio::{BankSlots, Gain, Mixer, OUT_RATE, Slot, SpuFlags, SpuVoices, Voice, VoiceCtrl, VoiceDecoder, VoiceGroup, VoiceRecords, log_on};
 
 /// The EE mix's samples a service pass: the driver's 512 at 48 kHz are
 /// 384 at the mix's 36 kHz (`eemix_render`'s count).
 pub const BLOCK: usize = 384;
+
+/// The output's frames a service pass (48 kHz): the block the streams mix
+/// straight into with `hi-fi-audio` on.
+pub const PASS: usize = 512;
+
+/// A stream's step at the output's rate with `hi-fi-audio` on: its step at
+/// the EE mix's 36 kHz × 36 / 48, so it stands where the game's would at
+/// each pass.
+pub const FINE_STEP: f64 = 0.75;
 
 /// The room of the voice lists (the voices sounding, those waiting for a
 /// pass, those let go), well past the SPU's 48.
@@ -62,6 +78,47 @@ pub trait EeStream: Send {
     /// The pass's block of the EE mix (36 kHz): this stream's samples, at
     /// their gains, added into `out` (whose first sample is the pass's).
     fn mix(&mut self, out: &mut [[f32; 2]; BLOCK]);
+
+    /// `hi-fi-audio`'s block instead: the pass's output frames (48 kHz),
+    /// this stream's samples resampled straight to them through `k`, its
+    /// steps × [`FINE_STEP`] (the same positions at each pass), at their
+    /// gains, added into `out`.
+    fn mix_fine(&mut self, out: &mut [[f32; 2]; PASS], k: &Kernel);
+}
+
+/// The last samples of a stream's part before the one sounding, which
+/// `hi-fi-audio`'s filter reads across the join (the part itself may have
+/// left the queue): [`Tail::TAIL`] frames, the most the filter reaches
+/// back. Kept in place: nothing allocated on the mixer's thread.
+#[derive(Clone)]
+pub struct Tail([[f32; 2]; Tail::TAIL]);
+
+impl Default for Tail {
+    fn default() -> Self {
+        Tail([[0.0; 2]; Tail::TAIL])
+    }
+}
+
+impl Tail {
+    pub const TAIL: usize = 128;
+
+    /// The tail of a part of `frames` frames (`at(i)`, its frame `i`).
+    pub fn take(&mut self, frames: usize, at: impl Fn(usize) -> [f32; 2]) {
+        for (k, t) in self.0.iter_mut().enumerate() {
+            *t = (frames + k).checked_sub(Self::TAIL).map_or([0.0; 2], &at);
+        }
+    }
+
+    /// Silence before the part (a voice started afresh).
+    pub fn clear(&mut self) {
+        self.0 = [[0.0; 2]; Self::TAIL];
+    }
+
+    /// Frame `j` < 0 of the part sounding: the part before's `-j`th from
+    /// its end.
+    pub fn at(&self, j: isize) -> [f32; 2] {
+        Self::TAIL.checked_add_signed(j).and_then(|k| self.0.get(k)).copied().unwrap_or([0.0; 2])
+    }
 }
 
 /// A stream registered with the EE mix.
@@ -450,6 +507,10 @@ pub struct Lib {
     /// Streams let go that the service may still hold (dropped by the
     /// game's thread once it doesn't).
     retired: Vec<Stream>,
+    /// `hi-fi-audio`'s filter while the mod is on (none: the game's mix),
+    /// and every filter made, kept so the service never frees one.
+    fine: Option<Arc<Kernel>>,
+    kernels: Vec<Arc<Kernel>>,
 }
 
 /// What the service tells the game's thread.
@@ -479,7 +540,7 @@ impl Default for Library {
     fn default() -> Self {
         // The speaker tables made here, not on the library's thread.
         let _ = snd::Speakers::stereo();
-        let lib = Arc::new(Mutex::new(Lib { core: Core::default(), streams: Vec::with_capacity(STREAMS), retired: Vec::new() }));
+        let lib = Arc::new(Mutex::new(Lib { core: Core::default(), streams: Vec::with_capacity(STREAMS), retired: Vec::new(), fine: None, kernels: Vec::new() }));
         let stats = Arc::new(Stats::default());
         let library = Library { lib, stats, parked: Arc::new(Mutex::new(None)) };
         *library.parked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Service::new(library.clone(), true));
@@ -524,6 +585,22 @@ impl Library {
             }
         }
         drop(old);
+    }
+
+    /// `hi-fi-audio` on with a filter of `taps`, or off (none), from the
+    /// next pass. The filter is made here, on the game's thread.
+    pub fn set_fine(&self, taps: Option<usize>) {
+        let made = taps.map(|t| {
+            let kept = self.lock().kernels.iter().find(|k| k.taps() == t).cloned();
+            kept.unwrap_or_else(|| Arc::new(Kernel::new(t)))
+        });
+        let mut lib = self.lock();
+        if let Some(k) = &made
+            && !lib.kernels.iter().any(|x| Arc::ptr_eq(x, k))
+        {
+            lib.kernels.push(k.clone());
+        }
+        lib.fine = made;
     }
 
     /// Whether a stream is the one of its kind mixed now.
@@ -687,15 +764,20 @@ pub struct Service {
     owed: [bool; STREAMS],
     /// The output's frame count published ([`crate::audio::output_frames`]).
     publish: bool,
+    /// `hi-fi-audio`: its filter as of the last pass (none: the game's
+    /// mix), the streams' block at the output's rate, and the limiter.
+    fine: Option<Arc<Kernel>>,
+    fine_block: Box<[[f32; 2]; PASS]>,
+    limiter: Limiter,
 }
 
 impl Service {
     fn new(lib: Library, publish: bool) -> Self {
-        Service { lib: Some(lib), voices: Vec::with_capacity(ROOM), frame: 0, due: None, block: Box::new([[0.0; 2]; BLOCK]), at: BLOCK, raise: eemix::Raise::default(), right: None, streams: Default::default(), owed: [false; STREAMS], publish }
+        Service { lib: Some(lib), voices: Vec::with_capacity(ROOM), frame: 0, due: None, block: Box::new([[0.0; 2]; BLOCK]), at: BLOCK, raise: eemix::Raise::default(), right: None, streams: Default::default(), owed: [false; STREAMS], publish, fine: None, fine_block: Box::new([[0.0; 2]; PASS]), limiter: Limiter::new(OUT_RATE) }
     }
 
     fn ended() -> Self {
-        Service { lib: None, voices: Vec::new(), frame: 0, due: None, block: Box::new([[0.0; 2]; BLOCK]), at: BLOCK, raise: eemix::Raise::default(), right: None, streams: Default::default(), owed: [false; STREAMS], publish: false }
+        Service { lib: None, voices: Vec::new(), frame: 0, due: None, block: Box::new([[0.0; 2]; BLOCK]), at: BLOCK, raise: eemix::Raise::default(), right: None, streams: Default::default(), owed: [false; STREAMS], publish: false, fine: None, fine_block: Box::new([[0.0; 2]; PASS]), limiter: Limiter::new(OUT_RATE) }
     }
 
     /// A service for tests, not publishing the output's frames.
@@ -725,11 +807,26 @@ impl Service {
             self.mix_owed();
         }
         let mut out = [0.0f32; 2];
+        let fine = self.fine.as_deref();
         for v in &mut self.voices {
-            if let Some([l, r]) = v.frame() {
+            if let Some([l, r]) = v.frame(fine) {
                 out[0] += l;
                 out[1] += r;
             }
+        }
+        if fine.is_some() {
+            // `hi-fi-audio`: the streams' block is at the output's rate,
+            // and the mix ends in the limiter.
+            let [l, r] = if self.at < PASS {
+                self.at += 1;
+                self.fine_block[self.at - 1]
+            } else {
+                if let Some(lib) = &self.lib {
+                    lib.stats.starved.fetch_add(1, Ordering::Relaxed);
+                }
+                [0.0; 2]
+            };
+            return self.limiter.frame([out[0] + l, out[1] + r]);
         }
         let (block, at) = (&self.block, &mut self.at);
         let mut starved = 0;
@@ -778,7 +875,11 @@ impl Service {
                 return false;
             }
         };
-        let Lib { core, streams, .. } = &mut *guard;
+        let Lib { core, streams, fine, .. } = &mut *guard;
+        if self.fine.as_ref().map(Arc::as_ptr) != fine.as_ref().map(Arc::as_ptr) {
+            // The library keeps every filter: none is freed here.
+            self.fine = fine.clone();
+        }
         // The streams as the game's thread left them (one it let go stays
         // in its retired list while held here, so none is freed here).
         for (i, slot) in self.streams.iter_mut().enumerate() {
@@ -830,6 +931,7 @@ impl Service {
             library.stats.missed_streams.fetch_add(missed, Ordering::Relaxed);
         }
         self.block.fill([0.0; 2]);
+        self.fine_block.fill([0.0; 2]);
         for (slot, owed) in self.streams.iter().zip(self.owed.iter_mut()) {
             *owed = slot.is_some();
         }
@@ -838,8 +940,9 @@ impl Service {
         if late > 0 {
             library.stats.late_streams.fetch_add(late, Ordering::Relaxed);
         }
-        // Run late, the raise has passed the samples it would have taken.
-        self.at = 3 * ((now - at).saturating_sub(1)).div_ceil(4) as usize;
+        // Run late, the raise has passed the samples it would have taken
+        // (with `hi-fi-audio`, one a frame).
+        self.at = if self.fine.is_some() { (now - at) as usize } else { 3 * ((now - at).saturating_sub(1)).div_ceil(4) as usize };
         true
     }
 
@@ -856,7 +959,10 @@ impl Service {
                 Err(TryLockError::Poisoned(p)) => p.into_inner(),
                 Err(TryLockError::WouldBlock) => continue,
             };
-            g.mix(&mut self.block);
+            match self.fine.as_deref() {
+                Some(k) => g.mix_fine(&mut self.fine_block, k),
+                None => g.mix(&mut self.block),
+            }
             *owed = false;
         }
     }
@@ -952,6 +1058,14 @@ mod tests {
                 o[1] -= self.0;
             }
         }
+
+        fn mix_fine(&mut self, out: &mut [[f32; 2]; PASS], _: &Kernel) {
+            for o in out.iter_mut() {
+                self.0 = (self.0 + 0.75e-4) % 0.25;
+                o[0] += self.0;
+                o[1] -= self.0;
+            }
+        }
     }
 
     /// The library's thread allocates and frees nothing: ten seconds of a
@@ -962,8 +1076,23 @@ mod tests {
     /// late (nothing else holds the library here).
     #[test]
     fn the_service_allocates_nothing() {
+        busy_race(None);
+    }
+
+    /// The same with `hi-fi-audio` on, at each of its filter's lengths
+    /// (each run timing its frames: the mixer's cost a second of output,
+    /// with the SPU's 48 voices sounding at most).
+    #[test]
+    fn the_service_allocates_nothing_with_hi_fi_audio() {
+        for taps in [16, 32, 64] {
+            busy_race(Some(taps));
+        }
+    }
+
+    fn busy_race(fine: Option<usize>) {
         use crate::audio::tests::{test_sequence, test_slot};
         let lib = Library::default();
+        lib.set_fine(fine);
         let banks: HashMap<u8, BankSlots> = [(0u8, Arc::new(vec![Some(test_slot(4000, Some((500, 3500)))), Some(test_slot(1500, None))]))].into_iter().collect();
         lib.set_banks(banks.clone());
         lib.set_stream(StreamKind::RaceMusic, Some(Arc::new(Mutex::new(Ramp(0.0))) as Stream));
@@ -987,6 +1116,7 @@ mod tests {
         let mut posts = Vec::new();
         let mut held = Vec::new();
         let mut peak = 0f32;
+        let (mut spent, mut most) = (std::time::Duration::ZERO, 0);
         for tick in 0..600 {
             {
                 let slot = banks[&0][tick % 2].clone().unwrap();
@@ -1001,13 +1131,17 @@ mod tests {
             }
             held.retain(Voice::playing);
             WATCH.with(|w| w.set(true));
+            let t = std::time::Instant::now();
             for _ in 0..OUT_RATE / 60 {
                 let [l, r] = service.frame();
                 peak = peak.max(l.abs()).max(r.abs());
+                most = most.max(service.voices.len());
             }
+            spent += t.elapsed();
             WATCH.with(|w| w.set(false));
             upkeep(&lib, Some(&mixer));
         }
+        eprintln!("mixer: {:.1} ms a second of output, {most} voices at most ({fine:?})", spent.as_secs_f64() * 1000.0 / 10.0);
         let l = lib.lock();
         assert_eq!(COUNT.with(Cell::get), 0, "allocations on the library's thread");
         assert_eq!(lib.late_passes(), 0);

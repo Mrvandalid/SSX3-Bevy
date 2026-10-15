@@ -79,6 +79,8 @@ pub struct Deck {
     /// The format the stream's voice plays in (none after a stop, which
     /// clears it).
     format: Option<(u32, usize)>,
+    /// `hi-fi-audio`: the line before the one sounding, its last samples.
+    tail: crate::library::Tail,
 }
 
 impl crate::library::EeStream for Deck {
@@ -86,7 +88,16 @@ impl crate::library::EeStream for Deck {
     /// ([`Deck::mix36`]).
     fn mix(&mut self, out: &mut [[f32; 2]; crate::library::BLOCK]) {
         for (i, o) in out.iter_mut().enumerate() {
-            let [l, r] = self.mix36(i == 0);
+            let [l, r] = self.mix36(i == 0, None);
+            o[0] += l;
+            o[1] += r;
+        }
+    }
+
+    /// `hi-fi-audio`: the same voice at the output's rate, through `k`.
+    fn mix_fine(&mut self, out: &mut [[f32; 2]; crate::library::PASS], k: &ssx3_mods::hi_fi_audio::Kernel) {
+        for (i, o) in out.iter_mut().enumerate() {
+            let [l, r] = self.mix36(i == 0, Some(k));
             o[0] += l;
             o[1] += r;
         }
@@ -112,7 +123,12 @@ impl Deck {
     /// played count reaches its total (`sstream_consumed` `0x3B6660`), so a
     /// line stays the stream's current one after its last sample is mixed,
     /// until the pass that posts it.
-    fn mix36(&mut self, pass: bool) -> [f32; 2] {
+    ///
+    /// With `hi-fi-audio`'s filter (`fine`), a sample of the output's
+    /// 48 kHz instead: the voice steps × [`crate::library::FINE_STEP`] and
+    /// is read through the filter.
+    fn mix36(&mut self, pass: bool, fine: Option<&ssx3_mods::hi_fi_audio::Kernel>) -> [f32; 2] {
+        let scale = if fine.is_some() { crate::library::FINE_STEP } else { 1.0 };
         if let Some(seg) = self.queue.get(self.cur)
             && self.format != Some(seg.format())
         {
@@ -128,6 +144,7 @@ impl Deck {
             self.front_start = 0;
             self.cur_start = 0;
             self.pos = 0.0;
+            self.tail.clear();
         } else if pass && self.format.is_some() {
             self.known = self.cur_start + self.pos as u64 + 4;
             while self.cur > 0 && self.known >= self.front_start + self.queue[0].frames as u64 {
@@ -139,16 +156,26 @@ impl Deck {
         let Some(seg) = self.queue.get(self.cur) else { return [0.0; 2] };
         let (mut l, mut r) = (0.0, 0.0);
         let i = self.pos as usize;
+        let step = ssx3_audio::eemix::step_frames(seg.rate, (seg.pitch * 4096.0) as u32) * scale;
         if let Some(p) = &seg.pcm {
-            let next = if i + 1 < p.frames() { p.at(i + 1, 0) } else { self.queue.get(self.cur + 1).and_then(|s| s.pcm.as_ref()).map_or(0.0, |q| q.at(0, 0)) };
-            let s = ssx3_audio::eemix::lerp(p.at(i, 0), next, self.pos);
+            let s = if let Some(k) = fine {
+                k.sample(self.pos, step, |j| [self.tap(j)])[0]
+            } else {
+                let next = if i + 1 < p.frames() { p.at(i + 1, 0) } else { self.queue.get(self.cur + 1).and_then(|s| s.pcm.as_ref()).map_or(0.0, |q| q.at(0, 0)) };
+                ssx3_audio::eemix::lerp(p.at(i, 0), next, self.pos)
+            };
             l = s * seg.left;
             r = s * seg.right;
         }
-        self.pos += ssx3_audio::eemix::step_frames(seg.rate, (seg.pitch * 4096.0) as u32);
+        self.pos += step;
         while let Some(seg) = self.queue.get(self.cur) {
             if self.pos < seg.frames as f64 {
                 break;
+            }
+            if fine.is_some()
+                && let Some(p) = &seg.pcm
+            {
+                self.tail.take(p.frames(), |k| [p.at(k, 0); 2]);
             }
             self.pos -= seg.frames as f64;
             self.cur_start += seg.frames as u64;
@@ -179,9 +206,28 @@ impl Deck {
         StreamState { queued: front.is_some(), requests: self.queue.len(), playing, left_ms, speaker: front.map(|s| s.speaker) }
     }
 
+    /// `hi-fi-audio`'s tap `j` of the voice, counted from the line
+    /// sounding's start: before it the line before's tail, past its end the
+    /// lines after, else silence.
+    fn tap(&self, j: isize) -> f32 {
+        if j < 0 {
+            return self.tail.at(j)[0];
+        }
+        let mut j = j as usize;
+        for seg in self.queue.range(self.cur..) {
+            let Some(p) = &seg.pcm else { return 0.0 };
+            if j < p.frames() {
+                return p.at(j, 0);
+            }
+            j -= p.frames();
+        }
+        0.0
+    }
+
     /// `speech_stop` (`0x2B0ED8` → the stream stopped): everything dropped.
     fn stop(&mut self) {
         self.queue.clear();
+        self.tail.clear();
         self.pos = 0.0;
         self.format = None;
         self.known = 0;

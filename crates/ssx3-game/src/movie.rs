@@ -187,6 +187,26 @@ impl crate::library::EeStream for MovieStream {
         }
         a.taken.store((self.pos as usize).min(frames), Ordering::Relaxed);
     }
+    /// `hi-fi-audio`: the same voices at the output's rate, through `k`.
+    fn mix_fine(&mut self, out: &mut [[f32; 2]; crate::library::PASS], k: &ssx3_mods::hi_fi_audio::Kernel) {
+        let a = &*self.audio;
+        if a.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let frames = a.samples.len() / 2;
+        let at = |j: isize| usize::try_from(j).ok().filter(|&j| j < frames).map_or([0.0; 2], |j| [a.samples[j * 2] / 32768.0, a.samples[j * 2 + 1] / 32768.0]);
+        let step = ssx3_audio::eemix::step_frames(a.rate, ssx3_audio::eemix::PITCH) * crate::library::FINE_STEP;
+        for o in out.iter_mut() {
+            if self.pos as usize >= frames {
+                break;
+            }
+            let [l, r] = k.sample(self.pos, step, at);
+            o[0] += l;
+            o[1] += r;
+            self.pos += step;
+        }
+        a.taken.store((self.pos as usize).min(frames), Ordering::Relaxed);
+    }
 }
 
 /// The render layer the video texture draws at (`movie_params_default`'s
