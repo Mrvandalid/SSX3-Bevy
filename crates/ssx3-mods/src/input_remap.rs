@@ -36,16 +36,38 @@ pub const PADS: usize = 2;
 pub const DEAD_ZONE: f32 = 20.0;
 
 macro_rules! button {
-    ($pad:literal, $key:literal, $label:literal, $k:literal) => {
+    // `$key` a token tree, so that `place!` can match it.
+    ($pad:literal, $key:tt, $label:literal, $k:literal) => {
         ModOption {
             key: concat!("pad", $pad, "_", $key),
             label: concat!("Pad ", $pad, ": ", $label),
-            about: concat!("The button for the game's ", $label, " on gamepad ", $pad, ", by its place on a PlayStation pad (cross: the bottom face button)."),
+            about: concat!("The button for the game's ", $label, " on gamepad ", $pad, ", by its place on a PlayStation pad (", $key, ": ", place!($key), ")."),
             unit: "",
             kind: OptionKind::Named(&BUTTONS),
             default: $k as f32,
         }
     };
+}
+
+/// Where each of [`BUTTONS`] sits on a PlayStation pad, for the options'
+/// text.
+macro_rules! place {
+    ("cross") => { "the bottom face button" };
+    ("circle") => { "the right face button" };
+    ("square") => { "the left face button" };
+    ("triangle") => { "the top face button" };
+    ("l1") => { "the left shoulder button" };
+    ("l2") => { "the left trigger" };
+    ("r1") => { "the right shoulder button" };
+    ("r2") => { "the right trigger" };
+    ("l3") => { "the left stick pressed in" };
+    ("r3") => { "the right stick pressed in" };
+    ("select") => { "the left of the middle buttons" };
+    ("start") => { "the right of the middle buttons" };
+    ("up") => { "the D-pad's up" };
+    ("down") => { "the D-pad's down" };
+    ("left") => { "the D-pad's left" };
+    ("right") => { "the D-pad's right" };
 }
 
 /// The mod's options: each pad's table, then the sticks' dead zone and
@@ -342,6 +364,23 @@ mod tests {
         for (k, o) in OPTIONS[..2 * ACTIONS].iter().enumerate() {
             assert_eq!(BUTTONS[o.default as usize], &o.key[5..], "{k}");
         }
+    }
+
+    #[test]
+    fn each_row_describes_its_own_action() {
+        let places: Vec<&str> = OPTIONS[..ACTIONS].iter().map(|o| o.about.rsplit_once('(').unwrap().1).collect();
+        for (k, o) in OPTIONS[..2 * ACTIONS].iter().enumerate() {
+            let (pad, button) = (k / ACTIONS + 1, BUTTONS[k % ACTIONS]);
+            assert!(o.about.contains(&format!("game's {} on gamepad {pad},", &o.label[7..])), "{}", o.about);
+            assert!(o.about.contains(&format!("({button}: ")), "{}", o.about);
+            assert_eq!(o.about.rsplit_once('(').unwrap().1, places[k % ACTIONS]);
+        }
+        // No two actions share a place.
+        let mut p = places.clone();
+        p.sort();
+        p.dedup();
+        assert_eq!(p.len(), ACTIONS);
+        assert!(OPTIONS[1].about.ends_with("(circle: the right face button)."));
     }
 
     #[test]
