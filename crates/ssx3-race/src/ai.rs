@@ -477,6 +477,9 @@ pub struct Brain {
     /// Ticks tumbling or riding 10 m or more off its path (`+0xE74`,
     /// [`Brain::wants_reset`]).
     off_count: u32,
+    /// Ticks with no rival facing more than 60° from its path's direction
+    /// (`+0xE78`, [`Brain::wants_reset`]).
+    facing_count: u32,
     /// The riding controller asked for `ResetPath` this tick
     /// (`ai_wants_reset`, first in `ai_ride`), which the riding state takes.
     pub reset_asked: bool,
@@ -640,6 +643,7 @@ impl Brain {
             side: 0,
             desired: 0.0,
             off_count: 0,
+            facing_count: 0,
             reset_asked: false,
         };
         match path.filter(|&p| p < paths.len()) {
@@ -1439,29 +1443,49 @@ impl Brain {
     }
 
     /// `ai_wants_reset` (`0x10D1A0`, from the riding and crash states'
-    /// controls), by the physics mode: a counter (`+0xE74`) counts the ticks
-    /// tumbling (mode 2), clears in the air (1), and otherwise counts while
-    /// 10 m or more from its path (`+0x4C8`), clearing nearer; in the air a
+    /// controls). First a counter (`+0xE78`) of the ticks facing more than
+    /// 60° (1.0471977, `gp−0x7D00`) from its path's direction (`+0x4CC`
+    /// less the bearing of the frame's forward `+0x1B0`, wrapped as the
+    /// strategies wrap, `0x10D25C`–`0x10D2D4`), cleared with a rival
+    /// (`+0xE70` ≥ 0); past 60 ticks it asks. Then by the physics mode a
+    /// second counter (`+0xE74`) counts the ticks tumbling (mode 2, the
+    /// facing's ask dropped), clears in the air (1, dropping it too; a
     /// flight past 30 s on the predictor's clock presses `ResetPath` at
-    /// once; else past 222 ticks it does: in the crash state (8) whatever
-    /// the rival, elsewhere with no rival (`+0xE70` < 0).
-    /// (The facing counter `+0xE78` acts only on a rail, mode 4, which
-    /// neither state reaches.)
+    /// once), and otherwise counts while 10 m or more from its path
+    /// (`+0x4C8`), clearing nearer and dropping the facing's ask: so the
+    /// facing resets a rider only while 10 m or more off its path (the
+    /// `bc1fl` at `0x10D350` jumps past `0x10D35C`'s `move s2, zero`).
+    /// Past 222 ticks, or with the facing's ask: in the crash state (8) it
+    /// asks whatever the rival, elsewhere only with no rival. (On a rail,
+    /// mode 4, any facing count asks at once; neither state reaches it.)
     pub fn wants_reset(&mut self, board: &Board) -> bool {
         use crate::camera::Mode;
+        use ssx3_rider::fpu::fsub;
+        // The facing count (`+0xE78`), by the last tick's rival.
+        let off = wrap_ee(fsub(self.path_angle(), bearing(board.frame_axes().1)));
+        self.facing_count = if self.rival.is_none() && off.abs() > 1.047_197_7 { self.facing_count + 1 } else { 0 };
+        let mut facing = self.facing_count > 60;
         match board.physics_mode() {
-            Mode::Tumble => self.off_count += 1,
+            Mode::Tumble => {
+                self.off_count += 1;
+                facing = false;
+            }
             Mode::Air => {
                 self.off_count = 0;
                 if board.landing.predictor.now > 30.0 {
                     return true;
                 }
+                facing = false;
             }
-            _ => self.off_count = if self.lateral >= 1000.0 { self.off_count + 1 } else { 0 },
+            _ if self.lateral >= 1000.0 => self.off_count += 1,
+            _ => {
+                self.off_count = 0;
+                facing = false;
+            }
         }
-        // Past 222: in the crash state (8) at once, elsewhere only with no
-        // rival (`+0xE70` < 0).
-        self.off_count > 222 && (board.crash.is_some() || self.rival.is_none())
+        // In the crash state (8) at once, elsewhere only with no rival
+        // (`+0xE70` < 0).
+        (facing || self.off_count > 222) && (board.crash.is_some() || self.rival.is_none())
     }
 
     /// `0x10C0A8`: tuck, fully below 30 km/h, else at 0.97 (none with skill

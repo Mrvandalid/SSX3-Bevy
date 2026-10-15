@@ -236,11 +236,11 @@ peak1-race-a.csv	value: board root	194	18
 peak1-race-a.csv	value: body	199	25
 peak1-race-a.csv	value: crouch	7	1
 peak1-race-a.csv	value: meter	150	1
-intimidator-zoe-race.csv	others: in another physics mode	538	62
+intimidator-zoe-race.csv	others: in another physics mode	589	64
 intimidator-zoe-race.csv	others: over 10 cm	784	55
-intimidator-zoe-race.csv	others: value: board root	9974	265
-intimidator-zoe-race.csv	others: value: body	9119	371
-intimidator-zoe-race.csv	others: within 10 cm	6233	1375
+intimidator-zoe-race.csv	others: value: board root	9957	257
+intimidator-zoe-race.csv	others: value: body	9116	368
+intimidator-zoe-race.csv	others: within 10 cm	6231	1376
 intimidator-zoe-race.csv	player: game mode 0, port 1, in state 3	1	1
 intimidator-zoe-race.csv	player: game mode 0, port 2, in state 0	2	2
 intimidator-zoe-race.csv	player: game mode 1, port 4, in state 4	3	1
@@ -257,7 +257,7 @@ intimidator-zoe-race.csv	player: within 10 cm, in state 3	12	6
 intimidator-zoe-race.csv	player: within 10 cm, in state 5	4	4
 intimidator-zoe-race.csv	player: within 10 cm, in state 7	1	1
 intimidator-zoe-race.csv	player: within 10 cm, in state 8	37	6
-intimidator-zoe-race.csv	random state	813	74
+intimidator-zoe-race.csv	random state	821	76
 intimidator-zoe-race.csv	value: air normal	8	6
 intimidator-zoe-race.csv	value: align	102	5
 intimidator-zoe-race.csv	value: board root	390	33
@@ -270,9 +270,9 @@ intimidator-zoe-race.csv	value: pitch	19	1
 intimidator-zoe-race.csv	value: speed cap	119	3
 intimidator-zoe-race.csv	value: spring	96	2
 intimidator-zoe-race.csv	value: surface	34	1
-det-g.csv	others: in another physics mode	4	4
-det-g.csv	others: value: board root	1052	207
-det-g.csv	others: value: body	705	94
+det-g.csv	others: in another physics mode	3	3
+det-g.csv	others: value: board root	1051	206
+det-g.csv	others: value: body	720	95
 det-g.csv	others: value: crash saved	27	5
 det-g.csv	others: value: near rails	3	1
 det-g.csv	others: within 10 cm	141	33
@@ -281,7 +281,7 @@ det-g.csv	player: over 10 cm, in state 0	1	1
 det-g.csv	player: within 10 cm, in state 0	15	11
 det-g.csv	player: within 10 cm, in state 3	6	5
 det-g.csv	player: within 10 cm, in state 8	1	1
-det-g.csv	random state	81	20
+det-g.csv	random state	80	19
 det-g.csv	value: air normal	11	2
 det-g.csv	value: align	32	2
 det-g.csv	value: board root	55	11
