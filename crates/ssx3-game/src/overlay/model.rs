@@ -797,7 +797,7 @@ mod tests {
         let mut nav = ModsNav::default();
         let visual = Row::Group(Group::Pack(Pack::Visual), 0);
         let [packs, mods, options] = columns(&mut nav);
-        assert_eq!(packs, [Row::Original, Row::Group(Group::Pack(Pack::Qol), 0), Row::Group(Group::Pack(Pack::Res), 0), visual, Row::Group(Group::Other, 0)]);
+        assert_eq!(packs, [Row::Original, Row::Group(Group::Pack(Pack::Qol), 0), Row::Group(Group::Pack(Pack::Res), 0), visual, Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Other, 0)]);
         assert_eq!(Row::of(Tab::Mods), packs);
         // Original game has no mods: the focus stays on the packs.
         assert!(mods.is_empty() && options.is_empty());
@@ -866,12 +866,15 @@ mod tests {
         assert!(s.mods.is_empty());
         press(&mut nav, &mut s, Intent::Left);
         assert_eq!(nav.focus, PACKS);
-        // Another pack starts the columns right of it at their tops; Up wraps.
+        // Another pack starts the columns right of it at their tops (sound,
+        // then Other mods); Up wraps.
         press(&mut nav, &mut s, Intent::Down);
         assert_eq!(nav.pick, [4, 0, 0]);
         press(&mut nav, &mut s, Intent::Down);
+        assert_eq!(nav.pick, [5, 0, 0]);
+        press(&mut nav, &mut s, Intent::Down);
         press(&mut nav, &mut s, Intent::Up);
-        assert_eq!(nav.pick[PACKS], 4);
+        assert_eq!(nav.pick[PACKS], 5);
         // A mod with no options: Right shows its (empty) settings, Left leaves.
         press(&mut nav, &mut s, Intent::Right);
         press(&mut nav, &mut s, Intent::Right);
@@ -890,13 +893,14 @@ mod tests {
                 Pack::Qol => &[Member::Pack(Pack::Res), Member::Mod(Mod::SkipMovies)],
                 Pack::Res => &[Member::Mod(Mod::FillWindow)],
                 Pack::Visual => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::FineTerrain)],
+                Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
             }
         }
         let (qol, res, visual) = (Group::Pack(Pack::Qol), Group::Pack(Pack::Res), Group::Pack(Pack::Visual));
         let mut nav = ModsNav::default();
         let [packs, ..] = columns_in(&mut nav, members);
         // The inner pack sits under the outer one, a row of its own.
-        assert_eq!(packs, [Row::Original, Row::Group(qol, 0), Row::Group(res, 1), Row::Group(visual, 0), Row::Group(Group::Other, 0)]);
+        assert_eq!(packs, [Row::Original, Row::Group(qol, 0), Row::Group(res, 1), Row::Group(visual, 0), Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Other, 0)]);
         // The outer pack's mods are flattened, the inner's marked with it.
         nav.pick = [1, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, Some(Pack::Res)), Row::Mod(Mod::SkipMovies, None)]);

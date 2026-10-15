@@ -17,6 +17,7 @@ use ssx3_ride::board::Tuning;
 pub mod far_detail;
 pub mod fine_terrain;
 pub mod hd_textures;
+pub mod hi_fi_audio;
 pub mod input_remap;
 pub mod sharp_textures;
 pub mod smooth_lightmaps;
@@ -84,11 +85,16 @@ pub enum Mod {
     /// The pad's buttons remapped to the game's actions, per pad, and the
     /// sticks' dead zone and response curve.
     InputRemap,
+    /// The voices and streams resampled straight to the output's rate with
+    /// a windowed-sinc filter instead of the hardware's (and the EE's)
+    /// linear interpolation, and the mix kept in floating point to the end,
+    /// a peak limiter in place of the hard clip.
+    HiFiAudio,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 11] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap];
+    pub const ALL: [Mod; 12] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -104,6 +110,7 @@ impl Mod {
             Mod::SmoothLightmaps => "smooth-lightmaps",
             Mod::FarDetail => "far-detail",
             Mod::InputRemap => "input-remap",
+            Mod::HiFiAudio => "hi-fi-audio",
         }
     }
 
@@ -121,6 +128,7 @@ impl Mod {
             Mod::SmoothLightmaps => "the terrain's lightmaps filtered bicubically instead of bilinearly: the same light without the texels' diamonds and stairs",
             Mod::FarDetail => "the level-of-detail distances scaled: the terrain's finer grids and the riders' detailed models kept farther out, pop-in moved into the fog",
             Mod::InputRemap => "the pad's buttons remapped to the game's actions (per pad), and the sticks' dead zone and response curve",
+            Mod::HiFiAudio => "the voices and streams resampled with a windowed-sinc filter straight to the output's rate, the mix in floating point to the end with a limiter: the game's sounds without the interpolation's aliasing and the 16-bit holds",
         }
     }
 
@@ -139,6 +147,7 @@ impl Mod {
             // Which buttons make the pad word, as another controller would:
             // a tick does with the word what it always does.
             Mod::InputRemap => Kind::Presentation,
+            Mod::HiFiAudio => Kind::Presentation,
         }
     }
 
@@ -152,6 +161,7 @@ impl Mod {
             Mod::SmoothLightmaps => &smooth_lightmaps::OPTIONS,
             Mod::FarDetail => &far_detail::OPTIONS,
             Mod::InputRemap => &input_remap::OPTIONS,
+            Mod::HiFiAudio => &hi_fi_audio::OPTIONS,
             _ => &[],
         }
     }
@@ -179,6 +189,9 @@ pub enum Pack {
     Res,
     /// Visual: the game's pictures drawn more finely, nothing new in them.
     Visual,
+    /// Sound: the game's sounds heard with today's resampling and mixing,
+    /// nothing new in them.
+    Sound,
 }
 
 /// What a pack holds: a mod, or another pack (all of its mods).
@@ -190,7 +203,7 @@ pub enum Member {
 
 impl Pack {
     /// Every pack, in the catalogue's order.
-    pub const ALL: [Pack; 3] = [Pack::Qol, Pack::Res, Pack::Visual];
+    pub const ALL: [Pack; 4] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -198,6 +211,7 @@ impl Pack {
             Pack::Qol => "qol",
             Pack::Res => "res",
             Pack::Visual => "visual",
+            Pack::Sound => "sound",
         }
     }
 
@@ -207,6 +221,7 @@ impl Pack {
             Pack::Qol => "quality of life: conveniences that leave the riding and the rules alone",
             Pack::Res => "resolution: the picture made for any window and display",
             Pack::Visual => "visual: the game's pictures drawn more finely, nothing new in them",
+            Pack::Sound => "sound: the game's sounds heard with today's resampling and mixing, nothing new in them",
         }
     }
 
@@ -216,6 +231,7 @@ impl Pack {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap)],
             Pack::Res => &[Member::Mod(Mod::FillWindow)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail)],
+            Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
         }
     }
 
