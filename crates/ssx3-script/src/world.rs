@@ -1207,7 +1207,7 @@ pub struct Runtime {
     pub collected: Collected,
     /// The knocked crash bags' bodies (RollerModifiers, native 15), by
     /// instance. They're ticked with the world's collision
-    /// (`ssx3_ride::scripted`).
+    /// (`ssx3_race::scripted`).
     pub rollers: HashMap<u32, crate::roller::Roller>,
     /// The slides (natives 93, 94, 96) and the instances following their
     /// pieces (native 95), each with its matrix now (the instance's own
@@ -1312,7 +1312,7 @@ pub struct Runtime {
     /// pieces a mesh breaks into (`meshanim_scatter`), a flag group's
     /// phases (`flag_group_new`), the emitters' seeds. These leave the
     /// game's own draws alone. One generator for every location, lent for
-    /// each call as [`Runtime::rand`] is (`ssx3_ride::scripted::Scripts`,
+    /// each call as [`Runtime::rand`] is (`ssx3_race::scripted::Scripts`,
     /// seeded from the clock by the game).
     pub show: crate::rand::Rand,
     /// The other locations' runtimes while this one is lent a call (the
@@ -1559,7 +1559,7 @@ impl Runtime {
     /// each object's tick in the group's order ([`Self::ticking`],
     /// [`Self::tick_object`]), then the rest ([`Self::tick_rest`]). With
     /// several locations the objects of all of them tick in one order
-    /// (`ssx3_ride::scripted::Scripts`).
+    /// (`ssx3_race::scripted::Scripts`).
     pub fn step(&mut self, players: &[Vec3]) {
         self.activate(players);
         self.take_events();
@@ -1603,7 +1603,7 @@ impl Runtime {
     /// [`Self::instance_activate`] for each instance newly in, in id order
     /// (`sort_by_id` `0x13FAD8`), then [`Self::instance_left`] for each
     /// that left, likewise. With several locations the game sorts them all
-    /// together (`ssx3_ride::scripted::Scripts`).
+    /// together (`ssx3_race::scripted::Scripts`).
     pub fn activate(&mut self, players: &[Vec3]) {
         if let Some((new, left)) = self.activation_changes(players) {
             for id in new {

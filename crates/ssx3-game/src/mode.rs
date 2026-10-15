@@ -177,7 +177,7 @@ pub struct RaceSetup {
     /// places the player.
     pub arrive: bool,
     /// The game's `rand` as the front end left it (none: the boot state).
-    pub rand: Option<ssx3_ride::rand::Rand>,
+    pub rand: Option<ssx3_rider::rand::Rand>,
 }
 
 impl RaceSetup {
@@ -261,9 +261,9 @@ impl RaceSetup {
     }
 
     /// The race's rules (`0x5302B8`–`0x5302D4`).
-    pub fn rules(&self) -> ssx3_ride::rules::Rules {
+    pub fn rules(&self) -> ssx3_rider::rules::Rules {
         let r = self.newrace().rules;
-        ssx3_ride::rules::Rules { flags: r.flags, race: r.race, head_start: r.head_start, second: r.second, hole: r.hole, ahead: r.ahead }
+        ssx3_rider::rules::Rules { flags: r.flags, race: r.race, head_start: r.head_start, second: r.second, hole: r.hole, ahead: r.ahead }
     }
 }
 

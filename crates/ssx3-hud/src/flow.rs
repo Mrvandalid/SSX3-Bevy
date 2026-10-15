@@ -592,7 +592,7 @@ impl Flow {
     /// `unplugged` is the human players' pads unplugged, a bit each
     /// (`+0x224`): one unplugged pauses with or without Start, its menu
     /// Return alone. `cinematic_pausable` is the script engine's
-    /// `0x278AC8` (`ssx3_ride::nis::Nis::pausable`).
+    /// `0x278AC8` (`ssx3_race::nis::Nis::pausable`).
     ///
     /// Nothing opens while a replay plays (the GameModule's `+0x28`, the
     /// replay, in states 1–9, at `0x230A24`), as the last status said. (The

@@ -1,5 +1,5 @@
 //! `--trace <trace.csv>` with `--ride <location>`: a trace of the game
-//! (`ssx3-probe trace`) replayed through the port (`ssx3_ride::replay`, as
+//! (`ssx3-probe trace`) replayed through the port (`ssx3_race::replay`, as
 //! `ride-trace` replays it, resyncing where they part unless
 //! `--trace-free`), the two shown together. The port's riders are drawn as
 //! when racing; the game's as markers: a sphere where its body is, arrows
@@ -27,10 +27,10 @@ use bevy::prelude::*;
 use crate::mode::RaceCommands;
 use bevy::ui::RelativeCursorPosition;
 use ssx3_formats::world::{World, names::Names};
-use ssx3_ride::collide::CollisionWorld;
-use ssx3_ride::pad;
-use ssx3_ride::race::Race;
-use ssx3_ride::replay::{self, Compared, Options, Replay, Row};
+use ssx3_rider::collide::CollisionWorld;
+use ssx3_race::pad;
+use ssx3_race::race::Race;
+use ssx3_race::replay::{self, Compared, Options, Replay, Row};
 
 use crate::Args;
 use crate::ride::Ride;
@@ -53,7 +53,7 @@ pub struct Trace {
     pub rows: Arc<Vec<Row>>,
     pub parents: Vec<Option<usize>>,
     /// The save state it was ridden with (`<trace>.state.toml`), if any.
-    pub save: Option<ssx3_ride::save_state::SaveState>,
+    pub save: Option<ssx3_race::save_state::SaveState>,
 }
 
 /// A trace being watched.
@@ -64,7 +64,7 @@ pub struct TraceView {
     parents: Vec<Option<usize>>,
     names: Names,
     map: pad::InputMap,
-    anims: Option<Arc<ssx3_ride::anim::Library>>,
+    anims: Option<Arc<ssx3_rider::anim::Library>>,
     opts: Options,
     location: u8,
     /// What parted at each row ([`PLAYER`], [`MODE`], [`RAND`], [`OTHERS`]),
@@ -101,7 +101,7 @@ const COLUMNS: usize = 480;
 /// A trace, from its CSV, and the save state beside it.
 pub fn load(path: &str) -> Result<Trace, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let save = ssx3_ride::save_state::SaveState::beside(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+    let save = ssx3_race::save_state::SaveState::beside(std::path::Path::new(path)).map_err(|e| e.to_string())?;
     Ok(Trace { rows: replay::parse(&text).map(Arc::new).map_err(|e| e.to_string())?, parents: replay::bone_parents(&text), save })
 }
 
@@ -121,8 +121,8 @@ pub fn start(commands: &mut Commands, w: &World, names: Names, args: &Args, loca
     let ssb = std::path::Path::new(&args.world);
     let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");
     let map = pad::InputMap::parse(&std::fs::read_to_string(&map_path).map_err(|e| format!("{}: {e}", map_path.display()))?);
-    let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_ride::anim::Library::load(&x.join("DATA/CHAR"))).map(Arc::new);
-    let opts = Options { resync: !args.trace_free, sizes: args.sizes.clone(), rider: args.rider.clone().unwrap_or_else(|| "zoe".into()), save, locations: ssx3_ride::replay::race_locations(std::path::Path::new(&args.world), location), ..Options::default() };
+    let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_rider::anim::Library::load(&x.join("DATA/CHAR"))).map(Arc::new);
+    let opts = Options { resync: !args.trace_free, sizes: args.sizes.clone(), rider: args.rider.clone().unwrap_or_else(|| "zoe".into()), save, locations: ssx3_race::replay::race_locations(std::path::Path::new(&args.world), location), ..Options::default() };
     let begin = || Replay::new(w, &names, location, Arc::clone(&rows), map.clone(), anims.clone(), &opts).map_err(|e| e.to_string());
     let started = std::time::Instant::now();
     let (mut replay, mut race, mut world) = begin()?;

@@ -153,7 +153,7 @@ fn cast(
         let acting = ride.cine.acting.get(k).and_then(Option::as_ref);
         let up = acting.map_or(racer.board.up, |a| a.axes().2);
         let frame = Frame::new(centre, up, shadow::LIGHT, &bones);
-        let on_ground = acting.is_none() && racer.board.physics_mode() == ssx3_ride::camera::Mode::Ground;
+        let on_ground = acting.is_none() && racer.board.physics_mode() == ssx3_race::camera::Mode::Ground;
         // The model's parts in their ids' order, the board's among them.
         let mut drawn: Vec<(i16, Vec<Vec3>, &[u32])> = caster
             .parts

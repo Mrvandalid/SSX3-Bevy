@@ -1,5 +1,5 @@
 //! The race's sounds: the countdown, every rider's board loops, your
-//! takeoffs and wall hits, and the landings (`ssx3_ride::sound`), each tick after the race's
+//! takeoffs and wall hits, and the landings (`ssx3_race::sound`), each tick after the race's
 //! step, placed by the game's 3D update (`audio::Spatial`) against the
 //! chase camera and played through `audio`, each at its mix category's
 //! scalar (`audio::Mixer`; the categories are `docs/code/sound.md`'s). The
@@ -15,11 +15,11 @@ use bevy::prelude::*;
 use ssx3_audio::mix::cat;
 use ssx3_audio::queue::cat as qcat;
 use ssx3_audio::timer::{Call, SoundCall};
-use ssx3_ride::camera::Mode;
-use ssx3_ride::crash::Phase;
-use ssx3_ride::sound::{self, BoardSounds, OneShot};
+use ssx3_race::camera::Mode;
+use ssx3_rider::crash::Phase;
+use ssx3_race::sound::{self, BoardSounds, OneShot};
 use ssx3_hud::feed::{coil_step, LevelTimer};
-use ssx3_ride::trick::{GrabKind, Post, TrickSound};
+use ssx3_rider::trick::{GrabKind, Post, TrickSound};
 use ssx3_script::world::ScriptSound;
 
 use crate::audio::{Audio, Gain, Heard, Listener, Mixer, Spatial, Voice};
@@ -374,7 +374,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             rs.event_id = std::fs::read(crate::audio::extracted(&args).join("SLES_516.97")).ok()
                 .and_then(|data| ssx3_formats::elf::Image::parse(&data).ok())
                 .and_then(|exe| {
-                    let code = ssx3_ride::rivals::course_code(&ride.world, ride.location)?;
+                    let code = ssx3_rider::rivals::course_code(&ride.world, ride.location)?;
                     let (index, _) = ssx3_hud::overlay::event_by_code(&exe, &code)?;
                     exe.u32(0x43D550 + 100 * index as u32).map(|id| id as i32)
                 });
@@ -505,7 +505,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             }
             rs.half = half;
             // `time_warning_tick`: the event's running limit (a trick
-            // event's, `ssx3_ride::event`; a race's has none: the race
+            // event's, `ssx3_race::event`; a race's has none: the race
             // handler's set-up, `0x239FE0`, clears the `GameModeMan`'s
             // `+0x78` and `+0x88` in every heat) and race rule 9.
             let elapsed = (ride.race.clock.max(0.0) * 60.0).round() as i32;

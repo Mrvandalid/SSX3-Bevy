@@ -122,7 +122,7 @@ fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: 
 /// (the finish state's entry, `0x26F778`, which `race_over` brings), and
 /// stepped (`0x26F1D0`, not while the pause holds the race); then
 /// `vfx_view_settings_apply`'s flag from its state.
-fn replay_step(s: &mut Strikes, race: &ssx3_ride::race::Race) {
+fn replay_step(s: &mut Strikes, race: &ssx3_race::race::Race) {
     if s.race_tick.is_none_or(|t| race.tick < t) {
         s.replay.restart();
         s.race_tick = Some(0);

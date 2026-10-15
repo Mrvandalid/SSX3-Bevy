@@ -4,7 +4,7 @@
 //! The game draws a 4:3 picture into its 512 × 512 frame. Its widescreen
 //! option (the options word's bits 20–21, `game_screen_apply` `0x228C50`)
 //! sets the renderer's screen window (`0x377490`,
-//! [`ssx3_ride::nis::ScreenWindow`]) for a display:
+//! [`ssx3_race::nis::ScreenWindow`]) for a display:
 //! - **mode 0** (4:3), a 4:3 set showing the whole frame;
 //! - **mode 1** (16:9), a 16:9 set zooming the band from 0.125 to 0.875 of
 //!   the frame's height (the picture and the HUD's 640 × 480 squeezed into
@@ -26,7 +26,7 @@
 use bevy::camera::{ScalingMode, Viewport};
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
-use ssx3_ride::nis::ScreenWindow;
+use ssx3_race::nis::ScreenWindow;
 
 /// What the display a screen mode is for shows of the frame: its shape
 /// (width over height), and the part of the frame's height it shows (the
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(Display::of_mode(0).aspect, 4.0 / 3.0);
         assert_eq!(Display::of_mode(1).aspect, 16.0 / 9.0);
         // The letterbox at full: mode 0's bars and the game's scales.
-        let mut l = ssx3_ride::nis::Letterbox::default();
+        let mut l = ssx3_race::nis::Letterbox::default();
         l.amount = 1.0;
         let d = Display::of_mode(0);
         assert_eq!(d.window(&l.window(0)), (0.125, 0.75));

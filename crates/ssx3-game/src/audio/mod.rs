@@ -1723,7 +1723,7 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
     // each tick, `docs/code/main.md`): draws in pairs of ticks with two
     // players or more; with one, when the view's SkyBox value passes 0.9,
     // which no record on the disc does.
-    let players = ride.race.racers.iter().filter(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count();
+    let players = ride.race.racers.iter().filter(|r| matches!(r.control, ssx3_race::race::Control::Player)).count();
     frame.pacing.policy = if players >= 2 { ssx3_audio::frame::Policy::Pairs } else { ssx3_audio::frame::Policy::Every };
 
     // `mode_base_tick` (`0x231D08`), early in every GameModule tick.
@@ -1848,7 +1848,7 @@ pub(crate) mod tests {
             frames.tick(true, true);
             clock.tick();
         }
-        timers.start(ssx3_ride::sound::METER_DELAY, Call::Sound(SoundCall { bank: 0, slot: 101, volume: 127, pitch: 0x1000, category: 9 }), 0, 0);
+        timers.start(ssx3_race::sound::METER_DELAY, Call::Sound(SoundCall { bank: 0, slot: 101, volume: 127, pitch: 0x1000, category: 9 }), 0, 0);
         for tick in 5..=13 {
             let frame = frames.tick(true, true);
             let mut fired = false;

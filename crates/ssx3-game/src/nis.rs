@@ -1,4 +1,4 @@
-//! The race's cinematics in the game (`ssx3_ride::nis`; `docs/code/nis.md`):
+//! The race's cinematics in the game (`ssx3_race::nis`; `docs/code/nis.md`):
 //! the script engine with its files (`DATA/SCRIPTS/SCDAT.BIG`: the scripts'
 //! counters, the event's choice table and the scripts it names) and the
 //! places the event's NIS table marks; the race's flow calls on it
@@ -10,9 +10,9 @@ use std::path::Path;
 use bevy::prelude::*;
 use ssx3_formats::nis as files;
 use ssx3_formats::world::World;
-use ssx3_ride::collide::CollisionWorld;
-use ssx3_ride::nis::{Library, Nis, WorldPlaces, mark_frame};
-use ssx3_ride::rand::Rand;
+use ssx3_rider::collide::CollisionWorld;
+use ssx3_race::nis::{Library, Nis, WorldPlaces, mark_frame};
+use ssx3_rider::rand::Rand;
 
 /// The engine, what it has loaded, and what it reads of the race.
 #[derive(Default)]
@@ -42,7 +42,7 @@ pub struct Cine {
     /// The racers the cinematic drives (`Rider+0xAC4`), by racer.
     pub acting: Vec<Option<Acting>>,
     /// The video player's calls since [`movie_tick`] last took them.
-    pub movie_calls: Vec<ssx3_ride::nis::MovieCall>,
+    pub movie_calls: Vec<ssx3_race::nis::MovieCall>,
     /// Each script's sound bank (its BIG's `snd…bnk`), the library's bank
     /// the port gives it, by its `scmaster.dat` index.
     pub sound_banks: std::collections::HashMap<usize, u8>,
@@ -89,7 +89,7 @@ pub struct Acting {
     pub object: usize,
     /// The object's frame and angles (`Rider+0x700`, `+0x740`;
     /// `rider_actor_place` `0x27F720`), as it began.
-    pub frame: ssx3_ride::nis::Frame,
+    pub frame: ssx3_race::nis::Frame,
     pub angles: [f32; 3],
     /// Its root (`+0x110`) and frame (`+0x120`), game axes.
     pub pos: Vec3,
@@ -101,10 +101,10 @@ pub struct Acting {
     pub flags: [u8; 4],
     /// What the riders' tick keeps of it ([`actors_tick`]), from its first
     /// tick.
-    pub interface: Option<ssx3_ride::nis::Interface>,
+    pub interface: Option<ssx3_race::nis::Interface>,
     /// The puff its probe asked for this tick (`rider_spray_puff`), which
     /// the spray takes before its step (`crate::fx::spray`).
-    pub puff: Option<ssx3_ride::board::PuffAsk>,
+    pub puff: Option<ssx3_rider::board::PuffAsk>,
 }
 
 impl Acting {
@@ -127,7 +127,7 @@ impl Acting {
     }
 }
 
-use ssx3_ride::nis::DEG;
+use ssx3_race::nis::DEG;
 
 /// The `value`-th non-empty clip (a name hash) of a script's bank: the
 /// bank's clip list (`scriptanim_bank_add`, `0x275228`; `0x280248`).
@@ -155,7 +155,7 @@ fn cast(nis: &Nis, role: u8, characters: u16, racers: &[usize]) -> Option<usize>
 /// `time / 60` s, the rate its own), is placed by its curves; one whose
 /// object ended stops (`rider_object_restart`: back to its grid slot in the gate as
 /// `rider_restart` leaves it, which in the port it never left).
-pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_ride::nis::Places) {
+pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_race::nis::Places) {
     let actors = cine.nis.actors();
     cine.acting.resize(characters.len(), None);
     let mut bound = vec![false; characters.len()];
@@ -167,7 +167,7 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_ride
         bound[k] = true;
         let fresh = cine.acting[k].as_ref().is_none_or(|x| (x.script, x.object) != (a.script, a.object));
         if fresh {
-            let (frame, angles) = ssx3_ride::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, a.own, places);
+            let (frame, angles) = ssx3_race::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, a.own, places);
             cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, clip: None, flags: a.ext.flags, interface: None, puff: None });
         }
         let bank = cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
@@ -341,13 +341,13 @@ fn table_marks(w: &World, table: &ssx3_formats::world::nis::Marks) -> Marks {
 }
 
 /// Each racer's start as the cinematics' references take it
-/// (`ssx3_ride::nis::start_frame`): its grid slot's start record.
-pub fn starts(race: &ssx3_ride::race::Race) -> Vec<(Vec3, f32, f32)> {
+/// (`ssx3_race::nis::start_frame`): its grid slot's start record.
+pub fn starts(race: &ssx3_race::race::Race) -> Vec<(Vec3, f32, f32)> {
     let c = &race.course;
     (0..race.racers.len())
         .map(|k| {
             let (p, d) = c.starts.get(k).or(c.starts.first()).copied().unwrap_or_else(|| (c.line.at(0.0), c.line.direction(0.0)));
-            ssx3_ride::nis::start_frame(p, d)
+            ssx3_race::nis::start_frame(p, d)
         })
         .collect()
 }
@@ -360,7 +360,7 @@ pub struct Calls<'a> {
     pub starts: &'a [(Vec3, f32, f32)],
     /// What the finish's queue reads (`0x27A988`), while the race is at its
     /// finish.
-    pub finish: Option<ssx3_ride::nis::FinishCast>,
+    pub finish: Option<ssx3_race::nis::FinishCast>,
     /// The players' count (`+0x7C`).
     pub players: usize,
     /// The finish queued the rival challenge's intro (which the caller
@@ -520,7 +520,7 @@ pub fn spawn_bars(commands: &mut Commands) {
 /// `game_tick` + 1, from the load's `riders_restart` through the set-up's
 /// phases, back to 0 by [`ssx3_hud::flow::Event::RidersRestart`]), and runs
 /// phase 8's AI path update for every racer
-/// ([`ssx3_ride::race::Race::held_tick`], with phase 11's button code). It runs
+/// ([`ssx3_race::race::Race::held_tick`], with phase 11's button code). It runs
 /// in the race's tick after the racers' step and before their sounds, as
 /// the world's riders' tick runs before the audio frame; not while the
 /// views aren't streamed in (`gamemodule_tick` `0x2306A8` runs no world
@@ -544,13 +544,13 @@ pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crat
         let Some(a) = acting.as_mut() else { continue };
         let b = &mut racer.board;
         let (flags, pos, (forward, side, up)) = (a.flags, a.pos, a.axes());
-        let i = a.interface.get_or_insert_with(|| ssx3_ride::nis::Interface::begin(flags, b.normal, b.ground_side, b.ground_point, b.surface, b.ground_patch));
+        let i = a.interface.get_or_insert_with(|| ssx3_race::nis::Interface::begin(flags, b.normal, b.ground_side, b.ground_point, b.surface, b.ground_patch));
         a.puff = None;
         let Some((hips, root)) = posed.get(k).copied().flatten() else { continue };
         let moved = if i.hips { hips.unwrap_or(pos) } else { pos };
         i.moved(moved, 1.0 / 60.0);
         let at = hips.map_or(pos, |h| Vec3::new(h.x, h.y, pos.z));
-        b.bounds = ssx3_ride::collide::rider_bounds(at, side, forward, up);
+        b.bounds = ssx3_rider::collide::rider_bounds(at, side, forward, up);
         b.tick_begin(&ride.world, tick);
         a.puff = i.probe(&ride.world, &b.near, &mut b.segment_cache, root, forward);
     }
@@ -571,7 +571,7 @@ pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crat
 }
 
 /// Racer `k`'s interface while a cinematic drives it.
-pub fn driven(ride: &crate::ride::Ride, k: usize) -> Option<&ssx3_ride::nis::Interface> {
+pub fn driven(ride: &crate::ride::Ride, k: usize) -> Option<&ssx3_race::nis::Interface> {
     ride.cine.acting.get(k)?.as_ref()?.interface.as_ref()
 }
 
@@ -581,13 +581,13 @@ fn game(v: Vec3) -> Vec3 {
 }
 
 /// What `nis_queue_finish` (`0x27A988`) reads as the finish's phase 0 ends
-/// (`ssx3_ride::nis::FinishCast`): the event's handler (its heats, `+0x98`;
+/// (`ssx3_race::nis::FinishCast`): the event's handler (its heats, `+0x98`;
 /// none while they go on, `+0x9C` clear: the finish queues nothing then),
 /// the places and order its results left (`0x536130`, `0x536108`; the
 /// race's standings without them), the humans (the player, racer 0), each
 /// slot's override, and the Big Challenge's intro as the player's
 /// character's flags (`flags`, `+0x278`) and the event's peak allow it.
-pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo, flags: u64) -> Option<ssx3_ride::nis::FinishCast> {
+pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo, flags: u64) -> Option<ssx3_race::nis::FinishCast> {
     let n = ride.race.racers.len();
     let (heats, done, overrides) = match (&ride.heats, &ride.trick) {
         (Some(h), _) => (h.event.heats_on, h.event.done, h.event.overrides.to_vec()),
@@ -597,7 +597,7 @@ pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo,
     if heats && !done {
         return None;
     }
-    let human: Vec<bool> = ride.race.racers.iter().map(|r| matches!(r.control, ssx3_ride::race::Control::Player)).collect();
+    let human: Vec<bool> = ride.race.racers.iter().map(|r| matches!(r.control, ssx3_race::race::Control::Player)).collect();
     let players: Vec<usize> = (0..n).filter(|&k| human[k]).collect();
     let (order, places) = if info.order.len() >= n && info.places.len() >= n && n > 0 {
         (info.order.clone(), info.places.clone())
@@ -614,10 +614,10 @@ pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo,
     // challenge open; the cast the first AI rider (`+0x48`), −1 for none.
     let you_override = overrides.first().copied().unwrap_or(0);
     let code = usize::try_from(info.event_id).ok().and_then(|e| ssx3_hud::eventselect::EVENTS.get(e)).map_or("", |e| e.1);
-    let peak = ssx3_ride::stats::event_peak(code) as i32;
-    let due = !(10..=20).contains(&you_override) && ssx3_ride::nis::challenge_intro_due(flags, peak, info.kind == 0);
+    let peak = ssx3_rider::stats::event_peak(code) as i32;
+    let due = !(10..=20).contains(&you_override) && ssx3_race::nis::challenge_intro_due(flags, peak, info.kind == 0);
     let first_ai = (0..n).find(|&k| !human[k]).map_or(-1, |k| k as i32);
-    Some(ssx3_ride::nis::FinishCast { kind: info.kind, mode: info.mode, results: heats, views: 1, racers: n, players, human, places, order, overrides, challenge: due.then_some(first_ai) })
+    Some(ssx3_race::nis::FinishCast { kind: info.kind, mode: info.mode, results: heats, views: 1, racers: n, players, human, places, order, overrides, challenge: due.then_some(first_ai) })
 }
 
 /// `SSX3_NIS=situation[:a,b,c]` (a tool's, `crate::ui::hud`): the situation
@@ -633,7 +633,7 @@ pub fn tool_play(calls: &mut Calls) {
     }
     let cine = &mut *calls.cine;
     cine.nis.stop(0, true);
-    cine.nis.queue(0, s, ssx3_ride::nis::flags::SKIPPABLE, c, false, &cine.lib, &cine.roles, calls.clock);
+    cine.nis.queue(0, s, ssx3_race::nis::flags::SKIPPABLE, c, false, &cine.lib, &cine.roles, calls.clock);
     // The tool plays it at once: its own BIG taken as in.
     if cine.nis.prepare(0, &cine.lib, &cine.roles, calls.clock) == 1 {
         cine.nis.poll_loads();
@@ -643,22 +643,22 @@ pub fn tool_play(calls: &mut Calls) {
     info!("SSX3_NIS: situation {s} cast {c:?}: state {state}");
 }
 
-/// What a subject camera looks at of racer `k` (`ssx3_ride::nis::Subject`):
+/// What a subject camera looks at of racer `k` (`ssx3_race::nis::Subject`):
 /// as an actor its root and frame, else its board's place, heading and up;
 /// the model's scale its size.
-pub fn subject(ride: &crate::ride::Ride, k: usize) -> Option<ssx3_ride::nis::Subject> {
+pub fn subject(ride: &crate::ride::Ride, k: usize) -> Option<ssx3_race::nis::Subject> {
     let r = ride.race.racers.get(k)?;
     let s = r.board.size();
     Some(match ride.cine.acting.get(k).and_then(Option::as_ref) {
         Some(a) => {
             let (forward, _, up) = a.axes();
-            ssx3_ride::nis::Subject { root: a.pos, forward, up, scale: [s, s] }
+            ssx3_race::nis::Subject { root: a.pos, forward, up, scale: [s, s] }
         }
-        None => ssx3_ride::nis::Subject { root: r.board.pos, forward: r.board.heading, up: r.board.up, scale: [s, s] },
+        None => ssx3_race::nis::Subject { root: r.board.pos, forward: r.board.heading, up: r.board.up, scale: [s, s] },
     })
 }
 
-/// What the scripts' counters have risen by ([`ssx3_ride::nis::Nis::plays`]),
+/// What the scripts' counters have risen by ([`ssx3_race::nis::Nis::plays`]),
 /// kept from one race to the next: the game's script engine is resident
 /// from the boot, so `scriptengine_script_setup`'s raises (`0x279798`)
 /// stay, where the port's engine is made anew at each race's load.
@@ -741,11 +741,11 @@ pub fn movie_tick(
     let calls = std::mem::take(&mut ride.cine.movie_calls);
     for call in calls {
         match call {
-            ssx3_ride::nis::MovieCall::Open(path) => {
+            ssx3_race::nis::MovieCall::Open(path) => {
                 let name = path.rsplit('/').next().unwrap_or(path);
                 state.path = Some(crate::ui::movie::find(&crate::audio::extracted(&args).join("DATA/MOVIES"), name));
             }
-            ssx3_ride::nis::MovieCall::Play => {
+            ssx3_race::nis::MovieCall::Play => {
                 state.ticks = 0;
                 let movie = state.path.as_deref().and_then(|p| crate::ui::movie::Movie::open(p, 0, args.screenshot.is_none(), &mut commands, &mut images, &library));
                 match movie {
@@ -759,7 +759,7 @@ pub fn movie_tick(
                 crate::audio::voices_pause(&mut frame, &mut audio);
                 state.voices_paused = true;
             }
-            ssx3_ride::nis::MovieCall::Close { played } => {
+            ssx3_race::nis::MovieCall::Close { played } => {
                 if let Some(m) = state.movie.take() {
                     m.stop(&mut commands);
                 }

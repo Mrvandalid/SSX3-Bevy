@@ -26,7 +26,7 @@ use ssx3_hud::frontend::{Frontend, Request};
 use ssx3_hud::loading::ModeBase;
 use ssx3_hud::ui;
 
-/// The characters' file names by number (`ssx3_ride::board::character`'s
+/// The characters' file names by number (`ssx3_rider::board::character`'s
 /// order: Moby, Kaori, Allegra, Mac, Zoe, Griff, Elise, Nate, Psymon,
 /// Viggo).
 pub(crate) const RIDERS: [&str; 10] = ["moby", "kaori", "arielle", "mac", "zoe", "grommet", "elise", "rocco", "psymon", "deiter"];
@@ -56,7 +56,7 @@ pub(crate) struct Fe {
     /// The game's `rand` (`0x317538`) from boot, which the rider views'
     /// anim picks draw on (`anim_pick_variant`, `crate::ui::rider_view`) and
     /// the race started from here goes on with (`RaceSetup::rand`).
-    pub(crate) rand: ssx3_ride::rand::Rand,
+    pub(crate) rand: ssx3_rider::rand::Rand,
     /// The screens drawn this frame (not under the fade's black, a movie or
     /// a video), which the rider views (`crate::ui::rider_view`) go with.
     pub(crate) ui_drawn: bool,
@@ -202,7 +202,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     fe.set_full_names(read("DATA/BE/CHARDB.DBL").map(|d| ssx3_hud::loading::full_names(&d)).unwrap_or_default());
     let script = std::env::var("SSX3_UI_KEYS").unwrap_or_default().split(',').filter_map(|s| s.split_once(':')).filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_string()))).collect();
     commands.insert_resource(Fe {
-        rand: ssx3_ride::rand::Rand::default(),
+        rand: ssx3_rider::rand::Rand::default(),
         fe,
         lui,
         strings,
@@ -302,7 +302,7 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
     fe.fe.set_combos(
         (0..25)
             .map(|id| {
-                use ssx3_ride::trick_name::Descriptor;
+                use ssx3_rider::trick_name::Descriptor;
                 (Descriptor::combo(id).name(), Descriptor::combo_parts(id).map(|d| d.name()).unwrap_or_default())
             })
             .collect(),
@@ -562,10 +562,10 @@ pub fn stick_directions(v: Vec2) -> [bool; 4] {
 /// The rider views' actions from a right stick (−1 to 1, up positive) and
 /// L1's and R1's values (`DATA/CONFIG/INPUT.MAP`: `UICamZoom = L1 − R1`,
 /// `UICamRotate = RStickR − RStickL`, `UICamPan = RStickU − RStickD`), the
-/// stick's values as `ps2pad_read` gives them (`ssx3_ride::pad::stick_axis`).
+/// stick's values as `ps2pad_read` gives them (`ssx3_race::pad::stick_axis`).
 fn cam_values(right: Vec2, l1: f32, r1: f32) -> ui::Cam {
-    let (left, rightward) = ssx3_ride::pad::stick_axis(-right.x);
-    let (up, down) = ssx3_ride::pad::stick_axis(right.y);
+    let (left, rightward) = ssx3_race::pad::stick_axis(-right.x);
+    let (up, down) = ssx3_race::pad::stick_axis(right.y);
     ui::Cam { zoom: l1 - r1, rotate: rightward - left, pan: up - down }
 }
 
@@ -897,7 +897,7 @@ fn start_race(args: &crate::Args, fe: &Fe, commands: &mut Commands, replay: Opti
         match ssx3_save::replay::ReplaySetup::from_bytes(&file.back_end) {
             Some(s) => {
                 info!("the front end starts a saved replay (location {:?}, {:?})", s.location, s.rider);
-                commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, viewer: s.frontend.is_none(), frontend: s.frontend, rider2: None, arrive: false, rand: s.rand.map(|x| ssx3_ride::rand::Rand { x }) });
+                commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, viewer: s.frontend.is_none(), frontend: s.frontend, rider2: None, arrive: false, rand: s.rand.map(|x| ssx3_rider::rand::Rand { x }) });
                 commands.insert_resource(crate::game_replay::Watch(Some(file)));
                 return;
             }

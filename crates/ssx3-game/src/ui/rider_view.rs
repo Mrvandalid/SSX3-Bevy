@@ -28,7 +28,7 @@ use ssx3_formats::rider::afl;
 use ssx3_fx::attached::{self, Emitters};
 use ssx3_fx::spray::Bone;
 use ssx3_hud::rider_view::{self as rv, AnimCmd};
-use ssx3_ride::anim::{Clips, Motion};
+use ssx3_rider::anim::{Clips, Motion};
 
 use crate::render::gs::RiderMaterial;
 use crate::rider::{BoardPose, Rider, RiderMaterials};
@@ -165,7 +165,7 @@ fn setup(commands: &mut Commands, root: &std::path::Path) -> RiderViews {
 
 /// An anim id's clip in `fe.afl` for a character (its style's variant,
 /// the index's name's hash among the bank's clips).
-fn clip_of(table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32, rand: &mut ssx3_ride::rand::Rand) -> Option<usize> {
+fn clip_of(table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32, rand: &mut ssx3_rider::rand::Rand) -> Option<usize> {
     let name = table.clip_name(id, rv::style(character), || rand.draw())?;
     let hash = ssx3_formats::lui::name_hash(name);
     bank.clips.iter().position(|c| c.hash == hash)
@@ -174,7 +174,7 @@ fn clip_of(table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32, ran
 /// `anim_play_id(−1, …)` on a slot: the record's blend, looping for update
 /// kind 2; alone on an emptied track at its full weight at once (the
 /// records here have no fade-in).
-fn play(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32, rand: &mut ssx3_ride::rand::Rand) {
+fn play(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, id: u16, character: i32, rand: &mut ssx3_rider::rand::Rand) {
     let (Some(clip), Some(rec)) = (clip_of(table, bank, id, character, rand), table.record(id)) else {
         warn!("the rider views: no clip for anim {id:#x}");
         return;
@@ -188,12 +188,12 @@ fn play(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, id: u16, chara
 /// the controller's owner the view): 10 crossfades to 0x1B2 (the select's
 /// anim back to the gear cycle), 5 to 0x1B4 (the uber tricks' back to the
 /// idle, the owner object being set).
-fn end(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, character: i32, rand: &mut ssx3_ride::rand::Rand) {
+fn end(slot: &mut Slot, table: &rv::AnimTable, bank: &afl::Bank, character: i32, rand: &mut ssx3_rider::rand::Rand) {
     let Some(id) = slot.playing else { return };
     if slot.ended || slot.clips.current.looping || slot.clips.empty {
         return;
     }
-    let length = ssx3_ride::anim::clip_length(bank, slot.clips.current.clip);
+    let length = ssx3_rider::anim::clip_length(bank, slot.clips.current.clip);
     if slot.clips.current.time < length {
         return;
     }
@@ -344,7 +344,7 @@ pub fn update(
         }
         let input = slot.slot_joints.as_ref().and_then(|j| emitter_input(j, slot.board, &globals));
         for _ in 0..steps {
-            slot.clips.step(&bank, STEP, 1.0, &ssx3_ride::anim::Inputs::default());
+            slot.clips.step(&bank, STEP, 1.0, &ssx3_rider::anim::Inputs::default());
             end(slot, table, &bank, v.character, &mut fe.rand);
             if let Some(input) = &input {
                 slot.emitters.step(input, &mut trails.rand, &mut clock.0);

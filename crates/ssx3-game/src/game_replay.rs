@@ -1,4 +1,4 @@
-//! The game's replays in a race (`ssx3_ride::game_replay`, the GameModule's
+//! The game's replays in a race (`ssx3_race::game_replay`, the GameModule's
 //! `Replay`; `docs/code/replays.md`): recorded from the countdown to the
 //! finish, looped behind the results, played from the results' Replay with
 //! its menu (`ssx3_hud`'s overlay 17) and the replay cameras.
@@ -23,23 +23,23 @@
 //! `circle`, `up`, `down`.
 
 use bevy::prelude::*;
-use ssx3_ride::board::Input;
-use ssx3_ride::game_replay::{Buttons, Host, Replay, Saved, runs_from_bytes, runs_to_bytes};
-use ssx3_ride::trick::TrickInput;
+use ssx3_rider::board::Input;
+use ssx3_race::game_replay::{Buttons, Host, Replay, Saved, runs_from_bytes, runs_to_bytes};
+use ssx3_rider::trick::TrickInput;
 use ssx3_save::replay::{NO_FRAME, ReplayFile, ReplaySetup, SavedFrame, StartFrame};
 
 use crate::mode::RaceApp;
 
 /// A player's recorded pad words (`player_make_input`'s, by the rider's
-/// state: `ssx3_ride::pad_word`).
-pub(crate) type Word = ssx3_ride::pad_word::Words;
+/// state: `ssx3_rider::pad_word`).
+pub(crate) type Word = ssx3_rider::pad_word::Words;
 
 /// The game as a frame holds it.
 #[derive(Clone)]
 pub(crate) struct Snapshot {
-    race: ssx3_ride::race::Race,
-    world: ssx3_ride::collide::Dynamics,
-    scripts: Option<ssx3_ride::scripted::Scripts>,
+    race: ssx3_race::race::Race,
+    world: ssx3_rider::collide::Dynamics,
+    scripts: Option<ssx3_race::scripted::Scripts>,
     begun: bool,
     transition: Option<f32>,
     was_resetting: bool,
@@ -105,7 +105,7 @@ pub(crate) fn watch_from_args(args: &crate::Args, commands: &mut Commands) -> bo
         return false;
     };
     info!("watching replay {n}: location {:?}, {:?}", s.location, s.rider);
-    commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, viewer: s.frontend.is_none(), frontend: s.frontend, rider2: None, arrive: false, rand: s.rand.map(|x| ssx3_ride::rand::Rand { x }) });
+    commands.insert_resource(crate::mode::RaceSetup { location: s.location, rider: s.rider, viewer: s.frontend.is_none(), frontend: s.frontend, rider2: None, arrive: false, rand: s.rand.map(|x| ssx3_rider::rand::Rand { x }) });
     commands.insert_resource(Watch(Some(file)));
     true
 }
@@ -132,7 +132,7 @@ impl GameReplay {
         if r.state != 3 {
             return false;
         }
-        let manual = ssx3_ride::game_replay::CAMERAS[r.camera] == 0x0B;
+        let manual = ssx3_race::game_replay::CAMERAS[r.camera] == 0x0B;
         let sticks = i.steer != 0.0 || k.flip != 0.0 || k.adjust[1] != 0.0 || k.press != [0.0; 2];
         self.taken.triangle || (manual && sticks)
     }
@@ -183,7 +183,7 @@ impl Host<Snapshot> for Game<'_> {
         // Drawn from where it now is, not moved there between steps.
         r.prev = r.race.racers.iter().map(|x| x.board.clone()).collect();
         r.prev_inputs = r.race.racers.iter().map(|x| x.anim.inputs).collect();
-        r.last = ssx3_ride::race::RaceEvents::default();
+        r.last = ssx3_race::race::RaceEvents::default();
         r.pilot = None;
     }
 

@@ -26,8 +26,8 @@ use ssx3_audio::wtrig::{Crowd, Entry, Manager, Player, Start, Triggers, V3};
 use ssx3_formats::watrig::Infos;
 use ssx3_formats::world::World;
 use ssx3_formats::world::model::ObjectId;
-use ssx3_ride::camera::Mode;
-use ssx3_ride::trick::{Post, TrickSound};
+use ssx3_race::camera::Mode;
+use ssx3_rider::trick::{Post, TrickSound};
 
 use crate::Args;
 use crate::audio::{Audio, Gain, Listener, Mixer, Sounds, Spatial, Voice};
@@ -590,7 +590,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
             continue;
         }
         let Some(id) = triggers.triggers.impact_info(instance, usize::from(part)) else { continue };
-        let volume = ssx3_ride::sound::impact_volume(hit.speed);
+        let volume = ssx3_race::sound::impact_volume(hit.speed);
         if crate::audio::log_on() {
             info!("impact: racer {k} on {instance:?} part {part}, info {id}");
         }

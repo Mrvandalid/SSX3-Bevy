@@ -23,7 +23,7 @@ use crate::mode::RaceCommands;
 
 use crate::Args;
 use crate::rider::{Animation, BoardPose, Clips, Lean, Playing, Rider};
-use ssx3_ride::anim::Inputs;
+use ssx3_rider::anim::Inputs;
 
 pub struct AnimViewerPlugin;
 
@@ -51,7 +51,7 @@ pub struct Viewer {
     /// State mode: the stick (−1 left to 1 right), the lean following it,
     /// seconds not yet stepped (it steps at 60 Hz), crouch and air.
     pub stick: f32,
-    pub lean: ssx3_ride::lean::Lean,
+    pub lean: ssx3_rider::lean::Lean,
     pub unstepped: f32,
     pub crouch: bool,
     pub air: bool,
@@ -105,7 +105,7 @@ pub fn setup(
     match crate::rider::spawn(commands, meshes, rider_materials, images, bindposes, extracted, rider, Vec3::ZERO, Vec3::Z) {
         Ok((root, _)) => {
             let start = Playing { clip: args.clip.unwrap_or(0), looping: true, ..Playing::default() };
-            let mut anim = ssx3_ride::anim::Clips::default();
+            let mut anim = ssx3_rider::anim::Clips::default();
             anim.current = start;
             commands.entity(root).insert((ViewerRider, Clips { anim, external: false }, Lean::default()));
         }
@@ -128,7 +128,7 @@ pub fn setup(
         Node { position_type: PositionType::Absolute, top: Val::Px(8.0), left: Val::Px(10.0), ..default() },
         ViewerHud,
     ));
-    commands.insert_race_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror != ssx3_ride::board::goofy(crate::rider::base_of(rider)), stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
+    commands.insert_race_resource(Viewer { mode: Mode::Clip, speed: 1.0, ik: true, mirror: args.mirror != ssx3_rider::board::goofy(crate::rider::base_of(rider)), stick: 0.0, lean: default(), unstepped: 0.0, crouch: false, air: false });
 }
 
 /// The camera at `o`, looking at the rider's waist. Yaw 0 looks at the toe side.
@@ -183,7 +183,7 @@ fn viewer_input(
                     .sum::<isize>();
                 if step != 0 || keys.just_pressed(KeyCode::Home) {
                     let clip = (c.current.clip as isize + step).rem_euclid(count) as usize;
-                    let mut anim = ssx3_ride::anim::Clips::default();
+                    let mut anim = ssx3_rider::anim::Clips::default();
                     anim.current = Playing { clip, looping: true, mirror: v.mirror, ..Playing::default() };
                     anim.mirror = v.mirror;
                     *c = Clips { anim, external: false };
@@ -205,14 +205,14 @@ fn viewer_input(
                     v.air = !v.air;
                 }
                 v.unstepped += time.delta_secs() * v.speed;
-                while v.unstepped >= ssx3_ride::sim::DT {
-                    v.unstepped -= ssx3_ride::sim::DT;
+                while v.unstepped >= ssx3_race::sim::DT {
+                    v.unstepped -= ssx3_race::sim::DT;
                     let (stick, crouch, air) = (v.stick, v.crouch, v.air);
                     if air {
                         v.lean.release(0);
                         v.lean.coast();
                     } else {
-                        v.lean.ride(stick, VIEWER_SPEED, crouch, if crouch { ssx3_ride::lean::AnimAim::Rest } else { ssx3_ride::lean::AnimAim::Lean }, 0);
+                        v.lean.ride(stick, VIEWER_SPEED, crouch, if crouch { ssx3_rider::lean::AnimAim::Rest } else { ssx3_rider::lean::AnimAim::Lean }, 0);
                     }
                 }
                 let state = crate::ride::RideState { air: v.air, charging: v.crouch && !v.air, speed: VIEWER_SPEED, anim_lean: v.lean.anim, ..default() };
@@ -237,7 +237,7 @@ fn plant(
     for (root, rider, mut board) in &mut riders {
         let lean = if v.mode == Mode::State { v.lean.value } else { 0.0 };
         let align = if v.mode == Mode::State && v.air { 0.7 } else { 1.0 };
-        let (turn, stand) = ssx3_ride::pose::tilts(lean, 0.0, 0.0);
+        let (turn, stand) = ssx3_rider::pose::tilts(lean, 0.0, 0.0);
         let tilt = rider.pose_on_board(&mut board, turn, stand, Vec3::Z, align, Vec3::ZERO, 0.0, if v.ik { 1.0 } else { 0.0 }, &mut transforms);
         let (nose, up) = (Vec3::X, Vec3::Y);
         let side = nose.cross(up);

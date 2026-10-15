@@ -114,7 +114,7 @@ fn fit(trails: &mut Trails, n: usize) {
 /// The riders' tick phase 9: each racer's ground colour (`fx_view_step`),
 /// which phase 11's effects read (the sparks' dust, the tracks, the spray).
 pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Option<ResMut<Terrain>>, mut trails: ResMut<Trails>) {
-    use ssx3_ride::camera::Mode;
+    use ssx3_race::camera::Mode;
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
     fit(&mut trails, racers.len());
@@ -169,7 +169,7 @@ pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Opti
 /// from the bones the tick posed (`crate::fx::ribbon`'s, as the wake's), at the
 /// tick's position; a racer not yet drawn isn't stepped.
 pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<Res<crate::fx::ribbon::Ribbons>>, mut trails: ResMut<Trails>, mut seen: Local<Vec<u32>>) {
-    use ssx3_ride::camera::Mode;
+    use ssx3_race::camera::Mode;
     let (Some(ride), Some(ribbons)) = (ride, ribbons) else { return };
     let racers = &ride.race.racers;
     fit(&mut trails, racers.len());

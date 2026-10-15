@@ -20,7 +20,7 @@
 //! (`docs/deviations.md`, *The save*).
 
 use bevy::prelude::*;
-use ssx3_ride::rivals::Rivalry;
+use ssx3_rider::rivals::Rivalry;
 
 pub struct SavePlugin;
 
@@ -58,12 +58,12 @@ pub struct Career {
     /// The Score interface's run statistics for profile 0 (`+0x20`), as
     /// `score_submit` (`0x154B28`) copied them at the player's last finish,
     /// with the finish time they came with.
-    pub run_stats: Option<(ssx3_ride::trick::RunStats, f32)>,
+    pub run_stats: Option<(ssx3_rider::trick::RunStats, f32)>,
     /// Multiplayer's two players as the results were ranked
     /// (`results_rank_scores`: the places `0x536130`; the results
     /// `0x536040`, seconds here) with each one's run statistics as its
     /// finish submitted them, which `103MPStat` shows; none outside it.
-    pub mp_results: Option<[(ssx3_ride::trick::RunStats, usize, f32, i32); 2]>,
+    pub mp_results: Option<[(ssx3_rider::trick::RunStats, usize, f32, i32); 2]>,
     /// The `GameModeMan`'s `+0x9C`: the event done (set as a race's results
     /// are ranked after its final, `race_result_time` `0x23ACD8`; clear
     /// while one is raced), which FELoad reads (`feload_load` `0x233310`).
@@ -272,8 +272,8 @@ impl Career {
         }
     }
 
-    pub fn stats(&self, character: usize) -> ssx3_ride::stats::Stats {
-        self.card.profile.as_ref().map(|p| ssx3_ride::stats::Stats::of(p.stats(character.min(9)))).unwrap_or_default()
+    pub fn stats(&self, character: usize) -> ssx3_rider::stats::Stats {
+        self.card.profile.as_ref().map(|p| ssx3_rider::stats::Stats::of(p.stats(character.min(9)))).unwrap_or_default()
     }
 
     /// The items the profile's character `rider` (a base character's name)
@@ -283,7 +283,7 @@ impl Career {
         if crate::rider::override_of(rider) != 0 {
             return None;
         }
-        let c = ssx3_ride::board::character(rider)?;
+        let c = ssx3_rider::board::character(rider)?;
         // A card the port wrote before it kept outfits holds none.
         self.card.profile.as_ref().map(|p| p.worn(c)).filter(|w| !w.is_empty())
     }
@@ -366,7 +366,7 @@ impl Career {
     /// (`event_finished`). The medal, as the Reward interface's `+0x14`
     /// keeps it.
     #[allow(clippy::too_many_arguments)]
-    pub fn heat_done(&mut self, name: &str, character: usize, event: u8, event_type: u8, done: Option<(usize, i32)>, drift: Option<ssx3_ride::event::Drift>, draw: &mut dyn FnMut() -> u32) -> Option<u8> {
+    pub fn heat_done(&mut self, name: &str, character: usize, event: u8, event_type: u8, done: Option<(usize, i32)>, drift: Option<ssx3_race::event::Drift>, draw: &mut dyn FnMut() -> u32) -> Option<u8> {
         self.drift(name, character, 1, drift);
         let (place, result) = done?;
         self.event_finished(name, character, event, event_type, place, result, draw)
@@ -375,13 +375,13 @@ impl Career {
     /// A difficulty's drift for the player riding `character`
     /// (`newplayer_difficulty_up`/`_down`; `which` 0 the freestyle one,
     /// `score_results`, 1 the race's, `race_results`). Both read profile 0.
-    pub fn drift(&mut self, name: &str, character: usize, which: usize, drift: Option<ssx3_ride::event::Drift>) {
+    pub fn drift(&mut self, name: &str, character: usize, which: usize, drift: Option<ssx3_race::event::Drift>) {
         let c = character.min(9);
         let Some(drift) = drift else { return };
         let Some(p) = self.profile(name) else { return };
         match drift {
-            ssx3_ride::event::Drift::Up => p.difficulty_up(c, which),
-            ssx3_ride::event::Drift::Down => p.difficulty_down(c, which),
+            ssx3_race::event::Drift::Up => p.difficulty_up(c, which),
+            ssx3_race::event::Drift::Down => p.difficulty_down(c, which),
         }
     }
 
@@ -409,14 +409,14 @@ impl Career {
     /// profile: the bests from the run's statistics with no time or score
     /// (`section_enter_event`'s `0x12B180`; the caller checks World
     /// Circuit).
-    pub fn update_bests_wc(&mut self, name: &str, character: usize, stats: &ssx3_ride::trick::RunStats, at: ssx3_save::BestsAt) {
+    pub fn update_bests_wc(&mut self, name: &str, character: usize, stats: &ssx3_rider::trick::RunStats, at: ssx3_save::BestsAt) {
         if let Some(p) = self.profile(name) {
             p.update_bests(character.min(9), stats, at, -1, -1);
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn submit_bests(&mut self, name: &str, character: usize, stats: &ssx3_ride::trick::RunStats, at: ssx3_save::BestsAt, value: i32, lower: bool, slot: usize) -> bool {
+    pub fn submit_bests(&mut self, name: &str, character: usize, stats: &ssx3_rider::trick::RunStats, at: ssx3_save::BestsAt, value: i32, lower: bool, slot: usize) -> bool {
         let c = character.min(9);
         let Some(p) = self.profile(name) else { return false };
         p.update_bests(c, stats, at, -1, -1);
@@ -430,7 +430,7 @@ impl Career {
         let c = character.min(9);
         let (econ, slots) = (self.economy.clone()?, self.slots.clone()?);
         let id = i32::from(event);
-        let medal = ssx3_ride::event::event_medal(place, event_type, result, econ.platinum_target(id, event_type));
+        let medal = ssx3_race::event::event_medal(place, event_type, result, econ.platinum_target(id, event_type));
         let peak = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or(0, |e| usize::from(e.2));
         let at = ssx3_save::EventAt { event: id, event_type, slot: slots.slot(id, event_type), peak };
         let rewards = self.rewards.clone()?;
@@ -698,7 +698,7 @@ impl Career {
     /// Mission and Aggression save anything (the others' `+0x1C` do
     /// nothing), the Mission's being profile 0's record of rider 0's
     /// character, its collectibles and challenge words; the rivalries are
-    /// the race's (`ssx3_ride::race::Race`). The profile made as a new
+    /// the race's (`ssx3_race::race::Race`). The profile made as a new
     /// career's when there is none, as the collectibles make it.
     pub fn mission_save(&mut self, name: &str, character: usize) -> Option<Vec<u8>> {
         self.profile(name).map(|p| p.mission_record(character.min(9)))
@@ -1057,7 +1057,7 @@ fn submit(ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_v
     }
     // Two players: both runs, places and times once the results are taken
     // (each player's statistics as its own finish left them).
-    let players = race.racers.iter().take_while(|r| matches!(r.control, ssx3_ride::race::Control::Player)).count();
+    let players = race.racers.iter().take_while(|r| matches!(r.control, ssx3_race::race::Control::Player)).count();
     // A trick event's (handler 9): its places and results (`0x536130`,
     // `0x536040`) once the event is done.
     let trick = ride.trick.as_ref().map(|t| &t.event).filter(|e| e.multiplayer.is_some() && e.done);

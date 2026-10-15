@@ -16,7 +16,7 @@
 //! The view is the one the frame is drawn with: the 3D camera's place and
 //! axes, its projection's field of view and aspect ratio (the window's,
 //! where the game's picture is 4:3), the letterbox's scales and height
-//! (`ssx3_ride::nis::Letterbox`) and its planes. Each racer's box is
+//! (`ssx3_race::nis::Letterbox`) and its planes. Each racer's box is
 //! `rider_bounds`'s about its root as drawn (between its last two steps)
 //! in its frame's axes of the step, and a lost board's the box of the
 //! board's four spheres; a cinematic's actor's the box `rider_actor_step`
@@ -288,7 +288,7 @@ fn visible(ride: &crate::ride::Ride, v: &View, occluders: &Occluders, hips: &[Op
         .map(|(k, racer)| {
             // Hidden for good before its deletion (`Rider+0x884`,
             // `riders_ai_hide`).
-            if ride.ai_hidden.is_some() && matches!(racer.control, ssx3_ride::race::Control::Ai(_)) {
+            if ride.ai_hidden.is_some() && matches!(racer.control, ssx3_race::race::Control::Ai(_)) {
                 return false;
             }
             // Hidden (`Rider+0xAD0`: an actor's byte `+0x04`, set by the
@@ -355,7 +355,7 @@ fn decide(
     occluders.2 = None;
     let Some((place, chasing, (fov, aspect, near, far), [sx, sy])) = cameras.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p, chasing)| Some((g, chasing, crate::render::projection::planes(p)?, crate::render::projection::scale(p)))) else { return };
     // The renderer's screen window (the screen mode's and the letterbox's,
-    // `ssx3_ride::nis::Letterbox::window`) scales the projection and clips
+    // `ssx3_race::nis::Letterbox::window`) scales the projection and clips
     // the race camera's picture to its height (`render_set_projection`,
     // `0x3765B0`), as the display shows it (`crate::render::screen`); the view's
     // shape is the display's (a share of it with two views), not the
@@ -409,7 +409,7 @@ fn decide(
         let race = ride.camera.as_ref().map(|c| {
             let (eye, look) = (ride.cam_prev.0.lerp(c.view, alpha), ride.cam_prev.1.lerp(c.look, alpha));
             let t = Transform::from_translation(crate::world::to_bevy(eye.to_array())).looking_at(crate::world::to_bevy(look.to_array()), Vec3::Y);
-            let tan_y = (ssx3_ride::camera::vertical_fov(c.fov) * 0.5).tan();
+            let tan_y = (ssx3_race::camera::vertical_fov(c.fov) * 0.5).tan();
             let ([sx, sy], height) = (display.scales(&window), display.window(&window).1);
             View { eye, right: game(t.right().into()), up: game(t.up().into()), forward: game(t.forward().into()), tan_x: tan_y * display.aspect / sx, tan_y: tan_y * height / sy, near: c.near, far: c.far }
         });
@@ -429,11 +429,11 @@ fn decide(
     let InView(now, drawn, meshes) = &mut *in_view;
     drawn.resize(now.len(), view::Drawn::default());
     meshes.resize(now.len(), 0);
-    let depth = |c: &ssx3_ride::camera::Camera, racer: &ssx3_ride::race::Racer| (racer.board.pos - c.view).dot((c.look - c.view).normalize_or_zero());
-    let lod_in = |c: &ssx3_ride::camera::Camera, racer: &ssx3_ride::race::Racer| view::rider_lod(depth(c, racer), c.fov.tan());
+    let depth = |c: &ssx3_race::camera::Camera, racer: &ssx3_race::race::Racer| (racer.board.pos - c.view).dot((c.look - c.view).normalize_or_zero());
+    let lod_in = |c: &ssx3_race::camera::Camera, racer: &ssx3_race::race::Racer| view::rider_lod(depth(c, racer), c.fov.tan());
     // The `far-detail` mod's seam: the meshes at its distances.
     let far = crate::render::tess::far_detail(&args);
-    let mesh_in = |c: &ssx3_ride::camera::Camera, racer: &ssx3_ride::race::Racer| match far {
+    let mesh_in = |c: &ssx3_race::camera::Camera, racer: &ssx3_race::race::Racer| match far {
         None => lod_in(c, racer),
         Some(f) => view::rider_lod(f.rider_depth(depth(c, racer)), c.fov.tan()),
     };

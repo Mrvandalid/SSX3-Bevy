@@ -1,5 +1,5 @@
 //! The EE's arithmetic where the effects need it: every operation rounded
-//! toward zero (as `ssx3_ride::fpu`, which depends on this crate), and the
+//! toward zero (as `ssx3_rider::fpu`, which depends on this crate), and the
 //! game's sin in that arithmetic.
 
 fn chop(v: f64) -> f32 {

@@ -172,7 +172,7 @@ pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crat
 /// scripts, objects and missions (`race_location_unloaded` `0x230350`, from
 /// `section_tick`), the collision brought in line; one activated has its
 /// patches marked (`zones_location_activate`).
-fn location_scripts(stream: &mut WorldStream, mut scripts: Option<&mut ssx3_ride::scripted::Scripts>, world: &mut ssx3_ride::collide::CollisionWorld) {
+fn location_scripts(stream: &mut WorldStream, mut scripts: Option<&mut ssx3_race::scripted::Scripts>, world: &mut ssx3_rider::collide::CollisionWorld) {
     for l in 0..stream.loaded.len() {
         let cache = &stream.streaming.cache;
         let (now, active) = (cache.location_is_loaded(l), cache.zone(l) == Some(ssx3_fx::stream::Zone::Active));

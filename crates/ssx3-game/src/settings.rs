@@ -9,7 +9,7 @@
 //! [`Settings::save`] writes it atomically (a temporary file renamed over
 //! it), for the settings overlay (`crate::ui::overlay`).
 //!
-//! The faithful checks never read it: `ssx3-ride`'s tools and tests don't
+//! The faithful checks never read it: `ssx3-race`'s tools and tests don't
 //! link this crate, and `--trace`, `--screenshot` and `--frames` runs
 //! ignore the file unless `--settings` names one ([`Choice`]), so what
 //! agents render stays reproducible.

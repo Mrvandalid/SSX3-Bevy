@@ -505,7 +505,7 @@ pub struct ReplayKeys {
 }
 
 /// The replay camera's label (`0x20E6F8`, on `camera`), by its index in
-/// `ssx3_ride::game_replay::CAMERAS`.
+/// `ssx3_race::game_replay::CAMERAS`.
 pub fn replay_camera_label(camera: usize) -> String {
     match camera {
         0 => "-  Web-cam".into(),

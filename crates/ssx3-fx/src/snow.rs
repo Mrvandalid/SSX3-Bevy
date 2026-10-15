@@ -68,7 +68,7 @@ impl WeatherQuery {
 /// 6, 7, 11–18. The cameras' records keep their fade at 0
 /// (`fx_views_init`; `fx_view_step` returns before it for them); gp+0xA88
 /// (`cued`) is set while a cinematic's cue list holds an interval
-/// (`0x280610`, `ssx3_ride::nis`), and then both flake counts are 0.
+/// (`0x280610`, `ssx3_race::nis`), and then both flake counts are 0.
 pub fn block(w: &[f32; 19], cued: bool) -> [f32; 16] {
     let off = |v: f32| if cued { 0.0 } else { v };
     [off(w[0]), w[2], off(w[8]), w[9], w[1], w[3], w[6], w[7], w[11], w[12], w[13], w[14], w[15], w[16], w[17], w[18]]

@@ -30,7 +30,7 @@ use crate::audio::library::Post;
 use ssx3_formats::ea_audio::Bank;
 use ssx3_formats::path_map;
 use ssx3_formats::world::painter::setting;
-use ssx3_ride::camera::Mode;
+use ssx3_race::camera::Mode;
 
 use crate::Args;
 use crate::audio::{self, Audio, LEVEL, Mixer, Pcm, Voice};
@@ -1212,7 +1212,7 @@ fn flow_step(
 
 /// Your rider as the big-air code reads it: the landing predictor's status
 /// and times (the landing's, now's and the highest point's).
-fn focus(r: &ssx3_ride::race::Racer) -> Focus {
+fn focus(r: &ssx3_race::race::Racer) -> Focus {
     let b = &r.board;
     let p = &b.predictor;
     Focus { air: b.physics_mode() == Mode::Air, predictor: p.status, landing: p.time, now: p.now, apex: p.apex }

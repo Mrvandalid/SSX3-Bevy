@@ -336,7 +336,7 @@ fn step(
         // `C+0x898`, as `rider_draw` last left it (`rider_lod`, drawn in
         // view; `crate::render::in_view`).
         let lod = in_view.drawn(k).lod;
-        use ssx3_ride::camera::Mode as M;
+        use ssx3_race::camera::Mode as M;
         let mode = match b.physics_mode() {
             M::Ground => Mode::Ground,
             M::Air => Mode::Air,

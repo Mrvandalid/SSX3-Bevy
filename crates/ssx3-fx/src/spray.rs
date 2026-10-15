@@ -320,7 +320,7 @@ pub struct Spray {
     pub driven: Option<Driven>,
 }
 
-/// An interface-driven rider (`C+0xAC4` set; `ssx3_ride::nis::Interface`)
+/// An interface-driven rider (`C+0xAC4` set; `ssx3_race::nis::Interface`)
 /// as the spray reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Driven {
@@ -416,7 +416,7 @@ impl Spray {
     /// counts double. (Nearer, an interface-driven rider's is taken too
     /// under three flags of its interface: `C+0xAD0` clear, `+0xAFC` and
     /// `+0xB00` set, [`Driven`].) The rider's code asks through `0x111AA0`
-    /// (`ssx3_ride::board::PuffAsk`), never as a landing.
+    /// (`ssx3_rider::board::PuffAsk`), never as a landing.
     pub fn request_puff(&mut self, strength: f32, place: Vec3, normal: Vec3, landing: bool) {
         let strength = strength.abs();
         let reach = if self.player { 100.0 } else { 180.0 };

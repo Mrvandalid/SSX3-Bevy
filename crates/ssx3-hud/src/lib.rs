@@ -374,7 +374,7 @@ pub struct Hud {
     pub skip_text: String,
     /// What the update reads for the blink: the game-state word's bit 3
     /// clear (no state pushed) and `nis_skip_prompt` (`0x279008`) of the
-    /// cinematic playing (`ssx3_ride::nis::Nis::skip_prompt`).
+    /// cinematic playing (`ssx3_race::nis::Nis::skip_prompt`).
     pub skippable: bool,
     /// What the draw reads: the renderer's screen window's height (`gfx`
     /// `+0x6B9C`; 1, or the letterbox's), and a movie playing (the script

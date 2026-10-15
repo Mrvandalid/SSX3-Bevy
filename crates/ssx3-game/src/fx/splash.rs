@@ -150,7 +150,7 @@ fn tick(
 }
 
 /// `splash_draw` (`0x2F3B50`) while a cinematic's cue list holds an
-/// interval (gp+0xA88, [`ssx3_ride::nis::Nis::snow_off`]): each view's
+/// interval (gp+0xA88, [`ssx3_race::nis::Nis::snow_off`]): each view's
 /// lens reset (`0x2F36F0`) in place of its draw, each frame.
 fn cued_reset(ride: Option<Res<crate::ride::Ride>>, lens: Option<ResMut<Lens>>) {
     let (Some(ride), Some(mut lens)) = (ride, lens) else { return };

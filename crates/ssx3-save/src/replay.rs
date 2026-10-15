@@ -279,7 +279,7 @@ pub struct StartFrame {
     /// The game's `rand` (`rand_save`'s 24 bytes).
     pub rand: [u32; 6],
     /// The rivalries' three banks.
-    pub relations: ssx3_ride::rivals::Relations,
+    pub relations: ssx3_rider::rivals::Relations,
     /// Each rider's stats (`Rider+0xBDF`) and their level (`+0xB34`).
     pub stats: Vec<([u8; 7], i32)>,
     /// Each rider's place on the grid, a check that the rebuilt race is
@@ -288,7 +288,7 @@ pub struct StartFrame {
 }
 
 impl StartFrame {
-    pub fn of(race: &ssx3_ride::race::Race) -> StartFrame {
+    pub fn of(race: &ssx3_race::race::Race) -> StartFrame {
         StartFrame {
             rand: race.rand.x,
             relations: race.relations.clone(),
@@ -299,7 +299,7 @@ impl StartFrame {
 
     /// Laid over a race built again; false when its riders don't stand
     /// where the recording's stood.
-    pub fn apply(&self, race: &mut ssx3_ride::race::Race) -> bool {
+    pub fn apply(&self, race: &mut ssx3_race::race::Race) -> bool {
         race.rand.x = self.rand;
         race.relations = self.relations.clone();
         for (r, (points, level)) in race.racers.iter_mut().zip(&self.stats) {
@@ -346,12 +346,12 @@ impl StartFrame {
         for x in &mut rand {
             *x = u32::from_le_bytes(take(4)?.try_into().ok()?);
         }
-        let mut relations = ssx3_ride::rivals::Relations::default();
+        let mut relations = ssx3_rider::rivals::Relations::default();
         for bank in &mut relations.banks {
             for row in bank {
                 for r in row {
                     let t = take(3)?;
-                    *r = ssx3_ride::rivals::Rivalry { relation: t[0] as i8, level: t[1] as i8, points: t[2] as i8 };
+                    *r = ssx3_rider::rivals::Rivalry { relation: t[0] as i8, level: t[1] as i8, points: t[2] as i8 };
                 }
             }
         }
@@ -379,14 +379,14 @@ impl StartFrame {
 mod tests {
     use super::*;
     use glam::Vec3;
-    use ssx3_ride::board::{Input, Tuning};
-    use ssx3_ride::collide::{Builder, CollisionWorld};
-    use ssx3_ride::game_replay::{Buttons, Host, Replay, Saved, runs_from_bytes, runs_to_bytes};
-    use ssx3_ride::line::{Course, Line};
-    use ssx3_ride::race::Race;
-    use ssx3_ride::trick::TrickInput;
+    use ssx3_rider::board::{Input, Tuning};
+    use ssx3_rider::collide::{Builder, CollisionWorld};
+    use ssx3_race::game_replay::{Buttons, Host, Replay, Saved, runs_from_bytes, runs_to_bytes};
+    use ssx3_race::line::{Course, Line};
+    use ssx3_race::race::Race;
+    use ssx3_rider::trick::TrickInput;
 
-    type Word = ssx3_ride::pad_word::Words;
+    type Word = ssx3_rider::pad_word::Words;
 
     struct Game<'a> {
         race: Race,
@@ -441,7 +441,7 @@ mod tests {
             r.tick(&mut g, Buttons::default());
             let (i, k, reset) = input(t);
             g.race.step_words(g.world, &mut |_, state| {
-                let word = ssx3_ride::pad_word::pack(state, &i, &k, reset);
+                let word = ssx3_rider::pad_word::pack(state, &i, &k, reset);
                 r.pad(0, &word).unwrap_or(word)
             });
             recorded.push(g.race.racers.iter().map(|x| x.board.pos).collect::<Vec<_>>());

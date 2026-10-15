@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use ssx3_ride::board::Tuning;
+use ssx3_rider::board::Tuning;
 
 pub mod clean_edges;
 pub mod far_detail;

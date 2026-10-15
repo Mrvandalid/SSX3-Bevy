@@ -276,7 +276,7 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
                 }
                 None => warn!("the loading screen: no picture {}", file.display()),
             }
-            let stats = if p == 0 { career.stats(c) } else { ssx3_ride::stats::Stats::default() };
+            let stats = if p == 0 { career.stats(c) } else { ssx3_rider::stats::Stats::default() };
             let word = if p == 0 { fe.rules.flags } else { fe.rules.second };
             players[p] = loading::MpPlayer { stats: stats.points.map(|v| i32::from(v as i8)), level: stats.average_level() as i32, base: word >> 1 & 1 != 0 };
         }
@@ -310,7 +310,7 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
                 }
                 None => warn!("the loading screen: no picture {}", file.display()),
             }
-            let stats = if p == 0 { career.stats(c) } else { ssx3_ride::stats::Stats::default() };
+            let stats = if p == 0 { career.stats(c) } else { ssx3_rider::stats::Stats::default() };
             let (run, place, time, score) = results[p];
             players[p] = loading::MpStat {
                 place: place as i32,

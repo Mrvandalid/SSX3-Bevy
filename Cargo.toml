@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ride", "crates/ssx3-script", "crates/ssx3-probe", "crates/ssx3-hud", "crates/ssx3-audio", "crates/ssx3-fx", "crates/ssx3-mods", "crates/ssx3-save", "crates/ssx3-game"]
+members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-rider", "crates/ssx3-race", "crates/ssx3-script", "crates/ssx3-probe", "crates/ssx3-hud", "crates/ssx3-audio", "crates/ssx3-fx", "crates/ssx3-mods", "crates/ssx3-save", "crates/ssx3-game"]
 # The Bevy app is slow to build; plain `cargo build`/`cargo test` skip it.
 # Build it explicitly with `cargo build -p ssx3-game`.
-default-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ride", "crates/ssx3-script", "crates/ssx3-probe", "crates/ssx3-hud", "crates/ssx3-audio", "crates/ssx3-fx", "crates/ssx3-mods", "crates/ssx3-save"]
+default-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-rider", "crates/ssx3-race", "crates/ssx3-script", "crates/ssx3-probe", "crates/ssx3-hud", "crates/ssx3-audio", "crates/ssx3-fx", "crates/ssx3-mods", "crates/ssx3-save"]
 
 [workspace.package]
 edition = "2024"
@@ -12,7 +12,8 @@ publish = false
 
 [workspace.dependencies]
 ssx3-formats = { path = "crates/ssx3-formats" }
-ssx3-ride = { path = "crates/ssx3-ride" }
+ssx3-rider = { path = "crates/ssx3-rider" }
+ssx3-race = { path = "crates/ssx3-race" }
 ssx3-script = { path = "crates/ssx3-script" }
 ssx3-hud = { path = "crates/ssx3-hud" }
 ssx3-audio = { path = "crates/ssx3-audio" }
@@ -31,7 +32,7 @@ hidapi = "2.6.7"
 bevy_immediate = { version = "=0.8.0", default-features = false, features = ["ui"] }
 # MPEG-2 video for the movies (`ssx3-game`'s `movie.rs`): pure Rust.
 na_mpeg2_decoder = "0.1.0"
-# The version Bevy uses, so `ssx3-ride` and the game share vector types.
+# The version Bevy uses, so `ssx3-rider`, `ssx3-race` and the game share vector types.
 glam = "0.32.1"
 # `ssx3-extract hd-match`: decoding HD texture packs (BC7 DDS) and matching them in parallel.
 bcdec_rs = "0.2.0"
@@ -44,7 +45,9 @@ opt-level = 2
 # several times faster optimised, and they rebuild quickly.
 [profile.dev.package.ssx3-formats]
 opt-level = 3
-[profile.dev.package.ssx3-ride]
+[profile.dev.package.ssx3-rider]
+opt-level = 3
+[profile.dev.package.ssx3-race]
 opt-level = 3
 [profile.dev.package.ssx3-fx]
 opt-level = 3

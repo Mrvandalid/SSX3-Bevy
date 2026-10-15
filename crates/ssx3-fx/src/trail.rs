@@ -124,7 +124,7 @@ pub struct Input {
     /// The ground colour (the rider's view record `+0x28`: A, R, G, B, 0–1).
     pub colour: [f32; 4],
     /// Driven by a cinematic, its `+0xAD0` clear and `+0xAFC` set
-    /// (`ssx3_ride::nis::Interface::marks`): a section every 30 cm.
+    /// (`ssx3_race::nis::Interface::marks`): a section every 30 cm.
     pub interface: bool,
 }
 

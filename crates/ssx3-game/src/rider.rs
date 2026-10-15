@@ -36,7 +36,7 @@ pub struct Rider {
     pub mirror: Vec<Mirror>,
     pub board_mirror: [Mirror; 2],
     /// The joints each layer-1 mask covers
-    /// (`ssx3_ride::pose::BoneMask::LISTED`).
+    /// (`ssx3_rider::pose::BoneMask::LISTED`).
     pub masks: [Vec<bool>; 3],
     /// The parts with bones of their own (hair, antennae, backpacks), hung
     /// off the skeleton and posed by the flap anims ([`Flap`]).
@@ -83,7 +83,7 @@ pub struct Accessory {
     pub bones: Vec<mpf::Bone>,
 }
 
-/// The flap anims (`rider_cloth_flap`, `ssx3_ride::anim::flap_pick`): the
+/// The flap anims (`rider_cloth_flap`, `ssx3_rider::anim::flap_pick`): the
 /// wind the race hands over, and what each of layers 3, 4 and 5 plays.
 #[derive(Component, Default, Clone)]
 pub struct Flap {
@@ -97,11 +97,11 @@ pub struct Flap {
 }
 
 /// One flap layer: its pick of seven, and its clips as a layer track holds
-/// them (`ssx3_ride::anim::Clips`: the new pick fading in over the others).
+/// them (`ssx3_rider::anim::Clips`: the new pick fading in over the others).
 #[derive(Default, Clone)]
 pub struct FlapLayer {
     pub pick: Option<usize>,
-    pub clips: ssx3_ride::anim::Clips,
+    pub clips: ssx3_rider::anim::Clips,
 }
 
 /// How a bone plays a clip mirrored (`anim_blend`, `docs/code/anim.md`):
@@ -136,10 +136,10 @@ impl Mirror {
 /// sit on the board: anim 5, riding.
 pub const SETUP_CLIP: usize = 35;
 
-/// What a rider's blends read (`ssx3_ride::anim::Inputs`: the lean, the
+/// What a rider's blends read (`ssx3_rider::anim::Inputs`: the lean, the
 /// brake, the mirror, the overlay…), as a component.
 #[derive(Component, Default, Clone, Copy, Deref, DerefMut)]
-pub struct Lean(pub ssx3_ride::anim::Inputs);
+pub struct Lean(pub ssx3_rider::anim::Inputs);
 
 /// The lean's sideways shift per unit (cm, times the model's scale), from
 /// `rider_lean` (`docs/code/rider.md`).
@@ -648,7 +648,7 @@ pub fn spawn_model(
             commands.insert_race_resource(Animation { data, clip: 0, time: 0.0, paused: false });
         }
     }
-    let masks = ssx3_ride::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
+    let masks = ssx3_rider::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
     // The shadow meshes and the bones that bound the shadow
     // (`shadow_set_bones` `0x374820`: head, hands, feet, hips).
     let shadow = crate::render::shadow::ShadowCaster {
@@ -683,15 +683,15 @@ pub struct Animation {
     pub paused: bool,
 }
 
-pub use ssx3_ride::anim::{Playing, clip_length, frame_at};
+pub use ssx3_rider::anim::{Playing, clip_length, frame_at};
 
-/// A rider's own animation (`ssx3_ride::anim::Clips`), as a component.
+/// A rider's own animation (`ssx3_rider::anim::Clips`), as a component.
 /// Riding, the race picks and steps it (`external`: [`animate`] only poses
 /// it); in the animation viewer it is stepped here.
 #[derive(Component, Default, Deref, DerefMut)]
 pub struct Clips {
     #[deref]
-    pub anim: ssx3_ride::anim::Clips,
+    pub anim: ssx3_rider::anim::Clips,
     pub external: bool,
 }
 
@@ -713,11 +713,11 @@ fn blend_board(a: Option<BoardPose>, b: Option<BoardPose>, w: f32) -> Option<Boa
     }
 }
 
-/// The blender's values (`ssx3_ride::anim::blend`), as
-/// `ssx3_ride::pose::Pose` has them: each joint's rotation, then the
+/// The blender's values (`ssx3_rider::anim::blend`), as
+/// `ssx3_rider::pose::Pose` has them: each joint's rotation, then the
 /// hips' translation (in a mask with the hips), then the board's bones (in
 /// none of the masks).
-impl ssx3_ride::anim::Slots for Pose {
+impl ssx3_rider::anim::Slots for Pose {
     fn slots(&self) -> usize {
         self.rotations.len() + 2
     }
@@ -796,8 +796,8 @@ fn playing_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Op
 
 /// `pose` through a root transform (its root bones: the hips and the
 /// board root).
-fn rooted(mut pose: Pose, root: ssx3_ride::anim::Root) -> Pose {
-    if root != ssx3_ride::anim::Root::IDENTITY {
+fn rooted(mut pose: Pose, root: ssx3_rider::anim::Root) -> Pose {
+    if root != ssx3_rider::anim::Root::IDENTITY {
         let r0 = pose.rotations.first().copied().unwrap_or(Quat::IDENTITY);
         let (hips, r0) = root.apply(pose.hips, r0);
         pose.hips = hips;
@@ -812,7 +812,7 @@ fn rooted(mut pose: Pose, root: ssx3_ride::anim::Root) -> Pose {
 }
 
 /// What `p` gives the blender (`anim_track_instances`), as
-/// `ssx3_ride::pose::Skeleton::playing_instances` gives it: each sub-clip
+/// `ssx3_rider::pose::Skeleton::playing_instances` gives it: each sub-clip
 /// its own instance with its share of the motion's weight, rooted.
 fn playing_instances(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> Vec<(f32, Pose)> {
     let mut out = Vec::with_capacity(2);
@@ -843,11 +843,11 @@ fn playing_instances(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) 
 }
 
 /// The layer-2 instances of `clips`' motions, each sub-clip its own.
-fn layer2_instances<'a>(bank: &afl::Bank, rider: &Rider, clips: &ssx3_ride::anim::Clips, lean: &Lean) -> Vec<ssx3_ride::anim::Instance<'a, Pose>> {
+fn layer2_instances<'a>(bank: &afl::Bank, rider: &Rider, clips: &ssx3_rider::anim::Clips, lean: &Lean) -> Vec<ssx3_rider::anim::Instance<'a, Pose>> {
     clips
         .layer()
         .filter(|(w, _)| *w >= 0.03)
-        .flat_map(|(w, p)| playing_instances(bank, rider, p, lean).into_iter().map(move |(sub, pose)| ssx3_ride::anim::Instance { layer: 2, weight: w * sub, pose, mask: None }))
+        .flat_map(|(w, p)| playing_instances(bank, rider, p, lean).into_iter().map(move |(sub, pose)| ssx3_rider::anim::Instance { layer: 2, weight: w * sub, pose, mask: None }))
         .collect()
 }
 
@@ -888,8 +888,8 @@ type Animated = (Entity, &'static Rider, Option<&'static mut Clips>, Option<&'st
 /// Samples the current clip's skeleton channel and poses every rider: hip
 /// translation (cm) from the first three values, then a rotation per bone.
 /// A rider with [`Clips`] plays its own, its layers blended as the game's
-/// blender blends them (`ssx3_ride::anim::blend`, as
-/// `ssx3_ride::pose::Skeleton::anim_pose` does). A racer last drawn at the
+/// blender blends them (`ssx3_rider::anim::blend`, as
+/// `ssx3_rider::pose::Skeleton::anim_pose` does). A racer last drawn at the
 /// farthest level of detail (`Rider+0xB1C`, `crate::render::in_view`) has its
 /// accessories at rest. While riding, the arrows and Space steer and jump,
 /// so `,`/`.` step clips and P pauses.
@@ -968,9 +968,9 @@ pub fn animate(
             }
             continue;
         }
-        use ssx3_ride::anim::Instance;
+        use ssx3_rider::anim::Instance;
         let at = |clip: usize, time: f32, looping: bool, mirror: bool| frame_at(&bank, clip, time, looping).and_then(|f| clip_pose(&bank, rider, clip, f, mirror));
-        let spine = &rider.masks[ssx3_ride::pose::BoneMask::Spine.index().unwrap_or(0)][..];
+        let spine = &rider.masks[ssx3_rider::pose::BoneMask::Spine.index().unwrap_or(0)][..];
         let mut xs = Vec::new();
         // Layer 0: a wound-up punch's or held block's hold, over the spine
         // and arms.
@@ -983,7 +983,7 @@ pub fn animate(
         // those it was started over, fading out (the spine and arms);
         // reactions or glances over the bones of their masks.
         // In their places on the layer's track, newest first
-        // (`ssx3_ride::anim::Clips::next_layer1`).
+        // (`ssx3_rider::anim::Clips::next_layer1`).
         let mut layer1 = Vec::new();
         for o in clips.as_deref().map_or(&[][..], |c| &c.overlays[..]) {
             // Its own mirror flag and root transform.
@@ -1012,7 +1012,7 @@ pub fn animate(
             Some(c) => xs.extend(layer2_instances(&bank, rider, c, &lean)),
             None => xs.extend(global_frame.and_then(|f| clip_pose(&bank, rider, global, f, lean.mirror)).map(|pose| Instance { layer: 2, weight: 1.0, pose, mask: None })),
         }
-        let pose = ssx3_ride::anim::blend(&xs).or_else(|| clips.as_deref().and_then(|c| playing_pose(&bank, rider, &c.current, &lean)));
+        let pose = ssx3_rider::anim::blend(&xs).or_else(|| clips.as_deref().and_then(|c| playing_pose(&bank, rider, &c.current, &lean)));
         let Some(pose) = pose else { continue };
         if let Some(mut b) = board
             && let Some(p) = pose.board
@@ -1038,10 +1038,10 @@ pub fn animate(
 /// `bank` (`anim_update` on a front-end view's controller, which plays
 /// nothing on the other layers), and gives the board bones' pose; none
 /// when nothing plays.
-pub fn pose_layer2(bank: &afl::Bank, rider: &Rider, clips: &ssx3_ride::anim::Clips, joints: &mut Query<&mut Transform>) -> Option<BoardPose> {
+pub fn pose_layer2(bank: &afl::Bank, rider: &Rider, clips: &ssx3_rider::anim::Clips, joints: &mut Query<&mut Transform>) -> Option<BoardPose> {
     let lean = Lean::default();
     let xs = layer2_instances(bank, rider, clips, &lean);
-    let pose = ssx3_ride::anim::blend(&xs).or_else(|| playing_pose(bank, rider, &clips.current, &lean))?;
+    let pose = ssx3_rider::anim::blend(&xs).or_else(|| playing_pose(bank, rider, &clips.current, &lean))?;
     for (i, &joint) in rider.joints.iter().enumerate() {
         let Ok(mut t) = joints.get_mut(joint) else { continue };
         t.rotation = pose.rotations[i];
@@ -1072,7 +1072,7 @@ fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::Rac
 /// their rest instead, the layers stepping on.
 #[allow(clippy::too_many_arguments)]
 fn flap_step(bank: &afl::Bank, entity: Entity, rider: &Rider, f: &mut Flap, mirror: bool, dt: f32, body_only: bool, joints: &mut Query<&mut Transform>) {
-    use ssx3_ride::anim::{FLAP_BLEND, FLAP_CLIPS, FLAP_EVERY, Inputs, average, flap_pick, flap_rate};
+    use ssx3_rider::anim::{FLAP_BLEND, FLAP_CLIPS, FLAP_EVERY, Inputs, average, flap_pick, flap_rate};
     let speed = f.wind.length();
     let rate = flap_rate(speed);
     f.wait -= dt;

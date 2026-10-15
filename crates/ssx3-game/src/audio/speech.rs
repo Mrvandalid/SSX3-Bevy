@@ -23,11 +23,11 @@ use crate::mode::RaceCommands;
 use crate::mode::RaceApp;
 use ssx3_audio::mix::cat;
 use ssx3_audio::speech::{self, Segment, Speaker, Speech, StreamState};
-use ssx3_ride::camera::Mode;
-use ssx3_ride::crash::Phase;
-use ssx3_ride::sound::{self as ride_sound, grunt};
+use ssx3_race::camera::Mode;
+use ssx3_rider::crash::Phase;
+use ssx3_race::sound::{self as ride_sound, grunt};
 use ssx3_hud::feed::LevelTimer;
-use ssx3_ride::trick::{Post, TrickSound};
+use ssx3_rider::trick::{Post, TrickSound};
 
 use crate::Args;
 use crate::audio::{self, Audio, Mixer, Pcm, Spatial, Voice};
@@ -533,7 +533,7 @@ fn keep_dj(rs: Option<Res<RaceSpeech>>, mut kept: ResMut<DjKept>) {
     }
 }
 
-fn mood(race: &ssx3_ride::race::Race, a: usize, b: usize) -> u8 {
+fn mood(race: &ssx3_race::race::Race, a: usize, b: usize) -> u8 {
     let (wa, wb, rival) = (race.who(a), race.who(b), race.rival_character);
     let r = &race.relations;
     speech::rivalry_mood(race.racers.len(), a == 0 && b == 0, r.aggression(wa, wb, rival).max(0) as u8, r.aggression(wb, wa, rival).max(0) as u8, r.relation(wa, wb, rival).max(0) as u8)
@@ -571,7 +571,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         rs.last_level = None;
         rs.go_tick = ride.race.tick;
         sp.dj_flags_clear();
-        let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_ride::rivals::event_rival("", you.board.character));
+        let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_rider::rivals::event_rival("", you.board.character));
         // `dj_banter`'s medals (`reward_medal` of profile 0, the first
         // slot's character): types 4 and 5 in the back-country event of
         // NewRace's event's peak (14 on peak 1, 15 on peak 2, else 16).
@@ -722,8 +722,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     }
     // Reactions of kinds 1 and 2 (`rider_reaction` → `speech_reaction_line`).
     for &(k, kind) in &ride.last.reactions {
-        if matches!(kind, ssx3_ride::reaction::CHEER | ssx3_ride::reaction::UBER) {
-            sp.reaction_line(&speaker(k), kind == ssx3_ride::reaction::UBER, setup.event_kind, now);
+        if matches!(kind, ssx3_rider::reaction::CHEER | ssx3_rider::reaction::UBER) {
+            sp.reaction_line(&speaker(k), kind == ssx3_rider::reaction::UBER, setup.event_kind, now);
         }
     }
     // A press held over 0.8 with its aim past half way, on a step that

@@ -1,12 +1,12 @@
 //! World Circuit's challenges the port runs with their handlers
-//! (`ssx3_ride::event::ChallengeEvent`, `docs/code/challenges.md`): the
+//! (`ssx3_race::event::ChallengeEvent`, `docs/code/challenges.md`): the
 //! peak challenges (handler 4, the Time Challenges, types 6–8; handler 7,
 //! the Points Challenges, 9–11), from the peak's back country down the
 //! mountain alone against a time limit, and the rival points challenge
 //! (handler 6, type 5) against the location's rival. (The rival time
 //! challenge, handler 5, is a race in one heat: `crate::ride::Heats`.)
 
-use ssx3_ride::event::{ChallengeEvent, ChallengeRecord, Split};
+use ssx3_race::event::{ChallengeEvent, ChallengeRecord, Split};
 
 /// A challenge's handler and what its set-up reads again on a restart.
 pub(crate) struct Challenge {
@@ -29,7 +29,7 @@ pub(crate) struct Challenge {
 impl Challenge {
     /// The set-up again (`gamemode_init_handler`: the restart's and the
     /// retry's), and the race's limit from it (`+0x78` while `+0x88`).
-    pub(crate) fn setup_again(&mut self, race: &mut ssx3_ride::race::Race) {
+    pub(crate) fn setup_again(&mut self, race: &mut ssx3_race::race::Race) {
         self.event.setup(&self.table, self.character, self.rival, self.best, self.rival_limit);
         race.time_limit = self.event.timed.then_some(self.event.limit as u32);
         self.taken = false;
@@ -59,7 +59,7 @@ impl Challenge {
     /// over (`race_result_score`: each slot's score, its projected score
     /// while still riding, `rider_projected_score`, 0 out of time). Whether
     /// they were taken now (the event done: `+0x9C`).
-    pub(crate) fn take_results(&mut self, race: &ssx3_ride::race::Race, player_finished: bool, over: bool, projected: &[i32]) -> bool {
+    pub(crate) fn take_results(&mut self, race: &ssx3_race::race::Race, player_finished: bool, over: bool, projected: &[i32]) -> bool {
         let ready = if self.event.handler == 6 { over } else { player_finished };
         if self.taken || !ready {
             return false;
@@ -79,7 +79,7 @@ impl Challenge {
     /// The handler's `+0x34` as state 10 leaves (`gamemode_checkpoint`):
     /// the split for the event loaded, posted on the first rider's trick
     /// object.
-    pub(crate) fn checkpoint(&mut self, race: &mut ssx3_ride::race::Race, event: i32) -> Option<Split> {
+    pub(crate) fn checkpoint(&mut self, race: &mut ssx3_race::race::Race, event: i32) -> Option<Split> {
         let elapsed = (race.clock.max(0.0) * 60.0).round() as i32;
         let you = race.racers.first_mut()?;
         let split = self.event.checkpoint(&self.table, event, elapsed, you.tricks.score)?;
@@ -101,11 +101,11 @@ pub(crate) fn challenge_event(args: &crate::Args, setup: &crate::mode::RaceSetup
     let mut ev = ChallengeEvent::new(event_type)?;
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok())?;
-    let table = ssx3_ride::event::challenge_records(&exe)?;
-    let heats = ssx3_ride::event::heat_records(&exe)?;
-    let character = ssx3_ride::board::character(crate::rider::base_of(you)).unwrap_or(4);
+    let table = ssx3_race::event::challenge_records(&exe)?;
+    let heats = ssx3_race::event::heat_records(&exe)?;
+    let character = ssx3_rider::board::character(crate::rider::base_of(you)).unwrap_or(4);
     let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
-    let rival = ssx3_ride::rivals::event_rival(code, character) as i32;
+    let rival = ssx3_rider::rivals::event_rival(code, character) as i32;
     // The tier reads the medal at the challenge's first event (`+0x68`,
     // which the handler sets just before): the back country's.
     let first = match event_type {
@@ -115,7 +115,7 @@ pub(crate) fn challenge_event(args: &crate::Args, setup: &crate::mode::RaceSetup
     };
     let best = if event_type >= 6 { career.best_medal(character, first, event_type) } else { 0xFF };
     // `newrace_event_time(1)`: the event's heat-1 record's seconds.
-    let rival_limit = ssx3_ride::event::event_time(&heats, i32::from(event), 1).map_or(0, i32::from);
+    let rival_limit = ssx3_race::event::event_time(&heats, i32::from(event), 1).map_or(0, i32::from);
     ev.setup(&table, character as i32, rival, best, rival_limit);
     Some(Challenge { event: ev, table, character: character as i32, rival, best, rival_limit, taken: false, start: event })
 }

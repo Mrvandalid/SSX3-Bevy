@@ -1,4 +1,4 @@
-//! The chase camera's projection: the game's planes (`ssx3_ride::camera`,
+//! The chase camera's projection: the game's planes (`ssx3_race::camera`,
 //! `Camera::near`, `far`), with nothing drawn past the far plane. Bevy's
 //! own perspective has no far plane in its matrix (it only culls whole
 //! meshes beyond it, and the terrain is a few meshes over the whole
@@ -14,7 +14,7 @@ use bevy::math::{Mat4, Vec3A};
 
 /// A perspective with both planes (metres; the field of view vertical),
 /// its x and y scaled by the renderer's screen window (`scale`: 1 and 1
-/// in its mode 0; the letterbox's, `ssx3_ride::nis::Letterbox::scales`).
+/// in its mode 0; the letterbox's, `ssx3_race::nis::Letterbox::scales`).
 #[derive(Debug, Clone)]
 pub struct Clipped {
     pub fov: f32,
@@ -92,10 +92,10 @@ pub fn set_scale(projection: &mut Projection, scale: [f32; 2]) {
 }
 
 /// The far plane the viewer starts with: `--far`, else the game's (300 m,
-/// `ssx3_ride::camera::ONE_PLAYER`) for a view of a course (`--follow`,
+/// `ssx3_race::camera::ONE_PLAYER`) for a view of a course (`--follow`,
 /// `--at`, or one `riding`), else the whole mountain.
 pub fn viewer_far(args: &crate::Args, riding: bool) -> f32 {
-    args.far.unwrap_or(if args.follow.is_some() || args.at.is_some() || riding { ssx3_ride::camera::ONE_PLAYER.far / 100.0 } else { 40_000.0 })
+    args.far.unwrap_or(if args.follow.is_some() || args.at.is_some() || riding { ssx3_race::camera::ONE_PLAYER.far / 100.0 } else { 40_000.0 })
 }
 
 /// Puts the target's pixel shape on `projection` (a [`Clipped`] one,

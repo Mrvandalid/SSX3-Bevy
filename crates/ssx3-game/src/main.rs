@@ -46,13 +46,13 @@
 //! changes what a tick does with `--trace`. `--save` keeps the saves in a
 //! file in place of the memory card (`save.rs`): your rivalries and the
 //! records, carried from run to run. `--rules` sets the race's rules for
-//! `--ride` as the front end's rules screen does (`ssx3_ride::rules`).
+//! `--ride` as the front end's rules screen does (`ssx3_rider::rules`).
 //! `--event ABA1` races that event (Quick Play), on its course unless
 //! `--ride` names a location: a trick event (slope style `ASS1`, big air
-//! `ABA1`, half pipe `BHP1`…; `ssx3_ride::event`) with its time limit, its
+//! `ABA1`, half pipe `BHP1`…; `ssx3_race::event`) with its time limit, its
 //! AI's drawn scores, slope style's AI rider and its screens. `--circuit`
 //! races it as World Circuit does: a race in three heats (the qualifier,
-//! the semi-final and the final, `ssx3_ride::event::RaceEvent`), its medal
+//! the semi-final and the final, `ssx3_race::event::RaceEvent`), its medal
 //! and prize money into the career (`save.rs`); a trick event in World
 //! Circuit's heats, its medal and prize too; a free ride event (`--circuit --event ABC1`, Happiness)
 //! as World Circuit's free ride, whose pause menu's Transport, start
@@ -168,8 +168,8 @@ pub struct Args {
     /// options' load replay does (`game_replay.rs`).
     pub watch: Option<usize>,
     /// `--rules <rule,…>`: the race's rules for `--ride`
-    /// (`ssx3_ride::rules::Rules::parse`); the front end's race has its own.
-    pub rules: ssx3_ride::rules::Rules,
+    /// (`ssx3_rider::rules::Rules::parse`); the front end's race has its own.
+    pub rules: ssx3_rider::rules::Rules,
     /// `--frontend`: the front end from the title (`frontend.rs`); Quick
     /// Play's race goes to the event chosen's course (`--ride`'s, else 8,
     /// when the stream index has none of that name).
@@ -199,7 +199,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<(Args, settings::Settings), String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_ride::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -294,7 +294,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
                 args.event = Some(k as u8);
             }
             "--event-type" => args.event_type = Some(value.parse().map_err(|e| format!("--event-type: {e}"))?),
-            "--rules" => args.rules = ssx3_ride::rules::Rules::parse(&value).map_err(|e| format!("--rules: {e}"))?,
+            "--rules" => args.rules = ssx3_rider::rules::Rules::parse(&value).map_err(|e| format!("--rules: {e}"))?,
             "--trace-at" => args.trace_at = Some(value.parse().map_err(|e| format!("--trace-at: {e}"))?),
             "--size" => {
                 let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;

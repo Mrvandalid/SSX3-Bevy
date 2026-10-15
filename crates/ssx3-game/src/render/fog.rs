@@ -118,7 +118,7 @@ pub struct DepthFog {
 
 /// The game's eye and location for the camera's queries (effects record
 /// 6): your rider's camera and the WorldPainter's location (gp+0x788,
-/// [`ssx3_ride::camera::PainterLocation`]), riding; else the free camera,
+/// [`ssx3_race::camera::PainterLocation`]), riding; else the free camera,
 /// on Snow Jam's map.
 pub fn camera_place(ride: &Option<Res<crate::ride::Ride>>, cameras: &Query<&Transform, crate::views::MainView>, args: &crate::Args) -> Option<((f32, f32), u8)> {
     match ride {

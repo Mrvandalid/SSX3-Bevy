@@ -76,7 +76,7 @@ fn step(ride: Option<Res<crate::ride::Ride>>, mut trails: ResMut<crate::fx::trai
             velocity: driven.map_or(b.vel, |i| i.velocity),
             // The frame's X axis (`C+0x1A0`): its forward × its up.
             side: acting.map_or(b.frame_forward().cross(b.up), |a| a.axes().1),
-            grinding: driven.is_none() && b.physics_mode() == ssx3_ride::camera::Mode::Rail,
+            grinding: driven.is_none() && b.physics_mode() == ssx3_race::camera::Mode::Rail,
             surface: driven.map_or(b.surface, |i| i.surface),
             ground_point: driven.map_or(b.ground_point, |i| i.point),
             board,

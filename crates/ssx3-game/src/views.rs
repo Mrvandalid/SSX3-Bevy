@@ -35,9 +35,9 @@ use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::sync_component::SyncComponent;
-use ssx3_ride::ai::Brain;
-use ssx3_ride::camera;
-use ssx3_ride::rand::Rand;
+use ssx3_race::ai::Brain;
+use ssx3_race::camera;
+use ssx3_rider::rand::Rand;
 
 /// Player 2's rider when `--rider2` names none (a tool's default: the
 /// front end's character select chooses in the game).
@@ -73,11 +73,11 @@ pub type MainView = (With<Camera3d>, Without<SecondView>);
 /// Multiplayer's riders (handler 8, `gmhandler_mp_setup` `0x23AB60`, four
 /// AI riders besides the players): the two players' riders, then the four AI
 /// riders `gmhandler_mp_seat` (`0x23AF80`) seats from the race's generator
-/// (`ssx3_ride::multiplayer::seat`).
+/// (`ssx3_race::multiplayer::seat`).
 pub(crate) fn mp_riders(you: &str, rider2: &str, mut rng: Rand) -> Vec<String> {
     let id = |n: &str| crate::ui::frontend::RIDERS.iter().position(|r| *r == n).map_or(-1, |k| k as i32);
-    let slots = ssx3_ride::multiplayer::seat([id(you), id(rider2)], &mut rng);
-    let ai = slots[ssx3_ride::multiplayer::PLAYERS..ssx3_ride::multiplayer::RIDERS].iter().map(|&c| crate::ui::frontend::RIDERS[c.clamp(0, 9) as usize].to_string());
+    let slots = ssx3_race::multiplayer::seat([id(you), id(rider2)], &mut rng);
+    let ai = slots[ssx3_race::multiplayer::PLAYERS..ssx3_race::multiplayer::RIDERS].iter().map(|&c| crate::ui::frontend::RIDERS[c.clamp(0, 9) as usize].to_string());
     [you.to_string(), rider2.to_string()].into_iter().chain(ai).collect()
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn mp_riders(you: &str, rider2: &str, mut rng: Rand) -> Vec<String> {
 /// (handler 8) and trick events (handler 9) (a trace's replay is one
 /// player's), else one.
 pub(crate) fn players(args: &crate::Args, setup: &crate::mode::RaceSetup) -> usize {
-    let race = setup.event().is_none_or(|e| e.1 == ssx3_ride::event::kind::RACE || crate::ride::runs_as_trick(e.1));
+    let race = setup.event().is_none_or(|e| e.1 == ssx3_race::event::kind::RACE || crate::ride::runs_as_trick(e.1));
     if setup.players() == 2 && args.trace.is_none() && race { 2 } else { 1 }
 }
 
@@ -98,7 +98,7 @@ pub(crate) struct Second {
     state: Option<u8>,
     /// Each camera object's far plane as set up (camera `+0x14`).
     pub(crate) far: [f32; 2],
-    /// Player 2's camera (`ssx3_ride::camera`), its view and look-at one
+    /// Player 2's camera (`ssx3_race::camera`), its view and look-at one
     /// step ago, the course's camera triggers live for it, and the scripts'
     /// shakes for it this tick.
     pub(crate) camera: Option<camera::Camera>,

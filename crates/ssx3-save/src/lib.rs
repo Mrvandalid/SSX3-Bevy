@@ -17,7 +17,7 @@
 use std::path::Path;
 
 use ssx3_formats::rider::bolt::Bolt;
-use ssx3_ride::rivals::Rivalry;
+use ssx3_rider::rivals::Rivalry;
 
 pub mod messages;
 pub mod replay;
@@ -358,7 +358,7 @@ impl Profile {
         }
         let mut p = Profile { name: name.to_string(), slot_byte: 0, bank };
         // The rivalries (`charsave_reset_relations`, `FRIEND_RIVAL`).
-        p.set_rivalries(&ssx3_ride::rivals::Relations::default().banks[0]);
+        p.set_rivalries(&ssx3_rider::rivals::Relations::default().banks[0]);
         p
     }
 
@@ -367,7 +367,7 @@ impl Profile {
     }
 
     /// The rivalries (`+0xBC1` + other × 3 of each character's record:
-    /// relation, level, points), as `ssx3_ride::rivals::Relations` keeps a
+    /// relation, level, points), as `ssx3_rider::rivals::Relations` keeps a
     /// bank's.
     pub fn rivalries(&self) -> [[Rivalry; 10]; 10] {
         std::array::from_fn(|c| {
@@ -770,7 +770,7 @@ impl Profile {
     /// types 1–3 or kind 6; level 6 by the score ÷ 100). Then `+0xE34`, the
     /// best combo again. `time` and `score` −1 for none
     /// (`score_update_bests_wc`'s call).
-    pub fn update_bests(&mut self, c: usize, s: &ssx3_ride::trick::RunStats, at: BestsAt, score: i32, time: i32) {
+    pub fn update_bests(&mut self, c: usize, s: &ssx3_rider::trick::RunStats, at: BestsAt, score: i32, time: i32) {
         let event = if at.event == 0x16 { 0 } else { at.event };
         let r = &mut self.bank[RECORD * c..RECORD * (c + 1)];
         let round = |v: f32| (v + 0.5) as i32;
@@ -1185,7 +1185,7 @@ mod tests {
     #[test]
     fn career_bests() {
         let mut p = Profile::new_career("A", &tables());
-        let s = ssx3_ride::trick::RunStats { knockdowns: 6, uber_tricks: 2, best_combo: 12, longest_rail: 12_499.5, longest_air: 7.4, ..Default::default() };
+        let s = ssx3_rider::trick::RunStats { knockdowns: 6, uber_tricks: 2, best_combo: 12, longest_rail: 12_499.5, longest_air: 7.4, ..Default::default() };
         let race = BestsAt { event: 3, event_type: 0, kind: 0 };
         p.update_bests(1, &s, race, -1, 200);
         p.update_bests(1, &s, race, -1, 210);
@@ -1201,7 +1201,7 @@ mod tests {
         // air 7 s level 1.
         assert_eq!(p.best_levels(1), [2, 0, 1, 2, 0, 0, 0, 1]);
         // Free ride (type 12): only the time and score; a trick score.
-        let more = ssx3_ride::trick::RunStats { knockdowns: 9, ..s };
+        let more = ssx3_rider::trick::RunStats { knockdowns: 9, ..s };
         p.update_bests(1, &more, BestsAt { event: 0x16, event_type: 12, kind: 4 }, 6000, -1);
         assert_eq!(p.career_bests(1)[0].0, 6);
         p.update_bests(1, &more, BestsAt { event: 5, event_type: 1, kind: 1 }, 6000, -1);

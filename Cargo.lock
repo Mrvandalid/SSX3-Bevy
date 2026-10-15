@@ -5030,7 +5030,8 @@ dependencies = [
  "ssx3-fx",
  "ssx3-hud",
  "ssx3-mods",
- "ssx3-ride",
+ "ssx3-race",
+ "ssx3-rider",
  "ssx3-save",
  "ssx3-script",
  "toml",
@@ -5050,7 +5051,7 @@ dependencies = [
  "bcdec_rs",
  "png",
  "ssx3-formats",
- "ssx3-ride",
+ "ssx3-rider",
  "toml",
 ]
 
@@ -5059,14 +5060,25 @@ name = "ssx3-probe"
 version = "0.1.0"
 
 [[package]]
-name = "ssx3-ride"
+name = "ssx3-race"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "ssx3-formats",
+ "ssx3-fx",
+ "ssx3-rider",
+ "ssx3-script",
+ "toml",
+]
+
+[[package]]
+name = "ssx3-rider"
 version = "0.1.0"
 dependencies = [
  "glam",
  "ssx3-formats",
  "ssx3-fx",
  "ssx3-script",
- "toml",
 ]
 
 [[package]]
@@ -5076,7 +5088,8 @@ dependencies = [
  "glam",
  "ssx3-formats",
  "ssx3-hud",
- "ssx3-ride",
+ "ssx3-race",
+ "ssx3-rider",
 ]
 
 [[package]]

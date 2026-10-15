@@ -189,12 +189,12 @@ fn record_bones(
 }
 
 /// A racer's model as its tick posed it (`rider_pose`, before the effects'
-/// phase 11: `ssx3_ride::pose::Bones`), in game space: each skeleton bone's
+/// phase 11: `ssx3_rider::pose::Bones`), in game space: each skeleton bone's
 /// matrix and `board_childg`'s, their axes × the model's size (as the
 /// game's bone tables keep them), their places in the world.
 #[derive(Clone, Copy)]
 pub(crate) struct TickPose {
-    pub(crate) bones: [ssx3_fx::spray::Bone; ssx3_ride::pose::BONES],
+    pub(crate) bones: [ssx3_fx::spray::Bone; ssx3_rider::pose::BONES],
     pub(crate) board: ssx3_fx::spray::Bone,
 }
 
@@ -304,7 +304,7 @@ fn step_press_holds(ride: Option<Res<crate::ride::Ride>>, mut holds: ResMut<Pres
         *h = match &racer.tricks.press {
             Some(p) => p.hold.value,
             None if ride.last.reset.contains(&k) || ride.last.placed.contains(&k) => 0.0,
-            None => ssx3_ride::lean::approach(*h, 0.0, 1.0 / 60.0),
+            None => ssx3_rider::lean::approach(*h, 0.0, 1.0 / 60.0),
         };
     }
 }
@@ -313,7 +313,7 @@ fn step_press_holds(ride: Option<Res<crate::ride::Ride>>, mut holds: ResMut<Pres
 /// its ground colour (phase 9, `crate::fx::trail`), its air ribbon
 /// (`fx_air_streamer_step`) and its boost ribbons (`fx_boost_streamer_step`).
 pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<Res<crate::fx::trail::Trails>>, holds: Res<PressHolds>, mut ribbons: ResMut<Ribbons>, mut seen: Local<Vec<u32>>) {
-    use ssx3_ride::camera::Mode;
+    use ssx3_race::camera::Mode;
     let Some(ride) = ride else { return };
     let racers = &ride.race.racers;
     let ribbons = &mut *ribbons;

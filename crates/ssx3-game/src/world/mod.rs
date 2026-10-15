@@ -89,7 +89,7 @@ struct Parsed {
     stream: Option<crate::world::stream::WorldStream>,
     /// A race's collision (`collide::from_world`), built on the parse's
     /// thread rather than in the ride's stage.
-    collision: Option<ssx3_ride::collide::CollisionWorld>,
+    collision: Option<ssx3_rider::collide::CollisionWorld>,
 }
 
 /// Reads and parses the world (`bam.ssb`) and its stream index.
@@ -115,11 +115,11 @@ fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, play
             Some(s) => {
                 let (loaded, active) = s.locations();
                 let started = std::time::Instant::now();
-                let world = ssx3_ride::collide::from_world_streamed(&w, &names, &loaded, &active);
+                let world = ssx3_rider::collide::from_world_streamed(&w, &names, &loaded, &active);
                 info!("collision: every location's built in {:.0} ms", started.elapsed().as_secs_f64() * 1e3);
                 world
             }
-            None => ssx3_ride::collide::from_world(&w, &names),
+            None => ssx3_rider::collide::from_world(&w, &names),
         })
     });
     Ok(Parsed { w, stream, collision })
@@ -149,7 +149,7 @@ struct Staged {
     default_set: usize,
     vertices: usize,
     racers: Vec<String>,
-    collision: Option<ssx3_ride::collide::CollisionWorld>,
+    collision: Option<ssx3_rider::collide::CollisionWorld>,
     riding: Option<Vec<(Vec3, Vec3)>>,
     trace: bool,
     from: Vec3,
@@ -380,7 +380,7 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     let event = setup.event();
     let (modes, collected) = match event {
         Some((event, kind, ty)) if setup.location.is_some() && setup.mode() == 0 => {
-            let you = setup.rider.as_deref().map(crate::rider::base_of).and_then(ssx3_ride::board::character).unwrap_or(4);
+            let you = setup.rider.as_deref().map(crate::rider::base_of).and_then(ssx3_rider::board::character).unwrap_or(4);
             ([i32::from(kind), 0, i32::from(ty)], l.career.collected(you, i32::from(event)))
         }
         _ if setup.location.is_some() => ([0, 1, 0], Default::default()),
@@ -440,7 +440,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     // (`gamemodule_load`'s `race_rng_seed`), which a trick event's set-up
     // draws on (`crate::ride::trick_event`).
     let mut game_rand = setup.rand.unwrap_or_default();
-    let mut race_rng = ssx3_ride::rand::Rand::seeded(game_rand.draw());
+    let mut race_rng = ssx3_rider::rand::Rand::seeded(game_rand.draw());
     let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(args, setup, &you, race_rng, career));
     // World Circuit's race: handler 1, its riders seated from the race's
     // generator (`crate::ride::race_event`).
@@ -449,7 +449,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     // player alone; the rival points challenge, the rival beside.
     let challenge = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::challenge::challenge_event(args, setup, &you, career));
     // Free ride (handler 2, `0x23B048`): the player alone (`+0x10` 0).
-    let free_ride = setup.event().is_some_and(|e| e.1 == ssx3_ride::event::kind::FREE_RIDE);
+    let free_ride = setup.event().is_some_and(|e| e.1 == ssx3_race::event::kind::FREE_RIDE);
     // Quick Play's race: handler 1's seats (`crate::ride::quick_play_riders`).
     let quick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::quick_play_riders(setup, &you, &mut race_rng));
     let names: Vec<String> = match &trace {
@@ -1209,7 +1209,7 @@ impl ModelSpawn {
         // collectables, goes) and the saved game's collectables.
         // Native 99 tests the race's rules (`options`, `0x5302D0`).
         let keep = |l: u8| scripted.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false));
-        let scripts = ssx3_ride::scripted::Scripts::new_with_show(w, keep, modes, options, collected, show);
+        let scripts = ssx3_race::scripted::Scripts::new_with_show(w, keep, modes, options, collected, show);
         // The quads a flag can wave (one object, one mesh of four corners), in
         // model space, with their UVs.
         let quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])> = w
@@ -1365,7 +1365,7 @@ pub(crate) struct ScriptCopy {
 #[derive(Resource)]
 pub struct WorldScripts {
     /// Kept in step with the race's collision while riding (`crate::ride`).
-    pub scripts: ssx3_ride::scripted::Scripts,
+    pub scripts: ssx3_race::scripted::Scripts,
     /// Each instance's rest pose, by (location, id), for its copies.
     built: std::collections::HashMap<(u8, u32), ModelPieces>,
     models: std::collections::HashMap<world::model::ObjectId, world::model::Model>,

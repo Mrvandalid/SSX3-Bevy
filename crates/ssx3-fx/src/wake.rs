@@ -16,7 +16,7 @@ const TICK: f32 = 0.016_666_668;
 /// The surface records' words the wake reads (`C+0x438` indexes them):
 /// word 18 the wake's strength (none below 0.05), word 19 its width scale,
 /// word 33 whether it throws spray. From the game's memory in a Snow Jam
-/// race (PAL 1.0; `reference/ram`), as `ssx3_ride::surface::SURFACES`.
+/// race (PAL 1.0; `reference/ram`), as `ssx3_rider::surface::SURFACES`.
 pub const SURFACE: [(f32, f32, bool); 19] = [
     (1.0, 0.5, false),
     (1.0, 0.78, false),

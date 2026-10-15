@@ -1,7 +1,7 @@
 //! The save state a trace is ridden with (`docs/traces.md`, *The save
 //! state*): what the race reads of the career and the set-up, read once as
 //! `trace` attaches (reading only) and written beside the trace as
-//! `<trace>.state.toml`, which `ssx3_ride::save_state` reads back.
+//! `<trace>.state.toml`, which `ssx3_race::save_state` reads back.
 //!
 //! The addresses (`docs/code/backend.md`): NewRace's working set-up
 //! `0x5355C8` and live `0x52FFB0` (0x4C bytes: the event `+0x40`, the kind,
@@ -140,7 +140,7 @@ mod tests {
         r.push((addr, b.to_vec()));
     }
 
-    /// The fixture `ssx3_ride::save_state` reads back: Zoe (4) racing
+    /// The fixture `ssx3_race::save_state` reads back: Zoe (4) racing
     /// Intimidator (event 3) in World Circuit.
     #[test]
     fn writes_the_state() {
@@ -171,9 +171,9 @@ mod tests {
         }
         put(&mut r, BANKS + BANK * 2 + RECORD * 6 + 0xbc1 + 3 * 4, &[3, 4, 21]);
         let text = read(&mut Fake(r), Some(4)).unwrap();
-        let fixture = include_str!("../../ssx3-ride/tests/state_sample.toml");
+        let fixture = include_str!("../../ssx3-race/tests/state_sample.toml");
         if std::env::var_os("STATE_SAMPLE").is_some_and(|v| v == "write") {
-            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/../ssx3-ride/tests/state_sample.toml"), &text).unwrap();
+            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/../ssx3-race/tests/state_sample.toml"), &text).unwrap();
             return;
         }
         assert_eq!(text, fixture.replace("\r\n", "\n"), "the state's text changed; rewrite the fixture with STATE_SAMPLE=write");
