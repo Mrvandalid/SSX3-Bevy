@@ -669,7 +669,7 @@ fn spawn_terrain(
         }
         let with_normals = env.is_some();
         looks.groups.insert((texture_id, lightmap_id, flags, env_id), (texture.clone(), lightmap.clone(), params, env.clone()));
-        let material = materials.add(TerrainMaterial { params, texture, lightmap, env, hidden: hidden.clone(), seams: seams.buffer.clone(), seam_0: None, seam_1: None, seam_2: None, seam_3: None });
+        let material = materials.add(TerrainMaterial { params, texture, lightmap, env, hidden: hidden.clone(), seams: seams.buffer.clone(), seam_0: None, seam_1: None, seam_2: None, seam_3: None, sharp: crate::looks::SHARP_SAMPLER, looks: crate::looks::LOOKS, lightmap_rects: crate::looks::LIGHTMAP_RECTS });
         // One mesh per cell of the group's patches, so that those past the
         // far plane or out of view are culled whole (the game culls each
         // patch against the frustum), and per location and leaf page, which

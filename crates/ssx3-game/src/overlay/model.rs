@@ -799,7 +799,7 @@ mod tests {
         assert_eq!(all, Mod::ALL.into_iter().collect());
         nav.pick = [3, 0, 0];
         let [_, mods, options] = columns(&mut nav);
-        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None), Row::Mod(Mod::HdTextures, None)]);
+        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None), Row::Mod(Mod::HdTextures, None), Row::Mod(Mod::SharpTextures, None), Row::Mod(Mod::SmoothLightmaps, None)]);
         assert_eq!(options, [Row::ModOption(Mod::FineTerrain, 0), Row::ModOption(Mod::FineTerrain, 1)]);
     }
 
@@ -886,6 +886,6 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SmoothMotion]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SmoothMotion, Mod::SharpTextures, Mod::SmoothLightmaps]);
     }
 }

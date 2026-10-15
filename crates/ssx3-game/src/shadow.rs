@@ -104,12 +104,13 @@ fn cast(
     race_epoch: Res<crate::mode::RaceEpoch>,
     mut overlays: Local<crate::mode::Fresh<Overlays>>,
     passes: Res<crate::passes::Passes>,
-    (in_view, split): (Res<crate::in_view::InView>, Res<crate::in_view::SplitDraw>),
+    (in_view, split, args): (Res<crate::in_view::InView>, Res<crate::in_view::SplitDraw>, Res<crate::Args>),
 ) {
     let overlays = overlays.get(&race_epoch);
     let (Some(ride), Some(atlas), Some(terrain), Some(looks), Some(tess), Some(seams)) = (ride, atlas, terrain, looks, tess, seams) else { return };
-    // With the mod on, the overlays' vertices carry their patch for its seam.
-    let blend = seams.on();
+    // With the mod on (or `smooth-lightmaps`, for its tiles), the overlays'
+    // vertices carry their patch for its seam.
+    let blend = seams.on() || crate::mods::on(&args, ssx3_mods::Mod::SmoothLightmaps);
     let arrays = seams.arrays();
     if !passes.on(crate::passes::Pass::Shadows) {
         for (_, (entity, _, _)) in overlays.entities.drain() {
@@ -240,7 +241,7 @@ fn cast(
             None => {
                 let mesh_handle = meshes.add(bevy_mesh);
                 let [seam_0, seam_1, seam_2, seam_3] = arrays.clone();
-                let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone(), seams: seams.buffer.clone(), seam_0, seam_1, seam_2, seam_3 });
+                let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone(), seams: seams.buffer.clone(), seam_0, seam_1, seam_2, seam_3, sharp: crate::looks::SHARP_SAMPLER, looks: crate::looks::LOOKS, lightmap_rects: crate::looks::LIGHTMAP_RECTS });
                 let mut entity = commands.spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(material.clone()), crate::mesh_changes::DynamicMesh));
                 if split.on {
                     entity.insert(crate::views::view_layer(usize::from(key.2)));

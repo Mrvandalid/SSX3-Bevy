@@ -8,6 +8,7 @@
 
 #import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
 #import bevy_pbr::mesh_view_bindings::view
+#import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler}
 #ifdef SKINNED
 #import bevy_pbr::skinning
 #endif
@@ -120,7 +121,14 @@ fn fragment(in: RiderVertexOutput) -> @location(0) vec4<f32> {
     if in.outside > 0.0 {
         discard;
     }
-    let t = round(textureSample(base_texture, base_sampler, in.uv) * 255.0);
+    var t = round(textureSample(base_texture, base_sampler, in.uv) * 255.0);
+    let duv = vec4<f32>(dpdx(in.uv), dpdy(in.uv));
+    if sharp_on() {
+        // The `sharp-textures` mod's seam: anisotropic, with its bias
+        // (looks.wgsl); the hardware's level either way.
+        let g = sharp(duv.xy, duv.zw, vec2<f32>(textureDimensions(base_texture)));
+        t = round(textureSampleGrad(base_texture, sharp_sampler, in.uv, g.dx, g.dy) * 255.0);
+    }
     let c = in.color;
     // HIGHLIGHT2: (T * C) >> 7 + Av per channel, at most 255; the alpha At.
     let rgb = min(floor(t.rgb * c.rgb / 128.0) + c.a, vec3<f32>(255.0));

@@ -6,6 +6,8 @@
 #import bevy_pbr::mesh_view_bindings::view
 #import bevy_pbr::view_transformations::position_world_to_view
 #import ssx3::soft_seams::soft_seams
+#import ssx3::looks::{Grad, bicubic}
+#import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler, lightmap_filter}
 
 // As `gs_terrain_vertex.wgsl` makes it.
 struct TerrainVertexOutput {
@@ -38,6 +40,10 @@ struct TerrainParams {
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var lightmap_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var env_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var env_sampler: sampler;
+// The `smooth-lightmaps` mod's tiles: each patch's lightmap rectangle (x, y,
+// w, h in UV units, f32 bits) by its index (`looks.rs`; 4 bytes with the mod
+// never on).
+@group(#{MATERIAL_BIND_GROUP}) @binding(18) var<storage, read> lightmap_rects: array<u32>;
 
 // An angle of the environment matrix (`bezier_man_flush` `0x38AEC0`): a
 // coordinate of the camera times [gp+0x1368] (-0.0005 rad per cm), kept to
@@ -66,21 +72,57 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
     // The level by the depth (cm), the half texel the coarser of the two
     // blended.
     let depth = -position_world_to_view(in.world_position.xyz).z * 100.0;
-    let lod = gs_lod(depth, textureNumLevels(base_texture), params.lod.x + params.lod.z);
+    // The coordinates' screen-space rates, for the `sharp-textures` mod.
+    let duv = vec4<f32>(dpdx(in.uv), dpdy(in.uv));
+    let db = vec4<f32>(dpdx(in.uv_b), dpdy(in.uv_b));
+    let dn = mat2x3<f32>(dpdx(in.world_normal), dpdy(in.world_normal));
+    let sharpened = sharp_on();
+    var lod = gs_lod(depth, textureNumLevels(base_texture), params.lod.x + params.lod.z);
+    var g: Grad;
+    if sharpened {
+        // The mod's seam: the level from the rates (looks.wgsl).
+        g = sharp(duv.xy, duv.zw, vec2<f32>(textureDimensions(base_texture)));
+        lod = clamp(g.lod, 0.0, f32(textureNumLevels(base_texture) - 1u));
+    }
     let size = vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     let half = 0.5 / size;
     let clamped = clamp(in.uv, half, 1.0 - half);
     let uv = select(in.uv, clamped, params.clamp.xy != vec2<u32>(0u));
-    var t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+    var t: vec4<f32>;
+    if sharpened {
+        t = round(textureSampleGrad(base_texture, sharp_sampler, uv, g.dx, g.dy) * 255.0);
+    } else {
+        t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+    }
 #ifdef PATCH_INDEX
     // The `soft-seams` mod's seam: the neighbours' textures faded in
     // near the patch's edges (`soft_seams.wgsl`; t as it is with the
     // mod off).
-    t = soft_seams(in.patch_id, t, in.uv, in.uv_b, depth);
+    t = soft_seams(in.patch_id, t, in.uv, in.uv_b, depth, duv, db);
 #endif
     // CLAMP_2: the lightmap is clamped both ways.
     let lm_half = 0.5 / vec2<f32>(textureDimensions(lightmap));
-    let l = round(textureSample(lightmap, lightmap_sampler, clamp(in.uv_b, lm_half, 1.0 - lm_half)) * 255.0);
+    var lm = textureSample(lightmap, lightmap_sampler, clamp(in.uv_b, lm_half, 1.0 - lm_half));
+    if lightmap_filter() != 0u {
+        // The `smooth-lightmaps` mod's seam: bicubic within the patch's
+        // tile (looks.wgsl).
+        var lo = vec2<i32>(0);
+        var hi = vec2<i32>(textureDimensions(lightmap)) - 1;
+#ifdef PATCH_INDEX
+        let at = 4u * in.patch_id;
+        if at + 3u < arrayLength(&lightmap_rects) {
+            let s = vec2<f32>(textureDimensions(lightmap));
+            let r0 = vec2<f32>(bitcast<f32>(lightmap_rects[at]), bitcast<f32>(lightmap_rects[at + 1u])) * s;
+            let r1 = r0 + vec2<f32>(bitcast<f32>(lightmap_rects[at + 2u]), bitcast<f32>(lightmap_rects[at + 3u])) * s;
+            // The rectangle's texels and the gutter around it, which the
+            // GS's bilinear reads at its edge.
+            lo = max(lo, vec2<i32>(round(r0)) - 1);
+            hi = min(hi, vec2<i32>(round(r1)));
+        }
+#endif
+        lm = bicubic(lightmap, in.uv_b, lo, hi, lightmap_filter() == 2u);
+    }
+    let l = round(lm * 255.0);
     // Pass 1: MODULATE by 0x80 (t * 0x80 >> 7 = t), written as is.
     // Pass 2: ((Cd - Cs) * As >> 7), clamped to 0..255 (COLCLAMP 1); the
     // frame's alpha stays pass 1's, the texture's (context 2's FRAME masks
@@ -104,9 +146,26 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
         let qy = n.y * sin(a) - mz * cos(a);
         let env_uv = vec2<f32>(qx * 0.5 + 0.5, qy * -0.5 + 0.5);
         // CLAMP_2 both ways; MODULATE by 0x80.
-        let env_lod = gs_lod(depth, textureNumLevels(env_texture), params.lod.y + params.lod.w);
+        var env_lod = gs_lod(depth, textureNumLevels(env_texture), params.lod.y + params.lod.w);
+        var eg: Grad;
+        if sharpened {
+            // The map's rates: linear in the normal's, as the map is in it.
+            let dx = vec2<f32>(dn[0].x, dn[1].x);
+            let dy = vec2<f32>(dn[0].y, dn[1].y);
+            let dz = vec2<f32>(dn[0].z, dn[1].z);
+            let dqx = dx * sin(b) + dy * cos(b);
+            let dmz = dy * sin(b) - dx * cos(b);
+            let dqy = -dz * sin(a) - dmz * cos(a);
+            eg = sharp(vec2<f32>(dqx.x, dqy.x) * vec2<f32>(0.5, -0.5), vec2<f32>(dqx.y, dqy.y) * vec2<f32>(0.5, -0.5), vec2<f32>(textureDimensions(env_texture)));
+            env_lod = clamp(eg.lod, 0.0, f32(textureNumLevels(env_texture) - 1u));
+        }
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
-        let e = round(textureSampleLevel(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
+        var e: vec4<f32>;
+        if sharpened {
+            e = round(textureSampleGrad(env_texture, sharp_sampler, clamp(env_uv, env_half, 1.0 - env_half), eg.dx, eg.dy) * 255.0);
+        } else {
+            e = round(textureSampleLevel(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
+        }
         // ALPHA_2 mode 17: Cs * Ad >> 7 + Cd (flag 0x40), or mode 2: Cs + Cd.
         // Ad is the texture's alpha, which the first pass wrote: context 2's
         // FRAME masks the alpha (FBMSK 0xFF000000), so the lightmap pass

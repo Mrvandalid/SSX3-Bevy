@@ -6,6 +6,10 @@
 
 #import bevy_pbr::{mesh_functions, view_transformations::{position_world_to_clip, position_world_to_view}}
 #import bevy_pbr::mesh_view_bindings::{view, view_transmission_texture}
+#import ssx3::looks::Grad
+#ifndef SKY
+#import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler}
+#endif
 
 struct ModelParams {
     uv_offset: vec2<f32>,
@@ -188,11 +192,37 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     var uv = in.uv + uv_offset();
+    // The coordinates' screen-space rates, for the `sharp-textures` mod (the
+    // offset is the same over the mesh).
+    let duv = vec4<f32>(dpdx(in.uv), dpdy(in.uv));
+    let denv = vec4<f32>(dpdx(in.env_uv), dpdy(in.env_uv));
+#ifdef SKY
+    let sharpened = false;
+#else
+    let sharpened = sharp_on();
+#endif
     // CLAMP_1: a clamped axis keeps its taps inside the texture.
-    let lod = gs_lod(in.depth, textureNumLevels(base_texture), params.lod.x + params.lod.z);
+    var lod = gs_lod(in.depth, textureNumLevels(base_texture), params.lod.x + params.lod.z);
+    var g: Grad;
+#ifndef SKY
+    if sharpened {
+        // The mod's seam: the level from the rates (looks.wgsl).
+        g = sharp(duv.xy, duv.zw, vec2<f32>(textureDimensions(base_texture)));
+        lod = clamp(g.lod, 0.0, f32(textureNumLevels(base_texture) - 1u));
+    }
+#endif
     let half = 0.5 / vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     uv = select(uv, clamp(uv, half, 1.0 - half), params.clamp.xy != vec2<u32>(0u));
-    let t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+    var t: vec4<f32>;
+#ifndef SKY
+    if sharpened {
+        t = round(textureSampleGrad(base_texture, sharp_sampler, uv, g.dx, g.dy) * 255.0);
+    } else {
+        t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+    }
+#else
+    t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+#endif
     let c = in.color;
     // MODULATE: (T * C) >> 7 per channel, at most 255.
     let rgb = min(floor(t.rgb * c.rgb / 128.0), vec3<f32>(255.0));
@@ -208,9 +238,19 @@ fn fragment(in: ModelVertexOutput) -> @location(0) vec4<f32> {
 #ifndef SKY
     if params.env.x != 0u && params.off.y == 0u {
         // CLAMP_2 both ways; the level by the depth, as the first's.
-        let env_lod = gs_lod(in.depth, textureNumLevels(env_texture), params.lod.y + params.lod.w);
+        var env_lod = gs_lod(in.depth, textureNumLevels(env_texture), params.lod.y + params.lod.w);
+        var eg: Grad;
+        if sharpened {
+            eg = sharp(denv.xy, denv.zw, vec2<f32>(textureDimensions(env_texture)));
+            env_lod = clamp(eg.lod, 0.0, f32(textureNumLevels(env_texture) - 1u));
+        }
         let env_half = 0.5 / vec2<f32>(textureDimensions(env_texture, u32(ceil(env_lod))));
-        let s = round(textureSampleLevel(env_texture, env_sampler, clamp(in.env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
+        var s: vec4<f32>;
+        if sharpened {
+            s = round(textureSampleGrad(env_texture, sharp_sampler, clamp(in.env_uv, env_half, 1.0 - env_half), eg.dx, eg.dy) * 255.0);
+        } else {
+            s = round(textureSampleLevel(env_texture, env_sampler, clamp(in.env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
+        }
         e = min(floor(s.rgb * c.rgb / 128.0), vec3<f32>(255.0));
         ea = min(floor(s.a * c.a / 128.0), 255.0);
         if params.env.x == 2u {

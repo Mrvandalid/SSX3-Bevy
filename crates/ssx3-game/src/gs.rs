@@ -26,6 +26,7 @@ pub struct GsPlugin;
 impl Plugin for GsPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "soft_seams.wgsl");
+        app.add_plugins(crate::looks::LooksPlugin);
         embedded_asset!(app, "gs_terrain.wgsl");
         embedded_asset!(app, "gs_terrain_vertex.wgsl");
         embedded_asset!(app, "gs_model.wgsl");
@@ -318,6 +319,18 @@ pub struct TerrainMaterial {
     pub seam_2: Option<Handle<Image>>,
     #[texture(13, dimension = "2d_array")]
     pub seam_3: Option<Handle<Image>>,
+    /// The presentation mods' sampler and table (`crate::looks`), the same
+    /// for every material: with the mods off the shader reads only the
+    /// table's zeros. The sampler's image is never read.
+    #[texture(15, visibility(fragment))]
+    #[sampler(16, visibility(fragment))]
+    pub sharp: Handle<Image>,
+    #[storage(17, read_only, visibility(fragment))]
+    pub looks: Handle<ShaderBuffer>,
+    /// The `smooth-lightmaps` mod's patches' lightmap rectangles
+    /// (`crate::looks`).
+    #[storage(18, read_only, visibility(fragment))]
+    pub lightmap_rects: Handle<ShaderBuffer>,
 }
 
 /// Each terrain vertex's patch, its index among the world's patches, for
@@ -445,6 +458,18 @@ pub struct TerrainShadowMaterial {
     pub seam_2: Option<Handle<Image>>,
     #[texture(13, dimension = "2d_array")]
     pub seam_3: Option<Handle<Image>>,
+    /// The presentation mods' sampler and table (`crate::looks`), the same
+    /// for every material: with the mods off the shader reads only the
+    /// table's zeros. The sampler's image is never read.
+    #[texture(15, visibility(fragment))]
+    #[sampler(16, visibility(fragment))]
+    pub sharp: Handle<Image>,
+    #[storage(17, read_only, visibility(fragment))]
+    pub looks: Handle<ShaderBuffer>,
+    /// The `smooth-lightmaps` mod's patches' lightmap rectangles
+    /// (`crate::looks`).
+    #[storage(18, read_only, visibility(fragment))]
+    pub lightmap_rects: Handle<ShaderBuffer>,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
@@ -581,6 +606,14 @@ pub struct ModelMaterial {
     /// Where its slot's values are (`crate::dynamic`).
     #[storage(9, read_only, visibility(vertex, fragment))]
     pub slots: Handle<ShaderBuffer>,
+    /// The presentation mods' sampler and table (`crate::looks`), the same
+    /// for every material: with the mods off the shader reads only the
+    /// table's zeros. The sampler's image is never read.
+    #[texture(15, visibility(fragment))]
+    #[sampler(16, visibility(fragment))]
+    pub sharp: Handle<Image>,
+    #[storage(17, read_only, visibility(fragment))]
+    pub looks: Handle<ShaderBuffer>,
 }
 
 /// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
@@ -739,6 +772,8 @@ impl ModelMaterial {
             tested: state.tested,
             late: false,
             slots: crate::dynamic::MODEL_SLOTS,
+            sharp: crate::looks::SHARP_SAMPLER,
+            looks: crate::looks::LOOKS,
         }
     }
 
@@ -1029,6 +1064,14 @@ pub struct RiderMaterial {
     /// Where its slot's values are (`crate::dynamic`).
     #[storage(3, read_only, visibility(vertex))]
     pub slots: Handle<ShaderBuffer>,
+    /// The presentation mods' sampler and table (`crate::looks`), the same
+    /// for every material: with the mods off the shader reads only the
+    /// table's zeros. The sampler's image is never read.
+    #[texture(15, visibility(fragment))]
+    #[sampler(16, visibility(fragment))]
+    pub sharp: Handle<Image>,
+    #[storage(17, read_only, visibility(fragment))]
+    pub looks: Handle<ShaderBuffer>,
 }
 
 /// What specialises a rider part's pipeline.
@@ -1065,7 +1108,7 @@ impl RiderMaterial {
         let slot = slot.to_ascii_lowercase();
         let blend = slot.starts_with("alph") || slot.starts_with("ea");
         let params = RiderParams { aref: if blend { 92.0 } else { -1.0 }, blend: u32::from(blend), slot: 0, light: [Vec4::ZERO; 10] };
-        RiderMaterial { params, texture, blend, failing: false, additive: false, slots: crate::dynamic::RIDER_SLOTS }
+        RiderMaterial { params, texture, blend, failing: false, additive: false, slots: crate::dynamic::RIDER_SLOTS, sharp: crate::looks::SHARP_SAMPLER, looks: crate::looks::LOOKS }
     }
 
     /// `model_draw`'s argument for the part (`0x310368`: the third for the

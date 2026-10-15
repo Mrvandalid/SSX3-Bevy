@@ -257,9 +257,10 @@ struct Layer7Pipeline {
 }
 
 fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), depth));
+    // The texture, its sampler, the scene's depth, and `sharp-textures`' sampler (`crate::looks`).
+    let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), depth, sampler(SamplerBindingType::Filtering)));
     commands.insert_resource(Layer7Pipeline {
-        view_layout: BindGroupLayoutDescriptor::new("layer7_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(64).unwrap())))),
+        view_layout: BindGroupLayoutDescriptor::new("layer7_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX_FRAGMENT, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(80).unwrap())))),
         texture_layout: BindGroupLayoutDescriptor::new("layer7_texture_layout", &textures(texture_depth_2d())),
         texture_layout_msaa: BindGroupLayoutDescriptor::new("layer7_texture_layout_msaa", &textures(texture_depth_2d_multisampled())),
         shader: load_embedded_asset!(asset_server.as_ref(), "gs_layer7.wgsl"),
@@ -339,7 +340,7 @@ type Layer7View = (&'static ExtractedView, &'static ViewTarget, &'static ViewDep
 /// rank; or the others ([`MID`]), after the light points and before the
 /// snow's and the strips' key-0 records.
 #[allow(clippy::too_many_arguments)]
-fn layer7_pass<const BAND: u8>(view: ViewQuery<Layer7View>, layer7: Res<ExtractedLayer7>, layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
+fn layer7_pass<const BAND: u8>(view: ViewQuery<Layer7View>, (layer7, looks): (Res<ExtractedLayer7>, Res<crate::looks::Looks>), layer7_pipeline: Res<Layer7Pipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if layer7.vertices.is_empty() {
         return;
     }
@@ -366,13 +367,22 @@ fn layer7_pass<const BAND: u8>(view: ViewQuery<Layer7View>, layer7: Res<Extracte
     let Some(pipeline) = pipeline_cache.get_render_pipeline(id.0) else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
-    let view_buffer = kept.write(&device, &queue, at, "layer7_view", BufferUsages::UNIFORM, &bytes(&clip_from_world.to_cols_array()), true);
+    // The clip matrix, then `sharp-textures`' (on, anisotropy, bias).
+    let mut view_floats = clip_from_world.to_cols_array().to_vec();
+    view_floats.extend(looks.sharp());
+    view_floats.push(0.0);
+    let view_buffer = kept.write(&device, &queue, at, "layer7_view", BufferUsages::UNIFORM, &bytes(&view_floats), true);
     let vertices = kept.write(&device, &queue, at, "layer7_vertices", BufferUsages::VERTEX, &bytes(layer7.vertices.as_flattened()), false);
     let view_group = kept.group(at, "layer7_view", &view_buffer, || device.create_bind_group(Some("layer7_view"), &pipeline_cache.get_bind_group_layout(&layer7_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
     let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &layer7_pipeline.texture_layout_msaa } else { &layer7_pipeline.texture_layout });
     let groups: Vec<_> = runs
         .iter()
-        .filter_map(|(image, range)| images.get(*image).map(|t| (device.create_bind_group(Some("layer7_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
+        .filter_map(|(image, range)| {
+            images.get(*image).map(|t| {
+                let sharp = images.get(crate::looks::SHARP_SAMPLER.id()).map_or(&t.sampler, |s| &s.sampler);
+                (device.create_bind_group(Some("layer7_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view(), sharp))), range.clone())
+            })
+        })
         .collect();
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("layer7_models"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
     crate::views::set_viewport(&mut pass, camera);

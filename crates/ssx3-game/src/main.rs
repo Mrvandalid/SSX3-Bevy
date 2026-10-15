@@ -109,6 +109,7 @@ mod instance_light;
 mod lens;
 mod library;
 mod lightning;
+mod looks;
 mod loadscreen;
 mod mesh_changes;
 mod movie;

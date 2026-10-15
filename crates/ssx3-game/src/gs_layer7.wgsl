@@ -5,8 +5,13 @@
 // and added: Cs * As + Cd (ALPHA_1 mode 7). A triangle with a vertex past
 // the far plane isn't drawn (the kind-3 program's clip test).
 
+#import ssx3::looks::{Grad, sharp_grad}
+
 struct View {
     clip_from_world: mat4x4<f32>,
+    // The `sharp-textures` mod (`looks.rs`): x 1 when on, y its anisotropy,
+    // z its bias; zeros with it off.
+    looks: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -17,6 +22,8 @@ struct View {
 #else
 @group(1) @binding(2) var depth_texture: texture_depth_2d;
 #endif
+// The mod's anisotropic sampler (`looks.rs`, `SHARP_SAMPLER`).
+@group(1) @binding(3) var sharp_sampler: sampler;
 
 struct Vertex {
     @location(0) position: vec3<f32>,
@@ -60,15 +67,30 @@ fn gs_lod(depth: f32, levels: u32, k: f32) -> f32 {
 
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
+    // The coordinates' screen-space rates, for the `sharp-textures` mod.
+    let duv = vec4<f32>(dpdx(in.uv), dpdy(in.uv));
     let scene = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
     // GEQUAL in the GS's Z (larger nearer), as Bevy's reversed depth.
     if (in.position.z < scene || in.past_far > 0.0) {
         discard;
     }
-    let lod = gs_lod(in.depth, textureNumLevels(base_texture), in.k);
+    var lod = gs_lod(in.depth, textureNumLevels(base_texture), in.k);
+    var g: Grad;
+    let sharpened = view.looks.x != 0.0;
+    if sharpened {
+        // The `sharp-textures` mod's seam: the level from the coordinates'
+        // screen-space rates (looks.wgsl).
+        g = sharp_grad(duv.xy, duv.zw, vec2<f32>(textureDimensions(base_texture)), view.looks.y, view.looks.z);
+        lod = clamp(g.lod, 0.0, f32(textureNumLevels(base_texture) - 1u));
+    }
     let half = 0.5 / vec2<f32>(textureDimensions(base_texture, u32(ceil(lod))));
     let uv = select(in.uv, clamp(in.uv, half, 1.0 - half), in.clamp != vec2<f32>(0.0));
-    let t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+    var t: vec4<f32>;
+    if sharpened {
+        t = round(textureSampleGrad(base_texture, sharp_sampler, uv, g.dx, g.dy) * 255.0);
+    } else {
+        t = round(textureSampleLevel(base_texture, base_sampler, uv, lod) * 255.0);
+    }
     let rgb = min(floor(t.rgb * in.rgba.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * in.rgba.a / 128.0), 255.0);
     // Cs * As (As 128 for 1.0, up to 255), added to the frame.

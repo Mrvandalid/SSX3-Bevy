@@ -6,6 +6,9 @@
 
 #define_import_path ssx3::soft_seams
 
+#import ssx3::looks::{Grad, sharp_hold}
+#import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler}
+
 // The table (`ssx3_mods::soft_seams::table`): words 0..4 on, the width's
 // bits, where the layers start, and 1 when the neighbours are sampled with
 // their own mappings carried over; then 73 words a patch (its lightmap
@@ -47,16 +50,57 @@ fn seam_uv(r: u32, k: u32, uv: vec2<f32>, pu: f32, pv: f32) -> vec2<f32> {
     return mix(mix(c00, c10, pu), mix(c01, c11, pu), pv);
 }
 
+// The `sharp-textures` mod's rates of neighbour slot `k`'s coordinates, a
+// pixel across (xy) and down (zw): the patch's own `duv` without a carried
+// mapping, else the carried bilinear's, through (pu, pv), whose rates are
+// the lightmap coordinates' `db` over the rectangle `rect`.
+fn seam_rates(r: u32, k: u32, duv: vec4<f32>, db: vec4<f32>, rect: vec4<f32>, pu: f32, pv: f32) -> vec4<f32> {
+    if seams[3] == 0u {
+        return duv;
+    }
+    let m = r + 8u + 8u * k;
+    let c00 = vec2<f32>(bitcast<f32>(seams[m]), bitcast<f32>(seams[m + 1u]));
+    let c10 = vec2<f32>(bitcast<f32>(seams[m + 2u]), bitcast<f32>(seams[m + 3u]));
+    let c01 = vec2<f32>(bitcast<f32>(seams[m + 4u]), bitcast<f32>(seams[m + 5u]));
+    let c11 = vec2<f32>(bitcast<f32>(seams[m + 6u]), bitcast<f32>(seams[m + 7u]));
+    let along_u = mix(c10 - c00, c11 - c01, pv);
+    let along_v = mix(c01, c11, pu) - mix(c00, c10, pu);
+    // `Patch::lightmap_uv`: pu from the coordinates' y over h, pv from x over w.
+    let dpu = vec2<f32>(db.y, db.w) / rect.w;
+    let dpv = vec2<f32>(db.x, db.z) / rect.z;
+    return vec4<f32>(along_u * dpu.x + along_v * dpv.x, along_u * dpu.y + along_v * dpv.y);
+}
+
 // Layer `id`'s texel at `uv`, at the GS's level for `depth` cm from its own
 // K and levels (as `gs_lod`), on the GS's 0..255 integers.
-fn seam_texel(id: u32, uv: vec2<f32>, depth: f32) -> vec4<f32> {
+//
+// With the `sharp-textures` mod, at the level and anisotropy the rates `d`
+// give (`looks.wgsl`), held to the layer's own levels.
+fn seam_texel(id: u32, uv: vec2<f32>, depth: f32, d: vec4<f32>) -> vec4<f32> {
     let at = seams[2] + 2u * id;
     let k = bitcast<f32>(seams[at]);
     let info = seams[at + 1u];
     let levels = (info >> 4u) & 15u;
     let layer = (info >> 8u) & 0xFFFFu;
-    let lod = clamp(log2(max(depth, 1.0)) + k, 0.0, f32(levels - 1u));
     var t: vec4<f32>;
+    if sharp_on() {
+        var size: vec2<u32>;
+        switch info & 15u {
+            case 0u: { size = textureDimensions(seam_array_0); }
+            case 1u: { size = textureDimensions(seam_array_1); }
+            case 2u: { size = textureDimensions(seam_array_2); }
+            default: { size = textureDimensions(seam_array_3); }
+        }
+        let g = sharp_hold(sharp(d.xy, d.zw, vec2<f32>(size)), levels);
+        switch info & 15u {
+            case 0u: { t = textureSampleGrad(seam_array_0, sharp_sampler, uv, layer, g.dx, g.dy); }
+            case 1u: { t = textureSampleGrad(seam_array_1, sharp_sampler, uv, layer, g.dx, g.dy); }
+            case 2u: { t = textureSampleGrad(seam_array_2, sharp_sampler, uv, layer, g.dx, g.dy); }
+            default: { t = textureSampleGrad(seam_array_3, sharp_sampler, uv, layer, g.dx, g.dy); }
+        }
+        return round(t * 255.0);
+    }
+    let lod = clamp(log2(max(depth, 1.0)) + k, 0.0, f32(levels - 1u));
     switch info & 15u {
         case 0u: { t = textureSampleLevel(seam_array_0, seam_sampler, uv, layer, lod); }
         case 1u: { t = textureSampleLevel(seam_array_1, seam_sampler, uv, layer, lod); }
@@ -78,10 +122,10 @@ fn seam_limit(id: u32) -> u32 {
 }
 
 // The texel `t` (0..255) of patch `patch_id` at texture coordinates `uv` and
-// lightmap coordinates `uv_b`, `depth` cm away, faded toward its
+// lightmap coordinates `uv_b` (their rates a pixel `duv`, `db`), `depth` cm away, faded toward its
 // neighbours' (`ssx3_mods::soft_seams`, *The weights*): the colour rounded
 // to the GS's integers, the alpha the patch's own.
-fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth: f32) -> vec4<f32> {
+fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth: f32, duv: vec4<f32>, db: vec4<f32>) -> vec4<f32> {
     if seams[0] == 0u {
         return t;
     }
@@ -113,13 +157,13 @@ fn soft_seams(patch_id: u32, t: vec4<f32>, uv: vec2<f32>, uv_b: vec2<f32>, depth
     var tv = t;
     var td = t;
     if fu > 0.0 && nu != NONE {
-        tu = seam_texel(nu, seam_uv(r, su, uv, pu, pv), depth);
+        tu = seam_texel(nu, seam_uv(r, su, uv, pu, pv), depth, seam_rates(r, su, duv, db, rect, pu, pv));
     }
     if fv > 0.0 && nv != NONE {
-        tv = seam_texel(nv, seam_uv(r, sv, uv, pu, pv), depth);
+        tv = seam_texel(nv, seam_uv(r, sv, uv, pu, pv), depth, seam_rates(r, sv, duv, db, rect, pu, pv));
     }
     if fu > 0.0 && fv > 0.0 && nd != NONE {
-        td = seam_texel(nd, seam_uv(r, sd, uv, pu, pv), depth);
+        td = seam_texel(nd, seam_uv(r, sd, uv, pu, pv), depth, seam_rates(r, sd, duv, db, rect, pu, pv));
     }
     // A masked neighbour's coloured texel gives its weight to the patch's
     // own (a marked texture's marks never fade in).
