@@ -1075,10 +1075,15 @@ impl Board {
         self.anim.flourish = self.anim.flourish.map(|(id, s)| (id, crate::fpu::add(s, step))).filter(|&(_, s)| riding && s < FLOURISH_TIME);
         // On rails, stalled and waiting at the gate the frame's
         // up is the normal; tumbling in the air the air's normal is the
-        // frame, on the ground the frame turns toward the ground's
-        // (`phys_tumble_ground`). Pushed off the gate, the ground step's
-        // frame (`ride_ground_step`'s turn and alignment).
-        if self.rail.is_some() || self.gate.is_some_and(|g| !g.out) || self.crash.is_some() && !self.grounded || self.stall.is_some() {
+        // frame (the root, which nothing but `air_orient` turns: the step
+        // that leaves the ground keeps its frame, where the port had set
+        // its up to the ground's normal, det-h's rider 1 at 6089), on the
+        // ground the frame turns toward the ground's (`phys_tumble_ground`).
+        // Pushed off the gate, the ground step's frame (`ride_ground_step`'s
+        // turn and alignment).
+        if self.crash.is_some() && !self.grounded {
+            self.normal = self.up;
+        } else if self.rail.is_some() || self.gate.is_some_and(|g| !g.out) || self.stall.is_some() {
             self.up = self.normal;
         }
         ev
