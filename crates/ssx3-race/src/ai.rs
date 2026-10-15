@@ -396,6 +396,10 @@ pub struct Brain {
     /// (`+0x4B0`, `0x1125A8`), which the steering aims read (`0x100610`):
     /// on a tick that changes the path, the old path's.
     aim_target: Vec3,
+    /// The path the last path update projected on before choosing, and
+    /// its cache as it found it: what a replay's resync projects the aim
+    /// on again ([`Brain::taken_at`]).
+    aimed: Option<(usize, Option<(usize, f32)>)>,
     /// The jump approached (strategy "jump"), if any; otherwise it cruises.
     jump: Option<Jump>,
     /// The last jump event found's start and end points (`+0xE50`,
@@ -604,6 +608,7 @@ impl Brain {
             lateral: 0.0,
             target: board.pos,
             aim_target: board.pos,
+            aimed: None,
             jump: None,
             jump_points: (Vec3::ZERO, Vec3::ZERO),
             hold_to_end: false,
@@ -672,6 +677,7 @@ impl Brain {
             lateral: fresh.lateral,
             target: fresh.target,
             aim_target: fresh.aim_target,
+            aimed: None,
             frame: fresh.frame,
             tick: fresh.tick,
             past_finish: fresh.past_finish,
@@ -695,7 +701,7 @@ impl Brain {
     /// made).
     pub fn respawned(&mut self, paths: &[AiPath], board: &Board, (path, s): (usize, f32)) {
         if path < paths.len() {
-            (self.path, self.placed, self.cache) = (path, true, None);
+            (self.path, self.placed, self.cache, self.aimed) = (path, true, None, None);
             self.project(paths, board.pos);
             (self.s, self.s_prev) = (s, s);
         }
@@ -703,11 +709,31 @@ impl Brain {
 
     /// The path's projection taken again at `pos`, as phase 8 would have
     /// left it there, without a choice: a replay's resync, which takes the
-    /// game's place after the port's phase 8 ran at its own.
+    /// game's place after the port's phase 8 ran at its own. The aim
+    /// (`+0x4B0`) is projected on the path phase 8 projected on before it
+    /// chose, from the cache it found: on a tick whose choice changed the
+    /// path, the old path's, as [`Brain::path_update`] copies it; the new
+    /// path is then projected afresh, as the choice does.
     pub fn taken_at(&mut self, paths: &[AiPath], pos: Vec3) {
-        if self.path < paths.len() {
-            self.project(paths, pos);
-            self.aim_target = self.target;
+        if self.path >= paths.len() {
+            return;
+        }
+        match self.aimed {
+            Some((path, cache)) if path != self.path && path < paths.len() => {
+                let line = &paths[path].line;
+                let (s, _, _) = line.project_flat(pos, &mut cache.clone());
+                self.aim_target = line.at(ssx3_rider::fpu::fadd(s, AHEAD));
+                self.cache = None;
+                self.project(paths, pos);
+                self.s_prev = self.s;
+            }
+            aimed => {
+                if let Some((_, cache)) = aimed {
+                    self.cache = cache;
+                }
+                self.project(paths, pos);
+                self.aim_target = self.target;
+            }
         }
     }
 
@@ -786,6 +812,7 @@ impl Brain {
         }
         (self.others, self.revenge_path) = (others, revenge);
         self.s_prev = self.s;
+        self.aimed = Some((self.path, self.cache));
         self.project(paths, pos);
         self.aim_target = self.target;
         let p = &paths[self.path];
