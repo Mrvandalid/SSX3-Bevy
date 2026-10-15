@@ -124,6 +124,20 @@ const PIECE: f32 = 23.0;
 const TOP_PIECE: f32 = 31.0;
 /// The place textures (`hud+0x444`…) and their suffixes (`+0x45C`…).
 const SUFFIXES: [&str; 4] = ["st_w", "nd_w", "rd_w", "th_w"];
+/// The lit letters' frame: the HUD's texture record 0 (`hud+0x494`), the
+/// name `ui_module_statics` hashes first into the table at `0x4C82D8`
+/// (`0x21B61C`, the string at `0x476218`) and `hud_setup` resolves with the
+/// other 25 (`0x1EA1E4`–`0x1EA20C`, records 0–25).
+const PIP_FRAME: &str = "ubercharbkgd";
+/// How `hud_draw_pip` draws a letter (its argument 8): 0 the frame's loop's
+/// unlit letters; 1 message 10's, the Ubers' still to land (a dim letter
+/// and its frame); 2 message 8's, the level's (lit, its frame, the panel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pip {
+    Dim,
+    Uber,
+    Lit,
+}
 /// The trick level's letters (`0x46E690`), one a pip.
 const LETTERS: &[u8; 9] = b"UBERSUPER";
 /// The letters' records in a view other than the first (`hud_draw_pip`,
@@ -1006,22 +1020,25 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// `0x21ED90`: one of the trick level's letters (pip `i`): unlit, a dim
-    /// white letter; lit, the record's colour, its box (texture record 0,
-    /// which isn't loaded: nothing drawn) and, while the level runs, a panel.
+    /// `0x21ED90`: one of the trick level's letters (pip `i`), by its
+    /// [`Pip`] kind: the letter (dim white, or lit in the record's colour);
+    /// but for [`Pip::Dim`], behind it its frame (texture record 0,
+    /// [`PIP_FRAME`], in the frame record's colour, its width ×
+    /// `box_scale`, which message 10 turns); lit, while the level runs, a
+    /// panel round that.
     #[allow(clippy::too_many_arguments)]
-    fn pip(&mut self, i: usize, lit: bool, layer_up: i32, text_scale: [f32; 2], box_scale: [f32; 2], level_pulse: f32, level_colour: [f32; 4]) {
+    fn pip(&mut self, i: usize, kind: Pip, layer_up: i32, text_scale: [f32; 2], box_scale: [f32; 2], level_pulse: f32, level_colour: [f32; 4]) {
         // The second view takes each word's letters from the other end
         // (`0x46E980`), so mirrored they still read forwards.
         let r = if self.view == 0 { 2 * i + 30 } else { usize::from(MIRRORED_PIPS[i]) };
         let rc = *self.rec(r);
-        let argb = if lit { rc.argb } else { [DIM, 1.0, 1.0, 1.0] };
+        let argb = if kind == Pip::Lit { rc.argb } else { [DIM, 1.0, 1.0, 1.0] };
         let size = place::size(&rc, None);
         let p = self.at(place::pos(&rc), size, text_scale, rc.align, self.view);
         let font_scale = [text_scale[0] * PER_PIXEL * size[0], text_scale[1] * PER_PIXEL * size[1]];
         self.set_layer(i32::from(rc.layer) + layer_up);
         self.string(FontId::Hud, p[0], p[1], &LETTERS[i..=i], font_scale, argb);
-        if !lit {
+        if kind == Pip::Dim {
             return;
         }
         let rb = *self.rec(r + 1);
@@ -1029,7 +1046,16 @@ impl<'a> Painter<'a> {
         let bs = [bs[0] * box_scale[0], bs[1] * box_scale[1]];
         let bp = self.at(place::pos(&rb), bs, [1.0, 1.0], rc.align, self.view);
         self.set_layer(i32::from(rb.layer) + layer_up);
-        if level_pulse >= 0.0 {
+        // `hud_draw_quad` given a negative width draws the texture mirrored
+        // over the box to the left.
+        if let Some(t) = self.a.textures.texture(PIP_FRAME) {
+            let (mut pos, mut size, mut uv) = (bp, bs, t.uv);
+            if size[0] < 0.0 {
+                (pos[0], size[0], uv) = (pos[0] + size[0], -size[0], [uv[2], uv[1], uv[0], uv[3]]);
+            }
+            self.out.push(Quad { source: Source::Overlay(t.image), uv, pos, size, rgba: rgba(rb.argb), layer: self.layer, anchor: self.anchor });
+        }
+        if kind == Pip::Lit && level_pulse >= 0.0 {
             self.set_layer(i32::from(rb.layer) + layer_up - 1);
             let t = if level_pulse > 1.0 { 2.0 - level_pulse } else { level_pulse };
             let mut c = level_colour;
@@ -1542,7 +1568,7 @@ impl Hud {
                             scale = [k, k];
                             up = 2;
                         }
-                        d.pip(m.lit, true, up, scale, scale, v.level_pulse, v.level_colour);
+                        d.pip(m.lit, Pip::Lit, up, scale, scale, v.level_pulse, v.level_colour);
                         m.lit += 1;
                         if m.lit as i32 >= s.value {
                             break;
@@ -1556,14 +1582,15 @@ impl Hud {
                 }
                 d.shadow[hud as usize] = SHADOW;
             }
-            // The letters the Ubers would add, lit after the level's, their
-            // frames turning with the pulse.
+            // The letters the Ubers would add, after the level's: dim, their
+            // frames turning with the pulse (`0x1EF6F0`–`0x1EF7E8`: the box
+            // scale's x × (pulse − 0.5) × 2, kind 1).
             id::LETTERS if vf & flags::METER != 0 && v.letters_pulse >= 0.0 => {
                 d.shadow[hud as usize] = [0.0, 0.0];
                 let frame = [(v.letters_pulse - 0.5) * 2.0, 1.0];
                 let to = (m.lit + s.value.max(0) as usize).min(LETTERS.len());
                 for i in m.lit..to {
-                    d.pip(i, true, 0, [1.0, 1.0], frame, v.level_pulse, v.level_colour);
+                    d.pip(i, Pip::Uber, 0, [1.0, 1.0], frame, v.level_pulse, v.level_colour);
                 }
                 m.lit = to;
                 d.shadow[hud as usize] = SHADOW;
@@ -1909,7 +1936,7 @@ impl Hud {
         }
         d.shadow[FontId::Hud as usize] = [0.0, 0.0];
         for i in lit..9 {
-            d.pip(i, false, 0, [1.0, 1.0], [1.0, 1.0], v.level_pulse, v.level_colour);
+            d.pip(i, Pip::Dim, 0, [1.0, 1.0], [1.0, 1.0], v.level_pulse, v.level_colour);
         }
         d.shadow[FontId::Hud as usize] = SHADOW;
     }
@@ -2213,7 +2240,7 @@ mod tests {
     #[test]
     fn retail_textures_are_there() {
         let Some(a) = assets() else { return };
-        let mut names: Vec<String> = ["go", "slash", "switch", "fini", "timeup", "Sphere", "st_w", "nd_w", "rd_w", "th_w"].map(String::from).to_vec();
+        let mut names: Vec<String> = ["go", "slash", "switch", "fini", "timeup", "Sphere", PIP_FRAME, "st_w", "nd_w", "rd_w", "th_w"].map(String::from).to_vec();
         names.extend((1..=6).map(|n| format!("nm{n}w")));
         for set in PIECES {
             names.extend(["Top", "Mid Stacker", "Bottom"].map(|p| format!("{set} {p}")));
@@ -2293,6 +2320,45 @@ mod tests {
         // The two lit letters ("UB") in the records' blue, the rest dim.
         let lit = q.iter().filter(|q| q.source == Source::Font(FontId::Hud) && q.rgba[3] == 1.0 && q.rgba[2] > q.rgba[0] + 0.3).count();
         assert_eq!(lit, 2);
+        // Their frames, still, at the frame records' full size.
+        let frame = a.textures.texture(PIP_FRAME).unwrap();
+        let frames: Vec<_> = q.iter().filter(|q| q.source == Source::Overlay(frame.image) && q.uv == frame.uv).collect();
+        assert_eq!(frames.len(), 2);
+        assert!(frames.iter().all(|f| (f.size[0] - place::size(&a.layout[31], None)[0]).abs() < 1e-3));
+    }
+
+    #[test]
+    fn retail_uber_frames_turn_then_settle() {
+        use crate::{Phase, Player, Race};
+        let Some(a) = assets() else { return };
+        let frame = *a.textures.texture(PIP_FRAME).unwrap();
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None, collectibles: None };
+        let you = Player { place: 0, ..Default::default() };
+        let options = Options { kmh: true, anamorphic: false };
+        let widths = |h: &Hud| -> Vec<f32> {
+            let q = h.draw(&a, &race, &you, options);
+            q.iter().filter(|q| matches!(q.source, Source::Overlay(i) if i == frame.image) && (q.uv == frame.uv || q.uv == [frame.uv[2], frame.uv[1], frame.uv[0], frame.uv[3]])).map(|q| q.size[0]).collect()
+        };
+        let full = place::size(&a.layout[31], None)[0];
+        let mut h = Hud::default();
+        // Level 1 and an Uber under way: one letter for it, its frame turning.
+        let mut rider = crate::feed::Rider { meter: 0.5, level: 1, uber: true, ..Default::default() };
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            h.feed.tick(&rider);
+            h.update(&race, &you);
+            seen.extend(widths(&h));
+        }
+        assert!(seen.iter().any(|w| *w < full * 0.5), "{seen:?}");
+        // Landed: the level takes it, and the frame stands still.
+        (rider.uber, rider.level) = (false, 2);
+        for _ in 0..120 {
+            h.feed.tick(&rider);
+            h.update(&race, &you);
+        }
+        let w = widths(&h);
+        assert_eq!(w.len(), 1);
+        assert!((w[0] - full).abs() < 1e-3);
     }
 
     #[test]
