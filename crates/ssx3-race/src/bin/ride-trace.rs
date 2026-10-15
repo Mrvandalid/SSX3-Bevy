@@ -27,7 +27,9 @@
 //! apart, with whether the blender's instances are the game's; `INSTS`
 //! lists both); with `POSEX` (`=all` for every row) the game's own anim
 //! layers are posed in the game's arithmetic and the bones compared
-//! (`posex`). With `PADX` each step whose pad words, packed from the
+//! (`posex`). `--also LOCATION` adds that location's event's
+//! locations, their collision and scripts (a trace that rode into
+//! another event, `Options::streamed`). With `PADX` each step whose pad words, packed from the
 //! samples, aren't the game's own (a trace with `pad_run…`) is printed;
 //! with `OBONES=CM` each row where another rider's posed bone is off the
 //! game's by more than CM. The replay itself is `ssx3_race::replay`.
@@ -52,13 +54,13 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--every] [--ulps K] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO]";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--every] [--ulps K] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO] [--also LOCATION]...";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
     let (mut opts, mut ticks, mut csv) = (Options::default(), usize::MAX, None);
-    let (mut show, mut state) = (None, None);
+    let (mut show, mut state, mut also) = (None, None, Vec::new());
     while let Some(flag) = args.next() {
         if flag == "--resync" || flag == "--alone" {
             *(if flag == "--resync" { &mut opts.resync } else { &mut opts.alone }) = true;
@@ -90,6 +92,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--difficulty" => opts.difficulty = Some(value.parse()?),
             "--state" => state = Some(PathBuf::from(value)),
+            "--also" => also.push(value.parse::<u8>()?),
             "--world-circuit" => {
                 let v: Vec<i32> = value.split(',').map(str::parse).collect::<Result<_, _>>()?;
                 let [kind, event_type, event] = v[..] else { return Err(usage.into()) };
@@ -123,8 +126,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => println!("no save state beside the trace: a new career's Quick Play race"),
     }
     let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
-    // The race's collision holds only its event's locations.
+    // The race's collision holds only its event's locations (and with
+    // `--also`, another event's too, streamed in as the trace rode on).
     opts.locations = replay::race_locations(std::path::Path::new(&ssb), location);
+    opts.streamed = replay::streamed_locations(std::path::Path::new(&ssb), &also);
     let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
     names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;
     let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");

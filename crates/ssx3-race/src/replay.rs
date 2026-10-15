@@ -805,6 +805,15 @@ pub struct Options {
     /// The locations the race's load leaves loaded, by location
     /// ([`race_locations`]): the collision's. `None`: every location.
     pub locations: Option<Vec<bool>>,
+    /// Locations another event's change streamed in as the trace rode on
+    /// (native 68's zones: the game loads them and starts their scripts
+    /// part-way, [`race_locations`] of that event's location), whose
+    /// collision and scripts the replay holds from the start: their
+    /// scripts hide collision the rider meets (the free ride
+    /// `fr2ev-a-free.csv` stops dead at 3321 in Peak 2's slope style
+    /// without them), and draw on activations the game makes only once
+    /// they're in. `None`: none.
+    pub streamed: Option<Vec<bool>>,
 }
 
 /// The locations a race on `location` loads (the event's sections,
@@ -814,6 +823,21 @@ pub struct Options {
 pub fn race_locations(ssb: &std::path::Path, location: u8) -> Option<Vec<bool>> {
     let index = ssx3_formats::world::sdb::parse(&std::fs::read(ssb.with_extension("sdb")).ok()?).ok()?;
     ssx3_fx::stream::Streaming::race_locations(index, location)
+}
+
+/// The locations of `also`'s events' loads together ([`race_locations`]
+/// of each): [`Options::streamed`] for a trace that rode from one event
+/// into others.
+pub fn streamed_locations(ssb: &std::path::Path, also: &[u8]) -> Option<Vec<bool>> {
+    let mut held: Option<Vec<bool>> = None;
+    for &l in also {
+        let more = race_locations(ssb, l)?;
+        held = Some(match held {
+            Some(h) => h.into_iter().zip(more).map(|(a, b)| a || b).collect(),
+            None => more,
+        });
+    }
+    held
 }
 
 /// A World Circuit set-up ([`Options::world_circuit`]).
@@ -826,7 +850,7 @@ pub struct WorldCircuit {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, every: false, ulps: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None, locations: None }
+        Options { from: None, alone: false, resync: false, every: false, ulps: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None, locations: None, streamed: None }
     }
 }
 
@@ -940,7 +964,8 @@ impl Replay {
         // them).
         let loaded = opts.locations.clone();
         let held = |l: u8| loaded.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false));
-        let mut world = collide::from_world_in(w, names, held);
+        let streamed = |l: u8| opts.streamed.as_ref().is_some_and(|k| k.get(usize::from(l)).copied().unwrap_or(false));
+        let mut world = collide::from_world_in(w, names, |l| held(l) || streamed(l));
         // The set-up and the save the race reads (the trace's state): the
         // scripts' mode bytes, the rules' global flags (native 99) and the
         // collectables found (native 38).
@@ -951,7 +976,7 @@ impl Replay {
         let collected = save.and_then(SaveState::collected).unwrap_or_default();
         // The loaded locations' scripts (`wscript_tables_make`), the
         // course's alone without them.
-        let scripted = |l: u8| if loaded.is_some() { held(l) } else { l == location };
+        let scripted = |l: u8| if loaded.is_some() { held(l) || streamed(l) } else { l == location };
         let mut scripts = crate::scripted::Scripts::new_with_save(w, scripted, modes, rules.map_or(0, |r| r.race), &collected);
         let course = line::course(w, location).ok_or("this location has no race line")?;
         // The player, and the other riders unless alone, placed as the game
@@ -989,9 +1014,17 @@ impl Replay {
             b.character = character.unwrap_or(0);
             b.goofy = ssx3_rider::board::goofy(CHARACTERS[b.character]);
             seat(b, &s.seen(), s.tick, opts.left.or(s.left));
+            if s.state == 0 && s.mode == 0 {
+                b.seat_riding();
+            }
             b.outfit_size = s.size;
         }
         take_meter(&mut race.racers[0], &s.hidden);
+        // Its glance timer as the game had it, and seated in the riding
+        // state (0) that state already entered, so its first step doesn't
+        // clear the timer (`state_ride_enter`): a trace started mid-run
+        // glances on the game's ticks.
+        race.racers[0].glance = ssx3_rider::glance::Glance { timer: s.glance.unwrap_or(0.0), riding: s.state == 0 };
         for (k, o) in s.others.iter().take(others).enumerate() {
             let r = &mut race.racers[k + 1];
             r.board.character = character_of(o.style).unwrap_or(0);
@@ -1000,7 +1033,7 @@ impl Replay {
             r.board.outfit_size = o.size;
             r.board.index = o.index;
             take_meter(r, &o.seen.hidden);
-            r.glance.timer = o.glance.unwrap_or(0.0);
+            r.glance = ssx3_rider::glance::Glance { timer: o.glance.unwrap_or(0.0), riding: o.seen.state == 0 };
             // Its grid slot the race's index. At the gate its path is its
             // start record's (`rider_paths_start`); seated later, the brain
             // picks one from where the rider now is.
