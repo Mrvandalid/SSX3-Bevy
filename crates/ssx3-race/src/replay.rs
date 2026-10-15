@@ -76,6 +76,27 @@ pub struct Objects {
     /// anim (`+0x10`–`+0x4C`: each a place with w 1, then a rotation x y z
     /// w), when the trace has them (`crash_saved0`–`15`).
     pub saved: Option<[f32; 16]>,
+    /// The tumble's turn in the air and the lost board, when the trace has
+    /// them (recordings after det-g).
+    pub tumble: Tumble,
+}
+
+/// What `phys_tumble_air` (`0x137750`) turns the root toward and the lost
+/// board, each when the trace has it: the predictor's landing point,
+/// normal and incoming velocity (`pred_point`, `pred_normal`, `pred_dir`:
+/// `+0x00`, `+0x20`, `+0x10` with its fourth word, which `air_orient`'s
+/// test for no direction reads), the tumble object's (`machine+0x30`) "in
+/// the air" and spin vector (`tumble_air`, `tumble_spin`: `+0x00`,
+/// `+0x30`), and the lost board (`lost_board_on`, `_pos`, `_rot`:
+/// `Rider+0x150`, `+0x130`, `+0x140`; `tumble_board_vel`, `_spin`: the
+/// tumble object's `+0x10`, `+0x20`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tumble {
+    pub landing: Option<(Vec3, Vec3, [f32; 4])>,
+    pub air: Option<bool>,
+    pub spin: Option<Vec3>,
+    pub board: Option<ssx3_rider::board::LostBoard>,
+    pub board_on: Option<bool>,
 }
 
 impl Objects {
@@ -539,6 +560,17 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                 reset_progress: one("reset_progress"),
                 finish: one("finish").map(|v| v as u32),
                 saved: (0..16).map(|k| num(&format!("{p}crash_saved{k}")).ok()).collect::<Option<Vec<_>>>().map(|v| std::array::from_fn(|k| v[k])),
+                tumble: {
+                    let v = |n: &str| v3(&format!("{p}{n}")).ok();
+                    let four = |n: &str| (0..4).map(|k| num(&format!("{p}{n}{k}")).ok()).collect::<Option<Vec<_>>>().map(|v| [v[0], v[1], v[2], v[3]]);
+                    Tumble {
+                        landing: v("pred_point").zip(v("pred_normal")).zip(four("pred_dir")).map(|((a, n), d)| (a, n, d)),
+                        air: one("tumble_air").map(|a| a != 0.0),
+                        spin: v("tumble_spin"),
+                        board: v("lost_board_pos").zip(four("lost_board_rot")).zip(v("tumble_board_vel").zip(v("tumble_board_spin"))).map(|((pos, r), (vel, spin))| ssx3_rider::board::LostBoard { pos, rot: Quat::from_xyzw(r[0], r[1], r[2], r[3]), vel, spin }),
+                        board_on: one("lost_board_on").map(|o| o != 0.0),
+                    }
+                },
             }
         };
         let mut samples = [[0.0; pad::VALUES]; 3];
@@ -1853,6 +1885,31 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
         let (a, b2, c2, d2) = (d(ph.0, gh.0), q(ph.1, gh.1), d(pb.0, gb.0), q(pb.1, gb.1));
         if (a, b2, c2, d2) != ([0; 3], [0; 4], [0; 3], [0; 4]) || ps != share {
             println!("SAVED {tick} share {} hips {a:?} {b2:?} board {c2:?} {d2:?}", key(ps) - key(share));
+        }
+    }
+    // Tumbling in the air with a landing predicted, what the turn turns
+    // toward (`TUMBLE`: the predictor's normal and incoming velocity and
+    // the time left, floats apart; the spin vector's length) and, while
+    // the board is off, the lost board (`BOARD`), when the trace has them.
+    let t = &s.objects.tumble;
+    let p = &b.landing.predictor;
+    if s.state == 8
+        && s.mode == 2
+        && !b.grounded
+        && let (Some((_, gn, gd)), Some((status, time, now))) = (t.landing, s.pred)
+        && matches!(status, 1 | 3)
+    {
+        let (dn, dd) = (d(p.normal, gn), d(p.dir, Vec3::new(gd[0], gd[1], gd[2])));
+        let (left, game_left) = (p.time - p.now, time - now);
+        if dn != [0; 3] || dd != [0; 3] || key(left) != key(game_left) || gd[3] != 0.0 {
+            println!("TUMBLE {tick} normal {dn:?} dir {dd:?} dir_w {} left {left} game {game_left} spin {:?} game {:?}", gd[3], b.crash.map(|c| c.spin), t.spin.map(|v| v.length()));
+        }
+    }
+    if let (Some(gb), Some(true), Some(pb)) = (t.board, t.board_on, b.lost_board) {
+        let q = |a: Quat, g: Quat| [key(a.x) - key(g.x), key(a.y) - key(g.y), key(a.z) - key(g.z), key(a.w) - key(g.w)];
+        let (dp, dr, dv, ds) = (d(pb.pos, gb.pos), q(pb.rot, gb.rot), d(pb.vel, gb.vel), d(pb.spin, gb.spin));
+        if (dp, dr, dv, ds) != ([0; 3], [0; 4], [0; 3], [0; 3]) {
+            println!("BOARD {tick} pos {dp:?} rot {dr:?} vel {dv:?} spin {ds:?}");
         }
     }
 }

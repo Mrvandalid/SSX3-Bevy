@@ -78,7 +78,7 @@ enum Base {
 /// The player's further fields, after the pad samples: (name, base,
 /// offset, words, integer). A smoothed value is the value, its rate, its
 /// target, so an aim is (rate, target).
-const MORE: [(&str, Base, u32, u32, bool); 73] = [
+const MORE: [(&str, Base, u32, u32, bool); 81] = [
     ("drawn", Base::Rider, 0x180, 3, false),
     ("rates", Base::Rider, 0x2dc, 2, false),
     ("lean_aim", Base::Rider, 0x1f4, 2, false),
@@ -183,6 +183,25 @@ const MORE: [(&str, Base, u32, u32, bool); 73] = [
     ("ground_point", Base::Rider, 0x460, 3, false),
     ("ground_patch", Base::Rider, 0x430, 1, true),
     ("ground_st", Base::Rider, 0xaac, 2, false),
+    // The tumble's turn in the air and the lost board (from the next
+    // recording on; det-g's rider 1 from 6089, docs/traces.md):
+    // `phys_tumble_air` (`0x137750`) turns the root by `air_orient`
+    // (`0x121AA0`) onto the predictor's normal (`+0x20`, `pred_normal`) and
+    // its landing's incoming velocity (`+0x10`, all four words: `air_orient`
+    // takes the direction only when they aren't all zero), at f = the time
+    // scale / (`+0x98` − `+0xA0`). The tumble object (physics mode 2's,
+    // inline at `machine+0x30`): "in the air" (`+0x00`), the lost board's
+    // velocity and spin (`+0x10`, `+0x20`, `lost_board_launch`) and the
+    // tumble's spin vector (`+0x30`); the lost board's place and rotation
+    // and its flag (`Rider+0x130`, `+0x140`, `+0x150`).
+    ("pred_dir", Base::Predictor, 0x10, 4, false),
+    ("tumble_air", Base::Machine, 0x30, 1, true),
+    ("tumble_board_vel", Base::Machine, 0x40, 3, false),
+    ("tumble_board_spin", Base::Machine, 0x50, 3, false),
+    ("tumble_spin", Base::Machine, 0x60, 3, false),
+    ("lost_board_pos", Base::Rider, 0x130, 3, false),
+    ("lost_board_rot", Base::Rider, 0x140, 4, false),
+    ("lost_board_on", Base::Rider, 0x150, 1, true),
 ];
 
 /// Each other rider's fields, as `r{slot}_{name}{word}` (its slot in the
@@ -191,7 +210,7 @@ const MORE: [(&str, Base, u32, u32, bool); 73] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 66] = [
+const OTHER: [(&str, Base, u32, u32, bool); 76] = [
     ("pos", Base::Rider, 0x110, 3, false),
     // The root's rotation, which the frame's axes give only to a float
     // (October 2026 on).
@@ -286,6 +305,21 @@ const OTHER: [(&str, Base, u32, u32, bool); 66] = [
     // which `ai_is_revenge` (`0x10D9E8`) and the revenge strategy read.
     ("revenge_on", Base::Rider, 0xf0, 1, true),
     ("revenge", Base::Rider, 0xf8, 1, true),
+    // The tumble's turn in the air and the lost board, as the player's
+    // (from the next recording on): the predictor's landing point, normal
+    // and incoming velocity (`+0x00`, `+0x20`, `+0x10`), the tumble
+    // object's (`machine+0x30`) "in the air", lost board velocity and spin
+    // and spin vector, the lost board's place, rotation and flag.
+    ("pred_point", Base::Predictor, 0x00, 3, false),
+    ("pred_normal", Base::Predictor, 0x20, 3, false),
+    ("pred_dir", Base::Predictor, 0x10, 4, false),
+    ("tumble_air", Base::Machine, 0x30, 1, true),
+    ("tumble_board_vel", Base::Machine, 0x40, 3, false),
+    ("tumble_board_spin", Base::Machine, 0x50, 3, false),
+    ("tumble_spin", Base::Machine, 0x60, 3, false),
+    ("lost_board_pos", Base::Rider, 0x130, 3, false),
+    ("lost_board_rot", Base::Rider, 0x140, 4, false),
+    ("lost_board_on", Base::Rider, 0x150, 1, true),
 ];
 
 /// The anim controller's layers (`Controller+0x50`).
