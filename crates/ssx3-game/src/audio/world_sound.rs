@@ -409,7 +409,7 @@ fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, stream: Option<
     // Without it (no stream index): the first rider's location's, as it
     // changes. Location 0 is the board's before its first ground (the
     // game's −1).
-    let Some(location) = ride.race.racers.first().map(|r| r.board.location).filter(|&l| l != 0) else { return };
+    let Some(location) = ride.race.racers.first().map(|r| r.board.ground.location).filter(|&l| l != 0) else { return };
     if ws.streamed.contains(&location) {
         return;
     }
@@ -515,7 +515,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // audio frame): a new location for the first rider starts it in an
     // event's own section, else stops it and fades banks 8 and 9's voices.
     if frame_dt.is_some()
-        && let Some((location, section)) = ride.race.racers.first().map(|r| (r.board.location, r.board.section)).filter(|&(l, _)| l != 0)
+        && let Some((location, section)) = ride.race.racers.first().map(|r| (r.board.ground.location, r.board.ground.section)).filter(|&(l, _)| l != 0)
         && ws.zone_location != Some(location)
     {
         ws.zone_location = Some(location);
@@ -541,7 +541,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // (`0x290C80`).
     let level = |k: usize| {
         ride.race.racers.get(k).map_or(3, |r| {
-            let p = &r.board.predictor;
+            let p = &r.board.landing.predictor;
             crowd::anticipation_level(r.board.physics_mode() == Mode::Air, matches!(p.status, 1 | 3), p.time, p.now, r.tricks.sequence_acc())
         })
     };
@@ -637,7 +637,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
                 _ => {}
             }
         }
-        let p = &you.board.predictor;
+        let p = &you.board.landing.predictor;
         let answered = matches!(p.status, 1 | 3);
         let j = k;
         for &(k, e) in &ride.last.steps {

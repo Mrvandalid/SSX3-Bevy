@@ -127,38 +127,38 @@ pub fn step(code: &mut ButtonCode, b: &mut Board, tricks: &mut Tricks, switch_of
     code.read(switch_off);
     if code.entered() {
         tricks.level = 11;
-        b.lets_go = code.flags & 2 != 0;
+        b.boosts.lets_go = code.flags & 2 != 0;
         tricks.meter = 1.0;
         tricks.level_timer = 60.0;
-        b.trick_boost = 60.0;
-        b.speed_boost = 60.0;
+        b.boosts.trick_boost = 60.0;
+        b.boosts.speed_boost = 60.0;
         tricks.rules.drain = crate::rules::drain::FULL;
     } else {
-        b.lets_go = true;
+        b.boosts.lets_go = true;
         if tricks.level != 11 {
             return;
         }
         tricks.level = 0;
         tricks.meter = 0.0;
         tricks.level_timer = 0.0;
-        b.trick_boost = 0.0;
-        b.speed_boost = 0.0;
+        b.boosts.trick_boost = 0.0;
+        b.boosts.speed_boost = 0.0;
         tricks.rules.drain = crate::rules::drain::RACE;
     }
-    if tricks.level != 11 || b.boost <= 0.0 {
+    if tricks.level != 11 || b.boosts.boost <= 0.0 {
         return;
     }
     let mut speed = vlen(b.vel);
-    if speed < b.boost_cap && speed != 0.0 {
+    if speed < b.boosts.boost_cap && speed != 0.0 {
         let dir = scale3(b.vel, vrsqrt(dot3(b.vel, b.vel)));
-        let to = fadd(mul(b.boost_cap, b.boost_pull), mul(speed, fsub(1.0, b.boost_pull)));
+        let to = fadd(mul(b.boosts.boost_cap, b.boosts.boost_pull), mul(speed, fsub(1.0, b.boosts.boost_pull)));
         b.vel = scale3(dir, to);
         speed = vlen(b.vel);
     }
-    if b.heading_pull != 0.0 && vlen(b.ground_fwd) > FORWARD_MIN && speed > SPEED_MIN {
-        let fwd = scale3(b.ground_fwd, vrsqrt(dot3(b.ground_fwd, b.ground_fwd)));
+    if b.boosts.heading_pull != 0.0 && vlen(b.ground.fwd) > FORWARD_MIN && speed > SPEED_MIN {
+        let fwd = scale3(b.ground.fwd, vrsqrt(dot3(b.ground.fwd, b.ground.fwd)));
         let dir = scale3(b.vel, vrsqrt(dot3(b.vel, b.vel)));
-        b.vel = add3(scale3(fwd, mul(speed, b.heading_pull)), scale3(dir, mul(speed, fsub(1.0, b.heading_pull))));
+        b.vel = add3(scale3(fwd, mul(speed, b.boosts.heading_pull)), scale3(dir, mul(speed, fsub(1.0, b.boosts.heading_pull))));
     }
 }
 
@@ -213,15 +213,15 @@ mod tests {
         let mut tricks = Tricks::default();
         let mut code = ButtonCode { state: 1, ..ButtonCode::default() };
         let mut off = 0;
-        (b.vel, b.boost) = (Vec3::X * 2000.0, 1.0);
+        (b.vel, b.boosts.boost) = (Vec3::X * 2000.0, 1.0);
         step(&mut code, &mut b, &mut tricks, &mut off);
-        assert_eq!((tricks.level, tricks.meter, tricks.level_timer, b.lets_go), (11, 1.0, 60.0, false));
+        assert_eq!((tricks.level, tricks.meter, tricks.level_timer, b.boosts.lets_go), (11, 1.0, 60.0, false));
         // 4000 × 0.015 + 2000 × 0.985.
         assert!((b.vel.length() - 2030.0).abs() < 0.5, "{:?}", b.vel);
         // A jump to a target flips the toggle: `+0x308` 1 again.
         code.report(JUMP_TO_TARGET);
         step(&mut code, &mut b, &mut tricks, &mut off);
-        assert!(b.lets_go);
+        assert!(b.boosts.lets_go);
         // A rail jump and a jump to a target together switch it off over
         // the next ticks, and the level goes.
         step(&mut code, &mut b, &mut tricks, &mut off);

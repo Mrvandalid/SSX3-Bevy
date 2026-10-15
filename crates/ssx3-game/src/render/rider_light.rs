@@ -150,7 +150,7 @@ fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighti
         // At the ground point (`Rider+0x460`), which stays at the takeoff
         // through a jump.
         let painter = ride.painters.get(&before.for_racer(&ride, k));
-        view.query(painter, b.ground_point.x, b.ground_point.y, racer.shade);
+        view.query(painter, b.ground.point.x, b.ground.point.y, racer.shade);
         let second = trails.colours.get(k).map_or(ssx3_fx::ground::WHITE, |c| c.1);
         view.step_set(second, &lighting.irr, lighting.default);
         // On the other ticks the game refreshes too when the octree has lost
@@ -160,7 +160,7 @@ fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighti
         // in retail).
         if ride.race.tick.rem_euclid(3) == (k as i64) % 3 || gathered[k] != lighting.removals {
             gathered[k] = lighting.removals;
-            let hips = b.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h);
+            let hips = b.posed.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h);
             // The near set (`world_collect_near` `0x332880`) in the rider's
             // box from its last post-step (`rider_bounds`).
             let forward = b.frame_forward();
@@ -203,7 +203,7 @@ fn light_riders(
         let (Some(view), Some(racer)) = (views.views.get(index.0), ride.race.racers.get(index.0)) else { continue };
         let Some(hips) = rider.flap_bones[2].and_then(|j| rider.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation())) else { continue };
         let lights: Vec<&Light> = views.picked[index.0].iter().filter_map(|&i| lighting.lights.lights.get(i)).collect();
-        let set = light::rider_set(view, eye, hips, &lights, racer.board.trick_boost > 0.0);
+        let set = light::rider_set(view, eye, hips, &lights, racer.board.boosts.trick_boost > 0.0);
         // `rider_draw`'s arguments to `model_draw`: the fourth (machine
         // `+0xA0`, set by nothing in a race, or the trick level over 10) for
         // every part but the board's flex.
@@ -211,7 +211,7 @@ fn light_riders(
         for h in &mats.0 {
             set_material(&mut dynamic, &mut materials, h, &set, level_up);
         }
-        sets[index.0] = Some((set, racer.board.trick_boost > 0.0 || level_up));
+        sets[index.0] = Some((set, racer.board.boosts.trick_boost > 0.0 || level_up));
     }
     for (board, mats) in &boards {
         let Some(Some((set, added))) = sets.get(board.0) else { continue };

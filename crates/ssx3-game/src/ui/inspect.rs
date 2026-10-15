@@ -217,7 +217,7 @@ fn target(ride: &Ride, k: usize, alpha: f32) -> Option<(Vec3, f32)> {
     let b = &racer.board;
     let prev = ride.prev.get(k).unwrap_or(b);
     let (root, rot) = crate::ride::pose(ride, k, alpha);
-    let h = prev.hips_pivot.lerp(b.hips_pivot, alpha) * 0.01;
+    let h = prev.posed.hips_pivot.lerp(b.posed.hips_pivot, alpha) * 0.01;
     let hips = root + rot * if h == Vec3::ZERO { Vec3::Z * HIPS } else { h };
     let heading = |x: &ssx3_rider::board::Board| yaw_of(crate::ride::dir_to_bevy(x.heading));
     Some((hips, lerp_yaw(heading(prev), heading(b), alpha)))

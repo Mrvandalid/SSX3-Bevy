@@ -3077,7 +3077,7 @@ mod tests {
         assert!((i.velocity - Vec3::new(0.0, 60.0, 0.0)).length() < 0.01, "{:?}", i.velocity);
         // The board 5 cm over powder (surface 2): on it, 5 cm up, no puff
         // (still ground).
-        let puff = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(0.0, 0.0, 5.0), Vec3::Y);
+        let puff = i.probe(&world, &board.contacts.near, &mut board.contacts.segment_cache, Vec3::new(0.0, 0.0, 5.0), Vec3::Y);
         assert!(i.ground && i.surface == 2 && (i.height - 5.0).abs() < 0.01 && (i.point.z).abs() < 0.01, "{i:?}");
         assert!(puff.is_none());
         // The sounds' readings: the speed's, its rise from 0 in the brake's
@@ -3087,11 +3087,11 @@ mod tests {
         // The side is the normal × the forward.
         assert!((i.side - Vec3::Z.cross(Vec3::Y)).length() < 1e-4);
         // Off the edge: no ground, the normal Z, surface 0.
-        let _ = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(5000.0, 0.0, 5.0), Vec3::Y);
+        let _ = i.probe(&world, &board.contacts.near, &mut board.contacts.segment_cache, Vec3::new(5000.0, 0.0, 5.0), Vec3::Y);
         assert!(!i.ground && i.surface == 0 && i.normal == Vec3::Z && i.patch.is_none());
         assert_eq!(i.feel, crate::sound::Feel::default());
         // Back on: a touchdown asks a puff as strong as the ground moves (0).
-        let puff = i.probe(&world, &board.near, &mut board.segment_cache, Vec3::new(0.0, 0.0, 5.0), Vec3::Y);
+        let puff = i.probe(&world, &board.contacts.near, &mut board.contacts.segment_cache, Vec3::new(0.0, 0.0, 5.0), Vec3::Y);
         assert!(i.ground && puff.is_some_and(|p| p.strength == 0.0));
     }
 

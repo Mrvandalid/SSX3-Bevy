@@ -145,7 +145,7 @@ pub fn rail_contact_mask(uber_button: Option<usize>) -> u16 {
 /// taken, after the push, in [`Events::impact`] when its instance lacks
 /// flag 0x2000 (whatever the part's own flags). On the
 /// ground the contact's normal is taken square to the ground's (the ground
-/// itself if nothing is left). After the rail step (`Board::rail_post`),
+/// itself if nothing is left). After the rail step (`Rails::post`),
 /// the query has only the spheres of `rail_mask` ([`rail_contact_mask`];
 /// the bound stays the tree's) and the normal is the rail step's direction,
 /// turned to the side the hit's lies (`0x105398` with no up given, in
@@ -160,15 +160,15 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
     // A rail it can't catch first (`rider_rail_obstacle`).
     board.rail_obstacle(world, ev, rand);
     let (mut spheres, bound) = spheres(board, t);
-    if board.rail_post.is_some() && board.body.is_some() {
+    if board.rails.post.is_some() && board.posed.body.is_some() {
         spheres = spheres.into_iter().enumerate().filter(|(k, _)| rail_mask >> k & 1 != 0).map(|(_, s)| s).collect();
     }
     let mut hits = Vec::new();
-    world.near_instance_hits(&board.near, &spheres, bound, &mut hits);
+    world.near_instance_hits(&board.contacts.near, &spheres, bound, &mut hits);
     // The instances hit, kept for the rider's interface (`Rider+0x5B8`).
-    board.hit_instances = hits.iter().filter_map(|c| world.source(c.tri).map(|s| s.instance)).collect();
-    board.hit_instances.sort_unstable();
-    board.hit_instances.dedup();
+    board.contacts.hit_instances = hits.iter().filter_map(|c| world.source(c.tri).map(|s| s.instance)).collect();
+    board.contacts.hit_instances.sort_unstable();
+    board.contacts.hit_instances.dedup();
     let Some((source, mut c)) = pick(world, &hits, bound.0) else { return (None, Push::None) };
     // In the game's arithmetic (`0x105420`–`0x105578`): the part along
     // the ground's normal (`+0x370`) taken away, over its length (`vsqrt`,
@@ -181,7 +181,7 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
             let flat = sub3(c.normal, scale3(g, dot3(c.normal, g)));
             let l = vlen(flat);
             c.normal = if l < 0.001 { g } else { scale3(flat, vrecip(l)) };
-        } else if let Some(d) = board.rail_post {
+        } else if let Some(d) = board.rails.post {
             c.normal = if 0.0 < dot3(c.normal, d) { d } else { scale3(d, -1.0) };
         }
     }
@@ -261,7 +261,7 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     // state's phase.
     let tumbling_in_air = board.crash.is_some() && !board.grounded;
     if (airborne || tumbling_in_air) && vlen(board.vel) < 833.333_4 {
-        board.object_count = fadd(board.object_count, mul(fsub(2.5, d), if 0.2 <= n.z { n.z } else { 0.2 }));
+        board.contacts.object_count = fadd(board.contacts.object_count, mul(fsub(2.5, d), if 0.2 <= n.z { n.z } else { 0.2 }));
     }
     if airborne && LANDING_CATEGORIES.contains(&category) && 0.3 < d {
         let w = add3(sub3(board.vel, c.vel), scale3(n, closing));
@@ -281,8 +281,8 @@ fn push(board: &mut Board, body: crate::collide::Body, moving: bool, c: &Contact
     board.vel = add3(board.vel, scale3(n, dv));
     // `rider_hit_wall`: the wall count, then the crash rules by the speed
     // into it (`Events::wall`); in the air the landing predictor restarts.
-    board.wall_count += 1.0 - n.dot(board.last_wall).max(0.0);
-    board.last_wall = n;
+    board.contacts.wall_count += 1.0 - n.dot(board.contacts.last_wall).max(0.0);
+    board.contacts.last_wall = n;
     // Mode 2's hit is a state flag and post-response velocity snapshot,
     // independent of which contact wins the event's largest-speed slot.
     board.record_tumble_hit();
@@ -335,7 +335,7 @@ mod tests {
         ];
         for (normal, pose, anim) in cases {
             let mut board = Board::fresh(Vec3::ZERO, Vec3::X);
-            board.model_rot = Some(pose);
+            board.posed.model_rot = Some(pose);
             board.vel = normal * 200.0; // moving away: closing clamps to zero
             let body = Body { mass: 1e30, bounce: 0.0, flags: HULL | OBJECT, quiet: false };
             let hit = Contact::new(Vec3::ZERO, normal, 1.0, 0);
@@ -345,7 +345,7 @@ mod tests {
             assert_eq!(push(&mut board, body, false, &hit, Vec3::Z, 0, &mut ev, &mut rand), Push::Pushed);
             assert_eq!(ev.wall, Some(0.0));
             assert_eq!(rand, before);
-            assert!(board.crash.is_none() && board.wobble.is_none());
+            assert!(board.crash.is_none() && board.anim.wobble.is_none());
             // The same event-change gate as Race's object-contact dispatch.
             assert_ne!((ev.wall, ev.wall_normal), wall);
             Tricks::default().object_wall(&mut board, &ev, &mut rand);
@@ -365,11 +365,11 @@ mod tests {
         let before = rand;
         push(&mut board, body, false, &hit, Vec3::Z, 0, &mut ev, &mut rand);
         assert_eq!(rand, before);
-        assert!(board.wobble.is_none());
+        assert!(board.anim.wobble.is_none());
         let mut expected = before;
         expected.draw();
         crate::trick::Tricks::default().object_wall(&mut board, &ev, &mut rand);
-        assert!(board.crash.is_none() && board.wobble.is_some());
+        assert!(board.crash.is_none() && board.anim.wobble.is_some());
         assert_eq!(rand, expected);
     }
 
@@ -385,8 +385,8 @@ mod tests {
                 crash.phase = phase;
                 crash.record_hit(Vec3::Y * 1000.0);
                 board.crash = Some(crash);
-                board.predictor.status = 1;
-                board.predictor.time = 60.0;
+                board.landing.predictor.status = 1;
+                board.landing.predictor.time = 60.0;
                 // The object's smaller hit must still mark the crash even
                 // when an earlier contact owns the strongest event slot.
                 let mut ev = Events { wall: Some(1000.0), wall_normal: Vec3::Y, ..Events::default() };
@@ -398,8 +398,8 @@ mod tests {
                 assert_eq!(board.crash.unwrap().phase, phase);
                 assert!(board.vel.x < 0.0);
                 assert_eq!((ev.wall, ev.wall_normal), (Some(1000.0), Vec3::Y));
-                assert_eq!(board.predictor.status, if grounded { 1 } else { 0 });
-                assert_eq!(board.predictor.time, if grounded { 60.0 } else { 0.0 });
+                assert_eq!(board.landing.predictor.status, if grounded { 1 } else { 0 });
+                assert_eq!(board.landing.predictor.time, if grounded { 60.0 } else { 0.0 });
             }
         }
     }
@@ -491,7 +491,7 @@ mod tests {
         let mut board = Board::spawn(&w, Vec3::new(80.0, 0.0, 0.0), Vec3::X);
         board.grounded = false;
         let d = Vec3::new(0.6, 0.8, 0.0);
-        board.rail_post = Some(d);
+        board.rails.post = Some(d);
         let (mut ev, mut rand) = (Events::default(), Rand::default());
         let (touch, _) = contact(&mut board, &w, &t, Vec3::Z, 0, rail_contact_mask(None), &mut ev, &mut rand);
         // The wall's normal faces −x: the rail's direction turned round.

@@ -1214,7 +1214,7 @@ fn flow_step(
 /// and times (the landing's, now's and the highest point's).
 fn focus(r: &ssx3_race::race::Racer) -> Focus {
     let b = &r.board;
-    let p = &b.predictor;
+    let p = &b.landing.predictor;
     Focus { air: b.physics_mode() == Mode::Air, predictor: p.status, landing: p.time, now: p.now, apex: p.apex }
 }
 

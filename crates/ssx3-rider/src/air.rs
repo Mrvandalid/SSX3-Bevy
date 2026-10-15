@@ -631,7 +631,7 @@ impl Rotation {
     }
 
     /// [`Rotation::choose`] with the anim controller's rate (`+0x1C`,
-    /// [`crate::board::Board::anim_rate`]), which the game's choice goes
+    /// [`crate::board::Anims::rate`]), which the game's choice goes
     /// through: a spin start, a finish and the landing approach set it to
     /// their rate first; a new anim then starts at the controller's rate,
     /// which goes back to 1. The anim playing picked again plays on, and a

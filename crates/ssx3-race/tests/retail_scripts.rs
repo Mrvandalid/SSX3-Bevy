@@ -70,7 +70,7 @@ fn a_rider_tips_the_log_teeter() {
     let mut fastest = 0.0f32;
     for tick in 0..120 {
         let point = world.rails.rails[rail].at(end);
-        board.pushes.push(ssx3_rider::object::ObjectPush { on: ssx3_rider::object::Pushed::Rail(rail), point, force: glam::Vec3::new(0.0, 0.0, -980.0) });
+        board.outbox.pushes.push(ssx3_rider::object::ObjectPush { on: ssx3_rider::object::Pushed::Rail(rail), point, force: glam::Vec3::new(0.0, 0.0, -980.0) });
         scripts.push_objects(&world, std::iter::once(&mut board));
         scripts.step(&[at], Some(&mut world));
         // The rail's hits take the teeter's motion (`anim_rail_motion`):
@@ -374,7 +374,7 @@ fn one_way_volumes_push_back() {
     let o = rt.instance_place(id).unwrap();
     let mut board = ssx3_rider::board::Board::spawn(&world, o, glam::Vec3::X);
     board.human = true;
-    board.hit_instances = vec![(3, id)];
+    board.contacts.hit_instances = vec![(3, id)];
     // The boosts push in their places in group 1's list, in the scripts'
     // tick.
     let mut tick = |board: &mut ssx3_rider::board::Board| {

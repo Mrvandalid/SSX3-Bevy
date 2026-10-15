@@ -791,7 +791,7 @@ pub struct BodyFrame {
     pub scale: f32,
     pub normal: Vec3,
     pub align: f32,
-    /// The leg IK's weight (`Rider+0x318`, [`crate::board::Board::ik_weight`]).
+    /// The leg IK's weight (`Rider+0x318`, [`crate::board::Posed::ik_weight`]).
     pub ik: f32,
     /// How far the frame is turned about its up from the board's (the
     /// stance flag's half turn, a rail's quarter): the turn the game makes

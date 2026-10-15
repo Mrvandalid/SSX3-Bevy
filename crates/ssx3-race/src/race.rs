@@ -27,7 +27,7 @@ use crate::ai;
 /// rotation planned, `ai_fall` steers toward its target as riding does
 /// (`0x10B6D8`–`0x10B724`: the aim, `ai_steer`, the pad's field).
 pub fn ai_air(brain: &mut Brain, board: &Board, tricks: &Tricks, rand: &mut crate::rand::Rand) -> (TrickInput, bool, Option<f32>) {
-    if board.falling {
+    if board.fall.falling {
         let left = time_to_land(board).unwrap_or(0.0);
         brain.fall(left, rand);
         let steer = (left < 0.5 && brain.planned() == (0.0, 0.0)).then(|| brain.fall_steer(board));
@@ -124,7 +124,7 @@ fn bank(r: &Racer) -> usize {
 /// `ai_fall`): the predictor's `+0x98` − `+0xA0` once it has found the
 /// landing or given up (`+0xAC` 1 or 3); none while it searches.
 fn time_to_land(board: &Board) -> Option<f32> {
-    matches!(board.predictor.status, 1 | 3).then(|| board.predictor.time_left())
+    matches!(board.landing.predictor.status, 1 | 3).then(|| board.landing.predictor.time_left())
 }
 
 #[derive(Clone)]
@@ -394,7 +394,7 @@ fn paths_now(racers: &[Racer]) -> Vec<Option<(usize, bool)>> {
 /// the ones before `k` already moved on this tick, and takes `k`'s.
 fn path_update(r: &mut Racer, k: usize, paths: &[ai::AiPath], on_path: &mut [Option<(usize, bool)>], (pos, vel): (Vec3, Vec3), tick: i64, rand: &mut crate::rand::Rand) {
     let others: Vec<usize> = on_path.iter().enumerate().filter(|&(j, p)| j != k && p.is_some_and(|p| p.1)).filter_map(|(_, p)| p.map(|p| p.0)).collect();
-    let revenge = r.board.hit_by.and_then(|j| on_path.get(j).copied().flatten()).map(|p| p.0);
+    let revenge = r.board.ai.hit_by.and_then(|j| on_path.get(j).copied().flatten()).map(|p| p.0);
     let past_finish = r.tracking.least <= 0.0;
     let (brain, ai) = match &mut r.control {
         Control::Ai(brain) => (Some(&mut **brain), true),
@@ -420,7 +420,7 @@ fn post_scripts(ev: &mut RaceEvents, k: usize, r: &Racer, seen: &mut usize, cras
 
 /// `rider_ollie`'s posts (a jump, or a fall off the ground or a rail).
 fn post_ollies(ev: &mut RaceEvents, k: usize, b: &mut Board) {
-    for _ in 0..std::mem::take(&mut b.ollies) {
+    for _ in 0..std::mem::take(&mut b.outbox.ollies) {
         ev.scripts.push((k, ssx3_script::world::mission::event(1)));
     }
 }
@@ -507,8 +507,8 @@ fn shifted(pos: Vec3, dir: Vec3, size: f32) -> (Vec3, Vec3) {
 fn replace_board(world: &CollisionWorld, r: &mut Racer, point: Vec3, dir: Vec3, height: f32) {
     let old = &r.board;
     let mut b = Board::placed(world, point, dir, height);
-    (b.character, b.goofy, b.outfit_size, b.human, b.stats, b.index, b.location, b.section) = (old.character, old.goofy, old.outfit_size, old.human, old.stats, old.index, old.location, old.section);
-    (b.code, b.lets_go) = (old.code, old.lets_go);
+    (b.character, b.goofy, b.outfit_size, b.human, b.stats, b.index, b.ground.location, b.ground.section) = (old.character, old.goofy, old.outfit_size, old.human, old.stats, old.index, old.ground.location, old.ground.section);
+    (b.boosts.code, b.boosts.lets_go) = (old.boosts.code, old.boosts.lets_go);
     r.board = b;
 }
 
@@ -547,13 +547,13 @@ impl Racer {
         // last race: neither `rider_restart` nor `rider_place` clears them,
         // so a rider restarting on a course it has ridden pushes fully from
         // its first riding tick, where one from boot (49) pushes half.
-        (board.location, board.section) = (like.location, like.section);
+        (board.ground.location, board.ground.section) = (like.ground.location, like.ground.section);
         // The machine's ground leave and touch ticks (`+0x14`, `+0x10`) and
         // the speed cap (`+0x2E4`) stay too: `rider_place` and the machine's
         // reset (`0x111890`) leave them and `rider_restart` clears neither
         // (it clears the boost pads' times, `+0x2E8`, `+0x2EC`, which a
         // placed board has at 0).
-        (board.left_ground, board.touched, board.cap) = (like.left_ground, like.touched, like.cap);
+        (board.ground_mode.left_ground, board.ground_mode.touched, board.boosts.cap) = (like.ground_mode.left_ground, like.ground_mode.touched, like.boosts.cap);
         // Its index in the race's list (`Rider+0x86C`): the players first.
         board.index = k as u32;
         let control = match control {
@@ -1025,16 +1025,16 @@ impl Race {
         // The HUD's messages are the last step's, drained after it (only
         // the human player's trick object has the slots: `trick_message`
         // drops the others').
-        // The snow puffs asked are this step's (`Board::puffs`); each
+        // The snow puffs asked are this step's (`Outbox::puffs`); each
         // rider's tick begins by clearing its shade (`rider_tick_begin`
         // `0x120F20`), the touches after the step setting it again.
         for r in &mut self.racers {
             r.tricks.posts.clear();
             r.tricks.named.clear();
-            r.board.puffs.clear();
+            r.board.outbox.puffs.clear();
             r.shade = false;
             // What the last step told objects, if no scripts took it.
-            r.board.pushes.clear();
+            r.board.outbox.pushes.clear();
         }
         // The ticks to the start as the game counts them (180 − `game_tick`
         // in a step of the countdown: 180 the first, 0 the step the race
@@ -1068,7 +1068,7 @@ impl Race {
             // last other rider against whom its aggression is 4.
             for i in 0..who.len() {
                 let target = (0..who.len()).rev().find(|&j| j != i && relations.aggression(who[i], who[j], rival) == 4);
-                self.racers[i].board.hit_by = target;
+                self.racers[i].board.ai.hit_by = target;
             }
         }
         for (k, r) in self.racers.iter_mut().enumerate() {
@@ -1196,7 +1196,7 @@ impl Race {
                     // `state_uber_grind`, off the rail too); down, the
                     // recover button is its own action ([`Input::recover`]).
                     let boosting = r.board.boosting() || r.tricks.uber_grind.is_some();
-                    input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
+                    input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.boosts.speed_boost > 0.0);
                     (input, tricks)
                 }
                 Control::Ai(brain) if r.board.gate.is_some() => {
@@ -1216,7 +1216,7 @@ impl Race {
                     // The game's AI (`crate::ai`); its boost is paid for from the meter.
                     let spinning = r.tricks.rail.is_some_and(|p| p.anim.is_some());
                     let grind = ai::grind_state(&r.board, spinning);
-                    let around = ai::Around { me: k, riders: &riders, hit_by: r.board.hit_by, aggression: aggression[k], meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0, rows: Some(&self.rows[k]), grind };
+                    let around = ai::Around { me: k, riders: &riders, hit_by: r.board.ai.hit_by, aggression: aggression[k], meter: r.tricks.meter, level_timer: r.tricks.level_timer > 0.0, rows: Some(&self.rows[k]), grind };
                     (brain.tick, brain.past_finish, brain.stack_word) = (Some(tick), r.tracking.least <= 0.0, stack_word);
                     let before = self.rand;
                     let (mut input, mut trick_input) = brain.input_around(&self.course.ai, &r.board, &around, &mut self.rand);
@@ -1235,7 +1235,7 @@ impl Race {
                         r.board.reset_from_input();
                     }
                     let boosting = r.board.boosting() || r.tricks.uber_grind.is_some();
-                    input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.speed_boost > 0.0);
+                    input.boost = input.boost && boosting && r.tricks.boost_free(&self.trick_tuning, DT, r.board.boosts.speed_boost > 0.0);
                     if r.finished.is_some() {
                         // Past the finish: coast to a stop.
                         input = Input { brake: 1.0, ..Input::default() };
@@ -1245,9 +1245,9 @@ impl Race {
                     // and the wobble none: `ai_make_input` has no controller
                     // for state 3, in the air or not); in the riding state's
                     // hand-over to the fall, the riding controller's
-                    // ([`Board::fall_wait`]).
+                    // ([`ssx3_rider::board::Fall::wait`]).
                     let b = &r.board;
-                    if !b.grounded && b.fall_wait < 2 && !b.crouch_air && b.crash.is_none() && b.rail.is_none() && grind.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() && b.wobble.is_none() {
+                    if !b.grounded && b.fall.wait < 2 && !b.states.crouch_air && b.crash.is_none() && b.rail.is_none() && grind.is_none() && b.stall.is_none() && b.reset.is_none() && b.finish.is_none() && b.anim.wobble.is_none() {
                         let before = self.rand;
                         let (reset, steer);
                         (trick_input, reset, steer) = ai_air(brain, &r.board, &r.tricks, &mut self.rand);
@@ -1278,19 +1278,19 @@ impl Race {
             // reads: every rider's along its AI path, the player's tracked as
             // the AI's are. The game's `rider_ai_path_update` (`0x1125C0`)
             // sets them in the last tick's phase 8 ([`path_update`]).
-            r.board.near_path = match &r.control {
+            r.board.ai.near_path = match &r.control {
                 Control::Ai(brain) => brain.near_path(&r.board),
                 Control::Player => false,
             };
-            r.board.line_dir = Some(match (&r.control, &r.track) {
+            r.board.ai.line_dir = Some(match (&r.control, &r.track) {
                 (Control::Ai(brain), _) => brain.path_dir(),
                 (Control::Player, Some(track)) => track.path_dir(),
                 (Control::Player, None) => self.course.line.direction(r.progress),
             });
-            r.board.line_angle = Some(match (&r.control, &r.track) {
+            r.board.ai.line_angle = Some(match (&r.control, &r.track) {
                 (Control::Ai(brain), _) => brain.path_angle(),
                 (Control::Player, Some(track)) => track.path_angle(),
-                (Control::Player, None) => r.board.line_dir.map_or(0.0, |d| ssx3_rider::fpu::atan2(d.y, d.x)),
+                (Control::Player, None) => r.board.ai.line_dir.map_or(0.0, |d| ssx3_rider::fpu::atan2(d.y, d.x)),
             });
             // Its state step, after its controller as the game's state
             // machine has it: riding, pressing or grinding, the glances
@@ -1303,11 +1303,11 @@ impl Race {
             // attack, reaction, glance, flourish or boost this tick
             // (`state_ride_input`, `state_press`, `state_air_input`). The
             // Uber grind catches with its own stance.
-            r.board.uber_grind = r.tricks.uber_grind.is_some();
+            r.board.anim.uber_grind = r.tricks.uber_grind.is_some();
             let caught = r.board.state_catch(world, &quantized);
             // Likewise the grind state's step that starts an Uber grind
             // (`rail_uber_check`, before its boost, reaction and glances).
-            let caught_now = r.board.caught_now || r.tricks.uber_starts(&r.board, &quantized, &trick_input);
+            let caught_now = r.board.states.caught_now || r.tricks.uber_starts(&r.board, &quantized, &trick_input);
             catches.push(caught);
             // Punches and blocks (`rider_attack`): late in the riding
             // state's input step, before its reaction and glances (not once
@@ -1320,18 +1320,18 @@ impl Race {
             let (left, right) = trick_input.attack_buttons();
             let b = &mut r.board;
             b.leave_riding(!b.finish_pending() && b.riding(&quantized) && !r.tricks.press_starts(b, &quantized, &trick_input));
-            b.attacking = if caught_now {
+            b.states.attacking = if caught_now {
                 false
-            } else if b.riding_state {
+            } else if b.states.riding_state {
                 ssx3_rider::rivals::attack(b, left, right)
-            } else if b.falling && b.fall_wait < 2 && !b.grounded {
+            } else if b.fall.falling && b.fall.wait < 2 && !b.grounded {
                 // With the flag down its return is ignored.
-                let had = b.fall_attacks;
+                let had = b.fall.attacks;
                 let (left, right) = if matches!(r.control, Control::Player) { (left, right) } else { (false, false) };
-                b.fall_attacks = had && (left || right);
+                b.fall.attacks = had && (left || right);
                 ssx3_rider::rivals::attack(b, left && had, right && had) && had
             } else {
-                b.fall_attacks |= b.falling && b.fall_wait == 2;
+                b.fall.attacks |= b.fall.falling && b.fall.wait == 2;
                 false
             };
             // The riders after it in this tick's order see its punch as its
@@ -1378,7 +1378,7 @@ impl Race {
             // `rider_anim_by_prewind`) is mostly 0 too: [deviations].
             stack_word = if r.board.glances(&quantized) && r.board.riding(&quantized) {
                 let steer = quantized.steer.clamp(-1.0, 1.0);
-                if r.board.attacking { steer.clamp(-0.5, 0.5) } else { steer }
+                if r.board.states.attacking { steer.clamp(-0.5, 0.5) } else { steer }
             } else {
                 0.0
             };
@@ -1388,7 +1388,7 @@ impl Race {
                 let me = ssx3_rider::glance::Looker { heading: r.board.frame_forward(), stance: r.board.stance(), style: ssx3_rider::glance::style(r.board.character) };
                 let before = self.rand;
                 if let Some(g) = r.glance.step(&mut self.rows[k], me, tick, busy, &mut self.rand) {
-                    r.start_reaction(ssx3_rider::anim::Reaction::new(g.clip, r.board.anim_rate, g.mask));
+                    r.start_reaction(ssx3_rider::anim::Reaction::new(g.clip, r.board.anim.rate, g.mask));
                 }
                 note(&mut self.draws, tick, k, "glance", before, self.rand);
             }
@@ -1419,7 +1419,7 @@ impl Race {
                 let free = !r.board.finish_pending() && !r.board.handing_to_fall() && r.board.reset.is_none() && !caught_now;
                 let jumps = free && matches!(state, 0 | 1 | 7) && input.jump_pressed == Some(true);
                 if jumps {
-                    r.board.code.report(RAIL_JUMP);
+                    r.board.boosts.code.report(RAIL_JUMP);
                 }
                 let boost = match state {
                     6 | 8 => true,
@@ -1428,11 +1428,11 @@ impl Race {
                     _ => false,
                 };
                 if boost {
-                    r.board.code.report(BOOST);
+                    r.board.boosts.code.report(BOOST);
                 }
             }
             if !caught_now && !r.board.finish_pending() && !r.board.handing_to_fall() {
-                r.board.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boost) {
+                r.board.boosts.boost = match (input.boost && r.board.reset.is_none() && r.board.crash.is_none(), r.board.boosts.boost) {
                     (false, _) => 0.0,
                     (true, 0.0) => ssx3_rider::board::boost_strength(meter),
                     (true, b) => b,
@@ -1482,8 +1482,8 @@ impl Race {
             // An Uber grind's start and a rail spin set the controller's root
             // alone (`state_uber_grind_enter`, `rail_spin` `0x132060`): what
             // plays keeps its own, the anim they start takes the new one
-            // ([`Board::anim_roots`]).
-            for op in r.board.anim_roots.drain(..) {
+            // ([`ssx3_rider::board::Anims::roots`]).
+            for op in r.board.anim.roots.drain(..) {
                 r.anim.clips.apply(op);
             }
             // The anims' picks again (`ssx3_rider::anim`), as the states make
@@ -1493,8 +1493,8 @@ impl Race {
             // The tick's checks: the leg IK's weight by layer 2's anim.
             let category = body_layer_category(&r.board, &r.tricks);
             let ik = if (0x14..=0x1A).contains(&category) { 0.0 } else { 1.0 };
-            r.board.ik_weight = ssx3_rider::lean::approach(r.board.ik_weight, ik, 0.05);
-            let (skating, down, stalled) = (r.board.skate.is_some(), r.board.crash.is_some(), r.board.stall.is_some());
+            r.board.posed.ik_weight = ssx3_rider::lean::approach(r.board.posed.ik_weight, ik, 0.05);
+            let (skating, down, stalled) = (r.board.anim.skate.is_some(), r.board.crash.is_some(), r.board.stall.is_some());
             // An Uber grind's state (0xC) takes no jump: no crouch, no ollie
             // (`state_uber_grind`).
             let input = if r.tricks.uber_grind.is_some() { Input { jump: false, ..input } } else { input };
@@ -1506,12 +1506,12 @@ impl Race {
                 r.board.gate_hold(sticks[k], dt);
             }
             let crash_anim = r.board.crash.map(|c| c.anim);
-            r.board.trick_level = r.tricks.level;
+            r.board.boosts.trick_level = r.tricks.level;
             let mut events = r.board.step_physics(&input, world, &self.tuning, dt);
             // The meter's tick in the checks between the state step and the
             // physics (`rider_tick_checks` → `rider_meter_tick`): before the
             // post-step's touchdown gains.
-            r.tricks.meter_tick(r.board.checked_airborne, r.board.gate.is_some(), &self.trick_tuning, dt);
+            r.tricks.meter_tick(r.board.states.checked_airborne, r.board.gate.is_some(), &self.trick_tuning, dt);
             events.take_catch(&caught);
             // A jump in the state step enters the air state there, its
             // takeoff anim before the pose.
@@ -1569,14 +1569,14 @@ impl Race {
             // (`crash_phase_get_up`), whose anim likewise plays from it.
             // Likewise a rail caught from the air in the state step (the
             // fall's catch): its catch anim starts there.
-            let caught = r.board.catch_anim.is_some_and(|(t, _)| t == 0.0);
+            let caught = r.board.anim.catch_anim.is_some_and(|(t, _)| t == 0.0);
             // The fall's end (`state_fall`, `0x12F730`, its state step):
             // with the lean, crouch and brake all 0, anim 0x11F (unless it or
             // a category-9 anim plays) and the air state, so this tick's pose
             // fades it in a step (det-d: the player at 969, rider 1 at 476).
             let fall_idle = events.fall_ended && !r.tricks.air_anim.is_some_and(|a| a.id == ssx3_rider::air::anim::IDLE || a.category() == 9);
             if fall_idle {
-                r.tricks.air_anim = Some(ssx3_rider::air::AirPlay::new(ssx3_rider::air::anim::IDLE, r.board.anim_rate));
+                r.tricks.air_anim = Some(ssx3_rider::air::AirPlay::new(ssx3_rider::air::anim::IDLE, r.board.anim.rate));
             }
             // A crash's phase moving on in the crash state's step
             // (`crash_phase_anim`'s tumble, `crash_phase_air`'s and
@@ -1585,13 +1585,13 @@ impl Race {
             let crash_moved = crash_anim.is_some() && r.board.crash.is_some() && r.board.crash.map(|c| c.anim) != crash_anim;
             // The roots' changes the state step made come before the anims
             // it starts (`rail_face` before `state_grind_enter`).
-            for op in r.board.anim_roots.drain(..) {
+            for op in r.board.anim.roots.drain(..) {
                 r.anim.clips.apply(op);
             }
             // The crouch entered (the riding or grind state's jump) starts
             // its anim in the state step likewise.
-            let crouched = std::mem::take(&mut r.board.crouch_entered);
-            if !skating && r.board.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || took_off {
+            let crouched = std::mem::take(&mut r.board.states.crouch_entered);
+            if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || took_off {
                 ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }
             crash_move(r, self.anims.as_deref());
@@ -1607,7 +1607,7 @@ impl Race {
             let r = &mut self.racers[k];
             // The tumble's post-step begins with the lost board's collision
             // (`tumble_post`: `lost_board_collide`), whose kicks draw.
-            if r.board.tumble_post.is_some() {
+            if r.board.tumble_mode.post.is_some() {
                 let before = self.rand;
                 r.board.lost_board_collide(world, &mut self.rand);
                 note(&mut self.draws, tick, k, "lost board", before, self.rand);
@@ -1635,7 +1635,7 @@ impl Race {
             // the crouch state stays) enters it there (`state_ride_enter`):
             // the glances' timer cleared this tick, not at the next state
             // step.
-            if landed && !r.board.crouch_air && r.board.riding(&Input::default()) {
+            if landed && !r.board.states.crouch_air && r.board.riding(&Input::default()) {
                 r.glance.ride(true);
             }
             post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
@@ -1654,7 +1654,7 @@ impl Race {
             // The rail's post-step: the body after the instances
             // (`rail_body_collide`), its hit judged by `rider_hit_wall` on
             // its own, before the riders' contact.
-            if r.board.rail_post.is_some() {
+            if r.board.rails.post.is_some() {
                 let before = self.rand;
                 if let Some(hit) = r.board.rail_body_collide(world) {
                     r.tricks.object_wall(&mut r.board, &hit, &mut self.rand);
@@ -1917,7 +1917,7 @@ impl Race {
         // the WorldPainter's location from its ground, or while a NIS plays
         // the event's (`nis_location`).
         if let Some(r) = self.racers.first() {
-            self.painter.step(self.nis_location, r.board.ground_patch.map(|(id, _, _)| id as u8));
+            self.painter.step(self.nis_location, r.board.ground.patch.map(|(id, _, _)| id as u8));
         }
         self.sections_step(world);
         self.codes_step();
@@ -1940,8 +1940,8 @@ impl Race {
     /// any ground).
     fn sections_step(&mut self, world: &CollisionWorld) {
         for r in &mut self.racers {
-            if r.board.location != 0 {
-                r.board.section = world.section(r.board.location);
+            if r.board.ground.location != 0 {
+                r.board.ground.section = world.section(r.board.ground.location);
             }
         }
     }
@@ -1951,9 +1951,9 @@ impl Race {
     fn codes_step(&mut self) {
         for r in &mut self.racers {
             if matches!(r.control, Control::Player) {
-                let mut code = r.board.code;
+                let mut code = r.board.boosts.code;
                 ssx3_rider::button_code::step(&mut code, &mut r.board, &mut r.tricks, &mut self.code_switch_off);
-                r.board.code = code;
+                r.board.boosts.code = code;
             }
         }
     }
@@ -1986,12 +1986,12 @@ impl Race {
             // The wobble's time, its driven clip's too; the rail catch's,
             // unless another anim has taken layer 2 since.
             r.board.wobble_advance(dt);
-            let taken = r.tricks.press.is_some() || r.tricks.uber_grind.is_some() || r.board.charge > 0.0 || r.board.rail_spin;
+            let taken = r.tricks.press.is_some() || r.tricks.uber_grind.is_some() || r.board.charge > 0.0 || r.board.anim.rail_spin;
             r.board.catch_advance(dt, taken);
-            if let (Some((t, _)), Some(g)) = (r.board.catch_anim, r.board.rail) {
+            if let (Some((t, _)), Some(g)) = (r.board.anim.catch_anim, r.board.rail) {
                 r.anim.clips.set_driven_time(0x4_0000 | ssx3_rider::anim::catch_clip(g.stance) as u32, t);
             }
-            if let Some((anim, t)) = r.board.wobble {
+            if let Some((anim, t)) = r.board.anim.wobble {
                 r.anim.clips.set_driven_time(0x8_0000 | ssx3_rider::rivals::wobble_clip(anim).0 as u32, t);
             }
             // The crash anim's, which the state step played on
@@ -2003,7 +2003,7 @@ impl Race {
             // An Uber grind's held pose is scrubbed by the grind blend as
             // the tick's smoothing left it (update kind 10).
             if let Some(u) = r.tricks.uber_grind {
-                let (clip, t) = ssx3_rider::anim::uber_grind_clip(&u, r.board.grind_lean.value);
+                let (clip, t) = ssx3_rider::anim::uber_grind_clip(&u, r.board.smooth.grind_lean.value);
                 r.anim.clips.set_driven_time(0x7_0000 | clip as u32, t);
             }
             // At the gate, anim 0 is held at the rock the state step left
@@ -2022,10 +2022,10 @@ impl Race {
             // The update kinds' blends (`rider_anim_update_kind` from
             // `anim_controller_tick`, in the pose) read the smoothed values
             // as this tick's smoothing left them, not the state step's.
-            r.anim.inputs.tilt = r.board.lean.value;
-            r.anim.inputs.anim = r.board.lean.anim;
-            r.anim.inputs.brake = r.board.brake.value;
-            r.anim.inputs.grind = r.board.grind_lean.value;
+            r.anim.inputs.tilt = r.board.smooth.lean.value;
+            r.anim.inputs.anim = r.board.smooth.lean.anim;
+            r.anim.inputs.brake = r.board.smooth.brake.value;
+            r.anim.inputs.grind = r.board.smooth.grind_lean.value;
             r.tricks.pose_step(&mut r.board);
             pose_racer(r, self.anims.as_deref(), dt, false);
         }
@@ -2137,11 +2137,11 @@ fn pose_racer(r: &mut Racer, anims: Option<&ssx3_rider::anim::Library>, dt: f32,
 /// A rider's anims stepped and posed (`anim_controller_tick` and
 /// `rider_pose`): in the game's arithmetic ([`ssx3_rider::anim::Library::pose_exact`],
 /// [`Board::take_pose`]), the roots' changes of the tick's state steps
-/// taken first ([`Board::anim_roots`]); without the model the port's own
+/// taken first ([`ssx3_rider::board::Anims::roots`]); without the model the port's own
 /// pose ([`ssx3_rider::pose::Skeleton::body`]). `placing`: `rider_place`'s
 /// pose, in state 0xD.
 pub fn pose_rider(board: &mut Board, anim: &mut ssx3_rider::anim::Anim, anims: Option<&ssx3_rider::anim::Library>, dt: f32, placing: bool) {
-    for op in board.anim_roots.drain(..) {
+    for op in board.anim.roots.drain(..) {
         anim.clips.apply(op);
     }
     if let Some(lib) = anims {
@@ -2160,22 +2160,22 @@ pub fn pose_rider(board: &mut Board, anim: &mut ssx3_rider::anim::Anim, anims: O
     let turned = move |v: Vec3| if stance { Vec3::new(-v.x, -v.y, v.z) } else { v };
     let bone = anims.map(|lib| {
         // With no instance writing the board's bones the model keeps them.
-        turned(anim.board_root(lib).map_or_else(|| board.bone.map_or(ssx3_rider::fpu::scale3(lib.rest(), board.size()), turned), |v| ssx3_rider::fpu::scale3(v, board.size())))
+        turned(anim.board_root(lib).map_or_else(|| board.posed.bone.map_or(ssx3_rider::fpu::scale3(lib.rest(), board.size()), turned), |v| ssx3_rider::fpu::scale3(v, board.size())))
     });
     let body = anims.and_then(|lib| lib.body(anim, board));
-    (board.body, board.hips, board.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
-    board.tree = body.map(|b| b.spheres.map(|o| board.pos + o));
-    board.tree_at = board.pos;
-    board.hips_at = body.map(|b| (board.pos + b.hips.0, b.hips.1));
-    board.child_at = body.map(|b| (board.pos + b.bones.board_child.0, b.bones.board_child.1));
-    (board.model_rot, board.model_at) = (body.map(|b| b.model), body.map(|b| board.pos + b.at));
-    board.drawn_up = body.map(|_| board.pose_up());
-    board.last_frame = body.map(|b| b.frame);
-    board.posed_bones = body.map(|b| b.bones);
+    (board.posed.body, board.posed.hips, board.posed.board_rot) = (body.map(|b| b.spheres), body.map(|b| b.hips), body.map(|b| b.board));
+    board.posed.tree = body.map(|b| b.spheres.map(|o| board.pos + o));
+    board.posed.tree_at = board.pos;
+    board.posed.hips_at = body.map(|b| (board.pos + b.hips.0, b.hips.1));
+    board.posed.child_at = body.map(|b| (board.pos + b.bones.board_child.0, b.bones.board_child.1));
+    (board.posed.model_rot, board.posed.model_at) = (body.map(|b| b.model), body.map(|b| board.pos + b.at));
+    board.posed.drawn_up = body.map(|_| board.pose_up());
+    board.crash_start.last_frame = body.map(|b| b.frame);
+    board.posed.bones = body.map(|b| b.bones);
     if let Some(b) = body {
         anim.board_kept = Some(b.board_local);
     }
-    board.hips_pivot = body.map_or(Vec3::ZERO, |b| turned(b.pivot));
+    board.posed.hips_pivot = body.map_or(Vec3::ZERO, |b| turned(b.pivot));
     board.pose_bone(bone);
 }
 
@@ -2183,14 +2183,14 @@ pub fn pose_rider(board: &mut Board, anim: &mut ssx3_rider::anim::Anim, anims: O
 /// crash anim's first frame, what plays kept in place
 /// ([`Board::move_for_crash`]); without the anims, none.
 fn crash_move(r: &mut Racer, anims: Option<&ssx3_rider::anim::Library>) {
-    if r.board.crash_move.take().is_none() {
+    if r.board.crash_start.pending.take().is_none() {
         return;
     }
     let (Some(lib), Some(crash)) = (anims, r.board.crash) else { return };
     let Some(clip) = ssx3_rider::crash::clip(crash.anim) else { return };
     // The roots' changes so far (a crash across a rail turns them back
     // first, `rider_crash`).
-    for op in r.board.anim_roots.drain(..) {
+    for op in r.board.anim.roots.drain(..) {
         r.anim.clips.apply(op);
     }
     // S as the game samples it, the stance's half turn in the roots as in
@@ -2286,7 +2286,7 @@ mod tests {
         race.start = StartMode { kind: 4, world_circuit: true, event: 14, career_new: true };
         race.restart_riders(&w);
         let b = &race.racers[0].board;
-        assert!(!b.grounded && b.falling && (b.pos.z - 2_999.942_6).abs() < 1.0);
+        assert!(!b.grounded && b.fall.falling && (b.pos.z - 2_999.942_6).abs() < 1.0);
         let landed = (0..600).any(|_| {
             race.step(&w, &Input::default(), &TrickInput::default());
             race.racers[0].board.grounded
@@ -2320,13 +2320,13 @@ mod tests {
         // A stuck check may re-enter reset after the completion state ran:
         // its historical event remains, but entry holds the instance again.
         race.racers[0].board.reset.as_mut().unwrap().progress = 0.99;
-        race.racers[0].board.wall_count = 5.0;
+        race.racers[0].board.contacts.wall_count = 5.0;
         let ev = race.step(&w, &Input::default(), &TrickInput::default());
         assert!(ev.steps.iter().any(|&(k, e)| k == 0 && e.reset_over && e.respawn));
         assert!(race.racers[0].board.reset.is_some());
         assert_eq!(race.racers[0].anim.clips.current.rate, 0.0);
         assert_eq!(race.racers[0].anim.clips.current.time, if animated { DT } else { 0.0 });
-        race.racers[0].board.wall_count = 0.0;
+        race.racers[0].board.contacts.wall_count = 0.0;
         race.racers[0].board.reset.as_mut().unwrap().progress = 0.99;
         let ev = race.step(&w, &Input::default(), &TrickInput::default());
         assert!(ev.steps.iter().any(|&(k, e)| k == 0 && e.reset_over));
@@ -2375,7 +2375,7 @@ mod tests {
         race.racers[0].board.pos = old;
         race.racers[0].board.reset_to_path(0);
         race.racers[0].board.reset.as_mut().unwrap().progress = 0.49;
-        race.racers[0].board.wall_count = 5.0;
+        race.racers[0].board.contacts.wall_count = 5.0;
         race.racers[1].control = Control::Player;
         race.racers[1].board = Board::spawn(&world, point, dir);
         race.racers[1].board.pos = point + Vec3::new(0.0, 30.0, 200.0);
@@ -2386,7 +2386,7 @@ mod tests {
         assert!(race.racers[1].board.pos.y > point.y + 30.0);
         assert_eq!(race.cool[0][0], ssx3_rider::rivals::COOLDOWN);
         assert_eq!(race.racers[0].resets, 1);
-        assert_eq!(race.racers[0].board.wall_count, 0.0);
+        assert_eq!(race.racers[0].board.contacts.wall_count, 0.0);
         assert!(race.racers[0].board.reset.is_some_and(|r| r.kind == 0 && r.progress > 0.5));
     }
 
@@ -2402,7 +2402,7 @@ mod tests {
             r.board = Board::spawn(&w, Vec3::ZERO, Vec3::X);
             r.board.vel = Vec3::X * 1500.0;
             r.board.normal = Vec3::new(0.0, 0.8, 0.6);
-            r.board.lean.anim = 1.0;
+            r.board.smooth.lean.anim = 1.0;
             assert!(r.board.flourish_toss(&Input::default()));
             if punching {
                 assert!(ssx3_rider::rivals::attack(&mut r.board, true, false));
@@ -2413,7 +2413,7 @@ mod tests {
             let ev = race.step(&w, &Input::default(), &TrickInput { grabs: ssx3_rider::trick::L1, ..TrickInput::default() });
             assert!(ev.steps.iter().any(|&(k, e)| k == 0 && e.finishing));
             assert!(race.racers[0].board.finish.is_some());
-            assert!(!race.racers[0].board.attacking);
+            assert!(!race.racers[0].board.states.attacking);
             if !punching {
                 assert!(race.racers[0].board.fight.is_none());
             }

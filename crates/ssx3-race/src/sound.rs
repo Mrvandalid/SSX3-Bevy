@@ -107,7 +107,7 @@ pub fn surface_class(surface: u16) -> u8 {
 /// (the sound object's `+0x598C`, [`Shared::rail_surface`]), else the
 /// ground's (`Rider+0x438`).
 fn sound_surface(b: &Board, mode: Mode, rail_surface: u16) -> u16 {
-    if mode == Mode::Rail { rail_surface } else { b.surface }
+    if mode == Mode::Rail { rail_surface } else { b.ground.surface }
 }
 
 /// What the board sounds keep in the one sound object (`[gp+0x428]`)
@@ -163,9 +163,9 @@ impl Feel {
     pub fn of(b: &Board) -> Self {
         Feel {
             speed: (b.speed() / FULL_SPEED).clamp(0.0, 1.0),
-            lean: b.lean.value.abs(),
-            brake: b.brake.value.abs(),
-            press: if b.spring[1] > 0.0 { (-b.height / b.spring[1]).max(0.0) } else { 0.0 },
+            lean: b.smooth.lean.value.abs(),
+            brake: b.smooth.brake.value.abs(),
+            press: if b.ground_mode.spring[1] > 0.0 { (-b.ground_mode.height / b.ground_mode.spring[1]).max(0.0) } else { 0.0 },
         }
     }
 }
@@ -387,7 +387,7 @@ pub struct OneShot {
 /// distances set. The class is the ground's (the mode is already air). It
 /// stops the last takeoff still playing.
 pub fn takeoff(b: &Board, feel: &Feel) -> OneShot {
-    let class = surface_class(b.surface);
+    let class = surface_class(b.ground.surface);
     let volume = ((feel.speed * 127.0) as i32).clamp(64, 127);
     OneShot { bank: bank::LAND, slot: u16::from(class) * 8 + 2, volume, falloff: 0.0, cutoff: 0.0 }
 }
@@ -553,7 +553,7 @@ pub const LEVEL_DELAY: i32 = 400;
 /// `0x2ADC88`, `rand_clock`, only then); mix 5, at the rider, no distances
 /// set. An AI rider's only within 100 m.
 pub fn crash_impact(b: &Board, draw: impl FnOnce() -> u32) -> OneShot {
-    let (bank, slot) = if matches!(b.surface, 2 | 3) { (bank::LAND, 9) } else { (bank::MAIN, 48 + ((draw() & 0x7FFF) * 3 / 0x7FFF) as u16) };
+    let (bank, slot) = if matches!(b.ground.surface, 2 | 3) { (bank::LAND, 9) } else { (bank::MAIN, 48 + ((draw() & 0x7FFF) * 3 / 0x7FFF) as u16) };
     OneShot { bank, slot, volume: 127, falloff: 0.0, cutoff: 0.0 }
 }
 
@@ -883,7 +883,7 @@ mod tests {
         let mut shared = Shared::default();
         // The placing leaves the surface 0 (`rider_place`); the start's
         // ground, as the first probe sets it.
-        race.racers[0].board.surface = 2;
+        race.racers[0].board.ground.surface = 2;
         let mut sounds = BoardSounds::start(&race.racers[0].board, true, 0, &shared);
         assert_eq!(sounds.loops.iter().map(|l| (l.kind, l.bank, l.slot)).collect::<Vec<_>>(), [(Kind::Speed, bank::SPUBOARD, 0), (Kind::Carve, bank::SPUBOARD, 12), (Kind::Edge, bank::SPUBOARD, 11)]);
         let (mut slow_heard, mut fast_silent, mut restarted) = (false, false, None);
@@ -945,7 +945,7 @@ mod tests {
         w.add_mesh(&[glam::Vec3::new(-1e4, -1e4, 0.0), glam::Vec3::new(1e4, -1e4, 0.0), glam::Vec3::new(1e4, 1e4, 0.0), glam::Vec3::new(-1e4, 1e4, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 7, 0, 0);
         let mut b = Board::spawn(&w.build(4000.0), glam::Vec3::ZERO, glam::Vec3::X);
         assert_eq!([0, 0x4000, 0x7FFE, 0x7FFF].map(|r| crash_impact(&b, || r).slot), [48, 49, 50, 51]);
-        b.surface = 2;
+        b.ground.surface = 2;
         let i = crash_impact(&b, || unreachable!("no draw on surfaces 2 and 3"));
         assert_eq!((i.bank, i.slot), (bank::LAND, 9));
     }

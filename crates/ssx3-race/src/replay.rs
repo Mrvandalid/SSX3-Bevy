@@ -156,46 +156,46 @@ impl Hidden {
     fn apply(&self, b: &mut Board) {
         let smoothed = |v: [f32; 3]| ssx3_rider::lean::Smoothed { value: v[0], rate: v[1], target: v[2] };
         if let Some([f, s]) = self.ground {
-            (b.ground_fwd, b.ground_side) = (Vec3::from(f), Vec3::from(s));
+            (b.ground.fwd, b.ground.side) = (Vec3::from(f), Vec3::from(s));
         }
         if let Some([rate, target]) = self.lean {
-            (b.lean.rate, b.lean.target) = (rate, target);
+            (b.smooth.lean.rate, b.smooth.lean.target) = (rate, target);
         }
         if let Some([rate, target]) = self.brake {
-            (b.brake.rate, b.brake.target) = (rate, target);
+            (b.smooth.brake.rate, b.smooth.brake.target) = (rate, target);
         }
         if let Some([rate, target]) = self.crouch {
-            (b.crouch.rate, b.crouch.target) = (rate, target);
+            (b.smooth.crouch.rate, b.smooth.crouch.target) = (rate, target);
         }
         if let Some([value, rate, target]) = self.lean_anim {
-            (b.lean.anim, b.lean.anim_rate, b.lean.anim_target) = (value, rate, target);
+            (b.smooth.lean.anim, b.smooth.lean.anim_rate, b.smooth.lean.anim_target) = (value, rate, target);
         }
         if let Some(v) = self.pitch {
-            b.pitch = smoothed(v);
+            b.smooth.pitch = smoothed(v);
         }
         if let Some(v) = self.align {
-            b.align = smoothed(v);
+            b.smooth.align = smoothed(v);
         }
         if let Some(s) = self.spring {
-            b.spring = s;
+            b.ground_mode.spring = s;
         }
         if let Some(c) = self.cap {
-            b.cap = c;
+            b.boosts.cap = c;
         }
         if let Some(v) = self.boost {
-            b.boost = v;
+            b.boosts.boost = v;
         }
         if let Some([speed, trick]) = self.boosts {
-            (b.speed_boost, b.trick_boost) = (speed, trick);
+            (b.boosts.speed_boost, b.boosts.trick_boost) = (speed, trick);
         }
         if let Some(s) = self.ground_spin {
             b.ground_spin = s;
         }
         if let Some(t) = self.touched {
-            b.touched = t;
+            b.ground_mode.touched = t;
         }
         if let Some(g) = self.grind {
-            b.grind_kept = g;
+            b.rails.grind_kept = g;
         }
         if let Some(n) = self.board_normal {
             b.take_board_normal(Vec3::from(n));
@@ -882,8 +882,8 @@ impl Replay {
         // each starts in its section: the push is full from the first
         // riding tick, as the traces show, where a rider from boot halves it.
         for r in &mut race.racers {
-            r.board.location = location;
-            r.board.section = world.section(location);
+            r.board.ground.location = location;
+            r.board.ground.section = world.section(location);
         }
         // The riders' tick of the next step (the row's).
         race.tick = i64::from(s.tick);
@@ -1104,7 +1104,7 @@ impl Replay {
             if let (Some(g), Some(rr)) = (b.rail, row.rail.as_ref()) {
                 let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
                 let d = |a: f32, g: f32| key(a) - key(g);
-                let gaps = [d(g.dir.x, rr.dir.x), d(g.dir.y, rr.dir.y), d(g.dir.z, rr.dir.z), d(g.time, rr.time), d(g.tilt, rr.tilt), d(g.share, rr.share), d(g.yaw, rr.yaw), d(b.balance.value, rr.balance[0]), d(b.grind_lean.value, rr.blend[0])];
+                let gaps = [d(g.dir.x, rr.dir.x), d(g.dir.y, rr.dir.y), d(g.dir.z, rr.dir.z), d(g.time, rr.time), d(g.tilt, rr.tilt), d(g.share, rr.share), d(g.yaw, rr.yaw), d(b.smooth.balance.value, rr.balance[0]), d(b.smooth.grind_lean.value, rr.blend[0])];
                 if gaps != [0; 9] || u32::from(g.stance) != rr.stance {
                     println!("RAIL {} stance {} game {} dir/time/tilt/share/yaw/balance/blend {gaps:?}", row.tick, g.stance, rr.stance);
                 }
@@ -1126,7 +1126,7 @@ impl Replay {
             out.on_rail = true;
             // A rail the port left a step early (its piece paid and gone,
             // with a rail spin the game's grind still plays).
-            let off = race.racers[0].board.rail_off;
+            let off = race.racers[0].board.rails.off;
             take_state(&mut race.racers[0].board, &row.seen());
             take_landing(&mut race.racers[0].board, &row.seen(), inst);
             take_rail(&mut race.racers[0].board, world, &r);
@@ -1138,7 +1138,7 @@ impl Replay {
             // Put in the air state without its takeoff, the rotation the
             // game has too.
             let b = &race.racers[0].board;
-            let missed = b.grounded || b.falling || b.crouch_air || b.crash.is_some() || b.reset.is_some();
+            let missed = b.grounded || b.fall.falling || b.states.crouch_air || b.crash.is_some() || b.reset.is_some();
             race.racers[0].board.clear_down();
             take_state(&mut race.racers[0].board, &row.seen());
             take_landing(&mut race.racers[0].board, &row.seen(), inst);
@@ -1371,14 +1371,14 @@ fn take_wobble(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rai
     }
     let clip = ssx3_rider::rivals::wobble_clip(anim).0;
     let time = inst.filter(|i| i.clips[0].0 as usize == clip).map(|i| i.clips[0].1);
-    let Some(time) = time.or_else(|| b.wobble.filter(|w| w.0 == anim).map(|w| w.1)) else { return false };
+    let Some(time) = time.or_else(|| b.anim.wobble.filter(|w| w.0 == anim).map(|w| w.1)) else { return false };
     b.clear_down();
     b.finish = None;
     // A punch or block on layer 1 plays on through the wobble (`rider_bump`
     // starts layer 2 alone); leaving the riding state lets its hold go
     // (`state_ride_leave`).
     b.leave_riding(false);
-    b.wobble = Some((anim, time));
+    b.anim.wobble = Some((anim, time));
     b.charge = 0.0;
     if s.mode != 4 {
         b.leave_rail();
@@ -1415,7 +1415,7 @@ fn take_uber_grind(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>,
         }
     };
     let time = clip(anim).and_then(|c| inst.filter(|i| i.clips[0].0 as usize == c)).map(|i| i.clips[0].1);
-    if !r.tricks.take_uber_grind(anim, time, b.anim_rate) {
+    if !r.tricks.take_uber_grind(anim, time, b.anim.rate) {
         return false;
     }
     if s.mode != 4 {
@@ -1467,9 +1467,9 @@ fn take_crash(b: &mut Board, s: &Seen, inst: Option<Instance>, begun: bool) -> b
         // the place and frame are the game's, taken below.
         b.leave_rail();
         b.clear_down();
-        (b.fight, b.wobble, b.finish, b.skate, b.landing_clip) = (None, None, None, None, None);
-        (b.boost, b.charge, b.ground_spin, b.speed_boost, b.trick_boost) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        b.crash = Some(ssx3_rider::crash::Crash::at_rate(anim, b.anim_rate));
+        (b.fight, b.anim.wobble, b.finish, b.anim.skate, b.anim.landing_clip) = (None, None, None, None, None);
+        (b.boosts.boost, b.charge, b.ground_spin, b.boosts.speed_boost, b.boosts.trick_boost) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        b.crash = Some(ssx3_rider::crash::Crash::at_rate(anim, b.anim.rate));
     }
     take_state(b, s);
     b.grounded = grounded;
@@ -1477,7 +1477,7 @@ fn take_crash(b: &mut Board, s: &Seen, inst: Option<Instance>, begun: bool) -> b
         b.normal = s.normal;
         b.set_ground_side();
     }
-    b.tumble_air = !grounded;
+    b.tumble_mode.air = !grounded;
     if let Some(c) = b.crash.as_mut() {
         c.take_recorded(phase, o.recover.unwrap_or(c.recover), o.hit, time.map(|t| (anim, t)));
         // In the crash anim, the transforms and share it saved
@@ -1510,21 +1510,21 @@ fn fields(race: &Race, row: &Row, rails: &ssx3_rider::rail::Rails) -> Vec<&'stat
     let h = &row.hidden;
     let off = |a: f32, b: f32, by: f32| (a - b).abs() > by;
     [
-        ("lean", Some(off(b.lean.value, row.lean, 0.01))),
-        ("crouch", Some(off(b.crouch.value, row.crouch, 0.01))),
-        ("brake", Some(off(b.brake.value, row.brake, 0.01))),
+        ("lean", Some(off(b.smooth.lean.value, row.lean, 0.01))),
+        ("crouch", Some(off(b.smooth.crouch.value, row.crouch, 0.01))),
+        ("brake", Some(off(b.smooth.brake.value, row.brake, 0.01))),
         ("air normal", (row.mode == 1).then_some(b.normal.distance(row.normal) > 0.01)),
-        ("height", Some(off(b.height, row.height, 0.5))),
-        ("surface", row.surface.map(|s| s != b.surface)),
-        ("pitch", row.pitch.map(|p| off(b.pitch.value, p, 0.01))),
-        ("align", row.align.map(|a| off(b.align.value, a, 0.01))),
+        ("height", Some(off(b.ground_mode.height, row.height, 0.5))),
+        ("surface", row.surface.map(|s| s != b.ground.surface)),
+        ("pitch", row.pitch.map(|p| off(b.smooth.pitch.value, p, 0.01))),
+        ("align", row.align.map(|a| off(b.smooth.align.value, a, 0.01))),
         ("board root", row.board.zip(b.drawn_board_place()).map(|(g, p)| g.distance(p) > 2.0)),
-        ("speed cap", h.cap.map(|c| off(b.cap, c, 1.0))),
-        ("spring", h.spring.map(|s| off(b.spring[0], s[0], 0.5) || off(b.spring[1], s[1], 0.5))),
+        ("speed cap", h.cap.map(|c| off(b.boosts.cap, c, 1.0))),
+        ("spring", h.spring.map(|s| off(b.ground_mode.spring[0], s[0], 0.5) || off(b.ground_mode.spring[1], s[1], 0.5))),
         ("meter", h.meter.map(|m| off(r.tricks.meter, m, 0.005))),
         ("stance", row.flag.map(|f| f != b.stance())),
-        ("body", b.body.filter(|_| row.bones.len() > SPHERE_BONES[9]).map(|body| SPHERE_BONES.iter().zip(body).any(|(&i, o)| (row.bones[i] - row.pos).distance(o) > 5.0))),
-        ("near rails", row.near_rails.map(|g| rails.near_rails(&b.near) != Some(g))),
+        ("body", b.posed.body.filter(|_| row.bones.len() > SPHERE_BONES[9]).map(|body| SPHERE_BONES.iter().zip(body).any(|(&i, o)| (row.bones[i] - row.pos).distance(o) > 5.0))),
+        ("near rails", row.near_rails.map(|g| rails.near_rails(&b.contacts.near) != Some(g))),
         ("crash saved", crash_saved_apart(b, row.state, &row.objects)),
     ]
     .into_iter()
@@ -1540,8 +1540,8 @@ fn fields(race: &Race, row: &Row, rails: &ssx3_rider::rail::Rails) -> Vec<&'stat
 fn other_fields(b: &Board, o: &Other, rails: &ssx3_rider::rail::Rails) -> Vec<&'static str> {
     [
         ("board root", o.board.zip(b.drawn_board_place()).map(|(g, p)| g.distance(p) > 2.0)),
-        ("body", b.body.zip(o.tree).map(|(body, tree)| tree.iter().zip(body).any(|(g, p)| (*g - o.seen.pos).distance(p) > 5.0))),
-        ("near rails", o.near_rails.map(|g| rails.near_rails(&b.near) != Some(g))),
+        ("body", b.posed.body.zip(o.tree).map(|(body, tree)| tree.iter().zip(body).any(|(g, p)| (*g - o.seen.pos).distance(p) > 5.0))),
+        ("near rails", o.near_rails.map(|g| rails.near_rails(&b.contacts.near) != Some(g))),
         ("crash saved", crash_saved_apart(b, o.seen.state, &o.seen.objects)),
     ]
     .into_iter()
@@ -1677,7 +1677,7 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
     }
     (b.pos, b.vel, b.normal, b.up) = (s.pos, s.vel, s.normal, s.up);
     // The flight flies on from the place and velocity taken (`air_predictor_step`).
-    b.predictor.flying = false;
+    b.landing.predictor.flying = false;
     let frame_up = if s.mode == 1 { s.up } else { s.normal };
     b.heading = (s.fwd - frame_up * s.fwd.dot(frame_up)).normalize_or(s.fwd);
     // On the ground and at the gate the frame as it stands (`+0x1B0`,
@@ -1687,7 +1687,7 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
         b.rot = s.rot.or_else(|| Board::root_of_frame(s.fwd, s.up, ROOT_ULPS)).map(|q| (q, s.fwd, s.up));
     }
     b.grounded = s.mode == 0 || s.mode == 4 || s.state == 6;
-    (b.lean.value, b.time_scale, b.height) = (s.lean, s.scale, s.height);
+    (b.smooth.lean.value, b.time_scale, b.ground_mode.height) = (s.lean, s.scale, s.height);
     if s.state == 6 {
         b.gate_wait(0.0, 0.0);
         if let Some(g) = b.gate.as_mut() {
@@ -1696,7 +1696,7 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
     }
     b.ticks = tick as i32;
     if let Some(left) = left {
-        b.left_ground = left;
+        b.ground_mode.left_ground = left;
     }
     s.hidden.apply(b);
 }
@@ -1709,18 +1709,18 @@ fn seat(b: &mut Board, s: &Seen, tick: u32, left: Option<i32>) {
 fn take_landing(b: &mut Board, s: &Seen, inst: Option<Instance>) {
     let Some(anim) = s.anim else { return };
     if !(0x3D..=0x43).contains(&anim) {
-        (b.landing_clip, b.landing_id) = (None, None);
+        (b.anim.landing_clip, b.anim.landing_id) = (None, None);
     } else if s.mode == 0 {
         let first = [151, 151, 154, 155, 156, 160, 161][usize::from(anim - 0x3D)];
         match inst.map(|i| i.clips[0].0 as usize).filter(|c| matches!(c, 151..=156 | 160 | 161)) {
             // A landing new to the port is not yet played.
             Some(clip) => {
-                if b.landing_clip.is_none() {
-                    b.landing_anim = None;
+                if b.anim.landing_clip.is_none() {
+                    b.anim.landing_anim = None;
                 }
-                (b.landing_clip, b.landing_id) = (Some(clip), Some(anim));
+                (b.anim.landing_clip, b.anim.landing_id) = (Some(clip), Some(anim));
             }
-            None if b.landing_clip.is_none() => (b.landing_clip, b.landing_id, b.landing_anim) = (Some(first), Some(anim), None),
+            None if b.anim.landing_clip.is_none() => (b.anim.landing_clip, b.anim.landing_id, b.anim.landing_anim) = (Some(first), Some(anim), None),
             None => {}
         }
     }
@@ -1738,7 +1738,7 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
     let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
     let d = |a: Vec3, g: Vec3| [key(a.x) - key(g.x), key(a.y) - key(g.y), key(a.z) - key(g.z)];
     // On a rail the game's normal is the ground's (`+0x370`, the rail's up).
-    let normal = if s.mode == 4 { b.rail_normal } else { b.normal };
+    let normal = if s.mode == 4 { b.rails.normal } else { b.normal };
     // In the tumble's air the game's normal is the touchdown's, left
     // unread; the port's is its up (not compared).
     let normal = if s.mode == 2 && !b.grounded { s.normal } else { normal };
@@ -1746,13 +1746,13 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
     if dv != [0; 3] || dp != [0; 3] || dn != [0; 3] {
         println!("ULPS {tick} state {} mode {} vel {dv:?} pos {dp:?} normal {dn:?}", s.state, s.mode);
         if std::env::var_os("ULPS_VALUES").is_some() {
-            println!("     port vel {:?} normal {:?} height {:?} game vel {:?} normal {:?} height {:?}", b.vel, normal, b.height, s.vel, s.normal, s.height);
-            println!("     port falling {} crouch_air {} finish {} spin {:?} cap {:?} boost {:?} game spin {:?} cap {:?} boost {:?}", b.falling, b.crouch_air, b.finish.is_some(), b.ground_spin, b.cap, b.boost, s.hidden.ground_spin, s.hidden.cap, s.hidden.boost);
-            println!("     port lean {:?} {:?} brake {:?} crouch {:?} switch {} stance {} turning {:?} wobble {:?} game lean {:?} {:?} brake {:?} {:?} crouch {:?} {:?} flag {:?}", b.lean.value, b.lean.target, b.brake.value, b.crouch.value, b.switch, b.stance(), b.turning, b.wobble, s.lean, s.hidden.lean, s.brake, s.hidden.brake, s.crouch, s.hidden.crouch, s.flag);
+            println!("     port vel {:?} normal {:?} height {:?} game vel {:?} normal {:?} height {:?}", b.vel, normal, b.ground_mode.height, s.vel, s.normal, s.height);
+            println!("     port falling {} crouch_air {} finish {} spin {:?} cap {:?} boost {:?} game spin {:?} cap {:?} boost {:?}", b.fall.falling, b.states.crouch_air, b.finish.is_some(), b.ground_spin, b.boosts.cap, b.boosts.boost, s.hidden.ground_spin, s.hidden.cap, s.hidden.boost);
+            println!("     port lean {:?} {:?} brake {:?} crouch {:?} switch {} stance {} turning {:?} wobble {:?} game lean {:?} {:?} brake {:?} {:?} crouch {:?} {:?} flag {:?}", b.smooth.lean.value, b.smooth.lean.target, b.smooth.brake.value, b.smooth.crouch.value, b.switch, b.stance(), b.anim.turning, b.anim.wobble, s.lean, s.hidden.lean, s.brake, s.hidden.brake, s.crouch, s.hidden.crouch, s.flag);
         }
     }
     let (df, du) = (d(b.heading, s.fwd), d(b.up, s.up));
-    let dg = s.hidden.ground.map(|[f, sd]| (d(b.ground_fwd, Vec3::from(f)), d(b.ground_side, Vec3::from(sd))));
+    let dg = s.hidden.ground.map(|[f, sd]| (d(b.ground.fwd, Vec3::from(f)), d(b.ground.side, Vec3::from(sd))));
     if df != [0; 3] || du != [0; 3] || dg.is_some_and(|g| g != ([0; 3], [0; 3])) {
         println!("FRAME {tick} state {} mode {} fwd {df:?} up {du:?} ground {dg:?}", s.state, s.mode);
     }
@@ -1778,25 +1778,25 @@ fn print_ulps(tick: u32, b: &Board, s: &Seen) {
 fn take_tumble(b: &mut Board, r: &Seen) {
     (b.pos, b.vel, b.up, b.heading) = (r.pos, r.vel, r.up, r.fwd);
     // The flight flies on from the place and velocity taken (`air_predictor_step`).
-    b.predictor.flying = false;
+    b.landing.predictor.flying = false;
     b.rot = r.rot.or_else(|| Board::root_of_frame(r.fwd, r.up, ROOT_ULPS)).map(|q| (q, r.fwd, r.up));
     b.normal = if b.grounded { r.normal } else { r.up };
 }
 
 fn take_state(b: &mut Board, r: &Seen) {
     let was_grounded = b.grounded;
-    b.rail_off = None;
+    b.rails.off = None;
     // Riding air physics keeps the drawn-up normal separate from the
     // root frame. The tumble's air normal still follows its frame. On a
     // rail the port's normal is the frame's up (`+0x1C0`, which the rail
     // step turns), and the game's ground normal (`+0x370`, the rail's up)
-    // is [`Board::rail_normal`].
+    // is [`ssx3_rider::board::Rails::normal`].
     let normal = if matches!(r.mode, 0 | 1) { r.normal } else { r.up };
     (b.pos, b.vel, b.normal, b.up) = (r.pos, r.vel, normal, r.up);
     // The flight flies on from the place and velocity taken (`air_predictor_step`).
-    b.predictor.flying = false;
+    b.landing.predictor.flying = false;
     if r.mode == 4 {
-        b.rail_normal = r.normal;
+        b.rails.normal = r.normal;
     }
     let frame_up = if matches!(r.mode, 0 | 1) { r.up } else { normal };
     b.heading = (r.fwd - frame_up * r.fwd.dot(frame_up)).normalize_or(r.fwd);
@@ -1807,13 +1807,13 @@ fn take_state(b: &mut Board, r: &Seen) {
         b.heading = r.fwd;
         b.rot = r.rot.or_else(|| Board::root_of_frame(r.fwd, r.up, ROOT_ULPS)).map(|q| (q, r.fwd, r.up));
     }
-    (b.lean.value, b.crouch.value, b.brake.value, b.height) = (r.lean, r.crouch, r.brake, r.height);
+    (b.smooth.lean.value, b.smooth.crouch.value, b.smooth.brake.value, b.ground_mode.height) = (r.lean, r.crouch, r.brake, r.height);
     if let Some(flag) = r.flag {
         // A stance taken from the game turns the ground's side with it, as
         // `rider_switch_stance` (`0x115168`) does.
         if b.switch != (flag != b.goofy) {
-            b.ground_side = -b.ground_side;
-            b.ground_fwd = -b.ground_fwd;
+            b.ground.side = -b.ground.side;
+            b.ground.fwd = -b.ground.fwd;
         }
         b.switch = flag != b.goofy;
     }
@@ -1829,19 +1829,19 @@ fn take_state(b: &mut Board, r: &Seen) {
     // Put on the ground from the air: touched down now (the machine's
     // `+0x10`, which the traces don't hold).
     if r.mode == 0 && !b.grounded {
-        b.touched = b.ticks;
+        b.ground_mode.touched = b.ticks;
     }
     b.grounded = r.mode == 0;
     // Falling, or just off the ground in the riding state: its post-step
     // put it in physics mode 1 (`rider_ollie(-1)`), and the next step's
     // riding state moves it into the fall, which the port's board enters
     // as it leaves the ground.
-    b.falling = r.state == 4 || r.state == 0 && r.mode == 1;
-    b.fall_wait = if r.state == 0 && r.mode == 1 { 2 } else { 0 };
+    b.fall.falling = r.state == 4 || r.state == 0 && r.mode == 1;
+    b.fall.wait = if r.state == 0 && r.mode == 1 { 2 } else { 0 };
     // Off the ground still in the crouch state (2).
-    b.crouch_air = r.state == 2 && r.mode == 1;
+    b.states.crouch_air = r.state == 2 && r.mode == 1;
     r.hidden.apply(b);
-    if !b.grounded && (was_grounded || b.predicted.is_none()) {
+    if !b.grounded && (was_grounded || b.landing.predicted.is_none()) {
         b.predict();
         // The game's predictor runs on from its takeoff: restarted here, it
         // takes the game's time now (`+0xA0`) and, still searching, its
@@ -1851,10 +1851,10 @@ fn take_state(b: &mut Board, r: &Seen) {
         // on the game's clock, not from the resync.
         if let Some((status, time, now)) = r.pred.filter(|_| r.mode == 1) {
             let time = if status == 0 { time } else { now };
-            b.predictor.resume(b.pos, b.vel, now, time, &Tuning::default());
+            b.landing.predictor.resume(b.pos, b.vel, now, time, &Tuning::default());
         }
     }
-    b.pose_bone(b.bone);
+    b.pose_bone(b.posed.bone);
     // The box the game's post-step left (`rider_bounds`), which its next
     // gathering of the near set takes; the near set itself stays the
     // port's, gathered on its own ticks.
@@ -1869,7 +1869,7 @@ fn take_state(b: &mut Board, r: &Seen) {
 fn take_catch_anim(b: &mut Board, row: &Row) {
     let Some(inst) = row.inst2[0] else { return };
     let catching = row.layer2.is_some_and(|a| (0x44..=0x46).contains(&a)) && (157..=159).contains(&(inst.clips[0].0 as usize));
-    b.catch_anim = catching.then_some((inst.clips[0].1, inst.rate));
+    b.anim.catch_anim = catching.then_some((inst.clips[0].1, inst.rate));
 }
 
 /// Resyncing on a rail the port had left (`off`, its way off as the step
@@ -1894,6 +1894,6 @@ fn take_rail(b: &mut Board, world: &CollisionWorld, r: &RailRow) {
     let stance = u8::try_from(r.stance).unwrap_or(1);
     b.rail = Some(ssx3_rider::board::Grind { rail: hit.rail, s: hit.s, dir: r.dir, time: r.time, tilt: r.tilt, share: r.share, yaw: r.yaw, stance, from_air });
     let smoothed = |v: [f32; 3]| ssx3_rider::lean::Smoothed { value: v[0], rate: v[1], target: v[2] };
-    (b.balance, b.reach, b.grind_lean) = (smoothed(r.balance), smoothed(r.reach), smoothed(r.blend));
-    (b.grounded, b.falling, b.crouch_air) = (true, false, false);
+    (b.smooth.balance, b.smooth.reach, b.smooth.grind_lean) = (smoothed(r.balance), smoothed(r.reach), smoothed(r.blend));
+    (b.grounded, b.fall.falling, b.states.crouch_air) = (true, false, false);
 }

@@ -196,16 +196,16 @@ fn path_score(path: &AiPath, p: &Preference, rand: Option<&mut crate::rand::Rand
 
 /// The grind state (7) for [`Around::grind`]: on a rail neither pressing
 /// (1) nor crouching (2), or let go by it with the state's step still to
-/// come ([`Board::rail_off`]); its grind stance, and whether a rail spin's
+/// come ([`ssx3_rider::board::Rails::off`]); its grind stance, and whether a rail spin's
 /// anim plays (`spinning` on the rail; off it, the spin the leave kept).
 pub fn grind_state(board: &Board, spinning: bool) -> Option<(u8, bool)> {
-    if board.crash.is_some() || board.finish.is_some() || board.reset.is_some() || board.wobble.is_some() || board.stall.is_some() {
+    if board.crash.is_some() || board.finish.is_some() || board.reset.is_some() || board.anim.wobble.is_some() || board.stall.is_some() {
         return None;
     }
     if let Some(g) = board.rail {
-        return (board.press == 0 && board.charge == 0.0 && !board.crouch_air).then_some((g.stance, spinning));
+        return (board.press == 0 && board.charge == 0.0 && !board.states.crouch_air).then_some((g.stance, spinning));
     }
-    board.rail_off.filter(|_| !board.grounded && !board.crouch_air && !board.falling).map(|(stance, spin)| (stance, spin.is_some()))
+    board.rails.off.filter(|_| !board.grounded && !board.states.crouch_air && !board.fall.falling).map(|(stance, spin)| (stance, spin.is_some()))
 }
 
 impl Around<'_> {
@@ -1086,7 +1086,7 @@ impl Brain {
     /// The path update as the last tick's phase 8 left it, then the
     /// controls: a rider alone (the autopilot's, the tools').
     pub fn input(&mut self, paths: &[AiPath], board: &Board, rand: &mut crate::rand::Rand) -> (Input, TrickInput) {
-        let around = Around { grind: grind_state(board, board.rail_spin), ..Around::alone() };
+        let around = Around { grind: grind_state(board, board.anim.rail_spin), ..Around::alone() };
         self.path_update(paths, board.pos, board.vel, self.now(), Vec::new(), None, Some(&mut *rand));
         self.input_around(paths, board, &around, rand)
     }
@@ -1099,7 +1099,7 @@ impl Brain {
         // Outside the air state the grab's slack is cleared, so each air
         // starts from 15 s (`ai_make_input`, `0x10A768`); wobbling (state 3)
         // in the air too.
-        let in_air = !board.grounded && !board.falling && !board.crouch_air && board.crash.is_none() && board.rail.is_none() && around.grind.is_none() && board.stall.is_none() && board.reset.is_none() && board.wobble.is_none();
+        let in_air = !board.grounded && !board.fall.falling && !board.states.crouch_air && board.crash.is_none() && board.rail.is_none() && around.grind.is_none() && board.stall.is_none() && board.reset.is_none() && board.anim.wobble.is_none();
         if !in_air {
             self.slack = 0.0;
         }
@@ -1121,7 +1121,7 @@ impl Brain {
         // and a stall (0xB) have none, the pad words left clear. (The
         // planned spin and flip, `+0xE38` and `+0xE3C`, stay as the last
         // plan or let-go left them.)
-        if board.crash.is_some() || board.wobble.is_some() || board.reset.is_some() || board.finish.is_some() || board.stall.is_some() {
+        if board.crash.is_some() || board.anim.wobble.is_some() || board.reset.is_some() || board.finish.is_some() || board.stall.is_some() {
             return (input, tricks);
         }
         let speed = board.speed();
@@ -1147,7 +1147,7 @@ impl Brain {
             }
             return (input, tricks);
         }
-        if board.charge > 0.0 || board.crouch_air {
+        if board.charge > 0.0 || board.states.crouch_air {
             // Crouching (`ai_crouch`, `0x10AA70`): the boost held below the
             // desired speed by the margin; with the hold-to-end flag the jump
             // held (nothing else) while short of the event's end by 50 cm;
@@ -1407,7 +1407,7 @@ impl Brain {
             Mode::Tumble => self.off_count += 1,
             Mode::Air => {
                 self.off_count = 0;
-                if board.predictor.now > 30.0 {
+                if board.landing.predictor.now > 30.0 {
                     return true;
                 }
             }

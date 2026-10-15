@@ -127,8 +127,8 @@ impl Sample<'_> {
             u8::from(b.grounded),
             b.air_time,
             b.normal.z,
-            b.surface,
-            b.height,
+            b.ground.surface,
+            b.ground_mode.height,
             self.input.steer,
             self.input.tuck,
             self.events.wall.unwrap_or(0.0)
@@ -201,11 +201,11 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         if board.rail.is_some() {
             input.steer = board.ai_balance();
         }
-        board.line_dir = Some(pilot.line.direction(pilot.s));
-        board.line_angle = board.line_dir.map(|d| ssx3_rider::fpu::atan2(d.y, d.x));
-        board.puffs.clear();
+        board.ai.line_dir = Some(pilot.line.direction(pilot.s));
+        board.ai.line_angle = board.ai.line_dir.map(|d| ssx3_rider::fpu::atan2(d.y, d.x));
+        board.outbox.puffs.clear();
         // What the last step told objects, if no scripts took it.
-        board.pushes.clear();
+        board.outbox.pushes.clear();
         // The tick's begin: the near set gathered on its ticks.
         board.tick_begin(world, i64::from(board.ticks));
         let caught = board.state_catch(world, &input.pad_fields());
@@ -227,7 +227,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         let drawn_up = if board.grounded { board.normal } else { board.up };
         let (touch, _) = ssx3_rider::object::contact(&mut board, world, tuning, drawn_up, 9, ssx3_rider::object::rail_contact_mask(None), &mut ev, &mut rand);
         // The rail's body after the instances (no crash rules here).
-        if board.rail_post.is_some()
+        if board.rails.post.is_some()
             && let Some(hit) = board.rail_body_collide(world)
         {
             ev.keep_wall(&hit);
@@ -261,8 +261,8 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
                 use ssx3_script::world::RiderEffect;
                 match e {
                     _ if k != 0 => {}
-                    RiderEffect::SpeedBoost(t) => board.speed_boost += t,
-                    RiderEffect::TrickBoost(t) => board.trick_boost += t,
+                    RiderEffect::SpeedBoost(t) => board.boosts.speed_boost += t,
+                    RiderEffect::TrickBoost(t) => board.boosts.trick_boost += t,
                     RiderEffect::Reset => script_reset = true,
                     RiderEffect::Teleport(m) => board.teleport(world, m.w_axis.truncate() + m.x_axis.truncate() * 200.0, m.x_axis.truncate()),
                     RiderEffect::Respawn(m) => board.teleport(world, m.w_axis.truncate(), m.x_axis.truncate()),

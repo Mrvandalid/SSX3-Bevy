@@ -37,19 +37,19 @@ pub fn rider_state(b: &Board, uber: bool) -> u8 {
         0xB
     } else if uber {
         0xC
-    } else if b.wobble.is_some() {
+    } else if b.anim.wobble.is_some() {
         3
-    } else if b.crouch_air {
+    } else if b.states.crouch_air {
         2
     } else if b.press != 0 {
         1
-    } else if b.jump_held && (b.grounded || b.rail.is_some()) {
+    } else if b.states.jump_held && (b.grounded || b.rail.is_some()) {
         2
-    } else if b.rail.is_some() || b.rail_off.is_some() && !b.grounded && !b.falling {
+    } else if b.rail.is_some() || b.rails.off.is_some() && !b.grounded && !b.fall.falling {
         7
-    } else if b.falling && b.fall_wait < 2 && !b.grounded {
+    } else if b.fall.falling && b.fall.wait < 2 && !b.grounded {
         4
-    } else if !b.grounded && !b.falling {
+    } else if !b.grounded && !b.fall.falling {
         5
     } else {
         0

@@ -489,7 +489,7 @@ pub(crate) fn make_race(
     // (`Racer::at_start`: the ground's object and section, the machine's
     // ground leave and touch ticks, the speed cap).
     if let (Some(old), Some(r)) = (seated.kept, race.racers.first_mut()) {
-        (r.board.location, r.board.section, r.board.left_ground, r.board.touched, r.board.cap) = (old.location, old.section, old.left_ground, old.touched, old.cap);
+        (r.board.ground.location, r.board.ground.section, r.board.ground_mode.left_ground, r.board.ground_mode.touched, r.board.boosts.cap) = (old.ground.location, old.ground.section, old.ground_mode.left_ground, old.ground_mode.touched, old.boosts.cap);
     }
     race.start = ssx3_race::race::StartMode { career_new: career.career_new(race.racers[0].board.character), ..seated.start };
     race.restart_riders(world);
@@ -715,22 +715,22 @@ pub(crate) fn camera_target(ride: &Ride, k: usize) -> camera::Target {
         // The hips bone as this tick posed it (`RiderCameraTarget` reads
         // the bone after the riders' tick), not as last drawn: a drawn pose
         // lies a varying share of a tick behind, which shook the camera.
-        hips: b.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h),
+        hips: b.posed.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h),
         root: b.pos,
         vel: b.vel,
         // The frame's forward (`+0x1B0`) and the ground normal before the
         // last probe or touchdown (`+0x380`), as `RiderCameraTarget` reads.
         forward: b.frame_forward(),
-        prev_normal: b.prev_normal,
+        prev_normal: b.ground.prev_normal,
         mode,
-        boost: b.boost,
-        crouch: b.crouch.value,
-        surface: b.surface,
-        section: b.section,
+        boost: b.boosts.boost,
+        crouch: b.smooth.crouch.value,
+        surface: b.ground.surface,
+        section: b.ground.section,
         tangent: b.stall.map_or(Vec3::ZERO, |s| s.tangent),
-        landing: b.landing,
-        flight_time: b.predictor.time,
-        landing_angle: b.predicted.map_or(0.0, |(n, v, _)| {
+        landing: b.landing.at,
+        flight_time: b.landing.predictor.time,
+        landing_angle: b.landing.predicted.map_or(0.0, |(n, v, _)| {
             let m = n.length() * v.length();
             if m < 0.001 { 0.0 } else { (n.dot(-v) / m).clamp(-1.0, 1.0).acos() }
         }),
@@ -798,7 +798,7 @@ pub fn setup(
     let ssb = std::path::Path::new(&args.world);
     let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
     let mut names = Names::parse(&read("psm")?, &read("phm")?).map_err(|e| e.to_string())?;
-    // The locations' names, which give each its section (`Board::section`).
+    // The locations' names, which give each its section (`Ground::section`).
     names.locations = ssx3_formats::world::sdb::location_names(&read("sdb")?).map_err(|e| e.to_string())?;
     // Section 43's location (`TRANSP`), whose NIS table the transports'
     // flights take their marks from.
@@ -1482,7 +1482,7 @@ fn rider_predicates(r: &ssx3_race::race::Racer) -> [i32; 19] {
     let mut p = [0; 19];
     p[0] = i32::from(mode == Mode::Tumble);
     p[1] = i32::from(b.reset.is_some());
-    p[2] = i32::from(mode == Mode::Air || mode == Mode::Tumble && b.tumble_air);
+    p[2] = i32::from(mode == Mode::Air || mode == Mode::Tumble && b.tumble_mode.air);
     p[3] = i32::from(mode == Mode::Ground);
     p[4] = i32::from(mode == Mode::Rail);
     p[5] = i32::from(grab == Some(GrabKind::Start));
@@ -1491,7 +1491,7 @@ fn rider_predicates(r: &ssx3_race::race::Racer) -> [i32; 19] {
     p[8] = r.tricks.score;
     p[9] = i32::from(b.press == 1);
     p[10] = i32::from(b.press == 2);
-    p[11] = i32::from(b.boost != 0.0);
+    p[11] = i32::from(b.boosts.boost != 0.0);
     p[17] = r.tricks.run_stats().bonus_points as i32;
     p[18] = i32::from(b.fight.is_some_and(|f| f.on_layer() && f.hitting()));
     p
@@ -2069,7 +2069,7 @@ fn toggles(
 }
 
 /// A board's model root as the tick posed it (`rider_pose`, `0x11EB98`:
-/// `Board::last_frame`, the frame [`ssx3_rider::pose::Skeleton::posed`]
+/// `CrashStart::last_frame`, the frame [`ssx3_rider::pose::Skeleton::posed`]
 /// made after the step): its place (cm, game space; the bump absorption's
 /// lift left out, which the drawing makes in the model) and its rotation
 /// with the turn the game makes in the model's root bones taken back out
@@ -2082,10 +2082,10 @@ fn toggles(
 fn posed_root(x: &Board) -> (Vec3, Quat, f32) {
     let f = x.pose_frame();
     let z = Quat::from_rotation_z(-f.root_turn);
-    match x.last_frame {
-        Some(p) => (x.posed_at + p.at, (p.rot * z).normalize(), f.root_turn),
+    match x.crash_start.last_frame {
+        Some(p) => (x.posed.at + p.at, (p.rot * z).normalize(), f.root_turn),
         None => {
-            let (at, rot) = ssx3_rider::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, x.bone.unwrap_or(Vec3::ZERO), x.hips_pivot);
+            let (at, rot) = ssx3_rider::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, x.posed.bone.unwrap_or(Vec3::ZERO), x.posed.hips_pivot);
             (x.pos + f.shift + at, (Quat::from_mat3(&rot) * z).normalize(), f.root_turn)
         }
     }
@@ -2152,9 +2152,9 @@ fn place_visuals(
         let size = b.size();
         let (_, plain, turn) = posed_root(b);
         let model = (plain * Quat::from_rotation_z(turn)).inverse();
-        let raise = if b.align.value != 0.0 && 0.0 < b.raise { model * b.normal * (b.raise * b.align.value / size) } else { Vec3::ZERO };
+        let raise = if b.smooth.align.value != 0.0 && 0.0 < b.ground_mode.raise { model * b.normal * (b.ground_mode.raise * b.smooth.align.value / size) } else { Vec3::ZERO };
         let absorb = racer.anim.body / size;
-        rider.pose_on_board(&mut board, Quat::IDENTITY, Quat::IDENTITY, model * b.board_normal, b.align.value, raise, absorb, b.ik_weight, &mut transforms);
+        rider.pose_on_board(&mut board, Quat::IDENTITY, Quat::IDENTITY, model * b.ground.board_normal, b.smooth.align.value, raise, absorb, b.posed.ik_weight, &mut transforms);
         let base = Mat4::from_scale_rotation_translation(Vec3::splat(0.01 * size), q, at) * Mat4::from_translation(Vec3::Z * absorb);
         if let Ok(mut t) = transforms.get_mut(root) {
             *t = Transform::from_matrix(base);

@@ -474,7 +474,7 @@ fn feed_rider(you: &ssx3_race::race::Racer) -> ssx3_hud::feed::Rider {
     } else if let Some(a) = t.air_hud {
         let modifier = a.modifier.and_then(|(word, worth)| MODIFIERS.iter().position(|&m| m == word).map(|k| (k as u8 + 1, worth)));
         State::Air(Air { turning: a.turning, dpad: a.dpad, modifier })
-    } else if (b.grounded && b.charge > 0.0) || b.crouch_air {
+    } else if (b.grounded && b.charge > 0.0) || b.states.crouch_air {
         State::Crouch
     } else {
         State::Other

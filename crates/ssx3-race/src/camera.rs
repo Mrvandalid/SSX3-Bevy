@@ -37,7 +37,7 @@ pub struct Target {
     pub boost: f32,
     pub crouch: f32,
     pub surface: u16,
-    /// The ground's world section (`Rider+0x434`, [`ssx3_rider::board::Board::section`]).
+    /// The ground's world section (`Rider+0x434`, [`ssx3_rider::board::Ground::section`]).
     pub section: u8,
     pub tangent: Vec3,
     pub landing: Option<f32>,

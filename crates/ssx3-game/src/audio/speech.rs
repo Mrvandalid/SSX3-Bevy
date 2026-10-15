@@ -633,8 +633,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         if was == Some(Phase::Ground) && phase == Some(Phase::GetUp) && before.crash.is_some_and(|c| c.rolling()) {
             grunts.push((k, grunt::GET_UP, false, After::Nothing));
         }
-        if before.wobble.is_none()
-            && let Some((anim, _)) = r.board.wobble
+        if before.anim.wobble.is_none()
+            && let Some((anim, _)) = r.board.anim.wobble
             && !ride.last.knocks.iter().any(|kn| kn.rider == k)
             && Speech::bump_heard(&speaker(k), &stream)
         {
@@ -702,7 +702,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         for &(k, before, place) in ride.last.places.iter().filter(|p| p.0 < players || p.0 == focus) {
             let pair = if place < before { at(place + 1).map(|b| (k, b)) } else { place.checked_sub(1).and_then(at).map(|a| (a, k)) };
             if let Some((a, b)) = pair {
-                let dir = racers[b].board.line_dir.map_or(Vec3::ZERO, |d| d.with_z(0.0).normalize_or_zero());
+                let dir = racers[b].board.ai.line_dir.map_or(Vec3::ZERO, |d| d.with_z(0.0).normalize_or_zero());
                 let closing = (racers[a].board.vel - racers[b].board.vel).dot(dir);
                 let since_go = ride.race.tick - rs.go_tick;
                 sp.pass_lines(&speaker(a), &speaker(b), closing, since_go, mood(&ride.race, a, b), &deck.state(), now);
@@ -713,7 +713,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // the rider's landing predictor answers (found or none), else its
     // retry each audio frame.
     for k in took_off {
-        let p = &racers[k].board.predictor;
+        let p = &racers[k].board.landing.predictor;
         if matches!(p.status, 1 | 3) {
             sp.takeoff_line(&speaker(k), p.time, setup.event_kind, &stream, now);
         } else if let Some(f) = rs.takeoff_retry.get_mut(k) {
@@ -887,10 +887,10 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // `rider_trick_boost`, `0x10E770`, `0x10E7D0`): the announcer's
     // `arcade_boost_line` with 1 and 2, for the focused rider.
     if let Some(before) = ride.prev.get(focus) {
-        if you.board.speed_boost > before.speed_boost {
+        if you.board.boosts.speed_boost > before.boosts.speed_boost {
             sp.boost_line(&speaker(focus), 1, now);
         }
-        if you.board.trick_boost > before.trick_boost {
+        if you.board.boosts.trick_boost > before.boosts.trick_boost {
             sp.boost_line(&speaker(focus), 2, now);
         }
     }
@@ -1057,7 +1057,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             if !*retry {
                 continue;
             }
-            let p = &r.board.predictor;
+            let p = &r.board.landing.predictor;
             if !racing {
                 *retry = false;
             } else if matches!(p.status, 1 | 3) {

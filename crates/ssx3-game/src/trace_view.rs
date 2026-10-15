@@ -470,11 +470,11 @@ fn hud(
     s += &format!(
         "lean {:+.2} / {:+.2}   crouch {:.2} / {:.2}   brake {:+.2} / {:+.2}   speed {:.0} / {:.0} km/h   (game / port)\n",
         row.lean,
-        b.lean.value,
+        b.smooth.lean.value,
         row.crouch,
-        b.crouch.value,
+        b.smooth.crouch.value,
         row.brake,
-        b.brake.value,
+        b.smooth.brake.value,
         row.vel.length() * 0.036,
         b.speed() * 0.036
     );

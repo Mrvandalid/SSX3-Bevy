@@ -78,8 +78,8 @@ impl Press {
     /// else the tail.
     pub fn start(board: &mut Board, nose: bool) -> Self {
         board.press = if nose { 1 } else { 2 };
-        board.air_press = 0;
-        board.press_entered = true;
+        board.air.press = 0;
+        board.states.press_entered = true;
         let mut depth = Smoothed::default();
         depth.aim(1.0, 2.0 / 60.0);
         Press { phase: Phase::In, depth, hold: Smoothed::default(), pivot: Smoothed::default(), anim: if nose { 0x18 } else { 0x20 }, anim_time: 0.0, time: 0.0, full: 0.0, idle: 0.0, ollie: false, line: false }
@@ -93,7 +93,7 @@ impl Press {
     /// phase 0 presses in from there as the stick holds.
     pub fn land(board: &mut Board, side: u8) -> Self {
         board.press = side;
-        board.air_press = 0;
+        board.air.press = 0;
         let anim = if side == 1 { 0x1A } else { 0x22 };
         Press { phase: Phase::In, depth: Smoothed::default(), hold: Smoothed::default(), pivot: Smoothed::default(), anim, anim_time: 0.0, time: 0.0, full: 0.0, idle: 0.0, ollie: false, line: false }
     }
@@ -130,7 +130,7 @@ impl Press {
         // The anim's time, as the last step's anim update left it: at the
         // controller's rate it started at (the press's anims set none of
         // their own; nothing changes the controller's meanwhile).
-        self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(board.anim_rate, dt));
+        self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(board.anim.rate, dt));
         let [pivot_x, press_y] = stick;
         // The lean's (or on a rail the balance's) reach.
         board.press_lean = if board.rail.is_some() { 0.5 } else { (0.5 - self.pivot.value.abs()).abs() };
@@ -208,7 +208,7 @@ impl Press {
             }
             self.set_anim(if board.press == 2 { 0x24 } else { 0x1C });
         }
-        if !self.pivoting() && board.rail.is_none() && board.ground_spin == 0.0 && board.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111115 {
+        if !self.pivoting() && board.rail.is_none() && board.ground_spin == 0.0 && board.smooth.brake.value == 0.0 && board.vel.dot(board.heading) <= -111.111115 {
             // `rider_switch_stance` negates the pivot with the rest.
             board.turn_round();
             (self.pivot.value, self.pivot.target) = (-self.pivot.value, -self.pivot.target);
@@ -439,7 +439,7 @@ impl Press {
     pub fn air_step(&mut self, board: &Board, dt: f32) -> Event {
         let ticks = dt * 60.0;
         self.pivot.step();
-        self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(board.anim_rate, dt));
+        self.anim_time = crate::fpu::add(self.anim_time, crate::fpu::mul(board.anim.rate, dt));
         let p = self.pivot.value;
         let settled = if matches!(self.anim, 0x25 | 0x26) {
             self.pivot.aim(0.0, ticks * 0.025);

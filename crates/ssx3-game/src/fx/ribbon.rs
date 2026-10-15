@@ -240,11 +240,11 @@ fn record_tick_poses(ride: Option<Res<crate::ride::Ride>>, mut poses: ResMut<Tic
     for (k, racer) in racers.iter().enumerate() {
         let b = &racer.board;
         let acting = ride.cine.acting.get(k).is_some_and(Option::is_some);
-        poses.poses[k] = b.posed_bones.filter(|_| !acting).map(|pb| {
+        poses.poses[k] = b.posed.bones.filter(|_| !acting).map(|pb| {
             let size = b.size();
             let bone = |(at, q): (Vec3, Quat)| -> ssx3_fx::spray::Bone { [q * Vec3::X * size, q * Vec3::Y * size, q * Vec3::Z * size, b.pos + at] };
             let mut board = bone(pb.board_child);
-            board[3] += b.board_normal * (b.raise.max(0.0) * b.align.value);
+            board[3] += b.ground.board_normal * (b.ground_mode.raise.max(0.0) * b.smooth.align.value);
             TickPose { bones: pb.bones.map(bone), board }
         });
     }
@@ -343,37 +343,37 @@ pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<
             ground: b.physics_mode() == Mode::Ground,
             velocity: b.vel,
             normal: b.normal,
-            lean: b.lean.value,
-            brake: b.brake.value,
-            pitch: b.pitch.value,
+            lean: b.smooth.lean.value,
+            brake: b.smooth.brake.value,
+            pitch: b.smooth.pitch.value,
             hold: holds.get(k),
             stance: b.stance(),
-            surface: b.surface,
-            ground_side: b.ground_side,
+            surface: b.ground.surface,
+            ground_side: b.ground.side,
             bones,
             colour,
         };
         ribbons.wakes[k].step(&input);
         // The tick the race has just stepped (`game_tick` during it).
-        let input = air_ribbon::Input { air: b.physics_mode() == Mode::Air, even: (ride.race.tick - 1).rem_euclid(2) == 0, velocity: b.vel, trick_boost: b.trick_boost, bones };
+        let input = air_ribbon::Input { air: b.physics_mode() == Mode::Air, even: (ride.race.tick - 1).rem_euclid(2) == 0, velocity: b.vel, trick_boost: b.boosts.trick_boost, bones };
         let (ribbon, last) = &mut ribbons.airs[k];
         ribbon.step(&input);
         *last = input;
         // The trick boost's outline (`fx_trick_glow_step`, its machine
         // `+0xD30` part in `crate::render::rider_light`).
-        ribbons.ghosts[k].step(&ghost::Input { trick_boost: b.trick_boost, air: b.physics_mode() == Mode::Air, board: bones.board, board_x: bones.board_x, board_z: bones.board_z });
+        ribbons.ghosts[k].step(&ghost::Input { trick_boost: b.boosts.trick_boost, air: b.physics_mode() == Mode::Air, board: bones.board, board_x: bones.board_x, board_z: bones.board_z });
         let press = racer.tricks.press.as_ref();
         let input = boost::Input {
             air: b.physics_mode() == Mode::Air,
-            boost: b.boost,
-            speed_boost: b.speed_boost,
+            boost: b.boosts.boost,
+            speed_boost: b.boosts.speed_boost,
             level: racer.tricks.level,
             velocity: b.vel,
             // The frame's X (`Rider+0x1A0`): its forward × its up.
             side: b.frame_forward().cross(b.up),
             pos: b.pos,
             normal: b.normal,
-            ground: b.ground_point,
+            ground: b.ground.point,
             press: b.press != 0,
             press_anim: press.map_or(0, |p| p.anim),
             stance: b.stance(),

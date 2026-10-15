@@ -323,7 +323,7 @@ fn step(
         // order, before the spray's step.
         let puffs = match acting {
             Some(a) => a.puff.as_slice(),
-            None => &b.puffs[..],
+            None => &b.outbox.puffs[..],
         };
         for p in puffs {
             spray.request_puff(p.strength, p.place, p.normal, false);
@@ -348,16 +348,16 @@ fn step(
         let press = racer.tricks.press.filter(|_| b.press != 0);
         let mut input = Input {
             velocity: b.vel,
-            lean: b.lean.value,
-            brake: b.brake.value,
+            lean: b.smooth.lean.value,
+            brake: b.smooth.brake.value,
             hold: holds.get(k),
             stance: b.stance(),
             press: press.map(|p| p.anim),
             mode,
             resetting: b.reset.is_some(),
             normal: b.normal,
-            side: b.ground_side,
-            surface: b.surface,
+            side: b.ground.side,
+            surface: b.ground.surface,
             board: board_bone,
             head,
             hips,

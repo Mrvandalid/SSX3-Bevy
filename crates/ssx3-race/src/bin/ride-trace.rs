@@ -217,23 +217,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 mode,
                 row.state,
                 row.lean,
-                b.lean.value,
+                b.smooth.lean.value,
                 row.crouch,
-                b.crouch.value,
+                b.smooth.crouch.value,
                 row.brake,
-                b.brake.value,
+                b.smooth.brake.value,
                 row.height,
-                b.height,
+                b.ground_mode.height,
                 // How far the port's posed board root is from the game's.
                 row.board.zip(b.drawn_board_place()).map_or(f32::NAN, |(g, q)| g.distance(q)),
                 row.aim.unwrap_or(f32::NAN),
-                b.line_dir.map_or(f32::NAN, |d| d.y.atan2(d.x)),
+                b.ai.line_dir.map_or(f32::NAN, |d| d.y.atan2(d.x)),
                 row.pred.map_or(-1, |p| p.0 as i64),
-                b.predictor.status,
+                b.landing.predictor.status,
                 row.pred.map_or(f32::NAN, |p| p.1),
-                b.predictor.time,
+                b.landing.predictor.time,
                 row.pred.map_or(f32::NAN, |p| p.2),
-                b.predictor.now,
+                b.landing.predictor.now,
                 row.board.map_or(f32::NAN, |v| v.x),
                 row.board.map_or(f32::NAN, |v| v.y),
                 row.board.map_or(f32::NAN, |v| v.z),
@@ -246,15 +246,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 row.up.x,
                 row.up.y,
                 row.up.z,
-                b.lean.anim,
+                b.smooth.lean.anim,
                 row.pitch.unwrap_or(f32::NAN),
-                b.pitch.value,
+                b.smooth.pitch.value,
                 row.align.unwrap_or(f32::NAN),
-                b.align.value,
+                b.smooth.align.value,
                 row.absorb.unwrap_or(f32::NAN),
                 race.racers[0].anim.body,
                 row.surface.map_or(-1, i32::from),
-                b.surface,
+                b.ground.surface,
                 row.normal.x,
                 row.normal.y,
                 row.normal.z,
@@ -268,18 +268,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 b.up.y,
                 b.up.z,
                 row.hidden.cap.unwrap_or(f32::NAN),
-                b.cap,
+                b.boosts.cap,
                 row.hidden.meter.unwrap_or(f32::NAN),
                 race.racers[0].tricks.meter,
                 row.hidden.boost.unwrap_or(f32::NAN),
-                b.boost,
+                b.boosts.boost,
                 row.hidden.board_normal.map_or(f32::NAN, |n| n[0]),
                 row.hidden.board_normal.map_or(f32::NAN, |n| n[1]),
                 row.hidden.board_normal.map_or(f32::NAN, |n| n[2]),
-                b.board_normal.x,
-                b.board_normal.y,
-                b.board_normal.z,
-                b.drop
+                b.ground.board_normal.x,
+                b.ground.board_normal.y,
+                b.ground.board_normal.z,
+                b.ground_mode.drop
             )?;
         }
         // The comparison, and with --resync the game's state taken where
@@ -293,7 +293,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // row, else those apart).
         // With TREEX set: the player's sphere tree as the port posed it
         // against the game's, in floats (`TREEX` lines, those apart).
-        if std::env::var_os("TREEX").is_some() && let Some(tree) = race.racers[0].board.tree && row.tree.len() == 10 {
+        if std::env::var_os("TREEX").is_some() && let Some(tree) = race.racers[0].board.posed.tree && row.tree.len() == 10 {
             let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
             let gaps: Vec<i64> = tree.iter().zip(&row.tree).map(|(p, g)| [key(p.x) - key(g.x), key(p.y) - key(g.y), key(p.z) - key(g.z)].iter().map(|v| v.abs()).max().unwrap_or(0)).collect();
             if gaps.iter().any(|&g| g != 0) {
@@ -339,7 +339,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         for (k, o) in row.others.iter().enumerate() {
             let Some(r) = race.racers.get(k + 1) else { continue };
-            let (Some(tree), Some(body), Some(gb), Some(pb)) = (o.tree, r.board.body, o.board, r.board.drawn_board_place()) else { continue };
+            let (Some(tree), Some(body), Some(gb), Some(pb)) = (o.tree, r.board.posed.body, o.board, r.board.drawn_board_place()) else { continue };
             let e = others_pose.entry(o.seen.state).or_insert(([0.0; 10], 0.0, glam::Vec3::ZERO, 0));
             for ((sum, g), p) in e.0.iter_mut().zip(tree).zip(body) {
                 *sum += (g - o.seen.pos).distance(p);
@@ -380,11 +380,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        if let (Some(up), Some((_, fwd)), Some(q)) = (row.drawn, row.model, race.racers[0].board.model_rot) {
+        if let (Some(up), Some((_, fwd)), Some(q)) = (row.drawn, row.model, race.racers[0].board.posed.model_rot) {
             let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
             let m = matrix.entry(row.state).or_default();
             (m.0, m.1, m.2) = (m.0 + angle(up, q * glam::Vec3::Z), m.1 + angle(fwd, q * glam::Vec3::Y), m.2 + 1);
-            if let (Some(p), Some(at)) = (row.model_pos, race.racers[0].board.model_at) {
+            if let (Some(p), Some(at)) = (row.model_pos, race.racers[0].board.posed.model_at) {
                 m.3 += p.distance(at);
                 let bd = &race.racers[0].board;
                 let off = at - p;
@@ -395,7 +395,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        if let Some(body) = race.racers[0].board.body.filter(|_| row.tree.len() == 10) {
+        if let Some(body) = race.racers[0].board.posed.body.filter(|_| row.tree.len() == 10) {
             // Riding, also by the game's lean in quarters (keys 200–203).
             let lean = 200 + ((row.lean.abs() * 4.0) as u32).min(3);
             let keys = if row.state == 0 { vec![row.state, lean] } else { vec![row.state] };
@@ -438,10 +438,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let b = &race.racers[0].board;
         if show.as_ref().is_some_and(|s| s.contains(&row.tick)) {
             if let Some((point, st)) = row.ground_hit {
-                println!("    ground: point off {:.4?} (along the normal {:.4}), patch port {:?} game {st:?}, height port {:.4} game {:.4}", b.ground_point - point, (b.ground_point - point).dot(row.normal), b.ground_patch, b.height, row.height);
+                println!("    ground: point off {:.4?} (along the normal {:.4}), patch port {:?} game {st:?}, height port {:.4} game {:.4}", b.ground.point - point, (b.ground.point - point).dot(row.normal), b.ground.patch, b.ground_mode.height, row.height);
             }
             let t = &race.racers[0].tricks;
-            let flags = [(b.grounded, "ground"), (b.falling, "falling"), (b.crouch_air, "crouch"), (b.rail.is_some(), "rail"), (b.rail_off.is_some(), "rail_off"), (b.wobble.is_some(), "wobble"), (b.crash.is_some(), "crash"), (t.anim.is_some(), "grab"), (t.uber_grind.is_some(), "uber")];
+            let flags = [(b.grounded, "ground"), (b.fall.falling, "falling"), (b.states.crouch_air, "crouch"), (b.rail.is_some(), "rail"), (b.rails.off.is_some(), "rail_off"), (b.anim.wobble.is_some(), "wobble"), (b.crash.is_some(), "crash"), (t.anim.is_some(), "grab"), (t.uber_grind.is_some(), "uber")];
             let mut on: Vec<String> = flags.iter().filter(|f| f.0).map(|f| f.1.to_string()).collect();
             if let Some(k) = b.crash {
                 on.push(format!("{:#X}", k.anim));
@@ -450,8 +450,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(l) = b.lost_board {
                 on.push(format!("board off {:.0} v {:.0} spin {:.1}", l.pos - b.pos, l.vel, l.spin.length()));
             }
-            if b.falling {
-                on.push(format!("wait {} capture {:?} lead {:?} attacks {} attacking {}", b.fall_wait, b.fall_grab, b.fall_lead, b.fall_attacks, b.attacking));
+            if b.fall.falling {
+                on.push(format!("wait {} capture {:?} lead {:?} attacks {} attacking {}", b.fall.wait, b.fall.grab, b.fall.lead, b.fall.attacks, b.states.attacking));
             }
             // The playing motion's mirror against the stance flag, when apart.
             let mirror = race.racers[0].anim.clips.current.mirror;
@@ -461,15 +461,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // The last wall's normal (`+0x3E0`, fading), the port's and the
             // game's, while either is fresh.
             let game_wall = row.last_wall.unwrap_or(glam::Vec3::ZERO);
-            if b.last_wall.length() > 0.5 || game_wall.length() > 0.5 {
-                on.push(format!("wall port ({:.2}, {:.2}, {:.2}) game ({:.2}, {:.2}, {:.2})", b.last_wall.x, b.last_wall.y, b.last_wall.z, game_wall.x, game_wall.y, game_wall.z));
+            if b.contacts.last_wall.length() > 0.5 || game_wall.length() > 0.5 {
+                on.push(format!("wall port ({:.2}, {:.2}, {:.2}) game ({:.2}, {:.2}, {:.2})", b.contacts.last_wall.x, b.contacts.last_wall.y, b.contacts.last_wall.z, game_wall.x, game_wall.y, game_wall.z));
             }
             // The drawn matrix's up and forward against the game's (°).
             let angle = |a: glam::Vec3, b: glam::Vec3| a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
-            let matrix = match (row.drawn, row.model, b.model_rot) {
+            let matrix = match (row.drawn, row.model, b.posed.model_rot) {
                 (Some(up), Some((_, fwd)), Some(q)) => {
                     let side = b.heading.cross(b.normal).normalize_or_zero();
-                    let place = row.model_pos.zip(b.model_at).map_or(String::new(), |(g, p)| {
+                    let place = row.model_pos.zip(b.posed.model_at).map_or(String::new(), |(g, p)| {
                         let o = p - g;
                         format!(" place {:.1} cm ({:.1}, {:.1}, {:.1})", g.distance(p), o.dot(side), o.dot(b.heading), o.dot(b.normal))
                     });
@@ -483,9 +483,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let c = &race.racers[0].anim.clips;
             let fading: Vec<String> = c.fading.iter().map(|f| format!("{} {:.2}", f.playing.clip, f.weight)).collect();
             let mut layers = if row.inst2[0].is_some() {
-                format!(" | game L2 [{}] [{}] port [{} {:.3} {:.2}] [{}]", inst(row.inst2[0]), inst(row.inst2[1]), c.current.clip, c.current.time, c.weight, fading.join(", ")) + &if std::env::var_os("LANDING").is_some() { format!(" landing {:?} {:?} {:?} gt {:.3} plays {} align {:.2}", b.landing_clip, b.landing_id, b.landing_anim, b.ground_time, b.landing_plays(), b.align.value) } else { String::new() }
+                format!(" | game L2 [{}] [{}] port [{} {:.3} {:.2}] [{}]", inst(row.inst2[0]), inst(row.inst2[1]), c.current.clip, c.current.time, c.weight, fading.join(", ")) + &if std::env::var_os("LANDING").is_some() { format!(" landing {:?} {:?} {:?} gt {:.3} plays {} align {:.2}", b.anim.landing_clip, b.anim.landing_id, b.anim.landing_anim, b.ground_time, b.landing_plays(), b.smooth.align.value) } else { String::new() }
             } else {
-                format!(" | port [{} {:.3} {:.2}] [{}] crouch {:.3} charge {:.3}", c.current.clip, c.current.time, c.weight, fading.join(", "), b.crouch.value, b.charge)
+                format!(" | port [{} {:.3} {:.2}] [{}] crouch {:.3} charge {:.3}", c.current.clip, c.current.time, c.weight, fading.join(", "), b.smooth.crouch.value, b.charge)
             };
             // Layer 1: the game's newest instance; the port's reaction or
             // glance (its weight `+0x94` fading out), its overlays (clip
@@ -503,7 +503,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             // With SPHERES set: the two colliding spheres (lower spine and
             // head), the game's (its tree) and the port's, in the world.
-            if std::env::var_os("SPHERES").is_some() && let Some(body) = b.body && row.tree.len() >= 2 {
+            if std::env::var_os("SPHERES").is_some() && let Some(body) = b.posed.body && row.tree.len() >= 2 {
                 let tree = &row.tree;
                 for k in 0..2 {
                     let p = b.pos + body[k];
@@ -522,7 +522,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 let spheres = |bd: &ssx3_rider::board::Board| -> Vec<(glam::Vec3, f32)> {
-                    bd.body.map_or_else(Vec::new, |body| body.iter().zip(ssx3_rider::pose::SPHERES).map(|(c, (_, rad))| (bd.pos + *c, rad)).collect())
+                    bd.posed.body.map_or_else(Vec::new, |body| body.iter().zip(ssx3_rider::pose::SPHERES).map(|(c, (_, rad))| (bd.pos + *c, rad)).collect())
                 };
                 let (sa, sb) = (spheres(b), spheres(&r.board));
                 let gap = sa.iter().flat_map(|&(ca, ra)| sb.iter().map(move |&(cb, rb)| ca.distance(cb) - ra - rb)).fold(f32::INFINITY, f32::min);
@@ -549,7 +549,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let p: Vec<String> = race.racers[0].tricks.rotation.recorded().iter().map(|(_, v)| format!("{v:?}")).collect();
                 let gs: Vec<String> = g.iter().map(|v| format!("{v:?}")).collect();
                 println!("    AIR game [{}]
-        port [{}] trick_boost {} speed_boost {}", gs.join(" "), p.join(" "), b.trick_boost, b.speed_boost);
+        port [{}] trick_boost {} speed_boost {}", gs.join(" "), p.join(" "), b.boosts.trick_boost, b.boosts.speed_boost);
             }
             println!(
                 "  {} game state {} mode {} anim {} | port {} anim {}{matrix}{layers}",
@@ -607,7 +607,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             layer1.3 = k < 2;
         }
-        if let Some(g) = row.air.filter(|_| row.state == 5 && !b.grounded && !b.falling && b.crash.is_none()) {
+        if let Some(g) = row.air.filter(|_| row.state == 5 && !b.grounded && !b.fall.falling && b.crash.is_none()) {
             air_ticks += 1;
             if let (Some(game), Some(port)) = (row.layer2, race.racers[0].tricks.air_anim.filter(|_| race.racers[0].tricks.anim.is_none())) {
                 if game == port.id {
@@ -660,27 +660,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let b = &race.racers[k + 1].board;
                 let port = if b.crash.is_some() { "crash" } else if b.rail.is_some() { "rail" } else if b.grounded { "ground" } else { "air" };
                 let (d, anim) = (b.pos - o.seen.pos, b.crash.map(|c| c.anim));
-                let drawn = ssx3_rider::crash::Axes::drawn(b.rail_model_heading(), b.up, b.drawn[0], b.drawn[1], b.drawn_share).up;
-                println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.6} game fwd {:.6} line {:.6?}", k + 1, b.drawn[0], b.drawn[1], b.drawn_share, b.heading, o.seen.fwd, b.line_dir);
+                let drawn = ssx3_rider::crash::Axes::drawn(b.rail_model_heading(), b.up, b.air.drawn[0], b.air.drawn[1], b.air.drawn_share).up;
+                println!("    other {}: drawn up {drawn:.3} ({:.2}, {:.2}, share {:.2}) heading {:.6} game fwd {:.6} line {:.6?}", k + 1, b.air.drawn[0], b.air.drawn[1], b.air.drawn_share, b.heading, o.seen.fwd, b.ai.line_dir);
                 if std::env::var_os("INSTBITS").is_some() {
-                    println!("    other {}: exact drawn {:?} share {:?} rates {:?} game {:?} pitch {:?} game {:?} lean {:?} brake {:?} posed drawn up {:?}", k + 1, b.drawn, b.drawn_share, race.racers[k + 1].tricks.rotation.rate, o.seen.hidden.ground_spin, b.pitch, o.seen.hidden.pitch, b.lean.value, b.brake.value, b.drawn_up);
+                    println!("    other {}: exact drawn {:?} share {:?} rates {:?} game {:?} pitch {:?} game {:?} lean {:?} brake {:?} posed drawn up {:?}", k + 1, b.air.drawn, b.air.drawn_share, race.racers[k + 1].tricks.rotation.rate, o.seen.hidden.ground_spin, b.smooth.pitch, o.seen.hidden.pitch, b.smooth.lean.value, b.smooth.brake.value, b.posed.drawn_up);
                 }
                 let x = &race.racers[k + 1];
-                println!("    other {}: air anim port {:?} (layer 2 clip {} at {:.4}) game anim {:?}; hips from the place port {:.2?} game {:.2?}", k + 1, x.tricks.air_anim.map(|a| a.id), x.anim.clips.current.clip, x.anim.clips.current.time, o.seen.anim, b.hips.map(|h| h.0 + b.pos - b.posed_at), o.hips.map(|h| h - o.seen.pos));
-                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {} finish {:?} finished {:?} reset {} stall {} wobble {}", k + 1, b.riding_state,racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.crouch_air, b.press, b.finish.is_some(), race.racers[k + 1].finished, b.reset.is_some(), b.stall.is_some(), b.wobble.is_some());
+                println!("    other {}: air anim port {:?} (layer 2 clip {} at {:.4}) game anim {:?}; hips from the place port {:.2?} game {:.2?}", k + 1, x.tricks.air_anim.map(|a| a.id), x.anim.clips.current.clip, x.anim.clips.current.time, o.seen.anim, b.posed.hips.map(|h| h.0 + b.pos - b.posed.at), o.hips.map(|h| h - o.seen.pos));
+                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {} finish {:?} finished {:?} reset {} stall {} wobble {}", k + 1, b.states.riding_state,racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.states.crouch_air, b.press, b.finish.is_some(), race.racers[k + 1].finished, b.reset.is_some(), b.stall.is_some(), b.anim.wobble.is_some());
                 println!(
                     "    other {}: lean port {:.4} game {:.4} (aim {:.4}/{:.4} game {:?}) crouch {:.4}/{:.4} brake {:.4}/{:.4} cap {:.2} game {:?}",
                     k + 1,
-                    b.lean.value,
+                    b.smooth.lean.value,
                     o.seen.lean,
-                    b.lean.target,
-                    b.lean.rate,
+                    b.smooth.lean.target,
+                    b.smooth.lean.rate,
                     o.seen.hidden.lean,
-                    b.crouch.value,
+                    b.smooth.crouch.value,
                     o.seen.crouch,
-                    b.brake.value,
+                    b.smooth.brake.value,
                     o.seen.brake,
-                    b.cap,
+                    b.boosts.cap,
                     o.seen.hidden.cap
                 );
                 println!("    other {}: board root port {:.1?} game {:.1?} (from the place: port {:.1?} game {:.1?}); absorption port {:.4} (next tick's) game {:?}", k + 1, b.drawn_board_place(), o.board, b.drawn_board_place().map(|p| p - b.pos), o.board.map(|g| g - o.seen.pos), race.racers[k + 1].anim.body, o.seen.hidden.absorb);
@@ -707,9 +707,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     println!("    other {}: insts {} port [{}] game [{}]", k + 1, if kept(&port) == kept(&game) { "same" } else { "apart" }, show(&port), show(&game));
                 }
                 if std::env::var_os("FULL").is_some() {
-                    println!("    other {}: full pos port {:?} game {:?} vel port {:?} game {:?} normal port {:?} game {:?} height port {:?} game {:?}", k + 1, b.pos, o.seen.pos, b.vel, o.seen.vel, b.normal, o.seen.normal, b.height, o.seen.height);
+                    println!("    other {}: full pos port {:?} game {:?} vel port {:?} game {:?} normal port {:?} game {:?} height port {:?} game {:?}", k + 1, b.pos, o.seen.pos, b.vel, o.seen.vel, b.normal, o.seen.normal, b.ground_mode.height, o.seen.height);
                 }
-                println!("    other {}: height port {:.4} game {:.4} surface {} normal port {:.5} game {:.5} vel port {:.4} game {:.4}", k + 1, b.height, o.seen.height, b.surface, b.normal, o.seen.normal, b.vel, o.seen.vel);
+                println!("    other {}: height port {:.4} game {:.4} surface {} normal port {:.5} game {:.5} vel port {:.4} game {:.4}", k + 1, b.ground_mode.height, o.seen.height, b.ground.surface, b.normal, o.seen.normal, b.vel, o.seen.vel);
                 println!("    other {}: {} game state {} mode {} | port {port} mode {mode} anim {anim:?} up {:.3} | off {dp:.3} cm ({:.3}, {:.3}, {:.3}; along the normal {:.4}), {dv:.1} cm/s{}", k + 1, row.tick, o.seen.state, o.seen.mode, b.up, d.x, d.y, d.z, d.dot(o.seen.normal), if p.resynced { "; resynced" } else { "" });
             }
             // Its AI's own fields and its glance timer against the game's.
@@ -901,7 +901,7 @@ fn posex(race: &ssx3_race::race::Race, row: &ssx3_race::replay::Row, prev: Optio
     let sc = |v: Vec4| glam::Vec3::new(ssx3_rider::fpu::mul(v.x, s), ssx3_rider::fpu::mul(v.y, s), ssx3_rider::fpu::mul(v.z, s));
     let (p, q) = b.posed_root(sc(l.t[BOARD_ROOT]), sc(l.t[0]));
     let setup = m.blend(&bank, &[Inst { clip: ssx3_rider::pose::SETUP_CLIP, time: 0.0, layer: 1, weight: 1.0, mask: u64::MAX, offset, rot: Vec4::new(-0.0, -0.0, -0.0, 1.0), mirror: false }]);
-    let posing = Posing { root: (p.extend(1.0), q), absorb: row.absorb.unwrap_or(r.anim.body), lost_board: b.lost_board.map(|l| (l.pos.extend(1.0), Vec4::from(l.rot))), scale, align: row.align.unwrap_or(b.align.value), normal: src.hidden.board_normal.map_or(b.board_normal, glam::Vec3::from), raise: b.raise, raise_dir: b.normal, ik: b.ik_weight, feet: m.feet(&setup, scale) };
+    let posing = Posing { root: (p.extend(1.0), q), absorb: row.absorb.unwrap_or(r.anim.body), lost_board: b.lost_board.map(|l| (l.pos.extend(1.0), Vec4::from(l.rot))), scale, align: row.align.unwrap_or(b.smooth.align.value), normal: src.hidden.board_normal.map_or(b.ground.board_normal, glam::Vec3::from), raise: b.ground_mode.raise, raise_dir: b.normal, ik: b.posed.ik_weight, feet: m.feet(&setup, scale) };
     let w = m.pose(&l, &posing);
     let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
     let mut worst = (0i64, 0usize);

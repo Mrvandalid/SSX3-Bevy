@@ -127,13 +127,13 @@ pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Opti
         let driven = crate::nis::driven(&ride, k);
         let (mode, patch) = match driven {
             Some(i) => (Mode::Frozen, i.patch),
-            None => (b.physics_mode(), b.ground_patch),
+            None => (b.physics_mode(), b.ground.patch),
         };
         match mode {
             // In the air: toward white, or late in the flight toward the
             // predicted landing's patch; the next sample snaps.
             Mode::Air => {
-                let p = &b.predictor;
+                let p = &b.landing.predictor;
                 let found = matches!(p.status, 1 | 3).then_some(p.patch).flatten();
                 let landing = |patch| Landing { time: p.time, now: p.now, patch };
                 match terrain.as_mut() {
@@ -198,13 +198,13 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<
             // Mode 0, or the tumble on the ground (its object's in-the-air
             // flag clear).
             marking: mode == Mode::Ground || (mode == Mode::Tumble && b.grounded),
-            surface: b.surface,
+            surface: b.ground.surface,
             tumbling: mode == Mode::Tumble,
             corners,
             velocity: b.vel,
             normal: b.normal,
-            ground: b.ground_point,
-            height: b.height,
+            ground: b.ground.point,
+            height: b.ground_mode.height,
             colour: colour.0,
             interface: false,
         };

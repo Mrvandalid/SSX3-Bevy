@@ -27,6 +27,9 @@ use crate::rail::RailHit;
 use crate::stats::Stats;
 use crate::surface::{self, EDGE_HIGH, EDGE_LOW, SIDE_GRIP, TURN_DEGREES, TURN_GAIN};
 
+mod fields;
+pub use fields::*;
+
 /// The step the game crate uses too.
 pub const DT: f32 = 1.0 / 60.0;
 
@@ -286,7 +289,7 @@ pub struct Events {
     /// 0.1 and its message.
     pub recover_bonus: bool,
     /// A crash ended lying still, or on a surface with no getting up, or
-    /// the wall count passed 4.5 ([`Board::wall_count`]): back to the course
+    /// the wall count passed 4.5 ([`Contacts::wall_count`]): back to the course
     /// (`0x116120`, kind 2).
     pub respawn: bool,
     /// Half way through a reset to the path (state 9): place the rider on
@@ -348,35 +351,27 @@ impl Events {
     }
 }
 
+/// One rider's board and body as the riding code keeps them: the game's
+/// `Rider` object (`docs/code/rider.md`, offsets from its start) and the
+/// parts of its state machine (`machine+…`) the riding reads. The physics
+/// record, the rider's identity and the state objects stand here; the rest
+/// is grouped as the game lays it out (`board/fields.rs`): the smoothed values, the
+/// speed block, the ground, each physics mode's and state's own object, what
+/// the pose left, the contacts, what the AI hands over, the state machine's
+/// hand-overs and what a tick asks of the world.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Board {
-    /// The point under the board's centre, on the ground while grounded.
+    /// The point under the board's centre, on the ground while grounded
+    /// (`Rider+0x1D0`, the root `+0x110`).
     pub pos: Vec3,
-    /// The rules' No Knockdowns (`0x5302D0` bit 5, which `rider_knock`
-    /// reads; a copy of the race's global here, [`crate::rules`]).
-    pub no_knockdowns: bool,
-    /// The recover difficulty (`Rider+0xB20`: 1 as built, 2 with the
-    /// bragging rights' fast recovery, `rider_apply_cheats`), which the
-    /// crash's recover button reads.
-    pub recover_difficulty: u8,
+    /// `Rider+0x1E0`.
     pub vel: Vec3,
-    /// Unit vector along the board, nose first; in the ground plane while grounded.
+    /// Unit vector along the board, nose first; in the ground plane while
+    /// grounded (the frame's forward, `Rider+0x1B0`).
     pub heading: Vec3,
     /// The ground normal while grounded; in riding air physics, the
     /// previous pose's drawn up (`Rider+0x180` copied to `+0x370`).
     pub normal: Vec3,
-    /// The board's side in the ground's plane (`Rider+0x3B0`): the ground
-    /// normal × the frame's forward made square to it, set by each ground
-    /// probe once it has the normal, at a placement, and negated by a
-    /// stance switch; held in the air. The lean moves the root along it
-    /// (`rider_lean`: 45 × the scale × the lean), and the probe's point.
-    pub ground_side: Vec3,
-    /// The board's forward in the ground's plane (`Rider+0x3A0`), set and
-    /// negated with [`Board::ground_side`]. The ground step splits the
-    /// velocity along these two and pushes along them (steps 3 and 4), not
-    /// along the frame as it stands at the step's start (the up's turn,
-    /// step 13, comes after the probe that set them).
-    pub ground_fwd: Vec3,
     /// The physics frame's own up (`Rider+0x1C0`): riding, it
     /// turns toward the ground normal step by step ([`Board::align_up`]);
     /// in the air it takes off with the ground's, turns toward the landing
@@ -396,219 +391,6 @@ pub struct Board {
     pub ground_time: f32,
     /// Seconds the jump button has been held on the ground.
     pub charge: f32,
-    /// The rider's lean (`crate::lean`): the edge, the side grip and the turn follow it.
-    pub lean: Lean,
-    /// The crouch (`Rider+0x220`, 0–1): up while an ollie charges.
-    pub crouch: Smoothed,
-    /// The brake (`Rider+0x214`, −1 to 1): the stick pulled back, signed by
-    /// the lean's side as it starts.
-    pub brake: Smoothed,
-    /// The ground speed cap (`Rider+0x2E4`, cm/s), moving toward its target.
-    pub cap: f32,
-    /// Skating (the game's anim 0x16, clip 64 played once): the time into
-    /// it. The riding state starts it below 833.3 cm/s with the tuck or the
-    /// stick past 0.2 and no brake; while it plays the crouch and brake aim
-    /// at 0 and the push toward the race line is at least 0.2 of the gap.
-    pub skate: Option<f32>,
-    /// The flourish (anims 0x10 and 0x11, clips 70 and 71, category 5,
-    /// played once): its anim and the time into it. The riding state starts
-    /// it on a coin toss ([`Board::flourish_toss`]); while it plays the
-    /// brake aims at 0 at 1/30 and no skate starts.
-    pub flourish: Option<(u16, f32)>,
-    /// The boost (`Rider+0x2FC`): 0, or the strength picked from the meter
-    /// when the button went down ([`boost_strength`]), held while it stays down.
-    pub boost: f32,
-    /// A speed boost's and a trick boost's time left (s; `Rider+0x2E8`,
-    /// `+0x2EC`), from the world's boost pads (native 27). Counted down by
-    /// `rider_meter_tick` (`0x1200D0`): the first always, the second while
-    /// over a tick or off the ground.
-    pub speed_boost: f32,
-    pub trick_boost: f32,
-    /// The trick level as the speed cap reads it (`+0x2F4`, the tricks'
-    /// [`crate::trick::Tricks::level`], set before each step).
-    pub trick_level: u8,
-    /// `+0x308` (1 as the rider is made, `rider_construct`): 0 only with
-    /// the button code entered and its toggle clear
-    /// ([`crate::button_code`]), when the ground step presses the board
-    /// down 1000 more along the normal, snaps it to the ground and leaves
-    /// the ground only with nothing under it.
-    pub lets_go: bool,
-    /// `+0x30C`, `+0x310`, `+0x314` (4,000, 0.18, 0.015, as the rider is
-    /// made): the speed cap and the speed level 11 pulls toward with a
-    /// boost, and its pulls on the heading and on the speed
-    /// ([`crate::button_code::step`]).
-    pub boost_cap: f32,
-    pub heading_pull: f32,
-    pub boost_pull: f32,
-    /// The button code (`machine+0xD20`).
-    pub code: crate::button_code::ButtonCode,
-    /// The probe found the ground higher than P[4] with `+0x308` 0: the
-    /// ground step ends there, on the ground.
-    held_on: bool,
-    /// The surface type under the board (see [`crate::collide::Tri::surface`]),
-    /// and the location of the ground's object (the low byte of its id,
-    /// `Rider+0x430`, as the probes leave it).
-    pub surface: u16,
-    pub location: u8,
-    /// The ground's section (`Rider+0x434`): the location's place among
-    /// the section records ([`crate::collide::CollisionWorld::section`]),
-    /// taken each tick in phase 9 (`rider_tick_effects`, `0x1218D0`); 49
-    /// (the debug track's record) from the constructor (`rider_construct`)
-    /// until then. The push halves past section 16 and goes by the slope
-    /// in 11–13 (`ground_push`); the ollie keeps its speed in 11–13.
-    pub section: u8,
-    /// The ground patch's flags (`Rider+0x2D4`, the patch's `+0x0A`, which
-    /// the ground probe, the touchdown and the tumble's probe copy; left as
-    /// they were on anything but a patch): bit 1 sends the rider back to its
-    /// path ([`Events::reset_ground`]).
-    pub ground_flags: u16,
-    /// The ground under the board when it is a terrain patch, as the ground
-    /// probe, the touchdown (`air_touchdown`) or the tumble's
-    /// (`Board::tumble_probe`) last found it: the
-    /// patch's id and the hit's (u, v) on it (the
-    /// game's ground instance `Rider+0x430` and (s, t) `+0xAAC`, `+0xAB0`,
-    /// where the effects sample the ground colour); `None` on anything else
-    /// or no ground.
-    pub ground_patch: Option<(u32, f32, f32)>,
-    /// The ground point (`Rider+0x460`): the point of the hit the ground
-    /// was last taken from, with its normal and surface (the probe's,
-    /// `ground_probe`; the touchdown's, `air_touchdown`; the tumble's,
-    /// `tumble_air_post` and `phys_tumble_ground`; the rail point,
-    /// `rail_step`), or the rider's place (`rider_place`); it stays through
-    /// the air. (`0x1242B0`, not read, sets it with the normal and surface
-    /// too.) The effects ask the WorldPainter at its (x, y)
-    /// (`rider_tick_effects` `0x1218D0`), and the trail lays its marks on
-    /// the plane through it.
-    pub ground_point: Vec3,
-    /// The ground's velocity (`Rider+0x3D0`): the hit's object's motion
-    /// (its `+0x154`, [`CollisionWorld::motion`]) where the ground was
-    /// taken from (the probe, the touchdown, the tumble's probe; the rail
-    /// step's rail), zero off any object, in the air (`ride_air_step`) and
-    /// at a placing (`rider_place`). The ground step and the tumble's work
-    /// in the velocity relative to it.
-    pub ground_vel: Vec3,
-    /// The rail being ground, if any; the board counts as grounded on it.
-    pub rail: Option<Grind>,
-    /// The rail balance (`Rider+0x22C`, −1 to 1): the stick on a rail.
-    pub balance: Smoothed,
-    /// The grind anim's blend (`Rider+0x238`, −1 to 1): it follows the
-    /// board's offset from the rail.
-    pub grind_lean: Smoothed,
-    /// The rider's pitch (`Rider+0x208`, lean a: 30° a unit about the
-    /// side, `rider_lean`): back on powder by the speed (ground step 14),
-    /// else 0; and the board's ground-alignment weight (`+0x2BC`, ground
-    /// step 15: 1 riding, 0 in powder, landings, a flourish, the skate and
-    /// the gate's push off). Leaving the ground both ease to 0 at 0.05 a
-    /// tick (`ground_leave`); `rider_place` clears them.
-    pub pitch: Smoothed,
-    pub align: Smoothed,
-    /// The board's chatter (ground step 16): its phase (the ground object's
-    /// `+0x00`, cleared by `ground_enter`) and the raise it gives
-    /// (`Rider+0x31C`, cm), which the pose moves the board root by along
-    /// the ground normal, times the alignment weight, while it's positive.
-    pub chatter: f32,
-    pub raise: f32,
-    /// The rail reach (`Rider+0x25C`): how far the board reaches for a rail
-    /// ([`Board::in_reach`]).
-    pub reach: Smoothed,
-    /// The rotation the tricks draw (spin, flip; set by `Tricks` each step):
-    /// the board's axes in the air.
-    pub drawn: [f32; 2],
-    /// In the air state (5) at the pose: `rider_pose` turns the root by
-    /// the drawn rotation (`air_apply_rotation`) even when it is none.
-    pub air_posed: bool,
-    /// A grab's anim forbids catching a rail (set by `Tricks`).
-    pub rail_block: bool,
-    /// A board press (`Rider+0x330`): 0 none, 1 the nose, 2 the tail
-    /// ([`crate::press`]); and how far the lean (on a rail the balance) may
-    /// go meanwhile.
-    pub press: u8,
-    /// `Rider+0x330` outside the press state: the air state sets it each
-    /// tick from `BoardPress` ([`crate::air::press_side`]); it stays through
-    /// the states that don't touch it (the fall, a stall) until a press
-    /// state's start takes it over, a crash or `rider_place` clears it. A
-    /// touchdown or a rail caught with it lands into the press.
-    pub air_press: u8,
-    /// The tumble's ground post-step ran this tick: its stop under 50 cm/s
-    /// waits for the contacts ([`Board::post_step`]).
-    tumble_stop: bool,
-    /// In an Uber grind (state 0xC, `crate::trick`): a rail caught takes
-    /// grind stance 3 and the rider keeps facing as it did
-    /// (`rider_catch_rail` faces the rider only from states 0, 4, 5, 0xB).
-    pub uber_grind: bool,
-    pub press_lean: f32,
-    /// The press state's step (run before this one, `Tricks::press_input`)
-    /// asks for the ollie out (`press_ollie`: `rider_ollie` with a full
-    /// crouch, in the state step), or started a press from the riding state
-    /// (`rider_board_press` ends `state_ride_input` before its aims, so the
-    /// lean, crouch and brake move on toward their last aims; on a rail the
-    /// grind state's balance came first, at its full reach).
-    pub ollie_out: bool,
-    pub press_entered: bool,
-    /// A rail spin's anim plays (category 14, set by `Tricks`): the grind
-    /// state leaves the grind blend's aim be.
-    pub rail_spin: bool,
-    /// The catch anim (0x44–0x46) a rail caught from the air started
-    /// (`rider_catch_rail`, `anim_start_clip`): its time, at the anim
-    /// controller's rate when it started ([`Board::anim_rate`]); gone once
-    /// it plays out (end behaviour 6: the grind anim), or once another anim
-    /// takes layer 2 ([`Board::catch_advance`]).
-    pub catch_anim: Option<(f32, f32)>,
-    /// A punch or block (`crate::rivals`), a wobble after a knock (state 3:
-    /// its anim and seconds into it), and the rider who last hit this one
-    /// (`Rider+0xF8`).
-    pub fight: Option<crate::rivals::Fight>,
-    /// `rider_ollie`'s calls not yet taken (each posts the world scripts'
-    /// ollie event, `wscript_post_ollie`; the race takes them in the step,
-    /// `ssx3_race::race::RaceEvents::scripts`).
-    pub ollies: u8,
-    /// A crash started whose frame move ([`Board::move_for_crash`]) is
-    /// still to come, with the grind stance as the crash found it (the
-    /// model's turn across a rail, which the last pose had in its roots),
-    /// and the model's frame as the last pose had it.
-    pub crash_move: Option<u8>,
-    /// The root (`+0x110`, `+0x120`) as `rider_crash` leaves it before the
-    /// move: the lean baked in (`rider_lean`) and normalised
-    /// (`rider_sync_frame`), taken while the lean still stands.
-    pub crash_root: Option<(Vec3, Vec4)>,
-    pub last_frame: Option<crate::pose::Frame>,
-    /// This step's `rider_attack` found a punch or block playing (its
-    /// return): the riding state then holds the stick within ±0.5, the
-    /// fall does nothing more that step.
-    pub attacking: bool,
-    /// The fall's attack flag (`state_fall`'s `+0x08`): set on its entry,
-    /// kept while either attack button stays held.
-    pub fall_attacks: bool,
-    /// In the riding state, and in the fall, as of the last check
-    /// ([`Board::leave_riding`]).
-    pub riding_state: bool,
-    pub fall_state: bool,
-    pub wobble: Option<(u16, f32)>,
-    pub hit_by: Option<usize>,
-    /// The spring's two lengths (`machine+0x04`, `+0x08`) and the board's
-    /// height above the ground (`Rider+0x454`; negative pressed in).
-    pub spring: [f32; 2],
-    pub height: f32,
-    /// The step's physics ran on the ground (mode 0), so its post-step
-    /// collides the body ([`Board::ground_post_step`]) and holds the speed
-    /// to the cap ([`Board::post_step`]).
-    ground_post: bool,
-    /// The boost as the last step left it (`Rider+0x2FC` at the tick's
-    /// start, which the speed cap reads).
-    boost_last: f32,
-    /// The rider's time scale (`Rider+0x300`: its steps run dt × it), which
-    /// the AI's rubber band moves (`ai::time_scale`) by at most 0.05/s.
-    pub time_scale: f32,
-    /// The rider's own stance, goofy or regular (`Rider+0x324`, from the
-    /// character, [`goofy`]), and riding switch, turned from it (`Rider+0x320`
-    /// ≠ `+0x324`): the board's nose is its tail.
-    pub goofy: bool,
-    pub switch: bool,
-    /// The character (0 Moby … 9 Viggo, [`character`]), for its own Ubers.
-    pub character: usize,
-    /// Its seven stats as the race reads them ([`crate::stats`]): its
-    /// profile's for a human, its peak's for an AI rider.
-    pub stats: Stats,
     /// A spin carried onto the ground from the air (`Rider+0x2DC`, rad/s,
     /// positive clockwise from above): the board turns on with it, without
     /// grip, to the next way it lines up with its travel.
@@ -619,61 +401,25 @@ pub struct Board {
     /// camera's takeoff bump and quarter-pipe pivot.
     pub kick: f32,
     pub launch: Vec3,
-    /// A reset to the path under way (state 9, [`Board::reset_to_path`]).
-    pub reset: Option<Reset>,
-    /// An input state entered reset this tick and returned before state 9
-    /// could run its own progress step.
-    reset_input_entry: bool,
-    /// An AI rider within 50 cm of its path and of its height (`Rider+0x4C8`,
-    /// `+0x498`): the ground step's body collision passes it by
-    /// (`ground_body_collide`).
-    pub near_path: bool,
-    /// Past the finish (`Rider+0x470` set by the race), and the finish
-    /// state (10) once a riding state has given way to it.
-    pub finished: bool,
-    pub finish: Option<Finish>,
-    /// The landing's anim (its clip in `basic.afl`), played out on the
-    /// ground after a clean landing (`0x13A968`; category 10).
-    pub landing_clip: Option<usize>,
-    /// Its anim id (`0x13A968`: 0x3D–0x43; 0x3D and 0x3E both play clip
-    /// 151), which an older instance must share to be revived.
-    pub landing_id: Option<u16>,
-    /// What the anims last chose on layer 2, when the board has anims
-    /// ([`crate::anim::note_landing`]): the landing clip's own time while
-    /// it is the current instance, else `None`. Ground step 15 reads the
-    /// current anim's category (10 for a landing), which ends in the anim
-    /// update as the clip plays out.
-    pub landing_anim: Option<Option<f32>>,
-    /// In the air, the air time at which the flight predicted at the takeoff
-    /// comes down ([`Board::predict_landing`]).
-    pub landing: Option<f32>,
-    /// How far the root moved against the board's normal in this step's
-    /// integration on the ground (cm; `ride_ground_step` step 8, which the
-    /// body's bump absorption reads, [`crate::anim::Anim::body`]); 0 off it.
-    pub drop: f32,
-    /// The body's sphere centres (`RiderSphereTree`, [`crate::pose`]) as
-    /// offsets from the root, from the last pose; without them the port's
-    /// one sphere stands in.
-    pub body: Option<[Vec3; 10]>,
-    /// The hips bone (`Rider+0x89C`) from the same pose: its offset from
-    /// the root and its own Y axis, which the rail posts test
-    /// ([`Board::rail_obstacle`]).
-    pub hips: Option<(Vec3, Vec3)>,
-    /// The sphere tree's centres in the world (`RiderSphereTree`: the posed
-    /// bones' places, `0x3295A8`), moved with the rider by `rider_move`
-    /// (`0x329608`) until the next pose: what the walls, the instances and
-    /// the bumps meet.
-    pub tree: Option<[Vec3; 10]>,
-    /// The root's place the tree was posed at, moved with it by
-    /// `rider_move`: where the root has been set otherwise (a replay's
-    /// resync), the tree follows it ([`Board::tree_now`]).
-    pub tree_at: Vec3,
-    /// The hips bone in the world as the last pose left it: its place and
-    /// its own Y axis.
-    pub hips_at: Option<(Vec3, Vec3)>,
-    /// `board_childg` in the world as the last pose left it (place,
-    /// rotation).
-    pub child_at: Option<(Vec3, Quat)>,
+    /// The rider's time scale (`Rider+0x300`: its steps run dt × it), which
+    /// the AI's rubber band moves (`ai::time_scale`) by at most 0.05/s.
+    pub time_scale: f32,
+    /// The step count (`game_tick`, `0x1298C8`: the riders' manager's
+    /// `+0x08`, counting from the countdown's start, which the steps at the
+    /// gate count too). Coming back to the ground costs speed by how long it
+    /// was away ([`GroundMode::left_ground`], [`Board::step`]).
+    pub ticks: i32,
+
+    /// The rider's own stance, goofy or regular (`Rider+0x324`, from the
+    /// character, [`goofy`]), and riding switch, turned from it (`Rider+0x320`
+    /// ≠ `+0x324`): the board's nose is its tail.
+    pub goofy: bool,
+    pub switch: bool,
+    /// The character (0 Moby … 9 Viggo, [`character`]), for its own Ubers.
+    pub character: usize,
+    /// Its seven stats as the race reads them ([`crate::stats`]): its
+    /// profile's for a human, its peak's for an AI rider.
+    pub stats: Stats,
     /// The human player's: its body takes the deepest contact, an AI's the
     /// shallowest (`0x32F388`), of the fine grid's triangles where an AI
     /// rider's meets the coarse grid's (`ridertree_query_new`, `0x32F118`).
@@ -682,268 +428,76 @@ pub struct Board {
     /// first, then the AI riders): its near set is gathered when the tick
     /// and it agree modulo 3 ([`Board::tick_begin`]).
     pub index: u32,
-    /// The rider's box (`Rider+0x400`, `+0x410`), from its last post-step
-    /// or placing (`rider_bounds`, [`crate::collide::rider_bounds`]).
-    pub bounds: (Vec3, Vec3),
-    /// The patches and instances near the rider (`Rider+0x860`), which its
-    /// own queries meet ([`crate::collide::NearSet`]).
-    pub near: crate::collide::NearSet,
-    /// The triangles its segments (`Rider+0x864`) and its body's sphere
-    /// tree (`+0x868`) last met on a patch, tried first next time
-    /// ([`crate::collide::PatchCache`]); `rider_place` clears both.
-    pub segment_cache: crate::collide::PatchCache,
-    pub body_cache: crate::collide::PatchCache,
     /// The size an outfit gives the rider (`rider_size` by the slot's
     /// outfit kind: 1.0 for kind 13, …), for a rider not in its own.
     pub outfit_size: Option<f32>,
-    /// The last wall's normal (`Rider+0x3E0`, fading by 0.98 a tick) and
-    /// the wall count (`+0x3F0`, by 0.956): each wall hit adds
-    /// 1 − max(0, n · the last normal), and past 4.5 the rider goes back to
-    /// its path, the player too (`rider_tick_checks`, `docs/code/main.md`;
-    /// `rider_hit_wall`, `docs/code/crash.md`).
-    pub last_wall: Vec3,
-    pub wall_count: f32,
-    /// Off the ground as the tick's checks found the rider (after the
-    /// state step, before the physics), for the meter's tick in them
-    /// ([`crate::trick::Tricks::meter_tick`]).
-    pub checked_airborne: bool,
-    /// The object count (`Rider+0x3F4`, fading by 0.97833 a tick): pushed
-    /// out of an object in the air below 833.3 cm/s adds (2.5 − up · n) ×
-    /// max(n.z, 0.2) (`rider_instance_push`, [`crate::object`]); past 5 in
-    /// the air the rider goes back to its path.
-    pub object_count: f32,
-    /// The step count (`game_tick`, `0x1298C8`: the riders' manager's
-    /// `+0x08`, counting from the countdown's start, which the steps at the
-    /// gate count too), and the step the board last left the ground
-    /// (physics mode 0; `ground_leave`, `0x13F410`, the machine's `+0x14`;
-    /// −1 after a fall, `rider_ollie(−1)`). Coming back to the ground costs
-    /// speed by how long it was away ([`Board::step`]); a leave step ahead
-    /// of the count, as the game's restart leaves it, counts as just now.
-    pub ticks: i32,
-    pub left_ground: i32,
-    /// The step the board last came on to the ground (physics mode 0,
-    /// `ground_enter`, the machine's `+0x10`; a rail's catch doesn't
-    /// count): the ollie keeps less of its speed within 0.81 s of it.
-    pub touched: i32,
-    /// The ground normal before the last probe or touchdown (`Rider+0x380`,
-    /// which `ground_probe` and `air_touchdown` copy from `+0x370` before
-    /// they set it): the ollie's launch direction and wall test read it.
-    pub prev_normal: Vec3,
-    /// How far the last ground probe's hit lies from the probe point across
-    /// the new normal (`ground_probe`'s third argument, `sp+0x148`): the
-    /// segment runs along the old normal, so a hit on ground tilted from it
-    /// lies to the side by its distance × the sine between them. Step 13
-    /// aligns the board only within 5 cm (`0x13ED68`).
-    pub probe_lateral: f32,
-    /// A crash under way (state 8): the board tumbles until the rider is up.
+    /// The rules' No Knockdowns (`0x5302D0` bit 5, which `rider_knock`
+    /// reads; a copy of the race's global here, [`crate::rules`]).
+    pub no_knockdowns: bool,
+    /// The recover difficulty (`Rider+0xB20`: 1 as built, 2 with the
+    /// bragging rights' fast recovery, `rider_apply_cheats`), which the
+    /// crash's recover button reads.
+    pub recover_difficulty: u8,
+
+    /// The rail being ground, if any; the board counts as grounded on it.
+    pub rail: Option<Grind>,
+    /// A board press (`Rider+0x330`): 0 none, 1 the nose, 2 the tail
+    /// ([`crate::press`]); and how far the lean (on a rail the balance) may
+    /// go meanwhile.
+    pub press: u8,
+    pub press_lean: f32,
+    /// A punch or block (`crate::rivals`).
+    pub fight: Option<crate::rivals::Fight>,
+    /// A reset to the path under way (state 9, [`Board::reset_to_path`]).
+    pub reset: Option<Reset>,
+    /// Past the finish (`Rider+0x470` set by the race), and the finish
+    /// state (10) once a riding state has given way to it.
+    pub finished: bool,
+    pub finish: Option<Finish>,
+    /// A crash under way (state 8, its object at `machine+0x2C0`): the board
+    /// tumbles until the rider is up.
     pub crash: Option<Crash>,
-    pub(crate) jump_held: bool,
     /// At the start gate (state 6), until the rider rides off.
     pub gate: Option<Gate>,
-    /// In the fall state (state 4, `state_fall`, `0x12F730`): off the ground
-    /// without a jump, until the lean, crouch and brake have eased to 0.
-    pub falling: bool,
-    /// Steps until the fall state's own step: 2 as the board leaves the
-    /// ground in the riding state's step; 1 after the next, in which the
-    /// riding state only hands over to the fall (`0x131CC0`, early in
-    /// `state_ride_input`, which then returns) and the smoothed values
-    /// step on toward their last aims; 0 once `state_fall` has run, its
-    /// aims, its anim and the AI's fall controller (`ai_make_input` picks
-    /// the controller by the state before the state's step).
-    pub fall_wait: u8,
-    /// The fall's grab capture (`state_fall`'s `+0x0C`, `+0x10`): pending,
-    /// and the grab combination taken at its first step; while pending the
-    /// fall doesn't end (`Tricks::state_input` keeps it).
-    pub fall_grab: (bool, Option<i8>),
-    /// The fall's lead (`state_fall`'s `+0x00`, `+0x04`): the direction and
-    /// size of (lean, crouch) at its entry, which the stick must keep to
-    /// lead them; none once it hasn't (`+0x04` −1).
-    pub fall_lead: Option<(f32, f32)>,
-    /// Turning round after riding switch (anim 0x15, clip 63, played once
-    /// from the switch: `state_ride_input`, `state_crouch_input`): its time.
-    pub turning: Option<f32>,
-    /// The last step was the riding or crouching state's on the snow, and
-    /// this one is the riding state's first (`Rider+0x360` still 0: a jump
-    /// held from before starts the crouch, `rider_rail_jump`).
-    snow_last: bool,
-    ride_first: bool,
-    /// `Rider+0x360` for the press (1) and grind (7) states: the state
-    /// whose step last called `rider_rail_jump` without handing over (it
-    /// sets the word to 1), 0 for neither. Each state's entry clears the
-    /// word, so a rider seen in another state since has it 0 again.
-    jump_latch: u8,
-    /// The last step on a rail was the crouch's (state 2): the jump held
-    /// there, after the step that handed over to it.
-    rail_crouch: bool,
-    /// This step on a rail hands over to the crouch (the grind's or the
-    /// press's `rider_rail_jump`, which returns before the state's aims):
-    /// the crouch isn't aimed, only moved on toward its last aim.
-    rail_handing_over: bool,
-    /// This step the crash state got up on the ground (`crash_phase_get_up`:
-    /// state 0 and physics mode 0 set from the crash's own step): the
-    /// ground's physics runs, the riding state's step (its aims, the
-    /// ollie, the turn round, the skate) only from the next.
-    got_up: bool,
-    /// The normal the board aligns to (`Rider+0x390`): the ground's as the
-    /// board comes on to the snow (`ground_enter`), then eased toward it
-    /// each ground post-step (half the ground normal added, normalised);
-    /// the bump absorption's drop and the pose's board alignment read it.
-    pub board_normal: Vec3,
-    board_normal_set: bool,
-    /// Off the ground still crouching for a jump (state 2 in physics mode
-    /// 1): leaving the ground with the jump held doesn't end the crouch
-    /// state, which charges on in the air and, let go, takes off into the
-    /// air state with its prewind but no kick (`state_crouch_input` calls
-    /// `rider_ollie` only when not already in the air).
-    pub crouch_air: bool,
-    /// The predicted landing's normal, direction and surface
-    /// ([`Board::predict`]).
-    pub predicted: Option<(Vec3, Vec3, u16)>,
-    /// The frame (heading, normal), the velocity and the predicted landing
-    /// before this step's physics, which the game's state step reads (it
-    /// runs before the physics, the drawn rider being the last pose's),
-    /// where the port's tricks step after it: the wall turn's check.
-    pub before_physics: (Vec3, Vec3, Vec3, Option<(Vec3, Vec3, u16)>),
-    /// The air's post-step is due ([`Board::air_post_step`]).
-    pub air_post: bool,
-    /// The touchdown left the air state this post-step (`air_touchdown`
-    /// moves state 5 on to 0xD, `0x139D70`), so a crash it begins leaves
-    /// 0xD, which has no exit, not the air's again.
-    pub air_exited: bool,
     /// The board flying off on its own, from an Uber crash or crash 0x168
     /// until the rider is placed again ([`LostBoard`]).
     pub lost_board: Option<LostBoard>,
-    /// What this tick told world objects (their vtable's `+0x15C`): the
-    /// catch, a rail's weight, a post's and the lost board's hits, for the
-    /// scripts to take (`ssx3_race::scripted::Scripts::push_objects`); the
-    /// race clears them each tick.
-    pub pushes: Vec<crate::object::ObjectPush>,
-    /// The instances the last instance contact's query hit (`Rider+0x5B8`,
-    /// written by `rider_instance_contact` `0x105398`): what the rider's
-    /// interface `+0x1C` answers "touching" for (a Boost's riders, native
-    /// 65).
-    pub hit_instances: Vec<ssx3_formats::world::model::ObjectId>,
-    /// The anim controller's rate (`+0x1C`), which every anim started
-    /// takes as its own (`anim_start_clip`, `0x311C28`: into the
-    /// instance's `+0x90`): 1 from `anim_controller_reset` (`0x311778`:
-    /// `rider_place`, `state_gate_enter`, the restarts); the air state
-    /// sets it for the spin starts, the finishes and the landing approach
-    /// and puts it back to 1 once it has played one, but not when the anim
-    /// it picks is the one playing, so a spin start picked again leaves it
-    /// set (`state_air_input`, [`crate::air::Rotation::choose_at`]); the
-    /// stall's and the finish's entries set it around an anim and put it
-    /// back to 1. Every anim started takes it (`crate::anim::Clips::rate`,
-    /// the air anims, reactions, glances, punches, the crash's, and the
-    /// timers of the anims the board and the tricks keep), save those whose
-    /// start sets a rate of its own; crash 0x168's launch reads it too.
-    pub anim_rate: f32,
-    /// This tick's physics was the rail step's (mode 4), with the rail
-    /// step's direction (`machine+0xB0`): the post-step's instance contact
-    /// (`rail_post_step`, `0x13BFA8`) takes its hit's normal along it.
-    pub rail_post: Option<Vec3>,
-    /// The ground normal on a rail (`Rider+0x370`): the rail's up
-    /// (`rail_up`, untilted) as the rail step last set it in reach, from
-    /// the board's [`Board::normal`] at the catch; the rail's body collision
-    /// takes its walls square to it ([`Board::rail_body_collide`]).
-    pub rail_normal: Vec3,
-    /// A rail caught at this tick's state step's start
-    /// ([`Board::state_catch`]): the rest of the state step is skipped (the
-    /// tricks' air state, the rail's balance aim), and the speed cap, set
-    /// at the tick's start, is the air's. Cleared after the step.
-    pub caught_now: bool,
-    /// The physics mode a rail caught at this tick's state step's start was
-    /// caught from, the one the tick began in (the speed cap's, set by
-    /// `rider_tick_begin` before the state step). Cleared after the step.
-    pub caught_from: Option<crate::board::Mode>,
-    /// The rail step's root kept at its last body hit and the time it has
-    /// stuck there (the machine's `+0x30`, `+0x40`; `rail_mode_enter`
-    /// keeps the root and zeroes the time).
-    pub rail_stuck: (Vec3, f32),
-    /// The tumble object's "in the air" (its `+0x00`), kept between
-    /// crashes, which a board's launch reads before the next tumble's
-    /// entry sets it.
-    pub tumble_air: bool,
-    /// The tumble's post-step is due, with the step's time
-    /// ([`Board::air_post_step`]).
-    pub tumble_post: Option<f32>,
-    /// The snow puffs the rider's code asked of its spray this tick, in
-    /// order ([`PuffAsk`]); the race empties them as each tick starts.
-    pub puffs: Vec<PuffAsk>,
-    /// Where the board was as the pose was made ([`Board::follow_pose`]).
-    pub posed_at: Vec3,
-    /// The posed board bone's rotation in the world (`board_rootg`, X
-    /// along the board, Y its up), from the last pose.
-    pub board_rot: Option<Quat>,
-    /// The drawn rider's matrix (`Rider+0x160`–`+0x180`, as `rider_pose`
-    /// writes it), from the last pose: X the side, Y forward, Z up.
-    pub model_rot: Option<Quat>,
-    /// That matrix's up (`+0x180`) in the game's arithmetic
-    /// ([`Board::pose_up`]), from the last pose: what the air step takes as
-    /// its normal.
-    pub drawn_up: Option<Vec3>,
-    /// The drawn model's place in the world as the last pose left it
-    /// (`+0x190`: the feet a hit's height is measured from).
-    pub model_at: Option<Vec3>,
-    /// The bones' matrices as the last pose left them, for the effects
-    /// (`crate::pose::Bones`).
-    pub posed_bones: Option<crate::pose::Bones>,
-    /// The leg IK's weight (`Rider+0x318`, `rider_ik_weight`, in the tick's
-    /// checks): to 0 at 0.05 a tick while layer 2 plays a category
-    /// 0x14–0x1A anim (the Ubers, the Uber grind, the crashes without the
-    /// board), else to 1; at 0 the pose holds no foot to the board.
-    pub ik_weight: f32,
-    /// The landing predictor ([`Predictor`]).
-    pub predictor: Predictor,
-    /// The air state's spin adjustment is past 5° (`machine+0x258`; set by
-    /// `Tricks`): the turn toward the landing leaves the forward alone.
-    pub air_spinning: bool,
-    /// The flight left a stall's arc (`air_enter`'s `+0x00`, the old mode 5):
-    /// the turn toward the landing turns the forward too.
-    pub from_arc: bool,
-    /// Let go by the rail step in the air, still in the grind state
-    /// (`0x132770`'s wait): the grind stance (`+0x328`), and the rail spin's
-    /// anim and time if one plays on (`Tricks` steps it and takes the exit).
-    pub rail_off: Option<(u8, Option<(u16, f32)>)>,
-    /// The grind stance kept off the rail (`Rider+0x328`), until the
-    /// takeoff, the rail's way off or the touchdown clears it: the crouch's
-    /// and the takeoff's anims take their column by it ([`Board::grind_stance`]).
-    pub grind_kept: u8,
-    /// The changes the state steps made to the anim controller's roots
-    /// this tick, for the pose to take in order (`rail_face`'s quarter, the
-    /// way back off the rail: [`crate::anim::RootOp`]).
-    pub anim_roots: Vec<crate::anim::RootOp>,
-    /// The crouch entered this tick (the riding or grind state's jump,
-    /// `rider_rail_jump`): its anim starts in the state step.
-    pub crouch_entered: bool,
     /// A stall on a spot (state 0xB, [`crate::stall`]).
     pub stall: Option<crate::stall::Stall>,
-    /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
-    /// stall from the air.
-    pub grabbing: bool,
-    /// The race line's direction here (`Rider+0x4CC`, an angle in the game),
-    /// which the skating push needs; set by the race each step.
-    pub line_dir: Option<Vec3>,
-    /// The same as the game holds it (`+0x4CC`): the angle of the step from
-    /// the nearest point on the path to the target, as
-    /// `rider_ai_path_update` takes it (`0x11273C`); the push reads it.
-    pub line_angle: Option<f32>,
-    /// `board_rootg` in the rider's model frame (cm, × the model's scale:
-    /// X side, Y forward, Z up) as the last pose put it (`crate::anim`; set
-    /// by the race after each step), which the air touchdown tests; none
-    /// without the anims, when the root stands in for it.
-    pub bone: Option<Vec3>,
-    /// Where the last pose put the board root in the world, and the drawn
-    /// rider's up then (`Rider+0x180`), which the air's touchdown meets the
-    /// ground with ([`Board::pose_bone`]).
-    bone_at: Option<(Vec3, Vec3)>,
-    /// The drawn flip's axis's share of the forward ([`crate::air::Rotation::share`]).
-    pub drawn_share: f32,
-    /// The share as the air state's exit applies the rotation, eased once
-    /// more (`air_apply_rotation` eases it each call).
-    pub exit_share: f32,
-    /// The hips' place in the model (× its scale), from the last pose: the
-    /// point the air's drawn rotation turns the frame about.
-    pub hips_pivot: Vec3,
+
+    /// The smoothed values (`Rider+0x1F0`…`+0x2D3`).
+    pub smooth: Smoothing,
+    /// The speed cap and the boosts (`Rider+0x2E4`–`+0x314`), the button code.
+    pub boosts: Boosts,
+    /// The ground as the probes last found it (`Rider+0x380`–`+0x3D0`,
+    /// `+0x430`–`+0x460`).
+    pub ground: Ground,
+    /// Physics mode 0's object and the words its steps own.
+    pub ground_mode: GroundMode,
+    /// The air state (5) and air physics (mode 1).
+    pub air: AirState,
+    /// The landing predictor (`Rider+0x788`) and what it found.
+    pub landing: Landing,
+    /// The rail physics (mode 4) beyond [`Board::rail`].
+    pub rails: Rails,
+    /// The fall state (4, `machine+0x210`).
+    pub fall: Fall,
+    /// The tumble (physics mode 2).
+    pub tumble_mode: TumbleMode,
+    /// A crash's start (`rider_crash`) spread over the tick.
+    pub crash_start: CrashStart,
+    /// The anim controller's values the states read and set.
+    pub anim: Anims,
+    /// What the last pose left.
+    pub posed: Posed,
+    /// The box, the near set, the caches, the walls' and objects' counts.
+    pub contacts: Contacts,
+    /// What the AI and the race line hand over.
+    pub ai: AiFacing,
+    /// The state machine's hand-overs between its steps and the physics.
+    pub states: StateFlags,
+    /// What a tick asks of the world.
+    pub outbox: Outbox,
 }
 
 /// The landing predictor (the AirPredictor at `Rider+0x788`): from the
@@ -1268,7 +822,7 @@ pub struct Gate {
 /// Anim 2's length (clip 34, 53 frames): the push off after a reset.
 pub const RESPAWN_PUSH_TIME: f32 = 52.0 / 30.0;
 /// Anim 0x16's length (clip 64, 36 frames, 35 × 0.033333335 as
-/// `0x313978` takes it): skating ([`Board::skate`]).
+/// `0x313978` takes it): skating ([`Anims::skate`]).
 pub const SKATE_TIME: f32 = 35.0 / 30.0;
 /// The flourish's length (clips 70 and 71, 21 frames).
 pub const FLOURISH_TIME: f32 = 20.0 / 30.0;
@@ -1386,7 +940,7 @@ impl Board {
             b.pos = hit.point;
             b.normal = hit.normal;
             b.grounded = true;
-            b.surface = world.tris[hit.tri as usize].surface;
+            b.ground.surface = world.tris[hit.tri as usize].surface;
             b.heading = flatten(b.heading, b.normal).unwrap_or(b.heading);
             b.set_ground_side();
         }
@@ -1449,8 +1003,8 @@ impl Board {
             b.pos = crate::fpu::add3(b.pos, crate::fpu::scale3(Vec3::Z, height));
             b.grounded = false;
         }
-        b.ground_point = b.pos;
-        b.bounds = crate::collide::rider_bounds(b.pos, b.heading.cross(b.normal), b.heading, b.normal);
+        b.ground.point = b.pos;
+        b.contacts.bounds = crate::collide::rider_bounds(b.pos, b.heading.cross(b.normal), b.heading, b.normal);
         b.gather_near(world);
         b
     }
@@ -1461,8 +1015,6 @@ impl Board {
             pos,
             no_knockdowns: false,
             recover_difficulty: 1,
-            ground_side: Vec3::Z.cross(heading).normalize_or(Vec3::Y),
-            ground_fwd: heading.normalize_or(Vec3::X),
             vel: Vec3::ZERO,
             heading: heading.normalize_or(Vec3::X),
             normal: Vec3::Z,
@@ -1472,29 +1024,6 @@ impl Board {
             air_time: 0.0,
             ground_time: 0.0,
             charge: 0.0,
-            lean: Lean::default(),
-            crouch: Smoothed::default(),
-            brake: Smoothed::default(),
-            cap: surface::cap_target(surface::surface(0), 0.0, 0, Stats::default().speed()),
-            skate: None,
-            flourish: None,
-            boost: 0.0,
-            speed_boost: 0.0,
-            trick_boost: 0.0,
-            trick_level: 0,
-            lets_go: true,
-            boost_cap: 4000.0,
-            heading_pull: 0.18,
-            boost_pull: 0.015,
-            code: crate::button_code::ButtonCode::default(),
-            held_on: false,
-            surface: 0,
-            location: 0,
-            section: ssx3_formats::world::sections::DEBUG_TRACK,
-            ground_flags: 0,
-            ground_patch: None,
-            ground_point: pos,
-            ground_vel: Vec3::ZERO,
             rail: None,
             goofy: false,
             switch: false,
@@ -1504,130 +1033,187 @@ impl Board {
             kick: 0.0,
             launch: Vec3::X,
             reset: None,
-            reset_input_entry: false,
-            near_path: false,
             finished: false,
             finish: None,
-            landing_clip: None,
-            landing_id: None,
-            landing_anim: None,
-            landing: None,
-            drop: 0.0,
-            body: None,
-            hips: None,
-            tree: None,
-            tree_at: Vec3::ZERO,
-            hips_at: None,
-            child_at: None,
             human: false,
             index: 0,
-            bounds: crate::collide::rider_bounds(pos, Vec3::Z.cross(heading).normalize_or(Vec3::Y), heading.normalize_or(Vec3::X), Vec3::Z),
-            near: crate::collide::NearSet::default(),
-            segment_cache: crate::collide::PatchCache::default(),
-            body_cache: crate::collide::PatchCache::default(),
             outfit_size: None,
-            last_wall: Vec3::ZERO,
-            wall_count: 0.0,
-            checked_airborne: false,
-            object_count: 0.0,
             ticks: 0,
-            // `ground_new`: `+0x14` 0.
-            left_ground: 0,
-            touched: 0,
-            prev_normal: Vec3::Z,
-            probe_lateral: 0.0,
             crash: None,
-            balance: Smoothed::default(),
-            grind_lean: Smoothed::default(),
-            pitch: Smoothed::default(),
-            align: Smoothed::default(),
-            chatter: 0.0,
-            raise: 0.0,
-            // `rider_place` (`0x11D660`): the reach at 1, held.
-            reach: Smoothed { value: 1.0, target: 1.0, rate: 0.0 },
-            drawn: [0.0; 2],
-            air_posed: false,
-            rail_block: false,
             press: 0,
-            air_press: 0,
-            tumble_stop: false,
-            uber_grind: false,
             press_lean: 0.5,
-            ollie_out: false,
-            press_entered: false,
-            rail_spin: false,
-            catch_anim: None,
             fight: None,
-            ollies: 0,
-            crash_move: None,
-            crash_root: None,
-            last_frame: None,
-            attacking: false,
-            fall_attacks: false,
-            riding_state: false,
-            fall_state: false,
-            wobble: None,
-            hit_by: None,
             time_scale: 1.0,
-            spring: [0.425, 2.128_546],
-            height: 0.0,
-            ground_post: false,
-            bone_at: None,
-            drawn_share: 0.0,
-            exit_share: 0.0,
-            hips_pivot: Vec3::ZERO,
-            boost_last: 0.0,
-            jump_held: false,
             gate: None,
             stall: None,
-            falling: false,
-            fall_wait: 0,
-            crouch_air: false,
-            predicted: None,
-            before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
-            air_post: false,
-            air_exited: false,
-            tumble_post: None,
-            puffs: Vec::new(),
             lost_board: None,
-            pushes: Vec::new(),
-            hit_instances: Vec::new(),
-            anim_rate: 1.0,
-            rail_post: None,
-            rail_normal: Vec3::Z,
-            caught_now: false,
-            caught_from: None,
-            rail_stuck: (Vec3::ZERO, 0.0),
-            tumble_air: false,
-            posed_at: Vec3::ZERO,
-            board_rot: None,
-            model_rot: None,
-            drawn_up: None,
-            model_at: None,
-            posed_bones: None,
-            ik_weight: 1.0,
-            predictor: Predictor::default(),
-            air_spinning: false,
-            from_arc: false,
-            rail_off: None,
-            grind_kept: 0,
-            anim_roots: Vec::new(),
-            crouch_entered: false,
-            fall_grab: (false, None),
-            fall_lead: None,
-            turning: None,
-            snow_last: false,
-            ride_first: false,
-            jump_latch: 0,
-            rail_crouch: false,
-            rail_handing_over: false,
-            got_up: false,
-            board_normal: Vec3::Z,
-            board_normal_set: false,
-            grabbing: false,
-            line_dir: None,
-            line_angle: None,
-            bone: None,
+            smooth: Smoothing {
+                lean: Lean::default(),
+                crouch: Smoothed::default(),
+                brake: Smoothed::default(),
+                balance: Smoothed::default(),
+                grind_lean: Smoothed::default(),
+                pitch: Smoothed::default(),
+                align: Smoothed::default(),
+                // `rider_place` (`0x11D660`): the reach at 1, held.
+                reach: Smoothed { value: 1.0, target: 1.0, rate: 0.0 },
+            },
+            boosts: Boosts {
+                cap: surface::cap_target(surface::surface(0), 0.0, 0, Stats::default().speed()),
+                boost: 0.0,
+                speed_boost: 0.0,
+                trick_boost: 0.0,
+                trick_level: 0,
+                lets_go: true,
+                boost_cap: 4000.0,
+                heading_pull: 0.18,
+                boost_pull: 0.015,
+                code: crate::button_code::ButtonCode::default(),
+                last: 0.0,
+            },
+            ground: Ground {
+                side: Vec3::Z.cross(heading).normalize_or(Vec3::Y),
+                fwd: heading.normalize_or(Vec3::X),
+                surface: 0,
+                location: 0,
+                section: ssx3_formats::world::sections::DEBUG_TRACK,
+                flags: 0,
+                patch: None,
+                point: pos,
+                vel: Vec3::ZERO,
+                prev_normal: Vec3::Z,
+                probe_lateral: 0.0,
+                board_normal: Vec3::Z,
+                board_normal_set: false,
+            },
+            ground_mode: GroundMode {
+                held_on: false,
+                drop: 0.0,
+                // `ground_new`: `+0x14` 0.
+                left_ground: 0,
+                touched: 0,
+                chatter: 0.0,
+                raise: 0.0,
+                spring: [0.425, 2.128_546],
+                height: 0.0,
+                post: false,
+            },
+            air: AirState {
+                drawn: [0.0; 2],
+                posed: false,
+                press: 0,
+                drawn_share: 0.0,
+                exit_share: 0.0,
+                post: false,
+                exited: false,
+                spinning: false,
+                from_arc: false,
+            },
+            landing: Landing {
+                at: None,
+                predicted: None,
+                predictor: Predictor::default(),
+            },
+            rails: Rails {
+                post: None,
+                normal: Vec3::Z,
+                stuck: (Vec3::ZERO, 0.0),
+                off: None,
+                grind_kept: 0,
+            },
+            fall: Fall {
+                attacks: false,
+                falling: false,
+                wait: 0,
+                grab: (false, None),
+                lead: None,
+            },
+            tumble_mode: TumbleMode {
+                stop: false,
+                post: None,
+                air: false,
+            },
+            crash_start: CrashStart {
+                pending: None,
+                root: None,
+                last_frame: None,
+            },
+            anim: Anims {
+                skate: None,
+                flourish: None,
+                landing_clip: None,
+                landing_id: None,
+                landing_anim: None,
+                rail_block: false,
+                uber_grind: false,
+                rail_spin: false,
+                catch_anim: None,
+                wobble: None,
+                rate: 1.0,
+                roots: Vec::new(),
+                turning: None,
+                grabbing: false,
+            },
+            posed: Posed {
+                body: None,
+                hips: None,
+                tree: None,
+                tree_at: Vec3::ZERO,
+                hips_at: None,
+                child_at: None,
+                bone_at: None,
+                hips_pivot: Vec3::ZERO,
+                at: Vec3::ZERO,
+                board_rot: None,
+                model_rot: None,
+                drawn_up: None,
+                model_at: None,
+                bones: None,
+                ik_weight: 1.0,
+                bone: None,
+            },
+            contacts: Contacts {
+                bounds: crate::collide::rider_bounds(pos, Vec3::Z.cross(heading).normalize_or(Vec3::Y), heading.normalize_or(Vec3::X), Vec3::Z),
+                near: crate::collide::NearSet::default(),
+                segment_cache: crate::collide::PatchCache::default(),
+                body_cache: crate::collide::PatchCache::default(),
+                last_wall: Vec3::ZERO,
+                wall_count: 0.0,
+                object_count: 0.0,
+                hit_instances: Vec::new(),
+            },
+            ai: AiFacing {
+                near_path: false,
+                hit_by: None,
+                line_dir: None,
+                line_angle: None,
+            },
+            states: StateFlags {
+                reset_input_entry: false,
+                checked_airborne: false,
+                ollie_out: false,
+                press_entered: false,
+                attacking: false,
+                riding_state: false,
+                fall_state: false,
+                jump_held: false,
+                crouch_air: false,
+                before_physics: (Vec3::X, Vec3::Z, Vec3::ZERO, None),
+                caught_now: false,
+                caught_from: None,
+                crouch_entered: false,
+                snow_last: false,
+                ride_first: false,
+                jump_latch: 0,
+                rail_crouch: false,
+                rail_handing_over: false,
+                got_up: false,
+            },
+            outbox: Outbox {
+                ollies: 0,
+                puffs: Vec::new(),
+                pushes: Vec::new(),
+            },
         }
     }
 
@@ -1642,7 +1228,7 @@ impl Board {
         use crate::board::Mode;
         match self.physics_mode() {
             Mode::Ground => true,
-            Mode::Tumble => !self.tumble_air,
+            Mode::Tumble => !self.tumble_mode.air,
             _ => false,
         }
     }
@@ -1679,36 +1265,36 @@ impl Board {
     fn speed_cap_step(&mut self, t: &Tuning) {
         // A rail caught at this state step's start: the tick began in the
         // mode it was caught from.
-        let mode = self.caught_from.unwrap_or(self.physics_mode());
+        let mode = self.states.caught_from.unwrap_or(self.physics_mode());
         if mode == crate::board::Mode::Air {
-            self.cap = t.speed_cap;
+            self.boosts.cap = t.speed_cap;
         } else {
             self.speed_cap_toward(mode);
         }
         // Past level 10 with a boost (the button code's), at least
         // `+0x30C` (`0x11B628`, the air's too).
-        if self.trick_level >= 11 && self.boost_last > 0.0 {
-            self.cap = self.boost_cap.max(self.cap);
+        if self.boosts.trick_level >= 11 && self.boosts.last > 0.0 {
+            self.boosts.cap = self.boosts.boost_cap.max(self.boosts.cap);
         }
     }
 
     /// [`Board::speed_cap_step`] off the air: the cap toward its target.
     fn speed_cap_toward(&mut self, mode: crate::board::Mode) {
         use crate::board::Mode;
-        let level = boost_level(self.boost_last);
-        let target = if mode == Mode::Ground { surface::cap_target(surface::surface(self.surface), self.crouch.value, level, self.stats.speed()) } else { surface::cap_off_ground(level, self.stats.speed()) };
-        let switched = self.switch && self.boost_last <= 0.0;
+        let level = boost_level(self.boosts.last);
+        let target = if mode == Mode::Ground { surface::cap_target(surface::surface(self.ground.surface), self.smooth.crouch.value, level, self.stats.speed()) } else { surface::cap_off_ground(level, self.stats.speed()) };
+        let switched = self.switch && self.boosts.last <= 0.0;
         let target = if switched { crate::fpu::mul(target, 0.98) } else { target };
         // A tenth of the gap a tick rising, 3% falling, whatever the time
         // scale (`0x11B5FC`–`0x11B624`, in the EE's arithmetic).
-        let keep: f32 = if target < self.cap { 0.97 } else { 0.9 };
-        self.cap = crate::fpu::fadd(crate::fpu::mul(crate::fpu::fsub(1.0, keep), target), crate::fpu::mul(keep, self.cap));
+        let keep: f32 = if target < self.boosts.cap { 0.97 } else { 0.9 };
+        self.boosts.cap = crate::fpu::fadd(crate::fpu::mul(crate::fpu::fsub(1.0, keep), target), crate::fpu::mul(keep, self.boosts.cap));
     }
 
     /// The landing predictor started from here (`0x1135B8`: at every
     /// takeoff and change of physics mode), nothing searched yet.
     pub fn predict(&mut self) {
-        self.predictor = Predictor::start(self.pos, self.vel);
+        self.landing.predictor = Predictor::start(self.pos, self.vel);
         self.sync_prediction();
     }
 
@@ -1716,20 +1302,20 @@ impl Board {
     /// `searches` stretches searched at once (`0x139548`, the drop from a
     /// stall spot: 8).
     pub fn predict_ahead(&mut self, world: &CollisionWorld, t: &Tuning, searches: usize) {
-        self.predictor = Predictor::start(self.pos + Vec3::Z * 5.0, self.vel);
+        self.landing.predictor = Predictor::start(self.pos + Vec3::Z * 5.0, self.vel);
         for _ in 0..searches {
-            if self.predictor.status != 0 {
+            if self.landing.predictor.status != 0 {
                 break;
             }
-            self.predictor.search(world, t);
+            self.landing.predictor.search(world, t);
         }
         self.sync_prediction();
     }
 
     /// The landing as found: its air time, normal, direction and surface.
     fn sync_prediction(&mut self) {
-        let p = &self.predictor;
-        (self.landing, self.predicted) = if p.status == 1 { (Some(p.time), Some((p.normal, p.dir, p.surface))) } else { (None, None) };
+        let p = &self.landing.predictor;
+        (self.landing.at, self.landing.predicted) = if p.status == 1 { (Some(p.time), Some((p.normal, p.dir, p.surface))) } else { (None, None) };
     }
 
     /// Turning toward the landing (`ride_air_step` step 4): with a landing
@@ -1741,13 +1327,13 @@ impl Board {
     /// while spinning (the adjustment past 5°); then the forward also turns
     /// onto the landing's direction (or its reverse, whichever is nearer).
     fn orient_to_landing(&mut self) {
-        let p = &self.predictor;
+        let p = &self.landing.predictor;
         if !matches!(p.status, 1 | 3) || p.surface == 0x12 || p.flags == 0xFFFF || p.flags & 8 == 0 {
             return;
         }
         let (n, d) = (p.normal, p.dir);
         // The direction's test (`0x139BE4`) sums the VU0's lanes.
-        let dir = if !self.air_spinning && (n.z < 0.3 || self.from_arc) {
+        let dir = if !self.air.spinning && (n.z < 0.3 || self.air.from_arc) {
             if crate::fpu::dot3(d, self.heading) < 0.0 { crate::fpu::scale3(d, -1.0) } else { d }
         } else {
             Vec3::ZERO
@@ -1763,7 +1349,7 @@ impl Board {
     /// predictor's normal and direction (`+0x10`, `+0x20`), at most the
     /// time scale × 6.63 rad/s (`mul.s`), whatever the surface.
     fn tumble_orient(&mut self) {
-        let p = &self.predictor;
+        let p = &self.landing.predictor;
         if !matches!(p.status, 1 | 3) {
             return;
         }
@@ -1776,7 +1362,7 @@ impl Board {
     /// scale × 59.999996 (`gp−0x71CC`) once less than 0.016666668 is left
     /// (or it's past).
     fn landing_fraction(&self) -> f32 {
-        let left = crate::fpu::fsub(self.predictor.time, self.predictor.now);
+        let left = crate::fpu::fsub(self.landing.predictor.time, self.landing.predictor.now);
         if 0.016_666_668 <= left { crate::fpu::fdiv(self.time_scale, left) } else { crate::fpu::mul(self.time_scale, 59.999_996) }
     }
 
@@ -1838,7 +1424,7 @@ impl Board {
         // 0, × 2 (`vmulx`), turned by the root's rotation, added to the
         // place; then `rider_sync_frame` on the rotation as it stands.
         use crate::fpu::{add3, quat_rotate, scale3};
-        let h = self.hips_pivot;
+        let h = self.posed.hips_pivot;
         let h = Vec3::new(h.x, h.y, 0.0);
         let q = Vec4::from(self.frame_quat());
         self.pos = add3(self.pos, quat_rotate(q, scale3(h, 2.0)));
@@ -1857,11 +1443,11 @@ impl Board {
     /// velocity at most 277.8 cm/s and along N at most 0.9, and its part in
     /// N's plane not along D's. The game's air state checks before the
     /// physics, so the frame, velocity and landing are those before this
-    /// step's ([`Board::before_physics`]).
+    /// step's ([`StateFlags::before_physics`]).
     pub fn wall_turn_check(&self) -> bool {
-        let (heading, normal, vel, predicted) = self.before_physics;
+        let (heading, normal, vel, predicted) = self.states.before_physics;
         let Some((n, d, surface)) = predicted else { return false };
-        let drawn = self.model_rot.map_or_else(|| crate::crash::Axes::drawn(heading, normal, self.drawn[0], self.drawn[1], self.drawn_share), crate::crash::Axes::model);
+        let drawn = self.posed.model_rot.map_or_else(|| crate::crash::Axes::drawn(heading, normal, self.air.drawn[0], self.air.drawn[1], self.air.drawn_share), crate::crash::Axes::model);
         let up = drawn.up;
         let (n, d) = if surface == 0x12 { (up, vel) } else { (n, d) };
         let fwd = drawn.forward;
@@ -1902,7 +1488,7 @@ impl Board {
             return turn;
         }
         let rel = sub3(v, scale3(n, dot3(v, n)));
-        let (x, y) = (dot3(rel, self.ground_fwd), dot3(rel, self.ground_side));
+        let (x, y) = (dot3(rel, self.ground.fwd), dot3(rel, self.ground.side));
         let (x, y) = if self.stance() { (-x, -y) } else { (x, y) };
         let theta = crate::fpu::atan2(y, x);
         let mut left = if 0.0 < mul(theta, s) {
@@ -1951,10 +1537,10 @@ impl Board {
     }
 
     /// `Rider+0x330`, the board press: the press state's end, or outside it
-    /// the one the air state left ([`Board::air_press`]); 0 none, 1 the
+    /// the one the air state left ([`AirState::press`]); 0 none, 1 the
     /// nose, 2 the tail.
     pub fn press_side(&self) -> u8 {
-        if self.press != 0 { self.press } else { self.air_press }
+        if self.press != 0 { self.press } else { self.air.press }
     }
 
     /// Turns the stance round (`rider_switch_stance`, `0x115168`): the board's
@@ -1980,8 +1566,8 @@ impl Board {
         }
         let q = div(1.0, sqrt(len2));
         let g = Vec3::new(mul(g.x, q), mul(g.y, q), mul(g.z, q));
-        self.ground_fwd = g;
-        self.ground_side = Vec3::new(sub(mul(n.y, g.z), mul(g.y, n.z)), sub(mul(n.z, g.x), mul(g.z, n.x)), sub(mul(n.x, g.y), mul(g.x, n.y)));
+        self.ground.fwd = g;
+        self.ground.side = Vec3::new(sub(mul(n.y, g.z), mul(g.y, n.z)), sub(mul(n.z, g.x), mul(g.z, n.x)), sub(mul(n.x, g.y), mul(g.x, n.y)));
     }
 
     /// Riding switch (`rider_switch_if_backwards`, `0x114CC0`): the root
@@ -1997,20 +1583,20 @@ impl Board {
     /// riding switch turns it first ([`Board::turn_round`]), the air's wall
     /// turn doesn't.
     pub fn switch_stance(&mut self) {
-        self.ground_side = -self.ground_side;
-        self.ground_fwd = -self.ground_fwd;
+        self.ground.side = -self.ground.side;
+        self.ground.fwd = -self.ground.fwd;
         self.switch = !self.switch;
         // `rider_switch_stance` (`0x115168`) negates the values and aims,
         // not the rates, of the lean, the anim lean, the pitch, the brake
         // and the press's pivot (the press's own, [`crate::press`]).
-        self.lean.value = -self.lean.value;
-        self.lean.target = -self.lean.target;
-        self.lean.anim = -self.lean.anim;
-        self.lean.anim_target = -self.lean.anim_target;
-        self.pitch.value = -self.pitch.value;
-        self.pitch.target = -self.pitch.target;
-        self.brake.value = -self.brake.value;
-        self.brake.target = -self.brake.target;
+        self.smooth.lean.value = -self.smooth.lean.value;
+        self.smooth.lean.target = -self.smooth.lean.target;
+        self.smooth.lean.anim = -self.smooth.lean.anim;
+        self.smooth.lean.anim_target = -self.smooth.lean.anim_target;
+        self.smooth.pitch.value = -self.smooth.pitch.value;
+        self.smooth.pitch.target = -self.smooth.pitch.target;
+        self.smooth.brake.value = -self.smooth.brake.value;
+        self.smooth.brake.target = -self.smooth.brake.target;
     }
 
     /// The rider's box (`rider_bounds`, `0x11E150`) about its root with its
@@ -2018,13 +1604,13 @@ impl Board {
     /// it ([`Board::air_post_step`], [`Board::ground_post_step`]).
     pub fn mark_bounds(&mut self) {
         let forward = self.frame_forward();
-        self.bounds = crate::collide::rider_bounds(self.pos, forward.cross(self.up), forward, self.up);
+        self.contacts.bounds = crate::collide::rider_bounds(self.pos, forward.cross(self.up), forward, self.up);
     }
 
     /// Gathers the rider's near set in its box (`world_collect_near`,
     /// `0x332880`, on `Rider+0x860` with `+0x400`).
     pub fn gather_near(&mut self, world: &CollisionWorld) {
-        world.gather_near(self.bounds.0, self.bounds.1, &mut self.near);
+        world.gather_near(self.contacts.bounds.0, self.contacts.bounds.1, &mut self.contacts.near);
     }
 
     /// The near set's part of the tick's begin (`rider_tick_begin`,
@@ -2034,7 +1620,7 @@ impl Board {
     /// gathers it every tick while the mission recorder records or plays,
     /// `playback_is_recording` `0x1448A8`, which never happens in retail.)
     pub fn tick_begin(&mut self, world: &CollisionWorld, tick: i64) {
-        if tick.rem_euclid(3) == i64::from(self.index % 3) || self.near.gathered_at != world.removals() {
+        if tick.rem_euclid(3) == i64::from(self.index % 3) || self.contacts.near.gathered_at != world.removals() {
             self.gather_near(world);
         }
     }
@@ -2044,7 +1630,7 @@ impl Board {
     /// held to the cap again (the step's own hold comes before its forces).
     pub fn post_step(&mut self) {
         self.tumble_stop();
-        if self.rail_post.is_some() {
+        if self.rails.post.is_some() {
             // The rail's post-step ends (`0x13BFA8`): off the rail, and
             // still in mode 4 (no crash in its contacts), mode 1, whose
             // entry starts the landing's search (`air_enter`); then the
@@ -2058,11 +1644,11 @@ impl Board {
         // The ground's post-step ends with the speed held to the cap, in
         // the game's arithmetic (`0x13F358`–`0x13F3A8`): the VU0's length,
         // the EE's quotient, `vmulx`.
-        if self.ground_post {
+        if self.ground_mode.post {
             use crate::fpu::{fdiv, scale3, vlen};
             let speed = vlen(self.vel);
-            if self.cap < speed {
-                self.vel = scale3(self.vel, fdiv(self.cap, speed));
+            if self.boosts.cap < speed {
+                self.vel = scale3(self.vel, fdiv(self.boosts.cap, speed));
             }
         }
     }
@@ -2070,7 +1656,7 @@ impl Board {
     /// The tumble on the ground stops below 50 cm/s once its contacts are
     /// done (`tumble_ground_post`, `0x138640`).
     fn tumble_stop(&mut self) {
-        if std::mem::take(&mut self.tumble_stop) && self.vel.length() < 50.0 {
+        if std::mem::take(&mut self.tumble_mode.stop) && self.vel.length() < 50.0 {
             self.vel = Vec3::ZERO;
         }
     }
@@ -2080,12 +1666,12 @@ impl Board {
     /// model's scale), and the speed lost by the steps since leaving it
     /// ([`Board::step_physics`]).
     fn ground_enter(&mut self, tick: i32) {
-        (self.touched, self.chatter) = (tick, 0.0);
-        let su = surface::surface(self.surface);
+        (self.ground_mode.touched, self.ground_mode.chatter) = (tick, 0.0);
+        let su = surface::surface(self.ground.surface);
         let size = self.size();
         // `mul.s`, and the velocity × the factor by `vmulx`.
-        self.spring = [crate::fpu::mul(size, su.spring[0]), crate::fpu::mul(size, su.spring[1])];
-        self.vel = crate::fpu::scale3(self.vel, ground_return_factor(tick - self.left_ground));
+        self.ground_mode.spring = [crate::fpu::mul(size, su.spring[0]), crate::fpu::mul(size, su.spring[1])];
+        self.vel = crate::fpu::scale3(self.vel, ground_return_factor(tick - self.ground_mode.left_ground));
     }
 
     /// A clean touchdown on the ground (`air_touchdown` setting physics
@@ -2096,7 +1682,7 @@ impl Board {
     /// once a step.
     pub fn touchdown_enter(&mut self) {
         let tick = self.ticks - 1;
-        if self.grounded && self.rail.is_none() && self.crash.is_none() && self.touched != tick {
+        if self.grounded && self.rail.is_none() && self.crash.is_none() && self.ground_mode.touched != tick {
             self.ground_enter(tick);
         }
     }
@@ -2130,20 +1716,20 @@ impl Board {
     /// state 9 and physics mode 3: the rider holds still behind a fade for
     /// 41 ticks, placed on its path half way ([`Events::placing`]).
     pub fn reset_to_path(&mut self, kind: u8) {
-        self.reset_input_entry = false;
+        self.states.reset_input_entry = false;
         self.leave_rail();
-        (self.rail_off, self.grind_kept) = (None, 0);
-        (self.crash, self.stall, self.gate, self.fight, self.wobble, self.finish) = (None, None, None, None, None, None);
-        (self.boost, self.charge, self.falling, self.crouch_air, self.fall_wait) = (0.0, 0.0, false, false, 0);
-        (self.speed_boost, self.trick_boost) = (0.0, 0.0);
+        (self.rails.off, self.rails.grind_kept) = (None, 0);
+        (self.crash, self.stall, self.gate, self.fight, self.anim.wobble, self.finish) = (None, None, None, None, None, None);
+        (self.boosts.boost, self.charge, self.fall.falling, self.states.crouch_air, self.fall.wait) = (0.0, 0.0, false, false, 0);
+        (self.boosts.speed_boost, self.boosts.trick_boost) = (0.0, 0.0);
         self.reset = Some(Reset { kind, progress: 0.0 });
     }
 
     /// Out of a crash or a reset at once (resyncing to a game that rides
     /// on, `ssx3_race::replay`): their objects gone, nothing else stepped.
     pub fn clear_down(&mut self) {
-        (self.crash, self.reset, self.crash_move, self.tumble_post) = (None, None, None, None);
-        self.reset_input_entry = false;
+        (self.crash, self.reset, self.crash_start.pending, self.tumble_mode.post) = (None, None, None, None);
+        self.states.reset_input_entry = false;
     }
 
     /// `ResetPath` from the input state (`0x116120`): enter state 9 and
@@ -2155,7 +1741,7 @@ impl Board {
             return;
         }
         self.reset_to_path(0);
-        self.reset_input_entry = true;
+        self.states.reset_input_entry = true;
     }
 
     /// A teleport (`rider_teleport`, `0x123210`, the phone booth and water
@@ -2169,28 +1755,28 @@ impl Board {
         // (`ground_enter`).
         let now = self.ticks;
         if self.physics_mode() == crate::board::Mode::Ground {
-            self.left_ground = if self.left_ground == -1 { now - 500 } else { now };
+            self.ground_mode.left_ground = if self.ground_mode.left_ground == -1 { now - 500 } else { now };
         }
-        self.touched = now;
-        self.vel = crate::fpu::scale3(self.vel, ground_return_factor(now - self.left_ground));
+        self.ground_mode.touched = now;
+        self.vel = crate::fpu::scale3(self.vel, ground_return_factor(now - self.ground_mode.left_ground));
         let speed = self.speed();
         let mut b = Board::placed(world, point, dir, 0.0);
-        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_mode.air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_mode.air, self.index);
         // What isn't the rider's riding state goes on too: its stats (the
         // profile's, which the getters read each time), its outfit's size,
         // the rules' and cheats' (No Knockdowns, the recover difficulty
         // `+0xB20`) and the course's section.
-        (b.stats, b.outfit_size, b.no_knockdowns, b.recover_difficulty, b.section) = (self.stats, self.outfit_size, self.no_knockdowns, self.recover_difficulty, self.section);
+        (b.stats, b.outfit_size, b.no_knockdowns, b.recover_difficulty, b.ground.section) = (self.stats, self.outfit_size, self.no_knockdowns, self.recover_difficulty, self.ground.section);
         // The step count and the ground object's leave and touch ticks
         // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
         // (`0x111890`) leave them.
-        (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
+        (b.ticks, b.ground_mode.left_ground, b.ground_mode.touched) = (self.ticks, self.ground_mode.left_ground, self.ground_mode.touched);
         // The button code and `+0x308` (`rider_place` leaves them).
-        (b.code, b.lets_go) = (self.code, self.lets_go);
+        (b.boosts.code, b.boosts.lets_go) = (self.boosts.code, self.boosts.lets_go);
         // `rider_place` clears `+0x2DC`, `+0x2E0` and the boost `+0x2FC` but
         // leaves the speed cap (`+0x2E4`) and the boost pads' times
         // (`+0x2E8`, `+0x2EC`).
-        (b.cap, b.speed_boost, b.trick_boost) = (self.cap, self.speed_boost, self.trick_boost);
+        (b.boosts.cap, b.boosts.speed_boost, b.boosts.trick_boost) = (self.boosts.cap, self.boosts.speed_boost, self.boosts.trick_boost);
         b.vel = b.heading * speed;
         *self = b;
     }
@@ -2201,21 +1787,21 @@ impl Board {
     /// everything else as new.
     pub fn place_on_path(&mut self, world: &CollisionWorld, point: Vec3, dir: Vec3) {
         let mut b = Board::placed(world, point, dir, 200.0);
-        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_air, self.index);
+        (b.goofy, b.character, b.time_scale, b.kick, b.launch, b.reset, b.human, b.tumble_mode.air, b.index) = (self.goofy, self.character, self.time_scale, self.kick, self.launch, self.reset, self.human, self.tumble_mode.air, self.index);
         // What isn't the rider's riding state goes on too: its stats (the
         // profile's, which the getters read each time), its outfit's size,
         // the rules' and cheats' (No Knockdowns, the recover difficulty
         // `+0xB20`) and the course's section.
-        (b.stats, b.outfit_size, b.no_knockdowns, b.recover_difficulty, b.section) = (self.stats, self.outfit_size, self.no_knockdowns, self.recover_difficulty, self.section);
+        (b.stats, b.outfit_size, b.no_knockdowns, b.recover_difficulty, b.ground.section) = (self.stats, self.outfit_size, self.no_knockdowns, self.recover_difficulty, self.ground.section);
         // The step count and the ground object's leave and touch ticks
         // (`+0x14`, `+0x10`) go on: `rider_place` and the machine's reset
         // (`0x111890`) leave them.
-        (b.ticks, b.left_ground, b.touched) = (self.ticks, self.left_ground, self.touched);
+        (b.ticks, b.ground_mode.left_ground, b.ground_mode.touched) = (self.ticks, self.ground_mode.left_ground, self.ground_mode.touched);
         // The button code and `+0x308` (`rider_place` leaves them).
-        (b.code, b.lets_go) = (self.code, self.lets_go);
+        (b.boosts.code, b.boosts.lets_go) = (self.boosts.code, self.boosts.lets_go);
         // The speed cap (`+0x2E4`) goes on too (`rider_place` leaves it; the
         // reset's entry cleared the boost pads' times).
-        (b.cap, b.speed_boost, b.trick_boost) = (self.cap, self.speed_boost, self.trick_boost);
+        (b.boosts.cap, b.boosts.speed_boost, b.boosts.trick_boost) = (self.boosts.cap, self.boosts.speed_boost, self.boosts.trick_boost);
         // `0x11DF48`: the forward × 833.3334 (`vmulx`), its z then 0.
         let v = crate::fpu::scale3(b.heading, 833.3334);
         b.vel = Vec3::new(v.x, v.y, 0.0);
@@ -2240,25 +1826,25 @@ impl Board {
     /// once the reaction on layer 1 has played out.
     fn finish_controls(&mut self, dt: f32) -> Input {
         let Some(mut f) = self.finish else { return Input::default() };
-        (self.lean.anim_target, self.lean.anim_rate) = (self.lean.value, 1.0 / 30.0);
+        (self.smooth.lean.anim_target, self.smooth.lean.anim_rate) = (self.smooth.lean.value, 1.0 / 30.0);
         match f.phase {
             0 => {
-                let backwards = self.ground_spin == 0.0 && self.grounded && self.rail.is_none() && self.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111115;
+                let backwards = self.ground_spin == 0.0 && self.grounded && self.rail.is_none() && self.smooth.brake.value == 0.0 && self.vel.dot(self.heading) <= -111.111115;
                 if f.turning.is_some() || backwards {
                     if f.turning.is_none() {
                         self.turn_round();
                     }
-                    let t = crate::fpu::add(f.turning.unwrap_or(0.0), crate::fpu::mul(self.anim_rate, dt));
+                    let t = crate::fpu::add(f.turning.unwrap_or(0.0), crate::fpu::mul(self.anim.rate, dt));
                     f.turning = (t < FINISH_TURN_TIME).then_some(t);
                     f.braking = false;
                     self.aim_crouch(0.0, 0.0, false);
                 } else if self.grounded && self.rail.is_none() {
                     f.braking = true;
-                    self.lean.aim(if self.lean.value > 0.0 { 0.1 } else { -0.1 }, self.surface);
-                    (self.boost, self.ground_spin) = (0.0, 0.0);
+                    self.smooth.lean.aim(if self.smooth.lean.value > 0.0 { 0.1 } else { -0.1 }, self.ground.surface);
+                    (self.boosts.boost, self.ground_spin) = (0.0, 0.0);
                     if self.normal.z >= 0.8 {
                         self.vel *= 0.97;
-                        if self.brake.value.abs() != 1.0 && self.vel.length() >= 277.777_77 {
+                        if self.smooth.brake.value.abs() != 1.0 && self.vel.length() >= 277.777_77 {
                             self.aim_crouch(0.0, 1.0, false);
                         } else {
                             f.phase = 1;
@@ -2270,11 +1856,11 @@ impl Board {
             }
             1 => {
                 self.aim_crouch(0.0, 0.0, false);
-                self.lean.release(self.surface);
+                self.smooth.lean.release(self.ground.surface);
                 self.vel *= 0.93;
-                if self.brake.value.abs() < 0.2 && self.lean.value == 0.0 {
+                if self.smooth.brake.value.abs() < 0.2 && self.smooth.lean.value == 0.0 {
                     // Anim 4 starts at the controller's rate.
-                    (f.phase, f.rate) = (2, self.anim_rate);
+                    (f.phase, f.rate) = (2, self.anim.rate);
                 }
             }
             // 2: still, the reaction playing (phase 3 once layer 1's id is
@@ -2283,7 +1869,7 @@ impl Board {
             // (`state_finish`).
             _ => {
                 if f.phase == 2 {
-                    self.anim_rate = 1.0;
+                    self.anim.rate = 1.0;
                 }
                 self.vel = Vec3::ZERO;
                 f.standing = crate::fpu::add(f.standing, crate::fpu::mul(f.rate, dt));
@@ -2297,7 +1883,7 @@ impl Board {
         self.vel = Vec3::ZERO;
         self.gate = Some(Gate { respawn: Some(None), ..Gate::new() });
         // `state_gate_enter` resets the anim controller.
-        self.anim_rate = 1.0;
+        self.anim.rate = 1.0;
     }
 
     /// Advances `dt` seconds.
@@ -2311,7 +1897,7 @@ impl Board {
     /// drawn turns none. The transform that keeps what plays where it was
     /// (`anim_transform_roots`), in the model's units.
     pub fn move_for_crash(&mut self, s: (Vec3, Quat)) -> Option<crate::anim::Root> {
-        let root = self.crash_root.take();
+        let root = self.crash_start.root.take();
         self.move_for_crash_root(s, root)
     }
 
@@ -2326,7 +1912,7 @@ impl Board {
     /// (−(q̄_D · t_D), q̄_D) (`anim_transform_roots`).
     fn move_for_crash_root(&mut self, s: (Vec3, Quat), root: Option<(Vec3, Vec4)>) -> Option<crate::anim::Root> {
         use crate::fpu::{add3, quat_mul, quat_rotate, scale3};
-        let f = self.last_frame?;
+        let f = self.crash_start.last_frame?;
         let (p0, q0) = root.unwrap_or((self.pos, Vec4::from(self.frame_quat())));
         let conj = |q: Vec4| Vec4::new(-q.x, -q.y, -q.z, q.w);
         let s_inv = conj(Vec4::from(s.1));
@@ -2340,14 +1926,14 @@ impl Board {
         // What plays takes D⁻¹ (`anim_transform_roots`).
         let d_inv = conj(q_d);
         let keep = crate::anim::Root { offset: scale3(quat_rotate(d_inv, t_d), -1.0), rot: Quat::from_vec4(d_inv) };
-        self.posed_at += pos - self.pos;
+        self.posed.at += pos - self.pos;
         // `rider_crash` sets the root (`+0x110`) itself, not by
         // `rider_move`: the sphere tree stays where the pose put it.
         if let Some(tree) = self.tree_now() {
-            self.tree = Some(tree);
+            self.posed.tree = Some(tree);
         }
         self.pos = pos;
-        self.tree_at = pos;
+        self.posed.tree_at = pos;
         // H and S both hold the stance flag's half turn of the roots
         // (`anim_pose_once` plays the crash anim as the controller has it),
         // so D turns the frame round with the flag as the port's heading
@@ -2357,7 +1943,7 @@ impl Board {
             self.normal = self.up;
             self.predict();
         }
-        (self.drawn, self.drawn_share) = ([0.0; 2], 0.0);
+        (self.air.drawn, self.air.drawn_share) = ([0.0; 2], 0.0);
         Some(keep)
     }
 
@@ -2372,7 +1958,7 @@ impl Board {
 
     pub fn start_crash(&mut self, anim: u16) {
         // `rider_crash` clears `Rider+0x330` (`0x10EDAC`).
-        self.air_press = 0;
+        self.air.press = 0;
         // The crash state's entry (`state_crash_enter`, `0x12CA30`): a
         // category 0x16 crash (0x169) sends the board off at once with the
         // rider's velocity and no spin, from its bone as the last pose had
@@ -2381,12 +1967,12 @@ impl Board {
             && let Some(at) = self.board_world()
         {
             self.launch_board(self.vel, Vec3::ZERO, at);
-            self.ik_weight = 0.0;
+            self.posed.ik_weight = 0.0;
         }
         // `rider_crash` first leaves the state (`0x11FEC8(rider, 0xD)`):
         // from the air's, its rotation into the frame (`state_air_exit`).
         // (Not again after the touchdown's own exit: state 0xD has none.)
-        if self.physics_mode() == crate::board::Mode::Air && !self.falling && !self.crouch_air && !self.air_exited {
+        if self.physics_mode() == crate::board::Mode::Air && !self.fall.falling && !self.states.crouch_air && !self.air.exited {
             self.air_exit();
         }
         // Across a rail (grind stance 3, 4) the root turns back a quarter
@@ -2404,24 +1990,24 @@ impl Board {
         // local place × the scale as the last blend left it (turned round
         // with the stance flag, as the roots are), and `rider_sync_frame`,
         // before the lean and the rest are cleared.
-        let pivot = self.bone;
+        let pivot = self.posed.bone;
         let (p, q) = self.lean_root(self.pos, Vec4::from(self.frame_quat()), pivot);
-        self.crash_root = Some((p, Vec4::from(sync_frame_of(Quat::from_vec4(q)).0)));
+        self.crash_start.root = Some((p, Vec4::from(sync_frame_of(Quat::from_vec4(q)).0)));
         // `tumble_enter` (`0x136C40`) by the mode the crash came from.
         let from_ground = self.physics_mode() == crate::board::Mode::Ground;
-        self.crash_move = Some(stance);
+        self.crash_start.pending = Some(stance);
         self.leave_rail();
-        (self.rail_off, self.grind_kept) = (None, 0);
-        (self.fight, self.wobble) = (None, None);
-        self.crash = Some(Crash::at_rate(anim, self.anim_rate));
-        self.lean = Lean::default();
-        self.crouch = Smoothed::default();
-        self.brake = Smoothed::default();
-        self.pitch = Smoothed::default();
-        (self.boost, self.charge, self.ground_spin, self.skate) = (0.0, 0.0, 0.0, None);
-        (self.landing_clip, self.crouch_air, self.falling, self.fall_wait) = (None, false, false, 0);
+        (self.rails.off, self.rails.grind_kept) = (None, 0);
+        (self.fight, self.anim.wobble) = (None, None);
+        self.crash = Some(Crash::at_rate(anim, self.anim.rate));
+        self.smooth.lean = Lean::default();
+        self.smooth.crouch = Smoothed::default();
+        self.smooth.brake = Smoothed::default();
+        self.smooth.pitch = Smoothed::default();
+        (self.boosts.boost, self.charge, self.ground_spin, self.anim.skate) = (0.0, 0.0, 0.0, None);
+        (self.anim.landing_clip, self.states.crouch_air, self.fall.falling, self.fall.wait) = (None, false, false, 0);
         // `state_crash_enter`: the boost timers (`+0x2E8`, `+0x2EC`) cleared.
-        (self.speed_boost, self.trick_boost) = (0.0, 0.0);
+        (self.boosts.speed_boost, self.boosts.trick_boost) = (0.0, 0.0);
         // From the ground's mode on the ground, the velocity's part along
         // the normal taken away; from any other in the air, the flight
         // predicted (again from where the crash's move puts the rider).
@@ -2441,7 +2027,7 @@ impl Board {
     /// race runs after the tick's pose ([`Board::step_physics`],
     /// [`Board::air_post_step`]).
     pub fn step(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
-        self.puffs.clear();
+        self.outbox.puffs.clear();
         self.tick_begin(world, i64::from(self.ticks));
         let caught = self.state_catch(world, input);
         let mut ev = self.step_physics(input, world, t, dt);
@@ -2449,7 +2035,7 @@ impl Board {
         self.air_post_step(world, t, dt, &mut ev);
         self.ground_post_step(world, t, &mut ev);
         // The rail's post-step's body and its end (no instances here).
-        if self.rail_post.is_some() {
+        if self.rails.post.is_some() {
             if let Some(hit) = self.rail_body_collide(world) {
                 ev.keep_wall(&hit);
             }
@@ -2465,17 +2051,17 @@ impl Board {
     /// the model (`model_translate`). The body's spheres, offsets from the
     /// board, follow on their own; the board root's place is the world's.
     pub fn follow_pose(&mut self) {
-        let d = self.pos - self.posed_at;
-        if let Some((at, _)) = &mut self.bone_at {
+        let d = self.pos - self.posed.at;
+        if let Some((at, _)) = &mut self.posed.bone_at {
             *at += d;
         }
-        if let Some((at, _)) = &mut self.hips_at {
+        if let Some((at, _)) = &mut self.posed.hips_at {
             *at += d;
         }
-        if let Some((at, _)) = &mut self.child_at {
+        if let Some((at, _)) = &mut self.posed.child_at {
             *at += d;
         }
-        self.posed_at = self.pos;
+        self.posed.at = self.pos;
     }
 
     /// The ground's post-step (`ground_post_step`, which `phys_post_step`
@@ -2485,18 +2071,18 @@ impl Board {
     /// air's mode), skipped for an AI rider near its path.
     pub fn ground_post_step(&mut self, world: &CollisionWorld, t: &Tuning, ev: &mut Events) {
         // `rider_bounds` before the body's collision.
-        if self.ground_post {
+        if self.ground_mode.post {
             self.mark_bounds();
         }
-        if self.ground_post && !self.near_path {
+        if self.ground_mode.post && !self.ai.near_path {
             self.walls(world, t, false, ev);
         }
-        if self.ground_post {
+        if self.ground_mode.post {
             // normalize(`+0x390` + 0.5 × the normal) in the VU0's arithmetic
             // (`0x13F2E4`–`0x13F354`: `vmulx`, `vadd`, `vrsqrt`, `vmulq`).
             use crate::fpu::{add3, dot3, scale3};
-            let sum = add3(self.board_normal, scale3(self.normal, 0.5));
-            self.board_normal = scale3(sum, crate::fpu::vrsqrt(dot3(sum, sum)));
+            let sum = add3(self.ground.board_normal, scale3(self.normal, 0.5));
+            self.ground.board_normal = scale3(sum, crate::fpu::vrsqrt(dot3(sum, sum)));
         }
     }
 
@@ -2519,18 +2105,18 @@ impl Board {
     /// runs them before `rider_bounds` and `air_body_collide`
     /// (`0x13A530`, `0x13A724`, `0x13A744`).
     pub fn air_touchdown(&mut self, world: &CollisionWorld, t: &Tuning, ev: &mut Events) -> bool {
-        self.air_exited = false;
-        if let Some(dt) = self.tumble_post.take() {
+        self.air.exited = false;
+        if let Some(dt) = self.tumble_mode.post.take() {
             self.tumble_post_step(world, t, dt);
             // `tumble_ground_post`, `tumble_air_post`: `rider_bounds` after
             // the body's push.
             self.mark_bounds();
-        } else if self.rail_post.is_some() || self.physics_mode() == crate::board::Mode::Arc {
+        } else if self.rails.post.is_some() || self.physics_mode() == crate::board::Mode::Arc {
             // `rail_post_step` begins with `rider_bounds`; the arc's
             // post-step (`0x139528`) is nothing else.
             self.mark_bounds();
         }
-        if !std::mem::take(&mut self.air_post) {
+        if !std::mem::take(&mut self.air.post) {
             return false;
         }
         self.land(world, ev);
@@ -2550,13 +2136,13 @@ impl Board {
             // Down: as the step's end leaves a board on the ground.
             self.air_time = 0.0;
             self.ground_time = crate::fpu::add(self.ground_time, dt);
-            self.landing = None;
+            self.landing.at = None;
             // The crouch state (2) stays on the snow (the touchdown changes
             // the physics mode, not the state): its next step is the
             // crouch's, not the riding state's first, so the landing anim
             // the touchdown started plays on (`state_crouch_input` leaves a
             // category-10 anim alone). That step's end clears the flag.
-            (self.falling, self.fall_wait) = (false, 0);
+            (self.fall.falling, self.fall.wait) = (false, 0);
         }
     }
 
@@ -2566,7 +2152,7 @@ impl Board {
     /// only state steps call it): at the start of the state step, before
     /// the attack, reaction and glances and the tricks' part of it, from the
     /// pose and the board the last tick left. Caught, the state step goes
-    /// no further ([`Board::caught_now`]) and the step's physics is the
+    /// no further ([`StateFlags::caught_now`]) and the step's physics is the
     /// rail's. The riding state holding Handplant (`input.plant`, the pad
     /// word's bit 13) tries the handplant instead and catches nothing.
     /// (The fall catches in its own step, [`Board::ride_step`]; a stall's
@@ -2577,22 +2163,22 @@ impl Board {
     pub fn state_catch(&mut self, world: &CollisionWorld, input: &Input) -> Events {
         use crate::board::Mode;
         let mut ev = Events::default();
-        (self.caught_now, self.caught_from) = (false, None);
+        (self.states.caught_now, self.states.caught_from) = (false, None);
         let mode = self.physics_mode();
-        let air = mode == Mode::Air && !self.falling && self.stall.is_none() && self.finish.is_none();
-        let riding = self.press == 0 && !self.jump_held && self.wobble.is_none();
+        let air = mode == Mode::Air && !self.fall.falling && self.stall.is_none() && self.finish.is_none();
+        let riding = self.press == 0 && !self.states.jump_held && self.anim.wobble.is_none();
         let ground = mode == Mode::Ground && self.gate.is_none() && self.stall.is_none() && self.finish.is_none() && !self.finish_pending() && !(riding && input.plant);
         if air || ground {
             self.catch_rail(world, &mut ev);
-            self.caught_now = self.rail.is_some();
-            self.caught_from = self.caught_now.then_some(mode);
+            self.states.caught_now = self.rail.is_some();
+            self.states.caught_from = self.states.caught_now.then_some(mode);
             // Off the snow on to the rail (`rider_set_physics_mode`): the
             // ground's leave (`ground_leave`) notes the step and aims the
             // alignment at 0 at 0.05 a tick, which this tick's smoothing
             // steps; the pitch it aims is zeroed by the rail's entry after.
-            if self.caught_now && mode == Mode::Ground {
-                self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
-                self.align.aim(0.0, 0.050_000_004);
+            if self.states.caught_now && mode == Mode::Ground {
+                self.ground_mode.left_ground = if self.ground_mode.left_ground == -1 { self.ticks - 500 } else { self.ticks };
+                self.smooth.align.aim(0.0, 0.050_000_004);
             }
         }
         ev
@@ -2603,29 +2189,29 @@ impl Board {
     /// tumble; otherwise riding. `WipeoutRecover` ([`Input::recover`]) is
     /// the recover button while down.
     pub fn step_physics(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
-        self.before_physics = (self.heading, self.normal, self.vel, self.predicted);
-        self.rail_post = None;
+        self.states.before_physics = (self.heading, self.normal, self.vel, self.landing.predicted);
+        self.rails.post = None;
         // A flight off a stall's arc ends with the air (a touchdown, a
         // rail, a crash, a reset).
         if self.grounded || self.rail.is_some() || self.crash.is_some() || self.reset.is_some() {
-            self.from_arc = false;
+            self.air.from_arc = false;
         }
         // The checks before the physics (`rider_tick_checks`, `0x1210B0`):
         // the last wall's normal, the wall count and the object count fade;
         // past 4.5 walls, back to the path (kind 2, as a crash lying still).
         // In the air (or tumbling in it), so too past 5 objects, or with a
         // landing found (or given up on) more than 45 s off.
-        self.last_wall *= 0.98;
-        self.wall_count *= 0.956;
-        self.object_count *= 0.978_333_35;
+        self.contacts.last_wall *= 0.98;
+        self.contacts.wall_count *= 0.956;
+        self.contacts.object_count *= 0.978_333_35;
         // The game's stuck reset follows the state step, each state's path
         // checking before its physics ([`Board::reset_if_stuck`]).
         let before = self.physics_mode();
-        self.checked_airborne = !self.grounded;
+        self.states.checked_airborne = !self.grounded;
         self.speed_cap_step(t);
         let ev = self.step_states(input, world, t, dt);
-        (self.caught_now, self.caught_from) = (false, None);
-        (self.ollie_out, self.press_entered) = (false, false);
+        (self.states.caught_now, self.states.caught_from) = (false, None);
+        (self.states.ollie_out, self.states.press_entered) = (false, false);
         // Leaving physics mode 0 notes the step (`ground_leave`); coming
         // back to it (a landing, a grind's or a tumble's end) costs speed
         // (`ground_enter`, `0x13C7A8`): the velocity × min(1, f), f = 0.7
@@ -2638,7 +2224,7 @@ impl Board {
         // being taken as `game_tick` does, the riders' tick advancing after.
         let after = self.physics_mode();
         if ev.launched && !ev.jumped {
-            self.left_ground = -1;
+            self.ground_mode.left_ground = -1;
         }
         // The ground step ran to its end (step 12 ends it as the board
         // leaves; the gate's push-off and a get-up enter mode 0 before
@@ -2653,34 +2239,34 @@ impl Board {
             // In the EE's arithmetic (`0x13EF28`–`0x13F118`): the rates
             // dt × 3 (× the gap on powder), the speed by `vsqrt`.
             use crate::fpu::{fadd, fsub, mul, vlen};
-            let powder = matches!(self.surface, 2 | 3) && self.press == 0;
+            let powder = matches!(self.ground.surface, 2 | 3) && self.press == 0;
             let rate = mul(dt, 3.0);
             if powder {
                 let target = crate::fpu::curve(&surface::PITCH_POWDER.0, mul(vlen(self.vel), 0.036));
-                self.pitch.aim(target, mul(fsub(self.pitch.value, target).abs(), rate));
+                self.smooth.pitch.aim(target, mul(fsub(self.smooth.pitch.value, target).abs(), rate));
             } else {
-                self.pitch.aim(0.0, rate);
+                self.smooth.pitch.aim(0.0, rate);
             }
             let pushing = self.gate.is_some_and(|g| g.respawn.is_some_and(|r| r.is_some()));
-            let aligned = !powder && !self.landing_plays() && self.flourish.is_none() && self.skate.is_none() && !pushing;
-            self.align.aim(if aligned { 1.0 } else { 0.0 }, rate);
+            let aligned = !powder && !self.landing_plays() && self.anim.flourish.is_none() && self.anim.skate.is_none() && !pushing;
+            self.smooth.align.aim(if aligned { 1.0 } else { 0.0 }, rate);
             // Step 16, the chatter: w = min(speed × 0.00036, 1) × ((|lean| +
             // |brake|) + 0.1); the phase on by w × 2.65, less 6.283186
             // (`gp−0x6FB0`) once at or past it; the raise w × (`math_cos`
             // of the phase × 7.5).
-            let w = mul(mul(vlen(self.vel), 0.000_36).min(1.0), fadd(fadd(self.lean.value.abs(), self.brake.value.abs()), 0.1));
-            self.chatter = fadd(self.chatter, mul(w, 2.65));
-            if 6.283_186 <= self.chatter {
-                self.chatter = fsub(self.chatter, 6.283_186);
+            let w = mul(mul(vlen(self.vel), 0.000_36).min(1.0), fadd(fadd(self.smooth.lean.value.abs(), self.smooth.brake.value.abs()), 0.1));
+            self.ground_mode.chatter = fadd(self.ground_mode.chatter, mul(w, 2.65));
+            if 6.283_186 <= self.ground_mode.chatter {
+                self.ground_mode.chatter = fsub(self.ground_mode.chatter, 6.283_186);
             }
-            self.raise = mul(w, mul(crate::fpu::cos(self.chatter), 7.5));
+            self.ground_mode.raise = mul(w, mul(crate::fpu::cos(self.ground_mode.chatter), 7.5));
         }
         if before == crate::board::Mode::Ground && after != crate::board::Mode::Ground {
-            self.left_ground = if self.left_ground == -1 { self.ticks - 500 } else { self.ticks };
+            self.ground_mode.left_ground = if self.ground_mode.left_ground == -1 { self.ticks - 500 } else { self.ticks };
             // `ground_leave` (`0x13F410`): both at 0.050000004 a tick
             // (gp−0x6FA8).
-            self.pitch.aim(0.0, 0.050_000_004);
-            self.align.aim(0.0, 0.050_000_004);
+            self.smooth.pitch.aim(0.0, 0.050_000_004);
+            self.smooth.align.aim(0.0, 0.050_000_004);
         }
         // The push off the gate enters mode 0 in the state step, before
         // the step's ground physics, and pays there.
@@ -2689,7 +2275,7 @@ impl Board {
             self.ground_enter(self.ticks);
         }
         self.ticks += 1;
-        self.boost_last = self.boost;
+        self.boosts.last = self.boosts.boost;
         // The anims' time (after the physics), summed as the EE sums it: the
         // skate and the flourish end on the step their time reaches their
         // clip's length (`anim_track_advance`, kind 0: the skate's 71st, 70
@@ -2698,9 +2284,9 @@ impl Board {
         // Their anims go at the controller's rate they started at, which
         // nothing changes on the snow (only the air state, a stall's start,
         // the finish's reaction and the gate set it).
-        let step = crate::fpu::mul(self.anim_rate, dt);
-        self.skate = self.skate.map(|s| crate::fpu::add(s, step)).filter(|&s| riding && s < SKATE_TIME);
-        self.flourish = self.flourish.map(|(id, s)| (id, crate::fpu::add(s, step))).filter(|&(_, s)| riding && s < FLOURISH_TIME);
+        let step = crate::fpu::mul(self.anim.rate, dt);
+        self.anim.skate = self.anim.skate.map(|s| crate::fpu::add(s, step)).filter(|&s| riding && s < SKATE_TIME);
+        self.anim.flourish = self.anim.flourish.map(|(id, s)| (id, crate::fpu::add(s, step))).filter(|&(_, s)| riding && s < FLOURISH_TIME);
         // On rails, stalled and waiting at the gate the frame's
         // up is the normal; tumbling in the air the air's normal is the
         // frame, on the ground the frame turns toward the ground's
@@ -2713,7 +2299,7 @@ impl Board {
     }
 
     /// Step 13 of `ride_ground_step`: in contact (the probe's hit within 5
-    /// cm of the probe point across the new normal, `Board::probe_lateral`), the
+    /// cm of the probe point across the new normal, `Ground::probe_lateral`), the
     /// board's up turns toward the normal tipped up by half its Z, about
     /// their cross product, by asin(|axis|) × P[14] / 60 a step (a third of
     /// the way on snow), unless they're within 0.001.
@@ -2809,7 +2395,7 @@ impl Board {
     fn pose_root(&self, pivot: Option<(Vec3, Vec3)>) -> (Vec3, Vec4) {
         let q = Vec4::from(self.frame_quat());
         let p = self.pos;
-        let (p, q) = if self.drawn != [0.0; 2] || self.air_posed { air_apply_rotation(p, q, pivot.map(|(_, h)| h), self.drawn, self.drawn_share) } else { (p, q) };
+        let (p, q) = if self.air.drawn != [0.0; 2] || self.air.posed { air_apply_rotation(p, q, pivot.map(|(_, h)| h), self.air.drawn, self.air.drawn_share) } else { (p, q) };
         self.lean_root(p, q, pivot.map(|(b, _)| b))
     }
 
@@ -2831,7 +2417,7 @@ impl Board {
             quat_mul(q, Vec4::new(mul(s, axis.x), mul(s, axis.y), mul(s, axis.z), c))
         };
         let less = |v: f32| {
-            let b = self.brake.value.abs();
+            let b = self.smooth.brake.value.abs();
             let d = fsub(v.abs(), fadd(b, b));
             if d < 0.0 {
                 0.0
@@ -2841,7 +2427,7 @@ impl Board {
                 d
             }
         };
-        let (pitch, lean) = (less(self.pitch.value), less(self.lean.value));
+        let (pitch, lean) = (less(self.smooth.pitch.value), less(self.smooth.lean.value));
         if lean != 0.0 || pitch != 0.0 {
             if let Some(b) = pivot {
                 p = add3(p, quat_rotate(q, b));
@@ -2855,7 +2441,7 @@ impl Board {
         if tilt != 0.0 {
             q = turn(q, Vec3::X, mul(mul(tilt, 0.785_398_24), 0.5));
         }
-        p = add3(p, scale3(self.ground_side, mul(self.size(), mul(self.lean.value, 45.0))));
+        p = add3(p, scale3(self.ground.side, mul(self.size(), mul(self.smooth.lean.value, 45.0))));
         (p, q)
     }
 
@@ -2945,25 +2531,25 @@ impl Board {
     /// The game's board normal (`+0x390`) at a resync; on the snow the
     /// next ground step eases it on rather than starting it again.
     pub fn take_board_normal(&mut self, n: Vec3) {
-        self.board_normal = n;
-        self.board_normal_set = self.grounded && self.rail.is_none() && self.crash.is_none();
+        self.ground.board_normal = n;
+        self.ground.board_normal_set = self.grounded && self.rail.is_none() && self.crash.is_none();
     }
 
     fn step_states(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
-        self.ride_first = !std::mem::take(&mut self.snow_last);
+        self.states.ride_first = !std::mem::take(&mut self.states.snow_last);
         if !self.grounded || self.rail.is_some() || self.crash.is_some() {
-            self.board_normal_set = false;
+            self.ground.board_normal_set = false;
         }
-        self.drop = 0.0;
-        self.ground_post = false;
+        self.ground_mode.drop = 0.0;
+        self.ground_mode.post = false;
         // The boost pads' timers (`rider_meter_tick`, `0x1200D0`), down by a
         // step as the EE subtracts (to 0 within a step); the trick boost
         // only above a tick or out of physics mode 1, so a jump holds it
         // just under a tick (and the rotation doubled) until it ends.
         let down = |t: f32| if dt < t { crate::fpu::add(t, -dt) } else { 0.0 };
-        self.speed_boost = down(self.speed_boost);
-        if self.trick_boost > 1.0 / 60.0 || self.physics_mode() != crate::board::Mode::Air {
-            self.trick_boost = down(self.trick_boost);
+        self.boosts.speed_boost = down(self.boosts.speed_boost);
+        if self.boosts.trick_boost > 1.0 / 60.0 || self.physics_mode() != crate::board::Mode::Air {
+            self.boosts.trick_boost = down(self.boosts.trick_boost);
         }
         // The reset (state 9, `0x12F398`): its progress goes to 1 by 0.025 a
         // tick (× the time scale), summed as the EE sums (toward zero, so
@@ -2971,7 +2557,7 @@ impl Board {
         // reset) the rider is placed on its path; at 1 it falls (state 4,
         // physics mode 1).
         if let Some(mut r) = self.reset {
-            if std::mem::take(&mut self.reset_input_entry) {
+            if std::mem::take(&mut self.states.reset_input_entry) {
                 let respawn = self.restart_reset_for_walls();
                 self.smooth_reset_values();
                 return Events { respawn, ..Events::default() };
@@ -3076,8 +2662,8 @@ impl Board {
             if on_arc {
                 // `rider_smooth_values` (0x1211F8) still runs while the
                 // arc/plant state skips ordinary riding physics.
-                self.lean.coast();
-                self.pitch.step();
+                self.smooth.lean.coast();
+                self.smooth.pitch.step();
             }
             // Reset by the checks (after the state step, before the arc
             // or the flight), the stall is gone.
@@ -3097,10 +2683,10 @@ impl Board {
             && self.crash.is_none()
             && self.rail.is_none()
             && self.press == 0
-            && self.wobble.is_none()
+            && self.anim.wobble.is_none()
             // The crouch state has no Handplant bit (the riding state's
             // plant comes before its jump, so a fresh jump doesn't stop it).
-            && !(self.crouch_air || self.grounded && self.jump_held)
+            && !(self.states.crouch_air || self.grounded && self.states.jump_held)
             && self.finish.is_none()
             && !self.finish_pending()
             && self.gate.is_none()
@@ -3108,19 +2694,19 @@ impl Board {
         // Each call reports first to the button code
         // (`fx_cheat_report_action(2)`), found or not.
         if plants {
-            self.code.report(crate::button_code::JUMP_TO_TARGET);
+            self.boosts.code.report(crate::button_code::JUMP_TO_TARGET);
         }
-        if plants && let Some(target) = crate::stall::find(world, self, self.grabbing) {
+        if plants && let Some(target) = crate::stall::find(world, self, self.anim.grabbing) {
             let mut stall = crate::stall::Stall::start(self, target, self.vel.length());
             // `state_stall_enter` (0x1328B0), gp-0x756C:
             // 0x3D4CCCCE, one ulp above the usual 0.05 literal.
-            (self.lean.target, self.lean.rate) = (0.0, 0.050000004);
-            (self.lean.anim_target, self.lean.anim_rate) = (0.0, 0.050000004);
-            self.lean.coast();
-            self.pitch.step();
+            (self.smooth.lean.target, self.smooth.lean.rate) = (0.0, 0.050000004);
+            (self.smooth.lean.anim_target, self.smooth.lean.anim_rate) = (0.0, 0.050000004);
+            self.smooth.lean.coast();
+            self.smooth.pitch.step();
             // `state_stall_enter` (`0x1328B0`) plays its anim at a rate of
             // its own, then puts the controller's back to 1.
-            self.anim_rate = 1.0;
+            self.anim.rate = 1.0;
             self.grounded = false;
             // The checks in physics mode 5, then the arc's first step.
             if self.reset_if_stuck_on_arc() {
@@ -3134,11 +2720,11 @@ impl Board {
         if let Some(mut crash) = self.crash.take() {
             // `WipeoutRecover`: Square pressed.
             let press = input.recover;
-            self.jump_held = input.jump;
+            self.states.jump_held = input.jump;
             let mut vel = self.vel;
-            let root = self.hips_at.map(|h| h.0).zip(self.posed_bones.map(|b| b.bones[0].1));
+            let root = self.posed.hips_at.map(|h| h.0).zip(self.posed.bones.map(|b| b.bones[0].1));
             let board = self.board_world();
-            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.surface, finished: self.finished, root, board, anim_rate: self.anim_rate };
+            let under = Under { airborne: !self.grounded, speed: self.vel.length(), normal: self.normal, surface: self.ground.surface, finished: self.finished, root, board, anim_rate: self.anim.rate };
             crash.difficulty = self.recover_difficulty;
             let out = crash.step(press, &under, &mut vel, dt);
             self.vel = vel;
@@ -3169,7 +2755,7 @@ impl Board {
                 // the riding state steps from the next.
                 Outcome::Ride | Outcome::Air => {
                     got_up = Some(crash.recovered);
-                    self.got_up = out == Outcome::Ride;
+                    self.states.got_up = out == Outcome::Ride;
                     // `crash_phase_get_up` sets physics mode 0 in the state
                     // step: `ground_enter` before this step's ground physics
                     // (the spring's lengths the surface's again; det-d's
@@ -3188,12 +2774,12 @@ impl Board {
         let mut finishing = false;
         if self.finish_pending() && got_up.is_none() {
             let settled = self.speed() <= 277.777_77 && self.ground_spin == 0.0 && self.normal.z >= 0.8;
-            self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, braking: false, turning: if settled { None } else { self.turning }, standing: 0.0, rate: 1.0 });
+            self.finish = Some(Finish { phase: if settled { 1 } else { 0 }, braking: false, turning: if settled { None } else { self.anim.turning }, standing: 0.0, rate: 1.0 });
             // The press state's leave clears the pressed end (`0x12FE98`),
             // after the finish check and before this tick's physics.
             self.press = 0;
             // State 10 replaces riding/crouch while its physics stays air.
-            (self.falling, self.crouch_air, self.fall_wait) = (false, false, 0);
+            (self.fall.falling, self.states.crouch_air, self.fall.wait) = (false, false, 0);
             finishing = true;
         }
         let finish_input;
@@ -3243,7 +2829,7 @@ impl Board {
             // Op by op in the game's arithmetic (`0x137D18`–`0x1381CC`).
             use crate::fpu::{add3, curve, dot3, fadd, fdiv, fsub, mul, scale3, sub3, vlen, vrsqrt};
             let n = self.normal;
-            let su = surface::surface(self.surface);
+            let su = surface::surface(self.ground.surface);
             let v = self.vel;
             let s = crash.spin;
             if 0.001 < s {
@@ -3251,7 +2837,7 @@ impl Board {
             }
             // The friction takes the velocity relative to the ground's
             // (`+0x3D0`) in the ground plane.
-            let rel = sub3(v, self.ground_vel);
+            let rel = sub3(v, self.ground.vel);
             let planar = sub3(rel, scale3(n, dot3(rel, n)));
             let sp = vlen(planar);
             let mut k = fadd(mul(curve(&su.friction.0, mul(sp, 0.036)), 3.0), 1.5);
@@ -3295,20 +2881,20 @@ impl Board {
                     // The height (`+0x454`), before the depth's correction:
                     // what the ground step's spring reads when the get-up
                     // hands over to riding.
-                    self.height = d;
+                    self.ground_mode.height = d;
                     self.normal = m;
-                    self.surface = world.tris[hit.tri as usize].surface;
-                    self.ground_point = hit.point;
+                    self.ground.surface = world.tris[hit.tri as usize].surface;
+                    self.ground.point = hit.point;
                     // The ground's velocity, the hit's object's motion
                     // (`tumble_probe` asks its `+0x154`).
                     let ground = world.motion(hit.tri, hit.copy, hit.point);
-                    self.ground_vel = ground;
-                    self.location = world.tris[hit.tri as usize].location;
+                    self.ground.vel = ground;
+                    self.ground.location = world.tris[hit.tri as usize].location;
                     let flags = world.patch_flags(hit.tri);
                     if flags != 0xFFFF {
-                        self.ground_flags = flags;
+                        self.ground.flags = flags;
                     }
-                    ev.reset_ground = self.ground_flags & 2 != 0;
+                    ev.reset_ground = self.ground.flags & 2 != 0;
                     // Under the ground the tumble asks a puff at the hit
                     // (`0x138454`): put back to it, of the ground's own
                     // speed (the hit's `+0x20`); within the spring, of the
@@ -3320,9 +2906,9 @@ impl Board {
                             self.vel = sub3(self.vel, scale3(m, vn));
                         }
                         self.pos = sub3(self.pos, scale3(m, fadd(d, depth)));
-                        self.puffs.push(PuffAsk { strength, place: hit.point, normal: m });
+                        self.outbox.puffs.push(PuffAsk { strength, place: hit.point, normal: m });
                     } else if d < 0.0 {
-                        self.puffs.push(PuffAsk { strength: vlen(self.vel), place: hit.point, normal: m });
+                        self.outbox.puffs.push(PuffAsk { strength: vlen(self.vel), place: hit.point, normal: m });
                         let push = mul(dt, fsub(fdiv(mul(d, -2700.0), depth), dot3(self.vel, m)));
                         self.vel = add3(self.vel, scale3(m, push));
                     } else if d > 10.0 {
@@ -3349,7 +2935,7 @@ impl Board {
             // The place and velocity the predictor's flight's
             // (`air_predictor_step`).
             let (start, moved) = (self.pos, self.vel);
-            let (place, vel) = self.predictor.step(dt, world, t, start, moved);
+            let (place, vel) = self.landing.predictor.step(dt, world, t, start, moved);
             self.vel = vel;
             self.sync_prediction();
             self.pos = place;
@@ -3362,8 +2948,8 @@ impl Board {
         }
         // The body against the world comes in the post-step, after the
         // tick's pose (`tumble_post`).
-        self.tumble_post = Some(dt);
-        self.tumble_air = !self.grounded;
+        self.tumble_mode.post = Some(dt);
+        self.tumble_mode.air = !self.grounded;
         ev
     }
 
@@ -3371,7 +2957,7 @@ impl Board {
     /// `state_crash_enter` and `crash_phase_anim`), its place and rotation
     /// in the world as the last pose had them.
     fn board_world(&self) -> Option<(Vec3, Quat)> {
-        self.child_at
+        self.posed.child_at
     }
 
     /// `lost_board_launch` (`0x136D40`): the board off on its own at its
@@ -3380,7 +2966,7 @@ impl Board {
     /// ground.
     fn launch_board(&mut self, vel: Vec3, spin: Vec3, at: (Vec3, Quat)) {
         use crate::fpu::{dot3, scale3, sub3};
-        let vel = if self.tumble_air { vel } else { sub3(vel, scale3(self.normal, dot3(self.normal, vel))) };
+        let vel = if self.tumble_mode.air { vel } else { sub3(vel, scale3(self.normal, dot3(self.normal, vel))) };
         self.lost_board = Some(LostBoard { pos: at.0, rot: at.1, vel, spin });
     }
 
@@ -3409,7 +2995,7 @@ impl Board {
         // from × the tick rate × 0.05.
         let mut tell = |force: Vec3| {
             if let Some(source) = world.source(c.tri) {
-                self.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Part(source), point: c.point, force });
+                self.outbox.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Part(source), point: c.point, force });
             }
         };
         if into >= 555.55554 || n.z < 0.8 {
@@ -3460,22 +3046,22 @@ impl Board {
     /// Represented `rider_smooth_values` records (`0x1211F8`), in their
     /// source order. Rates are per tick already, with no time-scale factor.
     fn smooth_reset_values(&mut self) {
-        self.lean.coast();
-        self.pitch.step();
-        self.brake.step();
-        self.crouch.step();
-        self.balance.step();
-        self.grind_lean.step();
-        self.reach.step();
-        self.align.step();
+        self.smooth.lean.coast();
+        self.smooth.pitch.step();
+        self.smooth.brake.step();
+        self.smooth.crouch.step();
+        self.smooth.balance.step();
+        self.smooth.grind_lean.step();
+        self.smooth.reach.step();
+        self.smooth.align.step();
     }
 
     /// `rider_tick_checks` (`0x1210B0`), using the mode the state step left.
     fn restart_reset_for_walls(&mut self) -> bool {
-        self.checked_airborne = !self.grounded;
-        if self.wall_count > 4.5 {
+        self.states.checked_airborne = !self.grounded;
+        if self.contacts.wall_count > 4.5 {
             self.reset_to_path(2);
-            self.ground_post = false;
+            self.ground_mode.post = false;
             true
         } else {
             false
@@ -3490,8 +3076,8 @@ impl Board {
     }
 
     fn stuck_in(&self, airborne: bool) -> bool {
-        let far = matches!(self.predictor.status, 1 | 3) && self.predictor.time_left() > 45.0;
-        (self.wall_count > 4.5 || airborne && (self.object_count > 5.0 || far)) && self.reset.is_none()
+        let far = matches!(self.landing.predictor.status, 1 | 3) && self.landing.predictor.time_left() > 45.0;
+        (self.contacts.wall_count > 4.5 || airborne && (self.contacts.object_count > 5.0 || far)) && self.reset.is_none()
     }
 
     fn reset_if_stuck(&mut self) -> bool {
@@ -3513,13 +3099,13 @@ impl Board {
     }
 
     fn reset_when(&mut self, stuck: bool) -> bool {
-        self.checked_airborne = !self.grounded;
+        self.states.checked_airborne = !self.grounded;
         if !stuck {
             return false;
         }
         self.reset_to_path(2);
         // The tick's physics and contacts are now frozen, not ground's.
-        self.ground_post = false;
+        self.ground_mode.post = false;
         true
     }
 
@@ -3528,10 +3114,10 @@ impl Board {
         // its end in the anim update ([`Board::wobble_advance`]): its aims
         // that step, then `anim_layer_at_end` and riding again
         // (`state_wobble`).
-        let over = self.wobble.is_some_and(|(anim, t)| t >= f32::from(crate::rivals::wobble_clip(anim).1 - 1) / 30.0);
+        let over = self.anim.wobble.is_some_and(|(anim, t)| t >= f32::from(crate::rivals::wobble_clip(anim).1 - 1) / 30.0);
         let ev = self.ride_step_aims(input, world, t, dt, returned);
         if over {
-            self.wobble = None;
+            self.anim.wobble = None;
             // Ending in the air (physics mode 1), into the fall (state 4,
             // `state_wobble` `0x12E778`); on the snow riding, on a rail
             // the grind.
@@ -3550,14 +3136,14 @@ impl Board {
     /// (`0x12F620`) takes (lean, crouch)'s direction and size for its lead
     /// and sets its attack flag; its own step from the next tick.
     pub fn enter_fall(&mut self) {
-        (self.falling, self.fall_wait, self.fall_attacks) = (true, 1, true);
-        let (x, y) = (self.lean.value, self.crouch.value);
-        self.fall_lead = Some((fall_angle(x, y), x.abs().max(y)));
+        (self.fall.falling, self.fall.wait, self.fall.attacks) = (true, 1, true);
+        let (x, y) = (self.smooth.lean.value, self.smooth.crouch.value);
+        self.fall.lead = Some((fall_angle(x, y), x.abs().max(y)));
     }
 
     pub fn wobble_advance(&mut self, dt: f32) {
-        if let Some((_, t)) = &mut self.wobble {
-            *t = crate::fpu::add(*t, crate::fpu::mul(self.anim_rate, dt));
+        if let Some((_, t)) = &mut self.anim.wobble {
+            *t = crate::fpu::add(*t, crate::fpu::mul(self.anim.rate, dt));
         }
     }
 
@@ -3568,14 +3154,14 @@ impl Board {
     /// out, and what follows them is the grind anim).
     pub fn catch_advance(&mut self, dt: f32, taken: bool) {
         let on = self.rail.is_some() && !taken;
-        self.catch_anim = self.catch_anim.filter(|_| on).map(|(t, rate)| (crate::fpu::add(t, crate::fpu::mul(rate, dt)), rate)).filter(|&(t, _)| t < CATCH_TIME);
+        self.anim.catch_anim = self.anim.catch_anim.filter(|_| on).map(|(t, rate)| (crate::fpu::add(t, crate::fpu::mul(rate, dt)), rate)).filter(|&(t, _)| t < CATCH_TIME);
     }
 
     fn ride_step_aims(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32, returned: bool) -> Events {
         let mut ev = Events::default();
         // A get-up or the finish handover ended the state input step:
         // common smoothing and physics still run, without new aims.
-        let up = std::mem::take(&mut self.got_up) || returned;
+        let up = std::mem::take(&mut self.states.got_up) || returned;
         let steer = input.steer.clamp(-1.0, 1.0);
         // On a rail the state step aims the balance at the stick
         // (`RailBalance`, no D-pad; within ±0.5 during a press;
@@ -3588,14 +3174,14 @@ impl Board {
         // turn round (anim 0x15) plays; the step that hands over to it
         // (the grind's or the press's `rider_rail_jump`, before their
         // balance) and the one letting go (the ollie) aim nothing.
-        if self.rail.is_some() && self.finish.is_none() && !self.caught_now {
-            let crouching = std::mem::take(&mut self.rail_crouch);
-            self.rail_handing_over = input.jump && !crouching;
+        if self.rail.is_some() && self.finish.is_none() && !self.states.caught_now {
+            let crouching = std::mem::take(&mut self.states.rail_crouch);
+            self.states.rail_handing_over = input.jump && !crouching;
             if self.press != 0 {
-                let reach = if std::mem::take(&mut self.press_entered) { 1.0 } else { 0.5 };
+                let reach = if std::mem::take(&mut self.states.press_entered) { 1.0 } else { 0.5 };
                 self.aim_balance(input.stick().clamp(-reach, reach));
             } else if crouching {
-                if input.jump && self.turning.is_none() {
+                if input.jump && self.anim.turning.is_none() {
                     self.aim_balance(input.stick().clamp(-0.5, 0.5));
                 }
             } else if !input.jump {
@@ -3610,32 +3196,32 @@ impl Board {
             // (`0x132048`). On the tick the rail is caught the state step went
             // no further than the catch: none of the grind state's aims.
             if self.press != 0 || input.jump {
-                self.grind_lean.aim(0.0, 1.0 / 15.0);
-            } else if !self.rail_spin {
+                self.smooth.grind_lean.aim(0.0, 1.0 / 15.0);
+            } else if !self.anim.rail_spin {
                 let share = self.rail.map_or(0.0, |g| g.share);
-                let aim = if self.catch_anim.is_some() { 0.0 } else { crate::fpu::mul(share, 1.2).clamp(-1.0, 1.0) };
-                self.grind_lean.aim(aim, 1.0 / 15.0);
+                let aim = if self.anim.catch_anim.is_some() { 0.0 } else { crate::fpu::mul(share, 1.2).clamp(-1.0, 1.0) };
+                self.smooth.grind_lean.aim(aim, 1.0 / 15.0);
             }
-            self.rail_crouch = input.jump;
+            self.states.rail_crouch = input.jump;
         } else {
-            (self.rail_crouch, self.rail_handing_over) = (false, false);
+            (self.states.rail_crouch, self.states.rail_handing_over) = (false, false);
         }
-        self.balance.step();
-        self.grind_lean.step();
-        self.reach.step();
+        self.smooth.balance.step();
+        self.smooth.grind_lean.step();
+        self.smooth.reach.step();
         // The pitch and the board's alignment step after the ollie below
         // (`rider_smooth_values` follows the whole state step); on a rail,
         // here.
         let stepped = self.rail.is_some();
         if stepped {
-            self.pitch.step();
-            self.align.step();
+            self.smooth.pitch.step();
+            self.smooth.align.step();
         }
         // The fall state (`state_fall`) catches a rail in its own step,
         // after `rider_attack` (a punch or block playing ends the step
         // first) and the handplant (before this, in [`Board::step`]); caught,
         // the step's physics is the rail's.
-        if self.falling && self.fall_wait < 2 && !self.grounded && !self.attacking && self.rail.is_none() {
+        if self.fall.falling && self.fall.wait < 2 && !self.grounded && !self.states.attacking && self.rail.is_none() {
             self.catch_rail(world, &mut ev);
         }
         // Letting the jump go crouching on a rail (state 2,
@@ -3646,12 +3232,12 @@ impl Board {
         // the lean and crouch aimed at 0; this step's physics is the air's,
         // so the next state step's catch meets the rail behind the rising
         // board.
-        if stepped && !self.caught_now && self.finish.is_none() && (!input.jump && self.jump_held || std::mem::take(&mut self.ollie_out)) {
-            let crouch = if self.press != 0 { 1.0 } else { self.crouch.value };
+        if stepped && !self.states.caught_now && self.finish.is_none() && (!input.jump && self.states.jump_held || std::mem::take(&mut self.states.ollie_out)) {
+            let crouch = if self.press != 0 { 1.0 } else { self.smooth.crouch.value };
             self.rider_ollie(crouch);
             self.leave_rail();
             if self.press == 0 {
-                self.lean.release(self.surface);
+                self.smooth.lean.release(self.ground.surface);
                 self.aim_crouch(0.0, 0.0, false);
             }
             self.predict();
@@ -3659,8 +3245,8 @@ impl Board {
         }
         if let Some(g) = self.rail {
             if !stepped {
-                self.pitch.step();
-                self.align.step();
+                self.smooth.pitch.step();
+                self.smooth.align.step();
             }
             // The checks after the grind state's step, before the rail's
             // physics.
@@ -3673,24 +3259,24 @@ impl Board {
             let mut ev = self.grind(g, input, world, dt);
             ev.landed = ev.landed.or(caught);
             ev.rail_caught = ev.rail_caught.or(surface);
-            self.jump_held = input.jump;
+            self.states.jump_held = input.jump;
             return ev;
         }
         // Letting the jump go after crouching (or `OllieHeld` out of a
         // press): the ollie, in the state step, so this step's physics is
         // the air's.
-        if self.grounded && !up && self.finish.is_none() && (!input.jump && self.jump_held || std::mem::take(&mut self.ollie_out)) && self.wobble.is_none() {
+        if self.grounded && !up && self.finish.is_none() && (!input.jump && self.states.jump_held || std::mem::take(&mut self.states.ollie_out)) && self.anim.wobble.is_none() {
             self.ollie();
             ev.jumped = true;
         }
         if !stepped {
-            self.pitch.step();
-            self.align.step();
+            self.smooth.pitch.step();
+            self.smooth.align.step();
         }
         if self.grounded {
-            self.ground_post = true;
+            self.ground_mode.post = true;
             let n = self.normal;
-            let su = surface::surface(self.surface);
+            let su = surface::surface(self.ground.surface);
             let mut fwd = flatten(self.heading, n).or_else(|| flatten(self.vel, n)).unwrap_or(self.heading);
             // Riding backwards faster than 4 km/h without braking turns the
             // stance round (`0x114CC0`, from the riding and crouching states,
@@ -3707,26 +3293,26 @@ impl Board {
             // 0x15 first).
             // (`rider_rail_jump`: a press, or on the riding state's first
             // step the jump still held; a crouched landing stays crouching.)
-            let first = self.ride_first && !self.crouch_air;
-            let handing_over = input.jump && (!self.jump_held || first);
-            let switched = !up && self.press == 0 && self.skate.is_none() && self.wobble.is_none() && self.turning.is_none() && !(input.jump && self.landing_plays()) && !handing_over && self.ground_spin == 0.0 && self.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
+            let first = self.states.ride_first && !self.states.crouch_air;
+            let handing_over = input.jump && (!self.states.jump_held || first);
+            let switched = !up && self.press == 0 && self.anim.skate.is_none() && self.anim.wobble.is_none() && self.anim.turning.is_none() && !(input.jump && self.landing_plays()) && !handing_over && self.ground_spin == 0.0 && self.smooth.brake.value == 0.0 && self.vel.dot(fwd) <= -111.111115;
             if switched {
                 self.turn_round();
                 fwd = -fwd;
-                self.turning = Some(0.0);
+                self.anim.turning = Some(0.0);
             }
             ev.crouch_switched = switched && input.jump;
             // During a press the lean is held in and there's no crouch or
             // brake (`state_press`); wobbling (state 3) neither, and the lean
             // follows the stick the way the board travels.
             let pressing = self.press != 0;
-            let entered = std::mem::take(&mut self.press_entered);
-            let wobbling = self.wobble.is_some();
+            let entered = std::mem::take(&mut self.states.press_entered);
+            let wobbling = self.anim.wobble.is_some();
             let steer = if pressing {
                 steer.clamp(-self.press_lean, self.press_lean)
             } else if wobbling && self.vel.dot(fwd) < 0.0 {
                 -steer
-            } else if self.attacking {
+            } else if self.states.attacking {
                 // Punching or blocking, the riding state holds the stick
                 // within ±0.5 (`state_ride_input` after `rider_attack`).
                 steer.clamp(-0.5, 0.5)
@@ -3736,48 +3322,48 @@ impl Board {
             // The jump pressed while riding: the riding state hands over to
             // the crouch (state 2, `rider_rail_jump`) before its aims, so
             // this step the values move on toward the last ones.
-            let crouching = handing_over && !pressing && !wobbling && !up;            self.snow_last = !pressing && !wobbling && !up;
+            let crouching = handing_over && !pressing && !wobbling && !up;            self.states.snow_last = !pressing && !wobbling && !up;
             // Crouching for an ollie (state 2) the lean follows its own
             // field, and the state reads no brake.
             let charging = input.jump && !pressing && !wobbling;
             let steer = if charging { input.stick().clamp(-1.0, 1.0) } else { steer };
             // `rider_aim_crouch` reads the lean (`+0x1F0`) as the last
             // tick's smoothing left it: the aims all come before this tick's.
-            let lean_before = self.lean.value;
+            let lean_before = self.smooth.lean.value;
             if entered || up {
                 // The press's start, get-up's end or finish handover:
                 // the riding state's aims skipped.
                 if !returned {
-                    self.skate = None;
+                    self.anim.skate = None;
                 }
-                self.lean.coast();
-                self.crouch.step();
-                self.brake.step();
+                self.smooth.lean.coast();
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
             } else if crouching {
-                self.crouch_entered = true;
+                self.states.crouch_entered = true;
                 // The crouch's entry (`0x12E980`) aims the anim lean at 0
                 // and plays its prewind anim (`rider_anim_by_prewind`) over
                 // a landing still playing, so the landing's category ends
                 // before this step's physics.
-                self.skate = None;
-                self.landing_clip = None;
+                self.anim.skate = None;
+                self.anim.landing_clip = None;
                 // The prewind takes layer 2 from a turn round (0x15) still
                 // playing too: the states' holds go by the anim current.
-                self.turning = None;
-                self.lean.rest_anim();
-                self.lean.coast();
-                self.crouch.step();
-                self.brake.step();
+                self.anim.turning = None;
+                self.smooth.lean.rest_anim();
+                self.smooth.lean.coast();
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
             } else if ev.crouch_switched {
                 // The state's early return keeps the aims (negated by
                 // the stance switch); common smoothing still runs.
-                self.lean.coast();
+                self.smooth.lean.coast();
             } else {
                 // `state_ride_input`'s anim part aims the anim lean at the
                 // lean, or at 0 while skating (anim 0x16), braking (`+0x214`)
                 // or landing (category 10); crouching it stays at the
                 // entry's 0; wobbling (`state_wobble`) it aims at 0 at 1/30.
-                let anim = if charging || wobbling || self.skate.is_some() || self.brake.value != 0.0 || self.landing_plays() {
+                let anim = if charging || wobbling || self.anim.skate.is_some() || self.smooth.brake.value != 0.0 || self.landing_plays() {
                     crate::lean::AnimAim::Rest
                 } else {
                     crate::lean::AnimAim::Lean
@@ -3788,23 +3374,23 @@ impl Board {
                 // negates the target: the port turns round first, so the
                 // stick's aim is taken the other way round on that step.
                 let steer = if switched { -steer } else { steer };
-                self.lean.ride_aims(steer, crate::fpu::vlen(self.vel), charging, anim, self.surface);
+                self.smooth.lean.ride_aims(steer, crate::fpu::vlen(self.vel), charging, anim, self.ground.surface);
                 // While the turn round plays: riding, the anim lean and the
                 // brake aim at 0 at 1/30 a step (after the state's aims);
                 // crouching, the lean aims at 0. Then the values move.
-                if self.turning.is_some() && !self.landing_plays() {
+                if self.anim.turning.is_some() && !self.landing_plays() {
                     if charging {
-                        self.lean.release(self.surface);
+                        self.smooth.lean.release(self.ground.surface);
                     } else {
-                        (self.lean.anim_target, self.lean.anim_rate) = (0.0, 1.0 / 30.0);
+                        (self.smooth.lean.anim_target, self.smooth.lean.anim_rate) = (0.0, 1.0 / 30.0);
                     }
                 }
-                self.lean.coast();
+                self.smooth.lean.coast();
             }
             if crouching || entered || up {
             } else if pressing || wobbling {
                 // The press's and the wobble's anims take the skate's place.
-                self.skate = None;
+                self.anim.skate = None;
                 self.aim_crouch_and_brake(0.0, 0.0, false);
             } else {
                 // `state_ride_input`: the aims, then by the anim playing:
@@ -3817,30 +3403,30 @@ impl Board {
                 // off (state 6) rides through here for its physics but isn't
                 // `state_ride_input`: no skate starts.
                 let crouch = if input.jump { 1.0 } else { input.tuck.clamp(0.0, 1.0) };
-                let braking = self.brake.value != 0.0;
+                let braking = self.smooth.brake.value != 0.0;
                 let brake = if charging { 0.0 } else { input.brake.clamp(0.0, 1.0) };
                 if switched {
                     // `rider_aim_crouch` (`0x113F88`) also comes before the
                     // switch: backwards then, the lean unswitched, its brake
                     // target negated by the switch after.
                     self.aim_crouch_at(crouch, brake, true, -lean_before);
-                    self.brake.target = -self.brake.target;
+                    self.smooth.brake.target = -self.smooth.brake.target;
                 } else {
                     self.aim_crouch_at(crouch, brake, self.vel.dot(fwd) < 0.0, lean_before);
                 }
-                if self.turning.is_some() && !charging {
-                    self.brake.aim(0.0, 1.0 / 30.0);
+                if self.anim.turning.is_some() && !charging {
+                    self.smooth.brake.aim(0.0, 1.0 / 30.0);
                 }
-                if self.skate.is_some() {
-                    self.crouch.aim(0.0, 1.0 / 30.0);
-                    self.brake.aim(0.0, 1.0 / 30.0);
-                } else if self.flourish.is_some() {
-                    self.brake.aim(0.0, 1.0 / 30.0);
-                } else if self.gate.is_none() && !charging && !braking && !switched && self.turning.is_none() && !self.landing_plays() && self.vel.length() < 833.3334 && (crouch > 0.0 || steer.abs() > 0.2) {
-                    self.skate = Some(0.0);
+                if self.anim.skate.is_some() {
+                    self.smooth.crouch.aim(0.0, 1.0 / 30.0);
+                    self.smooth.brake.aim(0.0, 1.0 / 30.0);
+                } else if self.anim.flourish.is_some() {
+                    self.smooth.brake.aim(0.0, 1.0 / 30.0);
+                } else if self.gate.is_none() && !charging && !braking && !switched && self.anim.turning.is_none() && !self.landing_plays() && self.vel.length() < 833.3334 && (crouch > 0.0 || steer.abs() > 0.2) {
+                    self.anim.skate = Some(0.0);
                 }
-                self.crouch.step();
-                self.brake.step();
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
             }
 
             if self.reset_if_stuck() {
@@ -3855,18 +3441,18 @@ impl Board {
             // The whole velocity held to the cap (`0x13D874`), its speed
             // kept for the edge's curves. Riding switch without boost, the
             // friction × 1.1147289.
-            let switched = self.switch && self.boost == 0.0;
+            let switched = self.switch && self.boosts.boost == 0.0;
             let speed = vlen(self.vel);
-            if self.cap < speed {
-                self.vel = scale3(self.vel, fdiv(self.cap, speed));
+            if self.boosts.cap < speed {
+                self.vel = scale3(self.vel, fdiv(self.boosts.cap, speed));
             }
             // The spring's lengths toward the surface's × the model's scale,
             // at most 100 × dt a step (`0x13D8F8`).
             let size = self.size();
             let step = mul(dt, 100.0);
             for (k, &len) in su.spring.iter().enumerate() {
-                let (value, target) = (self.spring[k], mul(size, len));
-                self.spring[k] = if fadd(target, step) < value {
+                let (value, target) = (self.ground_mode.spring[k], mul(size, len));
+                self.ground_mode.spring[k] = if fadd(target, step) < value {
                     fsub(value, step)
                 } else if value < fsub(target, step) {
                     fadd(value, step)
@@ -3874,18 +3460,18 @@ impl Board {
                     target
                 };
             }
-            let (l1, l2) = (self.spring[0], self.spring[1]);
+            let (l1, l2) = (self.ground_mode.spring[0], self.ground_mode.spring[1]);
             // The velocity relative to the ground's (`+0x1E0` − `+0x3D0`),
             // split along the normal and the ground's forward and side as
             // the last probe left them (`+0x3A0`, `+0x3B0`).
-            let g = self.ground_vel;
+            let g = self.ground.vel;
             let v0 = sub3(self.vel, g);
-            let (ground_fwd, side) = (self.ground_fwd, self.ground_side);
+            let (ground_fwd, side) = (self.ground.fwd, self.ground.side);
             let vn = dot3(v0, n);
             let vf = dot3(v0, ground_fwd);
             let vs = dot3(v0, side);
-            let l = -self.lean.value;
-            let h = self.height;
+            let l = -self.smooth.lean.value;
+            let h = self.ground_mode.height;
 
             // The spring (`ground_spring`, `0x13C878`): above the ground a
             // weak pull, pressed in up to the first length P[0] × −h / it,
@@ -3906,14 +3492,14 @@ impl Board {
             // with flag 0x10 (`+0x2D4`), else 1 − the angle from the
             // frame's forward to the line's direction (`+0x4CC`, wrapped to
             // ±π) ÷ 1.5707965, none beyond.
-            let w = self.brake.value.abs();
-            let section_scale = if self.section > 16 { 0.499_995_1 } else { 1.0 };
-            let push = if self.brake.value != 0.0 || self.finished {
+            let w = self.smooth.brake.value.abs();
+            let section_scale = if self.ground.section > 16 { 0.499_995_1 } else { 1.0 };
+            let push = if self.smooth.brake.value != 0.0 || self.finished {
                 0.0
             } else {
-                let along = if self.ground_flags & 0x10 != 0 {
+                let along = if self.ground.flags & 0x10 != 0 {
                     1.0
-                } else if let Some(line) = self.line_angle {
+                } else if let Some(line) = self.ai.line_angle {
                     let a = fsub(crate::fpu::atan2(self.heading.y, self.heading.x), line);
                     let turns = fadd(mul(a, 0.159_154_94), 0.5);
                     let mut whole = (turns as i32) as f32;
@@ -3925,17 +3511,17 @@ impl Board {
                 } else {
                     0.0
                 };
-                let gain = if along <= 0.0 && self.section > 16 { 0.0 } else { 1.0 };
+                let gain = if along <= 0.0 && self.ground.section > 16 { 0.0 } else { 1.0 };
                 // The boost's thrust, only while riding nearly straight (a
                 // speed boost pushes at least 5.5 × the heading factor),
                 // more up a slope (the ground's forward's Z, `+0x3A8`).
-                let mut drive = mul(self.boost, 0.169_971_3);
-                if 0.0 < self.speed_boost {
+                let mut drive = mul(self.boosts.boost, 0.169_971_3);
+                if 0.0 < self.boosts.speed_boost {
                     drive = mul(along, 5.5).max(drive);
                 }
                 let mut sum = 0.0;
                 if 0.0 < drive {
-                    let straight = fsub(0.079_999_98, self.lean.value.abs());
+                    let straight = fsub(0.079_999_98, self.smooth.lean.value.abs());
                     if 0.0 < straight {
                         let drive = mul(drive, straight);
                         let slope = if 0.0 <= ground_fwd.z { fadd(mul(ground_fwd.z, 1052.7748), 2350.0) } else { 2350.0 };
@@ -3948,13 +3534,13 @@ impl Board {
                 let short = fsub(mul(mul(su.push_speed, section_scale), 27.777_779), vlen(self.vel));
                 let mut gap = if short < 1111.1111 { short } else { 1111.1111 };
                 if 0.0 < gap {
-                    let skating = if self.skate.is_some() { 0.2 } else { 0.0 };
-                    if (11..=13).contains(&self.section) {
+                    let skating = if self.anim.skate.is_some() { 0.2 } else { 0.0 };
+                    if (11..=13).contains(&self.ground.section) {
                         gap = mul(gap, n.z.abs());
                     }
                     sum = fadd(sum, mul(along.max(mul(skating, 1.000_445_1)), gap));
                 }
-                mul(gain, fadd(mul(mul(su.push_gain, sum), section_scale), mul(self.crouch.value, 56.41298)))
+                mul(gain, fadd(mul(mul(su.push_gain, sum), section_scale), mul(self.smooth.crouch.value, 56.41298)))
             };
 
             // The friction (`ground_friction`, `0x13CCF0`): the surface's
@@ -3976,11 +3562,11 @@ impl Board {
                 };
                 let brake = mul(mul(mul(steep, mul(w, 3.000_420_8)), w), edging);
                 let stop = mul(steep, mul(w, 999.96));
-                let depth = if surface::is_powder(self.surface) { fsub(0.5, fdiv(h, l2)) } else { 1.0 };
+                let depth = if surface::is_powder(self.ground.surface) { fsub(0.5, fdiv(h, l2)) } else { 1.0 };
                 let rising = fsub(self.vel.z, g.z);
                 let up = if 0.0 < rising { 0.599_958_3 } else { 1.0 };
                 let stance = if switched { 1.114_728_9 } else { 1.0 };
-                let uphill = if 0.0 < vf && 0.0 < rising && self.surface == 13 { 34.841_446 } else { 1.0 };
+                let uphill = if 0.0 < vf && 0.0 < rising && self.ground.surface == 13 { 34.841_446 } else { 1.0 };
                 mul(fsub(mul(mul(mul(mul(-vf, depth), fadd(c, brake)), up), stance), stop), uphill)
             };
 
@@ -3989,7 +3575,7 @@ impl Board {
             let grip = if (vs < 0.0 && 0.0 < l) || (0.0 < vs && l < 0.0) {
                 let g = mul(vs, if 0.0 < l { l } else { -l });
                 let g = mul(mul(g, curve(&SIDE_GRIP.0, mul(vf.abs(), 0.036))), -su.side_grip);
-                if 0.0 < self.boost { mul(g, fdiv(1.0, fadd(mul(self.boost, 4.008_637_4), 1.0))) } else { g }
+                if 0.0 < self.boosts.boost { mul(g, fdiv(1.0, fadd(mul(self.boosts.boost, 4.008_637_4), 1.0))) } else { g }
             } else {
                 0.0
             };
@@ -4013,7 +3599,7 @@ impl Board {
             let mut acc = add3(add3(along, scale3(side, grip)), Vec3::new(0.0, 0.0, -su.gravity));
             // With `+0x308` 0 (the button code's), 1000 more into the
             // ground along the normal (`0x13DDC4`).
-            if !self.lets_go {
+            if !self.boosts.lets_go {
                 acc = add3(acc, scale3(n, -1000.0));
             }
 
@@ -4024,7 +3610,7 @@ impl Board {
             let sunk = fadd(l2, h).max(-10.000_001);
             if sunk < 0.0 {
                 self.pos = sub3(self.pos, scale3(n, sunk));
-                self.height = fsub(self.height, sunk);
+                self.ground_mode.height = fsub(self.ground_mode.height, sunk);
                 if vn < 0.0 {
                     v = sub3(v, scale3(n, vn));
                     self.vel = add3(v, g);
@@ -4036,18 +3622,18 @@ impl Board {
             }
             // With `+0x308` 0, a board above the ground snapped down on to
             // it (`0x13DF30`): the place less the normal × the height.
-            if !self.lets_go && self.height >= 0.0 {
-                self.pos = sub3(self.pos, scale3(n, self.height));
-                self.height = 0.0;
+            if !self.boosts.lets_go && self.ground_mode.height >= 0.0 {
+                self.pos = sub3(self.pos, scale3(n, self.ground_mode.height));
+                self.ground_mode.height = 0.0;
             }
             // Braking to a stop on gentle ground (`0x13DFE0`).
             let slow = dot3(v, v);
             // The drop's first height, before the move (`0x13DFBC`).
-            if !std::mem::take(&mut self.board_normal_set) {
-                self.board_normal = n;
+            if !std::mem::take(&mut self.ground.board_normal_set) {
+                self.ground.board_normal = n;
             }
-            self.board_normal_set = true;
-            let before = dot3(self.pos, self.board_normal);
+            self.ground.board_normal_set = true;
+            let before = dot3(self.pos, self.ground.board_normal);
             if 0.5 < w && slow < 250_026.64 && 0.8661 < n.z {
                 v = scale3(v, if slow < 2.0 { 0.0 } else { 0.9 });
                 self.vel = add3(g, v);
@@ -4057,7 +3643,7 @@ impl Board {
             // The integration (`0x13E0AC`–`0x13E120`): the place by the
             // velocity, then the velocity by the acceleration.
             let after = add3(self.pos, scale3(moved, dt));
-            self.drop = fsub(before, dot3(after, self.board_normal));
+            self.ground_mode.drop = fsub(before, dot3(after, self.ground.board_normal));
             let whole = add3(moved, scale3(acc, dt));
             // Relative to the ground again from here.
             let v = sub3(whole, g);
@@ -4074,7 +3660,7 @@ impl Board {
                 let kmh = mul(speed, 0.036);
                 let degrees = curve(&TURN_DEGREES.0, kmh);
                 let light = mul(fsub(1.0, mul(l, l)), 0.4);
-                let crouched = fadd(mul(self.crouch.value, 0.995_568_1), 1.0);
+                let crouched = fadd(mul(self.smooth.crouch.value, 0.995_568_1), 1.0);
                 let lean = mul(fadd(mul(su.turn, light), 1.1), l);
                 let aim = mul(fdiv(mul(lean, mul(degrees, 0.017_453_294)), crouched), curve(&TURN_GAIN.0, kmh));
                 let mut yaw = fadd(-crate::fpu::asin(slip), aim);
@@ -4121,7 +3707,7 @@ impl Board {
                     self.rider_ollie(-1.0);
                     if input.jump && self.press == 0 {
                         // Crouching, the crouch state goes on in the air.
-                        self.crouch_air = true;
+                        self.states.crouch_air = true;
                         ev.crouching = true;
                     } else if wobbling {
                         // Wobbling, the wobble goes on in the air
@@ -4131,16 +3717,16 @@ impl Board {
                     } else {
                         // Off the snow mid-press, the air state
                         // (`press_air`), not the fall.
-                        self.falling = self.press == 0;
-                        self.fall_wait = 2;
+                        self.fall.falling = self.press == 0;
+                        self.fall.wait = 2;
                         ev.launched = true;
                     }
-                } else if !std::mem::take(&mut self.held_on) {
-                    ev.surface_crash = self.surface == 0x12;
-                    ev.reset_ground = self.ground_flags & 2 != 0;
+                } else if !std::mem::take(&mut self.ground_mode.held_on) {
+                    ev.surface_crash = self.ground.surface == 0x12;
+                    ev.reset_ground = self.ground.flags & 2 != 0;
                     // Step 13, in contact: the hit within 5 cm of the probe
                     // point across the new normal.
-                    if self.probe_lateral < 5.0 {
+                    if self.ground.probe_lateral < 5.0 {
                         self.align_up(su.align_rate);
                     }
                     // (A rail ridden on to is caught in the next state
@@ -4157,75 +3743,75 @@ impl Board {
             self.air_time = crate::fpu::add(self.air_time, dt);
             self.charge = 0.0;
             if self.finish.is_some() {
-                self.lean.coast();
-                self.crouch.step();
-                self.brake.step();
-            } else if self.falling && self.fall_wait == 2 {
+                self.smooth.lean.coast();
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
+            } else if self.fall.falling && self.fall.wait == 2 {
                 // The riding state's hand-over to the fall: no aims, the
                 // smoothed values on toward their last ones. The fall's
                 // entry (`0x12F620`) takes (lean, crouch)'s direction and
                 // size for its lead.
                 ev.falling = true;
-                self.fall_wait = 1;
-                let (x, y) = (self.lean.value, self.crouch.value);
-                self.fall_lead = Some((fall_angle(x, y), x.abs().max(y)));
-                self.lean.coast();
-                self.crouch.step();
-                self.brake.step();
-            } else if self.falling && self.attacking {
+                self.fall.wait = 1;
+                let (x, y) = (self.smooth.lean.value, self.smooth.crouch.value);
+                self.fall.lead = Some((fall_angle(x, y), x.abs().max(y)));
+                self.smooth.lean.coast();
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
+            } else if self.fall.falling && self.states.attacking {
                 // A punch or block playing, the fall state does nothing
                 // more (`rider_attack` returned 1): no aims, no end; the
                 // smoothed values on toward their last ones.
                 ev.falling = true;
-                self.fall_wait = 0;
-                self.lean.coast();
-                self.crouch.step();
-                self.brake.step();
-            } else if self.falling {
+                self.fall.wait = 0;
+                self.smooth.lean.coast();
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
+            } else if self.fall.falling {
                 // The fall state (`state_fall`): the lean, its anim blend,
                 // the crouch and the brake ease to 0 at 0.05 a tick (the
                 // stick's direction from the start holds them only with a
                 // grab combination held, not ported); then, the grab
                 // capture over, the air state with its idle.
                 ev.falling = true;
-                self.fall_wait = 0;
+                self.fall.wait = 0;
                 // Its end is checked before `rider_smooth_values` steps the
                 // values after the state: on the last step's values.
-                let eased = self.lean.value == 0.0 && self.crouch.value == 0.0 && self.brake.value == 0.0 && !self.fall_grab.0;
+                let eased = self.smooth.lean.value == 0.0 && self.smooth.crouch.value == 0.0 && self.smooth.brake.value == 0.0 && !self.fall.grab.0;
                 // The stick leads the lean (`CruiseTurn`) and the crouch
                 // (`CruiseCrouch`, 1 with `Handplant` held) while it keeps
                 // within 90° of the entry's direction and past its size less
                 // 0.5, and a grab taken at the first step stays held (none
                 // taken, −1, is the capture's "not yet" too, and never ends
                 // the lead); otherwise, and from then on, both aim at 0.
-                if !self.fall_grab.0 && self.fall_grab.1.is_some_and(|g| g >= 0) {
-                    self.fall_lead = None;
+                if !self.fall.grab.0 && self.fall.grab.1.is_some_and(|g| g >= 0) {
+                    self.fall.lead = None;
                 }
                 let (x, y) = (input.steer, if input.plant { 1.0 } else { input.tuck });
                 let turn = |d: f32| d - (d * 0.159_154_94 + 0.5).floor() * std::f32::consts::TAU;
-                let led = self.fall_lead.is_some_and(|(d, size)| (size - 0.5).max(0.0) < x.abs().max(y) && turn(fall_angle(x, y) - d).abs() <= 1.570_796_5);
+                let led = self.fall.lead.is_some_and(|(d, size)| (size - 0.5).max(0.0) < x.abs().max(y) && turn(fall_angle(x, y) - d).abs() <= 1.570_796_5);
                 let (x, y) = if led { (x, y) } else { (0.0, 0.0) };
                 if !led {
-                    self.fall_lead = None;
+                    self.fall.lead = None;
                 }
                 // 0.05 a step, the aim's rate kept (the air state after it
                 // coasts on toward the aim at it); the anim lean follows the
                 // lean as it was.
                 let step = 3.0 * dt;
-                let was = self.lean.value;
-                (self.lean.target, self.lean.rate) = (x, step);
-                self.lean.value = crate::lean::approach(self.lean.value, x, step);
-                (self.lean.anim_target, self.lean.anim_rate) = (was, step);
-                self.lean.anim = crate::lean::approach(self.lean.anim, was, step);
-                self.crouch.aim(y, step);
-                self.brake.aim(0.0, step);
-                self.crouch.step();
-                self.brake.step();
+                let was = self.smooth.lean.value;
+                (self.smooth.lean.target, self.smooth.lean.rate) = (x, step);
+                self.smooth.lean.value = crate::lean::approach(self.smooth.lean.value, x, step);
+                (self.smooth.lean.anim_target, self.smooth.lean.anim_rate) = (was, step);
+                self.smooth.lean.anim = crate::lean::approach(self.smooth.lean.anim, was, step);
+                self.smooth.crouch.aim(y, step);
+                self.smooth.brake.aim(0.0, step);
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
                 if eased {
-                    self.falling = false;
+                    self.fall.falling = false;
                     ev.fall_ended = true;
                 }
-            } else if self.crouch_air {
+            } else if self.states.crouch_air {
                 // The crouch state in the air (`state_crouch_input`): held,
                 // the crouch aimed at 1 with no brake and the lean at its own
                 // field within ±0.5; let go, the takeoff into the air state
@@ -4233,37 +3819,37 @@ impl Board {
                 ev.crouching = true;
                 if input.jump {
                     let turn = input.stick().clamp(-1.0, 1.0);
-                    self.lean.ride(turn, crate::fpu::vlen(self.vel), true, crate::lean::AnimAim::Rest, self.surface);
+                    self.smooth.lean.ride(turn, crate::fpu::vlen(self.vel), true, crate::lean::AnimAim::Rest, self.ground.surface);
                     self.aim_crouch(1.0, 0.0, false);
                 } else {
-                    self.crouch_air = false;
+                    self.states.crouch_air = false;
                     ev.crouching = false;
                     ev.jumped = true;
-                    self.lean.release(self.surface);
+                    self.smooth.lean.release(self.ground.surface);
                     self.aim_crouch(0.0, 0.0, false);
-                    self.lean.coast();
+                    self.smooth.lean.coast();
                 }
-                self.crouch.step();
-                self.brake.step();
-            } else if self.wobble.is_some() {
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
+            } else if self.anim.wobble.is_some() {
                 // Wobbling in the air (`state_wobble`, physics mode 1): the
                 // lean and the crouch aimed at 0 (`rider_aim_lean(0)`,
                 // `rider_aim_crouch(0, 0)`), the anim lean at 0 at
                 // 0.033333335; then the values move.
-                self.lean.release(self.surface);
+                self.smooth.lean.release(self.ground.surface);
                 self.aim_crouch(0.0, 0.0, false);
-                (self.lean.anim_target, self.lean.anim_rate) = (0.0, 0.033_333_335);
-                self.lean.coast();
-                self.crouch.step();
-                self.brake.step();
+                (self.smooth.lean.anim_target, self.smooth.lean.anim_rate) = (0.0, 0.033_333_335);
+                self.smooth.lean.coast();
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
             } else {
                 // The air state aims nothing: the lean, crouch and brake
                 // move on toward their last aims (a jump's: 0).
-                self.lean.coast();
-                self.crouch.step();
-                self.brake.step();
+                self.smooth.lean.coast();
+                self.smooth.crouch.step();
+                self.smooth.brake.step();
             }
-            self.skate = None;
+            self.anim.skate = None;
             if self.reset_if_stuck() {
                 self.air_time = old_air_time;
                 ev.respawn = true;
@@ -4273,15 +3859,15 @@ impl Board {
         }
         // The turn round plays on, once, on the snow (riding or crouching),
         // at the controller's rate it started at.
-        if let Some(t) = self.turning {
-            let t = crate::fpu::add(t, crate::fpu::mul(self.anim_rate, dt));
-            self.turning = (self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && t < FINISH_TURN_TIME).then_some(t);
+        if let Some(t) = self.anim.turning {
+            let t = crate::fpu::add(t, crate::fpu::mul(self.anim.rate, dt));
+            self.anim.turning = (self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && t < FINISH_TURN_TIME).then_some(t);
         }
         if self.grounded {
             self.air_time = 0.0;
             self.ground_time = crate::fpu::add(self.ground_time, dt);
-            self.landing = None;
-            (self.falling, self.crouch_air, self.fall_wait) = (false, false, 0);
+            self.landing.at = None;
+            (self.fall.falling, self.states.crouch_air, self.fall.wait) = (false, false, 0);
         } else {
             self.ground_time = 0.0;
         }
@@ -4295,7 +3881,7 @@ impl Board {
         if t.speed_cap < speed && self.physics_mode() != crate::board::Mode::Air {
             self.vel = crate::fpu::scale3(self.vel, crate::fpu::fdiv(t.speed_cap, speed));
         }
-        self.jump_held = input.jump;
+        self.states.jump_held = input.jump;
         ev
     }
 
@@ -4304,8 +3890,8 @@ impl Board {
     fn air_physics(&mut self, world: &CollisionWorld, t: &Tuning, dt: f32) {
         // Copy the previous pose's drawn up +0x180 into normal +0x370;
         // keep the physics frame separate and clear ground velocity.
-        self.normal = self.drawn_up.or(self.model_rot.map(|q| q * Vec3::Z)).unwrap_or(self.up);
-        self.ground_vel = Vec3::ZERO;
+        self.normal = self.posed.drawn_up.or(self.posed.model_rot.map(|q| q * Vec3::Z)).unwrap_or(self.up);
+        self.ground.vel = Vec3::ZERO;
         // `air_substep`: position uses the old velocity; weaker gravity
         // rising, horizontal drag, then predictor search and orientation.
         // The place and velocity the predictor's own flight's
@@ -4313,7 +3899,7 @@ impl Board {
         // change since that didn't start it again (the ground post-step's
         // cap) goes.
         let (start, moved) = (self.pos, self.vel);
-        let (place, vel) = self.predictor.step(dt, world, t, start, moved);
+        let (place, vel) = self.landing.predictor.step(dt, world, t, start, moved);
         self.vel = vel;
         self.sync_prediction();
         self.orient_to_landing();
@@ -4321,7 +3907,7 @@ impl Board {
         self.sync_frame(self.frame_quat());
         self.pos = place;
         // Touchdown and body walls run after this tick's pose.
-        self.air_post = true;
+        self.air.post = true;
     }
 
     /// The ollie (`state_crouch_input` letting the jump go, or a press's
@@ -4332,18 +3918,18 @@ impl Board {
     /// the crouch, the lean and the crouch aimed at 0 once (the air leaves
     /// those aims be); the air's physics mode, the landing predicted.
     fn ollie(&mut self) {
-        let crouch = if self.press != 0 { 1.0 } else { self.crouch.value };
+        let crouch = if self.press != 0 { 1.0 } else { self.smooth.crouch.value };
         self.rider_ollie(crouch);
         if self.press == 0 {
-            self.lean.release(self.surface);
+            self.smooth.lean.release(self.ground.surface);
             self.aim_crouch(0.0, 0.0, false);
         }
         (self.charge, self.grounded) = (0.0, false);
         // The air's mode, set in the state step: `ground_leave` aims the
         // pitch and the board's alignment at 0, at 0.050000004 a tick
         // (gp−0x6FA8), before this tick's smoothing.
-        self.pitch.aim(0.0, 0.050_000_004);
-        self.align.aim(0.0, 0.050_000_004);
+        self.smooth.pitch.aim(0.0, 0.050_000_004);
+        self.smooth.align.aim(0.0, 0.050_000_004);
         self.predict();
     }
 
@@ -4371,12 +3957,12 @@ impl Board {
         // vectors ([`crate::fpu::add3`] …, `vrsqrt` normalising).
         use crate::fpu::{add3, cos, cross3, dot3, fadd, fdiv, fsub, mul, scale3, sin, sub3, vlen, vrecip, vrsqrt};
         let unit = |v: Vec3| scale3(v, vrsqrt(dot3(v, v)));
-        self.ollies = self.ollies.saturating_add(1);
+        self.outbox.ollies = self.outbox.ollies.saturating_add(1);
         let n = self.normal;
         let v0 = self.vel;
         let speed = vlen(v0);
         let kick = if crouch < 0.0 {
-            self.left_ground = -1;
+            self.ground_mode.left_ground = -1;
             0.163_398_34
         } else {
             self.ollie_kick_at(crouch, speed)
@@ -4385,7 +3971,7 @@ impl Board {
         if self.rail.is_some() {
             self.vel = add3(self.vel, scale3(self.up, kick));
         } else {
-            let gfwd = self.ground_fwd;
+            let gfwd = self.ground.fwd;
             let span = fdiv(1.0, fsub(cos_70, cos_50));
             let dir = unit(add3(n, scale3(gfwd, 0.2)));
             let steep = mul(fsub(n.z, cos_50), span);
@@ -4415,7 +4001,7 @@ impl Board {
             let d = sub3(self.vel, v0);
             let (was, across) = (Vec3::new(v0.x, v0.y, 0.0), Vec3::new(d.x, d.y, 0.0));
             if dot3(was, across) < 0.0 {
-                let (lo, hi) = (mul(self.cap, 0.5), mul(self.cap, 0.7));
+                let (lo, hi) = (mul(self.boosts.cap, 0.5), mul(self.boosts.cap, 0.7));
                 let back = if lo <= speed {
                     if speed <= hi { fdiv(fsub(speed, lo), fsub(hi, lo)) } else { 1.0 }
                 } else {
@@ -4426,23 +4012,23 @@ impl Board {
         }
         // The launch direction and the wall test take the normal before the
         // last probe (`+0x380`).
-        let old = self.prev_normal;
+        let old = self.ground.prev_normal;
         let level = Vec3::new(old.x, old.y, 0.0);
         self.launch = if 0.0 < level.x.abs() || 0.0 < level.y.abs() { scale3(level, vrecip(vlen(level))) } else { Vec3::X };
         if old.z < 0.05 && -0.05 < old.z {
             let l = self.launch;
             self.vel = sub3(self.vel, scale3(l, fdiv(dot3(self.vel, l), dot3(l, l))));
             self.pos = add3(self.pos, scale3(l, 4.0));
-            if self.ground_flags & 0x20 == 0 {
+            if self.ground.flags & 0x20 == 0 {
                 self.vel = scale3(self.vel, 0.799_975_6);
             }
         }
         let s = vlen(self.vel);
-        if self.cap < s {
-            self.vel = scale3(self.vel, fdiv(self.cap, s));
+        if self.boosts.cap < s {
+            self.vel = scale3(self.vel, fdiv(self.boosts.cap, s));
         }
-        if 0.0 <= crouch && !(11..=13).contains(&self.section) {
-            self.vel = scale3(self.vel, ollie_keep(mul((self.ticks - self.touched) as f32, 0.016_666_668)));
+        if 0.0 <= crouch && !(11..=13).contains(&self.ground.section) {
+            self.vel = scale3(self.vel, ollie_keep(mul((self.ticks - self.ground_mode.touched) as f32, 0.016_666_668)));
         }
         // The kick's part along the ground (`+0x5A4`): the velocity along the
         // normal × |(Z × v)̂ × n|.
@@ -4469,35 +4055,35 @@ impl Board {
     /// [`Board::aim_crouch`], then both values step (`rider_smooth_values`).
     fn aim_crouch_and_brake(&mut self, crouch: f32, brake: f32, backward: bool) {
         self.aim_crouch(crouch, brake, backward);
-        self.crouch.step();
-        self.brake.step();
+        self.smooth.crouch.step();
+        self.smooth.brake.step();
     }
 
     /// `rider_aim_crouch` (`0x113F88`): aims the crouch at `crouch` and the
     /// brake at `brake`, each cancelling the other. No brake while crouching
     /// or riding backwards.
     fn aim_crouch(&mut self, crouch: f32, brake: f32, backward: bool) {
-        self.aim_crouch_at(crouch, brake, backward, self.lean.value);
+        self.aim_crouch_at(crouch, brake, backward, self.smooth.lean.value);
     }
 
     /// [`Board::aim_crouch`] with the lean it reads (`+0x1F0`).
     fn aim_crouch_at(&mut self, crouch: f32, brake: f32, backward: bool, lean: f32) {
-        if crouch > 0.0 && self.brake.value != 0.0 {
-            self.brake.aim(0.0, 0.041662414);
-        } else if brake > 0.0 && self.crouch.value != 0.0 {
-            self.crouch.aim(0.0, 0.10000183);
+        if crouch > 0.0 && self.smooth.brake.value != 0.0 {
+            self.smooth.brake.aim(0.0, 0.041662414);
+        } else if brake > 0.0 && self.smooth.crouch.value != 0.0 {
+            self.smooth.crouch.aim(0.0, 0.10000183);
         } else {
             // In the EE's arithmetic (`0x11400C`–`0x11412C`).
             use crate::fpu::{fsub, mul};
-            let gap = fsub(crouch, self.crouch.value).abs();
-            self.crouch.aim(crouch, if 0.1 <= gap { mul(gap, 0.10000183) } else { 0.010000183 });
-            let brake = if self.crouch.value > 0.0 || backward { 0.0 } else { brake };
+            let gap = fsub(crouch, self.smooth.crouch.value).abs();
+            self.smooth.crouch.aim(crouch, if 0.1 <= gap { mul(gap, 0.10000183) } else { 0.010000183 });
+            let brake = if self.smooth.crouch.value > 0.0 || backward { 0.0 } else { brake };
             // Negative when braking starts while leaning left, and stays so.
-            let w = self.brake.value;
+            let w = self.smooth.brake.value;
             let positive = (w.abs() > 0.1 || lean >= 0.0) && (w >= -0.1 || lean >= 0.1);
             let brake = if positive { brake } else { -brake };
             let gap = fsub(brake, w).abs();
-            self.brake.aim(brake, mul(if 0.1 <= gap { gap.min(1.0) } else { 0.1 }, 0.041662414));
+            self.smooth.brake.aim(brake, mul(if 0.1 <= gap { gap.min(1.0) } else { 0.1 }, 0.041662414));
         }
     }
 
@@ -4515,13 +4101,13 @@ impl Board {
     /// was, `0x13D8F4`), not the probe's: riding from powder (30 cm) on to
     /// snow (2.7 cm), the board stays on for that step.
     fn probe(&mut self, world: &CollisionWorld, target: Vec3, rel: Vec3) -> bool {
-        self.prev_normal = self.normal;
-        let leave = surface::surface(self.surface).leave_height;
+        self.ground.prev_normal = self.normal;
+        let leave = surface::surface(self.ground.surface).leave_height;
         let n = self.normal;
         // In VU0's arithmetic (`0x13D220`–`0x13D2D4`): the scale × (the lean
         // × 45) along the side, the segment's ends from there.
         use crate::fpu::{add3, mul, scale3};
-        let at = add3(target, scale3(self.ground_side, mul(self.size(), mul(self.lean.value, 45.0))));
+        let at = add3(target, scale3(self.ground.side, mul(self.size(), mul(self.smooth.lean.value, 45.0))));
         let from = add3(at, scale3(n, -100.0));
         let to = add3(at, scale3(n, 200.0));
         // The query's segment (`0x32DBC8`'s `vsub`), which the refine
@@ -4533,44 +4119,44 @@ impl Board {
         // of the old normal first, then the one nearest 50 above, then an
         // instance's over a patch's and the lower id.
         let mut hits = Vec::new();
-        world.near_segment_hits_along(&self.near, &mut self.segment_cache, from, n, 300.0, seg, &mut hits);
+        world.near_segment_hits_along(&self.contacts.near, &mut self.contacts.segment_cache, from, n, 300.0, seg, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| (h.outward.dot(n) < 0.3, (h.t - 150.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
             ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(ka.2.cmp(&kb.2))
         }) else {
-            (self.normal, self.surface, self.ground_patch, self.ground_vel) = (Vec3::Z, 0, None, Vec3::ZERO);
+            (self.normal, self.ground.surface, self.ground.patch, self.ground.vel) = (Vec3::Z, 0, None, Vec3::ZERO);
             self.set_ground_side();
             self.ground_bounce(rel);
             return false;
         };
-        self.ground_patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
+        self.ground.patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
         // The ground's velocity: its object's motion at the hit (`+0x154`).
-        self.ground_vel = world.motion(hit.tri, hit.copy, hit.point);
+        self.ground.vel = world.motion(hit.tri, hit.copy, hit.point);
         // The height and the lateral distance in VU0's arithmetic
         // (`0x13D750`–`0x13D7EC`): the probe point less the hit, along the
         // hit's normal.
         let off = crate::fpu::sub3(at, hit.point);
         let h = crate::fpu::dot3(off, hit.outward);
         let surface = world.tris[hit.tri as usize].surface;
-        self.height = h;
+        self.ground_mode.height = h;
         let across = crate::fpu::sub3(off, scale3(hit.outward, h));
-        self.probe_lateral = crate::fpu::sqrt(crate::fpu::dot3(across, across));
+        self.ground.probe_lateral = crate::fpu::sqrt(crate::fpu::dot3(across, across));
         self.normal = hit.outward;
-        self.ground_point = hit.point;
+        self.ground.point = hit.point;
         self.set_ground_side();
-        self.surface = surface;
-        self.location = world.tris[hit.tri as usize].location;
+        self.ground.surface = surface;
+        self.ground.location = world.tris[hit.tri as usize].location;
         let flags = world.patch_flags(hit.tri);
         if flags != 0xFFFF {
-            self.ground_flags = flags;
+            self.ground.flags = flags;
         }
         self.ground_bounce(rel);
         // Higher than P[4] with `+0x308` 0 (the button code's), the
         // board stays on and the step ends there (`0x13ED4C`: only no
         // contact leaves then).
-        if h > leave && !self.lets_go {
-            self.held_on = true;
+        if h > leave && !self.boosts.lets_go {
+            self.ground_mode.held_on = true;
             return true;
         }
         h <= leave
@@ -4583,7 +4169,7 @@ impl Board {
     /// speed; the velocity is that on the new ground's (`+0x3D0`, as the
     /// probe left it).
     fn ground_bounce(&mut self, rel: Vec3) {
-        if surface::is_powder(self.surface) || self.surface == 13 {
+        if surface::is_powder(self.ground.surface) || self.ground.surface == 13 {
             return;
         }
         // In the game's arithmetic (`0x13EC18`–`0x13ED24`).
@@ -4600,14 +4186,14 @@ impl Board {
         if len != 0.0 {
             rel = scale3(rel, fdiv(speed, len));
         }
-        self.vel = add3(self.ground_vel, rel);
+        self.vel = add3(self.ground.vel, rel);
     }
 
     /// The touchdown (`air_touchdown`, `0x139C88`, after each air step).
     /// The contact (`air_contact`, `0x13A7B0`) is the hit nearest 30 cm
     /// above the posed `board_rootg` on a segment along the drawn up
     /// (`Rider+0x180`), 200 cm below the bone to 200 cm above it
-    /// ([`Board::bone`], the last pose's; the pick value 0.575); at or above
+    /// ([`Posed::bone`], the last pose's; the pick value 0.575); at or above
     /// the bone, with the board moving into the
     /// surface's outward side (the normal as the game's query reports it,
     /// so an overhang's underside met from below isn't landed on), it lands. A board the air anims hold up (the fall clips: 16–26
@@ -4623,7 +4209,7 @@ impl Board {
         use crate::fpu::{add3, dot3, fsub, scale3, sub3, vlen};
         // Along the rider's up now, through the board root as the last
         // pose left it.
-        let (up, at) = match self.bone_at {
+        let (up, at) = match self.posed.bone_at {
             Some((at, up)) => (up, at),
             None => (self.normal, self.pos),
         };
@@ -4642,7 +4228,7 @@ impl Board {
         let (from, to) = (sub3(at, reach), add3(at, reach));
         let seg = sub3(to, from);
         let mut hits = Vec::new();
-        world.near_segment_hits_along(&self.near, &mut self.segment_cache, from, up, 400.0, seg, &mut hits);
+        world.near_segment_hits_along(&self.contacts.near, &mut self.contacts.segment_cache, from, up, 400.0, seg, &mut hits);
         let Some(hit) = hits.into_iter().min_by(|a, b| {
             let key = |h: &crate::collide::Hit| ((h.t - 230.0).abs(), world.pick_rank(h.tri));
             let (ka, kb) = (key(a), key(b));
@@ -4668,9 +4254,9 @@ impl Board {
         // Out of the air state (`state_air_exit`, from `air_touchdown` in
         // state 5): the drawn rotation into the frame, before the lift.
         // (Not the wobble's, state 3, nor the fall's or the crouch's.)
-        if !self.falling && !self.crouch_air && self.wobble.is_none() {
+        if !self.fall.falling && !self.states.crouch_air && self.anim.wobble.is_none() {
             self.air_exit();
-            self.air_exited = true;
+            self.air.exited = true;
         }
         // On a patch whose flags have bit 1 it's no landing but a fall back
         // to the path (`rider_reset_to_path(…, 1)`).
@@ -4678,28 +4264,28 @@ impl Board {
         // `air_touchdown` resets there (`0x139DD8`) and leaves, before
         // `rider_bounds` and the body's walls (`0x13A790`).
         if flags != 0xFFFF && flags & 2 != 0 {
-            self.ground_flags = flags;
+            self.ground.flags = flags;
             ev.reset_ground = true;
             ev.reset_touchdown = true;
             self.reset_to_path(1);
             return;
         }
-        self.surface = world.tris[hit.tri as usize].surface;
-        self.ground_point = hit.point;
-        self.ground_vel = ground;
-        self.location = world.tris[hit.tri as usize].location;
+        self.ground.surface = world.tris[hit.tri as usize].surface;
+        self.ground.point = hit.point;
+        self.ground.vel = ground;
+        self.ground.location = world.tris[hit.tri as usize].location;
         // The ground instance the effects sample: the patch landed on and
         // the (s, t) there, or none on anything else (`0x139E98`–`0x139ED8`:
         // `Rider+0x430` the patch's id or −1, `+0xAAC`, `+0xAB0`).
-        self.ground_patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
-        let s = surface::surface(self.surface);
+        self.ground.patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
+        let s = surface::surface(self.ground.surface);
         // In the game's arithmetic (`0x139DE8`–`0x139F9C`, `0x13A0C0`–
         // `0x13A148`): the lift out by the depth past the spring's long
         // length, the velocity into the ground × the surface's share taken
         // away (n × −into, then × the share), what's left into it held to
         // the surface's most, the normal (and the last one, `+0x380`, with
         // it), the ground's forward and side, the height.
-        let height = match self.bone {
+        let height = match self.posed.bone {
             Some(_) => {
                 let depth = fsub(dot3(sub3(hit.point, self.pos), n), s.spring[1]);
                 if 0.0 < depth {
@@ -4718,20 +4304,20 @@ impl Board {
             self.vel = add3(self.vel, scale3(n, fsub(left, s.land[1])));
         }
         self.normal = n;
-        self.prev_normal = n;
+        self.ground.prev_normal = n;
         // The ground's forward and side (`+0x3A0`, `+0x3B0`) from the frame
         // as the air's exit left it and the hit's normal, which the first
         // ground step's probe moves sideways along by the lean.
         self.set_ground_side();
         self.grounded = true;
-        self.height = height;
+        self.ground_mode.height = height;
         // State 10's clean touchdown enters riding (`air_touchdown`), and
         // so does the wobble's (state 3 in the air): every state but the
         // Uber grind (0xC), the crouch (2) and an air press goes to riding
         // (`0x13A5D0`), whatever its anim (Intimidator's rider 2 at 479,
         // 30 ticks into the 47 of stumble 0x3A).
         self.finish = None;
-        self.wobble = None;
+        self.anim.wobble = None;
         ev.landed = Some(-into);
         ev.landing_puff = Some(PuffAsk { strength: speed, place: hit.point, normal: n });
     }
@@ -4746,23 +4332,23 @@ impl Board {
         // `+0x120`, then `rider_sync_frame`), the hips' local place turned
         // with the stance's half turn of the roots, as the pose's; the
         // share eased once more (`exit_share`).
-        let h = self.hips_pivot;
-        let (p, q) = air_apply_rotation(self.pos, Vec4::from(self.frame_quat()), Some(h), self.drawn, self.exit_share);
+        let h = self.posed.hips_pivot;
+        let (p, q) = air_apply_rotation(self.pos, Vec4::from(self.frame_quat()), Some(h), self.air.drawn, self.air.exit_share);
         let d = crate::fpu::sub3(p, self.pos);
         self.pos = p;
         self.sync_frame(Quat::from_vec4(q));
-        self.posed_at += d;
-        if let Some(body) = &mut self.body {
+        self.posed.at += d;
+        if let Some(body) = &mut self.posed.body {
             body.iter_mut().for_each(|s| *s -= d);
         }
-        if let Some((hips, _)) = &mut self.hips {
+        if let Some((hips, _)) = &mut self.posed.hips {
             *hips -= d;
         }
-        if let Some(f) = &mut self.last_frame {
+        if let Some(f) = &mut self.crash_start.last_frame {
             f.at -= d;
         }
         // The normal (`+0x370`) stays the drawn up the air step left in it.
-        (self.drawn, self.drawn_share) = ([0.0; 2], 0.0);
+        (self.air.drawn, self.air.drawn_share) = ([0.0; 2], 0.0);
     }
 
     /// The heading made square to the ground, as the port rides it, after
@@ -4784,15 +4370,15 @@ impl Board {
     /// for 25 frames, the others 30), which keeps the skate and the
     /// flourish from starting and the anim lean at 0.
     pub fn landing_plays(&self) -> bool {
-        self.landing_clip.is_some_and(|clip| {
+        self.anim.landing_clip.is_some_and(|clip| {
             let length = crate::anim::landing_length(clip);
-            self.grounded && self.landing_anim.map_or(self.ground_time < length, |t| t.is_some_and(|t| t < length))
+            self.grounded && self.anim.landing_anim.map_or(self.ground_time < length, |t| t.is_some_and(|t| t < length))
         })
     }
 
     /// Where the last pose put the board root in the world, if posed.
     pub fn posed_board_root(&self) -> Option<Vec3> {
-        self.bone_at.map(|(at, _)| at)
+        self.posed.bone_at.map(|(at, _)| at)
     }
 
     /// Where the board is drawn: the posed board root, or the lost board
@@ -4813,14 +4399,14 @@ impl Board {
     /// reset, a stall and the finish call it with nothing held.
     pub fn boosting(&self) -> bool {
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        free && !self.falling && (self.grounded || self.crouch_air || self.rail.is_some() || self.press != 0)
+        free && !self.fall.falling && (self.grounded || self.states.crouch_air || self.rail.is_some() || self.press != 0)
     }
 
     /// This step's state is the riding state's hand-over to the fall
     /// (`0x131CC0`, early in `state_ride_input`, which then returns before
     /// `rider_boost`): the boost is left as it stands, no meter taken.
     pub fn handing_to_fall(&self) -> bool {
-        self.falling && self.fall_wait == 2 && !self.grounded && self.finish.is_none()
+        self.fall.falling && self.fall.wait == 2 && !self.grounded && self.finish.is_none()
     }
 
     /// The riding/crouch states' first check (`rider_check_finished`, 0x116378),
@@ -4828,10 +4414,10 @@ impl Board {
     /// postpone the handover. State 7 (ordinary grinding) has no finish check.
     pub fn finish_pending(&self) -> bool {
         self.finished && self.finish.is_none()
-            && (if self.rail.is_some() { self.press != 0 || self.jump_held }
-                else { self.grounded || self.press != 0 || self.crouch_air || self.falling && self.fall_wait == 2 })
+            && (if self.rail.is_some() { self.press != 0 || self.states.jump_held }
+                else { self.grounded || self.press != 0 || self.states.crouch_air || self.fall.falling && self.fall.wait == 2 })
             && self.crash.is_none() && self.gate.is_none() && self.reset.is_none()
-            && self.stall.is_none() && self.wobble.is_none() && !self.got_up
+            && self.stall.is_none() && self.anim.wobble.is_none() && !self.states.got_up
     }
 
     /// Whether this step's state looks round at the other riders
@@ -4847,7 +4433,7 @@ impl Board {
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
         // The crouch's step letting the jump go (the ollie off the rail)
         // is still the crouch state's: no glances (Peak 1 at 1754).
-        let grinding = (self.rail.is_some() || self.grind_waiting()) && !input.jump && !self.rail_crouch && self.wobble.is_none();
+        let grinding = (self.rail.is_some() || self.grind_waiting()) && !input.jump && !self.states.rail_crouch && self.anim.wobble.is_none();
         free && (grinding || (self.rail.is_none() && self.grounded && self.press != 0)) || self.riding(input)
     }
 
@@ -4856,8 +4442,8 @@ impl Board {
     /// goes on past its leave to its jump, Uber check, boost, balance,
     /// reaction and glances (`state_grind`), as on the rail.
     pub fn grind_waiting(&self) -> bool {
-        self.rail.is_none() && !self.grounded && !self.crouch_air && !self.falling
-            && self.rail_off.is_some_and(|(_, spin)| spin.is_some_and(|(anim, t)| t < f32::from(crate::trick::RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0))
+        self.rail.is_none() && !self.grounded && !self.states.crouch_air && !self.fall.falling
+            && self.rails.off.is_some_and(|(_, spin)| spin.is_some_and(|(anim, t)| t < f32::from(crate::trick::RAIL_SPIN_FRAMES[usize::from(anim - 0x31)].1) / 30.0))
     }
 
     /// Whether the rider is in the riding state now, as a step's parts
@@ -4865,12 +4451,12 @@ impl Board {
     /// `0x131C30`), or the fall for any but riding (`0x12FB68`), lets a held
     /// punch or block go (its hold stopped over 0.1 s, it at rate 1 again).
     pub fn leave_riding(&mut self, riding: bool) {
-        if (self.riding_state || self.fall_state) && !riding && !self.falling
+        if (self.states.riding_state || self.states.fall_state) && !riding && !self.fall.falling
             && let Some(f) = self.fight.as_mut().filter(|f| f.on_layer())
         {
             f.let_go();
         }
-        (self.riding_state, self.fall_state) = (riding, self.falling);
+        (self.states.riding_state, self.states.fall_state) = (riding, self.fall.falling);
     }
 
     /// Whether this step is the riding state's (state 0): on the ground,
@@ -4886,10 +4472,10 @@ impl Board {
     /// Uber grind (`uber`, state 12) doesn't call it.
     pub fn rider_rail_jump(&mut self, input: Input, uber: bool) -> Input {
         let Some(pressed) = input.jump_pressed else { return input };
-        let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none() && self.wobble.is_none() && !uber;
+        let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none() && self.anim.wobble.is_none() && !uber;
         // The state stepping: the press (on the snow or a rail) or the
         // grind, neither crouching already (the jump held into it).
-        let state = if !free || self.jump_held || self.crouch_air || !self.grounded && self.rail.is_none() {
+        let state = if !free || self.states.jump_held || self.states.crouch_air || !self.grounded && self.rail.is_none() {
             0
         } else if self.press != 0 {
             1
@@ -4899,20 +4485,20 @@ impl Board {
             0
         };
         if state != 0 {
-            let first = self.jump_latch != state;
+            let first = self.states.jump_latch != state;
             let hands_over = input.jump && (pressed || first);
-            self.jump_latch = if hands_over { 0 } else { state };
+            self.states.jump_latch = if hands_over { 0 } else { state };
             return if input.jump && !hands_over { Input { jump: false, ..input } } else { input };
         }
-        self.jump_latch = 0;
-        let first = !self.snow_last && !self.crouch_air;
-        let riding = self.riding(&Input { jump: false, ..input }) && !self.crouch_air;
+        self.states.jump_latch = 0;
+        let first = !self.states.snow_last && !self.states.crouch_air;
+        let riding = self.riding(&Input { jump: false, ..input }) && !self.states.crouch_air;
         if riding && input.jump && !pressed && !first { Input { jump: false, ..input } } else { input }
     }
 
     pub fn riding(&self, input: &Input) -> bool {
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        free && self.rail.is_none() && self.grounded && self.press == 0 && self.wobble.is_none() && !input.jump && !self.jump_held
+        free && self.rail.is_none() && self.grounded && self.press == 0 && self.anim.wobble.is_none() && !input.jump && !self.states.jump_held
     }
 
     /// Whether this step's riding state tosses the flourish's coin
@@ -4927,8 +4513,8 @@ impl Board {
         if self.finish_pending() {
             return false;
         }
-        let riding = self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && self.wobble.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
-        if !riding || input.jump || self.jump_held || self.skate.is_some() || self.landing_plays() || self.flourish.is_some() || self.turning.is_some() || self.brake.value != 0.0 {
+        let riding = self.grounded && self.rail.is_none() && self.crash.is_none() && self.press == 0 && self.anim.wobble.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
+        if !riding || input.jump || self.states.jump_held || self.anim.skate.is_some() || self.landing_plays() || self.anim.flourish.is_some() || self.anim.turning.is_some() || self.smooth.brake.value != 0.0 {
             return false;
         }
         let n = self.normal;
@@ -4937,18 +4523,18 @@ impl Board {
             return false;
         }
         let speed = self.vel.length();
-        let steer = if self.attacking { input.steer.clamp(-0.5, 0.5) } else { input.steer };
+        let steer = if self.states.attacking { input.steer.clamp(-0.5, 0.5) } else { input.steer };
         if speed < 833.3334 && (input.tuck > 0.0 || steer.abs() > 0.2) {
             return false;
         }
-        self.surface != 4 && self.lean.anim.abs() > 0.6 && n.cross(fwd).normalize_or_zero().z.abs() > 0.7
+        self.ground.surface != 4 && self.smooth.lean.anim.abs() > 0.6 && n.cross(fwd).normalize_or_zero().z.abs() > 0.7
     }
 
     /// The flourish started by the coin (anim 0x11 for an anim lean to the
     /// right, the stance flag turning it round, else 0x10).
     pub fn flourish_by(&mut self) {
-        let lean = if self.stance() { -self.lean.anim } else { self.lean.anim };
-        self.flourish = Some((if lean < 0.0 { 0x10 } else { 0x11 }, 0.0));
+        let lean = if self.stance() { -self.smooth.lean.anim } else { self.smooth.lean.anim };
+        self.anim.flourish = Some((if lean < 0.0 { 0x10 } else { 0x11 }, 0.0));
     }
 
     /// The frame `rider_pose` (`0x11EB98`) turns the model's root in, in
@@ -4967,7 +4553,7 @@ impl Board {
 
     fn pose_frame_with_tilt(&self, tilt: f32) -> crate::pose::RootFrame {
         let heading = self.rail_model_heading();
-        let drawn = crate::crash::Axes::drawn(heading, self.up, self.drawn[0], self.drawn[1], self.drawn_share);
+        let drawn = crate::crash::Axes::drawn(heading, self.up, self.air.drawn[0], self.air.drawn[1], self.air.drawn_share);
         let rest = crate::crash::Axes::drawn(heading, self.up, 0.0, 0.0, 0.0);
         let turn = if self.stance() { -1.0 } else { 1.0 };
         let cols = |a: &crate::crash::Axes| Mat3::from_cols(a.side * turn, a.forward * turn, a.up);
@@ -4976,15 +4562,15 @@ impl Board {
         let plain = crate::crash::Axes::drawn(self.heading, self.up, 0.0, 0.0, 0.0).forward;
         let turned = rest.forward * turn;
         let root_turn = plain.cross(turned).dot(rest.up).atan2(plain.dot(turned));
-        let less = |v: f32| v.signum() * (v.abs() - 2.0 * self.brake.value.abs()).max(0.0);
-        let (lean, stand) = crate::pose::tilts(less(self.lean.value), less(self.pitch.value), tilt);
+        let less = |v: f32| v.signum() * (v.abs() - 2.0 * self.smooth.brake.value.abs()).max(0.0);
+        let (lean, stand) = crate::pose::tilts(less(self.smooth.lean.value), less(self.smooth.pitch.value), tilt);
         let z = Quat::from_rotation_z(root_turn);
         crate::pose::RootFrame {
             rest: cols(&rest),
             drawn: cols(&drawn),
             lean: (z.inverse() * lean * z).normalize(),
             stand: (z.inverse() * stand * z).normalize(),
-            shift: self.ground_side * (crate::pose::LEAN_SHIFT * self.size() * self.lean.value),
+            shift: self.ground.side * (crate::pose::LEAN_SHIFT * self.size() * self.smooth.lean.value),
             root_turn,
         }
     }
@@ -4997,7 +4583,7 @@ impl Board {
     /// In the game's arithmetic: `rider_lean` on the root (place `+0x110`,
     /// rotation `+0x120`, [`Board::lean_root`]) and `rider_sync_frame`.
     fn fold_lean(&mut self) {
-        let (p, q) = self.lean_root(self.pos, Vec4::from(self.frame_quat()), self.bone);
+        let (p, q) = self.lean_root(self.pos, Vec4::from(self.frame_quat()), self.posed.bone);
         self.pos = p;
         self.sync_frame(Quat::from_vec4(q));
         self.normal = self.up;
@@ -5005,7 +4591,7 @@ impl Board {
 
     fn fold_lean_with_tilt(&mut self, tilt: f32) {
         let f = self.pose_frame_with_tilt(tilt);
-        let p = self.bone.unwrap_or(Vec3::ZERO);
+        let p = self.posed.bone.unwrap_or(Vec3::ZERO);
         let (at, _) = crate::pose::leaned_root(f.rest, f.rest, f.lean, f.stand, p, Vec3::ZERO);
         self.pos += f.shift + at;
         let turn = Quat::from_mat3(&(f.rest * Mat3::from_quat(f.lean * f.stand) * f.rest.transpose())).normalize();
@@ -5018,8 +4604,8 @@ impl Board {
     /// clearing lean, pitch and plant tilt. The animation lean is kept.
     pub(crate) fn release_stall_lean(&mut self, tilt: f32) {
         self.fold_lean_with_tilt(tilt);
-        (self.lean.value, self.lean.target, self.lean.rate) = (0.0, 0.0, 0.0);
-        self.pitch = Smoothed::default();
+        (self.smooth.lean.value, self.smooth.lean.target, self.smooth.lean.rate) = (0.0, 0.0, 0.0);
+        self.smooth.pitch = Smoothed::default();
     }
 
     /// The pose's board root (`crate::anim`, after each step): its place in
@@ -5034,8 +4620,8 @@ impl Board {
     /// ground through that point and along that up (`air_contact`,
     /// `0x13A7B0`).
     pub fn pose_bone(&mut self, bone: Option<Vec3>) {
-        self.bone = bone;
-        self.posed_at = self.pos;
+        self.posed.bone = bone;
+        self.posed.at = self.pos;
         // In the game's arithmetic but across a rail's grind stance (3, 4:
         // the model's roots turned a quarter, `anim_turn_roots`), `model_fk`
         // (`0x30FF28`) placing the root bone: the leaned root's place + its
@@ -5046,18 +4632,18 @@ impl Board {
         // stance flag's half turn of the roots in them.
         if let Some(b) = bone.filter(|_| !matches!(self.grind_stance(), 3 | 4)) {
             use crate::fpu::{add3, quat_rotate, scale3};
-            let (p, q) = self.pose_root(Some((b, self.hips_pivot)));
-            let raise = if self.align.value != 0.0 && 0.0 < self.raise { scale3(scale3(self.normal, self.raise), self.align.value) } else { Vec3::ZERO };
-            self.bone_at = Some((add3(add3(quat_rotate(q, b), p), raise), self.pose_up()));
+            let (p, q) = self.pose_root(Some((b, self.posed.hips_pivot)));
+            let raise = if self.smooth.align.value != 0.0 && 0.0 < self.ground_mode.raise { scale3(scale3(self.normal, self.ground_mode.raise), self.smooth.align.value) } else { Vec3::ZERO };
+            self.posed.bone_at = Some((add3(add3(quat_rotate(q, b), p), raise), self.pose_up()));
             return;
         }
         let turned = |v: Vec3| if self.stance() { Vec3::new(-v.x, -v.y, v.z) } else { v };
-        self.bone_at = bone.map(|b| {
+        self.posed.bone_at = bone.map(|b| {
             let f = self.pose_frame();
             let b = turned(b);
-            let (root, rot) = crate::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, b, turned(self.hips_pivot));
+            let (root, rot) = crate::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, b, turned(self.posed.hips_pivot));
             // The chatter's raise along the ground normal (`rider_pose`).
-            let raise = self.normal * (self.raise.max(0.0) * self.align.value);
+            let raise = self.normal * (self.ground_mode.raise.max(0.0) * self.smooth.align.value);
             (self.pos + f.shift + root + rot * b + raise, rot.z_axis)
         });
     }
@@ -5066,8 +4652,8 @@ impl Board {
     /// (`rider_move`), or, with the root set from elsewhere since (a
     /// replay's resync), carried by the root's move.
     pub fn tree_now(&self) -> Option<[Vec3; 10]> {
-        let tree = self.tree?;
-        Some(if self.tree_at == self.pos { tree } else { tree.map(|c| c + (self.pos - self.tree_at)) })
+        let tree = self.posed.tree?;
+        Some(if self.posed.tree_at == self.pos { tree } else { tree.map(|c| c + (self.pos - self.posed.tree_at)) })
     }
 
     /// The pose as the game made it ([`crate::anim::Library::pose_exact`]):
@@ -5079,30 +4665,30 @@ impl Board {
         let at = |i: usize| e.world[i].0.truncate();
         let rot = |i: usize| Quat::from_vec4(e.world[i].1);
         let tree = spheres.map(at);
-        self.tree = Some(tree);
-        self.tree_at = self.pos;
-        self.body = Some(tree.map(|c| c - self.pos));
+        self.posed.tree = Some(tree);
+        self.posed.tree_at = self.pos;
+        self.posed.body = Some(tree.map(|c| c - self.pos));
         let hips_y = rot(0) * Vec3::Y;
-        self.hips_at = Some((at(0), hips_y));
-        self.child_at = Some((at(BOARD_CHILD), rot(BOARD_CHILD)));
-        self.hips = Some((at(0) - self.pos, hips_y));
-        self.board_rot = Some(rot(BOARD_ROOT));
+        self.posed.hips_at = Some((at(0), hips_y));
+        self.posed.child_at = Some((at(BOARD_CHILD), rot(BOARD_CHILD)));
+        self.posed.hips = Some((at(0) - self.pos, hips_y));
+        self.posed.board_rot = Some(rot(BOARD_ROOT));
         let (p, q) = e.root;
-        (self.model_rot, self.model_at) = (Some(Quat::from_vec4(q)), Some(p));
-        self.drawn_up = Some(self.pose_up());
+        (self.posed.model_rot, self.posed.model_at) = (Some(Quat::from_vec4(q)), Some(p));
+        self.posed.drawn_up = Some(self.pose_up());
         let lift = crate::fpu::quat_rotate(q, Vec3::new(0.0, 0.0, absorb));
         let axes = Quat::from_mat3(&self.pose_frame().drawn).normalize();
         let hips = (e.locals.t[0].truncate(), Quat::from_vec4(e.locals.r[0]));
-        self.last_frame = Some(crate::pose::Frame { at: p - self.pos, rot: Quat::from_vec4(q), lift, scale: self.size(), hips, axes });
+        self.crash_start.last_frame = Some(crate::pose::Frame { at: p - self.pos, rot: Quat::from_vec4(q), lift, scale: self.size(), hips, axes });
         let mut bones = crate::pose::Bones { bones: [(Vec3::ZERO, Quat::IDENTITY); crate::pose::BONES], board_child: (at(BOARD_CHILD) - self.pos, rot(BOARD_CHILD)) };
         for (i, slot) in bones.bones.iter_mut().enumerate().take(BONES.min(crate::pose::BONES)) {
             *slot = (at(i) - self.pos, rot(i));
         }
-        self.posed_bones = Some(bones);
-        self.hips_pivot = e.hips_local;
-        self.bone = Some(e.board_local);
-        self.posed_at = self.pos;
-        self.bone_at = Some((at(BOARD_ROOT), self.pose_up()));
+        self.posed.bones = Some(bones);
+        self.posed.hips_pivot = e.hips_local;
+        self.posed.bone = Some(e.board_local);
+        self.posed.at = self.pos;
+        self.posed.bone_at = Some((at(BOARD_ROOT), self.pose_up()));
     }
 
     /// The tumble's body on the ground (`tumble_ground_post`, `0x138640`):
@@ -5115,7 +4701,7 @@ impl Board {
     /// `rider_instance_contact`, `rider_contact`: [`Board::post_step`]).
     fn tumble_ground_post(&mut self, world: &CollisionWorld, t: &Tuning) {
         let (spheres, bound) = crate::object::spheres(self, t);
-        if let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, self.normal, true) {
+        if let Some(c) = world.near_body_contact(&self.contacts.near, &mut self.contacts.body_cache, &spheres, bound, self.normal, true) {
             let g = self.normal;
             let along = c.normal.dot(g);
             if along > -0.9999 {
@@ -5128,7 +4714,7 @@ impl Board {
                 }
             }
         }
-        self.tumble_stop = true;
+        self.tumble_mode.stop = true;
     }
 
     /// `tumble_probe` (`0x138960`), the tumble's ground probe on the ground
@@ -5138,7 +4724,7 @@ impl Board {
     /// (the fraction nearest 0.575, the flat triangle's, then an instance's
     /// over a patch's and the lower id). A hit's patch, or none, becomes
     /// the ground the effects sample (`+0x430`, `+0xAAC`, `+0xAB0`:
-    /// [`Board::ground_patch`]); with no hit it stays.
+    /// [`Ground::patch`]); with no hit it stays.
     fn tumble_probe(&mut self, world: &CollisionWorld, dir: Vec3) -> Option<crate::collide::Hit> {
         // The ends in VU0's arithmetic (`0x1389A0`–`0x1389FC`): the root ∓
         // dir × 200; the query's segment their difference (`0x32DBC8`).
@@ -5147,9 +4733,9 @@ impl Board {
         let from = sub3(self.pos, scale3(dir, 200.0));
         let to = add3(self.pos, scale3(dir, 200.0));
         let seg = sub3(to, from);
-        world.near_segment_hits_along(&self.near, &mut self.segment_cache, from, dir, 400.0, seg, &mut hits);
+        world.near_segment_hits_along(&self.contacts.near, &mut self.contacts.segment_cache, from, dir, 400.0, seg, &mut hits);
         let hit = hits.into_iter().min_by(|a, b| (a.t / 400.0 - 0.575).abs().total_cmp(&(b.t / 400.0 - 0.575).abs()).then(world.pick_rank(a.tri).cmp(&world.pick_rank(b.tri))))?;
-        self.ground_patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
+        self.ground.patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
         Some(hit)
     }
 
@@ -5166,13 +4752,13 @@ impl Board {
     /// 0.9) the speed into the hit goes; the flight is predicted again.
     fn tumble_air_post(&mut self, world: &CollisionWorld, t: &Tuning) -> bool {
         let (spheres, bound) = crate::object::spheres(self, t);
-        let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, Vec3::ZERO, self.human) else { return false };
+        let Some(c) = world.near_body_contact(&self.contacts.near, &mut self.contacts.body_cache, &spheres, bound, Vec3::ZERO, self.human) else { return false };
         let nh = c.normal;
         let ground = self.tumble_probe(world, nh);
         if let Some(g) = ground {
             let flags = world.patch_flags(g.tri);
             if flags != 0xFFFF {
-                self.ground_flags = flags;
+                self.ground.flags = flags;
             }
             // In the VU0's arithmetic (`0x137918`–`0x137B98`): the speed
             // into the ground and the height by `vmul` dots; the velocity
@@ -5183,12 +4769,12 @@ impl Board {
             let into = dot3(self.vel, n);
             let h = dot3(sub3(self.pos, g.point), n);
             if g.t >= 160.0 && into <= 0.0 && h <= 10.0 {
-                self.predictor = Predictor::start(self.pos, self.vel);
+                self.landing.predictor = Predictor::start(self.pos, self.vel);
                 self.sync_prediction();
                 // A puff of the speed into the ground at the hit (`0x1379D4`).
-                self.puffs.push(PuffAsk { strength: into.abs(), place: g.point, normal: n });
-                (self.normal, self.surface, self.height, self.ground_point) = (n, world.tris[g.tri as usize].surface, h, g.point);
-                self.ground_vel = world.motion(g.tri, g.copy, g.point);
+                self.outbox.puffs.push(PuffAsk { strength: into.abs(), place: g.point, normal: n });
+                (self.normal, self.ground.surface, self.ground_mode.height, self.ground.point) = (n, world.tris[g.tri as usize].surface, h, g.point);
+                self.ground.vel = world.motion(g.tri, g.copy, g.point);
                 self.vel = add3(self.vel, scale3(n, -into));
                 if h < 0.0 {
                     self.rider_move(scale3(n, -h));
@@ -5219,10 +4805,10 @@ impl Board {
     fn board_axes(&self) -> (Vec3, Vec3, Vec3) {
         // The posed board bone's axes, as `rail_find` and the catch read
         // them (`Rider+0x8A0`); without a pose, the board's frame.
-        if let Some(q) = self.board_rot.filter(|_| self.bone_at.is_some()) {
+        if let Some(q) = self.posed.board_rot.filter(|_| self.posed.bone_at.is_some()) {
             return (q * Vec3::X, q * Vec3::Y, q * Vec3::Z);
         }
-        let (spin, flip, share) = if self.grounded { (0.0, 0.0, 0.0) } else { (self.drawn[0], self.drawn[1], self.drawn_share) };
+        let (spin, flip, share) = if self.grounded { (0.0, 0.0, 0.0) } else { (self.air.drawn[0], self.air.drawn[1], self.air.drawn_share) };
         let axes = crate::crash::Axes::drawn(self.heading, self.normal, spin, flip, share);
         let mut x = if self.stance() { -axes.forward } else { axes.forward };
         match self.rail.map(|g| g.stance) {
@@ -5242,7 +4828,7 @@ impl Board {
     /// moves and lengths by the VU0 (`vsqrt`, the line's 1 / sin² by `vdiv`).
     fn in_reach(&self, world: &CollisionWorld, hit: &RailHit, tan: Vec3) -> bool {
         use crate::fpu::{add3, dot3, fadd, fsub, mul, scale3, sub3, vlen, vrecip};
-        let c = self.reach.value;
+        let c = self.smooth.reach.value;
         let c1 = fsub(1.0, c);
         let r = fadd(mul(c, 50.0), mul(c1, 30.0));
         let l = fadd(mul(c, 170.0), mul(c1, if self.press_side() != 0 { 50.0 } else { 100.0 }));
@@ -5261,7 +4847,7 @@ impl Board {
         }
         let k = clamp(dot3(scale3(sub3(p, hit.point), vrecip(sin2)), sub3(scale3(tan, t), x)));
         let q = add3(p, scale3(x, k));
-        world.rails.nearest(q, 300.0, Some(&self.near)).is_some_and(|h| vlen(sub3(q, h.point)) <= r)
+        world.rails.nearest(q, 300.0, Some(&self.contacts.near)).is_some_and(|h| vlen(sub3(q, h.point)) <= r)
     }
 
     /// The posed board bone's axes as `rail_find`, `rail_in_reach` and the
@@ -5270,7 +4856,7 @@ impl Board {
     /// (2(zx + wy), 2(zy − wx), 1 − 2(x² + y²)). None without a pose.
     fn board_axes_ee(&self) -> Option<(Vec3, f32, Vec3)> {
         use crate::fpu::{fadd, fsub, mul};
-        let q = self.board_rot.filter(|_| self.bone_at.is_some())?;
+        let q = self.posed.board_rot.filter(|_| self.posed.bone_at.is_some())?;
         let (x, y, z, w) = (q.x, q.y, q.z, q.w);
         let s = fadd(mul(y, y), mul(z, z));
         let a = fsub(mul(x, z), mul(w, y));
@@ -5338,7 +4924,7 @@ impl Board {
         // The roots turned back by the same (`anim_turn_roots`) and the
         // controller's root that quarter (`math_sincos(−a / 2)` about Z).
         let quarter = crate::anim::Root::turn(a);
-        self.anim_roots.push(crate::anim::RootOp { flag: self.stance(), turn: Some(a), controller: quarter, turned: None });
+        self.anim.roots.push(crate::anim::RootOp { flag: self.stance(), turn: Some(a), controller: quarter, turned: None });
     }
 
     /// The controller's root back to none across a rail (`rail_off_stance`
@@ -5356,19 +4942,19 @@ impl Board {
             self.rider_rotate(a, self.up);
             a
         });
-        self.anim_roots.push(crate::anim::RootOp { flag: self.stance(), turn, controller: crate::anim::Root::turn(0.0), turned: None });
+        self.anim.roots.push(crate::anim::RootOp { flag: self.stance(), turn, controller: crate::anim::Root::turn(0.0), turned: None });
     }
 
     /// The rail to catch, if one (`rail_find`, `0x108A48`): the nearest
     /// within 300 cm, not behind the board by more than 0.2 s of its travel,
-    /// not mid-grab ([`Board::rail_block`]), and in reach; and its tangent.
+    /// not mid-grab ([`Anims::rail_block`]), and in reach; and its tangent.
     fn rail_to_catch(&self, world: &CollisionWorld) -> Option<(crate::rail::RailHit, Vec3)> {
-        if self.rail_block || self.crash.is_some() {
+        if self.anim.rail_block || self.crash.is_some() {
             return None;
         }
         use crate::fpu::{dot3, mul, sub3, vlen};
         let at = self.board_place();
-        let hit = world.rails.nearest(at, 300.0, Some(&self.near))?;
+        let hit = world.rails.nearest(at, 300.0, Some(&self.contacts.near))?;
         let speed = vlen(self.vel);
         if 0.001 < speed && dot3(sub3(hit.point, at), self.vel) < mul(speed, -0.2) {
             return None;
@@ -5385,7 +4971,7 @@ impl Board {
     /// its place (`+0x180`, `+0x190`, the last pose's); without a pose,
     /// along the board's up above `from`.
     pub fn hit_height(&self, point: Vec3, from: Vec3) -> f32 {
-        match (self.model_at, self.model_rot) {
+        match (self.posed.model_at, self.posed.model_rot) {
             (Some(at), Some(q)) => (point - at).dot(q * Vec3::Z),
             _ => (point - from).dot(self.up),
         }
@@ -5393,7 +4979,7 @@ impl Board {
 
     /// The grind stance (`Rider+0x328`): the rail's, else as kept off it.
     pub fn grind_stance(&self) -> u8 {
-        self.rail.map_or(self.grind_kept, |g| g.stance)
+        self.rail.map_or(self.rails.grind_kept, |g| g.stance)
     }
 
     /// The heading the model faces before its drawn turns: across the rail
@@ -5449,7 +5035,7 @@ impl Board {
     /// The posed board bone's place (`Rider+0x8A0`, which `rail_find`
     /// searches from), the board's position without a pose.
     fn board_place(&self) -> Vec3 {
-        self.bone_at.map_or(self.pos, |(at, _)| at)
+        self.posed.bone_at.map_or(self.pos, |(at, _)| at)
     }
 
     /// A rail it can't catch is a post (`rider_rail_obstacle`, `0x106F78`;
@@ -5466,7 +5052,7 @@ impl Board {
         use crate::board::Mode;
         // Not in physics mode 4, which the rail's post-step keeps until
         // after the contact, the tick the rider leaves it too.
-        if self.rail.is_some() || self.rail_post.is_some() {
+        if self.rail.is_some() || self.rails.post.is_some() {
             return false;
         }
         // In the game's arithmetic throughout (`0x106FA8`–`0x1074A4`): the
@@ -5474,14 +5060,14 @@ impl Board {
         // 2(yz + wx)) by `mul.s`/`add.s`; the distances and dots by the
         // VU0.
         use crate::fpu::{add3, dot3, fadd, fsub, mul, scale3, sub3, vlen, vrecip};
-        let Some((hips, _)) = self.hips_at else { return false };
-        let Some(q) = self.posed_bones.map(|b| b.bones[0].1) else { return false };
+        let Some((hips, _)) = self.posed.hips_at else { return false };
+        let Some(q) = self.posed.bones.map(|b| b.bones[0].1) else { return false };
         let (x, yq, z, w) = (q.x, q.y, q.z, q.w);
         let sq = fadd(mul(z, z), mul(x, x));
         let yz = fadd(mul(yq, z), mul(w, x));
         let xy = fsub(mul(yq, x), mul(w, z));
         let y = Vec3::new(fadd(xy, xy), fsub(1.0, fadd(sq, sq)), fadd(yz, yz));
-        let Some(hit) = world.rails.nearest(hips, 300.0, Some(&self.near)) else { return false };
+        let Some(hit) = world.rails.nearest(hips, 300.0, Some(&self.contacts.near)) else { return false };
         let speed = vlen(self.vel);
         if 0.001 < speed && dot3(sub3(hit.point, hips), self.vel) < mul(speed, -0.2) {
             return false;
@@ -5516,15 +5102,15 @@ impl Board {
         // Its object is told of the push, the change of velocity turned
         // round × the tick rate (its `+0x15C`).
         if world.rails.owner(hit.rail).is_some() {
-            self.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: (before - self.vel) * 60.0 });
+            self.outbox.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: (before - self.vel) * 60.0 });
         }
         if self.physics_mode() == Mode::Ground {
             self.wall_turn(p);
         }
         // `rider_hit_wall`: the wall count, then a crash by the speed along
         // the rail (`Events::wall`), or the bump.
-        self.wall_count += 1.0 - p.dot(self.last_wall).max(0.0);
-        self.last_wall = p;
+        self.contacts.wall_count += 1.0 - p.dot(self.contacts.last_wall).max(0.0);
+        self.contacts.last_wall = p;
         // In the air (physics mode 1), and in the tumble's air, the landing's
         // search starts again (`rider_hit_wall`, `predictor_start`).
         if self.post_mode() == Mode::Air || self.crash.is_some() && !self.grounded {
@@ -5570,7 +5156,7 @@ impl Board {
         // A rail a script's object holds is told of the catch: the change
         // of velocity, turned round (its `+0x15C`).
         if world.rails.owner(hit.rail).is_some() {
-            self.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: scale3(sub3(self.vel, before), -1.0) });
+            self.outbox.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: scale3(sub3(self.vel, before), -1.0) });
         }
         // The grind stance: 1 nose first, 2 tail first, 3 and 4 across. In
         // the press state by the stance flag; with a press otherwise (the
@@ -5585,9 +5171,9 @@ impl Board {
         let theta = crate::fpu::atan2(dz, dx);
         let stance = if self.press != 0 {
             if self.stance() { 2 } else { 1 }
-        } else if self.air_press != 0 {
+        } else if self.air.press != 0 {
             if theta.abs() <= 1.570_796_5 { 1 } else { 2 }
-        } else if self.uber_grind {
+        } else if self.anim.uber_grind {
             3
         } else if yz < 0.0 {
             if dz < 0.0 { 4 } else { 3 }
@@ -5610,28 +5196,28 @@ impl Board {
         if self.rail.is_none() {
             // The ground normal (`+0x370`) stays the one before, which the
             // fold leaves, until a rail step in reach sets the rail's.
-            self.rail_normal = self.normal;
+            self.rails.normal = self.normal;
             self.fold_lean();
             // The root kept for the body's stuck timer, which starts at 0
             // (the step's `+0x30`, `+0x40`).
-            self.rail_stuck = (self.pos, 0.0);
-            (self.lean.value, self.lean.rate, self.lean.target) = (0.0, 0.0, 0.0);
-            self.pitch = Smoothed::default();
+            self.rails.stuck = (self.pos, 0.0);
+            (self.smooth.lean.value, self.smooth.lean.rate, self.smooth.lean.target) = (0.0, 0.0, 0.0);
+            self.smooth.pitch = Smoothed::default();
             if let Some(s) = &mut self.stall {
                 s.tilt = 0.0;
             }
             self.ground_spin = 0.0;
-            self.reach.aim(0.0, 0.050_000_004);
+            self.smooth.reach.aim(0.0, 0.050_000_004);
         }
         // The grind state's entry (`0x131D08`; a press caught on to the rail
         // goes to the press state instead): the riding anim's lean aimed at
         // 0 at 1/15 a tick (`+0x204`, `+0x200`).
-        if self.press == 0 && self.air_press == 0 && !self.uber_grind {
-            (self.lean.anim_target, self.lean.anim_rate) = (0.0, 1.0 / 15.0);
+        if self.press == 0 && self.air.press == 0 && !self.anim.uber_grind {
+            (self.smooth.lean.anim_target, self.smooth.lean.anim_rate) = (0.0, 1.0 / 15.0);
         }
         // Facing along the rail (`rail_face`, from states 0, 4, 5 and 0xB:
         // not in an Uber grind, which keeps its facing).
-        if !self.uber_grind {
+        if !self.anim.uber_grind {
             self.rail_face(stance);
             self.normal = self.up;
         }
@@ -5645,13 +5231,13 @@ impl Board {
         let caught_in_air = !self.grounded;
         // From the air its catch anim, at the controller's rate (the grind
         // state's entry: an Uber grind plays its own, `crate::trick`).
-        self.catch_anim = (caught_in_air && !self.uber_grind).then_some((0.0, self.anim_rate));
+        self.anim.catch_anim = (caught_in_air && !self.anim.uber_grind).then_some((0.0, self.anim.rate));
         self.rail = Some(Grind { rail: hit.rail, s: hit.s, dir: d, time: 0.0, tilt: 0.0, share: 0.0, yaw, stance, from_air: caught_in_air });
         // The hit's surface to the sound object, as physics mode 4 is set.
         ev.rail_caught = Some(world.rails.rails[hit.rail].surface);
         self.grounded = true;
         // The state is the grind's now (state 7): a fall caught is over.
-        (self.falling, self.fall_wait) = (false, 0);
+        (self.fall.falling, self.fall.wait) = (false, 0);
         if caught_in_air {
             ev.landed = Some((before - self.vel).length());
             // `rider_land_tricks`'s puff: the speed kept along the rail, at
@@ -5669,11 +5255,11 @@ impl Board {
         let mut ev = Events::default();
         // The riding anim's lean goes on toward its aim (`rider_smooth_values`).
         if self.finish.is_some() {
-            self.lean.coast();
-            self.crouch.step();
-            self.brake.step();
+            self.smooth.lean.coast();
+            self.smooth.crouch.step();
+            self.smooth.brake.step();
         } else {
-            self.lean.anim = crate::lean::approach(self.lean.anim, self.lean.anim_target, self.lean.anim_rate);
+            self.smooth.lean.anim = crate::lean::approach(self.smooth.lean.anim, self.smooth.lean.anim_target, self.smooth.lean.anim_rate);
         }
         // In the game's arithmetic throughout (`0x13AF28`–`0x13BD50`): the
         // VU0's dots, moves and lengths, the EE's `mul.s`/`add.s`/`div.s`,
@@ -5681,26 +5267,26 @@ impl Board {
         use crate::fpu::{add3, cross3, dot3, fadd, fdiv, fsub, mul, scale3, sincos, sub3, vlen, vrecip, vrsqrt};
         let _ = dt;
         let dt = mul(self.time_scale, 0.016_666_668);
-        if self.uber_grind {
+        if self.anim.uber_grind {
             g.yaw = 0.0;
         }
         let speed = vlen(self.vel);
-        if self.cap < speed {
-            self.vel = scale3(self.vel, fdiv(self.cap, speed));
+        if self.boosts.cap < speed {
+            self.vel = scale3(self.vel, fdiv(self.boosts.cap, speed));
         }
         let mut on = false;
         // The nearest rail point within 300 cm of the board bone.
-        if let Some(hit) = world.rails.nearest(self.board_place(), 300.0, Some(&self.near)) {
+        if let Some(hit) = world.rails.nearest(self.board_place(), 300.0, Some(&self.contacts.near)) {
             // The surface is the rail's (`Rider+0x438`), in reach or not.
-            self.surface = world.rails.rails[hit.rail].surface;
-            self.ground_point = hit.point;
+            self.ground.surface = world.rails.rails[hit.rail].surface;
+            self.ground.point = hit.point;
             // The rail's velocity, its object's motion at the hit (`+0x154`,
             // into `Rider+0x3D0`).
-            self.ground_vel = world.rail_motion(hit.rail, hit.point);
+            self.ground.vel = world.rail_motion(hit.rail, hit.point);
             let speed = vlen(self.vel);
             let q = if 555.555_54 <= speed { mul(speed, 0.000_900_000_04) } else { 0.5 };
             if g.time < 0.6 {
-                self.reach.value = 2.0;
+                self.smooth.reach.value = 2.0;
             }
             let tan = hit.tangent;
             if self.in_reach(world, &hit, tan) {
@@ -5712,7 +5298,7 @@ impl Board {
                 // below take the velocity relative to its point's, its
                 // object's motion at the hit (`+0x154`), which is added back
                 // after (`rail_step`, `Rider+0x3D0`).
-                let carry = self.ground_vel;
+                let carry = self.ground.vel;
                 let v = sub3(self.vel, carry);
                 let mut along = dot3(v, tan);
                 let mut d = tan;
@@ -5744,20 +5330,20 @@ impl Board {
                 // Gravity along the rail ((0, 0, −980) · d along d, less a × 0),
                 // and boost.
                 let mut acc = sub3(scale3(d, dot3(Vec3::new(0.0, 0.0, -980.0), d)), scale3(a, 0.0));
-                if 0.0 < self.boost {
-                    acc = add3(acc, scale3(d, mul(self.boost, if along <= 0.0 { -2450.0 } else { 2450.0 })));
+                if 0.0 < self.boosts.boost {
+                    acc = add3(acc, scale3(d, mul(self.boosts.boost, if along <= 0.0 { -2450.0 } else { 2450.0 })));
                 }
                 // The rail's object bears the rider's weight, (0, 0, −980)
                 // at the hit (its `+0x15C`).
                 if world.rails.owner(hit.rail).is_some() {
-                    self.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: Vec3::new(0.0, 0.0, -980.0) });
+                    self.outbox.pushes.push(crate::object::ObjectPush { on: crate::object::Pushed::Rail(hit.rail), point: hit.point, force: Vec3::new(0.0, 0.0, -980.0) });
                 }
                 self.vel = add3(self.vel, scale3(acc, dt));
                 self.pos = add3(self.pos, scale3(self.vel, dt));
                 // The drift: drawn in within 2.5 cm, pushed out beyond, unless
                 // the balance holds it.
                 let p = if 0.5 <= q { if q < 2.0 { q } else { 2.0 } } else { 0.5 };
-                let b = if up.z < 0.0 { -self.balance.value } else { self.balance.value };
+                let b = if up.z < 0.0 { -self.smooth.balance.value } else { self.smooth.balance.value };
                 let push = mul(mul(b, p), 180.0);
                 let sideways = matches!(g.stance, 3 | 4);
                 let k = if g.time < 0.6 || 0.92 < d.z.abs() {
@@ -5799,7 +5385,7 @@ impl Board {
                 let (st, ct) = sincos(g.tilt);
                 let rail = rail_up(d, up, g.tilt);
                 // The ground normal (`+0x370`) is the rail's up.
-                self.rail_normal = rail;
+                self.rails.normal = rail;
                 let e = cross3(rail, d);
                 let tilted = add3(scale3(rail, ct), scale3(e, st));
                 let (sy, cy) = sincos(yaw);
@@ -5841,14 +5427,14 @@ impl Board {
         self.normal = self.up;
         // The post-step is the rail's (`rail_post_step`), whether or not the
         // rider stays on.
-        self.rail_post = Some(g.dir);
+        self.rails.post = Some(g.dir);
         if !on {
             // The post-step (`0x13BFA8`): the balance let go, `rider_ollie(−1)`
             // (0.163 cm/s along the up), and into the air. Its contacts
             // come first, in mode 4: mode 1's entry, which starts the
             // landing's search (`air_enter`), and the cap come after them
             // ([`Board::post_step`]).
-            self.balance.aim(0.0, 1.0 / 30.0);
+            self.smooth.balance.aim(0.0, 1.0 / 30.0);
             self.rider_ollie(-1.0);
             self.leave_rail();
             if self.finish.is_some() {
@@ -5856,12 +5442,12 @@ impl Board {
                 // state 10 (`0x13BFA8`). No rail-off input transition.
             } else if input.jump {
                 // Crouching on it (state 2), the crouch goes on in the air.
-                self.crouch_air = true;
+                self.states.crouch_air = true;
                 ev.crouching = true;
             } else {
                 // The grind state's next step takes the rider off the rail
                 // (`Tricks::state_input`).
-                self.rail_off = Some((g.stance, None));
+                self.rails.off = Some((g.stance, None));
                 ev.launched = true;
             }
             return ev;
@@ -5871,14 +5457,14 @@ impl Board {
             return ev;
         }
         self.rail = Some(g);
-        if self.caught_now || std::mem::take(&mut self.rail_handing_over) {
-            self.crouch.step();
-            self.brake.step();
-            if !self.caught_now && input.jump {
+        if self.states.caught_now || std::mem::take(&mut self.states.rail_handing_over) {
+            self.smooth.crouch.step();
+            self.smooth.brake.step();
+            if !self.states.caught_now && input.jump {
                 self.charge += dt;
                 // The grind state's jump (`rider_rail_jump`) enters the
                 // crouch state in this tick's state step, its anim with it.
-                self.crouch_entered = true;
+                self.states.crouch_entered = true;
             }
         } else {
             self.aim_crouch_and_brake(if input.jump { 1.0 } else { 0.0 }, 0.0, false);
@@ -5896,8 +5482,8 @@ impl Board {
     /// The speed held to the cap (`+0x2E4`).
     fn hold_to_cap(&mut self) {
         let speed = self.vel.length();
-        if speed > self.cap {
-            self.vel *= self.cap / speed;
+        if speed > self.boosts.cap {
+            self.vel *= self.boosts.cap / speed;
         }
     }
 
@@ -5907,9 +5493,9 @@ impl Board {
     /// held within 0.1–8, × 0.016666668.
     fn aim_balance(&mut self, stick: f32) {
         use crate::fpu::{fsub, mul};
-        let r = mul(fsub(stick, self.balance.value).abs(), 7.0);
+        let r = mul(fsub(stick, self.smooth.balance.value).abs(), 7.0);
         let r = if 0.1 <= r { if r < 8.0 { r } else { 8.0 } } else { 0.1 };
-        self.balance.aim(stick, mul(r, 0.016_666_668));
+        self.smooth.balance.aim(stick, mul(r, 0.016_666_668));
     }
 
     /// The AI's balance on a rail (`ai_grind`, `0x10AED8`): twice the
@@ -5923,12 +5509,12 @@ impl Board {
     /// Drops off the rail being ground, into the air.
     pub fn leave_rail(&mut self) {
         if let Some(g) = self.rail.take() {
-            self.grind_kept = g.stance;
+            self.rails.grind_kept = g.stance;
             self.grounded = false;
             self.charge = 0.0;
             // Mode 4's leave (`rail_leave`, `0x13C5A0`): the reach starts
             // small and grows over 0.6 s; a landing leaves it alone.
-            self.reach = Smoothed { value: -0.25, target: 1.0, rate: 1.0 / 30.0 };
+            self.smooth.reach = Smoothed { value: -0.25, target: 1.0, rate: 1.0 / 30.0 };
         }
     }
 
@@ -5946,10 +5532,10 @@ impl Board {
             // the body), riding the ground's normal.
             // (The drawn up as the last pose made it, `+0x180`; without a
             // pose, the frame turned by the drawn rotation.)
-            let reference = if air { self.drawn_up.unwrap_or_else(|| crate::crash::Axes::drawn(self.heading, self.up, self.drawn[0], self.drawn[1], self.drawn_share).up) } else { self.normal };
+            let reference = if air { self.posed.drawn_up.unwrap_or_else(|| crate::crash::Axes::drawn(self.heading, self.up, self.air.drawn[0], self.air.drawn[1], self.air.drawn_share).up) } else { self.normal };
             let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (body[k], crate::pose::SPHERES[k].1));
             let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, self.size()));
-            if let Some(c) = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, reference, self.human) {
+            if let Some(c) = world.near_body_contact(&self.contacts.near, &mut self.contacts.body_cache, &spheres, bound, reference, self.human) {
                 // Riding, a wall leaning over is taken square to the ground;
                 // pushed out by 1.1 × the depth, the speed into it replaced
                 // by a bounce of max(5% of it, 27.8 cm/s).
@@ -5993,11 +5579,11 @@ impl Board {
                     if self.crash.is_some() {
                         self.record_tumble_hit();
                     } else {
-                        self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
-                        self.last_wall = n;
+                        self.contacts.wall_count += 1.0 - n.dot(self.contacts.last_wall).max(0.0);
+                        self.contacts.last_wall = n;
                     }
                     if air && !self.grounded {
-                        self.predictor = Predictor::start(self.pos, self.vel);
+                        self.landing.predictor = Predictor::start(self.pos, self.vel);
                         self.sync_prediction();
                     }
                     if -into > ev.wall.unwrap_or(0.0) {
@@ -6051,17 +5637,17 @@ impl Board {
 
     /// `rider_move` (`0x106538`): the root moved by `d`, and with it the
     /// sphere tree (the port's spheres are offsets from it) and the box the
-    /// near set is next gathered in (`+0x400`, `+0x410`, [`Board::bounds`]).
+    /// near set is next gathered in (`+0x400`, `+0x410`, [`Contacts::bounds`]).
     /// Every push of the post-step moves the rider by it: the touchdown,
     /// the air's, the ground's, the rail's and the tumble's body, the
     /// instance push, the rail post and the riders' contact.
     pub(crate) fn rider_move(&mut self, d: Vec3) {
         self.pos = crate::fpu::add3(self.pos, d);
-        if let Some(tree) = &mut self.tree {
+        if let Some(tree) = &mut self.posed.tree {
             tree.iter_mut().for_each(|c| *c = crate::fpu::add3(*c, d));
-            self.tree_at = crate::fpu::add3(self.tree_at, d);
+            self.posed.tree_at = crate::fpu::add3(self.posed.tree_at, d);
         }
-        self.bounds = (self.bounds.0 + d, self.bounds.1 + d);
+        self.contacts.bounds = (self.contacts.bounds.0 + d, self.contacts.bounds.1 + d);
     }
 
     /// The physics mode the post-step's contacts see: the rail's post-step
@@ -6071,7 +5657,7 @@ impl Board {
     pub fn post_mode(&self) -> crate::board::Mode {
         use crate::board::Mode;
         match self.physics_mode() {
-            Mode::Air if self.rail_post.is_some() => Mode::Rail,
+            Mode::Air if self.rails.post.is_some() => Mode::Rail,
             m => m,
         }
     }
@@ -6083,7 +5669,7 @@ impl Board {
     /// cache (`ridertree_query_new` with the human flag, `world_segment_pick`:
     /// the human player's deepest hit, an AI rider's shallowest), no floor
     /// left out (the query's `+0x08` clear). A hit whose normal n meets the
-    /// ground normal g (the rail's up, [`Board::rail_normal`]) at −0.9999 or
+    /// ground normal g (the rail's up, [`Rails::normal`]) at −0.9999 or
     /// more, taken square to g when it points into it (n · g < 0), pushes
     /// the rider out by n × 1.1 × the depth (`rider_move`, then synced; no
     /// object asked its motion). The stuck timer (the step's `+0x30`,
@@ -6105,17 +5691,17 @@ impl Board {
         }
         let spheres: [(Vec3, f32); crate::pose::COLLIDING] = std::array::from_fn(|k| (body[k], crate::pose::SPHERES[k].1));
         let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, self.size()));
-        let c = world.near_body_contact(&self.near, &mut self.body_cache, &spheres, bound, Vec3::ZERO, self.human)?;
-        let g = self.rail_normal;
+        let c = world.near_body_contact(&self.contacts.near, &mut self.contacts.body_cache, &spheres, bound, Vec3::ZERO, self.human)?;
+        let g = self.rails.normal;
         let along = g.dot(c.normal);
         if along < -0.9999 {
             return None;
         }
         let n = if along < 0.0 { (c.normal - g * along).normalize_or(c.normal) } else { c.normal };
         self.rider_move(n * 1.1 * c.depth);
-        let (kept, time) = self.rail_stuck;
+        let (kept, time) = self.rails.stuck;
         let time = if kept.distance(self.pos) > 2.0 { 0.0 } else { time + 0.016_666_668 };
-        self.rail_stuck = (self.pos, time);
+        self.rails.stuck = (self.pos, time);
         if time > 0.5 {
             // The frame's forward: on a rail, along it in every grind
             // stance (`rail_face` turns the frame a quarter from a board
@@ -6131,8 +5717,8 @@ impl Board {
         }
         let b = (into * 0.5).max(27.777_779);
         self.vel += n * (into + b);
-        self.wall_count += 1.0 - n.dot(self.last_wall).max(0.0);
-        self.last_wall = n;
+        self.contacts.wall_count += 1.0 - n.dot(self.contacts.last_wall).max(0.0);
+        self.contacts.last_wall = n;
         Some(Events { wall: Some(b), wall_normal: n, wall_point: c.point, wall_height: self.hit_height(c.point, self.pos), ..Events::default() })
     }
 }
@@ -6294,14 +5880,14 @@ mod tests {
     #[test]
     fn the_riding_state_crouches_on_the_press_or_its_first_step() {
         let mut b = Board::fresh(Vec3::ZERO, Vec3::X);
-        (b.grounded, b.snow_last) = (true, true);
+        (b.grounded, b.states.snow_last) = (true, true);
         let held = Input { jump: true, jump_pressed: Some(false), ..Input::default() };
         assert!(!b.rider_rail_jump(held, false).jump);
         assert!(b.rider_rail_jump(Input { jump_pressed: Some(true), ..held }, false).jump);
         assert!(b.rider_rail_jump(Input { jump_pressed: None, ..held }, false).jump);
-        b.snow_last = false;
+        b.states.snow_last = false;
         assert!(b.rider_rail_jump(held, false).jump);
-        (b.snow_last, b.jump_held) = (true, true);
+        (b.states.snow_last, b.states.jump_held) = (true, true);
         assert!(b.rider_rail_jump(held, false).jump);
     }
 
@@ -6322,7 +5908,7 @@ mod tests {
         // The press ends into the riding state, then the rider presses
         // again: a new entry.
         b.press = 0;
-        b.snow_last = true;
+        b.states.snow_last = true;
         let _ = b.rider_rail_jump(free, false);
         b.press = 2;
         assert!(b.rider_rail_jump(held, false).jump);
@@ -6340,10 +5926,10 @@ mod tests {
         let world = Builder::default().build(2000.0);
         let mut board = Board::spawn(&world, Vec3::ZERO, Vec3::X);
         let plain = board.rail_model_heading();
-        board.grind_kept = 3;
+        board.rails.grind_kept = 3;
         assert!(board.rail_model_heading().dot(plain).abs() < 1e-5);
         assert!(board.rail_model_heading().cross(plain).dot(board.up) < 0.0);
-        board.grind_kept = 0;
+        board.rails.grind_kept = 0;
         assert_eq!(board.rail_model_heading(), plain);
     }
 
@@ -6392,21 +5978,21 @@ mod tests {
         let w = slope(0.0);
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::NEG_X * 1500.0;
-        b.jump_held = true;
-        b.snow_last = true;
-        (b.lean.value, b.lean.target, b.lean.rate) = (0.5, 1.0, 0.1);
+        b.states.jump_held = true;
+        b.states.snow_last = true;
+        (b.smooth.lean.value, b.smooth.lean.target, b.smooth.lean.rate) = (0.5, 1.0, 0.1);
         let input = Input { jump: true, charge_turn: Some(1.0), ..Input::default() };
         let ev = b.step(&input, &w, &Tuning::default(), DT);
-        assert!(ev.crouch_switched && b.turning.is_some());
-        assert_eq!(b.lean.target, -1.0);
-        assert_eq!(b.lean.rate, 0.1);
-        assert!(b.lean.value < -0.5);
-        let mut expected = b.lean;
-        expected.release(b.surface);
+        assert!(ev.crouch_switched && b.anim.turning.is_some());
+        assert_eq!(b.smooth.lean.target, -1.0);
+        assert_eq!(b.smooth.lean.rate, 0.1);
+        assert!(b.smooth.lean.value < -0.5);
+        let mut expected = b.smooth.lean;
+        expected.release(b.ground.surface);
         let ev = b.step(&input, &w, &Tuning::default(), DT);
         assert!(!ev.crouch_switched);
-        assert_eq!(b.lean.target, expected.target);
-        assert_eq!(b.lean.rate, expected.rate);
+        assert_eq!(b.smooth.lean.target, expected.target);
+        assert_eq!(b.smooth.lean.rate, expected.rate);
     }
 
     #[test]
@@ -6414,11 +6000,11 @@ mod tests {
         let w = slope(0.0);
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::NEG_X * 1500.0;
-        b.jump_held = true;
-        b.snow_last = true;
-        b.landing_clip = Some(151);
+        b.states.jump_held = true;
+        b.states.snow_last = true;
+        b.anim.landing_clip = Some(151);
         let ev = b.step(&Input { jump: true, ..Input::default() }, &w, &Tuning::default(), DT);
-        assert!(!ev.crouch_switched && b.turning.is_none() && !b.switch);
+        assert!(!ev.crouch_switched && b.anim.turning.is_none() && !b.switch);
     }
 
     #[test]
@@ -6428,12 +6014,12 @@ mod tests {
         let run = |section, tuck| {
             let w = slope(0.0);
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-            b.section = section;
+            b.ground.section = section;
             b.vel = Vec3::X * 1500.0;
-            b.line_dir = Some(Vec3::NEG_X);
-            b.line_angle = Some(std::f32::consts::PI);
-            b.crouch.value = tuck;
-            b.crouch.target = tuck;
+            b.ai.line_dir = Some(Vec3::NEG_X);
+            b.ai.line_angle = Some(std::f32::consts::PI);
+            b.smooth.crouch.value = tuck;
+            b.smooth.crouch.target = tuck;
             b.step(&Input { tuck, ..Input::default() }, &w, &Tuning::default(), DT);
             b.vel.x
         };
@@ -6446,7 +6032,7 @@ mod tests {
         let w = slope(0.0);
         let mut b = Board::fresh(Vec3::Z * 2000.0, Vec3::X);
         let drawn = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-        b.model_rot = Some(drawn);
+        b.posed.model_rot = Some(drawn);
         b.vel = Vec3::X * 1500.0;
         b.step(&Input::default(), &w, &Tuning::default(), DT);
         assert!(!b.grounded);
@@ -6464,13 +6050,13 @@ mod tests {
         let run = |boost: f32| {
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
             b.vel = Vec3::X * 1500.0;
-            b.line_dir = Some(Vec3::X);
-            b.line_angle = Some(0.0);
-            b.speed_boost = boost;
+            b.ai.line_dir = Some(Vec3::X);
+            b.ai.line_angle = Some(0.0);
+            b.boosts.speed_boost = boost;
             for _ in 0..60 {
                 b.step(&Input::default(), &w, &t, DT);
             }
-            (b.vel.length(), b.speed_boost)
+            (b.vel.length(), b.boosts.speed_boost)
         };
         let ((plain, _), (boosted, left)) = (run(0.0), run(5.0));
         assert!(boosted > plain + 100.0, "{plain} → {boosted}");
@@ -6489,33 +6075,33 @@ mod tests {
                 b.reset_to_path(0);
                 b.reset.as_mut().unwrap().progress = if case == 3 { 1.0 } else { 0.25 };
             }
-            b.wall_count = if case == 2 { 5.0 } else { 0.0 };
-            b.object_count = if case == 3 { 6.0 } else { 0.0 };
+            b.contacts.wall_count = if case == 2 { 5.0 } else { 0.0 };
+            b.contacts.object_count = if case == 3 { 6.0 } else { 0.0 };
             b.time_scale = 0.5;
-            b.lean.value = 0.5;
-            b.lean.target = 1.0;
-            b.lean.rate = 0.025;
-            b.lean.anim = 0.5;
-            b.lean.anim_target = 1.0;
-            b.lean.anim_rate = 0.025;
+            b.smooth.lean.value = 0.5;
+            b.smooth.lean.target = 1.0;
+            b.smooth.lean.rate = 0.025;
+            b.smooth.lean.anim = 0.5;
+            b.smooth.lean.anim_target = 1.0;
+            b.smooth.lean.anim_rate = 0.025;
             let aim = Smoothed { value: 0.5, target: 1.0, rate: 0.025 };
-            b.pitch = aim;
-            b.brake = aim;
-            b.crouch = aim;
-            b.balance = aim;
-            b.grind_lean = aim;
-            b.reach = aim;
-            b.align = aim;
+            b.smooth.pitch = aim;
+            b.smooth.brake = aim;
+            b.smooth.crouch = aim;
+            b.smooth.balance = aim;
+            b.smooth.grind_lean = aim;
+            b.smooth.reach = aim;
+            b.smooth.align = aim;
             let (at, vel, air_time) = (b.pos, b.vel, b.air_time);
             let ev = b.step_physics(&Input { steer: -1.0, jump: true, boost: true, ..Input::default() }, &w, &t, DT * 0.5);
             assert!(b.reset.is_some() && !ev.placing);
             assert_eq!(ev.respawn, case >= 2);
             assert_eq!((b.pos, b.vel, b.air_time), (at, vel, air_time));
-            assert!(!b.air_post && !b.ground_post);
+            assert!(!b.air.post && !b.ground_mode.post);
             let expected = crate::lean::approach(0.5, 1.0, 0.025);
-            assert_eq!((b.lean.value, b.lean.anim), (expected, expected));
-            assert_eq!((b.lean.target, b.lean.anim_target), (1.0, 1.0));
-            for field in [b.pitch, b.brake, b.crouch, b.balance, b.grind_lean, b.reach, b.align] {
+            assert_eq!((b.smooth.lean.value, b.smooth.lean.anim), (expected, expected));
+            assert_eq!((b.smooth.lean.target, b.smooth.lean.anim_target), (1.0, 1.0));
+            for field in [b.smooth.pitch, b.smooth.brake, b.smooth.crouch, b.smooth.balance, b.smooth.grind_lean, b.smooth.reach, b.smooth.align] {
                 assert_eq!(field.value, expected);
                 assert_eq!((field.target, field.rate), (1.0, 0.025));
             }
@@ -6528,23 +6114,23 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::Z * 1000.0, Vec3::X);
         b.reset_to_path(0);
         b.reset.as_mut().unwrap().progress = 0.5;
-        b.lean.value = 0.5;
-        b.lean.target = 1.0;
-        b.lean.rate = 0.025;
-        b.crouch = Smoothed { value: 0.5, target: 1.0, rate: 0.025 };
-        let old = (b.lean, b.crouch);
+        b.smooth.lean.value = 0.5;
+        b.smooth.lean.target = 1.0;
+        b.smooth.lean.rate = 0.025;
+        b.smooth.crouch = Smoothed { value: 0.5, target: 1.0, rate: 0.025 };
+        let old = (b.smooth.lean, b.smooth.crouch);
         let ev = b.step_physics(&Input::default(), &w, &t, DT);
         assert!(ev.placing);
-        assert_eq!((b.lean, b.crouch), old);
+        assert_eq!((b.smooth.lean, b.smooth.crouch), old);
         b.place_on_path(&w, Vec3::ZERO, Vec3::X);
-        assert_eq!(b.lean, Lean::default());
-        for field in [b.pitch, b.brake, b.crouch, b.balance, b.grind_lean, b.align] {
+        assert_eq!(b.smooth.lean, Lean::default());
+        for field in [b.smooth.pitch, b.smooth.brake, b.smooth.crouch, b.smooth.balance, b.smooth.grind_lean, b.smooth.align] {
             assert_eq!(field, Smoothed::default());
         }
-        assert_eq!(b.reach, Smoothed { value: 1.0, target: 1.0, rate: 0.0 });
+        assert_eq!(b.smooth.reach, Smoothed { value: 1.0, target: 1.0, rate: 0.0 });
         assert!(!b.step_physics(&Input::default(), &w, &t, DT).placing);
-        assert_eq!(b.lean, Lean::default());
-        assert_eq!(b.reach.value, 1.0);
+        assert_eq!(b.smooth.lean, Lean::default());
+        assert_eq!(b.smooth.reach.value, 1.0);
     }
 
     #[test]
@@ -6553,7 +6139,7 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.reset_to_path(0);
         b.reset.as_mut().unwrap().progress = 0.25;
-        b.wall_count = 5.0;
+        b.contacts.wall_count = 5.0;
         let at = b.pos;
         for _ in 0..2 {
             let ev = b.step(&Input::default(), &w, &t, DT);
@@ -6570,11 +6156,11 @@ mod tests {
     fn walls_restart_the_input_reset_handover() {
         let (w, t) = (slope(0.0), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-        b.wall_count = 5.0;
+        b.contacts.wall_count = 5.0;
         b.reset_from_input();
         assert!(b.step(&Input::default(), &w, &t, DT).respawn);
         assert!(b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
-        b.wall_count = 4.5;
+        b.contacts.wall_count = 4.5;
         assert!(!b.step(&Input::default(), &w, &t, DT).respawn);
         assert_eq!(b.reset.unwrap().progress, 0.025);
     }
@@ -6585,7 +6171,7 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.reset_to_path(0);
         b.reset.as_mut().unwrap().progress = 1.0 - 0.025;
-        b.wall_count = 5.0;
+        b.contacts.wall_count = 5.0;
         let (at, vel) = (b.pos, b.vel);
         let ev = b.step(&Input::default(), &w, &t, DT);
         assert!(ev.reset_over && ev.launched && ev.respawn);
@@ -6601,7 +6187,7 @@ mod tests {
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
             b.reset_to_path(0);
             b.reset.as_mut().unwrap().progress = progress;
-            b.object_count = count;
+            b.contacts.object_count = count;
             let (at, vel, air_time) = (b.pos, b.vel, b.air_time);
             let ev = b.step_physics(&Input::default(), &w, &t, DT);
             assert_eq!(ev.respawn, restarted);
@@ -6610,7 +6196,7 @@ mod tests {
                 assert!(b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
                 assert_eq!(b.physics_mode(), crate::board::Mode::Frozen);
                 assert_eq!((b.pos, b.vel, b.air_time), (at, vel, air_time));
-                assert!(!b.ground_post && ev.wall.is_none() && ev.landed.is_none());
+                assert!(!b.ground_mode.post && ev.wall.is_none() && ev.landed.is_none());
             } else if ev.reset_over {
                 assert!(b.reset.is_none());
                 assert_eq!(b.physics_mode(), crate::board::Mode::Air);
@@ -6627,13 +6213,13 @@ mod tests {
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
             b.reset_to_path(0);
             b.reset.as_mut().unwrap().progress = 1.0 - 0.025;
-            b.predictor.status = status;
-            b.predictor.time = 60.0;
+            b.landing.predictor.status = status;
+            b.landing.predictor.time = 60.0;
             let ev = b.step(&Input::default(), &w, &t, DT);
             assert!(ev.reset_over && ev.launched && !ev.respawn);
             assert!(b.reset.is_none());
-            assert_eq!(b.predictor.now, DT);
-            assert!(b.predictor.time_left() < 45.0);
+            assert_eq!(b.landing.predictor.now, DT);
+            assert!(b.landing.predictor.time_left() < 45.0);
         }
     }
 
@@ -6647,32 +6233,32 @@ mod tests {
             b.reset.as_mut().unwrap().progress = 1.0;
             b.time_scale = 0.5;
             b.vel = Vec3::X * 1500.0;
-            b.lean.value = 0.5;
-            b.lean.target = 1.0;
-            b.lean.rate = 0.025;
-            b.crouch = Smoothed { value: 0.5, target: 1.0, rate: 0.025 };
-            b.brake = b.crouch;
-            b.balance = b.crouch;
+            b.smooth.lean.value = 0.5;
+            b.smooth.lean.target = 1.0;
+            b.smooth.lean.rate = 0.025;
+            b.smooth.crouch = Smoothed { value: 0.5, target: 1.0, rate: 0.025 };
+            b.smooth.brake = b.smooth.crouch;
+            b.smooth.balance = b.smooth.crouch;
             let (at, vel) = (b.pos, b.vel);
             let ev = b.step_physics(&input, &w, &t, dt);
             assert!(ev.reset_over && ev.launched && !ev.respawn);
             assert!(!ev.falling && !ev.fall_ended && !ev.jumped && !ev.crouching);
-            assert!(b.reset.is_none() && b.falling && b.air_post);
+            assert!(b.reset.is_none() && b.fall.falling && b.air.post);
             // Half a step left of the flight's, under 0.01 s: the flight
             // as it started (`air_predictor_step`).
             assert_eq!((b.pos, b.vel), (at, vel));
             assert_eq!(b.air_time, dt);
-            assert_eq!(b.predictor.now, dt);
-            assert!(b.predictor.time > 0.0);
-            assert_eq!(b.lean.value, crate::lean::approach(0.5, 1.0, 0.025));
-            assert_eq!(b.crouch.value, b.lean.value);
-            assert_eq!(b.brake.value, b.lean.value);
-            assert_eq!(b.balance.value, b.lean.value);
-            assert_eq!((b.lean.target, b.crouch.target, b.brake.target), (1.0, 1.0, 1.0));
-            assert_eq!(b.fall_lead.unwrap().1, 0.5);
-            assert_eq!(b.boost, 0.0);
+            assert_eq!(b.landing.predictor.now, dt);
+            assert!(b.landing.predictor.time > 0.0);
+            assert_eq!(b.smooth.lean.value, crate::lean::approach(0.5, 1.0, 0.025));
+            assert_eq!(b.smooth.crouch.value, b.smooth.lean.value);
+            assert_eq!(b.smooth.brake.value, b.smooth.lean.value);
+            assert_eq!(b.smooth.balance.value, b.smooth.lean.value);
+            assert_eq!((b.smooth.lean.target, b.smooth.crouch.target, b.smooth.brake.target), (1.0, 1.0, 1.0));
+            assert_eq!(b.fall.lead.unwrap().1, 0.5);
+            assert_eq!(b.boosts.boost, 0.0);
             assert_eq!(b.ground_time, 0.0);
-            (b.pos, b.vel, b.heading, b.up, b.normal, b.predictor, b.lean.value, b.crouch.value, b.brake.value)
+            (b.pos, b.vel, b.heading, b.up, b.normal, b.landing.predictor, b.smooth.lean.value, b.smooth.crouch.value, b.smooth.brake.value)
         };
         assert_eq!(run(Input::default()), run(Input { steer: 1.0, tuck: 1.0, jump: true, boost: true, plant: true, ..Input::default() }));
     }
@@ -6684,9 +6270,9 @@ mod tests {
         b.reset_to_path(0);
         b.reset.as_mut().unwrap().progress = 1.0;
         let mut ev = b.step_physics(&Input::default(), &w, &t, DT);
-        assert!(ev.reset_over && b.air_post && !b.grounded);
+        assert!(ev.reset_over && b.air.post && !b.grounded);
         b.air_post_step(&w, &t, DT, &mut ev);
-        assert!(b.grounded && !b.air_post && ev.landed.is_some());
+        assert!(b.grounded && !b.air.post && ev.landed.is_some());
         assert_eq!(b.air_time, 0.0);
     }
 
@@ -6697,14 +6283,14 @@ mod tests {
             let mut b = Board::spawn(&w, Vec3::Z * 1000.0, Vec3::X);
             b.grounded = grounded;
             b.vel = Vec3::X * 1500.0;
-            b.wall_count = 5.0;
+            b.contacts.wall_count = 5.0;
             let (at, vel, air_time) = (b.pos, b.vel, b.air_time);
             let ev = b.step(&Input::default(), &w, &t, DT);
             assert!(ev.respawn && b.reset.is_some_and(|r| r.kind == 2 && r.progress == 0.0));
             assert_eq!(b.physics_mode(), crate::board::Mode::Frozen);
             assert_eq!((b.pos, b.vel, b.air_time), (at, vel, air_time));
-            assert!(!b.ground_post && ev.wall.is_none() && ev.landed.is_none());
-            b.wall_count = 0.0;
+            assert!(!b.ground_mode.post && ev.wall.is_none() && ev.landed.is_none());
+            b.contacts.wall_count = 0.0;
             b.step(&Input::default(), &w, &t, DT);
             assert_eq!(b.reset.unwrap().progress, 0.025);
         }
@@ -6715,7 +6301,7 @@ mod tests {
         let (w, t) = (slope(0.0), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.finish = Some(Finish { phase: 0, braking: false, turning: None, standing: 0.0, rate: 1.0 });
-        b.wall_count = 5.0;
+        b.contacts.wall_count = 5.0;
         b.step(&Input::default(), &w, &t, DT);
         assert!(b.reset.is_some() && b.finish.is_none());
         assert_eq!(b.physics_mode(), crate::board::Mode::Frozen);
@@ -6726,8 +6312,8 @@ mod tests {
         let (w, t) = (slope(0.0), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1500.0;
-        b.object_count = 6.0;
-        b.jump_held = true;
+        b.contacts.object_count = 6.0;
+        b.states.jump_held = true;
         b.charge = 0.5;
         let at = b.pos;
         let ev = b.step(&Input::default(), &w, &t, DT);
@@ -6741,7 +6327,7 @@ mod tests {
         let (w, t) = (slope(0.0), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1500.0;
-        b.object_count = 6.0;
+        b.contacts.object_count = 6.0;
         let at = b.pos;
         b.step(&Input::default(), &w, &t, DT);
         assert!(b.reset.is_none() && b.pos.x > at.x);
@@ -6811,15 +6397,15 @@ mod tests {
         }
         // Falling, the first flight step and search already ran on the
         // completion tick; the landing is found within a few ticks.
-        assert!(b.reset.is_none() && b.falling && !b.grounded);
-        assert_eq!(b.predictor.now, DT);
-        let mut found = b.landing.map(|at| (0, at));
+        assert!(b.reset.is_none() && b.fall.falling && !b.grounded);
+        assert_eq!(b.landing.predictor.now, DT);
+        let mut found = b.landing.at.map(|at| (0, at));
         for tick in 1..=15 {
             if found.is_some() {
                 break;
             }
             b.step(&Input::default(), &w, &t, DT);
-            if let Some(at) = b.landing {
+            if let Some(at) = b.landing.at {
                 found = Some((tick, at));
                 break;
             }
@@ -6839,24 +6425,24 @@ mod tests {
             b.pos = Vec3::Z * 1000.0;
             b.grounded = false;
             b.vel = Vec3::X * 1500.0;
-            b.crouch_air = crouching;
-            b.falling = !crouching;
-            b.fall_wait = if crouching { 0 } else { 2 };
+            b.states.crouch_air = crouching;
+            b.fall.falling = !crouching;
+            b.fall.wait = if crouching { 0 } else { 2 };
             b.finished = true;
-            (b.lean.target, b.lean.rate) = (0.5, 0.1);
-            b.crouch.aim(1.0, 0.1);
+            (b.smooth.lean.target, b.smooth.lean.rate) = (0.5, 0.1);
+            b.smooth.crouch.aim(1.0, 0.1);
             let ev = b.step(&Input { jump: true, ..Input::default() }, &w, &t, DT);
             assert!(ev.finishing && !ev.jumped && !ev.falling && !ev.crouching);
             assert_eq!(b.physics_mode(), crate::board::Mode::Air);
-            assert!(!b.falling && !b.crouch_air);
-            assert_eq!((b.lean.target, b.lean.rate), (0.5, 0.1));
-            assert_eq!(b.crouch.target, 1.0);
+            assert!(!b.fall.falling && !b.states.crouch_air);
+            assert_eq!((b.smooth.lean.target, b.smooth.lean.rate), (0.5, 0.1));
+            assert_eq!(b.smooth.crouch.target, 1.0);
             // Phase 0 in mode 1 sets only the animation lean aim.
-            let previous = b.lean.value;
+            let previous = b.smooth.lean.value;
             b.step(&Input::default(), &w, &t, DT);
-            assert_eq!(b.lean.target, 0.5);
-            assert_eq!(b.crouch.target, 1.0);
-            assert_eq!(b.lean.anim_target, previous);
+            assert_eq!(b.smooth.lean.target, 0.5);
+            assert_eq!(b.smooth.crouch.target, 1.0);
+            assert_eq!(b.smooth.lean.anim_target, previous);
             let mut landed = false;
             for _ in 0..120 {
                 let ev = b.step(&Input::default(), &w, &t, DT);
@@ -6878,16 +6464,16 @@ mod tests {
         b.pos = Vec3::Z * 1000.0;
         b.grounded = false;
         b.finish = Some(Finish { phase: 1, braking: false, turning: None, standing: 0.0, rate: 1.0 });
-        b.lean.value = 0.5;
-        b.lean.anim = 0.0;
-        b.crouch.value = 1.0;
-        let mut expected = b.lean;
-        expected.release(b.surface);
+        b.smooth.lean.value = 0.5;
+        b.smooth.lean.anim = 0.0;
+        b.smooth.crouch.value = 1.0;
+        let mut expected = b.smooth.lean;
+        expected.release(b.ground.surface);
         (expected.anim_target, expected.anim_rate) = (0.5, 1.0 / 30.0);
         expected.coast();
         b.step(&Input::default(), &w, &t, DT);
-        assert_eq!(b.lean, expected);
-        assert_eq!(b.crouch.target, 0.0);
+        assert_eq!(b.smooth.lean, expected);
+        assert_eq!(b.smooth.crouch.target, 0.0);
     }
 
     #[test]
@@ -6895,7 +6481,7 @@ mod tests {
         let (w, t) = (slope(0.0), Tuning::default());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.vel = Vec3::X * 1500.0;
-        b.turning = Some(0.1);
+        b.anim.turning = Some(0.1);
         b.finished = true;
         assert!(b.step(&Input::default(), &w, &t, DT).finishing);
         assert!(b.finish.is_some_and(|f| f.turning == Some(0.1) && !f.braking));
@@ -6910,23 +6496,23 @@ mod tests {
             let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
             b.vel = Vec3::X * 1500.0;
             b.finished = true;
-            b.jump_held = held;
+            b.states.jump_held = held;
             b.charge = 0.5;
-            b.lean.target = 0.5;
-            b.lean.rate = 0.1;
-            b.crouch.aim(1.0, 0.1);
-            b.brake.aim(0.0, 0.1);
+            b.smooth.lean.target = 0.5;
+            b.smooth.lean.rate = 0.1;
+            b.smooth.crouch.aim(1.0, 0.1);
+            b.smooth.brake.aim(0.0, 0.1);
             let ev = b.step(&Input { jump: true, steer: -1.0, ..Input::default() }, &w, &t, DT);
             assert!(ev.finishing && !ev.jumped && b.grounded);
-            assert_eq!((b.lean.target, b.lean.rate), (0.5, 0.1));
-            assert_eq!(b.crouch.target, 1.0);
-            assert_eq!(b.brake.target, 0.0);
+            assert_eq!((b.smooth.lean.target, b.smooth.lean.rate), (0.5, 0.1));
+            assert_eq!(b.smooth.crouch.target, 1.0);
+            assert_eq!(b.smooth.brake.target, 0.0);
             assert_eq!(b.charge, 0.5);
-            assert_eq!(b.lean.value, 0.1);
+            assert_eq!(b.smooth.lean.value, 0.1);
             let ev = b.step(&Input::default(), &w, &t, DT);
             assert!(!ev.finishing && !ev.jumped && b.grounded);
-            assert_eq!(b.crouch.target, 0.0);
-            assert_eq!(b.lean.target, 0.1);
+            assert_eq!(b.smooth.crouch.target, 0.0);
+            assert_eq!(b.smooth.lean.target, 0.1);
         }
     }
 
@@ -6955,7 +6541,7 @@ mod tests {
         for _ in 0..60 {
             b.step(&Input::default(), &w, &t, DT);
         }
-        assert!(b.brake.value == 0.0 && b.speed() < 1.0, "{} {}", b.brake.value, b.speed());
+        assert!(b.smooth.brake.value == 0.0 && b.speed() < 1.0, "{} {}", b.smooth.brake.value, b.speed());
     }
 
     #[test]
@@ -7018,12 +6604,12 @@ mod tests {
         let (mut found_at, mut turned_at) = (None, None);
         for i in 0..120 {
             // What `Board::step` keeps before the physics, which the check reads.
-            b.before_physics = (b.heading, b.normal, b.vel, b.predicted);
+            b.states.before_physics = (b.heading, b.normal, b.vel, b.landing.predicted);
             b.ride_step(&Input::default(), &w, &t, DT);
             if b.grounded {
                 break;
             }
-            if b.predicted.is_some() && found_at.is_none() {
+            if b.landing.predicted.is_some() && found_at.is_none() {
                 found_at = Some(i);
             }
             if b.wall_turn_check() {
@@ -7087,20 +6673,20 @@ mod tests {
         // In a course's section (a fresh board has the constructor's 49,
         // past 16, until phase 9 sets it).
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-        b.section = 0;
+        b.ground.section = 0;
         b.vel = Vec3::X * 500.0;
-        b.line_dir = Some(Vec3::X);
-        b.line_angle = Some(0.0);
+        b.ai.line_dir = Some(Vec3::X);
+        b.ai.line_angle = Some(0.0);
         b.step(&Input::default(), &w, &t, DT);
         let gain = (b.speed() - 500.0) / DT;
         let push = surface::surface(0).push_gain * (surface::surface(0).push_speed / KMH - 500.0);
         assert!(gain > 0.8 * push && gain < 1.1 * push, "{gain} vs {push}");
         // Heading 90° off the line: no push, only friction.
         let mut c = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-        c.section = 0;
+        c.ground.section = 0;
         c.vel = Vec3::X * 500.0;
-        c.line_dir = Some(Vec3::Y);
-        c.line_angle = Some(std::f32::consts::FRAC_PI_2);
+        c.ai.line_dir = Some(Vec3::Y);
+        c.ai.line_angle = Some(std::f32::consts::FRAC_PI_2);
         c.step(&Input::default(), &w, &t, DT);
         assert!((c.speed() - 500.0) / DT < 0.05 * push, "{}", c.speed());
     }
@@ -7147,7 +6733,7 @@ mod tests {
         // Landing fast (the cap is the air's), the cap falls 3% of the gap a step.
         // Along the slope: the frame's forward trails the ground with its up.
         b.vel = flatten(b.heading, b.normal).unwrap() * 3000.0;
-        b.cap = t.speed_cap;
+        b.boosts.cap = t.speed_cap;
         for _ in 0..30 {
             b.step(&Input::default(), &w, &t, DT);
         }
@@ -7179,7 +6765,7 @@ mod tests {
         b.teleport(&w, Vec3::new(500.0, 0.0, 0.0), Vec3::X);
         // Left and entered on the same step: 0.7 of the speed kept.
         assert!((b.speed() - 700.0).abs() < 0.1, "{}", b.speed());
-        assert_eq!((b.left_ground, b.touched, b.ticks), (100, 100, 100));
+        assert_eq!((b.ground_mode.left_ground, b.ground_mode.touched, b.ticks), (100, 100, 100));
     }
 
     #[test]
@@ -7194,7 +6780,7 @@ mod tests {
         }
         // The first jump of the run pays too (`ground_new` leaves `+0x14` 0).
         assert!(b.step(&release, &w, &t, DT).jumped);
-        let left = b.left_ground;
+        let left = b.ground_mode.left_ground;
         assert_eq!(left, b.ticks - 1);
         let mut ev = Events::default();
         while ev.landed.is_none() {
@@ -7207,7 +6793,7 @@ mod tests {
         b.touchdown_enter();
         let kept = speed * ground_return_factor(away);
         assert!((b.speed() - kept).abs() < 1e-3 && kept < speed * 0.86, "{} from {speed}", b.speed());
-        assert_eq!(b.touched, b.ticks - 1);
+        assert_eq!(b.ground_mode.touched, b.ticks - 1);
         // Once a step.
         b.touchdown_enter();
         assert!((b.speed() - kept).abs() < 1e-3);
@@ -7255,7 +6841,7 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         b.ground_time = 5.0;
         b.vel = b.heading * 1500.0;
-        b.crouch.value = 1.0;
+        b.smooth.crouch.value = 1.0;
         assert!((b.ollie_kick_at(1.0, 1500.0) - 708.41425).abs() < 0.01);
         assert!((b.ollie_kick_at(1.0, 500.0) - (500.0 * 0.35714668 + 361.20312)).abs() < 0.01);
         assert_eq!(ollie_keep(0.3), 0.69398826);
@@ -7283,7 +6869,7 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::new(-3000.0, 0.0, 0.0), Vec3::X);
         b.vel = Vec3::X * 1500.0;
         let (mut launched_at, mut landed, mut fall_ticks, mut fall_ended) = (None, false, 0, false);
-        b.crouch.value = 0.6;
+        b.smooth.crouch.value = 0.6;
         for _ in 0..600 {
             // Crouched up the ramp, the stick let go at the lip (held, it
             // would lead the crouch through the fall, `state_fall`).
@@ -7320,7 +6906,7 @@ mod tests {
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         (b.vel, b.press) = (Vec3::X * 1000.0, 1);
         let launched = (0..120).find(|_| b.step(&Input::default(), &w, &t, DT).launched);
-        assert!(launched.is_some() && !b.grounded && !b.falling, "{launched:?}");
+        assert!(launched.is_some() && !b.grounded && !b.fall.falling, "{launched:?}");
     }
 
     #[test]
@@ -7349,7 +6935,7 @@ mod tests {
         let t = Tuning::default();
         let w = slope(30.0);
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
-        b.boost = boost_strength(1.0);
+        b.boosts.boost = boost_strength(1.0);
         let boost = Input { boost: true, ..Input::default() };
         for _ in 0..60 * 10 {
             b.step(&boost, &w, &t, DT);
@@ -7357,7 +6943,7 @@ mod tests {
         let lifted = surface::cap_target(surface::surface(0), 0.0, 3, Stats::default().speed());
         assert!((lifted - 2763.0).abs() < 1.0, "{lifted}");
         assert!((0.0..10.0).contains(&(b.speed() - lifted)), "boosting: {}", b.speed());
-        b.boost = 0.0;
+        b.boosts.boost = 0.0;
         for _ in 0..60 * 3 {
             b.step(&Input::default(), &w, &t, DT);
         }
@@ -7443,7 +7029,7 @@ mod tests {
         b.vel = Vec3::X * 1000.0;
         let ev = b.step(&Input { jump: true, steer: 1.0, ..Input::default() }, &w, &Tuning::default(), DT);
         assert!(ev.finishing && !ev.jumped && !ev.launched);
-        assert!(b.finish.is_some() && !b.grounded && !b.falling && !b.crouch_air);
+        assert!(b.finish.is_some() && !b.grounded && !b.fall.falling && !b.states.crouch_air);
         assert_eq!(b.press, 0);
     }
 
@@ -7454,14 +7040,14 @@ mod tests {
             let (mut b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
             b.vel = b.rail.unwrap().dir * 1000.0;
             b.press = press;
-            b.jump_held = press == 0;
+            b.states.jump_held = press == 0;
             b.finished = true;
-            b.balance.aim(0.5, 0.1);
-            b.crouch.aim(1.0, 0.1);
-            b.grind_lean.aim(0.5, 0.1);
+            b.smooth.balance.aim(0.5, 0.1);
+            b.smooth.crouch.aim(1.0, 0.1);
+            b.smooth.grind_lean.aim(0.5, 0.1);
             let ev = b.step(&Input::default(), &w, &t, DT);
             assert!(ev.finishing && !ev.jumped && b.rail.is_some());
-            assert_eq!((b.balance.target, b.crouch.target, b.grind_lean.target), (0.5, 1.0, 0.5));
+            assert_eq!((b.smooth.balance.target, b.smooth.crouch.target, b.smooth.grind_lean.target), (0.5, 1.0, 0.5));
             let mut tricks = crate::trick::Tricks::default();
             tricks.rail = Some(crate::trick::RailPiece::default());
             tricks.finish();
@@ -7470,14 +7056,14 @@ mod tests {
             assert_eq!(tricks.score, 0);
             let ev = b.step(&Input { jump: true, steer: -1.0, ..Input::default() }, &w, &t, DT);
             assert!(!ev.jumped && b.rail.is_some());
-            assert_eq!((b.balance.target, b.crouch.target, b.grind_lean.target), (0.5, 1.0, 0.5));
+            assert_eq!((b.smooth.balance.target, b.smooth.crouch.target, b.smooth.grind_lean.target), (0.5, 1.0, 0.5));
             assert!(b.finish.is_some_and(|f| f.phase == 0 && !f.braking));
             b.pos.x = 3000.0;
             b.step(&Input::default(), &w, &t, DT);
             assert!(b.rail.is_none() && b.finish.is_some() && !b.grounded);
-            assert!(b.rail_off.is_none() && !b.crouch_air && !b.falling);
+            assert!(b.rails.off.is_none() && !b.states.crouch_air && !b.fall.falling);
             b.step(&Input::default(), &w, &t, DT);
-            assert!(b.finish.is_some() && !b.crouch_air && !b.falling);
+            assert!(b.finish.is_some() && !b.states.crouch_air && !b.fall.falling);
         }
     }
 
@@ -7518,7 +7104,7 @@ mod tests {
         assert!(b.rail.is_some());
         // Last on the snow long before (a rail's catch isn't a touchdown,
         // so the ollie's keep counts from the snow).
-        b.touched = b.ticks - 100;
+        b.ground_mode.touched = b.ticks - 100;
         b.step(&Input { jump: true, ..Input::default() }, &w, &t, DT);
         let ev = b.step(&Input::default(), &w, &t, DT);
         assert!(ev.jumped && b.rail.is_none() && b.vel.z > 300.0, "{ev:?} {:?}", b.vel);
@@ -7551,24 +7137,24 @@ mod tests {
         assert_eq!(crate::fpu::mul(25.0, crate::anim::FRAME_TIME), CATCH_TIME);
         let w = railed(0.0);
         let (mut b, _) = drop_on(&w, Vec3::new(1000.0, 0.0, -200.0));
-        assert!(b.rail.is_some() && b.catch_anim == Some((0.0, 1.0)), "{:?}", b.catch_anim);
+        assert!(b.rail.is_some() && b.anim.catch_anim == Some((0.0, 1.0)), "{:?}", b.anim.catch_anim);
         // At 1, summed as the EE sums 1/60: it plays out on its 51st step.
         let mut steps = 0;
-        while b.catch_anim.is_some() {
+        while b.anim.catch_anim.is_some() {
             b.catch_advance(DT, false);
             steps += 1;
         }
         assert_eq!(steps, 51);
         // Started at a spin's rate, it plays faster; a spin taking layer 2
         // ends it at once.
-        b.catch_anim = Some((0.0, 1.5));
+        b.anim.catch_anim = Some((0.0, 1.5));
         for _ in 0..34 {
             b.catch_advance(DT, false);
         }
-        assert!(b.catch_anim.is_none());
-        b.catch_anim = Some((0.0, 1.0));
+        assert!(b.anim.catch_anim.is_none());
+        b.anim.catch_anim = Some((0.0, 1.0));
         b.catch_advance(DT, true);
-        assert!(b.catch_anim.is_none());
+        assert!(b.anim.catch_anim.is_none());
     }
 
     #[test]
@@ -7631,15 +7217,15 @@ mod tests {
         let mut rand = crate::rand::Rand::default();
         board.lost_board = Some(LostBoard { pos: Vec3::new(0.0, 0.0, 10.0), rot: Quat::IDENTITY, vel: Vec3::new(0.0, 0.0, -600.0), spin: Vec3::ZERO });
         board.lost_board_collide(&w, &mut rand);
-        let push = board.pushes.last().copied();
+        let push = board.outbox.pushes.last().copied();
         assert!(matches!(push, Some(ObjectPush { on: Pushed::Part(s), .. }) if s == source), "{push:?}");
         let force = push.unwrap().force;
         assert!((force - Vec3::new(0.0, 0.0, -2700.0)).length() < 0.1, "{force}");
-        board.pushes.clear();
+        board.outbox.pushes.clear();
         board.lost_board = Some(LostBoard { pos: Vec3::new(0.0, 0.0, 10.0), rot: Quat::IDENTITY, vel: Vec3::new(100.0, 0.0, -100.0), spin: Vec3::ZERO });
         board.lost_board_collide(&w, &mut rand);
-        assert_eq!(board.pushes.len(), 1);
-        assert!((board.pushes[0].force - Vec3::new(300.0, 0.0, -300.0)).length() < 0.1, "{:?}", board.pushes[0]);
+        assert_eq!(board.outbox.pushes.len(), 1);
+        assert!((board.outbox.pushes[0].force - Vec3::new(300.0, 0.0, -300.0)).length() < 0.1, "{:?}", board.outbox.pushes[0]);
         assert_eq!(board.lost_board.map(|l| l.vel), Some(Vec3::ZERO));
     }
 
@@ -7654,9 +7240,9 @@ mod tests {
         let mut board = Board::fresh(Vec3::ZERO, Vec3::Y);
         let mut body = [Vec3::new(-30.0, 0.0, 60.0); 10];
         (body[0], body[1], body[2]) = (Vec3::new(0.0, 0.0, 70.0), Vec3::new(-10.0, 0.0, 110.0), bicep);
-        board.tree = Some(body);
-        (board.human, board.rail_normal, board.rail_post) = (true, Vec3::Z, Some(Vec3::Y));
-        board.rail_stuck = (Vec3::new(0.0, 500.0, 0.0), 0.0);
+        board.posed.tree = Some(body);
+        (board.human, board.rails.normal, board.rails.post) = (true, Vec3::Z, Some(Vec3::Y));
+        board.rails.stuck = (Vec3::new(0.0, 500.0, 0.0), 0.0);
         (w, board)
     }
 
@@ -7673,15 +7259,15 @@ mod tests {
         assert!((board.vel - Vec3::new(-150.0, 50.0, 0.0)).length() < 1e-2, "{}", board.vel);
         assert!((hit.wall.unwrap() - 150.0).abs() < 1e-3 && hit.wall_normal == Vec3::NEG_X, "{hit:?}");
         assert!((hit.wall_point.x - 20.0).abs() < 1e-3);
-        assert_eq!((board.wall_count, board.last_wall), (1.0, Vec3::NEG_X));
+        assert_eq!((board.contacts.wall_count, board.contacts.last_wall), (1.0, Vec3::NEG_X));
         // The box the near set is gathered in moves with the root.
         let (w, mut board) = rail_wall(Vec3::new(-30.0, 0.0, 90.0));
         board.mark_bounds();
-        let lo = board.bounds.0;
+        let lo = board.contacts.bounds.0;
         board.vel = Vec3::new(-300.0, 0.0, 0.0);
         assert!(board.rail_body_collide(&w).is_none());
         assert!((board.pos.x + 5.5).abs() < 1e-3 && board.vel == Vec3::new(-300.0, 0.0, 0.0));
-        assert!((board.bounds.0 - (lo + Vec3::new(-5.5, 0.0, 0.0))).length() < 1e-3);
+        assert!((board.contacts.bounds.0 - (lo + Vec3::new(-5.5, 0.0, 0.0))).length() < 1e-3);
         // Barely moving, the bounce's least, 27.8 cm/s.
         let (w, mut board) = rail_wall(Vec3::new(-30.0, 0.0, 90.0));
         board.vel = Vec3::new(10.0, 0.0, 0.0);
@@ -7697,25 +7283,25 @@ mod tests {
     #[test]
     fn the_rail_body_meets_walls_with_its_spine_and_head() {
         let (w, mut board) = rail_wall(Vec3::new(10.0, 0.0, 90.0));
-        board.tree.as_mut().unwrap()[0].x = -10.0;
+        board.posed.tree.as_mut().unwrap()[0].x = -10.0;
         board.vel = Vec3::X * 300.0;
         assert!(board.rail_body_collide(&w).is_none());
         assert_eq!((board.pos, board.vel), (Vec3::ZERO, Vec3::X * 300.0));
         let (w, mut board) = rail_wall(Vec3::ZERO);
-        board.rail_normal = Vec3::X;
+        board.rails.normal = Vec3::X;
         assert!(board.rail_body_collide(&w).is_none());
         assert_eq!(board.pos, Vec3::ZERO);
         let (w, mut board) = rail_wall(Vec3::ZERO);
         board.reset = Some(Reset { kind: 2, progress: 0.0 });
         assert!(board.rail_body_collide(&w).is_none());
         let (w, mut board) = rail_wall(Vec3::ZERO);
-        board.tree = None;
+        board.posed.tree = None;
         assert!(board.rail_body_collide(&w).is_none());
         // The ground's normal leaning toward +x: the wall's −x normal is
         // flattened against it.
         let (w, mut board) = rail_wall(Vec3::ZERO);
         let g = Vec3::new(0.5, 0.0, 1.0).normalize();
-        board.rail_normal = g;
+        board.rails.normal = g;
         board.vel = Vec3::X * 300.0;
         let hit = board.rail_body_collide(&w).unwrap();
         let n = (Vec3::NEG_X - g * g.dot(Vec3::NEG_X)).normalize();
@@ -7736,7 +7322,7 @@ mod tests {
                 (board.pos, board.vel) = (Vec3::ZERO, Vec3::new(30.0, 0.0, 0.0));
                 board.rail_body_collide(&w);
             }
-            (board.vel, board.rail_stuck)
+            (board.vel, board.rails.stuck)
         };
         // The first hit, far from the kept root, starts the time at 0.
         let (vel, stuck) = run(Vec3::Y, 1);
@@ -7758,9 +7344,9 @@ mod tests {
     #[test]
     fn leaving_a_rail_starts_the_search_before_the_cap() {
         let mut board = Board::fresh(Vec3::ZERO, Vec3::X);
-        (board.rail_post, board.cap, board.vel) = (Some(Vec3::X), 1000.0, Vec3::new(1200.0, 0.0, 0.0));
+        (board.rails.post, board.boosts.cap, board.vel) = (Some(Vec3::X), 1000.0, Vec3::new(1200.0, 0.0, 0.0));
         board.post_step();
-        assert_eq!(board.predictor.vel, Vec3::new(1200.0, 0.0, 0.0));
+        assert_eq!(board.landing.predictor.vel, Vec3::new(1200.0, 0.0, 0.0));
         assert_eq!(board.vel, Vec3::new(1000.0, 0.0, 0.0));
         assert_eq!(board.post_mode(), crate::board::Mode::Rail);
     }

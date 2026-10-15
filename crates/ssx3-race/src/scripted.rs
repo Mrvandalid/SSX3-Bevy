@@ -843,7 +843,7 @@ impl Scripts {
     pub fn push_objects<'a>(&mut self, world: &CollisionWorld, boards: impl IntoIterator<Item = &'a mut ssx3_rider::board::Board>) {
         use ssx3_rider::object::Pushed;
         for b in boards {
-            for push in std::mem::take(&mut b.pushes) {
+            for push in std::mem::take(&mut b.outbox.pushes) {
                 let (instance, object) = match push.on {
                     Pushed::Rail(k) => match world.rails.owner(k) {
                         Some(owner) => owner,
@@ -862,14 +862,14 @@ impl Scripts {
     /// (native 7, `boost_tick` `0x341098`, each in its place in group 1's
     /// list: [`Runtime::tick_boost`]): each rider's velocity, the
     /// instances its last instance contact hit (its interface's `+0x1C`,
-    /// `Rider+0x5B8`, [`ssx3_rider::board::Board::hit_instances`]) and whether a
+    /// `Rider+0x5B8`, [`ssx3_rider::board::Contacts::hit_instances`]) and whether a
     /// person rides it. The pushes are given back to the boards by
     /// [`Scripts::apply_effects`], before the riders' next step as the
     /// game's group 1 tick gives them.
     ///
     /// [`Runtime::tick_boost`]: ssx3_script::world::Runtime::tick_boost
     pub fn apply_boosts<'a>(&mut self, _world: &CollisionWorld, boards: impl Iterator<Item = &'a mut ssx3_rider::board::Board>) {
-        self.boost_riders = boards.map(|b| BoostRider { vel: b.vel, hits: b.hit_instances.clone(), human: b.human, pushed: false }).collect();
+        self.boost_riders = boards.map(|b| BoostRider { vel: b.vel, hits: b.contacts.hit_instances.clone(), human: b.human, pushed: false }).collect();
     }
 
     /// The velocities the Boosts pushed in the scripts' last tick, given
@@ -910,8 +910,8 @@ impl Scripts {
         for (k, e) in self.take_effects() {
             let Some(r) = race.racers.get_mut(k) else { continue };
             match e {
-                RiderEffect::SpeedBoost(t) => r.board.speed_boost += t,
-                RiderEffect::TrickBoost(t) => r.board.trick_boost += t,
+                RiderEffect::SpeedBoost(t) => r.board.boosts.speed_boost += t,
+                RiderEffect::TrickBoost(t) => r.board.boosts.trick_boost += t,
                 RiderEffect::Reset => race.script_reset(k),
                 RiderEffect::Teleport(m) => race.teleport(k, m),
                 RiderEffect::Respawn(m) => race.respawn_at(k, m),

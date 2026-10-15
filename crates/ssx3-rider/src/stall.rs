@@ -29,13 +29,13 @@ pub struct Target {
 /// anim. The arc takes half of 1,388.9 / max(speed, 277.8), held to
 /// 0.5–1.5 s.
 pub fn find(world: &CollisionWorld, board: &Board, grabbing: bool) -> Option<Target> {
-    if !board.grounded && (board.vel.z < -555.555_54 || board.drawn[1].cos() < 0.0 || grabbing) {
+    if !board.grounded && (board.vel.z < -555.555_54 || board.air.drawn[1].cos() < 0.0 || grabbing) {
         return None;
     }
     let speed = board.vel.length();
     let dir = if speed > 27.777_779 { board.vel / speed } else { board.heading };
     let probe = board.pos + dir * 300.0;
-    let hit = world.stalls.nearest(probe, 300.0, Some(&board.near))?;
+    let hit = world.stalls.nearest(probe, 300.0, Some(&board.contacts.near))?;
     let tangent = hit.tangent;
     if tangent.z.abs() > 0.9 || hit.point.distance(probe) > 300.0 || board.vel.dot(hit.point - board.pos) < 0.0 {
         return None;
@@ -167,7 +167,7 @@ impl Stall {
             arc_time: 0.0,
             axis,
             turn: angle / target.time,
-            toward: (target.point - board.body.map_or(board.pos, |b| board.pos + b[1])).normalize_or_zero(),
+            toward: (target.point - board.posed.body.map_or(board.pos, |b| board.pos + b[1])).normalize_or_zero(),
             off: false,
             tangent: target.tangent,
             along: board.vel.dot(target.tangent.normalize_or(Vec3::X)),
@@ -324,7 +324,7 @@ impl Stall {
                     board.grounded = false;
                     board.air_time = 0.0;
                     board.predict_ahead(world, t, 8);
-                    board.from_arc = true;
+                    board.air.from_arc = true;
                 }
                 // Past the anim's marker 1 (as the last anim update left it),
                 // the state's own rail catch (`rider_catch_rail`), before
@@ -342,7 +342,7 @@ impl Stall {
                 if !passed {
                     // Before marker 1 in the air, the anim's rate meets the
                     // landing (0.5–2).
-                    if let Some(at) = board.landing.filter(|_| !board.grounded)
+                    if let Some(at) = board.landing.at.filter(|_| !board.grounded)
                         && at > board.air_time
                     {
                         self.rate = ((length(frames) - self.anim_time) / (at - board.air_time)).clamp(0.5, 2.0);
@@ -350,7 +350,7 @@ impl Stall {
                 } else if board.rail.is_some() || board.grounded {
                     // On a rail, or on the snow: riding (the soft landing).
                     if board.grounded && board.rail.is_none() {
-                        (board.landing_id, board.landing_clip, board.landing_anim) = (Some(0x3D), Some(151), None);
+                        (board.anim.landing_id, board.anim.landing_clip, board.anim.landing_anim) = (Some(0x3D), Some(151), None);
                     }
                     return (ev, event, false);
                 }
@@ -359,7 +359,7 @@ impl Stall {
                     // Played out: in the air the fall (state 4), on the
                     // snow riding.
                     if board.grounded && board.rail.is_none() {
-                        (board.landing_id, board.landing_clip, board.landing_anim) = (Some(0x3D), Some(151), None);
+                        (board.anim.landing_id, board.anim.landing_clip, board.anim.landing_anim) = (Some(0x3D), Some(151), None);
                     } else if !board.grounded && board.rail.is_none() {
                         board.enter_fall();
                     }
@@ -452,28 +452,28 @@ mod tests {
     fn entry_and_held_plant_keep_smoothing_lean_and_pitch() {
         let (w, t) = (world(), Tuning::default());
         let mut b = rider(&w);
-        b.lean.value = 0.5;
-        b.lean.anim = -0.5;
-        b.lean.target = 1.0;
-        b.lean.anim_target = -1.0;
-        b.pitch = crate::lean::Smoothed { value: 0.5, target: 0.0, rate: 0.050000004 };
+        b.smooth.lean.value = 0.5;
+        b.smooth.lean.anim = -0.5;
+        b.smooth.lean.target = 1.0;
+        b.smooth.lean.anim_target = -1.0;
+        b.smooth.pitch = crate::lean::Smoothed { value: 0.5, target: 0.0, rate: 0.050000004 };
         let held = Input { plant: true, ..Input::default() };
         b.step(&held, &w, &t, 1.0 / 60.0);
         let rate = f32::from_bits(0x3D4CCCCE);
-        assert_eq!((b.lean.target, b.lean.anim_target), (0.0, 0.0));
-        assert_eq!((b.lean.rate, b.lean.anim_rate), (rate, rate));
+        assert_eq!((b.smooth.lean.target, b.smooth.lean.anim_target), (0.0, 0.0));
+        assert_eq!((b.smooth.lean.rate, b.smooth.lean.anim_rate), (rate, rate));
         // Each step in the EE's `sub.s`/`add.s` (`rider_smooth_values`).
         let (less, more) = (|v: f32| crate::fpu::fsub(v, rate), |v: f32| crate::fpu::fadd(v, rate));
-        assert_eq!((b.lean.value, b.lean.anim, b.pitch.value), (less(0.5), more(-0.5), less(0.5)));
+        assert_eq!((b.smooth.lean.value, b.smooth.lean.anim, b.smooth.pitch.value), (less(0.5), more(-0.5), less(0.5)));
         b.step(&held, &w, &t, 1.0 / 60.0);
-        assert_eq!(b.lean.value, less(less(0.5)));
+        assert_eq!(b.smooth.lean.value, less(less(0.5)));
         let s = b.stall.as_mut().unwrap();
         s.phase = 2;
         s.arc_time = s.arc + 1.0;
-        b.lean.value = 0.5;
-        b.lean.anim = -0.5;
+        b.smooth.lean.value = 0.5;
+        b.smooth.lean.anim = -0.5;
         b.step(&held, &w, &t, 1.0 / 60.0);
-        assert_eq!((b.lean.value, b.lean.anim), (less(0.5), more(-0.5)));
+        assert_eq!((b.smooth.lean.value, b.smooth.lean.anim), (less(0.5), more(-0.5)));
         assert_eq!(b.stall.unwrap().phase, 2);
     }
 
@@ -488,15 +488,15 @@ mod tests {
             s.arc_time = s.arc + 1.0;
             b.pos = s.to;
             b.grounded = false;
-            b.lean.anim = 0.5;
-            b.lean.anim_rate = 0.050000004;
-            b.pitch = crate::lean::Smoothed { value: 0.5, target: 0.0, rate: 0.050000004 };
+            b.smooth.lean.anim = 0.5;
+            b.smooth.lean.anim_rate = 0.050000004;
+            b.smooth.pitch = crate::lean::Smoothed { value: 0.5, target: 0.0, rate: 0.050000004 };
             b.stall = Some(s);
             for n in 1..=2 {
                 b.step(&Input::default(), &w, &t, 1.0 / 60.0);
                 let expected = (0..n).fold(0.5, |v, _| crate::fpu::fsub(v, 0.050000004));
-                assert_eq!(b.lean.anim, expected, "phase {phase}, step {n}");
-                assert_eq!(b.pitch.value, expected, "phase {phase}, step {n}");
+                assert_eq!(b.smooth.lean.anim, expected, "phase {phase}, step {n}");
+                assert_eq!(b.smooth.pitch.value, expected, "phase {phase}, step {n}");
             }
         }
     }
@@ -513,11 +513,11 @@ mod tests {
         s.balance = 0.25;
         b.pos = s.to;
         b.vel = Vec3::ZERO;
-        b.lean.value = 0.25;
-        b.lean.anim = 0.5;
-        b.lean.anim_target = 0.0;
-        b.lean.anim_rate = 0.050000004;
-        b.pitch = crate::lean::Smoothed { value: 0.25, target: 0.5, rate: 0.1 };
+        b.smooth.lean.value = 0.25;
+        b.smooth.lean.anim = 0.5;
+        b.smooth.lean.anim_target = 0.0;
+        b.smooth.lean.anim_rate = 0.050000004;
+        b.smooth.pitch = crate::lean::Smoothed { value: 0.25, target: 0.5, rate: 0.1 };
         b.stall = Some(s);
         let f = b.pose_frame();
         let turn = Quat::from_mat3(&(f.rest * glam::Mat3::from_quat(f.lean * f.stand) * f.rest.transpose())).normalize();
@@ -529,10 +529,10 @@ mod tests {
         // arc's step after it puts the root back on the spot
         // (`phys_arc_step` `0x1391A8`, past T/2).
         assert!(f.shift.length() > 1e-3 && (b.pos - old_pos).length() < 1e-4);
-        assert_eq!((b.lean.value, b.lean.target, b.lean.rate), (0.0, 0.0, 0.0));
-        assert_eq!(b.pitch, crate::lean::Smoothed::default());
-        assert_eq!((b.lean.anim_target, b.lean.anim_rate), (0.0, 0.050000004));
-        assert_eq!(b.lean.anim, crate::fpu::fsub(0.5, 0.050000004));
+        assert_eq!((b.smooth.lean.value, b.smooth.lean.target, b.smooth.lean.rate), (0.0, 0.0, 0.0));
+        assert_eq!(b.smooth.pitch, crate::lean::Smoothed::default());
+        assert_eq!((b.smooth.lean.anim_target, b.smooth.lean.anim_rate), (0.0, 0.050000004));
+        assert_eq!(b.smooth.lean.anim, crate::fpu::fsub(0.5, 0.050000004));
         let s = b.stall.unwrap();
         assert_eq!((s.phase, s.tilt, s.balance), (4, 0.0, 0.25));
     }

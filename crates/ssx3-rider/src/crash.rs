@@ -201,7 +201,7 @@ pub(crate) struct Under {
     /// The board bone's place and rotation in the world as the last pose
     /// had them.
     pub board: Option<(Vec3, Quat)>,
-    /// The anim controller's rate (`+0x1C`, [`crate::board::Board::anim_rate`]).
+    /// The anim controller's rate (`+0x1C`, [`crate::board::Anims::rate`]).
     pub anim_rate: f32,
 }
 
@@ -215,7 +215,7 @@ pub struct Crash {
     /// Its playback rate (the instance's `+0x90`).
     pub rate: f32,
     /// The anim controller's rate (`+0x1C`), which each anim started takes
-    /// ([`crate::board::Board::anim_rate`]; nothing in the crash state
+    /// ([`crate::board::Anims::rate`]; nothing in the crash state
     /// changes it).
     pub controller: f32,
     /// Seconds to crossfade into it.
@@ -602,7 +602,7 @@ impl Axes {
     }
 
     /// The drawn rider's matrix (`Rider+0x160`–`+0x180`,
-    /// [`crate::board::Board::model_rot`]).
+    /// [`crate::board::Posed::model_rot`]).
     pub fn model(q: Quat) -> Self {
         Axes { side: q * Vec3::X, forward: q * Vec3::Y, up: q * Vec3::Z }
     }

@@ -22,7 +22,7 @@ pub fn mass(b: &Board) -> f32 {
     // (toughness × 1.5003352 + 1)) × (boost × 10 + 1).
     use crate::fpu::{fadd, mul};
     let weight = WEIGHTS[b.character.min(9)];
-    mul(mul(weight, fadd(mul(b.stats.toughness(), 1.500_335_2), 1.0)), fadd(mul(b.boost, 10.0), 1.0))
+    mul(mul(weight, fadd(mul(b.stats.toughness(), 1.500_335_2), 1.0)), fadd(mul(b.boosts.boost, 10.0), 1.0))
 }
 
 /// Each character's friend and rival in a new career: `0x4402F8`, 12 bytes
@@ -438,14 +438,14 @@ pub fn attack(board: &mut Board, left: bool, right: bool) -> bool {
         // The right button punches right (0x143), the left left (0x144),
         // swapped with the stance flag.
         let anim = if right != flag { 0x143 } else { 0x144 };
-        let mut punch = Fight::new(anim, left, old, board.anim_rate, flag);
+        let mut punch = Fight::new(anim, left, old, board.anim.rate, flag);
         punch.direction = if left { -side } else { side };
         board.fight = Some(punch);
     } else if left && right {
         if f.is_some_and(|f| f.hitting() || f.anim == 0x142 && !f.passed(1)) {
             return true;
         }
-        board.fight = Some(Fight::new(0x142, false, old, board.anim_rate, flag));
+        board.fight = Some(Fight::new(0x142, false, old, board.anim.rate, flag));
     }
     board.fight.is_some_and(|f| f.on_layer())
 }
@@ -586,7 +586,7 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, distance:
         // the frame's up, `+0x1C0`) counts as none; on a rail, held or in
         // a stall's arc, neither.
         let mode = board.physics_mode();
-        if mode == crate::board::Mode::Air || (mode == crate::board::Mode::Tumble && board.tumble_air) {
+        if mode == crate::board::Mode::Air || (mode == crate::board::Mode::Tumble && board.tumble_mode.air) {
             board.predict();
             if dir.dot(board.up) * p > 0.0 {
                 size = 0.0;
@@ -610,9 +610,9 @@ fn knock_took(board: &mut Board, p: f32, dir: Vec3, by: Option<usize>, distance:
         bump(board, dir, p.clamp(-555.55554, 555.55554), rand);
         return Some(false);
     }
-    let axes = board.model_rot.map_or_else(|| Axes::drawn(board.heading, board.normal, 0.0, 0.0, 0.0), Axes::model);
+    let axes = board.posed.model_rot.map_or_else(|| Axes::drawn(board.heading, board.normal, 0.0, 0.0, 0.0), Axes::model);
     let anim = crash::knock_anim(&axes, dir, board.speed(), rand);
-    board.puffs.push(crate::board::PuffAsk { strength: p.clamp(-555.55554, 555.55554).abs(), place: board.pos + dir * distance, normal: dir });
+    board.outbox.puffs.push(crate::board::PuffAsk { strength: p.clamp(-555.55554, 555.55554).abs(), place: board.pos + dir * distance, normal: dir });
     board.start_crash(anim);
     Some(true)
 }
@@ -624,8 +624,8 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
     // Riding, pressing, crouching or grinding (states 0, 1, 2, 7; the press
     // ends, `press_end_pivot`, which the tricks do on seeing the wobble),
     // not already wobbling (state 3).
-    let riding = board.crash.is_none() && board.stall.is_none() && board.gate.is_none() && board.reset.is_none() && board.finish.is_none() && !board.falling;
-    if !board.grounded || !riding || board.wobble.is_some() {
+    let riding = board.crash.is_none() && board.stall.is_none() && board.gate.is_none() && board.reset.is_none() && board.finish.is_none() && !board.fall.falling;
+    if !board.grounded || !riding || board.anim.wobble.is_some() {
         return;
     }
     // The physics frame's forward and side (`+0x1B0`, `+0x1A0`), which
@@ -656,7 +656,7 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
             0x3B
         }
     };
-    board.wobble = Some((anim, 0.0));
+    board.anim.wobble = Some((anim, 0.0));
     // State 3 replaces the crouch (state 2) the jump may have started: the
     // port's crouch is its charge, which no release ends now (no ollie
     // while wobbling), so it goes with the state.
@@ -1023,16 +1023,16 @@ mod tests {
         // Crouching (the jump held a tick): the wobble ends the crouch.
         b.charge = 1.0 / 60.0;
         assert!(!knock(&mut b, 300.0, Vec3::Y, Some(1), &mut Rand::default()));
-        assert!(b.wobble.is_some() && b.crash.is_none());
+        assert!(b.anim.wobble.is_some() && b.crash.is_none());
         assert_eq!(b.charge, 0.0);
-        assert!(b.puffs.is_empty());
+        assert!(b.outbox.puffs.is_empty());
         let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
         let at = b.pos;
         assert!(knock_took(&mut b, 900.0, Vec3::Y, Some(1), 80.0, &mut Rand::default()) == Some(true));
         assert!(b.crash.is_some());
         // The crash asks a snow puff of the impulse held to 555.6, the
         // knock's direction × the riders' distance past the root.
-        let p = b.puffs[0];
+        let p = b.outbox.puffs[0];
         assert_eq!((p.strength, p.normal), (555.55554, Vec3::Y));
         assert!((p.place - (at + Vec3::Y * 80.0)).length() < 1e-3);
     }

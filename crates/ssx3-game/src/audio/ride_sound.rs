@@ -424,30 +424,30 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         let held = ride.last_input.boost;
         let pressed = held && !rs.held;
         rs.held = held;
-        if before.boost == 0.0 && you.board.boost > 0.0 {
+        if before.boosts.boost == 0.0 && you.board.boosts.boost > 0.0 {
             if rs.boost_loop.is_none() {
                 rs.boost_loop = flat(&mut audio, sound::boost_loop(), gain(cat::ARCADE));
             }
             if pressed {
                 flat(&mut audio, sound::boost_press(), gain(cat::ARCADE));
             }
-        } else if pressed && you.board.boost == 0.0 && you.tricks.meter <= 0.0 {
+        } else if pressed && you.board.boosts.boost == 0.0 && you.tricks.meter <= 0.0 {
             flat(&mut audio, sound::boost_empty(), gain(cat::ARCADE));
         }
         // A boost ended (`rider_boost` → `sound_boost_end` `0x299000`), or a
         // reset to the course begun (`sound_reset_to_path` ends one too):
         // the count back to none stops the loop.
         let reset = before.reset.is_none() && you.board.reset.is_some();
-        if ((before.boost > 0.0 && you.board.boost == 0.0) || reset)
+        if ((before.boosts.boost > 0.0 && you.board.boosts.boost == 0.0) || reset)
             && let Some(v) = rs.boost_loop.take()
         {
             v.stop();
         }
         // The world's boost pads (native 27's speed and trick boosts).
-        if you.board.speed_boost > before.speed_boost {
+        if you.board.boosts.speed_boost > before.boosts.speed_boost {
             flat(&mut audio, sound::rider_effect(0), gain(cat::ARCADE));
         }
-        if you.board.trick_boost > before.trick_boost {
+        if you.board.boosts.trick_boost > before.boosts.trick_boost {
             flat(&mut audio, sound::rider_effect(1), gain(cat::ARCADE));
         }
         // A tweak or an Uber begun.

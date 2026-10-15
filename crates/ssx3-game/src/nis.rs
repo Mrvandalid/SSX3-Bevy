@@ -544,15 +544,15 @@ pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crat
         let Some(a) = acting.as_mut() else { continue };
         let b = &mut racer.board;
         let (flags, pos, (forward, side, up)) = (a.flags, a.pos, a.axes());
-        let i = a.interface.get_or_insert_with(|| ssx3_race::nis::Interface::begin(flags, b.normal, b.ground_side, b.ground_point, b.surface, b.ground_patch));
+        let i = a.interface.get_or_insert_with(|| ssx3_race::nis::Interface::begin(flags, b.normal, b.ground.side, b.ground.point, b.ground.surface, b.ground.patch));
         a.puff = None;
         let Some((hips, root)) = posed.get(k).copied().flatten() else { continue };
         let moved = if i.hips { hips.unwrap_or(pos) } else { pos };
         i.moved(moved, 1.0 / 60.0);
         let at = hips.map_or(pos, |h| Vec3::new(h.x, h.y, pos.z));
-        b.bounds = ssx3_rider::collide::rider_bounds(at, side, forward, up);
+        b.contacts.bounds = ssx3_rider::collide::rider_bounds(at, side, forward, up);
         b.tick_begin(&ride.world, tick);
-        a.puff = i.probe(&ride.world, &b.near, &mut b.segment_cache, root, forward);
+        a.puff = i.probe(&ride.world, &b.contacts.near, &mut b.contacts.segment_cache, root, forward);
     }
     // Phase 8's AI path update, every rider's while the flow holds the
     // racers (`rider_ai_path_update` from `rider_step_touch_and_tick`): an
@@ -565,7 +565,7 @@ pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crat
     // step makes once it runs: the WorldPainter's location (gp+0x788) from
     // the patch under it, or while the intro plays the event's.
     if hud.is_some_and(|h| !h.race_runs()) {
-        let ground = driven(ride, 0).map_or(ride.race.racers.first().and_then(|r| r.board.ground_patch), |i| i.patch);
+        let ground = driven(ride, 0).map_or(ride.race.racers.first().and_then(|r| r.board.ground.patch), |i| i.patch);
         ride.race.painter.step(ride.race.nis_location, ground.map(|(id, _, _)| id as u8));
     }
 }

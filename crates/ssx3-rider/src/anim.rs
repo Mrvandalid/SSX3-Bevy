@@ -77,7 +77,7 @@ pub mod clips {
     pub const RIDE_0E: (Motion, f32) = (Motion::Lean([62, 61, 57, 59, 60]), 0.23);
     pub const RIDE_0F: (Motion, f32) = (Motion::Lean([62, 61, 58, 59, 60]), 0.23);
     /// Anim 0x16: skating, riding slowly and steering hard (update kind 0,
-    /// played once; the board ends it, [`crate::board::Board::skate`]).
+    /// played once; the board ends it, [`crate::board::Anims::skate`]).
     pub const SKATE: (Motion, f32) = (Motion::Clip { clip: 64, looping: false }, 0.23);
     /// Anim 0xB: braking, update kind 6 (clips 66, 65, 68 by the brake).
     pub const BRAKE: (Motion, f32) = (Motion::Brake([66, 65, 68]), 0.23);
@@ -176,7 +176,7 @@ pub struct RideState {
     /// cm/s.
     pub speed: f32,
     /// The animation's lean (`Rider+0x1FC`, negated with the stance flag),
-    /// and the flourish the riding state started ([`Board::flourish`]).
+    /// and the flourish the riding state started ([`crate::board::Anims::flourish`]).
     pub anim_lean: f32,
     pub flourish: Option<u16>,
     /// The landing's clip and the seconds since the touchdown.
@@ -299,7 +299,7 @@ pub struct Clips {
     /// The controller's root transform, which a motion started takes
     /// ([`Playing::root`]).
     pub root: Root,
-    /// The controller's rate (`+0x1C`, [`crate::board::Board::anim_rate`]),
+    /// The controller's rate (`+0x1C`, [`crate::board::Anims::rate`]),
     /// which a motion started takes ([`Playing::rate`]).
     pub rate: f32,
     /// The layer stopped this step (`anim_layer_stop`, `0x311BB0`: the
@@ -1623,11 +1623,11 @@ impl Library {
             absorb: if placing { 0.0 } else { anim.body },
             lost_board: b.lost_board.map(|l| (l.pos.extend(1.0), glam::Vec4::from(l.rot))),
             scale,
-            align: b.align.value,
-            normal: b.board_normal,
-            raise: b.raise,
+            align: b.smooth.align.value,
+            normal: b.ground.board_normal,
+            raise: b.ground_mode.raise,
             raise_dir: b.normal,
-            ik: if placing { 0.0 } else { b.ik_weight },
+            ik: if placing { 0.0 } else { b.posed.ik_weight },
             feet,
         };
         let world = m.pose(&locals, &posing);
@@ -1694,9 +1694,9 @@ impl Library {
             // The board aligns to the board's normal (`+0x390`) in every
             // state (`rider_pose`, `0x11EE08`): off the snow it keeps the
             // last ground's, which only the ground step and post-step write.
-            normal: b.board_normal,
-            align: b.align.value,
-            ik: b.ik_weight,
+            normal: b.ground.board_normal,
+            align: b.smooth.align.value,
+            ik: b.posed.ik_weight,
             root_turn: p.root_turn,
             board_kept: anim.board_kept,
         }
@@ -1739,16 +1739,16 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
         return None;
     }
     let c = &mut anim.clips;
-    let charging = (b.grounded || b.rail.is_some()) && b.charge > 0.0 || b.crouch_air;
-    let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.wobble.is_none() && !charging;
+    let charging = (b.grounded || b.rail.is_some()) && b.charge > 0.0 || b.states.crouch_air;
+    let riding = b.grounded && b.rail.is_none() && b.crash.is_none() && b.gate.is_none() && b.reset.is_none() && b.stall.is_none() && b.anim.wobble.is_none() && !charging;
     let calling = b.finish.map_or_else(|| riding || (b.rail.is_some() || b.grind_waiting()) && !charging && tricks.uber_grind.is_none(), |f| f.phase == 2);
     let flourish = !c.empty && c.current.blend.is_none() && c.current.driven.is_none() && matches!(c.current.clip, 70 | 71);
     // Rail catches (IDs 0x44–0x46) are category 10 too. Only the
     // active instance suppresses a reaction, not a catch fading beneath it.
     let landing = !c.empty && (c.current.driven.is_some_and(|key| key >> 16 == 4)
-        || b.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && c.current.time < landing_length(clip)));
+        || b.anim.landing_clip.filter(|_| b.grounded).is_some_and(|clip| c.current.clip == clip && c.current.time < landing_length(clip)));
     let busy = layer1_busy(c, b);
-    let plain = riding && b.press == 0 && b.finish.is_none() && b.lean.anim.abs() < 0.75;
+    let plain = riding && b.press == 0 && b.finish.is_none() && b.smooth.lean.anim.abs() < 0.75;
     if calling && !flourish && !landing && !busy
         && tricks.reaction.is_none_or(|p| p.age >= 0.0)
         && let Some(p) = tricks.reaction.take()
@@ -1761,7 +1761,7 @@ pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::
             let clip = records[pick_variant(&masks, crate::glance::style(b.character), rand)].0;
             // At the controller's rate: `state_finish` sets it to 0.75
             // around its call (phase 2) and back to 1.
-            let rate = if b.finish.is_some() { crate::reaction::FINISH_RATE } else { b.anim_rate };
+            let rate = if b.finish.is_some() { crate::reaction::FINISH_RATE } else { b.anim.rate };
             c.start_reaction(Reaction::new(clip, rate, mask));
             return Some(p.kind);
         }
@@ -1785,20 +1785,20 @@ pub fn catch_clip(stance: u8) -> usize {
 /// moves on here.
 /// After the anims' choice, what the board's next step reads of the
 /// landing's anim (`anim_current_category`, 10 while it plays): its clip's
-/// own time while it is layer 2's current instance ([`Board::landing_anim`]).
+/// own time while it is layer 2's current instance ([`crate::board::Anims::landing_anim`]).
 pub fn note_landing(anim: &Anim, b: &mut Board) {
     let c = &anim.clips;
     let own = |clip: usize| !c.empty && c.current.clip == clip && c.current.blend.is_none() && c.current.driven.is_none();
-    let now = b.landing_clip.filter(|&clip| own(clip)).map(|_| c.current.time);
+    let now = b.anim.landing_clip.filter(|&clip| own(clip)).map(|_| c.current.time);
     // Played and then replaced (by riding as it played out, a crouch, a
     // fall), the landing is over: the category the game's states read is
     // the current instance's, and only a touchdown starts a landing again.
     // (The port's choice reads the time since the touchdown until the
     // landing plays, and would start it again.)
-    if b.landing_anim.is_some_and(|t| t.is_some()) && now.is_none() {
-        (b.landing_clip, b.landing_id) = (None, None);
+    if b.anim.landing_anim.is_some_and(|t| t.is_some()) && now.is_none() {
+        (b.anim.landing_clip, b.anim.landing_id) = (None, None);
     }
-    b.landing_anim = Some(now);
+    b.anim.landing_anim = Some(now);
 }
 
 impl Anim {
@@ -1829,7 +1829,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
     // What a motion started now plays mirrored by (the controller's flag),
     // and at the controller's rate.
     c.mirror = b.stance();
-    c.rate = b.anim_rate;
+    c.rate = b.anim.rate;
     // A grab's start let go before its marker 0 (`grab_state`): its
     // instance's rate is −1, so it plays backwards, held at 0
     // (`anim_track_advance`), as the air idle fades it out.
@@ -1838,26 +1838,26 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
     }
     {
         let state = RideState {
-            air: !b.grounded && !b.crouch_air,
-            charging: b.grounded && b.charge > 0.0 || b.crouch_air,
-            skating: b.skate.is_some(),
-            brake: b.brake.value,
+            air: !b.grounded && !b.states.crouch_air,
+            charging: b.grounded && b.charge > 0.0 || b.states.crouch_air,
+            skating: b.anim.skate.is_some(),
+            brake: b.smooth.brake.value,
             speed: b.speed(),
-            crouch: b.crouch.value,
-            lean: b.lean.value,
-            boosting: b.boost > 0.0,
-            powder: matches!(b.surface, 2 | 3),
-            surface_4: b.surface == 4,
-            anim_lean: if b.stance() { -b.lean.anim } else { b.lean.anim },
+            crouch: b.smooth.crouch.value,
+            lean: b.smooth.lean.value,
+            boosting: b.boosts.boost > 0.0,
+            powder: matches!(b.ground.surface, 2 | 3),
+            surface_4: b.ground.surface == 4,
+            anim_lean: if b.stance() { -b.smooth.lean.anim } else { b.smooth.lean.anim },
             // The landing's own time once it plays (it ends as its clip
             // plays out), till then the time since the touchdown; played
             // (the last note had it current) and replaced, over.
-            landing: b.landing_clip.filter(|_| b.grounded).map(|clip| {
+            landing: b.anim.landing_clip.filter(|_| b.grounded).map(|clip| {
                 let own = c.current.clip == clip && c.current.blend.is_none() && c.current.driven.is_none();
-                let played = b.landing_anim.is_some_and(|t| t.is_some());
+                let played = b.anim.landing_anim.is_some_and(|t| t.is_some());
                 (clip, if own { c.current.time } else if played { landing_length(clip) } else { b.ground_time })
             }),
-            flourish: b.flourish.map(|f| f.0),
+            flourish: b.anim.flourish.map(|f| f.0),
         };
         // In the air the trick keeps the top layer's anim: a grab's
         // (`grab_state`), else the air state's (`state_air_input`). Crouching
@@ -1878,7 +1878,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         } else if b.reset.is_some() {
             // `state_reset` (0x12F398) plays nothing before or after its
             // midpoint placement; the selected instance keeps running.
-        } else if c.placement_idle && b.falling && !absorb {
+        } else if c.placement_idle && b.fall.falling && !absorb {
             // State 4 checks its zero values before choosing a fall anim.
             // Let its input step decide whether placement's ID survives.
         } else if let Some(s) = b.stall {
@@ -1916,7 +1916,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // its start, hold, held pose (by the grind blend's sign,
                 // scrubbed by its size) and end.
                 (_, _, None, _, None, Some(u)) => {
-                    let (clip, t) = uber_grind_clip(&u, b.grind_lean.value);
+                    let (clip, t) = uber_grind_clip(&u, b.smooth.grind_lean.value);
                     c.drive(0x7_0000 | clip as u32, clip, t, None, 0.23);
                 }
                 // Crouching on a rail (state 2): the crouch's anim, its
@@ -1936,47 +1936,47 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                         // A rail spin's anim (0x31–0x36, played out).
                         let clip = crate::trick::rail_spin_clip(anim);
                         c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
-                    } else if let Some((t, _)) = b.catch_anim {
+                    } else if let Some((t, _)) = b.anim.catch_anim {
                         c.drive(0x4_0000 | catch as u32, catch, t, None, 0.1);
                     } else {
                         c.start(Motion::Grind(grind), 0.23);
                     }
                 }
                 // A wobble after a knock (state 3; `rivals::wobble_clip`).
-                _ if b.wobble.is_some() && b.crash.is_none() => {
-                    let (anim, t) = b.wobble.unwrap_or_default();
+                _ if b.anim.wobble.is_some() && b.crash.is_none() => {
+                    let (anim, t) = b.anim.wobble.unwrap_or_default();
                     let clip = crate::rivals::wobble_clip(anim).0;
                     c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
                 }
                 // Let go by the rail, until the grind state's next step takes
                 // it off: what plays goes on, a rail spin's anim to its
                 // marker 0.
-                _ if b.rail_off.is_some() && !b.grounded => {
-                    if let Some((_, Some((anim, t)))) = b.rail_off {
+                _ if b.rails.off.is_some() && !b.grounded => {
+                    if let Some((_, Some((anim, t)))) = b.rails.off {
                         let clip = crate::trick::rail_spin_clip(anim);
                         c.drive(0x5_0000 | clip as u32, clip, t, None, 0.23);
                     }
                 }
                 // Turning round after riding switch (anim 0x15, clip 63): the
                 // riding and crouching states hold it as it plays.
-                _ if b.turning.is_some() && b.grounded => c.drive(0xB_0015, 63, b.turning.unwrap_or(0.0), None, 0.23),
+                _ if b.anim.turning.is_some() && b.grounded => c.drive(0xB_0015, 63, b.anim.turning.unwrap_or(0.0), None, 0.23),
                 // Off the ground, through the riding state's hand-over its
                 // anim goes on (the hand-over plays none; `fall_wait` 1
                 // stands for the fall's first step); a category-9 anim (a
                 // rail's way off) plays on through it.
-                _ if b.falling && b.fall_wait > 1 && !b.grounded && !takeoff_plays => {}
+                _ if b.fall.falling && b.fall.wait > 1 && !b.grounded && !takeoff_plays => {}
                 // The fall's first own step comes next: its anim is its
                 // state step's, after `rider_attack` (a punch or block held
                 // since the fall began keeps what plays), so it is picked
                 // there ([`choose_in_state_step`]), not at this tick's end.
-                _ if absorb && b.falling && b.fall_wait == 1 && !b.grounded && !takeoff_plays => {}
+                _ if absorb && b.fall.falling && b.fall.wait == 1 && !b.grounded && !takeoff_plays => {}
                 // A punch or block playing, the fall's step stops short of
                 // its anim (`rider_attack` returned 1).
-                _ if b.falling && b.attacking && !b.grounded && !takeoff_plays => {}
+                _ if b.fall.falling && b.states.attacking && !b.grounded && !takeoff_plays => {}
                 // Falling off a lip (state 4, `state_fall`): anim 9, or 10
                 // crouched past (1 − |lean|) / 2, the three-clip lean blends.
-                _ if b.falling && !b.grounded && !takeoff_plays => {
-                    let clips = if b.crouch.value <= (1.0 - b.lean.value.abs()) * 0.5 { [55, 54, 56] } else { [55, 53, 56] };
+                _ if b.fall.falling && !b.grounded && !takeoff_plays => {
+                    let clips = if b.smooth.crouch.value <= (1.0 - b.smooth.lean.value.abs()) * 0.5 { [55, 54, 56] } else { [55, 53, 56] };
                     c.start(Motion::Lean3(clips), 0.23);
                 }
                 (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
@@ -2011,7 +2011,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                     let (motion, fade) = pick_motion(state, &c.current);
                     // A landing under its anim id (0x3D and 0x3E share clip 151).
                     let landing = matches!(motion, Motion::Clip { clip, looping: false } if state.landing.is_some_and(|(c, _)| c == clip));
-                    c.start_anim(motion, fade, b.landing_id.filter(|_| landing));
+                    c.start_anim(motion, fade, b.anim.landing_id.filter(|_| landing));
                 }
             }
         }
@@ -2042,11 +2042,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             let v = crate::fpu::fadd(crate::fpu::mul(b.size(), -90.0), 75.0);
             (*body, *body_target) = (v, v);
         } else if b.grounded && b.rail.is_none() && b.stall.is_none() && b.gate.is_none() && b.crash.is_none() {
-            let crouch = b.crouch.value;
-            let still = landing || flourish || tricks.press.is_some() || b.skate.is_some();
+            let crouch = b.smooth.crouch.value;
+            let still = landing || flourish || tricks.press.is_some() || b.anim.skate.is_some();
             // In the EE's arithmetic and order (`0x13E16C`–`0x13E214`).
             use crate::fpu::{add, mul, sub};
-            let t = mul(add(*body, mul(b.drop, 10.0)), sub(1.0, mul(dt, 20.0)));
+            let t = mul(add(*body, mul(b.ground_mode.drop, 10.0)), sub(1.0, mul(dt, 20.0)));
             let (lo, hi) = (mul(sub(1.0, crouch), -20.0), mul(crouch, 10.0));
             let t = if lo <= t { t.min(hi) } else { lo };
             *body_target = if still { 0.0 } else { mul(t, b.size()) };
@@ -2067,10 +2067,10 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 f.playing.time = crate::air::prewind_time(f.playing.clip, tricks.prewind.value);
             }
             *inputs = Inputs {
-                tilt: b.lean.value,
+                tilt: b.smooth.lean.value,
                 air_tilt: tricks.rotation.tilt(),
-                anim: b.lean.anim,
-                brake: b.brake.value,
+                anim: b.smooth.lean.anim,
+                brake: b.smooth.brake.value,
                 mirror: b.stance(),
                 // A punch or block (`rider_attack`) and its hold.
                 fight: crate::rivals::fight_layers(b.fight).0,
@@ -2078,7 +2078,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 fight_mirror: crate::rivals::fight_mirrors(b.fight).0,
                 fight_faded_mirror: crate::rivals::fight_mirrors(b.fight).1,
                 fight_seq: crate::rivals::fight_seqs(b.fight),
-                grind: b.grind_lean.value,
+                grind: b.smooth.grind_lean.value,
                 press: match tricks.press.map(|p| p.clip()) {
                     Some(crate::press::PressClip::Blend(_, v)) => v,
                     _ => 0.0,
@@ -2271,15 +2271,15 @@ mod tests {
         let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
         let mut a = Anim::default();
         a.clips.reset();
-        (b.landing_clip, b.landing_id, b.landing_anim) = (Some(151), Some(0x3D), None);
+        (b.anim.landing_clip, b.anim.landing_id, b.anim.landing_anim) = (Some(151), Some(0x3D), None);
         a.clips.start_anim(Motion::Clip { clip: 151, looping: false }, 0.1, Some(0x3D));
         note_landing(&a, &mut b);
-        assert_eq!(b.landing_anim, Some(Some(0.0)));
+        assert_eq!(b.anim.landing_anim, Some(Some(0.0)));
         // Riding over it as it plays out: the landing is over, and isn't
         // started again by the time since the touchdown.
         a.clips.start(clips::RIDE.0, 0.23);
         note_landing(&a, &mut b);
-        assert_eq!((b.landing_clip, b.landing_anim), (None, Some(None)));
+        assert_eq!((b.anim.landing_clip, b.anim.landing_anim), (None, Some(None)));
     }
 
     #[test]
@@ -2346,12 +2346,12 @@ mod tests {
         choose_in_state_step(&mut a, &b, &mut tricks, 0.0);
         assert_eq!(a.clips.current.clip, 64);
         b.finish.as_mut().unwrap().braking = true;
-        b.brake.value = 1.0;
+        b.smooth.brake.value = 1.0;
         choose_in_state_step(&mut a, &b, &mut tricks, 0.0);
         assert_eq!(a.clips.current.blend, Some(clips::BRAKE.0));
         b.finish.as_mut().unwrap().phase = 1;
-        b.brake.value = 0.0;
-        b.crouch.value = 1.0;
+        b.smooth.brake.value = 0.0;
+        b.smooth.crouch.value = 1.0;
         choose_in_state_step(&mut a, &b, &mut tricks, 0.0);
         assert_eq!(a.clips.current.blend, Some(clips::BRAKE.0));
         b.finish.as_mut().unwrap().phase = 2;
