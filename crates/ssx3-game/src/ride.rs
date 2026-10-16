@@ -698,6 +698,10 @@ pub struct Ride {
     /// race's restart; the effects' queries snap when it moves
     /// (`crate::render::fog::queries_restarted`).
     pub(crate) wp_restarts: u32,
+    /// The racer this machine's player rides and its camera follows: 0,
+    /// but in a race of the `online` mod (`crate::mods::online_race`),
+    /// where the slots are the host's order on every machine.
+    pub(crate) you: usize,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -746,7 +750,7 @@ pub(crate) fn camera_target(ride: &Ride, k: usize) -> camera::Target {
 /// Your latest input, read every frame and used by every step, and player
 /// 2's (`--players 2`).
 #[derive(Resource, Default)]
-struct PadInput(Input, TrickInput, (Input, TrickInput));
+pub(crate) struct PadInput(pub(crate) Input, pub(crate) TrickInput, pub(crate) (Input, TrickInput));
 
 /// Which racer a rider model belongs to.
 #[derive(Component)]
@@ -810,7 +814,14 @@ pub fn setup(
     // Multiplayer's race and trick events (`crate::views`): two human
     // players, in the first two slots.
     let mp_trick = trick.as_ref().is_none_or(|t| t.event.multiplayer.is_some());
-    let players = if players == 2 && trace.is_none() && mp_trick && heats.is_none() && challenge.is_none() && !free_ride && riders.len() >= 2 { 2 } else { 1 };
+    // (More than two: a race of the `online` mod's, `crate::mods::online_race`.)
+    let players = if players == 2 && trace.is_none() && mp_trick && heats.is_none() && challenge.is_none() && !free_ride && riders.len() >= 2 {
+        2
+    } else if players > 2 && trace.is_none() && riders.len() >= players {
+        players
+    } else {
+        1
+    };
     let started = std::time::Instant::now();
     let pilot = None;
     // A trace's replay makes the race and its world itself (`crate::trace_view`).
@@ -915,6 +926,7 @@ pub fn setup(
         second: (players == 2).then(|| Box::new(crate::views::Second::new(w.camera_triggers.iter().find(|(l, _)| *l == location).map(|(_, t)| camera::Triggers::new(t, 2).with_roots(roots))))),
         race_rng,
         wp_restarts: 0,
+        you: 0,
     });
     Ok(starts)
 }
@@ -1642,7 +1654,20 @@ fn pilot_toward(input: &mut Input, targets: &mut Vec<u32>, touched: &[u32], b: &
 /// `+0x14` vector, its w 0) × the game manager's `+0x14` (`[gp−0x848]`,
 /// set by `game_run` from gp−0x2F00: 1/60), so cm a tick.
 #[allow(clippy::too_many_arguments)]
-fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraChoices>, scripts: Option<ResMut<crate::world::WorldScripts>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<crate::ui::hud::GameHud>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut boost_was: Local<crate::mode::Fresh<bool>>, mut replay: Option<ResMut<crate::game_replay::GameReplay>>, mut pilot_to: Local<Option<Vec<u32>>>) {
+pub(crate) fn step(
+    ride: Option<ResMut<Ride>>,
+    input: Res<PadInput>,
+    choices: Res<CameraChoices>,
+    scripts: Option<ResMut<crate::world::WorldScripts>>,
+    trace: Option<Res<crate::trace_view::TraceView>>,
+    hud: Option<Res<crate::ui::hud::GameHud>>,
+    mut clock: ResMut<crate::rand_clock::RandClock>,
+    race_epoch: Res<crate::mode::RaceEpoch>,
+    mut boost_was: Local<crate::mode::Fresh<bool>>,
+    mut replay: Option<ResMut<crate::game_replay::GameReplay>>,
+    mut pilot_to: Local<Option<Vec<u32>>>,
+    net: Option<Res<crate::mods::online_race::NetTick>>,
+) {
     let boost_was = boost_was.get(&race_epoch);
     // A trace view steps its replay instead (`crate::trace_view`).
     if trace.is_some() {
@@ -1684,7 +1709,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
             && let Some(s) = scripts.as_mut()
         {
             let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
-            let you: Vec<_> = riders.iter().take(if ride.second.is_some() { 2 } else { 1 }).copied().collect();
+            let you: Vec<_> = riders.iter().take(net.as_ref().map_or(if ride.second.is_some() { 2 } else { 1 }, |n| n.players)).copied().collect();
             let world = &mut ride.world;
             s.scripts.with_rand(&mut ride.race.rand, |sc| sc.step_riders(&you, &riders, Some(world)));
         }
@@ -1723,6 +1748,9 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     }
     // A play-back's words come from its channels: no pad, no autopilot.
     let playing = replay.as_ref().is_some_and(|r| r.replay.playing());
+    // A race of the `online` mod: every player's pad from the session
+    // (`crate::mods::online_race`), the autopilot's too.
+    let playing = playing || net.is_some();
     if !playing && ride.auto && ride.pilot.is_none() && ride.race.clock >= 0.0 {
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }
@@ -1767,13 +1795,18 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // `0x26CEA0`): recorded while recording, the recorded words in their
     // place while playing back.
     let mut channels = replay.as_deref_mut();
-    let on_rail = ride.race.racers[0].board.rail.is_some();
+    let you = ride.you;
+    let on_rail = ride.race.racers[you].board.rail.is_some();
     let mut yours = (0, [0, 0]);
     let ev = ride.race.step_words(&ride.world, &mut |k, state| {
-        let controls = if k == 0 { first } else { second };
+        let controls = match net.as_deref() {
+            Some(n) => n.pads.get(k).filter(|p| p.present()).map(ssx3_online::netpad::NetPad::controls),
+            None if k == 0 => first,
+            None => second,
+        };
         let words = controls.map_or([0, 0], |(i, t, reset)| ssx3_rider::pad_word::pack(state, &i, &t, reset));
         let words = channels.as_mut().and_then(|r| r.replay.pad(k, &words)).unwrap_or(words);
-        if k == 0 {
+        if k == you {
             yours = (state, words);
         }
         words
@@ -1782,7 +1815,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     let input = ssx3_rider::pad_word::unpack(yours.0, yours.1, on_rail).0;
     // Your rider's reset starts the screen's transition (state 9's entry,
     // for a human player); its clock runs a tick at a time.
-    let resetting = ride.race.racers[0].board.reset.is_some();
+    let resetting = ride.race.racers[you].board.reset.is_some();
     // The view has one transition (`transition_start` replaces what it
     // held): a cinematic's started since the reset's ends that, and the
     // reset's ends a cinematic's.
@@ -1804,8 +1837,8 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     // A player's rider past the line asks for the finish camera on its
     // view (`rider_finish`, `0x125108` → `cam_ctrl_post_race`).
     let riders = ride.race.racers.len();
-    if ev.finished.contains(&0) && matches!(ride.race.racers[0].control, ssx3_race::race::Control::Player) {
-        let target = camera_target(ride, 0);
+    if ev.finished.contains(&you) && matches!(ride.race.racers[you].control, ssx3_race::race::Control::Player) {
+        let target = camera_target(ride, you);
         if let Some(c) = ride.camera.as_mut() {
             c.post_race(&target, riders);
         }
@@ -1829,7 +1862,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         s.scripts.apply_boosts(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         s.scripts.push_objects(&ride.world, ride.race.racers.iter_mut().map(|r| &mut r.board));
         let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
-        let you: Vec<_> = riders.iter().take(if ride.second.is_some() { 2 } else { 1 }).copied().collect();
+        let you: Vec<_> = riders.iter().take(net.as_ref().map_or(if ride.second.is_some() { 2 } else { 1 }, |n| n.players)).copied().collect();
         // The missions' events from the scripts' rider (rider 0) as its
         // step posted them, and what their natives read of it.
         if s.scripts.missions.is_some() {
@@ -1848,7 +1881,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
         });
         s.scripts.apply_effects(&mut ride.race);
     }
-    let placed = ev.reset.contains(&0) || ev.placed.contains(&0);
+    let placed = ev.reset.contains(&you) || ev.placed.contains(&you);
     if placed
         && let Some(p) = ride.pilot.as_mut()
     {
@@ -1876,7 +1909,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     if ride.race.clock >= 0.0
         && let Some(f) = ride.log.as_mut()
     {
-        let r = &ride.race.racers[0];
+        let r = &ride.race.racers[you];
         let sample = Sample { time: ride.race.clock, s: r.progress, board: &r.board, input, events: Default::default(), world: &ride.world };
         let _ = writeln!(f, "{}", sample.csv());
     }
@@ -2019,7 +2052,7 @@ fn hold_cameras(ride: &mut Ride) {
 }
 
 pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: u32, clock: &mut ssx3_rider::rand::Rand) {
-    let target = camera_target(ride, 0);
+    let target = camera_target(ride, ride.you);
     let r = &mut *ride;
     let painter = r.painters.get(&r.race.painter.location);
     // `transition_draw` (`0x2E4510`) restarts the queries while its quad
@@ -2027,7 +2060,7 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
     let restart = restart || transition_alpha(r.transition) >= 0.93;
     let far = r.second.as_ref().map(|s| s.far[0]);
     let view = ViewCamera { camera: &mut r.camera, prev: &mut r.cam_prev, triggers: &mut r.triggers, shakes: &mut r.shakes };
-    view.step(&target, &r.race.racers[0].board, far, placed, restart, chosen, &r.world, painter, clock);
+    view.step(&target, &r.race.racers[r.you].board, far, placed, restart, chosen, &r.world, painter, clock);
 }
 
 /// Player 2's camera (`--players 2`), a tick with the race as

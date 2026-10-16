@@ -1175,6 +1175,10 @@ impl Voice {
 pub struct Audio<'w, 's> {
     sounds: Res<'w, Sounds>,
     lib: Res<'w, crate::audio::library::Library>,
+    /// A tick of the `online` mod's race stepped again in a rollback
+    /// (`crate::mods::online_race`): its sounds played the first time,
+    /// none start now. Absent with the mod off.
+    again: Option<Res<'w, crate::mods::online_race::Resim>>,
     marker: std::marker::PhantomData<&'s ()>,
 }
 
@@ -1184,6 +1188,9 @@ impl Audio<'_, '_> {
     /// (`0x3BB0D8`); none if the slot holds nothing or the banks aren't
     /// loaded.
     pub fn play(&mut self, bank: u8, slot: usize, gain: Gain, volume: i32, azimuth: f32, pitch: f32) -> Option<Voice> {
+        if self.again.is_some() {
+            return None;
+        }
         let sound = self.sounds.get(bank, slot)?;
         self.lib.lock().core.voices.play(&sound, bank, slot, gain, volume, azimuth, pitch)
     }
@@ -1196,6 +1203,9 @@ impl Audio<'_, '_> {
     /// (`voice_record_find_free` `0x2ACC88`), when the caller stops what
     /// it started.
     pub fn claim_record(&mut self) -> Option<Voice> {
+        if self.again.is_some() {
+            return None;
+        }
         self.lib.lock().core.voices.records.claim()
     }
 
@@ -1206,6 +1216,9 @@ impl Audio<'_, '_> {
     /// ([`VoiceRecords::send_unplaced`]; `0x2AB4C8` → `voice_tick`).
     #[allow(clippy::too_many_arguments)]
     pub fn play_unplaced(&mut self, bank: u8, slot: usize, mixer: &Mixer, category: usize, sub: i32, volume: i32, pitch: f32) -> Option<Voice> {
+        if self.again.is_some() {
+            return None;
+        }
         let sound = self.sounds.get(bank, slot)?;
         self.lib.lock().core.voices.play_unplaced(&sound, bank, slot, mixer, category, sub, volume, pitch)
     }

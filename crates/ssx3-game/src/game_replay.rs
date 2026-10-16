@@ -53,7 +53,9 @@ pub(crate) struct Snapshot {
 /// The race's replay, and the replay buttons pressed since the last tick.
 #[derive(Resource, Default)]
 pub(crate) struct GameReplay {
-    pub(crate) replay: Replay<Snapshot, Word>,
+    /// The frames shared (`Arc`), so the replay's state is cheap to copy
+    /// (a race of the `online` mod keeps one each tick).
+    pub(crate) replay: Replay<std::sync::Arc<Snapshot>, Word>,
     pressed: Keys,
     /// The keys this tick took, for the menu after the HUD's tick.
     taken: Keys,
@@ -157,15 +159,15 @@ impl Game<'_> {
     }
 }
 
-impl Host<Snapshot> for Game<'_> {
-    fn save(&mut self) -> Snapshot {
+impl Host<std::sync::Arc<Snapshot>> for Game<'_> {
+    fn save(&mut self) -> std::sync::Arc<Snapshot> {
         let c = self.character();
         let back_end = self.career.as_mut().and_then(|(career, name)| career.mission_save(name, c));
         let r = &*self.ride;
-        Snapshot { race: r.race.clone(), world: r.world.dynamics(), scripts: self.scripts.as_ref().map(|s| s.scripts.saved()), begun: r.begun, transition: r.transition, was_resetting: r.was_resetting, flow: self.flow.as_ref().map(|f| f.states()), back_end }
+        std::sync::Arc::new(Snapshot { race: r.race.clone(), world: r.world.dynamics(), scripts: self.scripts.as_ref().map(|s| s.scripts.saved()), begun: r.begun, transition: r.transition, was_resetting: r.was_resetting, flow: self.flow.as_ref().map(|f| f.states()), back_end })
     }
 
-    fn restore(&mut self, s: &Snapshot) {
+    fn restore(&mut self, s: &std::sync::Arc<Snapshot>) {
         let r = &mut *self.ride;
         r.race = s.race.clone();
         r.world.set_dynamics(&s.world);
@@ -358,7 +360,7 @@ pub(crate) fn race_end(replay: Option<&mut GameReplay>, ride: &mut crate::ride::
 }
 
 /// What the replay menu reads of the replay and the keys.
-fn view(r: &Replay<Snapshot, Word>, hud: &mut crate::ui::hud::GameHud, k: &Keys) {
+fn view(r: &Replay<std::sync::Arc<Snapshot>, Word>, hud: &mut crate::ui::hud::GameHud, k: &Keys) {
     let any = k.start || k.cross || k.r1 || k.l1 || k.circle || k.triangle || k.square || k.up || k.down;
     hud.flow.overlays.replay = ssx3_hud::overlay::ReplayView {
         tick: r.tick,
@@ -421,7 +423,7 @@ pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crat
 /// rivalries and stats: the port's frame isn't the game's whole state),
 /// that state the replay's first frame (the later ones aren't kept: played
 /// again from it), the channels filled; state 8, which starts it paused.
-fn install(r: &mut Replay<Snapshot, Word>, game: &mut Game, file: &ReplayFile) {
+fn install(r: &mut Replay<std::sync::Arc<Snapshot>, Word>, game: &mut Game, file: &ReplayFile) {
     let Some(first) = file.frames.first() else {
         warn!("the saved replay has no frame");
         return;
@@ -450,7 +452,7 @@ fn install(r: &mut Replay<Snapshot, Word>, game: &mut Game, file: &ReplayFile) {
 /// The replay save's job (overlay 18's chosen row, `0x23C9C0(manager, 0,
 /// −1)`): the replay as its save writes it (`0x270DD0`) into the card's
 /// replay file `slot`, dated, the card written.
-fn save(r: &Replay<Snapshot, Word>, ride: &crate::ride::Ride, setup: &crate::mode::RaceSetup, career: &mut crate::save::Career, slot: usize) {
+fn save(r: &Replay<std::sync::Arc<Snapshot>, Word>, ride: &crate::ride::Ride, setup: &crate::mode::RaceSetup, career: &mut crate::save::Career, slot: usize) {
     let players = if r.channels[1].is_empty() { 1 } else { 2 };
     let s = r.saved(players);
     let frames = r.frames().iter().filter(|f| s.frames.contains(&f.tick));

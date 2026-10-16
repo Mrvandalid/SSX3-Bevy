@@ -80,6 +80,9 @@ struct Loader<'w, 's> {
     buffers: ResMut<'w, Assets<bevy::render::storage::ShaderBuffer>>,
     mode_load: Option<ResMut<'w, crate::mode::ModeLoad>>,
     clock: ResMut<'w, crate::rand_clock::RandClock>,
+    /// A race of the `online` mod's seats (`crate::mods::online_race`);
+    /// absent with the mod off.
+    online: Option<Res<'w, crate::mods::online_race::Seats>>,
 }
 
 /// The world as read off the disc: the part of the load that touches no
@@ -463,9 +466,16 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
         None if quick.is_some() => quick.unwrap_or_default(),
         None => crate::ride::event_riders(&you, trick.as_ref(), heats.as_ref(), free_ride),
     };
+    // A race of the `online` mod: its players in the first slots, in the
+    // host's order on every machine, the AI riders after them.
+    let names = match l.online.as_deref() {
+        Some(seats) => seats.seat(names),
+        None => names,
+    };
+    let players = l.online.as_deref().map_or_else(|| crate::views::players(args, setup), |seats| seats.riders.len());
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
     s.trace = trace.is_some();
-    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, crate::views::players(args, setup), race_rng, s.collision.take(), crate::ride::start_mode(setup), s.roots) {
+    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, players, race_rng, s.collision.take(), crate::ride::start_mode(setup), s.roots) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");
@@ -473,6 +483,17 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
         }
     });
     s.racers = names;
+    // In a race of the `online` mod this machine's player is its seat's
+    // racer, alone on the screen (the second player's view is another
+    // machine's).
+    if let Some(me) = l.online.as_deref().map(|seats| seats.me) {
+        l.commands.queue(move |world: &mut World| {
+            if let Some(mut r) = world.get_resource_mut::<crate::ride::Ride>() {
+                r.second = None;
+                r.you = me;
+            }
+        });
+    }
     spawn_riders(l, s);
 }
 
@@ -492,8 +513,13 @@ fn spawn_riders(l: &mut Loader, s: &mut Staged) {
         // The ride systems pose the riders every frame. You ride `--rider` (Zoe
         // by default, as in the race measured in PCSX2), then the AI riders.
         for (k, (name, &(feet, facing))) in s.racers.iter().map(String::as_str).zip(starts).enumerate() {
-            // You in your profile's outfit; the AI in a new career's.
-            let worn = if k == 0 { career.worn(name) } else { None };
+            // You in your profile's outfit; the AI in a new career's (in a
+            // race of the `online` mod each player in its own).
+            let worn = match l.online.as_deref() {
+                Some(seats) => seats.riders.get(k).and_then(|r| r.worn.clone()),
+                None if k == 0 => career.worn(name),
+                None => None,
+            };
             info!("racer {k}: {name}");
             match crate::rider::spawn_worn(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, &mut l.bindposes, extracted, name, worn.as_deref(), feet, facing) {
                 Ok((root, _)) => {

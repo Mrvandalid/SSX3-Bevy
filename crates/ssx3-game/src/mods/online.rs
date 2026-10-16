@@ -7,7 +7,8 @@
 //! player's race switched to the event, its start screen's Continue held
 //! to the shared moment ([`StartGate`], read by `crate::ui::hud`'s tick),
 //! the score sent as the run ends, the shared results shown, then back to
-//! the free ride.
+//! the free ride. The host's races are raced together, every rider on
+//! every machine, kept together with rollback (`crate::mods::online_race`).
 //!
 //! With the mod off nothing here runs: [`OnlinePlugin`]'s systems ask for
 //! the [`Online`] resource, made only with the mod on and a room given, and
@@ -36,15 +37,19 @@ const SEND_EVERY: f64 = 40.0;
 /// How long the shared results stay up once complete (ms), before the
 /// free ride again.
 const RESULTS_SHOW: f64 = 12_000.0;
-/// The reliable channel (the lobby) and the unreliable one (the riders).
+/// The reliable channel (the lobby) and the unreliable one (the riders);
+/// a race's is the third (`crate::mods::online_race::RACE_CHANNEL`).
 const RELIABLE: usize = 0;
 const UNRELIABLE: usize = 1;
+/// How long a failed race's message stays before the free ride (ms).
+const FAILED_SHOW: f64 = 6_000.0;
 
 pub struct OnlinePlugin;
 
 impl Plugin for OnlinePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, connect)
+            .add_plugins(super::online_race::OnlineRacePlugin)
             .add_systems(Update, (net, keys, flow, panel).chain().run_if(resource_exists::<Online>))
             .add_systems(
                 Update,
@@ -62,16 +67,27 @@ impl Plugin for OnlinePlugin {
 /// the screen before the race (the flow's state 2) takes no Continue; with
 /// `go` it is pressed, as `--auto` presses it. Read by
 /// `crate::ui::hud::tick`; absent with the mod off.
+///
+/// In a race together (`race`, `crate::mods::online_race`) the flow takes
+/// no button of this machine's (every machine steps the same flow): the
+/// screen before the race's Continue pressed as it comes up, nothing else;
+/// `slot` is this machine's player's, whose run its career records.
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct StartGate {
     pub hold: bool,
     pub go: bool,
+    pub race: bool,
+    pub slot: usize,
 }
 
 impl StartGate {
     /// The tick's UI buttons (`pressed`: start, next, back, option) in
     /// the flow's `state`.
     pub fn apply(&self, state: u8, pressed: &mut [bool; 4]) {
+        if self.race {
+            *pressed = [false, state == 2, false, false];
+            return;
+        }
         if state != 2 {
             return;
         }
@@ -79,6 +95,15 @@ impl StartGate {
             (pressed[0], pressed[1]) = (false, false);
         } else if self.go {
             pressed[1] = true;
+        }
+    }
+
+    /// [`StartGate::apply`] for the pause's read (the directions held
+    /// too): a race together takes none.
+    pub fn race_buttons(&self, state: u8, pressed: &mut [bool; 4], held: &mut [bool; 4]) {
+        if self.race {
+            *held = [false; 4];
+            self.apply(state, pressed);
         }
     }
 }
@@ -95,7 +120,7 @@ struct Ghost {
 #[derive(Resource)]
 pub struct Online {
     config: Config,
-    socket: Mutex<WebRtcSocket>,
+    socket: Arc<Mutex<WebRtcSocket>>,
     /// The socket's loop ended: why.
     failed: Arc<Mutex<Option<String>>>,
     ids: HashMap<PeerKey, PeerId>,
@@ -131,7 +156,7 @@ pub struct Online {
 }
 
 impl Online {
-    fn now(&self) -> f64 {
+    pub(crate) fn now(&self) -> f64 {
         self.epoch.elapsed().as_secs_f64() * 1000.0
     }
 
@@ -151,7 +176,7 @@ impl Online {
         }
     }
 
-    fn say(&mut self, s: impl Into<String>) {
+    pub(crate) fn say(&mut self, s: impl Into<String>) {
         let s = s.into();
         info!("online: {s}");
         let now = self.now();
@@ -184,7 +209,7 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         return;
     };
     let ice = RtcIceServerConfig { urls: if config.stun.is_empty() { Vec::new() } else { vec![config.stun.clone()] }, ..Default::default() };
-    let (socket, run) = WebRtcSocket::builder(url.clone()).ice_server(ice).add_reliable_channel().add_unreliable_channel().build();
+    let (socket, run) = WebRtcSocket::builder(url.clone()).ice_server(ice).add_reliable_channel().add_unreliable_channel().add_unreliable_channel().build();
     let failed = Arc::new(Mutex::new(None));
     let failed_in = failed.clone();
     let spawned = std::thread::Builder::new().name("online".into()).spawn(move || {
@@ -202,14 +227,14 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     let data_hash = ssx3_online::data_hash(extracted, &ssx3_online::KEY_FILES);
     let rider = args.rider.clone().unwrap_or_else(|| "zoe".into());
     let worn = career.worn(crate::rider::base_of(&rider));
-    let hello = Hello { data_hash, host: config.host, name: our_name(&config, &career), rider, worn };
+    let hello = Hello { data_hash, host: config.host, name: our_name(&config, &career), rider, worn, sim: sim_hash(&args) };
     info!("online: joining {url} as {:?}{} (data {data_hash:016x})", hello.name, if hello.host { ", hosting" } else { "" });
     let script = std::env::var("SSX3_ONLINE_KEYS").map(|s| parse_script(&s)).unwrap_or_default();
     let shots = std::env::var("SSX3_ONLINE_SHOTS").ok().filter(|s| !s.is_empty());
     commands.insert_resource(StartGate::default());
     commands.insert_resource(Online {
         config,
-        socket: Mutex::new(socket),
+        socket: Arc::new(Mutex::new(socket)),
         failed,
         ids: HashMap::new(),
         lobby: Lobby::new(hello),
@@ -233,6 +258,21 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     });
 }
 
+/// What changes a tick besides the game's data: the gameplay mods on (but
+/// this one) and their options. Players racing together must share it.
+fn sim_hash(args: &Args) -> u64 {
+    let mut h = ssx3_race::checksum::Fnv::default();
+    for m in args.mods.gameplay().filter(|&m| m != super::Mod::Online) {
+        h.debug(&m.name());
+        for o in m.options() {
+            h.debug(&o.key);
+            h.f32(args.mod_options.get(m, o.key));
+            h.debug(&args.mod_options.text(m, o.key));
+        }
+    }
+    h.0
+}
+
 /// `SSX3_ONLINE_KEYS` (a tool's, as `SSX3_UI_KEYS` is): `seconds:action`,
 /// comma-separated; the actions `ready`, `unready`, `pick=<code>` (an
 /// event's code, `ABA1`), `start` (tried each second till it goes).
@@ -244,7 +284,7 @@ fn parse_script(s: &str) -> Vec<(f64, String)> {
 
 /// The socket: peers met and gone, packets in, the lobby's clock, and what
 /// it has to send.
-fn net(mut online: ResMut<Online>) {
+fn net(mut online: ResMut<Online>, together: Option<Res<super::online_race::OnlineRace>>) {
     let online = &mut *online;
     let now = online.now();
     let mut outs = Vec::new();
@@ -278,6 +318,13 @@ fn net(mut online: ResMut<Online>) {
             if let Ok(ch) = socket.get_channel_mut(channel) {
                 got.extend(ch.receive());
             }
+        }
+        // A race's packets outside its session: dropped (GGRS sends its
+        // own again until answered).
+        if together.is_none_or(|r| r.outcome != super::online_race::Outcome::Racing)
+            && let Ok(ch) = socket.get_channel_mut(super::online_race::RACE_CHANNEL)
+        {
+            ch.receive();
         }
     }
     for (id, packet) in got {
@@ -327,6 +374,12 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>) {
         let result: Result<Vec<Out>, String> = match a.as_str() {
             "ready" => Ok(online.lobby.set_ready(true, now)),
             "unready" => Ok(online.lobby.set_ready(false, now)),
+            "start" if online.lobby.pick.is_some_and(ssx3_online::lobby::race_event) => {
+                // A race's set-up: its random numbers, the session's settings.
+                let seed = ssx3_rider::rand::Rand::seeded(rand::random_seed()).x;
+                let (delay, rollback) = (online.config.input_delay, online.config.rollback);
+                online.lobby.start_race(now, seed, delay, rollback)
+            }
             "start" => online.lobby.start(now).inspect_err(|_| {
                 // Retried by the script while it is still due.
             }),
@@ -357,12 +410,21 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>) {
     }
 }
 
-/// The score event after `pick` (slope style, big air, half pipe: events
-/// 5–13), wrapping; the first without one.
+/// The round after `pick`: the races (events 0–4), then the score events
+/// (slope style, big air, half pipe: 5–13), wrapping; the first without
+/// one.
 fn next_event(pick: Option<u8>) -> u8 {
     match pick {
-        Some(e) if (5..13).contains(&e) => e + 1,
-        _ => 5,
+        Some(e) if e < 13 => e + 1,
+        _ => 0,
+    }
+}
+
+/// A seed for a race's random numbers (the host's): from the clock.
+mod rand {
+    pub fn random_seed() -> u32 {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        (t ^ t >> 32 ^ t >> 64) as u32 | 1
     }
 }
 
@@ -373,6 +435,7 @@ fn event_name(event: u8) -> String {
         Some("SS") => "slope style",
         Some("BA") => "big air",
         Some("HP") => "half pipe",
+        Some("RA") => "race",
         _ => "event",
     };
     format!("{name} ({kind})")
@@ -384,6 +447,42 @@ fn event_setup(args: &Args, event: u8) -> crate::mode::RaceSetup {
     let mut a = args.clone();
     (a.event, a.event_type, a.ride, a.circuit, a.players) = (Some(event), None, None, false, 1);
     crate::mode::RaceSetup::from_args(&a)
+}
+
+/// A race together's set-up, the same on every machine: Quick Play's race
+/// for the host's rider (slot 0, whose character its seating draws by),
+/// no rules, the host's random numbers.
+fn race_setup(args: &Args, event: u8, spec: &ssx3_online::msg::RaceSpec, host_rider: &str) -> crate::mode::RaceSetup {
+    let mut a = args.clone();
+    (a.event, a.event_type, a.ride, a.circuit, a.players) = (Some(event), None, None, false, 1);
+    a.rider = Some(host_rider.to_string());
+    a.rules = ssx3_rider::rules::Rules::default();
+    let mut setup = crate::mode::RaceSetup::from_args(&a);
+    setup.rand = Some(ssx3_rider::rand::Rand { x: spec.seed });
+    setup
+}
+
+/// A race round's seats, from the lobby: each slot's player (its name,
+/// rider and outfit), ours, and each slot's peer (none: ours). None if a
+/// seated player isn't here.
+fn race_seats(online: &Online, spec: &ssx3_online::msg::RaceSpec) -> Option<(super::online_race::Seats, Vec<Option<PeerId>>)> {
+    let me = online.lobby.key?;
+    let mut riders = Vec::new();
+    let mut peers = Vec::new();
+    let mut mine = None;
+    for (k, &key) in spec.seats.iter().enumerate() {
+        let hello = if key == me {
+            mine = Some(k);
+            peers.push(None);
+            online.lobby.me.hello.clone()
+        } else {
+            peers.push(Some(*online.ids.get(&key)?));
+            online.lobby.peers.get(&key)?.hello.clone()?
+        };
+        let rider = rider_name(&hello.rider).unwrap_or("zoe").to_string();
+        riders.push(super::online_race::Seat { name: hello.name, rider, worn: hello.worn });
+    }
+    Some((super::online_race::Seats { riders, me: mine? }, peers))
 }
 
 /// The rounds: the race switched to the host's event as one starts, the
@@ -401,6 +500,7 @@ fn flow(
     epoch: Res<crate::mode::RaceEpoch>,
     mut gate: ResMut<StartGate>,
     leaving: Option<Res<crate::mode::RaceLeave>>,
+    online_race: Option<Res<super::online_race::OnlineRace>>,
 ) {
     let online = &mut *online;
     let now = online.now();
@@ -422,11 +522,31 @@ fn flow(
         && !online.lobby.round_over(now)
     {
         info!("online: round {} - {} starts in {:.1} s; loading it", r.number, event_name(r.event), (r.at - now) / 1000.0);
-        commands.insert_resource(event_setup(&args, r.event));
-        crate::mode::RaceLeave::ask(&mut commands, crate::ui::loadscreen::Loading::to_race);
+        match &r.race {
+            // A race together: every machine sets up the same race.
+            Some(spec) => match race_seats(online, spec) {
+                Some((seats, peers)) => {
+                    info!("online: racing in slot {} of {}: {}", seats.me, seats.riders.len(), seats.riders.iter().map(|s| format!("{} ({})", s.name, s.rider)).collect::<Vec<_>>().join(", "));
+                    let setup = race_setup(&args, r.event, spec, &seats.riders[0].rider);
+                    *gate = StartGate { hold: false, go: true, race: true, slot: seats.me };
+                    let race = super::online_race::OnlineRace::new(r.number, r.event, spec.clone(), seats, r.at, now, online.socket.clone(), peers);
+                    super::online_race::enter(&mut commands, race, setup);
+                }
+                None => {
+                    online.say("a seated player isn't here: the race can't be raced together");
+                    online.lobby.end_round();
+                    online.send(outs);
+                    return;
+                }
+            },
+            None => {
+                commands.insert_resource(event_setup(&args, r.event));
+                crate::mode::RaceLeave::ask(&mut commands, crate::ui::loadscreen::Loading::to_race);
+                *gate = StartGate { hold: true, go: false, ..default() };
+            }
+        }
         online.in_round = Some((r.number, epoch.0));
         outs.extend(online.lobby.set_activity(Activity::Loading { event: r.event, round: r.number }, now));
-        *gate = StartGate { hold: true, go: false };
     }
     // In the round's race: the start held to the shared moment, then the
     // run, then its score.
@@ -434,9 +554,36 @@ fn flow(
         && n == r.number
     {
         let in_event = racing && epoch.0 > switched_at;
-        if in_event {
+        if in_event && let Some(race) = online_race.as_deref() {
+            // A race together: the session holds the ticks until the shared
+            // start; the score is our finish time (ticks, less is better).
+            if hud.as_ref().is_some_and(|h| h.flow.state > 2) && matches!(online.lobby.activity, Activity::Loading { .. }) {
+                outs.extend(online.lobby.set_activity(Activity::Running { event: r.event, round: r.number }, now));
+            }
+            let me = race.seats.me;
+            match &race.outcome {
+                super::online_race::Outcome::Finished(results) if matches!(online.lobby.activity, Activity::Running { .. }) => {
+                    let mine = results.iter().find(|x| x.0 == me);
+                    let ticks = mine.map_or(i32::MAX, |x| (x.1 * 60.0).round() as i32);
+                    let dnf = mine.is_none_or(|x| x.2);
+                    if let Some(path) = std::env::var_os("SSX3_ONLINE_RESULTS") {
+                        let lines: Vec<String> = results.iter().enumerate().map(|(place, &(k, t, projected))| format!("{} {k} {t:.4} {}", place + 1, if projected { "projected" } else { "finished" })).collect();
+                        let stats = race.stats().map_or(String::new(), |s| s.to_string());
+                        let _ = std::fs::write(path, format!("round {} event {} slot {me}\n{}\n# {stats}\n", r.number, r.event, lines.join("\n")));
+                    }
+                    outs.extend(online.lobby.submit(-ticks, dnf, now));
+                    outs.extend(online.lobby.set_activity(Activity::Done { event: r.event, round: r.number }, now));
+                }
+                super::online_race::Outcome::Failed(why) if !matches!(online.lobby.activity, Activity::Done { .. }) => {
+                    online.say(why.clone());
+                    outs.extend(online.lobby.submit(i32::MIN + 1, true, now));
+                    outs.extend(online.lobby.set_activity(Activity::Done { event: r.event, round: r.number }, now));
+                }
+                _ => {}
+            }
+        } else if in_event {
             let go = now >= r.at;
-            *gate = StartGate { hold: !go, go };
+            *gate = StartGate { hold: !go, go, ..default() };
             if go && hud.as_ref().is_some_and(|h| h.flow.state > 2) && matches!(online.lobby.activity, Activity::Loading { .. }) {
                 info!("online: round {} under way ({:+.0} ms from the shared start)", r.number, now - r.at);
                 outs.extend(online.lobby.set_activity(Activity::Running { event: r.event, round: r.number }, now));
@@ -452,7 +599,12 @@ fn flow(
                 outs.extend(online.lobby.set_activity(Activity::Done { event: r.event, round: r.number }, now));
             }
         }
-        if online.lobby.round_over(now) {
+        // A race that failed: everyone back soon, whatever the others.
+        let failed = online_race.as_deref().is_some_and(|x| matches!(x.outcome, super::online_race::Outcome::Failed(_)));
+        if failed && online.results_at.is_none() {
+            online.results_at = Some(now - RESULTS_SHOW + FAILED_SHOW);
+        }
+        if online.lobby.round_over(now) || failed {
             let at = *online.results_at.get_or_insert_with(|| {
                 let rows: Vec<String> = online.lobby.results().iter().map(|r| format!("{} {}", r.name, r.score.map_or("-".into(), |(s, dnf)| format!("{s}{}", if dnf { " DNF" } else { "" })))).collect();
                 info!("online: round {} results: {}", r.number, rows.join(", "));
@@ -467,6 +619,7 @@ fn flow(
                 online.lobby.end_round();
                 (online.in_round, online.results_at) = (None, None);
                 *gate = StartGate::default();
+                super::online_race::leave(&mut commands);
                 outs.extend(online.lobby.set_activity(Activity::FreeRide, now));
             }
         }
@@ -482,8 +635,13 @@ fn capture(
     riders: Query<(&crate::ride::RacerIndex, &Rider, &Transform)>,
     boards: Query<(&crate::ride::BoardVisual, &Transform)>,
     joints: Query<&Transform>,
+    together: Option<Res<super::online_race::OnlineRace>>,
 ) {
     let Some(ride) = ride else { return };
+    // Racing together, the others see our rider in their own race.
+    if together.is_some() {
+        return;
+    }
     let now = online.now();
     if now - online.last_sent < SEND_EVERY {
         return;
@@ -539,6 +697,7 @@ fn ghosts(
     riders: Query<&Rider>,
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
+    together: Option<Res<super::online_race::OnlineRace>>,
 ) {
     let online = &mut *online;
     // A new race took the old one's entities down with it.
@@ -550,7 +709,7 @@ fn ghosts(
     // A cinematic (the game's own shot: a movie, a scripted camera, or our
     // rider acting) shows no ghosts.
     let cinematic = movie.is_some_and(|m| m.playing()) || ride.as_deref().is_some_and(|r| r.camera.as_ref().is_some_and(|c| c.scripted()) || r.cine.acting.first().is_some_and(Option::is_some));
-    let seen = if cinematic { Vec::new() } else { online.lobby.ghosts(now) };
+    let seen = if cinematic || together.is_some() { Vec::new() } else { online.lobby.ghosts(now) };
     let extracted = crate::audio::extracted(&args);
     for (key, s) in &seen {
         let Some(peer) = online.lobby.peers.get(key) else { continue };
@@ -738,7 +897,13 @@ struct ResultsPanel;
 /// The lobby's panel at the left and, once our run is over, the round's
 /// results in the middle.
 #[allow(clippy::type_complexity)]
-fn panel(mut commands: Commands, online: Res<Online>, mut panels: Query<(&mut Text, &mut Node), (With<Panel>, Without<ResultsPanel>)>, mut results: Query<(&mut Text, &mut Node), (With<ResultsPanel>, Without<Panel>)>) {
+fn panel(
+    mut commands: Commands,
+    online: Res<Online>,
+    mut panels: Query<(&mut Text, &mut Node), (With<Panel>, Without<ResultsPanel>)>,
+    mut results: Query<(&mut Text, &mut Node), (With<ResultsPanel>, Without<Panel>)>,
+    together: Option<Res<super::online_race::OnlineRace>>,
+) {
     if panels.is_empty() {
         commands.spawn((
             Panel,
@@ -800,6 +965,20 @@ fn panel(mut commands: Commands, online: Res<Online>, mut panels: Query<(&mut Te
     {
         s += &format!("{} starts in {:.0} s\n", event_name(r.event), ((r.at - now) / 1000.0).ceil());
     }
+    // A race together: our slot, the network, what the rollbacks cost.
+    if let Some(race) = together.as_deref() {
+        s += &format!("Racing together: slot {} of {}", race.seats.me + 1, race.seats.riders.len());
+        if let Some(p) = race.ping() {
+            s += &format!(", ping {p} ms");
+        }
+        if let Some(st) = race.stats() {
+            s += &format!(", {} rollbacks (deepest {})", st.rollbacks, st.deepest);
+        }
+        s += "\n";
+        for n in race.notes.iter().rev().take(3).rev() {
+            s += &format!("* {n}\n");
+        }
+    }
     for (_, n) in &l.notices {
         s += &format!("* {n}\n");
     }
@@ -817,8 +996,12 @@ fn panel(mut commands: Commands, online: Res<Online>, mut panels: Query<(&mut Te
         node.display = if show { Display::Flex } else { Display::None };
         if let Some(r) = l.round.as_ref().filter(|_| show) {
             let mut t = format!("{} - round {}\n", event_name(r.event), r.number);
+            let race = r.race.is_some();
             for (i, row) in l.results().iter().enumerate() {
                 let score = match row.score {
+                    // A race's score is its time less (ticks).
+                    Some((s, false)) if race => race_time(-i64::from(s)),
+                    Some((s, true)) if race => format!("{} (projected)", race_time(-i64::from(s))),
                     Some((s, false)) => format!("{s}"),
                     Some((s, true)) => format!("{s} DNF"),
                     None => "riding...".into(),
@@ -829,6 +1012,16 @@ fn panel(mut commands: Commands, online: Res<Online>, mut panels: Query<(&mut Te
             text.0 = t;
         }
     }
+}
+
+/// A race's time in ticks as the HUD shows times: minutes, seconds,
+/// hundredths.
+fn race_time(ticks: i64) -> String {
+    if !(0..i64::from(i32::MAX)).contains(&ticks) {
+        return "-".into();
+    }
+    let cs = ticks * 100 / 60;
+    format!("{}:{:02}.{:02}", cs / 6000, cs / 100 % 60, cs % 100)
 }
 
 fn activity(a: Activity) -> String {
@@ -843,7 +1036,7 @@ fn activity(a: Activity) -> String {
 /// `SSX3_ONLINE_SHOTS=<prefix>` (a tool's): pictures for the evidence: a
 /// ghost's name tag on screen for 3 s, the ghost within 40 m (`<prefix>-ghost.png`), the round's run under way
 /// (`-run.png`), the results complete (`-results.png`, then the app quits).
-fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWriter<AppExit>) {
+fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWriter<AppExit>, together: Option<Res<super::online_race::OnlineRace>>, ride: Option<Res<crate::ride::Ride>>) {
     let Some(prefix) = online.shots.clone() else { return };
     let now = online.now();
     if let Some(t) = online.exit_at
@@ -870,6 +1063,14 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
         if matches!(online.lobby.activity, Activity::Running { .. }) && now - r.at > 6_000.0 && online.tag_since.is_some() {
             take("run", &mut online);
         }
+        // Racing together: 30 s into the race, and as the race is over
+        // (the game's own results), then the shared results.
+        if together.as_deref().is_some_and(super::online_race::OnlineRace::running) && ride.as_ref().is_some_and(|x| x.race.clock > 30.0) {
+            take("race", &mut online);
+        }
+        if together.as_deref().and_then(|x| x.outcome_at).is_some_and(|t| t.elapsed().as_secs_f64() > 4.0) {
+            take("over", &mut online);
+        }
         if let Some(t) = online.results_at
             && now - t > 1_500.0
             && !online.taken.contains(&"results")
@@ -887,14 +1088,21 @@ mod tests {
     #[test]
     fn the_gate_holds_then_presses_only_on_the_start_screen() {
         let mut pressed = [true, true, false, false];
-        StartGate { hold: true, go: false }.apply(2, &mut pressed);
+        StartGate { hold: true, go: false, ..default() }.apply(2, &mut pressed);
         assert_eq!(pressed, [false, false, false, false]);
         let mut pressed = [false; 4];
-        StartGate { hold: false, go: true }.apply(2, &mut pressed);
+        StartGate { hold: false, go: true, ..default() }.apply(2, &mut pressed);
         assert!(pressed[1]);
         let mut pressed = [true, true, false, false];
-        StartGate { hold: true, go: false }.apply(3, &mut pressed);
+        StartGate { hold: true, go: false, ..default() }.apply(3, &mut pressed);
         assert_eq!(pressed, [true, true, false, false]);
+        // A race together: no button but the start screen's Continue.
+        let race = StartGate { race: true, slot: 1, ..default() };
+        let (mut pressed, mut held) = ([true, false, true, true], [true; 4]);
+        race.race_buttons(4, &mut pressed, &mut held);
+        assert_eq!((pressed, held), ([false; 4], [false; 4]));
+        race.race_buttons(2, &mut pressed, &mut held);
+        assert_eq!(pressed, [false, true, false, false]);
         let mut pressed = [false; 4];
         StartGate::default().apply(2, &mut pressed);
         assert_eq!(pressed, [false; 4]);
@@ -914,7 +1122,9 @@ mod tests {
         use ssx3_online::lobby::score_event;
         assert_eq!(event_name(8), "Crow's Nest (big air)");
         assert_eq!(event_name(5), "R&B (slope style)");
-        assert_eq!((next_event(None), next_event(Some(5)), next_event(Some(13))), (5, 6, 5));
+        assert_eq!((next_event(None), next_event(Some(4)), next_event(Some(5)), next_event(Some(13))), (0, 5, 6, 0));
+        assert_eq!(event_name(0), "Snow Jam (race)");
+        assert_eq!(race_time(11_415), "3:10.25");
         assert!((5..=13).all(score_event));
     }
 }

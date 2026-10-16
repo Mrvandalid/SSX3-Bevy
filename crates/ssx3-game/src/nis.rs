@@ -654,7 +654,13 @@ pub fn spawn_bars(commands: &mut Commands) {
 /// the world's riders' tick runs before the audio frame; not while the
 /// views aren't streamed in (`gamemodule_tick` `0x2306A8` runs no world
 /// then).
-pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crate::ui::hud::GameHud>>, riders: Query<(&crate::ride::RacerIndex, &crate::rider::BoardPose, &crate::render::shadow::ShadowCaster, &GlobalTransform)>, globals: Query<&GlobalTransform>) {
+pub fn actors_tick(
+    ride: Option<ResMut<crate::ride::Ride>>,
+    hud: Option<Res<crate::ui::hud::GameHud>>,
+    riders: Query<(&crate::ride::RacerIndex, &crate::rider::BoardPose, &crate::render::shadow::ShadowCaster, &GlobalTransform)>,
+    globals: Query<&GlobalTransform>,
+    net: Option<Res<crate::mods::online_race::NetTick>>,
+) {
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
     let mut posed = vec![None; ride.race.racers.len()];
@@ -662,7 +668,15 @@ pub fn actors_tick(ride: Option<ResMut<crate::ride::Ride>>, hud: Option<Res<crat
     if hud.as_ref().is_some_and(|h| !h.race_runs()) {
         ride.race.tick += 1;
     }
-    for (index, board, caster, model) in &riders {
+    // In a race of the `online` mod the drawn models (each machine's own
+    // frames) can't steer the race: an actor's hips and root are its
+    // place (`crate::mods::online_race`; never with the mod off).
+    if net.is_some() {
+        for (slot, a) in posed.iter_mut().zip(&ride.cine.acting) {
+            *slot = a.as_ref().map(|a| (None, a.pos));
+        }
+    }
+    for (index, board, caster, model) in riders.iter().filter(|_| net.is_none()) {
         let hips = caster.bones[5].and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation()) * 100.0);
         let root = crate::fx::spray::bone(model, board.root.1, board.root.0)[3];
         if let Some(slot) = posed.get_mut(index.0) {

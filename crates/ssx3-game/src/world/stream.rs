@@ -140,7 +140,7 @@ fn eyes(ride: &crate::ride::Ride) -> Option<Vec<Eye>> {
 /// The GameModule's tick, its streaming (`gamemodule_tick` `0x2306A8`):
 /// the world's tick, the sections', and whether the race ticks. Before the
 /// race camera is made (the race's first tick) nothing is held.
-pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, roots: Option<ResMut<crate::world::WorldRoots>>) {
+pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, roots: Option<ResMut<crate::world::WorldRoots>>, net: Option<Res<crate::mods::online_race::NetGate>>) {
     let (Some(mut stream), Some(mut ride)) = (stream, ride) else { return };
     let Some(eyes) = eyes(&ride) else { return };
     stream.blocking = stream.streaming.blocking();
@@ -149,6 +149,14 @@ pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crat
         info!("streaming: the race {}", if ticks { "goes on" } else if stream.blocking { "is held: a blocking load" } else { "is held: a view isn't streamed in" });
     }
     stream.held = !ticks;
+    // In a race of the `online` mod the locations the race knows are those
+    // loaded as it started, on every machine alike: the streaming that
+    // each machine's own view drives from then on (its pages, read in
+    // turn with the sections) changes only what is drawn
+    // (`crate::mods::online_race`; never with the mod off).
+    if net.is_some_and(|g| g.frozen) {
+        return;
+    }
     let mut scripts = scripts;
     let before = stream.roots;
     location_scripts(&mut stream, scripts.as_mut().map(|s| &mut s.scripts), &mut ride.world);
@@ -215,14 +223,23 @@ fn location_scripts(stream: &mut WorldStream, mut scripts: Option<&mut ssx3_race
 }
 
 /// The race held while a view isn't streamed in: a run condition for the
-/// race's tick.
-pub fn race_ticks(stream: Option<Res<WorldStream>>) -> bool {
+/// race's tick. In a race of the `online` mod its session alone says
+/// (`crate::mods::online_race::NetGate`): a tick every machine steps
+/// whatever its own view (absent with the mod off).
+pub fn race_ticks(stream: Option<Res<WorldStream>>, net: Option<Res<crate::mods::online_race::NetGate>>) -> bool {
+    if let Some(g) = net {
+        return g.go;
+    }
     stream.is_none_or(|s| !s.held)
 }
 
 /// The GameModule's state step runs: the race ticks, or a blocking load
-/// holds it (`0x2306A8`: then the state step alone).
-pub fn state_steps(stream: Option<Res<WorldStream>>) -> bool {
+/// holds it (`0x2306A8`: then the state step alone); in a race of the
+/// `online` mod, as its session says.
+pub fn state_steps(stream: Option<Res<WorldStream>>, net: Option<Res<crate::mods::online_race::NetGate>>) -> bool {
+    if let Some(g) = net {
+        return g.go;
+    }
     stream.is_none_or(|s| !s.held || s.blocking)
 }
 

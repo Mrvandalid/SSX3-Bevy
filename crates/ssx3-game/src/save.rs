@@ -209,7 +209,28 @@ impl FromWorld for Career {
     }
 }
 
+/// A career's profile set aside while a race of the `online` mod loads
+/// (`crate::mods::online_race`), so every machine sets the race up as a new
+/// career would (the AI's skills, the riders' starts and stats, the
+/// rivalries): what [`Career::set_aside`] took and [`Career::put_back`]
+/// returns.
+pub(crate) struct SetAside {
+    profile: Option<ssx3_save::Profile>,
+    career_old: u16,
+}
+
 impl Career {
+    /// The profile and the new-career flags taken out ([`SetAside`]).
+    pub(crate) fn set_aside(&mut self) -> SetAside {
+        SetAside { profile: self.card.profile.take(), career_old: std::mem::take(&mut self.career_old) }
+    }
+
+    /// What [`Career::set_aside`] took, back.
+    pub(crate) fn put_back(&mut self, s: SetAside) {
+        self.card.profile = s.profile;
+        self.career_old = s.career_old;
+    }
+
     /// The start-up's card check and load (`cFEStateMemCard`, `0x186A78`,
     /// before the title; `docs/code/frontend.md`, *At start-up*): with the
     /// card in port 1 the files of each kind counted (`0x187AA8`: the

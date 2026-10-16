@@ -112,7 +112,58 @@ pub struct GameHud {
     mail_seen: u32,
 }
 
+/// What a race of the `online` mod keeps of the HUD in each tick's
+/// snapshot (`crate::mods::online_race`): the flow and its overlays (the
+/// records with them), the HUD's own state and the tick's latches, so a
+/// tick stepped again posts its messages and records once.
+#[derive(Clone)]
+pub(crate) struct HudSaved {
+    hud: ssx3_hud::Hud,
+    flow: ssx3_hud::flow::Flow,
+    pressed: [bool; 4],
+    held: [bool; 4],
+    repeat: [u32; 4],
+    ticks: u32,
+    tick_input: Option<([bool; 4], [bool; 4])>,
+    started: bool,
+    nis_skip: bool,
+    replay_events: Vec<ssx3_hud::flow::Event>,
+    missions: Vec<ssx3_script::world::mission::ChallengeInfo>,
+    mission_hud: Option<ssx3_hud::Challenge>,
+    mail_seen: u32,
+}
+
 impl GameHud {
+    /// The HUD's part of a rollback's snapshot ([`HudSaved`]).
+    pub(crate) fn rollback_save(&self) -> HudSaved {
+        HudSaved {
+            hud: self.hud.clone(),
+            flow: self.flow.clone(),
+            pressed: self.pressed,
+            held: self.held,
+            repeat: self.repeat,
+            ticks: self.ticks,
+            tick_input: self.tick_input,
+            started: self.started,
+            nis_skip: self.nis_skip,
+            replay_events: self.replay_events.clone(),
+            missions: self.missions.clone(),
+            mission_hud: self.mission_hud.clone(),
+            mail_seen: self.mail_seen,
+        }
+    }
+
+    /// Back as [`GameHud::rollback_save`] took it.
+    pub(crate) fn rollback_load(&mut self, s: &HudSaved) {
+        self.hud.clone_from(&s.hud);
+        self.flow.clone_from(&s.flow);
+        (self.pressed, self.held, self.repeat, self.ticks, self.tick_input) = (s.pressed, s.held, s.repeat, s.ticks, s.tick_input);
+        (self.started, self.nis_skip, self.mail_seen) = (s.started, s.nis_skip, s.mail_seen);
+        self.replay_events.clone_from(&s.replay_events);
+        self.missions.clone_from(&s.missions);
+        self.mission_hud.clone_from(&s.mission_hud);
+    }
+
     /// The pause menu (or a dialog over it) has the game paused, or the
     /// screen before the race holds it.
     pub fn paused(&self) -> bool {
@@ -458,7 +509,7 @@ fn challenge_goal(ride: &crate::ride::Ride) -> Option<i32> {
 }
 
 /// What the HUD reads of the race now.
-fn race_now(race: &ssx3_race::race::Race, event_type: u8, points: Option<ssx3_hud::Points>, goal: Option<i32>) -> (ssx3_hud::Race, ssx3_hud::Player) {
+fn race_now(race: &ssx3_race::race::Race, you: usize, event_type: u8, points: Option<ssx3_hud::Points>, goal: Option<i32>) -> (ssx3_hud::Race, ssx3_hud::Player) {
     let ticks = |s: f32| (s * 60.0).round() as i32;
     let over = race.results().is_some();
     let phase = if race.counting {
@@ -475,7 +526,7 @@ fn race_now(race: &ssx3_race::race::Race, event_type: u8, points: Option<ssx3_hu
     // Checkpoints).
     let limit = race.time_limit.filter(|_| !race.rules.no_checkpoints());
     let r = ssx3_hud::Race { phase, to_start: if race.counting { ticks(-race.clock).max(0) } else { 0 }, elapsed: ticks(race.clock).max(0), riders: race.racers.len(), over, paused: false, event_type, limit, racers, goal, challenge: None, collectibles: None };
-    (r, player_now(race, 0, points))
+    (r, player_now(race, you, points))
 }
 
 /// What the HUD reads of racer `k`, a view's rider.
@@ -614,10 +665,19 @@ pub fn pause(
     mut audio: crate::audio::Audio,
     mixer: Res<crate::audio::Mixer>,
     mut overlay: Option<ResMut<crate::ui::overlay::Overlay>>,
+    online_gate: Option<Res<crate::mods::online::StartGate>>,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
-    let (mut pressed, held) = tick_buttons(hud, ride.auto);
+    let (mut pressed, mut held) = tick_buttons(hud, ride.auto);
+    // A race of the `online` mod (`crate::mods::online_race`) takes no
+    // button of this machine's in its flow: no pause, no skip; the screen
+    // before the race's Continue pressed on every machine alike. No gate
+    // with the mod off.
+    let racing_online = online_gate.as_ref().is_some_and(|g| g.race);
+    if let Some(g) = online_gate.as_deref() {
+        g.race_buttons(hud.flow.state, &mut pressed, &mut held);
+    }
     // The settings overlay closed over the pause it took: the pause menu's
     // Back, as the player would close it (the menu takes it once its
     // transition in is over).
@@ -633,12 +693,12 @@ pub fn pause(
     }
     // The settings overlay open over the race asks for the game's pause, as
     // Start would (only the pause: its UI doesn't see a Start press).
-    let wants = overlay.as_deref().is_some_and(|o| o.wants_pause());
+    let wants = overlay.as_deref().is_some_and(|o| o.wants_pause()) && !racing_online;
     let start = pressed[0] || wants;
     hud.tick_input = Some((pressed, held));
     let connected = !args.no_pad && !pads.is_empty();
     *pad_seen |= connected;
-    let unplugged = u32::from(*pad_seen && !connected);
+    let unplugged = u32::from(*pad_seen && !connected && !racing_online);
     let was_paused = hud.paused();
     if hud.flow.pause_check(start, unplugged, ride.cine.nis.pausable()) {
         debug!("tick {}: state {}, overlay {:?} (the pause)", hud.ticks, hud.flow.state, hud.flow.overlays.first_active());
@@ -708,7 +768,7 @@ pub fn tick(
     let mut setup = setup;
     // Held by a blocking load (the event change's), the GameModule runs its
     // state step alone (`0x2306A8`): nothing else of the race or the HUD.
-    if stream.as_ref().is_some_and(|s| s.held) {
+    if stream.as_ref().is_some_and(|s| s.held) && !online_gate.as_ref().is_some_and(|g| g.race) {
         let Some(stream) = stream.as_deref_mut() else { return };
         let status = change_status(stream, ssx3_hud::flow::Status { hiding: crate::ride::hiding(&ride, frame.frames()), ..Default::default() });
         let r = &mut *ride;
@@ -1319,7 +1379,7 @@ pub fn tick(
         hud.hud.go();
     }
     let points = points_now(&ride, &hud.flow.overlays.info.characters);
-    let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
+    let (mut r, p) = race_now(&ride.race, ride.you, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
     r.paused = paused;
     r.challenge.clone_from(&hud.mission_hud);
     // The HUD option (bits 30–31 of the options word).
@@ -1559,10 +1619,14 @@ pub fn race_posts(
     mut stream: Option<ResMut<crate::world::stream::WorldStream>>,
     timers: ResMut<crate::audio::SoundTimers>,
     replay: Option<Res<crate::game_replay::GameReplay>>,
+    online_gate: Option<Res<crate::mods::online::StartGate>>,
 ) {
     let replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
+    // In a race of the `online` mod, this machine's player's slot: its run
+    // is the profile's (0), the other players' the second's (1).
+    let online_slot = online_gate.as_ref().filter(|g| g.race).map(|g| g.slot);
     // The countdown's end (the riders' manager's count at 0), which the
     // next tick's state 3 reads.
     hud.started |= ride.last.started;
@@ -1672,7 +1736,7 @@ pub fn race_posts(
     for &k in ride.last.finished.iter().filter(|_| scored && !replaying) {
         let r = &race.racers[k];
         let profile = race.racers[..k].iter().filter(|r| matches!(r.control, ssx3_race::race::Control::Player)).count() as u32;
-        let profile = if matches!(r.control, ssx3_race::race::Control::Player) { profile.min(1) } else { 2 };
+        let profile = if matches!(r.control, ssx3_race::race::Control::Player) { online_slot.map_or(profile.min(1), |me| u32::from(k != me)) } else { 2 };
         let name = hud.flow.overlays.info.slot_name(&hud.strings, k);
         let info = &hud.flow.overlays.info;
         let run = ssx3_hud::records::Run {
@@ -2223,7 +2287,7 @@ fn draw(
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
     let points = points_now(&ride, &hud.flow.overlays.info.characters);
-    let (mut r, p) = race_now(&ride.race, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
+    let (mut r, p) = race_now(&ride.race, ride.you, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
     r.challenge.clone_from(&hud.mission_hud);
     // The collectibles count: the race's event's sections are loaded before
     // it starts, with a blocking load (`section_event_loaded`).

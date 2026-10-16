@@ -12,6 +12,7 @@ pub mod hd;
 pub mod looks;
 pub mod post;
 pub mod online;
+pub mod online_race;
 pub mod reflections;
 pub mod remap;
 pub mod smooth_riders;
