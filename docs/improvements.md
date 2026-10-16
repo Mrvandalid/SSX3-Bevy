@@ -25,7 +25,7 @@ These change what the game shows, hears or plays, or depend on taste; the user a
 
 | Idea | What it would do | Why it needs a look |
 |---|---|---|
-| Fast loads | Skip the waits the game keeps for the disc and the card (the loading screens' minimum times, the card's polls). | The loading screens show tips and art; some waits pace the music. |
+| Fast loads (made, 2026-10-16: `fast-loads`, [mods.md](mods.md)) | Skip the waits the game keeps for the disc and the card (the loading screens' minimum times, the card's polls). | The loading screens show tips and art; some waits pace the music. |
 | Field of view | A wider (or narrower) camera angle. | The game's framing (the speed's sense, the HUD's place) is the designers'. |
 | Photo mode | Pause and fly a free camera, the HUD hidden, depth of field. | New feature: what the game never had. |
 | Replay camera | A free or rider-locked camera in replays. | As above. |
@@ -35,6 +35,6 @@ These change what the game shows, hears or plays, or depend on taste; the user a
 | Higher-poly riders | Smoothed (subdivided) rider meshes. | Changes the models' silhouettes. |
 | Higher logic rate | Physics at 120 Hz. | Changes the riding (jumps, the AI): the game is tuned at 60. |
 | Positional audio | HRTF or surround from the riders' and the world's sounds. | The game's mix is stereo (and Pro Logic II): a new mix. |
-| Unlocks and cheats | Every rider, board and course open; the game's own cheat codes in a menu. | Changes the career. |
+| Unlocks and cheats (made, 2026-10-16: `unlocks`, `cheats`, [mods.md](mods.md)) | Every rider, board and course open; the game's own cheat codes in a menu. | Changes the career. |
 | Online multiplayer (being discussed) | A lobby: players free riding the same mountain together, and joining races and events together (not split screen over the network). | A large new feature: the design is still being settled. |
-| Ultrawide HUD | The HUD at the screen's edges on 21:9 and wider. | `fill-window` keeps it in the 4:3 area: where its pieces go is a design choice. |
+| Ultrawide HUD (made, 2026-10-16: `ultrawide-hud`, [mods.md](mods.md)) | The HUD within a chosen area (16:9 by default) and margin on 21:9 and wider, with `fill-window`. | `fill-window` puts the HUD's pieces at the window's very edges: where they go is a design choice. |
