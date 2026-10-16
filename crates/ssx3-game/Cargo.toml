@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 bevy.workspace = true
 bevy_immediate.workspace = true
+cpal.workspace = true
 hidapi.workspace = true
 na_mpeg2_decoder.workspace = true
 ssx3-formats.workspace = true

@@ -184,6 +184,9 @@ pub(crate) struct VoiceCtrl {
     mix_cat: AtomicI32,
     mix_sub: AtomicI32,
     mix_volume: AtomicI32,
+    /// The game's 3D update places it ([`Voice::hear`], a placed
+    /// sequence's notes): `positional-audio` renders it from its azimuth.
+    placed: AtomicBool,
 }
 
 impl Default for VoiceCtrl {
@@ -205,6 +208,7 @@ impl Default for VoiceCtrl {
             mix_cat: AtomicI32::new(-1),
             mix_sub: AtomicI32::new(0),
             mix_volume: AtomicI32::new(0),
+            placed: AtomicBool::new(false),
         }
     }
 }
@@ -231,6 +235,12 @@ impl Voice {
             self.0.sent_azimuth.store(az, Ordering::Relaxed);
             self.0.azimuth.store(u32::from(az as u16), Ordering::Relaxed);
         }
+    }
+
+    /// Placed in the world by the game's 3D update (`positional-audio`
+    /// renders it from its azimuth; the game's pan is the same either way).
+    pub(crate) fn set_placed(&self) {
+        self.0.placed.store(true, Ordering::Relaxed);
     }
 
     /// The library's playback rate, 1 for the sound's own. Initial play
@@ -470,6 +480,17 @@ pub(crate) struct VoiceDecoder {
     /// The library's tick count at its last pass (or its start): the stamp
     /// of a free outside a pass.
     stamp: u32,
+    /// `positional-audio`'s state for it (untouched with the mod off).
+    placer: ssx3_mods::positional_audio::Placer,
+}
+
+/// A voice's output frame before its gains: none (it has ended), silence,
+/// or its sample (each side's) and each side's gain (the SPU's volume ×
+/// the envelope).
+enum Step {
+    Ended,
+    Silent,
+    Sound { s: [f32; 2], g: [f32; 2], mono: bool },
 }
 
 impl VoiceDecoder {
@@ -504,6 +525,7 @@ impl VoiceDecoder {
             looped: false,
             ticking: false,
             stamp,
+            placer: ssx3_mods::positional_audio::Placer::new(OUT_RATE),
         }
     }
 
@@ -629,21 +651,62 @@ impl VoiceDecoder {
     /// it instead of the linear blend; the position, the end and the gains
     /// are the same.
     pub(crate) fn frame(&mut self, fine: Option<&ssx3_mods::hi_fi_audio::Kernel>) -> Option<[f32; 2]> {
+        match self.step(fine) {
+            Step::Ended => None,
+            Step::Silent => Some([0.0; 2]),
+            Step::Sound { s: [s0, s1], g: [left, right], .. } => Some([s0 * left, s1 * right]),
+        }
+    }
+
+    /// `positional-audio`: [`VoiceDecoder::frame`] added into the output's
+    /// channels `o`, a placed voice from its azimuth (the library's plus
+    /// the region's, as the game's pan takes it) through `render`, its
+    /// level the power of the game's two sides; any other as the game
+    /// pans it.
+    pub(crate) fn frame_placed(&mut self, fine: Option<&ssx3_mods::hi_fi_audio::Kernel>, render: ssx3_mods::positional_audio::Render, o: &mut [f32; 8]) {
+        use ssx3_mods::positional_audio::Render;
+        let Step::Sound { s, g, mono } = self.step(fine) else { return };
+        let game = [s[0] * g[0], s[1] * g[1]];
+        if !self.ctrl.placed.load(Ordering::Relaxed) {
+            o[0] += game[0];
+            o[1] += game[1];
+            return;
+        }
+        let az = (self.ctrl.azimuth.load(Ordering::Relaxed) as u16).wrapping_add(self.region);
+        let x = if mono { s[0] } else { 0.5 * (s[0] + s[1]) } * (g[0] * g[0] + g[1] * g[1]).sqrt();
+        match render {
+            Render::Hrtf { strength } => {
+                let [l, r] = self.placer.hrtf(x, az, strength, game);
+                o[0] += l;
+                o[1] += r;
+            }
+            Render::Speakers(layout) => self.placer.speakers(x, az, layout, o),
+            Render::Stereo => {
+                o[0] += game[0];
+                o[1] += game[1];
+            }
+        }
+    }
+
+    /// The output's next frame before its gains ([`VoiceDecoder::frame`]).
+    fn step(&mut self, fine: Option<&ssx3_mods::hi_fi_audio::Kernel>) -> Step {
         if self.ended {
-            return None;
+            return Step::Ended;
         }
         if !self.keyed || self.over {
             if self.freed {
-                return self.end();
+                self.end();
+                return Step::Ended;
             }
-            return Some([0.0; 2]);
+            return Step::Silent;
         }
         self.spu[0].step();
         self.spu[1].step();
         self.env.step();
         if self.env.ended() {
             self.hold.sounding.store(false, Ordering::Relaxed);
-            return self.end();
+            self.end();
+            return Step::Ended;
         }
         let p = &*self.pcm;
         if let Some((a, b)) = p.looping {
@@ -656,10 +719,11 @@ impl VoiceDecoder {
         if i + 1 >= p.frames() {
             self.hold.sounding.store(false, Ordering::Relaxed);
             if self.freed {
-                return self.end();
+                self.end();
+                return Step::Ended;
             }
             self.over = true;
-            return Some([0.0; 2]);
+            return Step::Silent;
         }
         let f = (self.pos - i as f64) as f32;
         let next = match p.looping {
@@ -700,7 +764,7 @@ impl VoiceDecoder {
             }
         };
         self.pos += step;
-        Some([s0 * left, s1 * right])
+        Step::Sound { s: [s0, s1], g: [left, right], mono: p.channels() == 1 }
     }
 }
 
@@ -1019,7 +1083,12 @@ impl Spatial {
             let near = (d - 0.5).max(0.0);
             if near < r && r > 0.0 {
                 let k = (r - near) / r;
-                let mut v = (volume as f32 * k * k) as i32;
+                let mut v = if physical_distance() {
+                    // `positional-audio`'s physical distance model.
+                    (volume as f32 * ssx3_mods::positional_audio::physical_gain(near, r)) as i32
+                } else {
+                    (volume as f32 * k * k) as i32
+                };
                 if self.reference != 127 && self.reference != 0 {
                     v = v * 127 / self.reference;
                 }
@@ -1029,6 +1098,14 @@ impl Spatial {
         self.last = Some(d);
         heard
     }
+}
+
+/// `positional-audio`'s physical distance model on ([`Spatial::update`]
+/// takes it in place of the game's falloff); off with the mod off.
+static PHYSICAL_DISTANCE: AtomicBool = AtomicBool::new(false);
+
+fn physical_distance() -> bool {
+    PHYSICAL_DISTANCE.load(Ordering::Relaxed)
 }
 
 /// The output's level for the SPU's full scale: a voice's byte 127
@@ -1085,6 +1162,7 @@ impl Voice {
     /// ([`Gain::level`], sent past the hysteresis), the pan, and the pitch
     /// clamped as `0x2ABBA0` does, below 0x4000.
     pub fn hear(&self, h: &Heard, gain: Gain) {
+        self.set_placed();
         self.0.master.store(i32::from(gain.master), Ordering::Relaxed);
         self.send(gain.level(h.volume), h.azimuth);
         self.send_pitch(h.pitch);
@@ -1753,13 +1831,25 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
 /// The `hi-fi-audio` seam: the mod's filter handed to the library when the
 /// mod or its option changes ([`crate::audio::library::Library::set_fine`]; none
 /// with it off, the game's mix).
+///
+/// The `positional-audio` seam: the mod's render handed to the library
+/// when the mod or its options change ([`crate::audio::library::Library::set_place`];
+/// none with it off, the game's pan), and its distance model to the 3D
+/// update ([`Spatial::update`]; the game's with it off).
 #[allow(clippy::too_many_arguments)]
-fn library_frame(lib: Res<crate::audio::library::Library>, mixer: Option<Res<Mixer>>, state: Res<State<crate::mode::AppState>>, time: Res<Time<Real>>, args: Res<crate::Args>, mut fine: Local<Option<usize>>, mut carry: Local<f64>) {
+fn library_frame(lib: Res<crate::audio::library::Library>, mixer: Option<Res<Mixer>>, state: Res<State<crate::mode::AppState>>, time: Res<Time<Real>>, args: Res<crate::Args>, mut fine: Local<Option<usize>>, mut place: Local<Option<ssx3_mods::positional_audio::Render>>, mut carry: Local<f64>) {
     let want = crate::mods::on(&args, ssx3_mods::Mod::HiFiAudio).then(|| ssx3_mods::hi_fi_audio::taps(&args.mod_options));
     if want != *fine {
         lib.set_fine(want);
         *fine = want;
     }
+    let positional = crate::mods::on(&args, ssx3_mods::Mod::PositionalAudio);
+    let want = positional.then(|| ssx3_mods::positional_audio::render(&args.mod_options, device_channels(), lib.channels()));
+    if want != *place {
+        lib.set_place(want);
+        *place = want;
+    }
+    PHYSICAL_DISTANCE.store(positional && ssx3_mods::positional_audio::physical(&args.mod_options), Ordering::Relaxed);
     crate::audio::library::upkeep(&lib, mixer.as_deref());
     if *state.get() != crate::mode::AppState::Race {
         *carry += f64::from(time.delta_secs()) * f64::from(OUT_RATE);
@@ -1794,8 +1884,26 @@ impl Plugin for SoundPlugin {
 
 /// The library's service ([`crate::audio::library::Service`]) handed to the
 /// output, playing from the start.
-fn start_library(mut commands: Commands, lib: Res<crate::audio::library::Library>, mut sources: ResMut<Assets<crate::audio::library::LibrarySource>>) {
+/// The output's source spawned; with `positional-audio` on and speakers
+/// asked for (or found), opened with their channels.
+fn start_library(mut commands: Commands, lib: Res<crate::audio::library::Library>, args: Res<crate::Args>, mut sources: ResMut<Assets<crate::audio::library::LibrarySource>>) {
+    if crate::mods::on(&args, ssx3_mods::Mod::PositionalAudio) {
+        let device = device_channels();
+        let channels = ssx3_mods::positional_audio::channels(&args.mod_options, device);
+        lib.set_channels(channels);
+        info!("positional-audio: the output's device has {device} channels; {channels} opened");
+    }
     commands.spawn((AudioPlayer(sources.add(lib.source())), PlaybackSettings::ONCE));
+}
+
+/// The default output device's channels (its default configuration's, as
+/// the output opens it), asked once; 2 without a device.
+fn device_channels() -> usize {
+    static CHANNELS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CHANNELS.get_or_init(|| {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        cpal::default_host().default_output_device().and_then(|d| d.default_output_config().ok()).map_or(2, |c| usize::from(c.channels()))
+    })
 }
 
 /// With `SSX3_SOUND_LOG` set, every sound started (bank, slot, volume) and
@@ -2255,8 +2363,14 @@ pub(crate) mod tests {
     /// A slot of one region on a sample of `n` frames (22,050 Hz), as a
     /// bank's.
     pub(crate) fn test_slot(n: usize, looping: Option<(u32, u32)>) -> Arc<Slot> {
+        test_slot_panned(n, looping, 0)
+    }
+
+    /// The same with the region's pan (64 the middle; 0, a default
+    /// region's, hard left).
+    pub(crate) fn test_slot_panned(n: usize, looping: Option<(u32, u32)>, pan: i8) -> Arc<Slot> {
         let samples: Vec<i16> = (0..n).map(|i| ((i * 37) % 20000) as i16).collect();
-        let r = Region::default();
+        let r = Region { pan, ..Region::default() };
         let pcm = Arc::new(Pcm::from_wav(&wav(&samples), looping).unwrap());
         Arc::new(Slot { regions: vec![(r.clone(), pcm, snd::Tables::of(&r))] })
     }

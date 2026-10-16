@@ -935,7 +935,7 @@ mod tests {
                 Pack::Qol => &[Member::Pack(Pack::Res), Member::Mod(Mod::SkipMovies)],
                 Pack::Res => &[Member::Mod(Mod::FillWindow)],
                 Pack::Visual => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::FineTerrain)],
-                Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
+                Pack::Sound => &[Member::Mod(Mod::HiFiAudio), Member::Mod(Mod::PositionalAudio)],
                 Pack::Gameplay => &[Member::Mod(Mod::Carve)],
                 Pack::Camera => &[Member::Mod(Mod::PhotoMode)],
                 Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections), Member::Mod(Mod::SnowSpray)],

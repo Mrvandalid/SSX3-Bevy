@@ -28,6 +28,8 @@ serde_json = "1.0.150"
 # The settings file (`ssx3-game`'s `settings.rs`).
 toml = "1.1.8"
 bevy = "0.19.0"
+# The output device's channels (the `positional-audio` mod's speakers): the version Bevy's rodio uses.
+cpal = "0.17.3"
 hidapi = "2.6.7"
 # The settings overlay (`ssx3-game`'s `overlay/`): immediate-mode UI over bevy_ui.
 bevy_immediate = { version = "=0.8.0", default-features = false, features = ["ui"] }

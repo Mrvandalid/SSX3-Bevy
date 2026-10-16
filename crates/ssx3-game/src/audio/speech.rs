@@ -44,6 +44,9 @@ struct Queued {
     right: f32,
     pitch: f32,
     speaker: i32,
+    /// The azimuth the 3D update places it at (a line on a rider; none
+    /// flat): `positional-audio` renders it from there.
+    azimuth: Option<u16>,
     /// Its voice record (kind 3, `speech_play_stream` → `voice_start`),
     /// held while its request is queued or playing.
     _record: Option<Voice>,
@@ -81,6 +84,11 @@ pub struct Deck {
     format: Option<(u32, usize)>,
     /// `hi-fi-audio`: the line before the one sounding, its last samples.
     tail: crate::audio::library::Tail,
+    /// `positional-audio`: whether the mix asks for the placed lines apart,
+    /// and the last sample's placed part (its amplitude, at the game's
+    /// level, and its azimuth).
+    asking: bool,
+    placed: Option<(f32, u16)>,
 }
 
 impl crate::audio::library::EeStream for Deck {
@@ -101,6 +109,40 @@ impl crate::audio::library::EeStream for Deck {
             o[0] += l;
             o[1] += r;
         }
+    }
+
+    /// `positional-audio`: the lines on a rider apart.
+    fn mix_placed(&mut self, out: &mut [[f32; 2]; crate::audio::library::BLOCK], placed: &mut [f32; crate::audio::library::BLOCK]) -> Option<u16> {
+        let mut az = None;
+        self.asking = true;
+        for (i, (o, p)) in out.iter_mut().zip(placed.iter_mut()).enumerate() {
+            let [l, r] = self.mix36(i == 0, None);
+            if let Some((x, a)) = self.placed.take() {
+                *p += x;
+                az = Some(a);
+            }
+            o[0] += l;
+            o[1] += r;
+        }
+        self.asking = false;
+        az
+    }
+
+    /// The same at the output's rate.
+    fn mix_fine_placed(&mut self, out: &mut [[f32; 2]; crate::audio::library::PASS], placed: &mut [f32; crate::audio::library::PASS], k: &ssx3_mods::hi_fi_audio::Kernel) -> Option<u16> {
+        let mut az = None;
+        self.asking = true;
+        for (i, (o, p)) in out.iter_mut().zip(placed.iter_mut()).enumerate() {
+            let [l, r] = self.mix36(i == 0, Some(k));
+            if let Some((x, a)) = self.placed.take() {
+                *p += x;
+                az = Some(a);
+            }
+            o[0] += l;
+            o[1] += r;
+        }
+        self.asking = false;
+        az
     }
 }
 
@@ -166,6 +208,12 @@ impl Deck {
             };
             l = s * seg.left;
             r = s * seg.right;
+            // `positional-audio` asking: a line placed on a rider goes
+            // apart, its power the game's two sides'.
+            if let Some(az) = seg.azimuth.filter(|_| self.asking) {
+                self.placed = Some((s * (seg.left * seg.left + seg.right * seg.right).sqrt(), az));
+                (l, r) = (0.0, 0.0);
+            }
         }
         self.pos += step;
         while let Some(seg) = self.queue.get(self.cur) {
@@ -482,7 +530,7 @@ fn fe_tick(fe: Option<ResMut<crate::ui::frontend::Fe>>, fs: Option<ResMut<FrontE
         let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
         let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
         let g = mixer.gain_for(seg.category, seg.speaker);
-        deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker, _record: Some(record) });
+        deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker, azimuth: None, _record: Some(record) });
     }
     if audio::log_on() {
         for l in sp.log.drain(..) {
@@ -1024,7 +1072,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             let Some(record) = audio.claim_record() else { continue };
             let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
             let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
-            deck.queue.push_back(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker, _record: Some(record) });
+            deck.queue.push_back(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker, azimuth: None, _record: Some(record) });
             rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, azimuth: 0, sent_azimuth: None, view: None, begun: false });
         }
         // A segment coming up takes its category's scalar
@@ -1095,6 +1143,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                 None => gain,
             };
             (q.left, q.right) = (v * speakers.gain(1, h.azimuth), v * speakers.gain(0, h.azimuth));
+            q.azimuth = h.seg.rider.and_then(|k| racers.get(k)).map(|_| h.azimuth);
         }
         // The last grunt, placed on its rider.
         if let Some(g) = rs.grunt.as_mut()
@@ -1142,7 +1191,7 @@ mod tests {
     use super::*;
 
     fn seg(frames: usize, rate: u32) -> Queued {
-        Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0, _record: None }
+        Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0, azimuth: None, _record: None }
     }
 
     /// One service pass's block of the EE mix from the deck.

@@ -35,6 +35,15 @@
 //! block at the output's rate ([`EeStream::mix_fine`]), the voices read
 //! their samples through the filter, and the mix ends in a limiter instead
 //! of the raise; with it off, none of that runs.
+//!
+//! With `positional-audio` on, the library holds its render
+//! ([`Library::set_place`]): each voice the game's 3D update places (and
+//! the speech stream's lines on a rider, [`EeStream::mix_placed`]) is
+//! rendered from its azimuth through the head model or across the
+//! speakers ([`ssx3_mods::positional_audio::Placer`]) instead of the game's
+//! two-speaker pan, the output carrying the speakers' channels when it was
+//! opened for them ([`Library::set_channels`]); with it off, none of that
+//! runs and the output is the game's two channels.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,6 +55,7 @@ use ssx3_audio::music::{TimerPost, TimerView};
 use ssx3_audio::timer::{Call, SoundCall, Timers};
 use ssx3_audio::{eemix, seq, snd};
 use ssx3_mods::hi_fi_audio::{Kernel, Limiter};
+use ssx3_mods::positional_audio::{Placer, Render};
 
 use crate::audio::{BankSlots, Gain, Mixer, OUT_RATE, Slot, SpuFlags, SpuVoices, Voice, VoiceCtrl, VoiceDecoder, VoiceGroup, VoiceRecords, log_on};
 
@@ -84,6 +94,21 @@ pub trait EeStream: Send {
     /// steps × [`FINE_STEP`] (the same positions at each pass), at their
     /// gains, added into `out`.
     fn mix_fine(&mut self, out: &mut [[f32; 2]; PASS], k: &Kernel);
+
+    /// `positional-audio`: [`EeStream::mix`] with what the game places in
+    /// the world apart: its samples (their amplitude, the game's level)
+    /// added into `placed`, the rest into `out`; the azimuth of what it
+    /// placed (none: nothing, all of it in `out`).
+    fn mix_placed(&mut self, out: &mut [[f32; 2]; BLOCK], _placed: &mut [f32; BLOCK]) -> Option<u16> {
+        self.mix(out);
+        None
+    }
+
+    /// The same at the output's rate ([`EeStream::mix_fine`]).
+    fn mix_fine_placed(&mut self, out: &mut [[f32; 2]; PASS], _placed: &mut [f32; PASS], k: &Kernel) -> Option<u16> {
+        self.mix_fine(out, k);
+        None
+    }
 }
 
 /// The last samples of a stream's part before the one sounding, which
@@ -383,6 +408,9 @@ impl seq::Notes for Voices {
         let master = self.note_master;
         let voice = sound.start(self, master, r.level, r.velocity, r.key, r.bend, r.azimuth, f32::from(r.pitch) / 4096.0, true)?;
         voice.set_level(r.level);
+        // Every sequence a race plays is placed by the 3D update (the
+        // crowds', `world_sound`): `positional-audio` places its notes.
+        voice.set_placed();
         self.prune_notes();
         if self.rt && self.notes.len() >= self.notes.capacity() {
             voice.kill();
@@ -511,6 +539,9 @@ pub struct Lib {
     /// and every filter made, kept so the service never frees one.
     fine: Option<Arc<Kernel>>,
     kernels: Vec<Arc<Kernel>>,
+    /// `positional-audio`'s render while the mod is on (none: the game's
+    /// pan).
+    place: Option<Render>,
 }
 
 /// What the service tells the game's thread.
@@ -534,15 +565,17 @@ pub struct Library {
     /// The service until the output takes it (then none): while it waits,
     /// the game's thread drives it ([`Library::drive`]).
     parked: Arc<Mutex<Option<Service>>>,
+    /// The channels of the service the output took.
+    channels: Arc<AtomicU64>,
 }
 
 impl Default for Library {
     fn default() -> Self {
         // The speaker tables made here, not on the library's thread.
         let _ = snd::Speakers::stereo();
-        let lib = Arc::new(Mutex::new(Lib { core: Core::default(), streams: Vec::with_capacity(STREAMS), retired: Vec::new(), fine: None, kernels: Vec::new() }));
+        let lib = Arc::new(Mutex::new(Lib { core: Core::default(), streams: Vec::with_capacity(STREAMS), retired: Vec::new(), fine: None, kernels: Vec::new(), place: None }));
         let stats = Arc::new(Stats::default());
-        let library = Library { lib, stats, parked: Arc::new(Mutex::new(None)) };
+        let library = Library { lib, stats, parked: Arc::new(Mutex::new(None)), channels: Arc::new(AtomicU64::new(2)) };
         *library.parked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Service::new(library.clone(), true));
         library
     }
@@ -603,6 +636,27 @@ impl Library {
         lib.fine = made;
     }
 
+    /// `positional-audio` on with `render`, or off (none), from the next
+    /// pass.
+    pub fn set_place(&self, render: Option<Render>) {
+        self.lock().place = render;
+    }
+
+    /// The output's channels (2, or a speaker layout's 6 or 8 for
+    /// `positional-audio`), set before the output takes the service.
+    pub fn set_channels(&self, channels: usize) {
+        if let Some(s) = self.parked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+            s.channels = channels.clamp(2, 8);
+        }
+    }
+
+    /// The channels of the output's service (that of the service waiting
+    /// for it, until the output takes it).
+    pub fn channels(&self) -> usize {
+        let parked = self.parked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        parked.as_ref().map_or(self.channels.load(Ordering::Relaxed) as usize, |s| s.channels)
+    }
+
     /// Whether a stream is the one of its kind mixed now.
     pub fn has_stream(&self, kind: StreamKind, stream: &Stream) -> bool {
         self.lock().streams.iter().any(|(k, s)| *k == kind && Arc::ptr_eq(s, stream))
@@ -617,7 +671,7 @@ impl Library {
     /// The service's source for the output (its first taker gets the
     /// service).
     pub fn source(&self) -> LibrarySource {
-        LibrarySource(self.parked.clone())
+        LibrarySource(self.parked.clone(), self.channels.clone())
     }
 
     /// Without an output (none yet, or none at all), the game's thread runs
@@ -730,13 +784,16 @@ pub(crate) fn upkeep(lib: &Library, mixer: Option<&Mixer>) {
 
 /// The service's source: the first decoder made takes the service.
 #[derive(Asset, TypePath)]
-pub struct LibrarySource(Arc<Mutex<Option<Service>>>);
+pub struct LibrarySource(Arc<Mutex<Option<Service>>>, Arc<AtomicU64>);
 
 impl Decodable for LibrarySource {
     type Decoder = Service;
 
     fn decoder(&self) -> Service {
         let taken = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(s) = &taken {
+            self.1.store(s.channels as u64, Ordering::Relaxed);
+        }
         taken.unwrap_or_else(Service::ended)
     }
 }
@@ -769,15 +826,30 @@ pub struct Service {
     fine: Option<Arc<Kernel>>,
     fine_block: Box<[[f32; 2]; PASS]>,
     limiter: Limiter,
+    /// `positional-audio`: its render as of the last pass (none: the
+    /// game's pan), the output's channels (2 unless opened for speakers),
+    /// the frame's channels handed out one by one, and the placed part of
+    /// the streams' block (at 36 kHz with its own raise, or at the
+    /// output's rate), its azimuth and its placer.
+    place: Option<Render>,
+    channels: usize,
+    out: [f32; 8],
+    out_at: usize,
+    placed: Box<[f32; BLOCK]>,
+    placed_fine: Box<[f32; PASS]>,
+    placed_raise: eemix::Raise,
+    placed_at: usize,
+    placed_az: Option<u16>,
+    placer: Placer,
 }
 
 impl Service {
     fn new(lib: Library, publish: bool) -> Self {
-        Service { lib: Some(lib), voices: Vec::with_capacity(ROOM), frame: 0, due: None, block: Box::new([[0.0; 2]; BLOCK]), at: BLOCK, raise: eemix::Raise::default(), right: None, streams: Default::default(), owed: [false; STREAMS], publish, fine: None, fine_block: Box::new([[0.0; 2]; PASS]), limiter: Limiter::new(OUT_RATE) }
+        Service { lib: Some(lib), voices: Vec::with_capacity(ROOM), frame: 0, due: None, block: Box::new([[0.0; 2]; BLOCK]), at: BLOCK, raise: eemix::Raise::default(), right: None, streams: Default::default(), owed: [false; STREAMS], publish, fine: None, fine_block: Box::new([[0.0; 2]; PASS]), limiter: Limiter::new(OUT_RATE), place: None, channels: 2, out: [0.0; 8], out_at: 8, placed: Box::new([0.0; BLOCK]), placed_fine: Box::new([0.0; PASS]), placed_raise: eemix::Raise::default(), placed_at: BLOCK, placed_az: None, placer: Placer::new(OUT_RATE) }
     }
 
     fn ended() -> Self {
-        Service { lib: None, voices: Vec::new(), frame: 0, due: None, block: Box::new([[0.0; 2]; BLOCK]), at: BLOCK, raise: eemix::Raise::default(), right: None, streams: Default::default(), owed: [false; STREAMS], publish: false, fine: None, fine_block: Box::new([[0.0; 2]; PASS]), limiter: Limiter::new(OUT_RATE) }
+        Service { lib: None, voices: Vec::new(), frame: 0, due: None, block: Box::new([[0.0; 2]; BLOCK]), at: BLOCK, raise: eemix::Raise::default(), right: None, streams: Default::default(), owed: [false; STREAMS], publish: false, fine: None, fine_block: Box::new([[0.0; 2]; PASS]), limiter: Limiter::new(OUT_RATE), place: None, channels: 2, out: [0.0; 8], out_at: 8, placed: Box::new([0.0; BLOCK]), placed_fine: Box::new([0.0; PASS]), placed_raise: eemix::Raise::default(), placed_at: BLOCK, placed_az: None, placer: Placer::new(OUT_RATE) }
     }
 
     /// A service for tests, not publishing the output's frames.
@@ -790,6 +862,14 @@ impl Service {
     /// it in this frame; the EE mix's block plays from the next), then
     /// every voice's sample and the EE mix's raised.
     pub(crate) fn frame(&mut self) -> [f32; 2] {
+        let mut o = [0.0; 8];
+        self.frame_into(&mut o);
+        [o[0], o[1]]
+    }
+
+    /// [`Service::frame`] into every channel of the output (beyond the
+    /// first two, only `positional-audio`'s speakers).
+    pub(crate) fn frame_into(&mut self, o: &mut [f32; 8]) {
         self.frame += 1;
         let f = self.frame;
         if self.publish {
@@ -806,27 +886,38 @@ impl Service {
         if self.owed.contains(&true) {
             self.mix_owed();
         }
-        let mut out = [0.0f32; 2];
         let fine = self.fine.as_deref();
-        for v in &mut self.voices {
-            if let Some([l, r]) = v.frame(fine) {
-                out[0] += l;
-                out[1] += r;
+        match self.place {
+            None | Some(Render::Stereo) => {
+                for v in &mut self.voices {
+                    if let Some([l, r]) = v.frame(fine) {
+                        o[0] += l;
+                        o[1] += r;
+                    }
+                }
+            }
+            Some(render) => {
+                for v in &mut self.voices {
+                    v.frame_placed(fine, render, o);
+                }
             }
         }
+        let out = [o[0], o[1]];
         if fine.is_some() {
             // `hi-fi-audio`: the streams' block is at the output's rate,
             // and the mix ends in the limiter.
-            let [l, r] = if self.at < PASS {
+            let ([l, r], p) = if self.at < PASS {
                 self.at += 1;
-                self.fine_block[self.at - 1]
+                (self.fine_block[self.at - 1], self.placed_fine[self.at - 1])
             } else {
                 if let Some(lib) = &self.lib {
                     lib.stats.starved.fetch_add(1, Ordering::Relaxed);
                 }
-                [0.0; 2]
+                ([0.0; 2], 0.0)
             };
-            return self.limiter.frame([out[0] + l, out[1] + r]);
+            [o[0], o[1]] = self.limiter.frame([out[0] + l, out[1] + r]);
+            self.place_stream(p, o);
+            return;
         }
         let (block, at) = (&self.block, &mut self.at);
         let mut starved = 0;
@@ -844,7 +935,33 @@ impl Service {
         {
             lib.stats.starved.fetch_add(starved, Ordering::Relaxed);
         }
-        [out[0] + l, out[1] + r]
+        [o[0], o[1]] = [out[0] + l, out[1] + r];
+        if self.placed_az.is_some() {
+            let (placed, at) = (&self.placed, &mut self.placed_at);
+            let [p, _] = self.placed_raise.frame(f, || {
+                let p = placed.get(*at).copied().unwrap_or(0.0);
+                *at += 1;
+                [p; 2]
+            });
+            self.place_stream(p, o);
+        }
+    }
+
+    /// `positional-audio`: the streams' placed sample `p` at their azimuth
+    /// added into the frame.
+    fn place_stream(&mut self, p: f32, o: &mut [f32; 8]) {
+        let (Some(render), Some(az)) = (self.place, self.placed_az) else { return };
+        match render {
+            Render::Hrtf { strength } => {
+                let s = snd::Speakers::stereo();
+                let game = [p * s.gain(1, az), p * s.gain(0, az)];
+                let [l, r] = self.placer.hrtf(p, az, strength, game);
+                o[0] += l;
+                o[1] += r;
+            }
+            Render::Speakers(layout) => self.placer.speakers(p, az, layout, o),
+            Render::Stereo => {}
+        }
     }
 
     /// The voices waiting moved into the list (as room allows), those
@@ -875,11 +992,13 @@ impl Service {
                 return false;
             }
         };
-        let Lib { core, streams, fine, .. } = &mut *guard;
+        let Lib { core, streams, fine, place, .. } = &mut *guard;
         if self.fine.as_ref().map(Arc::as_ptr) != fine.as_ref().map(Arc::as_ptr) {
             // The library keeps every filter: none is freed here.
             self.fine = fine.clone();
         }
+        // Speakers the output wasn't opened for are not rendered.
+        self.place = place.filter(|r| r.channels() <= self.channels);
         // The streams as the game's thread left them (one it let go stays
         // in its retired list while held here, so none is freed here).
         for (i, slot) in self.streams.iter_mut().enumerate() {
@@ -932,6 +1051,11 @@ impl Service {
         }
         self.block.fill([0.0; 2]);
         self.fine_block.fill([0.0; 2]);
+        if self.place.is_some() || self.placed_az.is_some() {
+            self.placed.fill(0.0);
+            self.placed_fine.fill(0.0);
+            self.placed_az = None;
+        }
         for (slot, owed) in self.streams.iter().zip(self.owed.iter_mut()) {
             *owed = slot.is_some();
         }
@@ -943,6 +1067,7 @@ impl Service {
         // Run late, the raise has passed the samples it would have taken
         // (with `hi-fi-audio`, one a frame).
         self.at = if self.fine.is_some() { (now - at) as usize } else { 3 * ((now - at).saturating_sub(1)).div_ceil(4) as usize };
+        self.placed_at = self.at;
         true
     }
 
@@ -959,9 +1084,20 @@ impl Service {
                 Err(TryLockError::Poisoned(p)) => p.into_inner(),
                 Err(TryLockError::WouldBlock) => continue,
             };
-            match self.fine.as_deref() {
-                Some(k) => g.mix_fine(&mut self.fine_block, k),
-                None => g.mix(&mut self.block),
+            let placed = match (self.fine.as_deref(), self.place) {
+                (Some(k), None) => {
+                    g.mix_fine(&mut self.fine_block, k);
+                    None
+                }
+                (None, None) => {
+                    g.mix(&mut self.block);
+                    None
+                }
+                (Some(k), Some(_)) => g.mix_fine_placed(&mut self.fine_block, &mut self.placed_fine, k),
+                (None, Some(_)) => g.mix_placed(&mut self.block, &mut self.placed),
+            };
+            if placed.is_some() {
+                self.placed_az = placed;
             }
             *owed = false;
         }
@@ -972,6 +1108,18 @@ impl Iterator for Service {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        if self.channels > 2 {
+            // `positional-audio`'s speakers: the frame's channels in turn.
+            if self.out_at < self.channels {
+                self.out_at += 1;
+                return Some(self.out[self.out_at - 1]);
+            }
+            self.lib.as_ref()?;
+            let mut o = [0.0; 8];
+            self.frame_into(&mut o);
+            (self.out, self.out_at) = (o, 1);
+            return Some(o[0]);
+        }
         if let Some(r) = self.right.take() {
             return Some(r);
         }
@@ -987,7 +1135,7 @@ impl Source for Service {
         None
     }
     fn channels(&self) -> ChannelCount {
-        ChannelCount::new(2).unwrap()
+        ChannelCount::new(self.channels as u16).unwrap()
     }
     fn sample_rate(&self) -> SampleRate {
         SampleRate::new(OUT_RATE).unwrap()
@@ -1076,7 +1224,7 @@ mod tests {
     /// late (nothing else holds the library here).
     #[test]
     fn the_service_allocates_nothing() {
-        busy_race(None);
+        busy_race(None, None);
     }
 
     /// The same with `hi-fi-audio` on, at each of its filter's lengths
@@ -1085,14 +1233,25 @@ mod tests {
     #[test]
     fn the_service_allocates_nothing_with_hi_fi_audio() {
         for taps in [16, 32, 64] {
-            busy_race(Some(taps));
+            busy_race(Some(taps), None);
         }
     }
 
-    fn busy_race(fine: Option<usize>) {
+    /// The same with `positional-audio` on (its voices placed), binaural
+    /// and across 7.1 speakers, with and without `hi-fi-audio`.
+    #[test]
+    fn the_service_allocates_nothing_with_positional_audio() {
+        use ssx3_mods::positional_audio::Layout;
+        for (fine, place) in [(None, Render::Hrtf { strength: 1.0 }), (Some(32), Render::Speakers(Layout::Surround71)), (None, Render::Speakers(Layout::Surround51))] {
+            busy_race(fine, Some(place));
+        }
+    }
+
+    fn busy_race(fine: Option<usize>, place: Option<Render>) {
         use crate::audio::tests::{test_sequence, test_slot};
         let lib = Library::default();
         lib.set_fine(fine);
+        lib.set_place(place);
         let banks: HashMap<u8, BankSlots> = [(0u8, Arc::new(vec![Some(test_slot(4000, Some((500, 3500)))), Some(test_slot(1500, None))]))].into_iter().collect();
         lib.set_banks(banks.clone());
         lib.set_stream(StreamKind::RaceMusic, Some(Arc::new(Mutex::new(Ramp(0.0))) as Stream));
@@ -1113,6 +1272,7 @@ mod tests {
             seq.set_level(h, 100, voices);
         }
         let mut service = Service::offline(&lib);
+        service.channels = place.map_or(2, Render::channels);
         let mut posts = Vec::new();
         let mut held = Vec::new();
         let mut peak = 0f32;
@@ -1125,6 +1285,9 @@ mod tests {
                     if tick % 7 == 0 {
                         v.stop();
                     }
+                    if place.is_some() {
+                        v.set_placed();
+                    }
                     held.push(v);
                 }
                 posts.extend(l.core.take_posts());
@@ -1133,15 +1296,16 @@ mod tests {
             WATCH.with(|w| w.set(true));
             let t = std::time::Instant::now();
             for _ in 0..OUT_RATE / 60 {
-                let [l, r] = service.frame();
-                peak = peak.max(l.abs()).max(r.abs());
+                let mut o = [0.0; 8];
+                service.frame_into(&mut o);
+                peak = o.iter().fold(peak, |p, x| p.max(x.abs()));
                 most = most.max(service.voices.len());
             }
             spent += t.elapsed();
             WATCH.with(|w| w.set(false));
             upkeep(&lib, Some(&mixer));
         }
-        eprintln!("mixer: {:.1} ms a second of output, {most} voices at most ({fine:?})", spent.as_secs_f64() * 1000.0 / 10.0);
+        eprintln!("mixer: {:.1} ms a second of output, {most} voices at most ({fine:?}, {place:?})", spent.as_secs_f64() * 1000.0 / 10.0);
         let l = lib.lock();
         assert_eq!(COUNT.with(Cell::get), 0, "allocations on the library's thread");
         assert_eq!(lib.late_passes(), 0);
@@ -1152,5 +1316,110 @@ mod tests {
         assert!(posts.iter().any(|p| matches!(p, Post::Music(TimerPost::Retry { dj_slot: Some(_) }))), "{posts:?}");
         assert!(posts.contains(&Post::Music(TimerPost::Request(1))) && posts.contains(&Post::Music(TimerPost::Dj(3, 0))), "{posts:?}");
         assert!(l.core.voices.ticks() > 990 && peak > 0.0);
+    }
+
+    /// A saw on a voice the game's 3D update places, passing 5 m ahead of
+    /// the listener from 20 m to its left to 20 m to its right over four
+    /// seconds, at 60 ticks a second: the output's frames (all 8 channels).
+    fn pass_render(place: Option<Render>, channels: usize) -> Vec<[f32; 8]> {
+        use crate::audio::tests::test_slot_panned;
+        use crate::audio::{Listener, Spatial};
+        let lib = Library::default();
+        lib.set_place(place);
+        let slot = test_slot_panned(4000, Some((500, 3500)), 64);
+        lib.set_banks([(0u8, Arc::new(vec![Some(slot.clone())]))].into_iter().collect());
+        let gain = Gain { scalar: 1.0, master: 127 };
+        let voice = lib.lock().core.voices.play(&slot, 0, 0, gain, 127, 0.0, 1.0).unwrap();
+        let mut service = Service::offline(&lib);
+        service.channels = channels;
+        let listener = Listener::new(Vec3::ZERO, Vec3::Y * 1000.0);
+        let mut spatial = Spatial::new(30.0, 30.0);
+        let mut out = Vec::new();
+        for tick in 0..240 {
+            let x = -2000.0 + 4000.0 * tick as f32 / 239.0;
+            let h = spatial.update(listener.place(Vec3::new(x, 600.0, 25.0)), 127, 1.0 / 60.0);
+            voice.hear(&h, gain);
+            for _ in 0..OUT_RATE / 60 {
+                let mut o = [0.0; 8];
+                service.frame_into(&mut o);
+                out.push(o);
+            }
+            upkeep(&lib, None);
+        }
+        out
+    }
+
+    /// The frames' channels written as a 32-bit float WAV.
+    fn write_wav(path: &std::path::Path, frames: &[[f32; 8]], channels: usize) {
+        let data: Vec<u8> = frames.iter().flat_map(|f| f[..channels].iter().flat_map(|x| x.to_le_bytes())).collect();
+        let mut b = Vec::new();
+        b.extend(b"RIFF");
+        b.extend((36 + data.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(3u16.to_le_bytes());
+        b.extend((channels as u16).to_le_bytes());
+        b.extend(OUT_RATE.to_le_bytes());
+        b.extend((OUT_RATE * 4 * channels as u32).to_le_bytes());
+        b.extend((4 * channels as u16).to_le_bytes());
+        b.extend(32u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// Each channel's RMS over the first and the last second.
+    fn ends(frames: &[[f32; 8]]) -> [[f32; 8]; 2] {
+        let n = OUT_RATE as usize;
+        let rms = |s: &[[f32; 8]]| std::array::from_fn(|c| (s.iter().map(|f| f[c] * f[c]).sum::<f32>() / s.len() as f32).sqrt());
+        [rms(&frames[..n]), rms(&frames[frames.len() - n..])]
+    }
+
+    /// The frames' first differences: their highs (a 6 dB an octave tilt).
+    fn highs(frames: &[[f32; 8]]) -> Vec<[f32; 8]> {
+        frames.windows(2).map(|w| std::array::from_fn(|c| w[1][c] - w[0][c])).collect()
+    }
+
+    /// `positional-audio`: a rider passing left to right. Off (and with
+    /// the output "stereo") the game's pan, frame for frame; binaural, the
+    /// left ear louder as it comes and the right as it goes; across 7.1,
+    /// from the left speakers to the right ones. With
+    /// `SSX3_AUDIO_EVIDENCE` set to a folder, each render is written there
+    /// as a WAV (`off.wav`, `stereo.wav`, `hrtf.wav`, `surround71.wav`)
+    /// with the off render's hash, for comparison with a build without
+    /// the mod.
+    #[test]
+    fn a_rider_passing_left_to_right() {
+        use ssx3_mods::positional_audio::Layout;
+        let off = pass_render(None, 2);
+        let stereo = pass_render(Some(Render::Stereo), 2);
+        let hrtf = pass_render(Some(Render::Hrtf { strength: 1.0 }), 2);
+        let s71 = pass_render(Some(Render::Speakers(Layout::Surround71)), 8);
+        assert!(off.iter().zip(&stereo).all(|(a, b)| a[0].to_bits() == b[0].to_bits() && a[1].to_bits() == b[1].to_bits()));
+        let [first, last] = ends(&off);
+        assert!(first[0] > 2.0 * first[1] && last[1] > 2.0 * last[0], "{first:?} {last:?}");
+        // The head shadows the highs (a saw's lows reach both ears alike, as they do a head, told apart by the delay).
+        let [first, last] = ends(&highs(&hrtf));
+        assert!(first[0] > 1.5 * first[1] && last[1] > 1.5 * last[0], "{first:?} {last:?}");
+        // The level the game's: the pass's power within a decibel of its pan's.
+        let power = |f: &[[f32; 8]]| f.iter().map(|x| x.iter().map(|s| s * s).sum::<f32>()).sum::<f32>();
+        let (p_off, p_hrtf, p_71) = (power(&off), power(&hrtf), power(&s71));
+        assert!((p_hrtf / p_off).log10().abs() < 0.1 && (p_71 / p_off).log10().abs() < 0.1, "{p_off} {p_hrtf} {p_71}");
+        // 7.1: FL, FR, FC, LFE, BL, BR, SL, SR; the left side first, the right last.
+        let [first, last] = ends(&s71);
+        assert!(first[0] + first[6] > 4.0 * (first[1] + first[7]) && last[1] + last[7] > 4.0 * (last[0] + last[6]), "{first:?} {last:?}");
+        assert_eq!(first[3] + last[3], 0.0);
+        if let Some(dir) = std::env::var_os("SSX3_AUDIO_EVIDENCE") {
+            let dir = std::path::Path::new(&dir);
+            std::fs::create_dir_all(dir).unwrap();
+            write_wav(&dir.join("off.wav"), &off, 2);
+            write_wav(&dir.join("stereo.wav"), &stereo, 2);
+            write_wav(&dir.join("hrtf.wav"), &hrtf, 2);
+            write_wav(&dir.join("surround71.wav"), &s71, 8);
+            let hash = off.iter().flat_map(|f| [f[0].to_bits(), f[1].to_bits()]).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+            let log = format!("off: {} frames, FNV-1a of its samples' bits {hash:016x}\nfirst second RMS L/R: off {:?} hrtf {:?}\nlast second RMS L/R: off {:?} hrtf {:?}\nhrtf highs (first differences) RMS L/R: first second {:?} last second {:?}\n7.1 first second {:?}\n7.1 last second {:?}\npower off {p_off} hrtf {p_hrtf} 7.1 {p_71}\n", off.len(), &ends(&off)[0][..2], &ends(&hrtf)[0][..2], &ends(&off)[1][..2], &ends(&hrtf)[1][..2], &ends(&highs(&hrtf))[0][..2], &ends(&highs(&hrtf))[1][..2], ends(&s71)[0], ends(&s71)[1]);
+            std::fs::write(dir.join("positional.log"), log).unwrap();
+        }
     }
 }

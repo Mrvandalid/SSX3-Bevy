@@ -6599,6 +6599,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bevy_immediate",
+ "cpal",
  "hidapi",
  "matchbox_socket",
  "na_mpeg2_decoder",

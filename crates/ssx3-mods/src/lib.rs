@@ -29,6 +29,7 @@ pub mod hi_fi_audio;
 pub mod input_remap;
 pub mod logic_rate;
 pub mod online;
+pub mod positional_audio;
 pub mod reflections;
 pub mod sharp_shadows;
 pub mod sharp_textures;
@@ -169,11 +170,17 @@ pub enum Mod {
     Reflections,
     /// The boards' snow spray as more, smaller flakes, lit by the course's light (`snow_spray`).
     SnowSpray,
+    /// The sounds the game places in the world heard from their direction
+    /// as today's audio does: binaural through a head model for
+    /// headphones, or panned across 5.1 or 7.1 speakers, from the game's
+    /// listener, azimuths and levels; options: the output, the head
+    /// model's strength, the distance model.
+    PositionalAudio,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 30] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate];
+    pub const ALL: [Mod; 31] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate, Mod::PositionalAudio];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -208,6 +215,7 @@ impl Mod {
             Mod::SmoothRiders => "smooth-riders",
             Mod::Reflections => "reflections",
             Mod::SnowSpray => "snow-spray",
+            Mod::PositionalAudio => "positional-audio",
         }
     }
 
@@ -244,6 +252,7 @@ impl Mod {
             Mod::SmoothRiders => "the riders' and boards' meshes refined at load into curved triangles (PN triangles): rounder outlines, the corners, UV seams and hard edges kept",
             Mod::Reflections => "what the game draws with an environment map (glass, ice, icicles, the groomers) reflects the scene along screen-space rays in place of the fixed map, as strong as the map and under its mask",
             Mod::SnowSpray => "the boards' snow spray drawn as more, smaller flakes, shaded by the course's light, softened against the snow and stretched along their motion; when and how much the game sprays unchanged",
+            Mod::PositionalAudio => "the sounds the game places (boards, impacts, voices, the world's emitters and crowds) heard from their direction: binaural (a head model) for headphones, or across 5.1/7.1 speakers; the game's listener, levels and mix",
         }
     }
 
@@ -293,6 +302,9 @@ impl Mod {
             Mod::SmoothRiders => Kind::Presentation,
             Mod::Reflections => Kind::Presentation,
             Mod::SnowSpray => Kind::Presentation,
+            // How the mixer renders a voice's direction and (as an option)
+            // its distance: no tick reads either.
+            Mod::PositionalAudio => Kind::Presentation,
         }
     }
 
@@ -325,6 +337,7 @@ impl Mod {
             Mod::SmoothRiders => &smooth_riders::OPTIONS,
             Mod::Reflections => &reflections::OPTIONS,
             Mod::SnowSpray => &snow_spray::OPTIONS,
+            Mod::PositionalAudio => &positional_audio::OPTIONS,
             _ => &[],
         }
     }
@@ -397,7 +410,7 @@ impl Pack {
             Pack::Qol => "quality of life: conveniences that leave the riding and the rules alone",
             Pack::Res => "resolution: the picture made for any window and display",
             Pack::Visual => "visual: the game's pictures drawn more finely, nothing new in them",
-            Pack::Sound => "sound: the game's sounds heard with today's resampling and mixing, nothing new in them",
+            Pack::Sound => "sound: the game's sounds heard with today's resampling, mixing and placing, nothing new in them",
             Pack::Gameplay => "gameplay: changes to the riding and the rules, each its own experiment",
             Pack::Camera => "camera: other ways of looking at the game (field of view, photo mode, replay cameras), the game's state unchanged",
             Pack::Post => "post-processing: today's effects over the game's picture",
@@ -411,7 +424,7 @@ impl Pack {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap), Member::Mod(Mod::Autosave), Member::Mod(Mod::FastLoads)],
             Pack::Res => &[Member::Mod(Mod::FillWindow), Member::Mod(Mod::UltrawideHud)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
-            Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
+            Pack::Sound => &[Member::Mod(Mod::HiFiAudio), Member::Mod(Mod::PositionalAudio)],
             Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::LogicRate), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
             Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections), Member::Mod(Mod::SnowSpray)],
