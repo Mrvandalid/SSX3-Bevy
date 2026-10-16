@@ -335,6 +335,12 @@ fn note(log: &mut Option<Vec<(i64, usize, &'static str, u32)>>, tick: i64, racer
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RaceEvents {
     pub started: bool,
+    /// The countdown's beep this step (`sound_countdown`, `0x29C148`) and
+    /// its count: 3 as the countdown begins (state 3's enter, `0x2349A8`,
+    /// the countdown's first step), then from `gamestate_countdown_tick`
+    /// (`0x234B40`) whenever the ticks to the start are a multiple of 60
+    /// (count = ticks / 60): 2, 1, and 0 in the step of the go, after it.
+    pub countdown: Option<u8>,
     /// Racer indices that crossed the finish.
     pub finished: Vec<usize>,
     /// Racer indices put back on the line.
@@ -1157,6 +1163,9 @@ impl Race {
         // starts), from the clock before this step.
         let to_start = (-self.clock * 60.0).round() as i64;
         let was_counting = self.counting && to_start >= 0;
+        if was_counting && to_start % 60 == 0 {
+            ev.countdown = u8::try_from(to_start / 60).ok();
+        }
         self.clock += DT;
         // The riders' tick this step, and the rows' upkeep every 6th
         // (`riders_rows_tick`): an aggression of 2 or more is the event's
@@ -2535,6 +2544,26 @@ mod tests {
             }
             assert!(ev.reactions.is_empty());
             assert!(race.draws.as_ref().unwrap().iter().all(|&(_, _, site, _)| !matches!(site, "reaction" | "glance" | "flourish")));
+        }
+    }
+
+    /// The countdown beeps as it begins (count 3, state 3's enter), at
+    /// 120 and 60 ticks to the start (2, 1) and with the go (0,
+    /// `gamestate_countdown_tick` `0x234B40`); a race without one none.
+    #[test]
+    fn the_countdown_beeps_four_times_the_last_with_the_go() {
+        let mut b = Builder::default();
+        let h = 100_000.0;
+        b.add_mesh(&[Vec3::new(-h, 0.0, -h), Vec3::new(h, 0.0, -h), Vec3::new(h, 0.0, h), Vec3::new(-h, 0.0, h)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+        let w = b.build(4000.0);
+        let line = Line::new((0..=20).map(|i| Vec3::new(0.0, 0.0, -(i as f32) * 500.0)).collect());
+        for (countdown, want) in [(3.0, vec![(0, 3, false), (60, 2, false), (120, 1, false), (180, 0, true)]), (0.0, vec![])] {
+            let mut race = Race::new(&w, Course::from_line(line.clone(), 9_000.0), Tuning::default(), 2, false, countdown);
+            let beeps: Vec<(usize, u8, bool)> = (0..300).filter_map(|k| {
+                let ev = race.step(&w, &Input::default(), &TrickInput::default());
+                ev.countdown.map(|c| (k, c, ev.started))
+            }).collect();
+            assert_eq!(beeps, want);
         }
     }
 

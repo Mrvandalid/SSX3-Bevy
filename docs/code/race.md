@@ -25,7 +25,7 @@ The race object (`ctx+0xC`) is the riders' manager built by the GameModule (`rid
 | 1 | GameInit | `+0xAC` | — | to 2 | — |
 | 2 | Freeride | `+0xB0` | the AI riders off (`+0x14` 0) | to 5 | — |
 | 3 | PreRace | `+0xB4` | the elapsed ticks 0 | waits (the game flow moves it on) | — |
-| 4 | Countdown | `+0xBC` | `+0x1C` = 180 | counts it down, then 5 | `+0x1C` 0 |
+| 4 | Countdown | `+0xBC` | `+0x1C` = 180 (`0x113D38`) | one off while positive, else 5 (`0x113D48`) | `+0x1C` 0 |
 | 5 | Race | `+0xC0` | the network's `0x258460` | the elapsed ticks + 1; when `race_over`, state 6 and the GameModule's `0x231240(5)` | `0x144068` |
 | 6 | EndRace | `+0xC4` | the network's `0x258520` | — | — |
 | 7 | Shutdown | `+0xC8` | `riders_clear` | — | — |

@@ -305,7 +305,6 @@ pub struct RaceMusic {
     ticks: u64,
     frame_seen: u64,
     entered: bool,
-    clock: Option<f32>,
     /// Your rider's crash and reset last tick, and whether it finished.
     crashed: bool,
     resetting: bool,
@@ -680,7 +679,6 @@ fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::libr
         ticks: 0,
         frame_seen: 0,
         entered: false,
-        clock: None,
         crashed: false,
         resetting: false,
         finished: false,
@@ -939,19 +937,13 @@ pub(crate) fn tick(
         rm.entered = true;
         music.race_enter(&mut draw, &mut io);
     }
-    // The countdown's counts 3, 2, 1 and Go, as `ride_sound` hears them.
-    let clock = ride.race.clock;
-    let count = match rm.clock {
-        None => (clock < 0.0).then_some(3),
-        Some(prev) if clock < prev => (clock < 0.0).then_some(3),
-        Some(prev) => [2.0f32, 1.0].into_iter().find(|&n| prev < -n && clock >= -n).map(|n| n as i32),
-    };
-    rm.clock = Some(clock);
-    if let Some(c) = count {
-        music.countdown(c, &mut draw, &mut io);
-    }
+    // The countdown's counts (`RaceEvents::countdown`), as `ride_sound`
+    // hears them: Go, then the count 0 with it.
     if ride.last.started {
         music.go(&mut io);
+    }
+    if let Some(c) = ride.last.countdown {
+        music.countdown(i32::from(c), &mut draw, &mut io);
     }
     // Your finish (`audio_rider_finish`), a crash begun
     // (`crowd_crash_reaction`) and a reset to the course (`0x299F48`).

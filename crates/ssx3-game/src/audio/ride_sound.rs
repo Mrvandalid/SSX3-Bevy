@@ -122,8 +122,6 @@ pub struct RideSounds {
     /// four voices (`Rider+0xB08`), and those let go still playing.
     actors: Vec<[Option<Playing>; 4]>,
     actors_let_go: Vec<Playing>,
-    /// The race clock last tick (none before the first).
-    clock: Option<f32>,
     /// The boost loop while a boost runs (`+0x59E0`; the count of boosts
     /// `+0x59E4`, up as each begins and down as each ends, matters only as
     /// none or some), the boost button last tick, your trick level's timer
@@ -182,7 +180,6 @@ impl RideSounds {
             }
         }
         self.riders.clear();
-        self.clock = None;
         self.restarted = true;
     }
 
@@ -400,25 +397,18 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         rs.trick_letters = false;
         rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0, k, &rs.shared), loops: Vec::new(), impact: 0.0, tumble: None }).collect();
     }
-    // The countdown: a beep as it begins and at each whole second left,
-    // the go as the gates open.
-    let clock = ride.race.clock;
-    let beeps = match rs.clock {
-        // The first tick, or a race begun again.
-        None => clock < 0.0,
-        Some(prev) if clock < prev => clock < 0.0,
-        Some(prev) => [2.0f32, 1.0].into_iter().any(|n| prev < -n && clock >= -n),
-    };
-    if beeps {
-        flat(&mut audio, sound::countdown_beep(), gain(cat::EFFECTS));
-    }
+    // The go as the gates open (`gamestate_countdown_tick` at 0), then the
+    // countdown's beep the race's step made (`RaceEvents::countdown`: as
+    // the countdown begins, at each whole second left, and with the go).
     if ride.last.started {
         flat(&mut audio, sound::go(), gain(cat::ARCADE));
         // `sound_go` ends with the restart's markers due in 50 passes
         // (`sound_queue_set_deadline(0, +0x260 + 50, 0)`).
         queue.set_deadline(qcat::RESTART, passes, 50, 0);
     }
-    rs.clock = Some(clock);
+    if ride.last.countdown.is_some() {
+        flat(&mut audio, sound::countdown_beep(), gain(cat::EFFECTS));
+    }
     // Your boost (`rider_boost`'s sounds) and trick level.
     if let (Some(before), Some(you)) = (ride.prev.first(), racers.first()) {
         let held = ride.last_input.boost;
