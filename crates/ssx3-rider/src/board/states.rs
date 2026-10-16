@@ -861,7 +861,14 @@ impl Board {
         // Letting the jump go after crouching (or `OllieHeld` out of a
         // press): the ollie, in the state step, so this step's physics is
         // the air's.
-        if self.grounded && !up && self.finish.is_none() && (!input.jump && self.states.jump_held || std::mem::take(&mut self.states.ollie_out)) && self.anim.wobble.is_none() {
+        // The `coyote-time` mod's buffer: a jump let go just before the
+        // touchdown, the ollie on the first step after it with its charge
+        // (none without the mod).
+        let buffered = if self.grounded && !up && self.finish.is_none() && self.anim.wobble.is_none() { self.coyote_buffered(input.jump) } else { None };
+        if let Some(charge) = buffered {
+            self.smooth.crouch.value = charge;
+        }
+        if self.grounded && !up && self.finish.is_none() && (!input.jump && self.states.jump_held || std::mem::take(&mut self.states.ollie_out) || buffered.is_some()) && self.anim.wobble.is_none() {
             self.ollie();
             ev.jumped = true;
         }
@@ -1324,6 +1331,11 @@ impl Board {
             let old_air_time = self.air_time;
             self.air_time = crate::fpu::add(self.air_time, dt);
             self.charge = 0.0;
+            // The `coyote-time` mod's buffer notes a jump let go in the air
+            // (the crouch's own release, below, notes its own).
+            if !self.states.crouch_air {
+                self.coyote_air_input(input.jump);
+            }
             if self.finish.is_some() {
                 self.smooth.lean.coast();
                 self.smooth.crouch.step();
@@ -1407,6 +1419,9 @@ impl Board {
                     self.states.crouch_air = false;
                     ev.crouching = false;
                     ev.jumped = true;
+                    // The `coyote-time` mod's late ollie (none without it).
+                    let charge = self.smooth.crouch.value;
+                    self.coyote_late_ollie(charge);
                     self.smooth.lean.release(self.ground.surface);
                     self.aim_crouch(0.0, 0.0, false);
                     self.smooth.lean.coast();
@@ -1474,8 +1489,10 @@ impl Board {
         self.grounded = false;
         self.rider_ollie(-1.0);
         if jump && self.press == 0 {
-            // Crouching, the crouch state goes on in the air.
+            // Crouching, the crouch state goes on in the air (the
+            // `coyote-time` mod notes the frame).
             self.states.crouch_air = true;
+            self.coyote_note_leave();
             ev.crouching = true;
         } else if wobbling {
             // Wobbling, the wobble goes on in the air (`state_wobble` in
@@ -1681,8 +1698,7 @@ impl Board {
         } else {
             // In the EE's arithmetic (`0x11400C`–`0x11412C`).
             use crate::fpu::{fsub, mul};
-            let gap = fsub(crouch, self.smooth.crouch.value).abs();
-            self.smooth.crouch.aim(crouch, if 0.1 <= gap { mul(gap, 0.10000183) } else { 0.010000183 });
+            self.smooth.crouch.aim(crouch, super::coyote::crouch_rate(crouch, self.smooth.crouch.value));
             let brake = if self.smooth.crouch.value > 0.0 || backward { 0.0 } else { brake };
             // Negative when braking starts while leaning left, and stays so.
             let w = self.smooth.brake.value;

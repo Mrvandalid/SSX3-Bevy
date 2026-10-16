@@ -42,6 +42,8 @@ mod grind;
 mod ground;
 mod magnet;
 pub use magnet::RailMagnet;
+mod coyote;
+pub use coyote::{CoyoteLeave, CoyoteState, CoyoteTime};
 mod states;
 pub use states::turn_grip;
 mod tumble;
@@ -101,6 +103,9 @@ pub struct Tuning {
     /// The `rail-magnet` mod's catch for the race's riders (the players',
     /// and the AI's with its `ai`); `None`, the game's.
     pub rail_magnet: Option<RailMagnet>,
+    /// The `coyote-time` mod's late and early jumps for the race's riders
+    /// (the players', and the AI's with its `ai`); `None`, the game's.
+    pub coyote: Option<CoyoteTime>,
 }
 
 /// A step of the flight (`air_substep`) at [`Tuning::logic_rate`]: the
@@ -198,6 +203,7 @@ impl Default for Tuning {
             turn_lean_bite: 0.9,
             logic_rate: 60,
             rail_magnet: None,
+            coyote: None,
             // Rails: guesses.
         }
     }
@@ -490,6 +496,11 @@ pub struct Board {
     /// The `rail-magnet` mod's catch, set by the race each tick from
     /// [`Tuning::rail_magnet`] (`docs/mods.md`); `None`, the game's.
     pub magnet: Option<RailMagnet>,
+    /// The `coyote-time` mod, set by the race each tick from
+    /// [`Tuning::coyote`] (`docs/mods.md`); `None`, the game's.
+    pub coyote: Option<CoyoteTime>,
+    /// What the `coyote-time` mod has noted (nothing without it).
+    pub coyote_state: CoyoteState,
     /// The rider's index in the race's list (`Rider+0x86C`: the players
     /// first, then the AI riders): its near set is gathered when the tick
     /// and it agree modulo 3 ([`Board::tick_begin`]).
@@ -708,6 +719,8 @@ impl Board {
             finish: None,
             human: false,
             magnet: None,
+            coyote: None,
+            coyote_state: CoyoteState::default(),
             index: 0,
             outfit_size: None,
             ticks: 0,
@@ -1078,6 +1091,8 @@ impl Board {
     /// tumble; otherwise riding. `WipeoutRecover` ([`Input::recover`]) is
     /// the recover button while down.
     pub fn step_physics(&mut self, input: &Input, world: &CollisionWorld, t: &Tuning, dt: f32) -> Events {
+        // The `coyote-time` mod's bookkeeping (nothing without it).
+        self.coyote_tidy();
         self.states.before_physics = (self.heading, self.normal, self.vel, self.landing.predicted);
         self.rails.post = None;
         // A flight off a stall's arc ends with the air (a touchdown, a

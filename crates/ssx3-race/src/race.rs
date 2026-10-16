@@ -1466,6 +1466,8 @@ impl Race {
             // The `rail-magnet` mod's catch, the players' (and with its
             // `ai` the AI's); without the mod, none.
             r.board.magnet = ssx3_rider::board::RailMagnet::for_rider(self.tuning.rail_magnet, r.board.human);
+            // The `coyote-time` mod's late and early jumps, likewise.
+            r.board.coyote = ssx3_rider::board::CoyoteTime::for_rider(self.tuning.coyote, r.board.human);
             let caught = r.board.state_catch(world, &quantized);
             // Likewise the grind state's step that starts an Uber grind
             // (`rail_uber_check`, before its boost, reaction and glances).
