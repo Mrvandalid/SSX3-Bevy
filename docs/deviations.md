@@ -63,7 +63,7 @@ What only a PCSX2 session can settle (a memory read, a probe column, a picture o
 |---|---|---|
 | The autopilot | The player's rider driven by an AI brain (T, `--auto`); with `--auto` it also presses Continue on the screen before the race as soon as that takes a press (`crate::hud`) | A test driver; not in the game |
 | The viewer's readouts | Speed, standings, progress, trick level and the results as text (H; off at first), and the `[autopilot]` mark | For looking at a ride; the game's HUD draws what the game does (`crate::hud`) |
-| `ride-sim` | Its own reset rules and a stand-in race line (`sim.rs`) | Course-wide smoke tests |
+| `ride-sim` | Its own reset rules (stuck, lost 40 m from both the race line and the AI path, falling, no progress) and a stand-in race line (`sim.rs`); `--race --player` drives rider 0 with the autopilot | Course-wide smoke tests |
 | Looking round the mountain | Without a race every location is active and every page in (`ssx3_fx::stream::Cache::all_in`) | No game view to match: a race streams its zones by native 68 (*Streaming*) |
 | The body without anims | One sphere (35 cm, 90 cm up) when no animation bank is loaded (`board/mod.rs` `walls`) | Unit tests and tools without the disc's `DATA/CHAR`; the game always has the bank |
 | Skipping the boot movies | `SSX3_MOVIES=0` starts the front end with no boot movies pending (`crate::movie::Boot`) and without the boot's loading modes and card check (the card loaded at once, `Career::startup_load`), so `SSX3_UI_KEYS` scripts reach the title at once | Scripted screenshots of the menus; the boot's 3.5 minutes otherwise come first |

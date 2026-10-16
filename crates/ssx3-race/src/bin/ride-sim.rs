@@ -2,11 +2,14 @@
 //! Collision comes from every location: races start in small neighbouring ones.
 //!
 //! ```text
-//! ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race [--rules super-ai,…]]
+//! ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race [--player] [--rules super-ai,…]]
 //! ```
 //! `--race` runs six riders from the grid instead (`ssx3_race::race`), all on
 //! autopilot, pacing themselves against rider 0, and prints the result;
-//! `--rules` races under the rules (`ssx3_rider::rules::Rules::parse`).
+//! `--rules` races under the rules (`ssx3_rider::rules::Rules::parse`);
+//! `--player` makes rider 0 a human player driven by the autopilot, as
+//! `ssx3-game --ride <location> --auto` drives you ([`ssx3_race::race::pilot_input`]).
+//! The race lists where each rider went down, got up and was reset.
 //! `bam.psm` and `bam.phm` are read from beside `bam.ssb`. The CSV has one row
 //! per step (`ssx3_race::sim::Sample::csv`).
 
@@ -30,13 +33,13 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race [--rules <rule,…>]]";
+    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race [--player] [--rules <rule,…>]]";
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
-    let (mut max_time, mut csv, mut race, mut rules) = (400.0, None, false, ssx3_rider::rules::Rules::default());
+    let (mut max_time, mut csv, mut race, mut player, mut rules) = (400.0, None, false, false, ssx3_rider::rules::Rules::default());
     while let Some(flag) = args.next() {
-        if flag == "--race" {
-            race = true;
+        if flag == "--race" || flag == "--player" {
+            *(if flag == "--race" { &mut race } else { &mut player }) = true;
             continue;
         }
         let value = args.next().ok_or(usage)?;
@@ -75,7 +78,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     if race {
         let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_rider::anim::Library::load(&x.join("DATA/CHAR")));
-        return run_race(&mut world, &mut scripts, anims, course, location, max_time, rules);
+        return run_race(&mut world, &mut scripts, anims, course, location, max_time, rules, player);
     }
     let mut out = match &csv {
         Some(p) => {
@@ -117,10 +120,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_race::scripted::Scripts, anims: Option<ssx3_rider::anim::Library>, course: line::Course, location: u8, max_time: f32, rules: ssx3_rider::rules::Rules) -> Result<(), Box<dyn std::error::Error>> {
+#[allow(clippy::too_many_arguments)]
+fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_race::scripted::Scripts, anims: Option<ssx3_rider::anim::Library>, course: line::Course, location: u8, max_time: f32, rules: ssx3_rider::rules::Rules, player: bool) -> Result<(), Box<dyn std::error::Error>> {
     use ssx3_race::race::Race;
     let started = std::time::Instant::now();
-    let mut race = Race::new(world, course, Tuning::default(), 6, false, 3.0);
+    let mut race = Race::new(world, course, Tuning::default(), 6, player, 3.0);
     race.set_rules(rules);
     // The game's random numbers go on from where the start scripts left them.
     race.rand = scripts.rand;
@@ -141,11 +145,22 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_race::script
     race.set_ai_stats(code.as_deref().map_or(0, ssx3_rider::stats::event_peak));
     race.set_ai_skill(ssx3_race::ai::DIFFICULTY, code.as_deref().and_then(ssx3_rider::stats::event_index), race.start.kind);
     let mut wipeouts = [0; 6];
+    let (mut downs, mut log) = ([None::<f32>; 6], Vec::<String>::new());
+    let (mut pilot, mut pilot_rand) = (None, ssx3_race::rand::Rand::default());
     // The scripts draw from the race's random numbers (`native_random`).
     scripts.with_rand(&mut race.rand, |s| s.fire("StartlightBegin"));
     while !race.over() && race.clock < max_time {
         race.scripted = true;
-        let ev = race.step(world, &ssx3_rider::board::Input::default(), &ssx3_rider::trick::TrickInput::default());
+        // The autopilot takes your rider once the countdown is over, as
+        // the game's `--auto` does.
+        if player && pilot.is_none() && race.clock >= 0.0 {
+            pilot = Some(ssx3_race::ai::Brain::new(&race.course.ai, &race.racers[0].board, 0));
+        }
+        let first = pilot.as_mut().map(|p| ssx3_race::race::pilot_input(p, &mut pilot_rand, &race, 0));
+        let ev = race.step_words(world, &mut |k, state| match first {
+            Some((i, t, reset)) if k == 0 => ssx3_rider::pad_word::pack(state, &i, &t, reset),
+            _ => [0, 0],
+        });
         scripts.with_rand(&mut race.rand, |s| {
             if ev.started {
                 s.fire("StartgateOpen");
@@ -168,6 +183,22 @@ fn run_race(world: &mut collide::CollisionWorld, scripts: &mut ssx3_race::script
         for (k, landing) in ev.landings {
             wipeouts[k] += usize::from(landing == ssx3_rider::trick::Landing::Wipeout);
         }
+        // Where each rider went down (a crash's start) and was put back.
+        for (k, r) in race.racers.iter().enumerate() {
+            let down = r.board.crash.map(|c| c.anim);
+            if down.is_some() && downs[k].is_none() {
+                downs[k] = Some(race.clock);
+                log.push(format!("  {:6.1} s rider {k}: down at {:.0} m, {:.0} cm/s, anim {:#x}, at ({:.0}, {:.0}, {:.0})", race.clock, r.progress / 100.0, r.board.speed(), down.unwrap_or(0), r.board.pos.x, r.board.pos.y, r.board.pos.z));
+            } else if down.is_none() && let Some(t) = downs[k].take() {
+                log.push(format!("  {:6.1} s rider {k}: up after {:.1} s", race.clock, race.clock - t));
+            }
+        }
+        for k in ev.reset {
+            log.push(format!("  {:6.1} s rider {k}: reset to {:.0} m", race.clock, race.racers[k].progress / 100.0));
+        }
+    }
+    for line in &log {
+        println!("{line}");
     }
     for (place, k) in race.standings().into_iter().enumerate() {
         let r = &race.racers[k];

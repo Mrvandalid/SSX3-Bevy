@@ -1733,7 +1733,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     let first = match ride.pilot.as_mut() {
         _ if playing => None,
         Some(p) => {
-            let mut w = pilot_input(p, &mut ride.pilot_rand, &ride.race, 0);
+            let mut w = ssx3_race::race::pilot_input(p, &mut ride.pilot_rand, &ride.race, 0);
             w.2 |= reset;
             if let Some(s) = scripts.as_deref() {
                 let touched: Vec<u32> = ride.last.touches.iter().filter(|(k, _, _)| *k == 0).map(|(_, x, _)| x.instance.1 << 8 | u32::from(x.instance.0)).collect();
@@ -1753,7 +1753,7 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
             }
             let controls = match s.pilot.as_mut() {
                 _ if playing => None,
-                Some(p) => Some(pilot_input(p, &mut s.pilot_rand, &ride.race, 1)),
+                Some(p) => Some(ssx3_race::race::pilot_input(p, &mut s.pilot_rand, &ride.race, 1)),
                 None => Some((Input { recover: input2.0.boost && !s.boost_was, ..input2.0 }, input2.1, false)),
             };
             s.boost_was = input2.0.boost;
@@ -1885,33 +1885,6 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     }
     ride.last = ev;
     ride.last_input = input;
-}
-
-/// The autopilot's input for racer `k` (T, `--auto`): the game's AI on
-/// the rider's controls, which, like the AI, doesn't tap the recover
-/// button, balances on a rail by its tilt, and resets the rider when its
-/// air tricks ask (the reset returned with the input, as a player's pad
-/// word carries `ResetPath`, so a replay records it).
-fn pilot_input(p: &mut Brain, rand: &mut ssx3_rider::rand::Rand, race: &Race, k: usize) -> (Input, TrickInput, bool) {
-    let you = &race.racers[k];
-    let (mut input, tricks) = p.input(&race.course.ai, &you.board, rand);
-    input.boost &= you.board.crash.is_none();
-    input.recover = false;
-    if you.board.rail.is_some() {
-        input.steer = you.board.ai_balance();
-    }
-    if you.board.gate.is_some() {
-        input.tuck = 1.0;
-    }
-    if you.board.grounded {
-        (input, tricks, false)
-    } else {
-        let (tricks, reset, steer) = ssx3_race::race::ai_air(p, &you.board, &you.tricks, rand);
-        if let Some(s) = steer {
-            input.steer = s;
-        }
-        (input, tricks, reset)
-    }
 }
 
 // The race reset and set up again on its grid (`0x230170` from the

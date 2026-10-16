@@ -18,6 +18,33 @@ use crate::sim::DT;
 use ssx3_rider::trick::{Landing, TrickInput, TrickTuning, Tricks};
 use crate::ai;
 
+/// The autopilot's input for racer `k` (T, `--auto`): the game's AI on
+/// the rider's controls, which, like the AI, doesn't tap the recover
+/// button, balances on a rail by its tilt, and resets the rider when its
+/// air tricks ask (the reset returned with the input, as a player's pad
+/// word carries `ResetPath`, so a replay records it).
+pub fn pilot_input(p: &mut Brain, rand: &mut crate::rand::Rand, race: &Race, k: usize) -> (Input, TrickInput, bool) {
+    let you = &race.racers[k];
+    let (mut input, tricks) = p.input(&race.course.ai, &you.board, rand);
+    input.boost &= you.board.crash.is_none();
+    input.recover = false;
+    if you.board.rail.is_some() {
+        input.steer = you.board.ai_balance();
+    }
+    if you.board.gate.is_some() {
+        input.tuck = 1.0;
+    }
+    if you.board.grounded {
+        (input, tricks, false)
+    } else {
+        let (tricks, reset, steer) = ai_air(p, &you.board, &you.tricks, rand);
+        if let Some(s) = steer {
+            input.steer = s;
+        }
+        (input, tricks, reset)
+    }
+}
+
 /// The AI's controller off the ground: in the fall state (4) `ai_fall`
 /// (`0x10B590`), which plans the rotation afresh each step from the air
 /// ahead; in the air state (5) `ai_air` (`0x10B250`), the spin and flip held

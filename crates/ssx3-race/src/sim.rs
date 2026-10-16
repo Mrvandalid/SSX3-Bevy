@@ -17,7 +17,7 @@ pub use ssx3_rider::board::DT;
 pub enum Reset {
     /// Under 1.5 m/s for 3 s.
     Stuck,
-    /// More than 40 m from the line for 2 s.
+    /// More than 40 m from the line and from the AI path for 2 s.
     Lost,
     /// In the air for 10 s.
     Fell,
@@ -302,7 +302,10 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
             break;
         }
         slow = if speed < 150.0 { slow + DT } else { 0.0 };
-        lost = if board.pos.distance(pilot.line.at(pilot.s)) > 4000.0 { lost + DT } else { 0.0 };
+        // Lost: 40 m from the race line and from the AI's path it rides
+        // (the line cuts corners the paths go round: Snow Jam's hairpin at
+        // 820–870 m, which the game's riders ride as the path does).
+        lost = if board.pos.distance(pilot.line.at(pilot.s)) > 4000.0 && brain.lateral > 4000.0 { lost + DT } else { 0.0 };
         // The board's own reset (its wall count, a still crash) starts its
         // state 9 in the step: where it places is the line's, here, as for
         // the others (not the last reset's place).

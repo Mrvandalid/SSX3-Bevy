@@ -66,23 +66,27 @@ AI riders' records also have, at −0x56C, the scalar speed (cm/s), and flags at
 
 ## 4. Autopilot baseline
 
-`ride-sim` on each course with the measured defaults: the autopilot starts in grid slot 0, steers at a point ahead on the race line and never ollies or boosts. A reset puts the rider back on the line when stuck, lost (40 m off), falling (10 s of air) or making under 10 m of progress in 10 s.
+`ride-sim` on each course with the measured defaults: the autopilot starts in grid slot 0 and rides with the game's AI controller (`ai::Brain`) on its path, as the game's `--auto` does (`race::pilot_input`). A reset (a tool's aid, never in a player's game) puts the rider back on the line when stuck, lost (40 m from the race line **and** from the AI path it rides), falling (10 s of air) or making under 10 m of progress in 10 s.
 
-| Location | Grid to finish | Time | Mean speed | Resets | Rails caught |
+| Location | Line to finish | Time | Mean speed | Resets | Rails caught |
 |---|---|---|---|---|---|
-| 6 | 3,982 m | 164 s | 24.3 m/s | 0 | 2 |
-| 8 (Snow Jam) | 4,248 m | 178 s | 23.5 m/s | 0 | 0 |
-| 11 | 2,756 m | 135 s | 22.5 m/s | 4 | 5 |
-| 16 | 4,056 m | 180 s | 22.5 m/s | 2 | 21 (a run of pipes) |
-| 24 | 4,274 m | 204 s | 21.4 m/s | 4 | 4 |
-| 30 | 4,375 m | 215 s | 21.0 m/s | 7 | 3 |
-| 32 | 4,365 m | 244 s | 20.1 m/s | 10 | 2 |
-| 35 | 2,701 m | 139 s | 20.2 m/s | 3 | 1 |
-| 42 | 3,809 m | 190 s | 21.1 m/s | 6 | 1 |
-| 45 | 4,212 m | 173 s | 23.6 m/s | 6 | 1 (the bridge) |
-| 48 | 2,569 m | 126 s | 20.6 m/s | 4 | 1 |
+| 6 | 3,141 m | 199 s | 23.1 m/s | 0 | 1 |
+| 8 (Snow Jam) | 3,535 m | 195 s | 23.4 m/s | 0 | 1 |
+| 11 | 2,463 m | 170 s | 19.5 m/s | 0 | 2 |
+| 16 | 3,491 m | 185 s | 23.3 m/s | 0 | 0 |
+| 24 | 3,381 m | 201 s | 22.3 m/s | 0 | 0 |
+| 30 | 3,371 m | 204 s | 22.8 m/s | 0 | 2 |
+| 32 | 3,858 m | 205 s | 21.5 m/s | 1 | 4 |
+| 35 | 2,479 m | 154 s | 19.2 m/s | 0 | 3 |
+| 42 | 3,002 m | 216 s | 19.6 m/s | 1 (no progress at 269 m) | 1 |
+| 45 | 3,553 m | 184 s | 24.3 m/s | 1 | 2 |
+| 48 | 2,034 m | 139 s | 20.2 m/s | 0 | 2 |
 
-Measured 2026-10-04 with rails. Location 45 stalled from the grid start until rails came: at 2,118 m the race line leaves the snow and follows the top rail of a bridge over a 30 m gap (`spline_ERA5_railmetal_3003`, which starts flush with the snow), so the AI is meant to grind across. Most resets elsewhere are where they were without rails; a catch changes everything after it, so the counts shift a little either way.
+Measured 2026-10-17. Until then "lost" measured from the race line alone, which cuts corners the AI paths go round: on Snow Jam the paths ride a hairpin at 820–870 m (out to (−184,825, 48,978, −288,358) and back), which the game's AI riders ride to the centimetre at 2,594–2,647 cm/s in the reference traces, and the autopilot was put back 40 m away there although it was on the game's line; 29 resets on the eleven courses then (8: 1, 11: 5, 48: 7, …), 3 now.
+
+**Snow Jam at 1,005–1,095 m, the kicker after the big drop** (2026-10-17, `ssx3-game --ride 8 --auto`): the autopilot flies the drop (3.2 s of air, 3,290 cm/s) and lands clean at (−197,992, 37,476, −294,653), crouches for the kicker's jump event, leaves a bump at 2,650 cm/s and crashes on that hop's touchdown 0.9 s later (crash 0x15F, ground tumble 0x16E, get-up 0x189 after 1.85 s), getting up at 530 cm/s at (−200,891, 35,151, −296,858). The AI's controller then holds the jump's crouch (no tuck) to the kicker's lip at (−202,600, 33,550, −296,450), up a rise it reaches at 260 cm/s: it rolls off the lip, crashes again (0x164), gets up in the hollow and crouches again, leaving at 73 s: about 12 s lost. The game's riders do the same there: in the traces, the AI riders that fly the drop crash on its landing (r4 in traces 5, 10, 13, 14, r3 in 12) with the same anims (0x15F, 0x16E, 0x189, 1.85 s), get up at 750–780 cm/s 15 m higher, crouch at once (state 2) and reach the lip at 1,450–1,680 cm/s; those that ride round land at 2,100–2,400 and crouch about 40 m before it. On the same slope the port's rider gains speed as theirs does (400–480 cm/s² at n.z 0.95, theirs 455), so the stall comes from where it got up, not from the physics; the game's AI has no reset for it either (`ai_wants_reset` counts only tumbling or 10 m off its path). `ride-sim --race --player` races with rider 0 on the autopilot as the game does and lists every rider's crashes, get-ups and resets.
+
+Location 45 stalled from the grid start until rails came (2026-10-04): at 2,118 m the race line leaves the snow and follows the top rail of a bridge over a 30 m gap (`spline_ERA5_railmetal_3003`, which starts flush with the snow), so the AI is meant to grind across.
 
 On Snow Jam the game's record is 2:57 (177 s); you took 3:06 with boost and tricks; the AI, slowed by a rider with no input, took 4:01–4:03. `ride-sim --race` (six riders, AI pacing against rider 0) has the winner at 2:57.35. Until 2026-10-04 the riders were put on the first surface below 10 m above their start slots, which on Snow Jam is the press tower's roof 10 m up, and dropped from it at the start; they now start on the snow at the slots (also under the start structures of locations 11, 35, 42 and 48). With the earlier guesses (1,400 gravity, 1.5e-4 drag, 1 cm stick) three courses stalled at gap jumps.
 
