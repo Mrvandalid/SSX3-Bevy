@@ -31,6 +31,7 @@ pub mod online;
 pub mod sharp_shadows;
 pub mod sharp_textures;
 pub mod smooth_lightmaps;
+pub mod smooth_riders;
 pub mod soft_seams;
 pub mod ultrawide_hud;
 pub mod unlocks;
@@ -152,11 +153,14 @@ pub enum Mod {
     /// score events started together with shared results
     /// (`docs/online.md`).
     Online,
+    /// The riders' (and boards') meshes refined at load into curved PN
+    /// triangles: rounder outlines, the corners, seams and hard edges kept.
+    SmoothRiders,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 26] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online];
+    pub const ALL: [Mod; 27] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -187,6 +191,7 @@ impl Mod {
             Mod::Bloom => "bloom",
             Mod::AmbientOcclusion => "ambient-occlusion",
             Mod::Online => "online",
+            Mod::SmoothRiders => "smooth-riders",
         }
     }
 
@@ -219,6 +224,7 @@ impl Mod {
             Mod::Bloom => "a bloom over the picture: the lamps, windows, lens flares and glows that stand out of their surroundings spread into a halo; the snowfields left alone",
             Mod::AmbientOcclusion => "screen-space ambient occlusion from the depth: corners, contacts and the ground under trees darkened; the sky and the HUD left alone",
             Mod::Online => "online lobby (--online <room>): free ride together, the others as ghosts; the host's score events started together, shared results",
+            Mod::SmoothRiders => "the riders' and boards' meshes refined at load into curved triangles (PN triangles): rounder outlines, the corners, UV seams and hard edges kept",
         }
     }
 
@@ -264,6 +270,7 @@ impl Mod {
             // the race's Continue at the shared moment): the flow isn't the
             // player's alone. The ghosts touch nothing of a tick.
             Mod::Online => Kind::Gameplay,
+            Mod::SmoothRiders => Kind::Presentation,
         }
     }
 
@@ -292,6 +299,7 @@ impl Mod {
             Mod::Bloom => &bloom::OPTIONS,
             Mod::AmbientOcclusion => &ambient_occlusion::OPTIONS,
             Mod::Online => &online::OPTIONS,
+            Mod::SmoothRiders => &smooth_riders::OPTIONS,
             _ => &[],
         }
     }
@@ -329,6 +337,8 @@ pub enum Pack {
     Camera,
     /// Post-processing: today's effects over the game's picture.
     Post,
+    /// Remaster: the game's own models reshaped, new shapes from its data.
+    Remaster,
 }
 
 /// What a pack holds: a mod, or another pack (all of its mods).
@@ -340,7 +350,7 @@ pub enum Member {
 
 impl Pack {
     /// Every pack, in the catalogue's order.
-    pub const ALL: [Pack; 7] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound, Pack::Gameplay, Pack::Camera, Pack::Post];
+    pub const ALL: [Pack; 8] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound, Pack::Gameplay, Pack::Camera, Pack::Post, Pack::Remaster];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -352,6 +362,7 @@ impl Pack {
             Pack::Gameplay => "gameplay",
             Pack::Camera => "camera",
             Pack::Post => "post",
+            Pack::Remaster => "remaster",
         }
     }
 
@@ -365,6 +376,7 @@ impl Pack {
             Pack::Gameplay => "gameplay: changes to the riding and the rules, each its own experiment",
             Pack::Camera => "camera: other ways of looking at the game (field of view, photo mode, replay cameras), the game's state unchanged",
             Pack::Post => "post-processing: today's effects over the game's picture",
+            Pack::Remaster => "remaster: the game's own models reshaped (smoother riders), new shapes made from its data",
         }
     }
 
@@ -378,6 +390,7 @@ impl Pack {
             Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
             Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion)],
+            Pack::Remaster => &[Member::Mod(Mod::SmoothRiders)],
         }
     }
 

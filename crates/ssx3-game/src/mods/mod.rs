@@ -13,6 +13,7 @@ pub mod looks;
 pub mod post;
 pub mod online;
 pub mod remap;
+pub mod smooth_riders;
 pub mod soft_seams;
 pub mod unlocks;
 
@@ -35,6 +36,8 @@ impl Plugin for ModsPlugin {
             .add_systems(Update, fast_loads::card_waits)
             // The `unlocks` and `cheats` mods' grants, in the front end.
             .add_systems(Update, unlocks::grants)
+            // `smooth-riders`' setting for the riders' loaders.
+            .add_systems(First, smooth_riders::sync)
             // `field-of-view`, `photo-mode`, `replay-camera`.
             .add_plugins(camera::CameraModsPlugin);
     }

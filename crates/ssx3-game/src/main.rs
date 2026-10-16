@@ -402,7 +402,12 @@ fn main() -> AppExit {
         // which tied a run started in the background (a tool's, a check's)
         // to 16.7 ms frames whatever its vsync and cap.
         .insert_resource(bevy::winit::WinitSettings { focused_mode: bevy::winit::UpdateMode::Continuous, unfocused_mode: bevy::winit::UpdateMode::Continuous })
-        .insert_resource(args)
+        .insert_resource({
+            // `smooth-riders`' setting before the first rider loads (a
+            // `Startup` system's, before `First`'s sync).
+            mods::smooth_riders::set(&args);
+            args
+        })
         .insert_resource(settings)
         .add_plugins(display::DisplayPlugin)
         .init_resource::<rand_clock::RandClock>()

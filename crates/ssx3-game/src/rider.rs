@@ -519,8 +519,24 @@ pub fn spawn_model(
     let textures = TextureFiles::load(&look.textures);
     // Each part at the three levels of detail; a part with none of its own
     // at a level keeps its highest there.
-    let leveled = parts.iter().zip(&lower).flat_map(|(model, [middle, low])| {
-        [(0u8, model), (1, middle.as_ref().unwrap_or(model)), (2, low.as_ref().unwrap_or(model))]
+    let leveled = parts.iter().zip(&lower).enumerate().flat_map(|(p, (model, [middle, low]))| {
+        [(0u8, p, model), (1, p, middle.as_ref().unwrap_or(model)), (2, p, low.as_ref().unwrap_or(model))]
+    });
+    // `smooth-riders` (`crate::mods::smooth_riders`): the highest level's
+    // meshes, every part's together (their joins matched), refined, by
+    // part and mesh; `None` with the mod off.
+    let smoothed: Option<Vec<Vec<ssx3_mods::smooth_riders::Tris>>> = crate::mods::smooth_riders::current().map(|s| {
+        let tris: Vec<_> = parts.iter().flat_map(|model| &model.meshes).map(|m| {
+            let (joints, weights) = skin_of(&m.influences);
+            ssx3_mods::smooth_riders::Tris { positions: m.positions.clone(), normals: m.normals.clone(), uvs: m.uvs.clone(), joints, weights, indices: m.indices.clone() }
+        }).collect();
+        let start = std::time::Instant::now();
+        let fine = ssx3_mods::smooth_riders::smooth(&tris, &s);
+        let count = |t: &[ssx3_mods::smooth_riders::Tris]| t.iter().map(|t| t.indices.len() / 3).sum::<usize>();
+        let verts = |t: &[ssx3_mods::smooth_riders::Tris]| t.iter().map(|t| t.positions.len()).sum::<usize>();
+        info!("smooth-riders: {rider}: {} → {} triangles, {} → {} vertices, {:.1} ms", count(&tris), count(&fine), verts(&tris), verts(&fine), start.elapsed().as_secs_f64() * 1000.0);
+        let mut fine = fine.into_iter();
+        parts.iter().map(|model| model.meshes.iter().map(|_| fine.next().unwrap_or_default()).collect()).collect()
     });
     // The textures' ids for the draw records' order (`crate::render::gs_sort`):
     // `model_finish` looks the materials up level by level, part by part
@@ -544,8 +560,8 @@ pub fn spawn_model(
         }
     }
     let mut order = 0u32;
-    for (level, model) in leveled {
-        for m in &model.meshes {
+    for (level, p, model) in leveled {
+        for (k, m) in model.meshes.iter().enumerate() {
             let slot = model.materials.get(m.material).cloned().unwrap_or_default();
             let (material, failing) = slot_materials
                 .entry(slot.clone())
@@ -559,14 +575,23 @@ pub fn spawn_model(
                     (materials.add(material), failing)
                 })
                 .clone();
-            let (idx, wts) = skin_of(&m.influences);
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(idx));
-            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, wts);
-            mesh.insert_indices(Indices::U32(m.indices.clone()));
+            if let Some(t) = smoothed.as_ref().filter(|_| level == 0).map(|f| &f[p][k]) {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, t.positions.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, t.normals.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, t.uvs.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(t.joints.clone()));
+                mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, t.weights.clone());
+                mesh.insert_indices(Indices::U32(t.indices.clone()));
+            } else {
+                let (idx, wts) = skin_of(&m.influences);
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(idx));
+                mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, wts);
+                mesh.insert_indices(Indices::U32(m.indices.clone()));
+            }
             let mesh = meshes.add(mesh);
             let skin = SkinnedMesh { inverse_bindposes: inverse_bindposes.clone(), joints: skin_joints.clone() };
             // Bevy's frustum test would take the part's box in its bind
@@ -1311,8 +1336,15 @@ pub fn board_leveled(
     let textures = TextureFiles::load(&look.textures);
     let mut slots: std::collections::HashMap<String, Handle<RiderMaterial>> = Default::default();
     let mut out = Vec::new();
+    // `smooth-riders` with its `boards` option: the highest level's meshes
+    // refined together (`crate::mods::smooth_riders`).
+    let smooth = crate::mods::smooth_riders::current().filter(|s| s.boards);
     for (level, model) in board_levels(&char_dir, &look)? {
-        for m in &model.meshes {
+        let fine = smooth.filter(|_| level == 0).map(|s| {
+            let tris: Vec<_> = model.meshes.iter().map(|m| ssx3_mods::smooth_riders::Tris { positions: m.positions.clone(), normals: m.normals.clone(), uvs: m.uvs.clone(), indices: m.indices.clone(), ..Default::default() }).collect();
+            ssx3_mods::smooth_riders::smooth(&tris, &s)
+        });
+        for (k, m) in model.meshes.iter().enumerate() {
             let slot = model.materials.get(m.material).cloned().unwrap_or_default();
             let material = slots
                 .entry(slot.clone())
@@ -1322,10 +1354,17 @@ pub fn board_leveled(
                 })
                 .clone();
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
-            mesh.insert_indices(Indices::U32(m.indices.clone()));
+            if let Some(t) = fine.as_ref().and_then(|f| f.get(k)) {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, t.positions.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, t.normals.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, t.uvs.clone());
+                mesh.insert_indices(Indices::U32(t.indices.clone()));
+            } else {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, m.uvs.clone());
+                mesh.insert_indices(Indices::U32(m.indices.clone()));
+            }
             out.push((meshes.add(mesh), material, level));
         }
     }
