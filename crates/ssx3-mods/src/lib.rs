@@ -27,6 +27,7 @@ pub mod fine_terrain;
 pub mod hd_textures;
 pub mod hi_fi_audio;
 pub mod input_remap;
+pub mod online;
 pub mod sharp_shadows;
 pub mod sharp_textures;
 pub mod smooth_lightmaps;
@@ -146,11 +147,16 @@ pub enum Mod {
     /// Screen-space ambient occlusion from the views' depth: corners and
     /// contacts darkened, the sky and the 2D left alone.
     AmbientOcclusion,
+    /// Online: a lobby over the network (Matchbox's WebRTC), players free
+    /// riding together, each seeing the others as ghosts, and the host's
+    /// score events started together with shared results
+    /// (`docs/online.md`).
+    Online,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 25] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion];
+    pub const ALL: [Mod; 26] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -180,6 +186,7 @@ impl Mod {
             Mod::ReplayCamera => "replay-camera",
             Mod::Bloom => "bloom",
             Mod::AmbientOcclusion => "ambient-occlusion",
+            Mod::Online => "online",
         }
     }
 
@@ -211,6 +218,7 @@ impl Mod {
             Mod::ReplayCamera => "in the game's replays, 0 or Select switches the replay's cameras, an orbit about a rider (8/9 or the D-pad pick) and a free camera",
             Mod::Bloom => "a bloom over the picture: the lamps, windows, lens flares and glows that stand out of their surroundings spread into a halo; the snowfields left alone",
             Mod::AmbientOcclusion => "screen-space ambient occlusion from the depth: corners, contacts and the ground under trees darkened; the sky and the HUD left alone",
+            Mod::Online => "online lobby (--online <room>): free ride together, the others as ghosts; the host's score events started together, shared results",
         }
     }
 
@@ -279,6 +287,7 @@ impl Mod {
             Mod::ReplayCamera => &camera::REPLAY_OPTIONS,
             Mod::Bloom => &bloom::OPTIONS,
             Mod::AmbientOcclusion => &ambient_occlusion::OPTIONS,
+            Mod::Online => &online::OPTIONS,
             _ => &[],
         }
     }
@@ -362,7 +371,7 @@ impl Pack {
             Pack::Res => &[Member::Mod(Mod::FillWindow), Member::Mod(Mod::UltrawideHud)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
-            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats)],
+            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
             Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion)],
         }

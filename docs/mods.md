@@ -53,6 +53,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `replay-camera` | presentation | In the game's replays (the loop behind the results, the Replay choice's player, `--watch`), 0 or Select steps the camera: the game's replay cameras, an orbit about a rider you pick (the inspection camera's), a free camera ([below](#camera)); the replay's play, pause, frame on and back and slow work under any. Options: the orbit's distance, whether it turns with the rider. | `ssx3_mods::camera`; `ssx3-game` `mods/camera.rs` (`replay_camera`) |
 | `bloom` | presentation | A bloom over the game's picture ([below](#bloom)): what is above a threshold and brighter than its surroundings by a margin (the lamps, lit windows, the lens flares and light glows, the glow sprites) spread into a halo through a chain of halved levels and screened (or added) over the picture; the snowfields, as bright as the lights in the GS's 8-bit picture but no brighter than what is around them, stay as they are. Options: intensity, threshold, local contrast, low-frequency boost, composite. | `ssx3_mods::bloom`; `ssx3-game` `mods/post.rs`, `mods/post_bloom.wgsl` |
 | `ambient-occlusion` | presentation | Screen-space ambient occlusion from the views' depth alone ([below](#ambient-occlusion)): corners, contacts and what stands on the snow (the riders' boards, posts, rocks, bushes, the trees' feet, the stands) darkened a little, before the depth fog. The sky (no depth) and the 2D (other cameras) untouched. Options: quality, strength, radius. | `ssx3_mods::ambient_occlusion`; `ssx3-game` `mods/post.rs`, `mods/post_ao.wgsl` |
+| `online` | gameplay | A lobby over the network ([online.md](online.md)): players met through a Matchbox signalling server (`--online <room>`, `--online-host <room>`), each riding its own game and save, the others drawn as ghosts on the same course (their own models and name tags; nothing of the local race touched); the host's score events (slope style, big air, half pipe) loaded by everyone and started at one moment, the scores shared. Options: room, server, host, name, STUN server. | `ssx3_online` (the protocol); `ssx3_mods::online`; `ssx3-game` `mods/online.rs` |
 
 ## Packs
 
@@ -64,7 +65,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | `res` | `fill-window`, `ultrawide-hud` | Resolution: the picture made for any window and display (its shape, its rate). Presentation mods only. `ultrawide-hud` acts only with `fill-window`: with the pack on, the HUD keeps to a 16:9 area on a wider window. |
 | `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps`, `far-detail`, `clean-edges`, `sharp-shadows` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
 | `sound` | `hi-fi-audio` | Sound: the game's sounds heard with today's resampling and mixing, nothing new in them (no new sounds, effects or levels). Presentation mods only. |
-| `gameplay` | `low-gravity`, `carve`, `unlocks`, `cheats` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
+| `gameplay` | `low-gravity`, `carve`, `unlocks`, `cheats`, `online` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
 | `camera` | `field-of-view`, `photo-mode`, `replay-camera` | Camera: other ways of looking at the game's state (a field of view, a photo camera, replay cameras), never changing it. Presentation mods only. |
 | `post` | `bloom`, `ambient-occlusion` | Post-processing: today's effects over the game's picture, new looks the game never had (unlike `visual`, which draws the game's own pictures more finely). Presentation mods only. |
 
@@ -114,6 +115,8 @@ Seams so far:
 | The HUD's camera, the mods' label | `mods/camera.rs`, `show`: `ui::hud::HudCamera`'s `is_active` and `mods::Label`'s visibility, touched only while photo mode is or was on | `photo-mode` |
 | The inspection camera's systems | `ui/inspect.rs`, `InspectCamSet`: `replay_camera` runs before it, putting `Inspect::camera` on for the orbit and steering its `InspectCam` | `replay-camera` |
 | A 3D view's post-processing: its parameters each frame, and its passes | `mods/post.rs`: `update` gives every 3D camera's `PostFx` the mods' parameters (none with both off), and its extraction makes nothing of a `PostFx` with neither on: no uniform, no texture, no pipeline, and the two passes (`ao_pass` before the depth fog, `bloom_pass` after the light glow and before the screen tint) find no view to run on | `bloom`, `ambient-occlusion` |
+| The screen before the race's Continue | `ui/hud.rs`, `tick`: `StartGate::apply` on the tick's buttons in the flow's state 2 (held, then pressed at the shared start); the resource exists only with the mod on and a room | `online` |
+| A model lit that isn't a racer's | `render/rider_light.rs`, `light_riders`: the entities with `LitAs(k)` (none with the mod off) lit as racer `k`'s view lights it, at their own place | `online` |
 
 ## Options
 
@@ -174,6 +177,11 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `ambient-occlusion` | `quality` | `"low"`, `"medium"`, `"high"`: 8, 16 or 32 samples a pixel | `"medium"` |
 | `ambient-occlusion` | `strength` | 0.25–3, by 0.25: how dark the occluded places get | 1 |
 | `ambient-occlusion` | `radius` | 0.25–4 m, by 0.25: how far around a point occluders are looked for | 1.5 |
+| `online` | `room` | the lobby's name, a text; empty: not online (`--online`, `--online-host`) | empty |
+| `online` | `server` | the signalling server's URL, a text (`--online-server`) | `ws://127.0.0.1:3536` |
+| `online` | `host` | a switch: host the room (pick and start the events) | off |
+| `online` | `name` | the name in the lobby, a text; empty: the save's profile name (`--online-name`) | empty |
+| `online` | `stun` | a STUN server's URL for players behind NAT, a text; empty: none | empty |
 
 Besides numbers (`OptionKind::Choice`, `OptionKind::Range`) an option may be a switch (`OptionKind::Switch`: 1 or 0, `true` or `false` in the file, on and off in the overlay) or a text (`OptionKind::Text { default }`, kept apart in `Options::text`, `Options::set_text`; the overlay shows it and leaves it to the file).
 
@@ -529,6 +537,10 @@ Off, each seam is as before: `drawn_fov` returns the game's angle, `game_v` and 
 **Pictures** (2026-10-16, 2400 × 1350, `--motion tick`, defaults; in the temp folder of the round that made them): Snow Jam's start (`--follow 8`), Metro City's streets at night (`--follow 16 --at -2224.4,-4772.0,-1050.1 --look -2217.3,-4775.6,-1044.6`: lit windows, the plaza's lamps, the bare trees' lights), Snow Jam's gate (`--follow 8 --at -1330,-2286,-136 --look -1345,-2293,-134`: the stands, the Element display and its light glows, the gondola; its crowd, gondola and car move run to run).
 
 **Cost of both:** (2026-10-16, RTX 5080, release, 2400 × 1350, Snow Jam `--ride 8 --auto --vsync off --frames 4000`, `SSX3_FPS`, the median of the seconds' mean frame, the worst frame of each second's median in brackets; other agents building on the machine): off 9.3, 8.7, 7.4, 8.0 ms (14.9, 12.8, 10.2, 13.8); `bloom` 7.2 (13.4); `ambient-occlusion` 10.5, 8.3 (29.1, 12.9); both 7.4, 7.3 (12.1, 10.3). Within the runs' noise: the frame is the CPU's, and the passes' GPU work (at 2400 × 1350 the occlusion's 16 samples and 25-tap blur a pixel, the bloom's mean, 7 levels down and up and its composite) hides behind it. Memory: an R8 texture the target's size, an R16F one 1/256 of it, and the levels (RGBA16F, a third of the target's texels), from the texture cache while a mod is on.
+
+## online
+
+The lobby, the ghosts, the shared start and results, how to run the signalling server and two players, the career's choice and the plan for races with rollback: [online.md](online.md). The mod is read as the game starts (the socket is made then): switched on in the overlay, it joins at the next start. The `--online…` flags switch it on for the run.
 
 ## Adding a mod
 

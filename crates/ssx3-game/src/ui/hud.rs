@@ -681,7 +681,7 @@ pub fn tick(
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
     mut stream: Option<ResMut<crate::world::stream::WorldStream>>,
     (timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::audio::world_sound::WorldSounds>>),
-    (mut replay, nis_movie): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>),
+    (mut replay, nis_movie, online_gate): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>, Option<Res<crate::mods::online::StartGate>>),
     mut speech: Option<ResMut<crate::audio::speech::RaceSpeech>>,
 ) {
     // A replay playing back runs the race again: its finishes submit no
@@ -731,7 +731,13 @@ pub fn tick(
         }
     }
     // This tick's buttons, as the pause before the step took them.
-    let (pressed, held) = hud.tick_input.take().unwrap_or_else(|| tick_buttons(hud, ride.auto));
+    let (mut pressed, held) = hud.tick_input.take().unwrap_or_else(|| tick_buttons(hud, ride.auto));
+    // The `online` mod's shared start (`crate::mods::online`): the screen
+    // before the race's Continue held, then pressed at the moment the
+    // host set; no gate with the mod off.
+    if let Some(gate) = online_gate {
+        gate.apply(hud.flow.state, &mut pressed);
+    }
     let mut dirs = [false; 4];
     for i in 0..4 {
         hud.repeat[i] = if held[i] { hud.repeat[i] + 1 } else { 0 };

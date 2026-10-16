@@ -1,0 +1,22 @@
+[package]
+name = "ssx3-online"
+version = "0.1.0"
+description = "The online mod's protocol (docs/online.md): messages and their encoding, the remote riders' interpolation, the lobby's state machine. No network and no Bevy."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# `ssx3-signal`: a small Matchbox signalling server for a lobby
+# (`cargo run --release -p ssx3-online --features server --bin ssx3-signal`).
+server = ["dep:matchbox_signaling", "dep:tokio"]
+
+[dependencies]
+glam.workspace = true
+matchbox_signaling = { version = "=0.14.0", optional = true }
+tokio = { version = "=1.53.1", features = ["macros", "rt-multi-thread"], optional = true }
+
+[[bin]]
+name = "ssx3-signal"
+path = "src/bin/signal.rs"
+required-features = ["server"]

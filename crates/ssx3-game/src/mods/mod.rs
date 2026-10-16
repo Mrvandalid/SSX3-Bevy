@@ -11,6 +11,7 @@ pub mod camera;
 pub mod hd;
 pub mod looks;
 pub mod post;
+pub mod online;
 pub mod remap;
 pub mod soft_seams;
 pub mod unlocks;
@@ -24,7 +25,8 @@ pub struct ModsPlugin;
 
 impl Plugin for ModsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(crate::mode::AppState::Race), label)
+        app.add_plugins(online::OnlinePlugin)
+            .add_systems(OnEnter(crate::mode::AppState::Race), label)
             // The settings overlay may switch mods on or off mid-race.
             .add_systems(Update, relabel.run_if(in_state(crate::mode::AppState::Race)))
             // The memory card written by itself (`autosave`), in every mode.

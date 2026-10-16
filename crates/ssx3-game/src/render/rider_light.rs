@@ -32,6 +32,12 @@ impl Plugin for RiderLightPlugin {
 #[derive(Component)]
 pub struct BoardOf(pub usize);
 
+/// A model that isn't a racer's lit as racer `k`'s view lights it, at its
+/// own place (a rider's hips, else the entity's): the `online` mod's
+/// ghosts (`crate::mods::online`) and their boards. None with the mod off.
+#[derive(Component)]
+pub struct LitAs(pub usize);
+
 /// What the riders are lit by, handed over at load: the light sets of
 /// `IRR.DAT`, the default set (`0x22E170`, by the event raced) and the
 /// world's lights as placed in the octree.
@@ -192,6 +198,7 @@ fn light_riders(
     cameras: Query<&GlobalTransform, crate::views::MainView>,
     riders: Query<(&Rider, &crate::ride::RacerIndex, &RiderMaterials)>,
     boards: Query<(&BoardOf, &RiderMaterials)>,
+    lit_as: Query<(Entity, Option<&Rider>, &LitAs, &RiderMaterials)>,
     globals: Query<&GlobalTransform>,
     mut materials: ResMut<Assets<RiderMaterial>>,
     mut dynamic: ResMut<crate::render::dynamic::Dynamic<RiderMaterial>>,
@@ -212,6 +219,18 @@ fn light_riders(
             set_material(&mut dynamic, &mut materials, h, &set, level_up);
         }
         sets[index.0] = Some((set, racer.board.boosts.trick_boost > 0.0 || level_up));
+    }
+    // The `online` mod's ghosts: racer `k`'s view and lights, at the
+    // ghost's hips (its board's place); no trick glow.
+    for (e, rider, of, mats) in &lit_as {
+        let (Some(view), Some(picked)) = (views.views.get(of.0), views.picked.get(of.0)) else { continue };
+        let at = rider.and_then(|r| r.flap_bones[2].and_then(|j| r.joints.get(j).copied())).unwrap_or(e);
+        let Ok(at) = globals.get(at).map(|g| game(g.translation())) else { continue };
+        let lights: Vec<&Light> = picked.iter().filter_map(|&i| lighting.lights.lights.get(i)).collect();
+        let set = light::rider_set(view, eye, at, &lights, false);
+        for h in &mats.0 {
+            set_material(&mut dynamic, &mut materials, h, &set, false);
+        }
     }
     for (board, mats) in &boards {
         let Some(Some((set, added))) = sets.get(board.0) else { continue };

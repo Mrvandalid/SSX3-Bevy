@@ -15,6 +15,10 @@ ssx3-formats.workspace = true
 ssx3-fx.workspace = true
 ssx3-hud.workspace = true
 ssx3-mods.workspace = true
+ssx3-online.workspace = true
+# The `online` mod's peer-to-peer socket (WebRTC data channels, met through a
+# Matchbox signalling server: docs/online.md).
+matchbox_socket = "=0.14.0"
 ssx3-save.workspace = true
 ssx3-race.workspace = true
 ssx3-rider.workspace = true

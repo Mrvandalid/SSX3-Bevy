@@ -13,6 +13,7 @@
 //!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
 //!           [--render-scale 1.0|authentic] [--authentic-rate on|off] [--motion smooth|tick]
 //!           [--overlay display|mods|debug|overlay] [--debug race-line,splines,…|all]
+//!           [--online <room> | --online-host <room>] [--online-server ws://…] [--online-name <name>]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -64,7 +65,11 @@
 //! Multiplayer's race: two players and four AI riders, the screen split down
 //! the middle from the countdown to the finish (`views.rs`); player 2 rides
 //! `--rider2` on the second pad (the keyboard and the first pad are player
-//! 1's), and `--auto` drives both.
+//! 1's), and `--auto` drives both. `--online <room>` (`--online-host
+//! <room>` to host it) switches on the `online` mod and joins a lobby
+//! through the signalling server `--online-server` names (by default
+//! one on this machine): the others' riders drawn as ghosts, the host's
+//! score events started together (`docs/online.md`, `mods/online.rs`).
 //!
 //! The settings file (`docs/settings.md`, `settings.rs`), in the user's
 //! config folder (`%APPDATA%\ssx3-port\settings.toml`) unless `--settings`
@@ -211,6 +216,8 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     let mut overrides = display::Overrides::default();
     // `--debug`'s and `--bones`'s drawings, on for the run (`debug.rs`).
     let mut debug_flags = ui::debug::DebugView::default();
+    // `--online…`'s options for the `online` mod (which they switch on).
+    let mut online: Vec<(&str, String)> = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -302,6 +309,16 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             }
             "--overlay" => args.overlay = Some(ui::overlay::Tab::from_name(&value).ok_or_else(|| format!("--overlay: {value:?}: display, mods, debug or overlay"))?),
             "--debug" => debug_flags = debug_flags.or(ui::debug::DebugView::parse(&value).map_err(|e| format!("--debug: {e}"))?),
+            // The `online` mod (`docs/online.md`): the room joined (or
+            // hosted), the signalling server, the player's name.
+            "--online" | "--online-host" => {
+                online.push(("room", value));
+                if flag == "--online-host" {
+                    online.push(("host", "1".into()));
+                }
+            }
+            "--online-server" => online.push(("server", value)),
+            "--online-name" => online.push(("name", value)),
             "--mod" if value == "list" => args.list_mods = true,
             "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
@@ -323,6 +340,15 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     settings.debug_flags = debug_flags;
     args.mods.extend(settings.mod_set());
     args.mod_options = settings.mod_options.clone();
+    if !online.is_empty() {
+        args.mods.insert(mods::Mod::Online);
+        for (key, value) in online {
+            match key {
+                "host" => args.mod_options.set(mods::Mod::Online, key, 1.0)?,
+                _ => args.mod_options.set_text(mods::Mod::Online, key, &value)?,
+            }
+        }
+    }
     // The settings overlay stays shut in a reproducible run unless asked.
     args.overlay_keys = !reproducible || args.overlay.is_some() || std::env::var_os("SSX3_OVERLAY_KEYS").is_some();
     // A trace's replay is the game's ride: a mod that changes what a tick
