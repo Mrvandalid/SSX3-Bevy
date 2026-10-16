@@ -33,7 +33,7 @@ These change what the game shows, hears or plays, or depend on taste; the user a
 | Reflections (made, 2026-10-16: `reflections`, pack `post`, [mods.md](mods.md)) | The ice and the glass reflecting the scene (the game uses fixed environment maps). | A new look. |
 | Better snow spray (made, 2026-10-16: `snow-spray`, pack `post`, [mods.md](mods.md)) | Particles with more, smaller flakes and lit by the sun. | New effects. |
 | Higher-poly riders (made, 2026-10-16: `smooth-riders`, pack `remaster`, [mods.md](mods.md)) | Smoothed (subdivided) rider meshes. | Changes the models' silhouettes. |
-| Higher logic rate | Physics at 120 Hz. | Changes the riding (jumps, the AI): the game is tuned at 60. |
+| Higher logic rate (made, 2026-10-16: `logic-rate`, pack `gameplay`: the integration at 90-240 Hz, the game's logic at 60, [mods.md](mods.md)) | Physics at 120 Hz. | Changes the riding (jumps, the AI): the game is tuned at 60. |
 | Positional audio | HRTF or surround from the riders' and the world's sounds. | The game's mix is stereo (and Pro Logic II): a new mix. |
 | Unlocks and cheats (made, 2026-10-16: `unlocks`, `cheats`, [mods.md](mods.md)) | Every rider, board and course open; the game's own cheat codes in a menu. | Changes the career. |
 | Online multiplayer (steps 1-2 and the lobby made, 2026-10-16: `online`, [online.md](online.md); races with rollback next) | A lobby: players free riding the same mountain together, and joining races and events together (not split screen over the network). | Approved 2026-10-16: peer-to-peer over Matchbox, each player on their own career, no free-ride collisions. |
