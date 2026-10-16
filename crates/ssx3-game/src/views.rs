@@ -204,6 +204,7 @@ fn place_views(
     mut second: Query<(Entity, &mut Camera, &mut Transform, &mut Projection, &RenderTarget), (With<SecondView>, Without<crate::ui::inspect::InspectCam>)>,
     mut pictures: Query<(Entity, &mut Visibility, &mut Sprite, &mut Transform), (With<SecondViewPicture>, Without<SecondView>)>,
     screen: Res<crate::render::screen::Screen>,
+    args: Res<crate::Args>,
 ) {
     let two = ride.as_ref().and_then(|r| r.second.as_ref()).is_some_and(|s| s.views == 2);
     // The display the screen mode is for, fitted in the window
@@ -276,7 +277,9 @@ fn place_views(
     let (eye, look) = (s.cam_prev.0.lerp(c.view, a), s.cam_prev.1.lerp(c.look, a));
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
-    crate::render::projection::set(&mut projection, vertical_fov(c.fov, s.views), c.near / 100.0, c.far / 100.0);
+    // The `field-of-view` mod's seam: the angle drawn (the game's without it).
+    let fov = crate::mods::camera::drawn_fov(&args, c.fov, c.scripted());
+    crate::render::projection::set(&mut projection, vertical_fov(fov, s.views), c.near / 100.0, c.far / 100.0);
     // The renderer's one window scales both views (`render_set_projection`).
     crate::render::projection::set_scale(&mut projection, screen.scales());
 }

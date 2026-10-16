@@ -2297,7 +2297,7 @@ fn place_visuals(
 /// projection scaled by the renderer's screen window (the screen mode's
 /// and the letterbox's, `render_set_projection`) as the display shows it
 /// (`crate::render::screen`).
-pub(crate) fn chase_camera(blend: crate::display::Blend, ride: Option<Res<Ride>>, screen: Res<crate::render::screen::Screen>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
+pub(crate) fn chase_camera(blend: crate::display::Blend, ride: Option<Res<Ride>>, screen: Res<crate::render::screen::Screen>, args: Res<crate::Args>, mut cams: Query<(&mut Transform, &mut Projection), With<ChaseCam>>) {
     let Some(ride) = ride else { return };
     let Some(c) = &ride.camera else { return };
     let a = crate::smooth::camera_alpha(blend.alpha(), ride.cam_prev, c.view, c.look);
@@ -2316,9 +2316,11 @@ pub(crate) fn chase_camera(blend: crate::display::Blend, ride: Option<Res<Ride>>
     };
     let (eye, look) = (crate::world::to_bevy(eye.to_array()), crate::world::to_bevy(look.to_array()));
     let scale = screen.scales();
+    // The `field-of-view` mod's seam: the angle drawn (the game's without it).
+    let fov = crate::mods::camera::drawn_fov(&args, c.fov, c.scripted());
     for (mut t, mut projection) in &mut cams {
         *t = Transform::from_translation(eye).looking_at(look, up);
-        crate::render::projection::set(&mut projection, crate::views::vertical_fov(c.fov, crate::views::count(&ride)), c.near / 100.0, c.far / 100.0);
+        crate::render::projection::set(&mut projection, crate::views::vertical_fov(fov, crate::views::count(&ride)), c.near / 100.0, c.far / 100.0);
         crate::render::projection::set_scale(&mut projection, scale);
     }
 }

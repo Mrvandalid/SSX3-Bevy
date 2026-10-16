@@ -816,7 +816,7 @@ mod tests {
         let mut nav = ModsNav::default();
         let visual = Row::Group(Group::Pack(Pack::Visual), 0);
         let [packs, mods, options] = columns(&mut nav);
-        assert_eq!(packs, [Row::Original, Row::Group(Group::Pack(Pack::Qol), 0), Row::Group(Group::Pack(Pack::Res), 0), visual, Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Pack(Pack::Gameplay), 0), Row::Group(Group::Other, 0)]);
+        assert_eq!(packs, [Row::Original, Row::Group(Group::Pack(Pack::Qol), 0), Row::Group(Group::Pack(Pack::Res), 0), visual, Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Pack(Pack::Gameplay), 0), Row::Group(Group::Pack(Pack::Camera), 0), Row::Group(Group::Other, 0)]);
         assert_eq!(Row::of(Tab::Mods), packs);
         // Original game has no mods: the focus stays on the packs.
         assert!(mods.is_empty() && options.is_empty());
@@ -937,13 +937,14 @@ mod tests {
                 Pack::Visual => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::FineTerrain)],
                 Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
                 Pack::Gameplay => &[Member::Mod(Mod::Carve)],
+                Pack::Camera => &[Member::Mod(Mod::PhotoMode)],
             }
         }
         let (qol, res, visual) = (Group::Pack(Pack::Qol), Group::Pack(Pack::Res), Group::Pack(Pack::Visual));
         let mut nav = ModsNav::default();
         let [packs, ..] = columns_in(&mut nav, members);
         // The inner pack sits under the outer one, a row of its own.
-        assert_eq!(packs, [Row::Original, Row::Group(qol, 0), Row::Group(res, 1), Row::Group(visual, 0), Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Pack(Pack::Gameplay), 0), Row::Group(Group::Other, 0)]);
+        assert_eq!(packs, [Row::Original, Row::Group(qol, 0), Row::Group(res, 1), Row::Group(visual, 0), Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Pack(Pack::Gameplay), 0), Row::Group(Group::Pack(Pack::Camera), 0), Row::Group(Group::Other, 0)]);
         // The outer pack's mods are flattened, the inner's marked with it.
         nav.pick = [1, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, Some(Pack::Res)), Row::Mod(Mod::SkipMovies, None)]);
@@ -951,6 +952,6 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::ReplayCamera]);
     }
 }

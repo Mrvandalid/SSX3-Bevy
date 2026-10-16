@@ -49,9 +49,9 @@ pub(crate) fn game_state(hud: Option<Res<GameHud>>, ride: Option<ResMut<crate::r
     }
 }
 
-/// The HUD's camera.
+/// The HUD's camera (put out by `photo-mode`, `crate::mods::camera`).
 #[derive(Component)]
-struct HudCamera;
+pub(crate) struct HudCamera;
 
 /// The frame's 640 × 480 space over the display the screen mode is for
 /// (`crate::render::screen::fit_frame`).

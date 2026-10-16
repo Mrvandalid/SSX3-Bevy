@@ -48,6 +48,9 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `unlocks` | gameplay | Everything the career unlocks open, a switch a group ([below](#unlocks-and-cheats)): every extra character (riders), every board, every other outfit item, peaks 2 and 3 (both passes), the rival and peak challenges on the map (events); each granted in the career in memory the way the game grants it, and kept out of the memory card unless `write` is on. Options: the five groups, write. | `ssx3_mods::unlocks`; `ssx3-game` `mods/unlocks.rs`, `grants`; `save.rs`, `Career::set_grants`, `Career::unlock` |
 | `cheats` | gameplay | The game's own cheat codes as switches in the overlay ([below](#unlocks-and-cheats)): the front end's 26 (`fe_cheat_code`: 16 extra characters, the passes, the songs, the five reward kinds, two outfit sets; five of them codes whose texts aren't known), each granting exactly what typing it does (the same table and `Career::apply_cheat`), and the riding's button code, entered for each human rider as a race is made. Kept out of the card unless `write` is on. Options: a switch a code, write. | `ssx3_mods::cheats`; `ssx3-game` `mods/unlocks.rs` (`grants`, `enter_button_codes` from `ride.rs`'s set-up); `ssx3_hud::options::cheat_by_hash` |
 | `ultrawide-hud` | presentation | With `fill-window`, the race HUD's edge pieces at the edges of a centred area of a chosen shape (21:9, 16:9, 16:10 or 4:3, or the whole window as `fill-window` puts them) and in from them by a safe-area margin, a share of the window's width, never nearer the middle than the game's 4:3 places ([below](#ultrawide-hud)). Without `fill-window` (the HUD in the game's 4:3 frame) it does nothing. Options: the area, the margin. | `ssx3_mods::ultrawide_hud::margin`; `ssx3-game` `ui/hud.rs`, `draw` (the margin `edge_shift` takes) |
+| `field-of-view` | presentation | The gameplay cameras (the chase cameras, the trigger and replay cameras) drawn at a wider or narrower angle: the vertical angle scaled and degrees added ([below](#camera)). Only the projection drawn: the game's camera keeps its angle, and which riders the game counts as drawn, and at what level of detail (which the spray reads), stay the game's view's. The cinematics keep theirs unless an option says otherwise; the front end's views keep theirs. Options: scale, degrees added, cinematics. | `ssx3_mods::camera`; `ssx3-game` `mods/camera.rs` (`drawn_fov`), `ride.rs` (`chase_camera`), `views.rs`, `render/in_view.rs` (`decide`) |
+| `photo-mode` | presentation | \` (Backquote) or Select + R3, while riding or in free ride, freezes the game (as G does: no tick runs, the sounds held) and flies a free camera, the HUD and the mods' label put out and the game seeing no input; depth of field (Bevy's, focus and aperture live), a field of view, a roll; Enter or Cross saves the window's picture to `screenshots/` ([below](#camera)). Options: depth of field at the start, bokeh, aperture, fly speed. | `ssx3_mods::camera`; `ssx3-game` `mods/camera.rs`, `ui/inspect.rs` (`Inspect::set_frozen`), `ui/overlay/gate.rs` |
+| `replay-camera` | presentation | In the game's replays (the loop behind the results, the Replay choice's player, `--watch`), 0 or Select steps the camera: the game's replay cameras, an orbit about a rider you pick (the inspection camera's), a free camera ([below](#camera)); the replay's play, pause, frame on and back and slow work under any. Options: the orbit's distance, whether it turns with the rider. | `ssx3_mods::camera`; `ssx3-game` `mods/camera.rs` (`replay_camera`) |
 
 ## Packs
 
@@ -60,6 +63,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps`, `far-detail`, `clean-edges`, `sharp-shadows` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
 | `sound` | `hi-fi-audio` | Sound: the game's sounds heard with today's resampling and mixing, nothing new in them (no new sounds, effects or levels). Presentation mods only. |
 | `gameplay` | `low-gravity`, `carve`, `unlocks`, `cheats` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
+| `camera` | `field-of-view`, `photo-mode`, `replay-camera` | Camera: other ways of looking at the game's state (a field of view, a photo camera, replay cameras), never changing it. Presentation mods only. |
 
 `soft-seams` stays out of `visual`: it draws something the game never does (two textures mixed where the game shows one or the other), a new look rather than the game's drawn more finely.
 
@@ -100,6 +104,12 @@ Seams so far:
 | The career in memory as the front end runs, and the card it writes | `mods/unlocks.rs`, `grants` (returns at once while the career's key matches the wanted set: 0 with both mods off); `save.rs`: `Career::set_grants`, `Career::own_profile` (the profile itself while nothing is kept out), `Career::commit` (the card's commit of it) | `unlocks`, `cheats` |
 | The race as it is made | `ride.rs`, the set-up's end: `mods::unlocks::enter_button_codes` (nothing with the switch off) | `cheats` |
 | The HUD's edge pieces' reach on `fill-window`'s wider space | `ui/hud.rs`, `draw`: `ultrawide_hud::margin` (the space's own, `Display::margin`, with the mod off) | `ultrawide-hud` |
+| The gameplay cameras' projection | `ride.rs`, `chase_camera`, and `views.rs` (the second view): `mods::camera::drawn_fov(&args, c.fov, c.scripted())`, `c.fov` with the mod off | `field-of-view` |
+| The riders the game counts as drawn, and the meshes shown | `render/in_view.rs`, `decide`: with the mod on, `rider_draw` (`drawn[k]`, `last_race`) from the game's own view (`game_v`, `game_v2`: the camera's place at the game's angle) while the shown models (`in_view.0`), the occluders and the culling take the drawn one, and the meshes shown (`mesh_in`) are picked at the drawn angle. Off: `game_v` is `None` and every path is as before | `field-of-view` |
+| The game's input hidden | `ui/overlay/gate.rs`, `gate`: hidden while `overlay.open` or `Photo::on` (`mods::camera::Photo`, false with the mod off), what's held as it ends swallowed until let go | `photo-mode` |
+| The freeze | `ui/inspect.rs`: `Inspect::set_frozen` (G's code, moved), `Inspect::photo` (the status line empty while set) | `photo-mode` |
+| The HUD's camera, the mods' label | `mods/camera.rs`, `show`: `ui::hud::HudCamera`'s `is_active` and `mods::Label`'s visibility, touched only while photo mode is or was on | `photo-mode` |
+| The inspection camera's systems | `ui/inspect.rs`, `InspectCamSet`: `replay_camera` runs before it, putting `Inspect::camera` on for the orbit and steering its `InspectCam` | `replay-camera` |
 
 ## Options
 
@@ -143,6 +153,15 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `cheats` | `write` | a switch: the card keeps what the codes give, as typing them does | off |
 | `ultrawide-hud` | `area` | `"window"`, `"21:9"`, `"16:9"`, `"16:10"`, `"4:3"`: the centred area whose edges the HUD's edge pieces go with | `"16:9"` |
 | `ultrawide-hud` | `margin` | 0–10 %, by 1: in from the area's edges, a share of the window's width | 2 |
+| `field-of-view` | `scale` | 0.8–1.5×, by 0.05: the vertical angle × this (1×, the game's) | 1.2 |
+| `field-of-view` | `add` | −20 to +40°, by 1: added to the vertical angle after the scale (the result held to 10–150°) | 0 |
+| `field-of-view` | `cinematics` | a switch: the cinematics' script cameras widened too | off |
+| `photo-mode` | `dof` | a switch: depth of field on as photo mode opens | on |
+| `photo-mode` | `bokeh` | a switch: Bevy's bokeh blur instead of its Gaussian | off |
+| `photo-mode` | `aperture` | 0.25, 0.35, 0.5, 0.7, 1, 1.4, 2, 2.8, 4, 5.6, 8, 11 (the f-number as photo mode opens, on Bevy's 18.66 mm sensor) | 1 |
+| `photo-mode` | `speed` | 1–40 m/s, by 1: the photo camera's flight before the toggles | 8 |
+| `replay-camera` | `distance` | 1–20 m, by 0.5: the orbit's distance as it starts | 4 |
+| `replay-camera` | `heading` | a switch: the orbit keeps its angle to the rider's heading (off: to the world's axes) | on |
 
 Besides numbers (`OptionKind::Choice`, `OptionKind::Range`) an option may be a switch (`OptionKind::Switch`: 1 or 0, `true` or `false` in the file, on and off in the overlay) or a text (`OptionKind::Text { default }`, kept apart in `Options::text`, `Options::set_text`; the overlay shows it and leaves it to the file).
 
@@ -426,6 +445,57 @@ Two gameplay mods grant things in the career in memory (profile 0, every charact
 So `fill-window` stays the choice of the window's edges and this mod the other one, the HUD kept near the middle of a wide window; both act on the one seam. Without `fill-window` the HUD is in the game's frame and the mod does nothing. At 3440 × 1440 with the defaults (16:9, 2 %) the edge pieces sit 107 − 23 = 84 units past the 4:3 frame instead of 253.
 
 **Off.** The margin is `Display::margin()`, as before.
+## camera
+
+The `camera` pack: three presentation mods that look at the game's state another way and leave every tick as it is (`ssx3_mods::camera`, `ssx3-game` `mods/camera.rs`).
+
+**What the ticks read of the camera.** The game's camera (its eye, look-at and field of view, `ssx3_race::camera::Camera`) is the game's with any of them: they change only the projection drawn, or put another camera in its place. What a tick reads of drawing is which riders `rider_draw` reaches and at what level of detail (`Rider+0x898`, `+0xB1C`: the spray reads them and draws from the clock's random), and the port takes that from the race camera's own view whatever camera draws (`render/in_view.rs`, as for the fly and inspection cameras). So all three may run beside `--trace`.
+
+### field-of-view
+
+The game's field of view is the camera's horizontal half-angle on a 4:3 picture (`camera::vertical_fov`): the Mid chase camera's 43.196° across, 70.3° high, held through a race (no chase camera has a speed or boost term: `fov[0]` 0 and `fov[2]` 1 in all three, and PCSX2 read it unchanged through boosts and big air, [pcsx2-checklist.md](pcsx2-checklist.md)). So there is no speed or boost change for the mod to follow or not: it scales whatever angle the camera has. The gameplay cameras are drawn at the vertical angle × `scale` + `add` (held to 10–150°), as the projection's angle (`drawn_fov`, in `chase_camera` and the second view's); the aspect, the Widescreen modes' scales and the letterbox stay the game's (with `fill-window`, Hor+ from the new vertical angle). A cinematic's script camera (`Camera::scripted`) keeps the game's angle unless `cinematics` is on; the front end's rider views (`ui/rider_view.rs`) are never touched.
+
+What follows the drawn projection, since it is what is shown: the riders' models shown and their occlusion, the instances' and terrain's culling and lists (`ViewOccluders`, `render/cull.rs`, `render/tess.rs`), the far plane's culling, the effects placed from the camera (the spray's sprites, the sparkles, the snow, the lens flare and the HUD's projected marks all read the camera's `Projection`), and the mesh a rider is shown with (`mesh_in`, at the drawn angle's tangent: a wider view makes the riders smaller, the coarser mesh sooner). What stays the game's: `rider_draw`'s riders and levels (`drawn[k]`), from the camera's place at the game's angle (`game_v`; in split screen the second view's too, `game_v2`). The terrain's grids go by distance, not angle.
+
+### photo-mode
+
+Opens only in a race or free ride (not in a replay, nor over the settings overlay). The game freezes as the inspection camera's G freezes it (`Inspect::set_frozen`: virtual time paused, so no fixed tick runs; the drawn frame landed on the last tick; the sounds held), not through the game's pause menu, whose ticks would run on (they are the game's, from a Start nobody pressed) and whose menu would be in the picture; closing goes on exactly where it stopped (a G freeze made before it stays). The game sees no key, button or stick while the camera flies (the overlay's gate: nothing pressed in photo mode reaches the race, and what is held as it closes stays hidden until let go). The HUD's camera is put out, the mods' label and the inspection status hidden; photo mode's own line (top left) goes off for the frames a picture is taken, and H hides it.
+
+| | Keyboard and mouse | Pad |
+|---|---|---|
+| Open, close | \` (Backquote); Esc closes | Select held, then R3; Start closes |
+| Move | W A S D; Q, E down, up | left stick; L1, R1 down, up |
+| Look | right button held, move | right stick |
+| Speed | Shift ×4, Ctrl ×¼ (held) | R3 steps ×1, ×4, ×¼ |
+| Roll | Z, C | D-pad ←, → |
+| Field of view | [ wider, ] narrower; the wheel | L2 wider, R2 narrower |
+| Focus distance | ↑ farther, ↓ nearer; T on your rider | D-pad ↑, ↓ |
+| Aperture | Page Up, Page Down | Circle (the next, wrapping) |
+| Depth of field on, off | F | Square |
+| Reset (level, the opening angle, focus on your rider) | X | Triangle |
+| Save the picture | Enter or Space | Cross |
+| Hide the status line | H | |
+
+Neither \` nor Select is read by the race (Select only in the overlay's L3 + Select, which photo mode leaves alone); R3 is the ollie, so press Select first (R3 pressed first is the player's ollie, as without the mod).
+
+Depth of field is Bevy's (`DepthOfField`, Gaussian or bokeh): focus distance (metres), f-number on its 18.66 mm sensor, at the photo camera's angle, the sky clamped to 3 km. Bevy makes its uniform only for a camera with a `PerspectiveProjection`, and the port's cameras draw with their own (`render::projection::Clipped`: the game's reverse-Z planes and screen window), so a source entity (`DofSource`: the settings and a perspective at the photo angle) is extracted by Bevy and its uniform given to the main camera's render entity in the render world (`give_dof`), taken back as photo mode or its depth of field ends. It blurs what Bevy's main pass has drawn when it runs (after bloom, before tonemapping); anything the port draws in passes of its own after that stays sharp (in a test at a 0.5 m focus, f/0.25, the far riders stayed sharp while the near one and the terrain blurred: not yet looked into). Pictures are the window's (`Screenshot::primary_window`, at its resolution, the render scale's picture as shown) in `screenshots/photo-<unix time>-<n>.png` under the working directory (the port has no screenshot folder of its own; `--screenshot` names a file).
+
+### replay-camera
+
+While a replay plays (`Replay::playing`: the loop behind the results, the results' Replay, `--watch`), 0 or Select (without L3, the overlay's) steps the camera: the game's replay cameras, an orbit, a free camera, and back; when the replay stops it is the game's again. Under the orbit or the free camera the game's replay cameras still run (Triangle's choice, the Manual camera on the sticks) and the replay's buttons still play and pause (Cross, Enter), step a frame on (R1, E) or back (L1, Q) and slow (Circle, C held); U slows the game too, G freezes it (`ui/inspect.rs`).
+
+| | Keyboard and mouse | Pad |
+|---|---|---|
+| Next camera | 0 | Select |
+| Orbit: the rider | 9 next, 8 previous (and the inspection camera's X, Z) | D-pad →, ← |
+| Orbit: turn, zoom | right button held, move; the wheel; Numpad 4/6/8/2, 9/3 | right stick; left stick ↑, ↓ |
+| Free: move, look | W A S D, Page Up, Page Down; right button held | left stick, R2, L2; right stick |
+
+The orbit is the inspection camera's (`InspectCam`, about the rider's hips; with `heading`, turning with the rider), put on through `Inspect::camera` and steered before its own systems (`InspectCamSet`); it starts `distance` metres out.
+
+### Checks
+
+Off, each seam is as before: `drawn_fov` returns the game's angle, `game_v` and `game_v2` are `None`, `Photo::on` is false (the gate hides only for the overlay), `show` and `replay_camera` return at once; a `--motion tick` screenshot of the same frames is byte-identical with the pack off. Unattended, `SSX3_CAMERA_KEYS=frame:action,…` (frames from the start) presses them: `photo`, `shot`, `dof`, `hide`, `focus-rider`, `fov=<deg>`, `roll=<deg>`, `focus=<m>`, `aperture=<f>`, `move=<right>/<up>/<forward>` (m), `turn=<yaw>/<pitch>` (deg); `replay=game|orbit|free`, `rider=<n>`, `orbit=<yaw>/<pitch>/<dist>` (deg, deg, m).
 
 ## Adding a mod
 

@@ -7,6 +7,7 @@
 
 pub mod autosave;
 pub mod fast_loads;
+pub mod camera;
 pub mod hd;
 pub mod looks;
 pub mod remap;
@@ -30,7 +31,9 @@ impl Plugin for ModsPlugin {
             // The card manager's waits as `fast-loads` cuts them.
             .add_systems(Update, fast_loads::card_waits)
             // The `unlocks` and `cheats` mods' grants, in the front end.
-            .add_systems(Update, unlocks::grants);
+            .add_systems(Update, unlocks::grants)
+            // `field-of-view`, `photo-mode`, `replay-camera`.
+            .add_plugins(camera::CameraModsPlugin);
     }
 }
 
@@ -39,9 +42,10 @@ pub fn on(args: &Args, m: Mod) -> bool {
     args.mods.on(m)
 }
 
-/// The label at the window's top right.
+/// The label at the window's top right (hidden in `photo-mode`'s pictures,
+/// [`camera`]).
 #[derive(Component)]
-struct Label;
+pub(crate) struct Label;
 
 /// The label again when the run's mods change (the settings overlay).
 fn relabel(mut commands: Commands, args: Res<Args>, labels: Query<Entity, With<Label>>, mut last: Local<Option<ModSet>>) {

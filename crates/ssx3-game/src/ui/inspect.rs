@@ -74,7 +74,7 @@ impl Plugin for InspectPlugin {
             .add_systems(RunFixedMainLoop, land.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop).in_set(crate::mode::RaceSystems))
             // After the chase camera's write, before the sky and the
             // effects read the camera in `PostUpdate`.
-            .add_systems(Update, (switch_camera, orbit, status).chain().after(crate::ride::RideFrame).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (switch_camera, orbit, status).chain().in_set(InspectCamSet).after(crate::ride::RideFrame).in_set(crate::mode::RaceSystems))
             // The sinks the frame's sounds are about to get (`bevy_audio`
             // makes them after the transforms' propagation), made held when
             // they shouldn't sound; then every sink held or let go.
@@ -82,6 +82,11 @@ impl Plugin for InspectPlugin {
             .add_systems(Last, hold_sounds.in_set(crate::mode::RaceSystems));
     }
 }
+
+/// The inspection camera's systems in `Update` (the `replay-camera` mod's
+/// orbit runs before them, `crate::mods::camera`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InspectCamSet;
 
 /// The game's speeds U cycles through.
 pub const SPEEDS: [f32; 4] = [1.0, 0.5, 0.25, 0.125];
@@ -120,6 +125,31 @@ pub struct Inspect {
     /// The sound time the steps owe (s): a tick each, less each frame
     /// played while frozen; it may go below 0, a frame having played more.
     owed: f32,
+    /// The `photo-mode` mod has the game frozen (`crate::mods::camera`):
+    /// the status line stays empty, the picture clean.
+    pub photo: bool,
+}
+
+impl Inspect {
+    /// Freezes the game or lets it go on, as G does (the sounds held, the
+    /// drawn frame landed on the tick last run, the clock's phase put back).
+    pub fn set_frozen(&mut self, virt: &mut Time<Virtual>, frozen: bool) {
+        if self.frozen == frozen {
+            return;
+        }
+        self.frozen = frozen;
+        if frozen {
+            virt.pause();
+            self.land = Some(Land::Freeze);
+            (self.steps, self.pending, self.owed, self.audible) = (0, 0, 0.0, false);
+            info!("frozen");
+        } else {
+            virt.unpause();
+            self.land = Some(Land::Resume);
+            (self.pending, self.owed, self.audible) = (0, 0.0, true);
+            info!("going on at ×{}", SPEEDS[self.speed]);
+        }
+    }
 }
 
 /// The inspection camera: it looks at a rider's hips, `dist` m away, at
@@ -236,21 +266,11 @@ fn spawn_status(mut commands: Commands) {
 /// G, N, U and Y: the freeze, a step, the speed and the camera.
 fn keys(keys: Res<ButtonInput<KeyCode>>, mut inspect: ResMut<Inspect>, mut virt: ResMut<Time<Virtual>>, flying: Query<Has<FlyCam>, crate::views::MainView>) {
     if keys.just_pressed(KeyCode::KeyG) {
-        inspect.frozen = !inspect.frozen;
-        if inspect.frozen {
-            virt.pause();
-            inspect.land = Some(Land::Freeze);
-            (inspect.steps, inspect.pending, inspect.owed, inspect.audible) = (0, 0, 0.0, false);
-            // The fly camera already flies while frozen.
-            if !flying.iter().any(|f| f) {
-                inspect.camera = true;
-            }
-            info!("frozen");
-        } else {
-            virt.unpause();
-            inspect.land = Some(Land::Resume);
-            (inspect.pending, inspect.owed, inspect.audible) = (0, 0.0, true);
-            info!("going on at ×{}", SPEEDS[inspect.speed]);
+        let frozen = !inspect.frozen;
+        inspect.set_frozen(&mut virt, frozen);
+        // The fly camera already flies while frozen.
+        if frozen && !flying.iter().any(|f| f) {
+            inspect.camera = true;
         }
     }
     if inspect.frozen && keys.just_pressed(KeyCode::KeyN) {
@@ -426,7 +446,9 @@ fn status(
     mut text: Query<(&mut Text, &mut Node), With<InspectText>>,
 ) {
     let mut parts = Vec::new();
-    if inspect.frozen {
+    if inspect.photo {
+        // Photo mode's own line says what it needs (`crate::mods::camera`).
+    } else if inspect.frozen {
         let tick = ride.as_ref().map_or(String::new(), |r| format!(" at tick {}", r.race.tick));
         parts.push(format!("FROZEN{tick} (+{} stepped) · G go on · N step", inspect.steps));
     } else if inspect.speed != 0 {

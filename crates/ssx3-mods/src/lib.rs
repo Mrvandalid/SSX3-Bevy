@@ -15,6 +15,7 @@ use std::fmt;
 use ssx3_rider::board::Tuning;
 
 pub mod autosave;
+pub mod camera;
 pub mod carve;
 pub mod cheats;
 pub mod clean_edges;
@@ -126,11 +127,22 @@ pub enum Mod {
     /// chosen shape and a safe-area margin, instead of at the window's
     /// edges.
     UltrawideHud,
+    /// The gameplay cameras' field of view scaled or widened (the chase
+    /// camera's and the trigger cameras'; the cinematics' if asked); only
+    /// the projection drawn, never the camera the game keeps.
+    FieldOfView,
+    /// The game frozen and a free camera flown about it, the HUD hidden,
+    /// with depth of field, a field of view and a roll; a key saves the
+    /// picture.
+    PhotoMode,
+    /// In the game's replays, an orbit camera about a rider of your choice
+    /// or a free camera in place of the replay's cameras.
+    ReplayCamera,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 20] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud];
+    pub const ALL: [Mod; 23] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -155,6 +167,9 @@ impl Mod {
             Mod::Unlocks => "unlocks",
             Mod::Cheats => "cheats",
             Mod::UltrawideHud => "ultrawide-hud",
+            Mod::FieldOfView => "field-of-view",
+            Mod::PhotoMode => "photo-mode",
+            Mod::ReplayCamera => "replay-camera",
         }
     }
 
@@ -181,6 +196,9 @@ impl Mod {
             Mod::Unlocks => "every rider, board, outfit, peak and event open (a switch each), granted as the game grants them and kept out of the save unless asked",
             Mod::Cheats => "the game's cheat codes as switches: the front end's 26 (five whose texts are unknown) and the riding's button code",
             Mod::UltrawideHud => "with fill-window, the HUD's edge pieces at the edges of a centred 21:9, 16:9, 16:10 or 4:3 area, in by a safe-area margin",
+            Mod::FieldOfView => "the gameplay cameras' field of view scaled or widened (only the projection drawn: the game's camera, its LOD and culling for the ticks, unchanged)",
+            Mod::PhotoMode => "` or Select + R3 freezes the game for a free camera, the HUD hidden: depth of field, field of view, roll; Enter or Cross saves the picture to screenshots/",
+            Mod::ReplayCamera => "in the game's replays, 0 or Select switches the replay's cameras, an orbit about a rider (8/9 or the D-pad pick) and a free camera",
         }
     }
 
@@ -215,6 +233,11 @@ impl Mod {
             Mod::Unlocks => Kind::Gameplay,
             Mod::Cheats => Kind::Gameplay,
             Mod::UltrawideHud => Kind::Presentation,
+            // The cameras: what is drawn, never what a tick reads (the
+            // riders' level of detail stays the game camera's).
+            Mod::FieldOfView => Kind::Presentation,
+            Mod::PhotoMode => Kind::Presentation,
+            Mod::ReplayCamera => Kind::Presentation,
         }
     }
 
@@ -237,6 +260,9 @@ impl Mod {
             Mod::Unlocks => &unlocks::OPTIONS,
             Mod::Cheats => &cheats::OPTIONS,
             Mod::UltrawideHud => &ultrawide_hud::OPTIONS,
+            Mod::FieldOfView => &camera::FOV_OPTIONS,
+            Mod::PhotoMode => &camera::PHOTO_OPTIONS,
+            Mod::ReplayCamera => &camera::REPLAY_OPTIONS,
             _ => &[],
         }
     }
@@ -270,6 +296,8 @@ pub enum Pack {
     /// Gameplay: changes to the riding and the rules (the gameplay mods,
     /// [`Kind::Gameplay`]).
     Gameplay,
+    /// Camera: other ways of looking at the game's state, never changing it.
+    Camera,
 }
 
 /// What a pack holds: a mod, or another pack (all of its mods).
@@ -281,7 +309,7 @@ pub enum Member {
 
 impl Pack {
     /// Every pack, in the catalogue's order.
-    pub const ALL: [Pack; 5] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound, Pack::Gameplay];
+    pub const ALL: [Pack; 6] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound, Pack::Gameplay, Pack::Camera];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -291,6 +319,7 @@ impl Pack {
             Pack::Visual => "visual",
             Pack::Sound => "sound",
             Pack::Gameplay => "gameplay",
+            Pack::Camera => "camera",
         }
     }
 
@@ -302,6 +331,7 @@ impl Pack {
             Pack::Visual => "visual: the game's pictures drawn more finely, nothing new in them",
             Pack::Sound => "sound: the game's sounds heard with today's resampling and mixing, nothing new in them",
             Pack::Gameplay => "gameplay: changes to the riding and the rules, each its own experiment",
+            Pack::Camera => "camera: other ways of looking at the game (field of view, photo mode, replay cameras), the game's state unchanged",
         }
     }
 
@@ -313,6 +343,7 @@ impl Pack {
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
             Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats)],
+            Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
         }
     }
 

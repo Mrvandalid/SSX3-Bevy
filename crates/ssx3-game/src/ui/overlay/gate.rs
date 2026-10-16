@@ -47,6 +47,9 @@ pub struct Gate {
     pads: HashMap<Entity, PadState>,
     swallow: HashSet<Held>,
     was_open: bool,
+    /// The input was hidden last frame (the overlay open, or the
+    /// `photo-mode` mod's camera flying).
+    was_held: bool,
     /// The directions held (up, down, left, right) and the time to the next repeat.
     dirs: [bool; 4],
     repeat: f32,
@@ -107,6 +110,7 @@ pub fn gate(
     mut pads: Query<(Entity, &mut Gamepad)>,
     args: Res<crate::Args>,
     time: Res<Time<Real>>,
+    photo: Option<Res<crate::mods::camera::Photo>>,
 ) {
     let gate = &mut *gate;
     gate.frame += 1;
@@ -254,9 +258,13 @@ pub fn gate(
         }
     }
 
+    // The `photo-mode` mod's seam: while its camera flies (it read its
+    // keys from the true state before this), the game sees nothing, as
+    // under the overlay.
+    let held = overlay.open || photo.is_some_and(|p| p.on);
     // Closed this frame (or by the mouse last frame): what's held stays
     // hidden until let go.
-    if gate.was_open && !overlay.open {
+    if gate.was_held && !held {
         gate.swallow.extend(keys.get_pressed().map(|&k| Held::Key(k)));
         gate.swallow.extend(mouse.get_pressed().map(|&m| Held::Mouse(m)));
         for (e, pad) in &pads {
@@ -267,11 +275,12 @@ pub fn gate(
         info!("settings overlay {} (frame {})", if overlay.open { "open" } else { "shut" }, gate.frame);
     }
     gate.was_open = overlay.open;
+    gate.was_held = held;
     // The `input-remap` mod's seam (`crate::mods::remap`): the pads rewritten
     // after the overlay's own keys were read above, from the true state,
     // which goes aside with the rest and back before the next frame.
     let remap = crate::mods::remap::active(&args);
-    if !overlay.open && gate.swallow.is_empty() && remap.is_none() {
+    if !held && gate.swallow.is_empty() && remap.is_none() {
         return;
     }
 
@@ -281,7 +290,7 @@ pub fn gate(
     for (e, pad) in &pads {
         gate.pads.insert(e, (pad.digital().clone(), pad.analog().all_axes_and_values().map(|(k, v)| (*k, v)).collect()));
     }
-    if overlay.open {
+    if held {
         keys.reset_all();
         mouse.reset_all();
         motion.delta = Vec2::ZERO;

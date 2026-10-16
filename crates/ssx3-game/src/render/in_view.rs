@@ -366,12 +366,27 @@ fn decide(
         _ => (1.0, aspect),
     };
     let v = view_of(place, (fov, aspect, near, far), [sx, sy], crop);
+    // The `field-of-view` mod's seam: the chase camera draws at the mod's
+    // angle (`crate::ride::chase_camera`), so `v` is what is shown; which
+    // riders `rider_draw` reaches, which the ticks read, is still from the
+    // game's own angle, the view as it would be without the mod.
+    let fov_mod = crate::mods::camera::fov_on(&args);
+    let game_v = match &ride {
+        Some(ride) if chasing && fov_mod => ride.camera.as_ref().map(|c| view_of(place, (crate::views::vertical_fov(c.fov, crate::views::count(ride)), aspect, near, far), [sx, sy], crop)),
+        _ => None,
+    };
     if let Some(curtains) = &curtains {
         occluders.0 = pick(&v, curtains, stream.as_deref());
     }
     occluders.1 = Some(v);
     // Split screen: the second view, with its own occluders.
-    let v2 = second.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p)| Some(view_of(g, crate::render::projection::planes(p)?, crate::render::projection::scale(p), 1.0)));
+    let second_at = second.iter().find(|(c, ..)| c.is_active).and_then(|(_, g, p)| Some((g, crate::render::projection::planes(p)?, crate::render::projection::scale(p))));
+    let v2 = second_at.map(|(g, planes, scale)| view_of(g, planes, scale, 1.0));
+    // The same for the second view's camera (`crate::views`).
+    let game_v2 = match (&ride, second_at) {
+        (Some(ride), Some((g, (_, aspect, near, far), scale))) if fov_mod => ride.second.as_ref().and_then(|s| s.camera.as_ref().map(|c| view_of(g, (crate::views::vertical_fov(c.fov, s.views), aspect, near, far), scale, 1.0))),
+        _ => None,
+    };
     if let Some(v2) = v2 {
         let o = curtains.as_ref().map(|c| pick(&v2, c, stream.as_deref())).unwrap_or_default();
         occluders.2 = Some((o, v2));
@@ -403,8 +418,23 @@ fn decide(
     // camera would place it (its last, while there is none: the frame after
     // a restart), so it changes only what is shown, not `rider_draw`'s level
     // of detail, which the ticks read.
+    let race_occluders = |r: &View| curtains.as_ref().map(|c| pick(r, c, stream.as_deref())).unwrap_or_default();
+    // With `field-of-view`, the riders the game's own second view holds.
+    let in2_game = match (&in_second, &game_v2) {
+        (Some(_), Some(g)) => Some(visible(&ride, g, &race_occluders(g), &hips)),
+        (in2, _) => in2.clone(),
+    };
     let seen = if chasing {
-        in_view.0.clone()
+        match &game_v {
+            Some(g) => {
+                let mut seen = visible(&ride, g, &race_occluders(g), &hips);
+                for (k, in2) in in2_game.iter().flatten().enumerate() {
+                    seen[k] |= in2;
+                }
+                seen
+            }
+            None => in_view.0.clone(),
+        }
     } else {
         let race = ride.camera.as_ref().map(|c| {
             let (eye, look) = (ride.cam_prev.0.lerp(c.view, alpha), ride.cam_prev.1.lerp(c.look, alpha));
@@ -416,12 +446,11 @@ fn decide(
         if race.is_some() {
             *last_race = race;
         }
-        let race_occluders = |r: &View| curtains.as_ref().map(|c| pick(r, c, stream.as_deref())).unwrap_or_default();
         last_race.as_ref().map_or_else(|| vec![false; in_view.0.len()], |r| visible(&ride, r, &race_occluders(r), &hips))
     };
     if chasing {
         // Kept for a camera taking the chase camera's place.
-        *last_race = Some(v);
+        *last_race = Some(game_v.unwrap_or(v));
     }
     // `rider_draw` for those in view: the level of detail (`rider_lod`, by
     // the rider's depth before the race camera, as the spray takes it) and
@@ -433,9 +462,13 @@ fn decide(
     let lod_in = |c: &ssx3_race::camera::Camera, racer: &ssx3_race::race::Racer| view::rider_lod(depth(c, racer), c.fov.tan());
     // The `far-detail` mod's seam: the meshes at its distances.
     let far = crate::render::tess::far_detail(&args);
+    // The `field-of-view` mod's seam: the meshes shown chosen at the angle
+    // drawn (`drawn[k].lod`, which the ticks read, stays at the game's).
+    let shown_fov = |c: &ssx3_race::camera::Camera| if chasing { crate::mods::camera::drawn_fov(&args, c.fov, c.scripted()) } else { c.fov };
     let mesh_in = |c: &ssx3_race::camera::Camera, racer: &ssx3_race::race::Racer| match far {
+        None if fov_mod => view::rider_lod(depth(c, racer), shown_fov(c).tan()),
         None => lod_in(c, racer),
-        Some(f) => view::rider_lod(f.rider_depth(depth(c, racer)), c.fov.tan()),
+        Some(f) => view::rider_lod(f.rider_depth(depth(c, racer)), shown_fov(c).tan()),
     };
     for (k, racer) in ride.race.racers.iter().enumerate().filter(|&(k, _)| seen[k]) {
         let lod = ride.camera.as_ref().map_or(0, |c| lod_in(c, racer));
@@ -448,6 +481,7 @@ fn decide(
     if let Some(in2) = &in_second {
         split.lods[0] = meshes.clone();
         let second_camera = ride.second.as_ref().and_then(|s| s.camera.as_ref());
+        let in2 = in2_game.as_ref().unwrap_or(in2);
         for (k, racer) in ride.race.racers.iter().enumerate().filter(|&(k, _)| in2[k]) {
             let lod = second_camera.map_or(0, |c| lod_in(c, racer));
             drawn[k].draw_second(lod);
