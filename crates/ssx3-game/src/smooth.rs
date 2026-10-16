@@ -20,6 +20,10 @@
 //! next ticks and `Update`'s writers see what they would with `tick` (the
 //! cinematic's actor tick reads the riders' drawn bones).
 //!
+//! The ribbons' strips (`crate::fx::ribbon`) are made from the ticks'
+//! poses; what the newest pose placed follows the drawn model there
+//! (`record_follow`).
+//!
 //! Not blended: the particles and the board trails' strips (the emitters
 //! keep no particles, each frame's are walked anew from the emitter's clock,
 //! so a sprite has nothing to blend from; their heads follow the riders'

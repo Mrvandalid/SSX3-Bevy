@@ -253,6 +253,12 @@ impl BoostRibbons {
         }
     }
 
+    /// Whether [`BoostRibbons::draw`] ends with the board's strip (after
+    /// the hands' two, when they have two entries or more).
+    pub fn board_drawn(&self) -> bool {
+        self.sections > 1
+    }
+
     /// `fx_boost_streamer_draw` (`0x2E7738`), with "Enable SpeedBoostFX"
     /// (gp+0x164C, on): while the hands' ring holds any, the length is at
     /// least 3 and the alpha at least 0.05. Texture by the trick level,

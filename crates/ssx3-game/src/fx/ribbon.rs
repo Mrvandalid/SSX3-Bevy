@@ -56,7 +56,7 @@ impl Plugin for RibbonPlugin {
                     d.1.clear();
                 }).in_set(crate::mode::RaceSystems))
             .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
-            .add_systems(PostUpdate, (depth_usages, record_bones.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems))
+            .add_systems(PostUpdate, (depth_usages, record_follow, record_bones.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems))
             .add_systems(FixedPostUpdate, (record_tick_poses.before(crate::fx::trail::ground_colours).before(crate::fx::sparks::SparksStep), step_press_holds.before(crate::fx::trail::step_trails), step_ribbons.after(crate::fx::trail::step_trails)).run_if(crate::ride::riders_tick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
@@ -93,6 +93,11 @@ pub(crate) struct Ribbons {
     airs: Vec<(AirRibbon, air_ribbon::Input)>,
     /// The trick boost's board ghosts (`+0x9C0`).
     ghosts: Vec<Ghosts>,
+    /// Each racer's model as this frame draws it less as its last tick
+    /// left it (game cm): nothing with `motion = "tick"`; with `smooth`,
+    /// the way back to its place between its last two ticks
+    /// ([`record_follow`]).
+    follow: Vec<Vec3>,
 }
 
 /// Other effects' strips for this pass, made each frame after the
@@ -185,6 +190,41 @@ fn record_bones(
             board_z: game_dir(m.z_axis.truncate()),
             scale: racer.board.size(),
         });
+    }
+}
+
+/// How far each racer's model is drawn from its last tick's place
+/// (`crate::ride::pose`, the root's place blended by the frame's overstep;
+/// 0 with `motion = "tick"`, and for a racer a cinematic drives). The
+/// strips are made from the ticks' poses, the game's picture; between two
+/// ticks the parts that the newest pose places are moved with the drawn
+/// model ([`follow`]), so a ribbon starts at the board and hands as drawn
+/// rather than up to a tick's travel ahead of them, over the board.
+fn record_follow(ride: Option<Res<crate::ride::Ride>>, blend: crate::display::Blend, mut ribbons: ResMut<Ribbons>) {
+    let Some(ride) = ride else { return };
+    let n = ride.race.racers.len();
+    ribbons.follow.resize(n, Vec3::ZERO);
+    let alpha = blend.alpha();
+    for k in 0..n {
+        let acting = ride.cine.acting.get(k).is_some_and(Option::is_some);
+        ribbons.follow[k] = if alpha >= 1.0 || acting { Vec3::ZERO } else { game_point(crate::ride::pose(&ride, k, alpha).0 - crate::ride::pose(&ride, k, 1.0).0) };
+    }
+}
+
+/// Moves a draw's strips with its racer's drawn model: every vertex by `all`, and
+/// each strip's first pair (its newest entry, the tick's pose) by `head`
+/// more.
+fn follow(strips: &mut [Strip], all: Vec3, head: Vec3) {
+    if all == Vec3::ZERO && head == Vec3::ZERO {
+        return;
+    }
+    for strip in strips {
+        for (k, pair) in strip.iter_mut().enumerate() {
+            let by = if k == 0 { all + head } else { all };
+            for v in pair {
+                v.pos += by;
+            }
+        }
     }
 }
 
@@ -433,10 +473,40 @@ fn extract(ribbons: Extract<Res<Ribbons>>, more: Extract<Res<EffectDraws>>, art:
     out.vertices.clear();
     out.draws.clear();
     out.textures = art.as_ref().map(|a| a.0.iter().map(|(&k, h)| (k, h.id())).collect()).unwrap_or_default();
-    let mut draws: Vec<(Option<u8>, Draw)> = ribbons.wakes.iter().filter_map(Wake::draw).map(|d| (None, d)).collect();
-    draws.extend(ribbons.airs.iter().filter_map(|(r, input)| r.draw(input)).map(|d| (None, d)));
-    draws.extend(ribbons.boosts.iter().filter_map(|(r, input)| r.draw(input)).map(|d| (None, d)));
-    draws.extend(ribbons.ghosts.iter().filter_map(Ghosts::draw).map(|d| (None, d)));
+    // Between ticks (`motion = "smooth"`), what the newest pose placed
+    // follows the drawn model (`record_follow`): the wake's and the board
+    // ribbon's newest section; the hands' and the air ribbons, which the
+    // draw places by the hips' 0.7 at its own time, all of them by 0.7 of
+    // the way and their newest by the rest; the ghosts' outlines (the last
+    // three ticks' board) whole.
+    let at = |k: usize| ribbons.follow.get(k).copied().unwrap_or(Vec3::ZERO);
+    let mut draws: Vec<(Option<u8>, Draw)> = Vec::new();
+    for (k, w) in ribbons.wakes.iter().enumerate() {
+        if let Some(mut d) = w.draw() {
+            follow(&mut d.strips, Vec3::ZERO, at(k));
+            draws.push((None, d));
+        }
+    }
+    for (k, (r, input)) in ribbons.airs.iter().enumerate() {
+        if let Some(mut d) = r.draw(input) {
+            follow(&mut d.strips, at(k) * 0.7, at(k) * 0.3);
+            draws.push((None, d));
+        }
+    }
+    for (k, (r, input)) in ribbons.boosts.iter().enumerate() {
+        if let Some(mut d) = r.draw(input) {
+            let hands = d.strips.len() - usize::from(r.board_drawn());
+            follow(&mut d.strips[..hands], at(k) * 0.7, at(k) * 0.3);
+            follow(&mut d.strips[hands..], Vec3::ZERO, at(k));
+            draws.push((None, d));
+        }
+    }
+    for (k, g) in ribbons.ghosts.iter().enumerate() {
+        if let Some(mut d) = g.draw() {
+            follow(&mut d.strips, at(k), Vec3::ZERO);
+            draws.push((None, d));
+        }
+    }
     draws.extend(more.0.iter().cloned().map(|d| (None, d)));
     draws.extend(more.1.iter().map(|(v, d)| (Some(*v), d.clone())));
     draws.sort_by_key(|(_, d)| (d.layer, std::cmp::Reverse(d.texture)));
