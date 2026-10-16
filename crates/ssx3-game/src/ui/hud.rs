@@ -116,6 +116,15 @@ impl GameHud {
         self.flow.overlays.paused()
     }
 
+    /// Whether the game-state word lets object group 1 and the world's
+    /// scripts tick (`gamemodule_tick` step 5: neither flag 1 nor 2), as
+    /// it does under the race's states before the countdown (10 and 1
+    /// leave it at kind 0, a cinematic playing on), but not under the
+    /// screen before the race, the pause or a movie.
+    pub fn world_ticks(&self) -> bool {
+        self.flow.overlays.game_states.last().is_none_or(|&k| STATE_WORDS.get(usize::from(k)).is_some_and(|w| w & 3 == 0))
+    }
+
     /// The pause menu is up (`ov_pause_menu_up` `0x20CBE8`): the
     /// GameModule's tick skips its count, and the pause opening calls
     /// `audio_pause` (`0x289898`; `crate::audio::frame_tick`).

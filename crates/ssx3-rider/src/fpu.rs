@@ -129,15 +129,20 @@ pub fn sincos(x: f32) -> (f32, f32) {
     }
 }
 
-/// `1 ÷ a` as the VU0's `vdiv Q, vf0w, …` computes it.
+/// `1 ÷ a` as the VU0's `vdiv Q, vf0w, …` computes it. The VU has no
+/// infinity: a quotient by zero is the largest float, with the operands'
+/// sign (PCSX2's `VU_DIV`, its D flag set).
 pub fn vrecip(a: f32) -> f32 {
-    div(1.0, a)
+    if flush(a) == 0.0 { f32::MAX.copysign(a) } else { div(1.0, a) }
 }
 
 /// `1 ÷ √a` as the VU0's `vrsqrt Q, vf0w, …` computes it (PCSX2: the
-/// root, then the quotient, each rounded toward zero).
+/// root, then the quotient, each rounded toward zero; of zero, the largest
+/// float, as [`vrecip`]: so a zero vector "normalised" stays zero, as the
+/// landing search's direction from a standstill does).
 pub fn vrsqrt(a: f32) -> f32 {
-    div(1.0, sqrt(a))
+    let r = sqrt(a);
+    if r == 0.0 { f32::MAX } else { div(1.0, r) }
 }
 
 /// A vector's length as the game takes it: the VU0's dot product, then

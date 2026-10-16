@@ -1672,6 +1672,19 @@ fn step(ride: Option<ResMut<Ride>>, input: Res<PadInput>, choices: Res<CameraCho
     if hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused()) {
         ride.last = RaceEvents::default();
         hold_cameras(ride);
+        // The world's step goes on while the flow holds the riders, unless
+        // the game-state word holds it (`gamemodule_tick` step 5: group 1
+        // and the scripts run without its flags 1 and 2): under a
+        // cinematic the world's objects move, such as the AnimObjects a
+        // cue list's handlers start (Happiness's plane, `0x280610`).
+        if hud.as_ref().is_some_and(|h| h.world_ticks())
+            && let Some(s) = scripts.as_mut()
+        {
+            let riders: Vec<_> = ride.race.racers.iter().map(|r| r.board.pos).collect();
+            let you: Vec<_> = riders.iter().take(if ride.second.is_some() { 2 } else { 1 }).copied().collect();
+            let world = &mut ride.world;
+            s.scripts.with_rand(&mut ride.race.rand, |sc| sc.step_riders(&you, &riders, Some(world)));
+        }
         // The race's camera is there from its set-up (`cam_race_start`).
         if ride.camera.is_none() {
             step_camera(ride, true, true, choices.0.0[0], &mut clock.0);

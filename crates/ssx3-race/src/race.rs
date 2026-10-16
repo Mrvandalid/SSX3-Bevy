@@ -673,10 +673,17 @@ impl Race {
                 let (pos, dir) = start_record(&self.course, 2, k as u32);
                 let (point, dir) = shifted(pos, dir, r.board.size());
                 replace_board(world, r, point, dir, 2_999.942_6);
-                // `rider_set_physics_mode(1)`, the fall (state 4, its
-                // entry's lead from the placed rider's lean and crouch)
-                // and `trick_takeoff_end` on the trick object
-                // `trick_reset` just emptied (nothing to pay).
+                // `rider_set_physics_mode(1)`, whose entry (`air_enter`,
+                // `0x1399E0`) starts the landing search from the placed
+                // rider at rest (`predictor_start`); the fall (state 4,
+                // its entry's lead from the placed rider's lean and
+                // crouch) and `trick_takeoff_end` on the trick object
+                // `trick_reset` just emptied (nothing to pay). Without
+                // the search's start the predictor searched from the
+                // world's origin, found no ground within its 60 s and gave
+                // up, and the checks reset the rider (kind 2) 1.5 s into
+                // the drop.
+                r.board.predict();
                 r.board.enter_fall();
                 r.anim.placed(ssx3_rider::anim::Motion::Clip { clip: 115, looping: false }, r.board.stance());
                 pose_racer(r, self.anims.as_deref(), DT, true);
@@ -2412,9 +2419,17 @@ mod tests {
         race.restart_riders(&w);
         let b = &race.racers[0].board;
         assert!(!b.grounded && b.fall.falling && (b.pos.z - 2_999.942_6).abs() < 1.0);
+        // Its landing searched for from where it was dropped (`air_enter`'s
+        // `predictor_start`), found under it, and no reset on the way down.
+        let at = b.pos;
         let landed = (0..600).any(|_| {
             race.step(&w, &Input::default(), &TrickInput::default());
-            race.racers[0].board.grounded
+            let b = &race.racers[0].board;
+            assert!(b.reset.is_none());
+            if b.landing.predictor.status == 1 {
+                assert!((b.landing.predictor.point - Vec3::new(at.x, at.y, 0.0)).length() < 1.0, "{:?}", b.landing.predictor.point);
+            }
+            b.grounded
         });
         assert!(landed);
     }
