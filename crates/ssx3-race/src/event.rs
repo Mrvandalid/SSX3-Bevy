@@ -217,6 +217,13 @@ pub struct TrickEvent {
     /// the two players' characters and overrides (`newplayer_slot_character`
     /// and `0x1474C8` of slots 0 and 1).
     pub multiplayer: Option<[(i32, i32); 2]>,
+    /// The intro's actors' characters (the riders' manager's `+0x20` and
+    /// `+0x24`, which `riders_create_actors` `0x129FF8` gives the two
+    /// actors): written by the set-up's heat 0 or 1 (`0x238CF8`) as the
+    /// characters of the first two slots by the final's drawn scores
+    /// (`GameModeMan+0x18`[`0x536108`[0]], [`0x53610C`]); 0 (Moby) until
+    /// then, as `riders_reset` leaves them at the load.
+    pub actors: [i32; 2],
 }
 
 impl TrickEvent {
@@ -253,6 +260,7 @@ impl TrickEvent {
             through: None,
             reward_place: None,
             multiplayer: None,
+            actors: [0; 2],
         }
     }
 
@@ -347,6 +355,8 @@ impl TrickEvent {
                     self.results[i] = self.rows[2][i];
                 }
                 self.rank(n);
+                // The final's two leaders become the actors' characters.
+                self.actors = [self.characters[self.order[0]], self.characters[self.order[1]]];
                 for i in 1..n {
                     self.results[i] = self.rows[0][i];
                 }

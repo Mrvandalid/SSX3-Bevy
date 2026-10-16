@@ -1080,17 +1080,19 @@ pub(crate) fn delete_ai(ride: &mut Ride, commands: &mut Commands) {
     });
 }
 
-/// The character each actor is made as (`riders_create_actors`
-/// `0x129FF8`): the riders' manager's `+0x20`/`+0x24` into its NewPlayer
-/// slot (`0x147338`, the slot's `+0x11`), with no profile
-/// (`newplayer_set_profile(…, −1)`) and no override (`0x1473D0` with 0).
-/// `riders_reset` (`0x128818`) zeroes both words and only a saved replay's
-/// load (`0x12BAC0`, from `gamemodule_load`) writes them, so both actors
-/// are character 0, Moby (a computer slot, bit 2 of `+0x10`, would take
-/// the player's character instead, but free ride's, the only one, is
-/// undone as the event's kind is set, `newplayer_clear_computer`
-/// `0x147898` from `newrace_set_kind`).
-const ACTOR_RIDER: &str = "moby";
+/// The rider each actor is made as (`riders_create_actors` `0x129FF8`):
+/// actor k's character the riders' manager's `+0x20`/`+0x24`[k] into its
+/// NewPlayer slot (`0x147338`, the slot's `+0x11`, committed), with no
+/// profile (`newplayer_set_profile(…, −1)`: `rider_profile` then bank 2,
+/// a new career's outfit, as the AI riders') and no override (`0x1473D0`
+/// with 0). The words are the trick event's set-up's (`0x238CF8`, heat 0
+/// or 1: the characters of the final's two leaders by the drawn scores,
+/// [`ssx3_race::event::TrickEvent::actors`]); 0, Moby, as `riders_reset`
+/// leaves them, without one.
+fn actor_rider(ride: &Ride, k: usize) -> &'static str {
+    let c = ride.trick.as_ref().map_or(0, |t| t.event.actors.get(k).copied().unwrap_or(0));
+    crate::ui::frontend::RIDERS.get(c.clamp(0, 9) as usize).copied().unwrap_or("moby")
+}
 
 /// State 1's phase 1 outside a solo placement (`gamestate_setup_tick`
 /// `0x234288`): in World Circuit (`0x128998`: the set-up's mode
@@ -1105,9 +1107,10 @@ pub(crate) fn actors_make(ride: &mut Ride, setup: Option<&crate::mode::RaceSetup
     }
     let kind = setup.event().map_or(ssx3_race::event::kind::RACE, |e| e.1);
     let wanted = if kind == ssx3_race::event::kind::RACE { 0 } else { 2 };
-    ride.race.create_actors(&ride.world, wanted, |_, b| seat_rider(b, ACTOR_RIDER));
+    let names = [actor_rider(ride, 0), actor_rider(ride, 1)];
+    ride.race.create_actors(&ride.world, wanted, |k, b| seat_rider(b, names.get(k).copied().unwrap_or("moby")));
     if !ride.race.actors.is_empty() {
-        info!("actors: {} ({ACTOR_RIDER})", ride.race.actors.len());
+        info!("actors: {} ({names:?})", ride.race.actors.len());
     }
     set_cast(ride);
 }
@@ -1123,7 +1126,7 @@ pub(crate) fn actors_on(ride: &mut Ride) {
     for k in m..ride.race.racers.len() {
         let r = &ride.race.racers[k];
         ride.names.truncate(k);
-        ride.names.push(crate::ui::frontend::RIDERS.get(r.board.character).copied().unwrap_or(ACTOR_RIDER).to_string());
+        ride.names.push(crate::ui::frontend::RIDERS.get(r.board.character).copied().unwrap_or("moby").to_string());
         ride.prev.truncate(k);
         ride.prev.push(r.board.clone());
         ride.prev_inputs.truncate(k);

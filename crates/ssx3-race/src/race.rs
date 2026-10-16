@@ -870,7 +870,8 @@ impl Race {
     /// rider (`+0x94` − `+0x84` of them), each an AI machine made as an
     /// actor (`machine_new_ai(…, 1, 1)`: `Rider+0x878` = 1, `ai_reset` and
     /// nothing of `ai_init`, `ai_set_be_level` or `ai_apply_cheats`) seated
-    /// by `seat` (its new-actor index and the board to give its character)
+    /// by `seat` (its index among the actors, `+0x84` as it is made, which
+    /// picks its character word, and the board to give its character)
     /// and placed on its slot by its set-up's last step (`rider_restart`,
     /// [`Racer::at_start`]); made off (`+0x8C` 0, [`Race::actors`]).
     pub fn create_actors(&mut self, world: &CollisionWorld, wanted: usize, mut seat: impl FnMut(usize, &mut Board)) {
@@ -878,7 +879,7 @@ impl Race {
         let base = self.racers.len() + self.actors.len();
         for i in 0..wanted.saturating_sub(have) {
             let mut like = Board::fresh(Vec3::ZERO, Vec3::X);
-            seat(i, &mut like);
+            seat(have + i, &mut like);
             self.actors.push(Racer::at_start(world, &self.course, base + i, &like, None));
         }
     }
