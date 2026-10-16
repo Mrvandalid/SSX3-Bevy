@@ -93,9 +93,12 @@ pub(crate) fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
 
 /// The `SkyBox`'s location (`skybox_set_location`, `0x3537B8`, as the
 /// skies' hand-over `0x22DE88` calls it: `ssx3_fx::stream::Sections`'s
-/// `skybox`) shown, the others hidden.
-fn show_skybox(stream: Option<Res<crate::world::stream::WorldStream>>, mut skies: Query<(&Sky, &mut Visibility)>) {
-    let Some(stream) = stream else { return };
+/// `skybox`) shown, the others hidden. Only in a race: the mountain viewer
+/// (`--follow`, no race, so no event load gives the `SkyBox` a location)
+/// keeps the sky [`spawn`] showed, that of the event riding the location
+/// it looks at.
+fn show_skybox(stream: Option<Res<crate::world::stream::WorldStream>>, ride: Option<Res<crate::ride::Ride>>, mut skies: Query<(&Sky, &mut Visibility)>) {
+    let (Some(stream), Some(_)) = (stream, ride) else { return };
     let at = stream.streaming.sections.skybox;
     for (sky, mut v) in &mut skies {
         let want = if at == Some(usize::from(sky.0)) { Visibility::Inherited } else { Visibility::Hidden };

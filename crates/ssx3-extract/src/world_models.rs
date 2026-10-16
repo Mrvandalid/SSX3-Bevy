@@ -354,13 +354,23 @@ pub fn model(ssb_path: &Path, pattern: &str) -> Result {
                         hi[a] = hi[a].max(p[a]);
                     }
                 }
+                let (mut uv_lo, mut uv_hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+                for uv in &mesh.uvs {
+                    for a in 0..2 {
+                        uv_lo[a] = uv_lo[a].min(uv[a]);
+                        uv_hi[a] = uv_hi[a].max(uv[a]);
+                    }
+                }
                 println!(
-                    "    mesh: {} verts, {} indices, texture {tex} (alpha histogram % {:?}), bounds {:?}..{:?}",
+                    "    mesh: {} verts, {} indices, texture {tex} (alpha histogram % {:?}), bounds {:?}..{:?}, uv {:?}..{:?}, mesh flags {:#x}",
                     mesh.positions.len(),
                     mesh.indices.len(),
                     hist,
                     lo.map(|x| x.round()),
-                    hi.map(|x| x.round())
+                    hi.map(|x| x.round()),
+                    uv_lo.map(|x| (x * 100.0).round() / 100.0),
+                    uv_hi.map(|x| (x * 100.0).round() / 100.0),
+                    mesh.flags
                 );
             }
         }
