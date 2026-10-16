@@ -757,19 +757,20 @@ mod tests {
         let mut s = Settings::default();
         let run = Run::default();
         let other = Row::Group(Group::Other, 0);
-        assert_eq!(Group::Other.mods(), BTreeSet::from([Mod::NoHud, Mod::LowGravity, Mod::SoftSeams, Mod::Carve]));
+        assert_eq!(Group::Other.mods(), BTreeSet::from([Mod::NoHud, Mod::SoftSeams]));
         change(Row::Mod(Mod::NoHud, None), &mut s, run, 0);
         let v = view(other, &s, run);
-        assert_eq!((v.on, v.partly, v.value.as_str()), (Some(false), true, "partly on (1 of 4)"));
-        assert_eq!(v.when, When::NextRace);
+        assert_eq!((v.on, v.partly, v.value.as_str()), (Some(false), true, "partly on (1 of 2)"));
         change(other, &mut s, run, 0);
-        assert_eq!(s.mods, ["no-hud", "low-gravity", "soft-seams", "carve"]);
+        assert_eq!(s.mods, ["no-hud", "soft-seams"]);
         let v = view(other, &s, run);
         assert_eq!((v.on, v.partly), (Some(true), false));
         change(other, &mut s, run, 0);
         assert!(s.mods.is_empty());
         // A trace leaves a group with a gameplay mod alone.
-        assert!(!change(other, &mut s, Run { trace: true }, 0));
+        let gameplay = Row::Group(Group::Pack(Pack::Gameplay), 0);
+        assert_eq!(view(gameplay, &s, run).when, When::NextRace);
+        assert!(!change(gameplay, &mut s, Run { trace: true }, 0));
     }
 
     #[test]
@@ -812,7 +813,7 @@ mod tests {
         let mut nav = ModsNav::default();
         let visual = Row::Group(Group::Pack(Pack::Visual), 0);
         let [packs, mods, options] = columns(&mut nav);
-        assert_eq!(packs, [Row::Original, Row::Group(Group::Pack(Pack::Qol), 0), Row::Group(Group::Pack(Pack::Res), 0), visual, Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Other, 0)]);
+        assert_eq!(packs, [Row::Original, Row::Group(Group::Pack(Pack::Qol), 0), Row::Group(Group::Pack(Pack::Res), 0), visual, Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Pack(Pack::Gameplay), 0), Row::Group(Group::Other, 0)]);
         assert_eq!(Row::of(Tab::Mods), packs);
         // Original game has no mods: the focus stays on the packs.
         assert!(mods.is_empty() && options.is_empty());
@@ -932,13 +933,14 @@ mod tests {
                 Pack::Res => &[Member::Mod(Mod::FillWindow)],
                 Pack::Visual => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::FineTerrain)],
                 Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
+                Pack::Gameplay => &[Member::Mod(Mod::Carve)],
             }
         }
         let (qol, res, visual) = (Group::Pack(Pack::Qol), Group::Pack(Pack::Res), Group::Pack(Pack::Visual));
         let mut nav = ModsNav::default();
         let [packs, ..] = columns_in(&mut nav, members);
         // The inner pack sits under the outer one, a row of its own.
-        assert_eq!(packs, [Row::Original, Row::Group(qol, 0), Row::Group(res, 1), Row::Group(visual, 0), Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Other, 0)]);
+        assert_eq!(packs, [Row::Original, Row::Group(qol, 0), Row::Group(res, 1), Row::Group(visual, 0), Row::Group(Group::Pack(Pack::Sound), 0), Row::Group(Group::Pack(Pack::Gameplay), 0), Row::Group(Group::Other, 0)]);
         // The outer pack's mods are flattened, the inner's marked with it.
         nav.pick = [1, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, Some(Pack::Res)), Row::Mod(Mod::SkipMovies, None)]);
@@ -946,6 +948,6 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows]);
     }
 }

@@ -217,6 +217,9 @@ pub enum Pack {
     /// Sound: the game's sounds heard with today's resampling and mixing,
     /// nothing new in them.
     Sound,
+    /// Gameplay: changes to the riding and the rules (the gameplay mods,
+    /// [`Kind::Gameplay`]).
+    Gameplay,
 }
 
 /// What a pack holds: a mod, or another pack (all of its mods).
@@ -228,7 +231,7 @@ pub enum Member {
 
 impl Pack {
     /// Every pack, in the catalogue's order.
-    pub const ALL: [Pack; 4] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound];
+    pub const ALL: [Pack; 5] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound, Pack::Gameplay];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -237,6 +240,7 @@ impl Pack {
             Pack::Res => "res",
             Pack::Visual => "visual",
             Pack::Sound => "sound",
+            Pack::Gameplay => "gameplay",
         }
     }
 
@@ -247,6 +251,7 @@ impl Pack {
             Pack::Res => "resolution: the picture made for any window and display",
             Pack::Visual => "visual: the game's pictures drawn more finely, nothing new in them",
             Pack::Sound => "sound: the game's sounds heard with today's resampling and mixing, nothing new in them",
+            Pack::Gameplay => "gameplay: changes to the riding and the rules, each its own experiment",
         }
     }
 
@@ -257,6 +262,7 @@ impl Pack {
             Pack::Res => &[Member::Mod(Mod::FillWindow)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
+            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve)],
         }
     }
 

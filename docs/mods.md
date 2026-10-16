@@ -54,6 +54,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | `res` | `fill-window` | Resolution: the picture made for any window and display (its shape, its rate). Presentation mods only. |
 | `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps`, `far-detail`, `clean-edges`, `sharp-shadows` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
 | `sound` | `hi-fi-audio` | Sound: the game's sounds heard with today's resampling and mixing, nothing new in them (no new sounds, effects or levels). Presentation mods only. |
+| `gameplay` | `low-gravity`, `carve` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
 
 `soft-seams` stays out of `visual`: it draws something the game never does (two textures mixed where the game shows one or the other), a new look rather than the game's drawn more finely.
 
