@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 1;
+pub const PROTOCOL: u16 = 2;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -79,7 +79,28 @@ pub struct Hello {
     /// (the profile's worn items; none: a new career's).
     pub rider: String,
     pub worn: Option<Vec<i16>>,
+    /// The hash of what changes a tick besides the data (the gameplay
+    /// mods on and their options): players racing together must share it.
+    pub sim: u64,
 }
+
+/// A race the host starts: everything each machine sets its race up from,
+/// so that every machine's is the same.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RaceSpec {
+    /// The game's random numbers as the race's load begins (each machine
+    /// seeds the race's generator from them as the load does).
+    pub seed: [u32; 6],
+    /// The players' peers by slot: slot 0 the host's, the rest of the six
+    /// slots the game's AI riders.
+    pub seats: Vec<u128>,
+    /// The session's input delay and most ticks of rollback.
+    pub input_delay: u8,
+    pub max_rollback: u8,
+}
+
+/// The most players in a race: the game's six slots.
+pub const MAX_RACERS: usize = 6;
 
 /// A message.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +122,9 @@ pub enum Message {
     Score { round: u32, event: u8, score: i32, dnf: bool },
     /// Leaving.
     Bye,
+    /// The host starts the race `event` as round `round` at `at` (the
+    /// host's clock, ms): its set-up.
+    Race { event: u8, round: u32, at: u64, spec: RaceSpec },
 }
 
 /// Why a packet wasn't taken.
@@ -175,6 +199,7 @@ impl Message {
                         }
                     }
                 }
+                w.u64(h.sim);
             }
             Message::Status { ready, location, activity: a } => {
                 w.u8(2);
@@ -229,6 +254,23 @@ impl Message {
                 w.bool(*dnf);
             }
             Message::Bye => w.u8(9),
+            Message::Race { event, round, at, spec } => {
+                w.u8(10);
+                w.u8(*event);
+                w.u32(*round);
+                w.u64(*at);
+                for &x in &spec.seed {
+                    w.u32(x);
+                }
+                let n = spec.seats.len().min(MAX_RACERS);
+                w.u8(n as u8);
+                for &k in &spec.seats[..n] {
+                    w.u64(k as u64);
+                    w.u64((k >> 64) as u64);
+                }
+                w.u8(spec.input_delay);
+                w.u8(spec.max_rollback);
+            }
         }
         w.0
     }
@@ -248,7 +290,7 @@ impl Message {
                 let (data_hash, host, name, rider) = (r.u64()?, r.bool()?, r.str()?, r.str()?);
                 let n = r.u8()?;
                 let worn = if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) };
-                Message::Hello(Hello { data_hash, host, name, rider, worn })
+                Message::Hello(Hello { data_hash, host, name, rider, worn, sim: r.u64()? })
             }
             2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)? },
             3 => Message::Pick { event: Some(r.u8()?).filter(|&e| e != 0xFF) },
@@ -268,6 +310,19 @@ impl Message {
             }
             8 => Message::Score { round: r.u32()?, event: r.u8()?, score: r.i32()?, dnf: r.bool()? },
             9 => Message::Bye,
+            10 => {
+                let (event, round, at) = (r.u8()?, r.u32()?, r.u64()?);
+                let mut seed = [0; 6];
+                for x in &mut seed {
+                    *x = r.u32()?;
+                }
+                let n = usize::from(r.u8()?);
+                if n == 0 || n > MAX_RACERS {
+                    return Err(WireError::Bad("seat count").into());
+                }
+                let seats = (0..n).map(|_| Ok(u128::from(r.u64()?) | u128::from(r.u64()?) << 64)).collect::<Result<_, WireError>>()?;
+                Message::Race { event, round, at, spec: RaceSpec { seed, seats, input_delay: r.u8()?, max_rollback: r.u8()? } }
+            }
             _ => return Err(WireError::Bad("message kind").into()),
         };
         if r.rest() != 0 {
@@ -302,7 +357,7 @@ mod tests {
     #[test]
     fn every_message_round_trips() {
         let msgs = [
-            Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]) }),
+            Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55 }),
             Message::Hello(Hello { name: "B".into(), rider: "mac".into(), ..Default::default() }),
             Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 } },
             Message::Status { ready: false, location: 0, activity: Activity::FreeRide },
@@ -313,6 +368,7 @@ mod tests {
             Message::Pong { sent: 77, host: 99 },
             Message::Score { round: 3, event: 11, score: -20, dnf: true },
             Message::Bye,
+            Message::Race { event: 0, round: 4, at: 9_000, spec: RaceSpec { seed: [1, 2, 3, 4, 5, 6], seats: vec![u128::MAX - 3, 17], input_delay: 2, max_rollback: 8 } },
         ];
         for m in msgs {
             assert_eq!(Message::decode(&m.encode()), Ok(m.clone()), "{m:?}");

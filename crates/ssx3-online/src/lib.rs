@@ -9,7 +9,11 @@
 //!   behind, over lost and late packets;
 //! - [`lobby`]: the room's state machine (who is in it, the host, ready
 //!   flags, the event pick, the synchronized start, the scores);
-//! - [`data_hash`]: what makes two players' game data the same.
+//! - [`data_hash`]: what makes two players' game data the same;
+//! - [`netpad`]: a race's pads, exactly as the riders' controllers make them;
+//! - [`session`]: a race over the network with rollback (GGRS), its costs,
+//!   its socket;
+//! - [`netsim`]: a bad network on purpose, for testing on one machine.
 //!
 //! The game's side (Matchbox's WebRTC socket, the ghosts, the panel) is in
 //! `ssx3-game`'s `mods/online.rs`, acting only with the mod on.
@@ -17,6 +21,9 @@
 pub mod interp;
 pub mod lobby;
 pub mod msg;
+pub mod netpad;
+pub mod netsim;
+pub mod session;
 pub mod wire;
 
 use std::io::Read;

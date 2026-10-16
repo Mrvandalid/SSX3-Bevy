@@ -12,8 +12,11 @@
 //!
 //! **The host** is the one player who asked to host; were there two, the
 //! one whose peer id is smaller (each sees the same). The host picks an
-//! event (a score event: slope style, big air, half pipe) and starts it
-//! once everyone accepted is ready.
+//! event (a score event: slope style, big air, half pipe; or a race) and
+//! starts it once everyone accepted is ready. A race's start carries its
+//! set-up ([`RaceSpec`]: the random numbers, who sits in which slot, the
+//! session's settings), and needs every player on the same gameplay mods
+//! ([`Hello::sim`]) and six players at most.
 //!
 //! **The clock.** Each player pings the host and keeps the offset of the
 //! quickest round trip: the host's clock minus ours. A round's start is
@@ -29,7 +32,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::interp::Timeline;
-use crate::msg::{Activity, DecodeError, Hello, Message, PROTOCOL, Snapshot};
+use crate::msg::{Activity, DecodeError, Hello, MAX_RACERS, Message, PROTOCOL, RaceSpec, Snapshot};
 
 /// A peer's id (Matchbox's peer id as a number).
 pub type PeerKey = u128;
@@ -53,6 +56,18 @@ pub const NOTICE_FOR: f64 = 10_000.0;
 /// `CHP2`, `EHP3`), by their index in the events table.
 pub fn score_event(event: u8) -> bool {
     (5..=13).contains(&event)
+}
+
+/// The races a round may be: Snow Jam `ARA1`, Metro-City `BRA2`, Ruthless
+/// Ridge `CRA3`, Intimidator `DRA4`, Gravitude `ERA5`, raced together
+/// (`docs/online.md`, *Races*).
+pub fn race_event(event: u8) -> bool {
+    event < 5
+}
+
+/// An event a round may be.
+pub fn round_event(event: u8) -> bool {
+    score_event(event) || race_event(event)
 }
 
 /// Who we are.
@@ -131,6 +146,16 @@ pub struct Round {
     pub scores: BTreeMap<Option<PeerKey>, (i32, bool)>,
     /// When our own score went (our clock).
     pub done_at: Option<f64>,
+    /// A race's set-up; none for a score event.
+    pub race: Option<RaceSpec>,
+}
+
+impl Round {
+    /// Our slot in a race (`me`: our peer id).
+    pub fn slot(&self, me: Option<PeerKey>) -> Option<usize> {
+        let me = me?;
+        self.race.as_ref()?.seats.iter().position(|&k| k == me)
+    }
 }
 
 /// A line of a round's results.
@@ -259,14 +284,18 @@ impl Lobby {
             }
             Message::Pick { event } if from_host => {
                 if self.pick != event {
-                    self.pick = event.filter(|&e| score_event(e));
+                    self.pick = event.filter(|&e| round_event(e));
                 }
             }
             Message::Start { event, round, at } if from_host && score_event(event) => {
                 // The host's clock to ours; without a measure yet, the
                 // message's own arrival (as if sent with no delay).
                 let local = at as f64 - self.host_offset.map_or(0.0, |o| o.0);
-                self.begin(event, round, local, now);
+                self.begin(event, round, local, now, None);
+            }
+            Message::Race { event, round, at, spec } if from_host && race_event(event) => {
+                let local = at as f64 - self.host_offset.map_or(0.0, |o| o.0);
+                self.begin(event, round, local, now, Some(spec));
             }
             Message::Ping { sent } if self.hosting() => out.push(Out::to(key, Message::Pong { sent, host: now.max(0.0) as u64 })),
             Message::Pong { sent, host } if from_host => {
@@ -313,12 +342,17 @@ impl Lobby {
     }
 
     /// A round begun: the host's start, or ours.
-    fn begin(&mut self, event: u8, number: u32, at: f64, now: f64) {
+    fn begin(&mut self, event: u8, number: u32, at: f64, now: f64, race: Option<RaceSpec>) {
         if self.round.as_ref().is_some_and(|r| r.number == number && r.event == event) {
             return;
         }
-        let entrants = self.accepted().map(|(k, _)| k).collect();
-        self.round = Some(Round { event, number, at, entrants, scores: BTreeMap::new(), done_at: None });
+        // A race's entrants are its seated players; a score event's, the
+        // room.
+        let entrants = match &race {
+            Some(spec) => spec.seats.iter().copied().filter(|&k| Some(k) != self.key && self.peers.get(&k).is_some_and(Peer::accepted)).collect(),
+            None => self.accepted().map(|(k, _)| k).collect(),
+        };
+        self.round = Some(Round { event, number, at, entrants, scores: BTreeMap::new(), done_at: None, race });
         self.rounds = self.rounds.max(number);
         self.ready = false;
         self.notice(now, "the event starts".into());
@@ -375,13 +409,13 @@ impl Lobby {
         self.status_now(now)
     }
 
-    /// The host's pick (a score event), sent to all.
+    /// The host's pick (a score event or a race), sent to all.
     pub fn pick(&mut self, event: Option<u8>) -> Result<Vec<Out>, String> {
         if !self.hosting() {
             return Err("only the host picks the event".into());
         }
-        if let Some(e) = event.filter(|&e| !score_event(e)) {
-            return Err(format!("event {e} isn't a score event (slope style, big air, half pipe)"));
+        if let Some(e) = event.filter(|&e| !round_event(e)) {
+            return Err(format!("event {e} isn't a score event (slope style, big air, half pipe) or a race"));
         }
         self.pick = event;
         Ok(vec![Out::all(Message::Pick { event })])
@@ -394,6 +428,18 @@ impl Lobby {
 
     /// The host starts its pick at `now` + [`START_DELAY`], everyone ready.
     pub fn start(&mut self, now: f64) -> Result<Vec<Out>, String> {
+        let event = self.startable(now)?;
+        if race_event(event) {
+            return Err("a race starts with its set-up (start_race)".into());
+        }
+        let number = self.rounds + 1;
+        let at = now + START_DELAY;
+        self.begin(event, number, at, now, None);
+        Ok(vec![Out::all(Message::Start { event, round: number, at: at.max(0.0) as u64 })])
+    }
+
+    /// The pick, if a round may start now.
+    fn startable(&self, now: f64) -> Result<u8, String> {
         if !self.hosting() {
             return Err("only the host starts the event".into());
         }
@@ -405,10 +451,33 @@ impl Lobby {
         if !waiting.is_empty() {
             return Err(format!("waiting for {} to be ready", waiting.join(", ")));
         }
+        Ok(event)
+    }
+
+    /// The host starts its pick, a race, at `now` + [`START_DELAY`]: the
+    /// host in slot 0, the others by their peer ids, the race's random
+    /// numbers `seed`; every player on our gameplay mods, six at most.
+    pub fn start_race(&mut self, now: f64, seed: [u32; 6], input_delay: u8, max_rollback: u8) -> Result<Vec<Out>, String> {
+        let event = self.startable(now)?;
+        if !race_event(event) {
+            return Err("not a race".into());
+        }
+        let Some(me) = self.key else { return Err("not connected yet".into()) };
+        let others: Vec<(PeerKey, &Peer)> = self.accepted().collect();
+        if others.len() + 1 > MAX_RACERS {
+            return Err(format!("a race takes {MAX_RACERS} riders at most ({} here)", others.len() + 1));
+        }
+        let ours = self.me.hello.sim;
+        let other_mods: Vec<&str> = others.iter().filter(|(_, p)| p.hello.as_ref().is_some_and(|h| h.sim != ours)).map(|(_, p)| p.name()).collect();
+        if !other_mods.is_empty() {
+            return Err(format!("{} ride with other gameplay mods: a race needs everyone on the same", other_mods.join(", ")));
+        }
+        let seats = std::iter::once(me).chain(others.iter().map(|(k, _)| *k)).collect();
+        let spec = RaceSpec { seed, seats, input_delay, max_rollback };
         let number = self.rounds + 1;
         let at = now + START_DELAY;
-        self.begin(event, number, at, now);
-        Ok(vec![Out::all(Message::Start { event, round: number, at: at.max(0.0) as u64 })])
+        self.begin(event, number, at, now, Some(spec.clone()));
+        Ok(vec![Out::all(Message::Race { event, round: number, at: at.max(0.0) as u64, spec })])
     }
 
     /// Our run's score, sent to all.
@@ -470,7 +539,7 @@ mod tests {
     use super::*;
 
     fn hello(name: &str, host: bool) -> Hello {
-        Hello { data_hash: 7, host, name: name.into(), rider: "zoe".into(), worn: None }
+        Hello { data_hash: 7, host, name: name.into(), rider: "zoe".into(), worn: None, sim: 0 }
     }
 
     /// Two lobbies wired to each other: what one sends, the other receives
@@ -615,10 +684,38 @@ mod tests {
     }
 
     #[test]
-    fn only_the_host_picks_and_only_score_events() {
+    fn a_race_seats_the_host_first_and_agrees_on_its_set_up() {
+        let mut p = Pair::new();
+        p.tick(1_000.0);
+        let out = p.a.pick(Some(0)).unwrap();
+        p.deliver(out, Vec::new());
+        assert_eq!(p.b.pick, Some(0));
+        let out = p.b.set_ready(true, p.now + p.skew);
+        p.deliver(Vec::new(), out);
+        assert!(p.a.start(p.now).is_err(), "a race needs its set-up");
+        let out = p.a.start_race(p.now, [1, 2, 3, 4, 5, 6], 2, 8).unwrap();
+        p.deliver(out, Vec::new());
+        let (ra, rb) = (p.a.round.clone().unwrap(), p.b.round.clone().unwrap());
+        assert_eq!(ra.race, rb.race);
+        assert_eq!(ra.race.as_ref().unwrap().seats, vec![A, B]);
+        assert_eq!((ra.slot(p.a.key), rb.slot(p.b.key)), (Some(0), Some(1)));
+        assert_eq!((ra.entrants.clone(), rb.entrants.clone()), (vec![B], vec![A]));
+        // Other gameplay mods: refused, naming who.
+        let mut q = Pair::new();
+        q.b.me.hello.sim = 9;
+        let (oa, ob) = (q.a.joined(B, q.now), q.b.joined(A, q.now + q.skew));
+        q.deliver(oa, ob);
+        q.a.pick(Some(2)).unwrap();
+        let out = q.b.set_ready(true, q.now + q.skew);
+        q.deliver(Vec::new(), out);
+        assert!(q.a.start_race(q.now, [0; 6], 2, 8).unwrap_err().contains("Bob"));
+    }
+
+    #[test]
+    fn only_the_host_picks_and_only_score_events_or_races() {
         let mut p = Pair::new();
         assert!(p.b.pick(Some(8)).is_err());
-        assert!(p.a.pick(Some(0)).is_err(), "a race isn't a score event");
+        assert!(p.a.pick(Some(14)).is_err(), "Happiness's free ride isn't a round");
         // A pick from a non-host is ignored.
         p.a.receive(B, &Message::Pick { event: Some(5) }.encode(), p.now);
         assert_eq!(p.a.pick, None);
