@@ -260,6 +260,10 @@ impl Mod {
             Mod::ReplayCamera => Kind::Presentation,
             Mod::Bloom => Kind::Presentation,
             Mod::AmbientOcclusion => Kind::Presentation,
+            // It starts the host's events and their runs (the screen before
+            // the race's Continue at the shared moment): the flow isn't the
+            // player's alone. The ghosts touch nothing of a tick.
+            Mod::Online => Kind::Gameplay,
         }
     }
 

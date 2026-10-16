@@ -188,10 +188,10 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     let failed = Arc::new(Mutex::new(None));
     let failed_in = failed.clone();
     let spawned = std::thread::Builder::new().name("online".into()).spawn(move || {
-        if let Err(e) = bevy::tasks::block_on(run) {
-            if let Ok(mut f) = failed_in.lock() {
-                *f = Some(e.to_string());
-            }
+        if let Err(e) = bevy::tasks::block_on(run)
+            && let Ok(mut f) = failed_in.lock()
+        {
+            *f = Some(e.to_string());
         }
     });
     if let Err(e) = spawned {
@@ -527,7 +527,7 @@ fn rider_name(s: &str) -> Option<&str> {
 
 /// The ghosts: made as a peer's rider is first seen in our location, posed
 /// from its interpolated look each frame, hidden when stale or elsewhere.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn ghosts(
     mut commands: Commands,
     mut online: ResMut<Online>,
@@ -556,11 +556,11 @@ fn ghosts(
         let Some(peer) = online.lobby.peers.get(key) else { continue };
         let Some(hello) = peer.hello.clone() else { continue };
         let Some(rider) = rider_name(&hello.rider).map(str::to_string) else { continue };
-        if online.ghosts.get(key).is_some_and(|g| g.rider != rider) {
-            if let Some(g) = online.ghosts.remove(key) {
-                for e in [g.root, g.board, g.tag] {
-                    commands.entity(e).despawn();
-                }
+        if online.ghosts.get(key).is_some_and(|g| g.rider != rider)
+            && let Some(g) = online.ghosts.remove(key)
+        {
+            for e in [g.root, g.board, g.tag] {
+                commands.entity(e).despawn();
             }
         }
         if !online.ghosts.contains_key(key) {
@@ -663,6 +663,7 @@ fn spawn_ghost_board(commands: &mut Commands, meshes: &mut Assets<Mesh>, materia
 struct GhostTag(PeerKey);
 
 /// The name tags over the ghosts' heads, where the race's camera sees them.
+#[allow(clippy::too_many_arguments)]
 fn tags(
     mut online: ResMut<Online>,
     frame: Res<crate::render::present::Frame>,
@@ -736,6 +737,7 @@ struct ResultsPanel;
 
 /// The lobby's panel at the left and, once our run is over, the round's
 /// results in the middle.
+#[allow(clippy::type_complexity)]
 fn panel(mut commands: Commands, online: Res<Online>, mut panels: Query<(&mut Text, &mut Node), (With<Panel>, Without<ResultsPanel>)>, mut results: Query<(&mut Text, &mut Node), (With<ResultsPanel>, Without<Panel>)>) {
     if panels.is_empty() {
         commands.spawn((

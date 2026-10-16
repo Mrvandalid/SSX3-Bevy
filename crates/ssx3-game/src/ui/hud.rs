@@ -665,7 +665,7 @@ fn sound_reset_rest(mixer: &mut crate::audio::Mixer, world: Option<&mut crate::a
 /// opened the menu), what it asked of the race (a reset, the rivalries'
 /// decay, leaving), and the HUD's residents updated from the race as the
 /// last tick's world left it ([`race_posts`] takes what the step posted).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick(
     ride: Option<ResMut<crate::ride::Ride>>,
     hud: Option<ResMut<GameHud>>,
