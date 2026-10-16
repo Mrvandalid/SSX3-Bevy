@@ -6,10 +6,12 @@
 //! the log, so its pictures and rides aren't taken for the game's.
 
 pub mod autosave;
+pub mod fast_loads;
 pub mod hd;
 pub mod looks;
 pub mod remap;
 pub mod soft_seams;
+pub mod unlocks;
 
 use bevy::prelude::*;
 pub use ssx3_mods::{Mod, ModSet};
@@ -24,7 +26,11 @@ impl Plugin for ModsPlugin {
             // The settings overlay may switch mods on or off mid-race.
             .add_systems(Update, relabel.run_if(in_state(crate::mode::AppState::Race)))
             // The memory card written by itself (`autosave`), in every mode.
-            .add_systems(PostUpdate, autosave::autosave);
+            .add_systems(PostUpdate, autosave::autosave)
+            // The card manager's waits as `fast-loads` cuts them.
+            .add_systems(Update, fast_loads::card_waits)
+            // The `unlocks` and `cheats` mods' grants, in the front end.
+            .add_systems(Update, unlocks::grants);
     }
 }
 

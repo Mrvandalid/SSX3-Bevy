@@ -183,7 +183,7 @@ Read 2026-10-11 and ported (`ssx3_hud::careerstats`; the lodge's rider details' 
 
 ### The cheat codes (`fe_cheat_code`, `0x187DA8`)
 
-The text is copied, passed through `0x2C2590` (case folding: the codes match in lower case), hashed (`name_hash`) and compared with 26 hashes. **They change profile 0 only, for all ten characters.** The codes found by hashing candidates (lower case):
+The text is copied, passed through `0x2C2590` (case folding: the codes match in lower case), hashed (`name_hash`) and compared with 26 hashes (`ssx3_hud::options::cheat_code`, its table by hash `cheat_by_hash`, which the `cheats` mod's switches use, [mods.md](../mods.md#unlocks-and-cheats)). **They change profile 0 only, for all ten characters.** The codes found by hashing candidates (lower case):
 
 | Code | Hash | Gives |
 |---|---|---|

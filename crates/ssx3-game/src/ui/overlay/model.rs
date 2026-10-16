@@ -738,6 +738,7 @@ mod tests {
         change(Row::Mod(Mod::InputRemap, None), &mut s, run, 0);
         assert_eq!(s.mods, ["skip-movies", "input-remap"]);
         change(Row::Mod(Mod::Autosave, None), &mut s, run, 0);
+        change(Row::Mod(Mod::FastLoads, None), &mut s, run, 0);
         // A pack held whole is written as the pack.
         assert_eq!(s.mods, ["qol"]);
         assert_eq!((view(qol, &s, run).on, view(qol, &s, run).value.as_str()), (Some(true), "on"));
@@ -781,7 +782,7 @@ mod tests {
         let trace = Run { trace: true };
         assert!(!change(Row::Mod(Mod::LowGravity, None), &mut s, trace, 0));
         assert!(change(Row::Mod(Mod::NoHud, None), &mut s, trace, 0));
-        s.flag_mods = ModSet::parse("skip-movies,input-remap,autosave").unwrap();
+        s.flag_mods = ModSet::parse("skip-movies,input-remap,autosave,fast-loads").unwrap();
         assert!(!view(Row::Mod(Mod::SkipMovies, None), &s, Run::default()).enabled());
         assert!(!view(Row::Group(Group::Pack(Pack::Qol), 0), &s, Run::default()).enabled());
         change(Row::Original, &mut s, Run::default(), 0);
@@ -950,6 +951,6 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud]);
     }
 }

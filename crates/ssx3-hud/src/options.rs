@@ -76,8 +76,14 @@ const CODES: [(u32, Cheat); 26] = [
 /// hashed; what it gives, or none (the refusal sound, 4).
 pub fn cheat_code(text: &[u8]) -> Option<Cheat> {
     let folded: String = text.iter().map(|&c| char::from(c.to_ascii_lowercase())).collect();
-    let h = name_hash(&folded);
-    CODES.iter().find(|(k, _)| *k == h).map(|&(_, c)| c)
+    cheat_by_hash(name_hash(&folded))
+}
+
+/// What the code whose folded text hashes to `hash` gives, as
+/// `fe_cheat_code` tries them (the `cheats` mod's switches name a code by
+/// its hash, some of the codes' texts being unknown).
+pub fn cheat_by_hash(hash: u32) -> Option<Cheat> {
+    CODES.iter().find(|(k, _)| *k == hash).map(|&(_, c)| c)
 }
 
 /// `cFEStateOptions`' fields: `+0x48` the save question answered Yes, `+0x4C`

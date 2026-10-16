@@ -114,6 +114,12 @@ pub(crate) struct Fe {
 }
 
 impl Fe {
+    /// The front end's strings (the slot's default name, for the
+    /// `unlocks` and `cheats` mods' career, `crate::mods::unlocks`).
+    pub(crate) fn strings(&self) -> &ui::Strings {
+        &self.strings
+    }
+
     /// A movie of the FEModule's plays or is pending (`crate::ui::movie::Boot`),
     /// which holds the front end's music paused.
     pub(crate) fn movie_covers(&self) -> bool {
@@ -339,7 +345,7 @@ fn outfit_sizes(extracted: &std::path::Path) -> std::collections::HashMap<String
 /// What the front end shows of the career in memory: given as it is
 /// entered, and again after the memory card screens load a profile or the
 /// options, or start a new game.
-fn career_views(fe: &mut Fe, career: &crate::save::Career) {
+pub(crate) fn career_views(fe: &mut Fe, career: &crate::save::Career) {
     // Where World Circuit starts each character: the career in memory's
     // last places (none without a profile: a new career).
     let places = std::array::from_fn(|c| career.card.profile.as_ref().and_then(|p| p.last_place(c)).map(|e| e as u8));

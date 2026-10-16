@@ -81,6 +81,27 @@ pub enum Job {
 /// `mc_port_next` and `mc_port_prev` change nothing.
 const PORTS: usize = 1;
 
+/// The `fast-loads` mod's cap on the manager's waits, in ticks (`ssx3-game`
+/// sets it from the mod; −1, its value with the mod off, leaves the game's
+/// 60- and 90-tick waits as they are). Every manager reads it, the boot's
+/// card check's and the save screens'.
+static WAIT_CAP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Sets the cap on the manager's waits (`None`: the game's waits).
+pub fn set_wait_cap(cap: Option<u32>) {
+    WAIT_CAP.store(cap.map_or(-1, |c| c.min(i32::MAX as u32) as i32), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A wait of `ticks` as the manager sets it: the game's, or the cap.
+fn wait(ticks: i32) -> i32 {
+    capped(ticks, WAIT_CAP.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `ticks` held to `cap` when it is 0 or more.
+fn capped(ticks: i32, cap: i32) -> i32 {
+    if cap < 0 { ticks } else { ticks.min(cap) }
+}
+
 /// The manager's states in which the base shows the busy message when no
 /// dialog is up (`fe_memcard_update`'s list: formatting, making the
 /// directory and writing, deleting, reading, cleaning).
@@ -415,7 +436,7 @@ impl Manager {
     pub fn set_light(&mut self, light: bool) {
         self.light = light;
         if light {
-            self.wait = 60;
+            self.wait = wait(60);
         }
     }
 
@@ -449,7 +470,7 @@ impl Manager {
                 self.job = false;
                 self.second = false;
             }
-            2 => self.wait = 90,
+            2 => self.wait = wait(90),
             // Unless the device is busy or a scan is pending: the port in
             // use selected (the device's `+0x2C`), a scan pending.
             3 => {
@@ -481,11 +502,11 @@ impl Manager {
             0x11 => {
                 out.push(Call::WriteStart);
                 self.device.write();
-                self.wait = 60;
+                self.wait = wait(60);
             }
             0x19 => {
                 self.second = true;
-                self.wait = 60;
+                self.wait = wait(60);
                 self.device.delete_slot();
                 out.push(Call::Delete);
             }
@@ -493,7 +514,7 @@ impl Manager {
             // `+0x18`: the slot read whole (`mc_read_slot`, the device's
             // `+0xEC`).
             0x20 => {
-                self.wait = 60;
+                self.wait = wait(60);
                 out.push(Call::ReadStart);
                 self.device.read();
             }
@@ -2197,6 +2218,13 @@ pub fn saveload_predraw(screen: &mut Screen, in_lodge: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `fast-loads` cap: none leaves the waits, one holds them to it.
+    #[test]
+    fn waits_capped_only_with_a_cap() {
+        assert_eq!((capped(60, -1), capped(90, -1)), (60, 90));
+        assert_eq!((capped(60, 0), capped(90, 15), capped(12, 15)), (0, 15, 12));
+    }
 
     #[test]
     fn the_profile_loads_pad_and_player() {

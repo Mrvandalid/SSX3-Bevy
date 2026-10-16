@@ -93,6 +93,16 @@ pub struct Career {
     /// folder (gp−0x1F10, 3) is its parent or an ancestor's
     /// (`bolt_item_under` `0x14D908`).
     cheat_items: Vec<(u8, i16, i8, bool)>,
+    /// The `unlocks` and `cheats` mods' grants in the career
+    /// (`crate::mods::unlocks`, [`Career::set_grants`]): the key of the set,
+    /// 0 none; and the profile's bits that those kept out of the card
+    /// flipped (the profile with them XOR the career's own), none when none
+    /// are kept out.
+    pub granted: u64,
+    grant_flips: Option<Vec<u8>>,
+    /// The extra characters' ids the rewards file lists (`RWRDPS2.DAT`'s
+    /// type 8), for the `unlocks` mod's riders.
+    extra_ids: Vec<u32>,
     /// The options word (`0x535010`): the console's first values
     /// (`0x14F4F8`) with the sound's defaults (`options_defaults_audio`,
     /// `0x14F458`), as `0x14F418` makes them; the options overlay changes
@@ -145,6 +155,9 @@ impl FromWorld for Career {
         // items (`rewards_table`, the bolt manager).
         let bolt = std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok());
         let names = std::fs::read(extracted.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d));
+        // The extra characters the rewards file lists (type 8, the id in the
+        // fourth word's top byte), which the `unlocks` mod gives.
+        let extra_ids = names.as_ref().map(|n| n.records[8].iter().map(|r| r.2 >> 24).filter(|id| (10..30).contains(id)).collect()).unwrap_or_default();
         let rewards = exe.as_ref().and_then(ssx3_save::RewardTables::read).map(|mut t| {
             if let Some(n) = &names {
                 t.item_counts = [n.types[3].len(), n.types[4].len(), n.types[5].len(), n.types[6].len(), n.types[7].len()];
@@ -189,6 +202,9 @@ impl FromWorld for Career {
             replay: None,
             career_old: 0,
             bound: false,
+            granted: 0,
+            grant_flips: None,
+            extra_ids,
         }
     }
 }
@@ -245,6 +261,7 @@ impl Career {
         let Some(p) = self.card.files.get(slot).cloned().flatten() else { return };
         self.slot_name = Some(p.name.clone());
         self.card.profile = Some(p);
+        self.grants_gone();
         self.card.slot = slot;
         self.bound = true;
     }
@@ -812,6 +829,103 @@ impl Career {
         p.set_radio_mode(character.min(9), mode);
     }
 
+    /// The `unlocks` and `cheats` mods' grants (`crate::mods::unlocks`;
+    /// `docs/mods.md`): the career's own profile back first (the grants
+    /// kept out of the card taken away), then `written` applied, as a cheat
+    /// code is, and `kept`, whose changes the card never gets
+    /// ([`Career::own_profile`]); `key` names the set (0: none, nothing
+    /// granted). A career is begun under `name` if there's none, as a cheat
+    /// code begins one. What the career itself changes afterwards goes to
+    /// the card as it would; a bit it sets that a kept grant had already
+    /// set (nothing the career buys: it can't buy what it owns) isn't.
+    pub fn set_grants(&mut self, key: u64, name: &str, written: impl FnOnce(&mut Career), kept: impl FnOnce(&mut Career)) {
+        if let Some(own) = self.own_profile().map(std::borrow::Cow::into_owned) {
+            self.card.profile = Some(own);
+        }
+        self.grants_gone();
+        self.granted = key;
+        if key == 0 || self.profile(name).is_none() {
+            return;
+        }
+        written(self);
+        let base = self.card.profile.clone();
+        kept(self);
+        if let (Some(b), Some(p)) = (base, &self.card.profile) {
+            let flips: Vec<u8> = b.bank.iter().zip(&p.bank).map(|(x, y)| x ^ y).collect();
+            self.grant_flips = flips.iter().any(|&f| f != 0).then_some(flips);
+        }
+    }
+
+    /// The profile as the card gets it: the career's, without the grants
+    /// kept out of it ([`Career::set_grants`]).
+    pub fn own_profile(&self) -> Option<std::borrow::Cow<'_, ssx3_save::Profile>> {
+        let p = self.card.profile.as_ref()?;
+        Some(match &self.grant_flips {
+            Some(flips) => {
+                let mut own = p.clone();
+                for (b, f) in own.bank.iter_mut().zip(flips) {
+                    *b ^= f;
+                }
+                std::borrow::Cow::Owned(own)
+            }
+            None => std::borrow::Cow::Borrowed(p),
+        })
+    }
+
+    /// The profile replaced (a load, a new game): none of the grants in it.
+    fn grants_gone(&mut self) {
+        self.granted = 0;
+        self.grant_flips = None;
+    }
+
+    /// `Card::commit` of the career's own profile ([`Career::own_profile`]).
+    fn commit(&mut self) {
+        let own = match self.own_profile() {
+            Some(std::borrow::Cow::Owned(own)) => Some(own),
+            _ => None,
+        };
+        match own {
+            Some(own) => {
+                let view = self.card.profile.replace(own);
+                self.card.commit();
+                self.card.profile = view;
+            }
+            None => self.card.commit(),
+        }
+    }
+
+    /// The `unlocks` mod's `group` for every character of profile 0, by
+    /// the game's own grants (`ssx3_mods::unlocks`): the rewards file's
+    /// extra characters (`reward_unlock_character`'s bit), every board or every
+    /// other outfit item owned (`charsave_set_item_owned`), both passes
+    /// (`econ_set_flag`), the challenges' locks cleared.
+    pub fn unlock(&mut self, name: &str, group: ssx3_mods::unlocks::Group) {
+        use ssx3_mods::unlocks::Group;
+        let items = std::mem::take(&mut self.cheat_items);
+        let extra = std::mem::take(&mut self.extra_ids);
+        if let Some(p) = self.profile(name) {
+            for c in 0..10 {
+                match group {
+                    Group::Riders => extra.iter().for_each(|&id| p.cheat_unlock_character(c, id)),
+                    Group::Boards | Group::Outfits => {
+                        for &(ch, id, _, boards) in &items {
+                            if usize::from(ch) == c && boards == (group == Group::Boards) {
+                                p.cheat_own_item(c, id);
+                            }
+                        }
+                    }
+                    Group::Peaks => {
+                        p.econ_set_flag(c, 1, true);
+                        p.econ_set_flag(c, 2, true);
+                    }
+                    Group::Events => Group::EVENT_BITS.iter().for_each(|&bit| p.set_flag(c, bit, false)),
+                }
+            }
+        }
+        self.cheat_items = items;
+        self.extra_ids = extra;
+    }
+
     /// A cheat code's grants (`fe_cheat_code`) to every character of the
     /// profile; `songs` the radio's count (`reward_song_count`). False with
     /// no profile.
@@ -907,7 +1021,7 @@ impl Career {
     /// on Quit to Main in World Circuit (`memcard_save_state_new`,
     /// `0x2110D0`). Without `--save` the career stays in memory only.
     pub fn write_card(&mut self) {
-        self.card.commit();
+        self.commit();
         if let Some(path) = &self.path {
             match self.card.save(path) {
                 Ok(()) => info!("--save {}: the profile saved", path.display()),
@@ -1035,7 +1149,8 @@ impl Career {
         };
         let slot = self.autosave_slot();
         let on_card = slot.and_then(|s| self.card.files[s].as_ref());
-        let profile = if slot.is_some() { self.card.profile.as_ref() } else { on_card };
+        let own = self.own_profile();
+        let profile = if slot.is_some() { own.as_deref() } else { on_card };
         (print(profile, Some(&self.settings_global())), print(on_card, self.card.global.as_ref()))
     }
 
@@ -1052,7 +1167,7 @@ impl Career {
         {
             self.card.slot = slot;
             self.bound = true;
-            self.card.commit();
+            self.commit();
         }
         self.card.global = Some(self.settings_global());
         let path = self.path.as_deref().expect("checked above");
@@ -1064,6 +1179,7 @@ impl Career {
     pub fn new_game(&mut self) {
         self.slot_name = None;
         self.card.profile = None;
+        self.grants_gone();
         self.bound = false;
         self.cheat_character = 0;
     }
@@ -1184,6 +1300,50 @@ fn cheat_items(b: &ssx3_formats::rider::bolt::Bolt) -> Vec<(u8, i16, i8, bool)> 
 #[cfg(test)]
 mod tests {
     use ssx3_formats::rider::bolt::{Bolt, Item};
+
+    /// A career with no tables (nothing on disc) and a blank profile.
+    fn blank_career() -> super::Career {
+        use bevy::prelude::FromWorld;
+        let args = crate::Args { world: "no/such/a/b/c/d/e.ssb".into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: crate::mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(args);
+        let mut career = super::Career::from_world(&mut world);
+        career.card.profile = Some(ssx3_save::Profile { name: "A".into(), slot_byte: 0, bank: vec![0; ssx3_save::BANK] });
+        career
+    }
+
+    /// The `unlocks` and `cheats` mods' grants kept out of the card: the
+    /// career shows them, the card gets the career's own (its changes since
+    /// kept), and taking them away leaves the career's own.
+    #[test]
+    fn grants_kept_out_of_the_card() {
+        let mut c = blank_career();
+        let bank = |c: &super::Career| c.card.profile.as_ref().unwrap().bank.clone();
+        // Written: byte 0 bit 0. Kept out: byte 1 bit 0 and byte 2 bit 1.
+        c.set_grants(7, "A", |c| c.card.profile.as_mut().unwrap().bank[0] |= 1, |c| {
+            let b = &mut c.card.profile.as_mut().unwrap().bank;
+            b[1] |= 1;
+            b[2] |= 2;
+        });
+        assert_eq!((c.granted, &bank(&c)[..3]), (7, &[1, 1, 2][..]));
+        assert_eq!(&c.own_profile().unwrap().bank[..3], &[1, 0, 0]);
+        // The career's own changes: a word in a granted byte and another.
+        c.card.profile.as_mut().unwrap().bank[2] |= 0x10;
+        c.card.profile.as_mut().unwrap().bank[3] = 9;
+        assert_eq!(&c.own_profile().unwrap().bank[..4], &[1, 0, 0x10, 9]);
+        c.commit();
+        assert_eq!(&c.card.files[0].as_ref().unwrap().bank[..4], &[1, 0, 0x10, 9]);
+        assert_eq!(&bank(&c)[..4], &[1, 1, 0x12, 9]);
+        // Off: the career's own back.
+        c.set_grants(0, "A", |_| {}, |_| {});
+        assert_eq!((c.granted, &bank(&c)[..4]), (0, &[1, 0, 0x10, 9][..]));
+        assert!(matches!(c.own_profile(), Some(std::borrow::Cow::Borrowed(_))));
+        // A profile replaced drops them.
+        c.set_grants(5, "A", |_| {}, |c| c.card.profile.as_mut().unwrap().bank[4] = 1);
+        c.new_game();
+        assert_eq!(c.granted, 0);
+        assert!(c.own_profile().is_none());
+    }
 
     #[test]
     fn cheat_items_walk_up_to_the_boards_folder() {

@@ -2205,8 +2205,11 @@ fn draw(
             let views: Vec<&ssx3_hud::Player> = std::iter::once(&p).chain(p2.as_ref()).collect();
             // On the `fill-window` mod's wider space each element goes with
             // the edge of the screen it belongs to (`crate::render::screen::edge_shift`);
-            // the overlays stay centred, at their shape.
-            let (two, margin) = (views.len() > 1 && hud.hud.views == 2, screen.display.margin());
+            // the overlays stay centred, at their shape. The `ultrawide-hud`
+            // mod keeps them within a centred area instead (its margin; the
+            // space's own with it off).
+            let two = views.len() > 1 && hud.hud.views == 2;
+            let margin = ssx3_mods::ultrawide_hud::margin(crate::mods::on(&args, crate::mods::Mod::UltrawideHud), &args.mod_options, screen.display.space().x, screen.display.margin());
             items.extend(hud.hud.draw_views(&hud.assets, &r, &views, ssx3_hud::draw::Options::from_word(career.options)).into_iter().map(|mut q| {
                 q.pos[0] += crate::render::screen::edge_shift(q.anchor, two, margin);
                 Item::Quad(q)

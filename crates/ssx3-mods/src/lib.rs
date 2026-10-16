@@ -16,8 +16,10 @@ use ssx3_rider::board::Tuning;
 
 pub mod autosave;
 pub mod carve;
+pub mod cheats;
 pub mod clean_edges;
 pub mod far_detail;
+pub mod fast_loads;
 pub mod fine_terrain;
 pub mod hd_textures;
 pub mod hi_fi_audio;
@@ -26,6 +28,8 @@ pub mod sharp_shadows;
 pub mod sharp_textures;
 pub mod smooth_lightmaps;
 pub mod soft_seams;
+pub mod ultrawide_hud;
+pub mod unlocks;
 mod options;
 
 pub use options::{ModOption, OptionKind, Options};
@@ -108,11 +112,25 @@ pub enum Mod {
     /// the game would save, at a safe point (not mid-race), several
     /// changes in one write; options: when, and the save question.
     Autosave,
+    /// The fixed waits around the loads and the memory card's cut (the
+    /// load indicator's and the loading screens' fades, the card's
+    /// waits), a loading screen shown only for a load that takes a while.
+    FastLoads,
+    /// Everything the career unlocks open (riders, boards, outfits, peaks,
+    /// events), kept out of the save unless an option says so.
+    Unlocks,
+    /// The game's cheat codes as switches (the front end's codes and the
+    /// riding's button code).
+    Cheats,
+    /// With `fill-window`, the HUD's edge pieces within a centred area of a
+    /// chosen shape and a safe-area margin, instead of at the window's
+    /// edges.
+    UltrawideHud,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 16] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave];
+    pub const ALL: [Mod; 20] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -133,6 +151,10 @@ impl Mod {
             Mod::SharpShadows => "sharp-shadows",
             Mod::Carve => "carve",
             Mod::Autosave => "autosave",
+            Mod::FastLoads => "fast-loads",
+            Mod::Unlocks => "unlocks",
+            Mod::Cheats => "cheats",
+            Mod::UltrawideHud => "ultrawide-hud",
         }
     }
 
@@ -155,6 +177,10 @@ impl Mod {
             Mod::SharpShadows => "the riders' shadows drawn into a texture 2x or 4x the game's, their shape and softness the game's, without the stairs",
             Mod::Carve => "the turn grips more straight down the fall line and for small leans: easier to line up with rails",
             Mod::Autosave => "the memory card (--save) written by itself when the career changes, back in the front end, after the results or in free ride",
+            Mod::FastLoads => "the fixed waits around loads and the memory card cut or skipped; a loading screen (its tip, its music) only for a load that takes a while",
+            Mod::Unlocks => "every rider, board, outfit, peak and event open (a switch each), granted as the game grants them and kept out of the save unless asked",
+            Mod::Cheats => "the game's cheat codes as switches: the front end's 26 (five whose texts are unknown) and the riding's button code",
+            Mod::UltrawideHud => "with fill-window, the HUD's edge pieces at the edges of a centred 21:9, 16:9, 16:10 or 4:3 area, in by a safe-area margin",
         }
     }
 
@@ -180,6 +206,15 @@ impl Mod {
             // When the card file is written: no tick reads the file, and
             // the career in memory is the same with it or without.
             Mod::Autosave => Kind::Presentation,
+            // How long the screens between modes and the card's states
+            // wait: no race tick runs during them.
+            Mod::FastLoads => Kind::Presentation,
+            // What the career offers, which the races read (the map's
+            // events, the challenges a race keeps; the button code the
+            // riding itself).
+            Mod::Unlocks => Kind::Gameplay,
+            Mod::Cheats => Kind::Gameplay,
+            Mod::UltrawideHud => Kind::Presentation,
         }
     }
 
@@ -198,6 +233,10 @@ impl Mod {
             Mod::SharpShadows => &sharp_shadows::OPTIONS,
             Mod::Carve => &carve::OPTIONS,
             Mod::Autosave => &autosave::OPTIONS,
+            Mod::FastLoads => &fast_loads::OPTIONS,
+            Mod::Unlocks => &unlocks::OPTIONS,
+            Mod::Cheats => &cheats::OPTIONS,
+            Mod::UltrawideHud => &ultrawide_hud::OPTIONS,
             _ => &[],
         }
     }
@@ -269,11 +308,11 @@ impl Pack {
     /// What it holds, as written: mods and packs.
     pub fn members(self) -> &'static [Member] {
         match self {
-            Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap), Member::Mod(Mod::Autosave)],
-            Pack::Res => &[Member::Mod(Mod::FillWindow)],
+            Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap), Member::Mod(Mod::Autosave), Member::Mod(Mod::FastLoads)],
+            Pack::Res => &[Member::Mod(Mod::FillWindow), Member::Mod(Mod::UltrawideHud)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
-            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve)],
+            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats)],
         }
     }
 

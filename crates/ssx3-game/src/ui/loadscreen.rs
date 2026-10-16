@@ -120,6 +120,14 @@ pub struct Loading {
     /// leaves), and its voice (the sound object's `+0x62A8`).
     sound: Option<bool>,
     voice: Option<crate::audio::Voice>,
+    /// The tick the current mode was entered at.
+    since: u32,
+    /// The `fast-loads` mod's: the screen kept black (and its music not
+    /// started) until its load has run a while (`crate::mods::fast_loads`).
+    hidden: bool,
+    /// For the log: when the loading modes began, the module's load began
+    /// and it was done (the real clock's seconds).
+    clock: [Option<f64>; 3],
 }
 
 impl Loading {
@@ -142,6 +150,9 @@ impl Loading {
             sound: None,
             voice: None,
             start: None,
+            since: 0,
+            hidden: false,
+            clock: [None; 3],
         }
     }
 
@@ -402,6 +413,10 @@ fn run(
 ) {
     let loading = loading.into_inner();
     let target = if loading.to_race { AppState::Race } else { AppState::FrontEnd };
+    // The `fast-loads` mod's cuts (none with it off).
+    let fast = crate::mods::fast_loads::Fast::of(&args);
+    let clock = time.elapsed_secs_f64();
+    loading.clock[0].get_or_insert(clock);
     // The progress as the next module's load sets it, then the switch
     // (step 2): the load done once its mode is entered and, for the race,
     // its stages have run (`crate::world`'s).
@@ -414,22 +429,32 @@ fn run(
         Mode::Pre { .. } | Mode::PreStart | Mode::InitLoad { .. } => true,
         Mode::Screen | Mode::Start => *state.get() == target && mode_load.as_ref().is_none_or(|l| l.done),
     };
+    if loaded && loading.clock[1].is_some() {
+        loading.clock[2].get_or_insert(clock);
+    }
     let (mode, base, indicator) = (&mut loading.mode, &mut loading.base, &loading.indicator);
+    let ran = loading.now.wrapping_sub(loading.since);
+    // With `fast-loads` the indicator's fades and the base's way back to
+    // black are cut (`Fast::indicator_done`, `Fast::base_done`: never
+    // with the mod off).
     let step = loading.switch.step(loading.next, loaded, loading.now, |progress| match mode {
         // `0x2326E8`, `0x232720`: leaving; once the indicator is out.
         Mode::Pre { leaving } => {
             *leaving = true;
-            indicator.gone()
+            indicator.gone() || fast.indicator_done(ran)
         }
         // `loadscreen_may_leave` (`0x231C60`): at 100 %, then the base's.
-        Mode::Screen => progress.done() && base.may_leave(),
+        Mode::Screen => progress.done() && (base.may_leave() || fast.base_done(base.timer)),
         Mode::PreStart => true,
         Mode::InitLoad { leaving } => {
             *leaving = true;
-            indicator.gone()
+            indicator.gone() || fast.indicator_done(ran)
         }
-        Mode::Start => base.may_leave(),
+        Mode::Start => base.may_leave() || fast.base_done(base.timer),
     });
+    if step == Step::Swap {
+        loading.since = loading.now;
+    }
     match (step, loading.mode) {
         (Step::Load, Mode::Pre { .. }) => load_screen(loading, &args, setup.as_deref(), &career, &mut hints, &mut images),
         // InitLoadScreen's swap in: the mode asked for no further.
@@ -473,6 +498,8 @@ fn run(
         }
         // The module's load: its state entered, held till this screen goes.
         (Step::Load, Mode::Screen | Mode::Start) => {
+            loading.clock[1] = Some(clock);
+            loading.clock[2] = None;
             commands.insert_resource(ModeHeld);
             commands.insert_resource(ModeLoad::default());
             next_state.set(target);
@@ -480,12 +507,20 @@ fn run(
         // cGameLoadScreen's or FELoad's enter (`0x233138`, `0x2337A0`): the
         // GameModule or the FEModule the next mode, the overlay music's
         // sound started.
+        // With `fast-loads` the screen stays black and its music unstarted
+        // until its load has run a while (the ticks below).
         (Step::Swap, Mode::Pre { .. }) => {
             loading.mode = Mode::Screen;
             loading.next = true;
-            loading.sound = Some(true);
+            loading.hidden = fast.after.is_some();
+            if !loading.hidden {
+                loading.sound = Some(true);
+            }
         }
         (Step::Swap, Mode::Start) => {
+            if let Some(began) = loading.clock[0] {
+                info!("loading: the boot's loading modes and card check in {:.2} s", clock - began);
+            }
             commands.remove_resource::<ModeHeld>();
             commands.remove_resource::<ModeLoad>();
             commands.remove_resource::<Loading>();
@@ -501,6 +536,15 @@ fn run(
             if let Some(v) = loading.voice.take() {
                 v.stop_over(1.0);
             }
+            let [Some(began), load, done] = loading.clock else { unreachable!("set on the first pass") };
+            let load = load.zip(done).map_or(0.0, |(a, b)| b - a);
+            info!(
+                "loading: {} in {:.2} s (the module's load {:.2} s){}",
+                if loading.to_race { "to the race" } else { "to the front end" },
+                clock - began,
+                load,
+                if loading.hidden { ", its screen never shown" } else { "" }
+            );
             commands.remove_resource::<ModeHeld>();
             commands.remove_resource::<ModeLoad>();
             commands.remove_resource::<Loading>();
@@ -565,6 +609,17 @@ fn run(
                     screen.tick(&ctx, loading.switch.progress.value);
                 }
                 loading.base.tick();
+                // `fast-loads`: black while the load is young; once it has
+                // run the mod's while, the screen fades in as the game's
+                // and its music starts (a load done first leaves unseen).
+                if loading.hidden {
+                    if loading.switch.phase == 1 && fast.after.is_some_and(|a| loading.now.wrapping_sub(loading.since) >= a) {
+                        loading.hidden = false;
+                        loading.sound = Some(true);
+                    } else {
+                        loading.base.timer = ModeBase::default().timer;
+                    }
+                }
             }
         }
     }

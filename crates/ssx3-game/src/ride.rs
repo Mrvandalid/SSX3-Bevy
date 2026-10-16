@@ -512,6 +512,9 @@ pub(crate) fn make_race(
     // The event's rival character punches everyone (`rivals::event_rival`).
     let you = race.racers[0].board.character;
     race.rival_character = code.map(|c| ssx3_rider::rivals::event_rival(&c, you));
+    // The `cheats` mod's button code, entered for the human riders (nothing
+    // with it off).
+    crate::mods::unlocks::enter_button_codes(args, &mut race);
     race
 }
 
