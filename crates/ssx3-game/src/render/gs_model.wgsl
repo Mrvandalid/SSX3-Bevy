@@ -9,6 +9,7 @@
 #import ssx3::looks::{Grad, edge_cover}
 #ifndef SKY
 #import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler, edges_on}
+#import ssx3::reflections::reflected
 #endif
 
 struct ModelParams {
@@ -97,6 +98,10 @@ struct ModelVertexOutput {
     // triangle with such a vertex (taken inside the pixel's coverage), which
     // the kind-3 program doesn't draw (docs/code/render.md, "The clip test").
     @location(4) @interpolate(perspective, centroid) past_far: f32,
+    // The `reflections` mod's: the place (m) and the normal as the map's
+    // coordinates take it, in world axes (zero without normals).
+    @location(5) world_position: vec3<f32>,
+    @location(6) world_normal: vec3<f32>,
 }
 
 // The kind-3 program's light routine (VU pair 279, the set scaled by 128 by
@@ -141,6 +146,7 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     let world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(world.xyz);
+    out.world_position = world.xyz;
     out.depth = -position_world_to_view(world.xyz).z * 100.0;
     // Past the far plane: the clip's depth below 0 (Bevy's depth is
     // reversed, 0 at the far plane; `projection.rs`).
@@ -166,6 +172,7 @@ fn vertex(vertex: Vertex) -> ModelVertexOutput {
     // axes, not renormalised.
     let m = mat3x3<f32>(world_from_local[0].xyz, world_from_local[1].xyz, world_from_local[2].xyz);
     let n = m * vertex.normal / length(world_from_local[0].xyz);
+    out.world_normal = n;
     if (params.lit != 0u) {
         // In game axes: Bevy's (x, y, z) is the game's (x, z, -y).
         out.color = light(vec3<f32>(n.x, -n.z, n.y));
@@ -281,6 +288,8 @@ fn shade(in: ModelVertexOutput) -> vec4<f32> {
         } else {
             s = round(textureSampleLevel(env_texture, env_sampler, clamp(in.env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         }
+        // The `reflections` mod's seam: the map's texel as it is with it off.
+        s = reflected(s, in.world_position, in.world_normal, in.position.xy, env_texture, env_sampler);
         e = min(floor(s.rgb * c.rgb / 128.0), vec3<f32>(255.0));
         ea = min(floor(s.a * c.a / 128.0), 255.0);
         if params.env.x == 2u {

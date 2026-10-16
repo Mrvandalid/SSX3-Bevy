@@ -28,6 +28,7 @@ pub mod hd_textures;
 pub mod hi_fi_audio;
 pub mod input_remap;
 pub mod online;
+pub mod reflections;
 pub mod sharp_shadows;
 pub mod sharp_textures;
 pub mod smooth_lightmaps;
@@ -156,11 +157,15 @@ pub enum Mod {
     /// The riders' (and boards') meshes refined at load into curved PN
     /// triangles: rounder outlines, the corners, seams and hard edges kept.
     SmoothRiders,
+    /// The surfaces the game draws with an environment map (glass, ice,
+    /// icicles, the groomers) reflect the scene, by screen-space rays, in
+    /// place of the fixed map.
+    Reflections,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 27] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders];
+    pub const ALL: [Mod; 28] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -192,6 +197,7 @@ impl Mod {
             Mod::AmbientOcclusion => "ambient-occlusion",
             Mod::Online => "online",
             Mod::SmoothRiders => "smooth-riders",
+            Mod::Reflections => "reflections",
         }
     }
 
@@ -225,6 +231,7 @@ impl Mod {
             Mod::AmbientOcclusion => "screen-space ambient occlusion from the depth: corners, contacts and the ground under trees darkened; the sky and the HUD left alone",
             Mod::Online => "online lobby (--online <room>): free ride together, the others as ghosts; the host's score events started together, shared results",
             Mod::SmoothRiders => "the riders' and boards' meshes refined at load into curved triangles (PN triangles): rounder outlines, the corners, UV seams and hard edges kept",
+            Mod::Reflections => "what the game draws with an environment map (glass, ice, icicles, the groomers) reflects the scene along screen-space rays in place of the fixed map, as strong as the map and under its mask",
         }
     }
 
@@ -271,6 +278,7 @@ impl Mod {
             // player's alone. The ghosts touch nothing of a tick.
             Mod::Online => Kind::Gameplay,
             Mod::SmoothRiders => Kind::Presentation,
+            Mod::Reflections => Kind::Presentation,
         }
     }
 
@@ -300,6 +308,7 @@ impl Mod {
             Mod::AmbientOcclusion => &ambient_occlusion::OPTIONS,
             Mod::Online => &online::OPTIONS,
             Mod::SmoothRiders => &smooth_riders::OPTIONS,
+            Mod::Reflections => &reflections::OPTIONS,
             _ => &[],
         }
     }
@@ -389,7 +398,7 @@ impl Pack {
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
             Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
-            Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion)],
+            Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections)],
             Pack::Remaster => &[Member::Mod(Mod::SmoothRiders)],
         }
     }

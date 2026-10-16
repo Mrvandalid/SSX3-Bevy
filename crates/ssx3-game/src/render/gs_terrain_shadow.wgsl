@@ -9,6 +9,7 @@
 #import ssx3::soft_seams::soft_seams
 #import ssx3::looks::{Grad, bicubic}
 #import ssx3::looks_bindings::{sharp_on, sharp, sharp_sampler, lightmap_filter}
+#import ssx3::reflections::reflected
 
 // As `gs_terrain_vertex.wgsl` makes it.
 struct TerrainVertexOutput {
@@ -155,6 +156,8 @@ fn fragment(in: TerrainVertexOutput) -> @location(0) vec4<f32> {
         } else {
             e = round(textureSampleLevel(env_texture, env_sampler, clamp(env_uv, env_half, 1.0 - env_half), env_lod) * 255.0);
         }
+        // The `reflections` mod's seam: the map's texel as it is with it off.
+        e = reflected(e, in.world_position.xyz, in.world_normal, in.position.xy, env_texture, env_sampler);
         let ad = select(128.0, t.a, params.env.y != 0u);
         c = min(c + floor(e.rgb * ad / 128.0), vec3<f32>(255.0));
     }

@@ -276,7 +276,7 @@ fn cast(
             None => {
                 let mesh_handle = meshes.add(bevy_mesh);
                 let [seam_0, seam_1, seam_2, seam_3] = arrays.clone();
-                let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone(), seams: seams.buffer.clone(), seam_0, seam_1, seam_2, seam_3, sharp: crate::mods::looks::SHARP_SAMPLER, looks: crate::mods::looks::LOOKS, lightmap_rects: crate::mods::looks::LIGHTMAP_RECTS });
+                let material = materials.add(TerrainShadowMaterial { params, texture: tex.clone(), lightmap: lightmap.clone(), shadows: atlas.0.clone(), env: env.clone(), seams: seams.buffer.clone(), seam_0, seam_1, seam_2, seam_3, sharp: crate::mods::looks::SHARP_SAMPLER, looks: crate::mods::looks::LOOKS, lightmap_rects: crate::mods::looks::LIGHTMAP_RECTS, reflect_scene: crate::mods::reflections::SCENE, reflect: crate::mods::reflections::PARAMS });
                 let mut entity = commands.spawn((Mesh3d(mesh_handle.clone()), MeshMaterial3d(material.clone()), crate::render::mesh_changes::DynamicMesh));
                 if split.on {
                     entity.insert(crate::views::view_layer(usize::from(key.2)));

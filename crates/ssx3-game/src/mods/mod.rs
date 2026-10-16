@@ -12,6 +12,7 @@ pub mod hd;
 pub mod looks;
 pub mod post;
 pub mod online;
+pub mod reflections;
 pub mod remap;
 pub mod smooth_riders;
 pub mod soft_seams;
@@ -39,7 +40,9 @@ impl Plugin for ModsPlugin {
             // `smooth-riders`' setting for the riders' loaders.
             .add_systems(First, smooth_riders::sync)
             // `field-of-view`, `photo-mode`, `replay-camera`.
-            .add_plugins(camera::CameraModsPlugin);
+            .add_plugins(camera::CameraModsPlugin)
+            // `reflections`: the environment passes' rays and their capture.
+            .add_plugins(reflections::ReflectionsPlugin);
     }
 }
 

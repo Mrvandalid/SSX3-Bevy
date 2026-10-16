@@ -343,6 +343,14 @@ pub struct TerrainMaterial {
     /// (`crate::mods::looks`).
     #[storage(18, read_only, visibility(fragment))]
     pub lightmap_rects: Handle<ShaderBuffer>,
+    /// The `reflections` mod's capture and table (`crate::mods::reflections`),
+    /// the same for every material: with the mod off the table is zeros and
+    /// the shader reads nothing else.
+    #[texture(19, visibility(fragment))]
+    #[sampler(20, visibility(fragment))]
+    pub reflect_scene: Handle<Image>,
+    #[storage(21, read_only, visibility(fragment))]
+    pub reflect: Handle<ShaderBuffer>,
 }
 
 /// Each terrain vertex's patch, its index among the world's patches, for
@@ -482,6 +490,14 @@ pub struct TerrainShadowMaterial {
     /// (`crate::mods::looks`).
     #[storage(18, read_only, visibility(fragment))]
     pub lightmap_rects: Handle<ShaderBuffer>,
+    /// The `reflections` mod's capture and table (`crate::mods::reflections`),
+    /// the same for every material: with the mod off the table is zeros and
+    /// the shader reads nothing else.
+    #[texture(19, visibility(fragment))]
+    #[sampler(20, visibility(fragment))]
+    pub reflect_scene: Handle<Image>,
+    #[storage(21, read_only, visibility(fragment))]
+    pub reflect: Handle<ShaderBuffer>,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
@@ -626,6 +642,14 @@ pub struct ModelMaterial {
     pub sharp: Handle<Image>,
     #[storage(17, read_only, visibility(fragment))]
     pub looks: Handle<ShaderBuffer>,
+    /// The `reflections` mod's capture and table (`crate::mods::reflections`),
+    /// the same for every material: with the mod off the table is zeros and
+    /// the shader reads nothing else.
+    #[texture(19, visibility(fragment))]
+    #[sampler(20, visibility(fragment))]
+    pub reflect_scene: Handle<Image>,
+    #[storage(21, read_only, visibility(fragment))]
+    pub reflect: Handle<ShaderBuffer>,
 }
 
 /// What a [`ModelMaterial`]'s pipeline depends on: whether it draws the
@@ -786,6 +810,8 @@ impl ModelMaterial {
             slots: crate::render::dynamic::MODEL_SLOTS,
             sharp: crate::mods::looks::SHARP_SAMPLER,
             looks: crate::mods::looks::LOOKS,
+            reflect_scene: crate::mods::reflections::SCENE,
+            reflect: crate::mods::reflections::PARAMS,
         }
     }
 
