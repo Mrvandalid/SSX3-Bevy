@@ -54,7 +54,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--every] [--ulps K] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO] [--also LOCATION]...";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--every] [--ulps K] [--free K@TICK] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO] [--also LOCATION]...";
     let mut args = std::env::args().skip(1);
     let ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
@@ -78,6 +78,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         match flag.as_str() {
             "--from" => opts.from = Some(value.parse::<u32>()?),
             "--ulps" => opts.ulps = Some(value.parse::<usize>()?),
+            "--free" => {
+                let (k, t) = value.split_once('@').ok_or(usage)?;
+                (opts.resync, opts.free) = (true, Some((k.parse()?, t.parse()?)));
+            }
             "--ticks" => ticks = value.parse()?,
             "--rider" => opts.rider = value,
             "--csv" => csv = Some(PathBuf::from(value)),
@@ -683,6 +687,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // and with --resync how many times each took the game's state.
         for (k, (o, p)) in row.others.iter().zip(&c.others).enumerate() {
             let (dp, dv, mode) = (p.dp, p.dv, p.mode);
+            // `--free K@T`: rider K's own run from T, a line a row beside
+            // the game's (state, mode, layer-2 anim, crash phase and
+            // meter; place, speed).
+            if opts.free.is_some_and(|(f, t)| f == k + 1 && row.tick >= t) {
+                let b = &race.racers[k + 1].board;
+                let crash = b.crash.map(|c| format!("{:?} {:#x} {:.3} r{:.2}", c.phase, c.anim, c.time, c.recover));
+                let g = &o.seen;
+                println!(
+                    "FREE {} game st {} m {} anim {:?} crash {:?} rec {:?} pos {:.0?} spd {:.0} | port m {mode} {} pos {:.0?} spd {:.0} | apart {dp:.1} cm, fwd {:.2}°, up {:.2}°, normal z game {:.4} port {:.4}",
+                    row.tick,
+                    g.state,
+                    g.mode,
+                    g.anim.map(|a| format!("{a:#x}")),
+                    g.objects.crash,
+                    g.objects.recover.map(|r| (r * 1000.0).round() / 1000.0),
+                    g.pos,
+                    g.vel.length(),
+                    crash.unwrap_or_else(|| if b.grounded { "ground".into() } else { "air".into() }),
+                    b.pos,
+                    b.vel.length(),
+                    b.heading.angle_between(g.fwd).to_degrees(),
+                    b.up.angle_between(g.up).to_degrees(),
+                    g.normal.z,
+                    b.normal.z,
+                );
+            }
             let a = &mut ai[k];
             if dp > a.worst.0 {
                 a.worst = (dp, row.tick);
@@ -704,7 +734,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let x = &race.racers[k + 1];
                 println!("    other {}: air anim port {:?} (layer 2 clip {} at {:.4}) game anim {:?}; hips from the place port {:.2?} game {:.2?}", k + 1, x.tricks.air_anim.map(|a| a.id), x.anim.clips.current.clip, x.anim.clips.current.time, o.seen.anim, b.posed.hips.map(|h| h.0 + b.pos - b.posed.at), o.hips.map(|h| h - o.seen.pos));
-                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {} finish {:?} finished {:?} reset {} stall {} wobble {}", k + 1, b.states.riding_state,racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.states.crouch_air, b.press, b.finish.is_some(), race.racers[k + 1].finished, b.reset.is_some(), b.stall.is_some(), b.anim.wobble.is_some());
+                println!("    other {}: riding {} glance timer port {:.4} game {:?} layer 1 {:?} {:?} crouch_air {} press {} finish {:?} finished {:?} reset {} stall {} wobble {} asked {:?} lean anim {:.4}", k + 1, b.states.riding_state,racer_glance(&race.racers[k + 1]), o.glance, race.racers[k + 1].anim.clips.reaction.as_ref().map(|r| (r.clip, r.time, r.out)), race.racers[k + 1].anim.clips.overlays.iter().map(|o| (o.clip, o.weight, o.out)).collect::<Vec<_>>(), b.states.crouch_air, b.press, b.finish.is_some(), race.racers[k + 1].finished, b.reset.is_some(), b.stall.is_some(), b.anim.wobble.is_some(), race.racers[k + 1].tricks.reaction, b.smooth.lean.anim);
                 println!(
                     "    other {}: lean port {:.4} game {:.4} (aim {:.4}/{:.4} game {:?}) crouch {:.4}/{:.4} brake {:.4}/{:.4} cap {:.2} game {:?}",
                     k + 1,

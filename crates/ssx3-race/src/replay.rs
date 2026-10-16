@@ -777,6 +777,11 @@ pub struct Options {
     /// Print rider k's gaps to the game's rows in floats (0 the player,
     /// [`print_ulps`]; `ride-trace --ulps K`).
     pub ulps: Option<usize>,
+    /// With `resync`, other rider k (1–5) left to the port from the row of
+    /// tick T on (`ride-trace --free K@T`): resynced up to T, then free, so
+    /// what follows a state the game had (a crash's slide and get-up) is
+    /// the port's own.
+    pub free: Option<(usize, u32)>,
     /// The player's character when the trace has no style mask.
     pub rider: String,
     /// The step the board last left the ground, for a trace without it.
@@ -850,7 +855,7 @@ pub struct WorldCircuit {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, every: false, ulps: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None, locations: None, streamed: None }
+        Options { from: None, alone: false, resync: false, every: false, ulps: None, free: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None, locations: None, streamed: None }
     }
 }
 
@@ -874,6 +879,8 @@ pub struct Replay {
     /// [`Options::every`], [`Options::ulps`].
     pub every: bool,
     pub ulps: Option<usize>,
+    /// [`Options::free`].
+    pub free: Option<(usize, u32)>,
     scripts: crate::scripted::Scripts,
     map: pad::InputMap,
     buttons: pad::Buttons,
@@ -1130,7 +1137,7 @@ impl Replay {
         if opts.resync {
             race.draws = Some(Vec::new());
         }
-        let replay = Replay { rows, start, at: start, others, resync: opts.resync, every: opts.every, ulps: opts.ulps, scripts, map, buttons, offset, at_gate, go };
+        let replay = Replay { rows, start, at: start, others, resync: opts.resync, every: opts.every, ulps: opts.ulps, free: opts.free, scripts, map, buttons, offset, at_gate, go };
         Ok((replay, race, world))
     }
 
@@ -1365,7 +1372,8 @@ impl Replay {
                 print_ulps(row.tick, &r.board, &o.seen);
             }
             let every = self.every && o.seen.mode == 0 && r.board.grounded && matches!(o.seen.state, 0 | 3 | 6);
-            let resynced = (apart && riding(r, &o.seen) || every) && self.resync;
+            let held = self.resync && self.free.is_none_or(|(f, t)| f != k + 1 || row.tick < t);
+            let resynced = (apart && riding(r, &o.seen) || every) && held;
             // Layer 2's newest instance, when the trace has the others'
             // layers (`det-e.csv` on), as the player's.
             let inst = o.layers[2][0];
@@ -1375,11 +1383,11 @@ impl Replay {
                 take_landing(&mut r.board, &o.seen, inst);
                 take_meter(r, &o.seen.hidden);
             }
-            let down = !resynced && apart && self.resync && take_down(r, &o.seen, inst, None, world, prev.others.get(k).is_none_or(|p| p.seen.state != 8));
+            let down = !resynced && apart && held && take_down(r, &o.seen, inst, None, world, prev.others.get(k).is_none_or(|p| p.seen.state != 8));
             if down && matches!(o.seen.state, 3 | 12) {
                 take_landing(&mut r.board, &o.seen, inst);
             }
-            if self.resync && let Some(game) = o.inst1 {
+            if held && let Some(game) = o.inst1 {
                 take_layer1(r, game);
             }
             let resynced = resynced || down;
