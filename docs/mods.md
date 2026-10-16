@@ -44,6 +44,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `sharp-shadows` | presentation | The riders' projected shadows filled into a texture 2× or 4× the game's 128 texels a side, then averaged over one game texel ([below](#sharp-shadows)): the game's shape and one-texel softness without its stairs. Option: the scale. | `ssx3_mods::sharp_shadows`; `ssx3_fx::shadow::Frame::fill_scaled`; `ssx3-game` `shadow.rs` |
 | `autosave` | presentation | The memory card (`--save`'s file) written by itself whenever the career in memory changes in a way the game would save (an event's result, a purchase, an outfit, the records, the rivalries, the options), at a safe point, several changes in one write ([below](#autosave)); the game writes it only from its memory card screens and World Circuit's save question. Options: when, the save question. Its kind: no tick reads the card file, and the career in memory is the same with it or without. | `ssx3_mods::autosave`; `ssx3-game` `mods/autosave.rs`, `save.rs` (`Career::autosave_prints`, `autosave_write`) |
 | `carve` | gameplay | The riding turn grips more straight down the fall line and for small leans ([below](#carve)): the board lines up with less lean, as into a rail. Every rider's turn (the AI's too), from the next race. Options: downhill grip, small lean bite. | `ssx3_mods::carve`, through `ModSet::tuning` (`Tuning::turn_grip_floor`, `turn_lean_bite`), used by `ride.rs`'s `setup` |
+| `logic-rate` | gameplay | The riders' motion sampled at 90, 120, 180 or 240 Hz instead of the 60 Hz tick ([below](#logic-rate)): the flight and its landing search step at the rate, the riding state's move and ground probe split into the rate's pieces of each tick, every per-step factor rescaled to its step. The rest of the tick (the states, the forces, the turn, the smoothing, the counters, the AI, the scripts, the random draws, the HUD) is the game's at 60. Every rider (the AI's too), from the next race. Option: the rate. | `ssx3_mods::logic_rate`, through `ModSet::tuning` (`Tuning::logic_rate`: `Tuning::flight_step`, `Tuning::ground_substeps`), used by `ride.rs`'s `setup` |
 | `fast-loads` | presentation | The fixed waits around the loads and the memory card cut to at most `longest` (0: skipped): the load indicator's fades before each loading screen, the loading screens' and StartScreen's fades in and out, and the card manager's 60- and 90-tick waits (the boot's check, the save screens) ([below](#fast-loads)). A loading screen, with its tip or event and its music, shows only once its load has run `screen_after`; a quicker load goes by in black. The loads themselves, the disc's read rate in a race, and the race's and the front end's own fades are the game's. Options: the longest wait, the screen's delay. | `ssx3-game` `ui/loadscreen.rs`, `run` (`mods/fast_loads.rs`, `Fast`); `ssx3_hud::memcard::set_wait_cap` |
 | `unlocks` | gameplay | Everything the career unlocks open, a switch a group ([below](#unlocks-and-cheats)): every extra character (riders), every board, every other outfit item, peaks 2 and 3 (both passes), the rival and peak challenges on the map (events); each granted in the career in memory the way the game grants it, and kept out of the memory card unless `write` is on. Options: the five groups, write. | `ssx3_mods::unlocks`; `ssx3-game` `mods/unlocks.rs`, `grants`; `save.rs`, `Career::set_grants`, `Career::unlock` |
 | `cheats` | gameplay | The game's own cheat codes as switches in the overlay ([below](#unlocks-and-cheats)): the front end's 26 (`fe_cheat_code`: 16 extra characters, the passes, the songs, the five reward kinds, two outfit sets; five of them codes whose texts aren't known), each granting exactly what typing it does (the same table and `Career::apply_cheat`), and the riding's button code, entered for each human rider as a race is made. Kept out of the card unless `write` is on. Options: a switch a code, write. | `ssx3_mods::cheats`; `ssx3-game` `mods/unlocks.rs` (`grants`, `enter_button_codes` from `ride.rs`'s set-up); `ssx3_hud::options::cheat_by_hash` |
@@ -68,7 +69,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | `res` | `fill-window`, `ultrawide-hud` | Resolution: the picture made for any window and display (its shape, its rate). Presentation mods only. `ultrawide-hud` acts only with `fill-window`: with the pack on, the HUD keeps to a 16:9 area on a wider window. |
 | `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps`, `far-detail`, `clean-edges`, `sharp-shadows` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
 | `sound` | `hi-fi-audio` | Sound: the game's sounds heard with today's resampling and mixing, nothing new in them (no new sounds, effects or levels). Presentation mods only. |
-| `gameplay` | `low-gravity`, `carve`, `unlocks`, `cheats`, `online` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
+| `gameplay` | `low-gravity`, `carve`, `logic-rate`, `unlocks`, `cheats`, `online` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
 | `camera` | `field-of-view`, `photo-mode`, `replay-camera` | Camera: other ways of looking at the game's state (a field of view, a photo camera, replay cameras), never changing it. Presentation mods only. |
 | `post` | `bloom`, `ambient-occlusion`, `reflections`, `snow-spray` | Post-processing: today's effects over the game's picture, new looks the game never had (unlike `visual`, which draws the game's own pictures more finely). Presentation mods only. |
 | `remaster` | `smooth-riders` | Remaster: the game's own models reshaped, new shapes made from its data (unlike `visual`, whose pictures are the game's drawn more finely, and `post`, which works on the finished picture). Presentation mods only. |
@@ -88,7 +89,7 @@ Seams so far:
 
 | Seam | Where | Used by |
 |---|---|---|
-| The board's constants as the race is made | `ride.rs`, `setup`: `Race::new(…, args.mods.tuning(&args.mod_options), …)`; the turn's grip, `ssx3_rider::board::turn_grip`, reads `Tuning::turn_grip_floor` (`None`: the surface's) and `turn_lean_bite` (0.9) | `low-gravity`, `carve` |
+| The board's constants as the race is made | `ride.rs`, `setup`: `Race::new(…, args.mods.tuning(&args.mod_options), …)`; the turn's grip, `ssx3_rider::board::turn_grip`, reads `Tuning::turn_grip_floor` (`None`: the surface's) and `turn_lean_bite` (0.9); the flight's step, `board/flight.rs`'s `flight_substep`, `fly` and `search`, reads `Tuning::flight_step` (`FlightStep::GAME` at 60), and the riding state's move, `board/states.rs`'s `ride_step_aims`, `Tuning::ground_substeps` (1 at 60: no `ground_pieces`, the probe's bounce `BOUNCE`) | `low-gravity`, `carve`, `logic-rate` |
 | The race HUD's draw | `ui/hud.rs`, `draw` | `no-hud` |
 | The boot movies' skip | `frontend.rs`, `tick`: `Boot::skip_any`, read by `Boot::tick` | `skip-movies` |
 | The display's shape in the window | `render/screen.rs`, `update_screen`: `Display::filling` | `fill-window` |
@@ -160,6 +161,7 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `sharp-shadows` | `scale` | 2, 4 (× the game's 128 texels a side) | 4 |
 | `carve` | `downhill_grip` | 0.1–1, by 0.05: the turn's grip straight down the fall line, in place of the surface's floor (0.1, the game's) | 0.6 |
 | `carve` | `small_lean` | 1–3×, by 0.25: × the same-way lean's 0.9, that grip held to 1 (1×, the game's) | 1.5 |
+| `logic-rate` | `rate` | 90, 120, 180, 240: steps a second the flight and the ground's move and probe take (the game's 60) | 120 |
 | `fast-loads` | `longest` | 0–0.5 s, by 0.05: each fixed wait around a load and the card's at most this (0: skipped) | 0 |
 | `fast-loads` | `screen_after` | 0–2 s, by 0.1: a loading screen (its tip or event, its music) shows only once its load has run this long | 0.5 |
 | `unlocks` | `riders`, `boards`, `outfits`, `peaks`, `events` | a switch each: the group open | on |
@@ -456,6 +458,57 @@ The mod raises the floor (`downhill_grip`, 0.6 by default) and multiplies the le
 **How it feels.** Heading down the fall line the board follows the stick at once instead of drifting: small taps line it up with a rail or a gap, and at the default it holds a light lean about as firmly as the game holds a carve across the slope. A high floor (0.8–1) makes it twitchy at speed, every touch of the stick turning the board fully to its aim; `small_lean` alone (floor 0.1) keeps the game's loose straight line but answers a deliberate small lean. The AI rides the same turn and its lines were made for the game's grip, so expect its riders to weave a little more.
 
 **Off.** `Tuning::default()` keeps the surface's floor and the 0.9, and `turn_grip`'s arithmetic is the game's in its order (the cap at 1 can't be reached at 0.9); the traces and literals pass unchanged.
+
+## logic-rate
+
+The game ticks its simulation at 60 Hz, one `game_tick` a 60th whatever the display does (the PAL picture is 50 Hz; the port's frame rate and `motion` are display settings, AGENTS.md), and nearly everything in it is written for that tick. The mod samples the riders' motion finer while the tick stays the game's.
+
+### How the simulation depends on the tick
+
+| What | Where | Written as | A faithful rescale at rate r |
+|---|---|---|---|
+| The step's time | `DT` (1/60) × the rubber band's `time_scale` (`race.rs`, `ai::time_scale`): every `dt` in `ssx3-rider` (about 300 uses) and `ssx3-race` (about 40), the game's own `time_scale` multiplications (the air's orientation rates, the grind's step, the lost board's flight) | seconds | dt × 60/r. The game already runs the AI at a scaled dt (the rubber band, 0.9–1.1×) with every per-tick constant left alone, so a scaled dt alone is the game's own approximation, not a rescale |
+| The flight (`air_substep`) | `board/flight.rs`, `flight_substep`: the place by velocity × 0.016666668, the drag 1/300 a step, gravity −14.17 / −31.67 cm/s a step, the cap; the predictor's flight in whole 60ths with the rest interpolated (× 59.999996, aside past 0.01 s) | per 60th | step 1/r; drag (1 − 1/300)^(60/r) − 1; gravity × 60/r; the interpolation × r, aside 0.6 of a step |
+| The landing search (`0x113200`) | stretches of up to 270,000 / cap = 81 steps, a turn of cos 0.99; the time backed off by steps × fraction × a 60th | steps | the budget × r/60 (the same distance), the back-off × the step; the turn's threshold is an angle, unchanged |
+| The ground's move (`0x13E0AC`) | `states.rs`, `ride_step_aims`: place by velocity × dt, velocity by acceleration × dt, one probe of the ground at the end (`ground.rs`, `probe`), its bounce losing 40% of the speed into the new normal, at most 40 cm/s | per tick | r/60 pieces of dt, a probe after each; the bounce's share kept 0.6^(60/r) a probe, its cap × 60/r |
+| Smoothed values | `lean::Smoothed::step` and `approach` (the lean, crouch, brake, balance, pitch, alignment, grind lean): a fixed step a tick (1/15, 1/30, 0.05 …), rates given as a tick's (`0x1211F8`) | per tick | the rate × 60/r a step |
+| Decays | `contacts` × 0.98, 0.956, 0.97833335 a tick (`rider_tick_checks`), the braking stop × 0.9, the speed cap toward its target by 10% / 3% a tick, the camera's smoothing (`camera.rs`, its `smooth` factors), the chatter's phase + w × 2.65 a tick | per tick | k → k^(60/r); a phase or amount a tick × 60/r |
+| Counters in ticks | `Board::ticks` (`ground_enter`'s 40 steps, 500 for a fall), `fall.wait`, the AI's and the scripts' timers, the events' and the rules' counts, the trick meter's level timer, the replay's tick numbers, the card manager's waits | ticks | N → N × r/60, or kept at the 60 Hz cadence |
+| Edge-triggered input | the pad's pressed / let go read once a tick (`press.rs`, the ollie on let go, `jump_held`), the trick inputs (`trick.rs`, `state_input`) | a tick's edge | read once a 60th (an edge seen again in each substep would fire again) |
+| Random draws | `rand` (`ssx3_script::rand`): the AI's path picks, the air tricks, the falls, the crowd, drawn in a fixed order each tick (the reference traces check the order) | per tick | kept at 60 Hz: drawn more often, every later draw changes |
+| AI decisions | `ai.rs`: the path update, cruise, the line's look-ahead, trick choices once a tick | per tick | kept at 60 Hz |
+| The anims' clocks | `anim.rs`, `Anim::advance(dt)`; the skate, flourish, wobble, catch times × the controller's rate × dt | seconds, but ending on a tick | dt × 60/r; their ends land on other steps |
+| Scripts, events, NIS, sound | `ssx3-script`, `event.rs`, `nis.rs`, `sound.rs`: once a tick, their waits in ticks or 60ths | per tick | kept at 60 Hz |
+| The display | 50 Hz in the game (the PAL frame), `motion` blends between ticks in the port | frames | untouched (a display setting) |
+
+### The approach
+
+Two ways were open: the whole tick at the rate (every row above rescaled, the random draws, AI and scripts run on a 60 Hz sub-cadence), or the tick kept and only the integration in it refined. The mod does the second. The first would turn hundreds of the game's per-tick rules (each `Smoothed::step`, each decay, counter and edge) into rescaled approximations of them, with every state's edges guarded against firing twice; the integration is the one part that is itself an approximation (of a continuous motion), so sampling it finer changes how exactly the motion is followed and not what the game's rules decide. So each 60th, as in the game: the states, the input (read once a tick: reading it per step would only re-read the same pad word, so there is no option for it), the forces, the turn, the smoothing, the counters, the AI, the random draws, the scripts, the events, the HUD. At the rate:
+
+- **The flight** (`flight_substep`, `fly`, `search`, `resume`): steps of 1/r with the drag, the gravity and the interpolation rescaled ([`Tuning::flight_step`], `FlightStep::GAME` at 60), and the landing search's stretches in as many more steps (the same distance). The jumps (and a tumble's flight and the lost board's, which share it) follow the same arc sampled finer, and the search meets what is between the game's 60th points.
+- **The riding state's move** (`ride_step_aims`, `ground_pieces`): the tick's acceleration (computed once, from the game's forces) applied over r/60 pieces of the tick, each moving the board and probing the ground, so the board follows crests, dips and lips at the rate; the bounce shared out so that the pieces together lose what the game's one probe does. Off the ground in a piece, the air's entry happens there (`leave_ground`, the game's), and the rest of the tick is flown. The contact's alignment and events stay with the tick's last probe. At 90 Hz the ticks take 1 and 2 pieces by turns ([`Tuning::ground_substeps`], the rate's steps ending in each tick).
+
+The grind (along the rail's spline), the tumble on the ground and the walls' post-step stay at the tick: their motion follows a path or a contact the finer sampling doesn't change.
+
+### Evidence
+
+`ride-sim` (with a temporary flag setting `Tuning::logic_rate`, not committed: the tool stays the game's) on Bam, the AI riding:
+
+| Course | Rate | One rider: time, resets | Same jump (230 m on 8, 538 m on 16, 681 m on 32): rise, air | Race of six: all finish, resets, wipeouts, winner |
+|---|---|---|---|---|
+| 8 | 60 | 193.9 s, 1 | 1379 cm, 4.22 s | yes, 5, 30, 3:08.70 |
+| 8 | 120 | 196.3 s, 1 | 1363 cm, 4.18 s | yes, 9, 34, 3:10.98 |
+| 8 | 240 | 196.7 s, 1 | 1369 cm, 4.18 s | yes, 6, 34, 3:11.55 |
+| 16 | 60 | 192.8 s, 1 | 603 cm, 2.87 s | yes, 3, 23, 2:54.83 |
+| 16 | 120 | 197.4 s, 2 | 568 cm, 2.80 s | yes, 4, 23, 3:03.03 |
+| 16 | 240 | 197.8 s, 2 | 579 cm, 2.82 s | yes, 4, 24, 2:49.02 |
+| 32 | 60 | 220.7 s, 3 | 836 cm, 3.55 s | yes, 10, 25, 3:19.35 |
+| 32 | 120 | 206.8 s, 2 | 634 cm, 3.23 s | yes, 7, 27, 3:06.10 |
+| 32 | 240 | 210.0 s, 2 | 647 cm, 3.25 s | yes, 6, 21, 3:12.08 |
+
+The same jumps agree within a few per cent at 120 and 240 (on 32 the rider has already taken another line by 681 m: at 60 it missed the 484 m jump the finer runs take), the 120 and 240 Hz runs closer to each other than to 60, as a finer sampling of one motion should be. The races are chaotic (any change in a tick parts them), so their counts move both ways; none got stuck. `ssx3-game --ride 8 --auto --mod logic-rate` rides a whole race.
+
+**Off.** `Tuning::logic_rate` is 60: `flight_step` returns the game's constants, `ground_substeps` 1 (no pieces, `bounce_for(1)` the game's `BOUNCE`), and every operation is the game's in its order; the traces, the literals and `ride-sim` are unchanged.
 
 ## fast-loads
 

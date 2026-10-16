@@ -27,6 +27,7 @@ pub mod fine_terrain;
 pub mod hd_textures;
 pub mod hi_fi_audio;
 pub mod input_remap;
+pub mod logic_rate;
 pub mod online;
 pub mod reflections;
 pub mod sharp_shadows;
@@ -115,6 +116,10 @@ pub enum Mod {
     /// small leans, so the board lines up with less lean (rails); options:
     /// the floor and the lean's multiplier.
     Carve,
+    /// The riders' motion sampled finer than the 60 Hz tick: the flight
+    /// and the ground's move and probe at the rate, the rest of the tick
+    /// the game's; option: the rate.
+    LogicRate,
     /// The memory card written by itself when the career changes in a way
     /// the game would save, at a safe point (not mid-race), several
     /// changes in one write; options: when, and the save question.
@@ -168,7 +173,7 @@ pub enum Mod {
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 29] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray];
+    pub const ALL: [Mod; 30] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -188,6 +193,7 @@ impl Mod {
             Mod::CleanEdges => "clean-edges",
             Mod::SharpShadows => "sharp-shadows",
             Mod::Carve => "carve",
+            Mod::LogicRate => "logic-rate",
             Mod::Autosave => "autosave",
             Mod::FastLoads => "fast-loads",
             Mod::Unlocks => "unlocks",
@@ -222,6 +228,7 @@ impl Mod {
             Mod::HiFiAudio => "the voices and streams resampled with a windowed-sinc filter straight to the output's rate, the mix in floating point to the end with a limiter: the game's sounds without the interpolation's aliasing and the 16-bit holds",
             Mod::CleanEdges => "the alpha test made per sample under MSAA (alpha to coverage): trees', fences' and crowds' cut-out edges anti-aliased instead of crawling; MSAA 1x-8x",
             Mod::SharpShadows => "the riders' shadows drawn into a texture 2x or 4x the game's, their shape and softness the game's, without the stairs",
+            Mod::LogicRate => "the riders' motion sampled at 90-240 Hz instead of the 60 Hz tick: the flight and the ground's probe finer, the rest of the tick the game's",
             Mod::Carve => "the turn grips more straight down the fall line and for small leans: easier to line up with rails",
             Mod::Autosave => "the memory card (--save) written by itself when the career changes, back in the front end, after the results or in free ride",
             Mod::FastLoads => "the fixed waits around loads and the memory card cut or skipped; a loading screen (its tip, its music) only for a load that takes a while",
@@ -259,6 +266,7 @@ impl Mod {
             Mod::CleanEdges => Kind::Presentation,
             Mod::SharpShadows => Kind::Presentation,
             Mod::Carve => Kind::Gameplay,
+            Mod::LogicRate => Kind::Gameplay,
             // When the card file is written: no tick reads the file, and
             // the career in memory is the same with it or without.
             Mod::Autosave => Kind::Presentation,
@@ -302,6 +310,7 @@ impl Mod {
             Mod::CleanEdges => &clean_edges::OPTIONS,
             Mod::SharpShadows => &sharp_shadows::OPTIONS,
             Mod::Carve => &carve::OPTIONS,
+            Mod::LogicRate => &logic_rate::OPTIONS,
             Mod::Autosave => &autosave::OPTIONS,
             Mod::FastLoads => &fast_loads::OPTIONS,
             Mod::Unlocks => &unlocks::OPTIONS,
@@ -403,7 +412,7 @@ impl Pack {
             Pack::Res => &[Member::Mod(Mod::FillWindow), Member::Mod(Mod::UltrawideHud)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
-            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
+            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::LogicRate), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
             Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections), Member::Mod(Mod::SnowSpray)],
             Pack::Remaster => &[Member::Mod(Mod::SmoothRiders)],
@@ -500,6 +509,9 @@ impl ModSet {
         }
         if self.on(Mod::Carve) {
             carve::apply(&mut t, options);
+        }
+        if self.on(Mod::LogicRate) {
+            logic_rate::apply(&mut t, options);
         }
         t
     }
@@ -638,6 +650,31 @@ mod tests {
         let t = ModSet::parse("carve").unwrap().tuning(&o);
         assert_eq!((t.turn_grip_floor, t.turn_lean_bite), (Some(0.3), 0.9));
         // And a carve off with options set is still the game's.
+        assert_eq!(ModSet::default().tuning(&o), d);
+    }
+
+    /// `logic-rate`: off, the game's 60 (the flight's step the game's
+    /// constants, one ground piece a tick); on, only the rate changes, the
+    /// flight's per-step factors rescaled to its step (over a 60th as the
+    /// game's) and the ground's pieces the rate's steps in each tick.
+    #[test]
+    fn logic_rate_rescales_the_steps() {
+        use ssx3_rider::board::FlightStep;
+        let d = Tuning::default();
+        assert_eq!((d.logic_rate, d.flight_step(), d.ground_substeps(7)), (60, FlightStep::GAME, 1));
+        let t = ModSet::parse("logic-rate").unwrap().tuning(&Options::default());
+        assert_eq!(Tuning { logic_rate: 60, ..t.clone() }, d);
+        assert_eq!(t.logic_rate, 120);
+        let (f, g) = (t.flight_step(), FlightStep::GAME);
+        assert!((f.step * 2.0 - g.step).abs() < 1e-7 && (f.rise * 2.0 - g.rise).abs() < 1e-4);
+        // Two steps' drag is one game step's.
+        assert!(((1.0 + f.drag) * (1.0 + f.drag) - (1.0 + g.drag)).abs() < 1e-7);
+        assert_eq!((t.ground_substeps(0), t.ground_substeps(1)), (2, 2));
+        let mut o = Options::default();
+        o.set(Mod::LogicRate, "rate", 90.0).unwrap();
+        let t = ModSet::parse("logic-rate").unwrap().tuning(&o);
+        assert_eq!((0..4).map(|k| t.ground_substeps(k)).collect::<Vec<_>>(), [1, 2, 1, 2]);
+        assert!(o.set(Mod::LogicRate, "rate", 100.0).is_err());
         assert_eq!(ModSet::default().tuning(&o), d);
     }
 }

@@ -60,13 +60,14 @@ pub struct Predictor {
 /// FPU, both rounding toward zero, [`crate::fpu`]): over a flight of a few
 /// seconds rounding to nearest moves the search's segments by centimetres,
 /// enough to miss what the game's meets (Metro City's flight at 4110, a
-/// car's edge 21 cm above the snow; `docs/traces.md`).
-fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning) -> f32 {
+/// car's edge 21 cm above the snow; `docs/traces.md`). Its constants are
+/// `f`'s ([`Tuning::flight_step`]: the game's at 60).
+fn flight_substep(pos: &mut Vec3, vel: &mut Vec3, t: &Tuning, f: &FlightStep) -> f32 {
     use crate::fpu::{add, chop, mul};
-    let step = 0.016_666_668;
+    let step = f.step;
     *pos = Vec3::new(add(pos.x, mul(vel.x, step)), add(pos.y, mul(vel.y, step)), add(pos.z, mul(vel.z, step)));
-    let drag = -0.003_333_333_6;
-    let g = if 0.0 < vel.z { -14.166_667 } else { -31.666_668 };
+    let drag = f.drag;
+    let g = if 0.0 < vel.z { f.rise } else { f.fall };
     *vel = Vec3::new(add(vel.x, mul(vel.x, drag)), add(vel.y, mul(vel.y, drag)), add(vel.z, g));
     let squared = add(add(mul(vel.x, vel.x), mul(vel.y, vel.y)), mul(vel.z, vel.z));
     let speed = chop(f64::from(squared).sqrt());
@@ -95,10 +96,12 @@ impl Predictor {
     pub fn resume(&mut self, pos: Vec3, vel: Vec3, now: f32, time: f32, t: &Tuning) {
         (self.status, self.pos, self.vel, self.now, self.time) = (0, pos, vel, now, now);
         (self.flight_pos, self.flight_vel, self.flight_t, self.flying) = (pos, vel, now, true);
-        while self.time + 0.5 / 60.0 < time {
-            self.time += 1.0 / 60.0;
+        let f = t.flight_step();
+        let step = if f == FlightStep::GAME { 1.0 / 60.0 } else { f.step };
+        while self.time + 0.5 * step < time {
+            self.time += step;
             let z = self.pos.z;
-            flight_substep(&mut self.pos, &mut self.vel, t);
+            flight_substep(&mut self.pos, &mut self.vel, t, &f);
             if z <= self.pos.z {
                 self.apex = self.time;
             }
@@ -125,13 +128,14 @@ impl Predictor {
         use crate::fpu::{add3, dot3, fadd, fdiv, fsub, mul, scale3, sub3, vrsqrt};
         let (start, v_start) = (self.pos, self.vel);
         let dir0 = scale3(v_start, vrsqrt(dot3(v_start, v_start)));
-        let budget = fdiv(270_000.0, t.speed_cap);
+        let fs = t.flight_step();
+        let budget = mul(fdiv(270_000.0, t.speed_cap), fs.stretch);
         let mut steps = 0.0;
         loop {
             let z = self.pos.z;
-            self.time = fadd(self.time, 0.016_666_668);
+            self.time = fadd(self.time, fs.step);
             steps = fadd(steps, 1.0);
-            let speed = flight_substep(&mut self.pos, &mut self.vel, t);
+            let speed = flight_substep(&mut self.pos, &mut self.vel, t, &fs);
             if z <= self.pos.z {
                 self.apex = self.time;
             }
@@ -187,7 +191,7 @@ impl Predictor {
             let normal = hit.outward;
             if dot3(d, normal) < 0.0 {
                 self.point = hit.point;
-                self.time = fsub(self.time, mul(steps, mul(f, 0.016_666_668)));
+                self.time = fsub(self.time, mul(steps, mul(f, fs.step)));
                 self.dir = add3(scale3(v_start, f), scale3(self.vel, fsub(1.0, f)));
                 (self.status, self.normal, self.surface) = if again { (3, Vec3::Z, 0xD) } else { (1, normal, world.tris[hit.tri as usize].surface) };
                 self.flags = if again { 0xFFFF } else { world.patch_flags(hit.tri) };
@@ -218,17 +222,17 @@ impl Predictor {
     /// of the way to it (`vmulx`, `vadd`), else the flight's own.
     fn fly(&mut self, dt: f32, t: &Tuning) -> (Vec3, Vec3) {
         use crate::fpu::{add3, fadd, fsub, mul, scale3};
-        const STEP: f32 = 0.016_666_668;
+        let fs = t.flight_step();
         let mut left = fadd(fsub(self.now, self.flight_t), dt);
-        while STEP <= left {
-            left = fsub(left, STEP);
-            flight_substep(&mut self.flight_pos, &mut self.flight_vel, t);
-            self.flight_t = fadd(self.flight_t, STEP);
+        while fs.step <= left {
+            left = fsub(left, fs.step);
+            flight_substep(&mut self.flight_pos, &mut self.flight_vel, t, &fs);
+            self.flight_t = fadd(self.flight_t, fs.step);
         }
-        if 0.01 < left {
+        if fs.aside < left {
             let (mut p, mut v) = (self.flight_pos, self.flight_vel);
-            flight_substep(&mut p, &mut v, t);
-            let f = mul(left, 59.999_996);
+            flight_substep(&mut p, &mut v, t, &fs);
+            let f = mul(left, fs.per_second);
             let g = fsub(1.0, f);
             (add3(scale3(p, f), scale3(self.flight_pos, g)), add3(scale3(v, f), scale3(self.flight_vel, g)))
         } else {

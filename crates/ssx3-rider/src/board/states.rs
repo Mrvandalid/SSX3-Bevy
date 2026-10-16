@@ -1240,7 +1240,13 @@ impl Board {
             // velocity, then the velocity by the acceleration.
             let after = add3(self.pos, scale3(moved, dt));
             self.ground_mode.drop = fsub(before, dot3(after, self.ground.board_normal));
-            let whole = add3(moved, scale3(acc, dt));
+            // With the `logic-rate` mod the move and the probe in pieces
+            // (all but the last here; the forces, the turn and the states
+            // the tick's), else the game's one ([`Tuning::ground_substeps`]).
+            let pieces = t.ground_substeps(self.ticks);
+            let jump_held = input.jump && !wobbling;
+            let (moved, last) = if pieces > 1 { self.ground_pieces(world, acc, dt, pieces, (jump_held, wobbling), &mut ev) } else { (moved, dt) };
+            let whole = add3(moved, scale3(acc, last));
             // Relative to the ground again from here.
             let v = sub3(whole, g);
 
@@ -1293,28 +1299,10 @@ impl Board {
             self.vel = whole;
             // The move and the ground's probe; the body's walls come in the
             // post-step, after the tick's pose ([`Board::ground_post_step`]).
-            let target = crate::fpu::add3(self.pos, crate::fpu::scale3(moved, dt));
+            let target = crate::fpu::add3(self.pos, crate::fpu::scale3(moved, last));
             if self.grounded {
-                if !self.probe(world, target, v) {
-                    self.grounded = false;
-                    // The ground post-step off the ground: `rider_ollie(−1)`.
-                    self.rider_ollie(-1.0);
-                    if input.jump && self.press == 0 {
-                        // Crouching, the crouch state goes on in the air.
-                        self.states.crouch_air = true;
-                        ev.crouching = true;
-                    } else if wobbling {
-                        // Wobbling, the wobble goes on in the air
-                        // (`state_wobble` in physics mode 1) until its anim
-                        // ends, then the fall.
-                        ev.launched = true;
-                    } else {
-                        // Off the snow mid-press, the air state
-                        // (`press_air`), not the fall.
-                        self.fall.falling = self.press == 0;
-                        self.fall.wait = 2;
-                        ev.launched = true;
-                    }
+                if !self.probe(world, target, v, super::ground::bounce_for(pieces)) {
+                    self.leave_ground(input.jump, wobbling, &mut ev);
                 } else if !std::mem::take(&mut self.ground_mode.held_on) {
                     ev.surface_crash = self.ground.surface == 0x12;
                     ev.reset_ground = self.ground.flags & 2 != 0;
@@ -1477,6 +1465,55 @@ impl Board {
         }
         self.states.jump_held = input.jump;
         ev
+    }
+
+    /// Off the ground at the probe: the ground post-step's
+    /// `rider_ollie(−1)`, and the state the air goes on in (`jump`, the
+    /// jump held, not while wobbling).
+    fn leave_ground(&mut self, jump: bool, wobbling: bool, ev: &mut Events) {
+        self.grounded = false;
+        self.rider_ollie(-1.0);
+        if jump && self.press == 0 {
+            // Crouching, the crouch state goes on in the air.
+            self.states.crouch_air = true;
+            ev.crouching = true;
+        } else if wobbling {
+            // Wobbling, the wobble goes on in the air (`state_wobble` in
+            // physics mode 1) until its anim ends, then the fall.
+            ev.launched = true;
+        } else {
+            // Off the snow mid-press, the air state (`press_air`), not the
+            // fall.
+            self.fall.falling = self.press == 0;
+            self.fall.wait = 2;
+            ev.launched = true;
+        }
+    }
+
+    /// The `logic-rate` mod's pieces of the riding state's move
+    /// ([`Tuning::ground_substeps`]): all but the last of `pieces` equal
+    /// parts of `dt`, each the place by the velocity, the velocity by the
+    /// tick's acceleration `acc` and the ground's probe from there (its
+    /// bounce shared out, [`super::ground::bounce_for`]; its contact's
+    /// alignment and events left to the tick's last probe). Off the ground
+    /// in one, the air's entry there and the rest of `dt` left to fly.
+    /// The velocity and time the last piece moves by.
+    fn ground_pieces(&mut self, world: &CollisionWorld, acc: Vec3, dt: f32, pieces: u32, (jump, wobbling): (bool, bool), ev: &mut Events) -> (Vec3, f32) {
+        use crate::fpu::{add3, mul, scale3, sub3};
+        let h = dt / pieces as f32;
+        let bounce = super::ground::bounce_for(pieces);
+        for k in 1..pieces {
+            let moved = self.vel;
+            let target = add3(self.pos, scale3(moved, h));
+            let whole = add3(moved, scale3(acc, h));
+            self.vel = whole;
+            if !self.probe(world, target, sub3(whole, self.ground.vel), bounce) {
+                self.leave_ground(jump, wobbling, ev);
+                return (self.vel, mul(h, (pieces - k) as f32));
+            }
+            self.ground_mode.held_on = false;
+        }
+        (self.vel, h)
     }
 
     /// The ollie (`state_crouch_input` letting the jump go, or a press's

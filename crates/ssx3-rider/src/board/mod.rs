@@ -88,6 +88,70 @@ pub struct Tuning {
     /// The same-way lean's grip, × the lean (the game's 0.9). Above 0.9 (a
     /// mod's) it is held to 1, as the grip is.
     pub turn_lean_bite: f32,
+    /// The rate the motion is sampled at, steps a second (the game's 60, a
+    /// tick's step): above 60 (the `logic-rate` mod's), the flight and its
+    /// landing search in steps of 1/rate and the riding state's move and
+    /// ground probe split within the tick ([`Tuning::flight_step`],
+    /// [`Tuning::ground_substeps`]); the rest of the tick stays at 60.
+    pub logic_rate: u32,
+}
+
+/// A step of the flight (`air_substep`) at [`Tuning::logic_rate`]: the
+/// game's constants at 60, each per-step factor rescaled to the step
+/// otherwise (a factor k a 60th → k^(60/rate), an amount a 60th × 60/rate).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlightStep {
+    /// Its length (s) and steps a second (its reciprocal as the EE has it).
+    pub step: f32,
+    pub per_second: f32,
+    /// The horizontal velocity's share added a step (the drag, negative).
+    pub drag: f32,
+    /// Gravity a step, rising and falling (cm/s).
+    pub rise: f32,
+    pub fall: f32,
+    /// The least time left (s) the flight steps aside for (the game's 0.01:
+    /// 0.6 of a step).
+    pub aside: f32,
+    /// The search's stretch: its steps × this (the game's 1).
+    pub stretch: f32,
+}
+
+impl FlightStep {
+    /// The game's (`air_substep`, `0x1139A0`; `0x113804`–`0x1138FC`).
+    pub const GAME: FlightStep = FlightStep { step: 0.016_666_668, per_second: 59.999_996, drag: -0.003_333_333_6, rise: -14.166_667, fall: -31.666_668, aside: 0.01, stretch: 1.0 };
+}
+
+impl Tuning {
+    /// The flight's step at [`Tuning::logic_rate`]: [`FlightStep::GAME`] at 60.
+    pub fn flight_step(&self) -> FlightStep {
+        if self.logic_rate <= 60 {
+            return FlightStep::GAME;
+        }
+        let g = FlightStep::GAME;
+        let rate = f64::from(self.logic_rate);
+        let k = 60.0 / rate;
+        let step = (1.0 / rate) as f32;
+        FlightStep {
+            step,
+            per_second: rate as f32,
+            drag: ((1.0 + f64::from(g.drag)).powf(k) - 1.0) as f32,
+            rise: (f64::from(g.rise) * k) as f32,
+            fall: (f64::from(g.fall) * k) as f32,
+            aside: (f64::from(g.aside) * k) as f32,
+            stretch: (1.0 / k) as f32,
+        }
+    }
+
+    /// How many pieces the riding state's move and ground probe take in the
+    /// board's `tick`th step: the steps of [`Tuning::logic_rate`] ending in
+    /// it (1 at the game's 60; at 90, 1 and 2 by turns).
+    pub fn ground_substeps(&self, tick: i32) -> u32 {
+        if self.logic_rate <= 60 {
+            return 1;
+        }
+        let (r, t) = (i64::from(self.logic_rate), i64::from(tick.max(0)));
+        ((t + 1) * r / 60 - t * r / 60).max(1) as u32
+    }
 }
 
 impl Default for Tuning {
@@ -109,6 +173,7 @@ impl Default for Tuning {
             // The turn's grip as the code has it.
             turn_grip_floor: None,
             turn_lean_bite: 0.9,
+            logic_rate: 60,
             // Rails: guesses.
         }
     }

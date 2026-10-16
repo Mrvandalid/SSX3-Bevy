@@ -103,7 +103,9 @@ impl Board {
     /// is from the surface record the step started with (`+0x438` as it
     /// was, `0x13D8F4`), not the probe's: riding from powder (30 cm) on to
     /// snow (2.7 cm), the board stays on for that step.
-    pub(super) fn probe(&mut self, world: &CollisionWorld, target: Vec3, rel: Vec3) -> bool {
+    /// The bounce's share and cap are `bounce` (the game's [`BOUNCE`]; a
+    /// piece of a tick's, [`bounce_for`]).
+    pub(super) fn probe(&mut self, world: &CollisionWorld, target: Vec3, rel: Vec3, bounce: (f32, f32)) -> bool {
         self.ground.prev_normal = self.normal;
         let leave = surface::surface(self.ground.surface).leave_height;
         let n = self.normal;
@@ -130,7 +132,7 @@ impl Board {
         }) else {
             (self.normal, self.ground.surface, self.ground.patch, self.ground.vel) = (Vec3::Z, 0, None, Vec3::ZERO);
             self.set_ground_side();
-            self.ground_bounce(rel);
+            self.ground_bounce(rel, bounce);
             return false;
         };
         self.ground.patch = world.patch_hit(&hit, from, seg).map(|(id, u, v, _)| (id, u, v));
@@ -154,7 +156,7 @@ impl Board {
         if flags != 0xFFFF {
             self.ground.flags = flags;
         }
-        self.ground_bounce(rel);
+        self.ground_bounce(rel, bounce);
         // Higher than P[4] with `+0x308` 0 (the button code's), the
         // board stays on and the step ends there (`0x13ED4C`: only no
         // contact leaves then).
@@ -171,7 +173,7 @@ impl Board {
     /// normal (the change's Z at least −40 cm/s) and is put back to its
     /// speed; the velocity is that on the new ground's (`+0x3D0`, as the
     /// probe left it).
-    pub(super) fn ground_bounce(&mut self, rel: Vec3) {
+    pub(super) fn ground_bounce(&mut self, rel: Vec3, (share, cap): (f32, f32)) {
         if surface::is_powder(self.ground.surface) || self.ground.surface == 13 {
             return;
         }
@@ -180,9 +182,9 @@ impl Board {
         let n = self.normal;
         let into = dot3(rel, n);
         let speed = vlen(rel);
-        let mut lost = scale3(n, mul(into, -0.4));
-        if lost.z < -40.0 {
-            lost.z = -40.0;
+        let mut lost = scale3(n, mul(into, share));
+        if lost.z < cap {
+            lost.z = cap;
         }
         let mut rel = add3(rel, lost);
         let len = vlen(rel);
@@ -332,4 +334,21 @@ impl Board {
             self.vel *= self.boosts.cap / speed;
         }
     }
+}
+
+/// The bounce after the probe (`0x13EC18`): the share of the velocity into
+/// the new normal added (−0.4) and the least Z of that change (−40 cm/s).
+pub(super) const BOUNCE: (f32, f32) = (-0.4, -40.0);
+
+/// The bounce for a piece of a tick (the `logic-rate` mod's,
+/// [`Tuning::ground_substeps`]): what stays of the speed into the ground
+/// over `pieces` probes as over the game's one, 0.6^(1/pieces) a probe, and
+/// the cap shared out between them. [`BOUNCE`] for 1.
+pub(super) fn bounce_for(pieces: u32) -> (f32, f32) {
+    if pieces <= 1 {
+        return BOUNCE;
+    }
+    let p = f64::from(pieces);
+    let kept = (1.0 + f64::from(BOUNCE.0)).powf(1.0 / p);
+    ((kept - 1.0) as f32, (f64::from(BOUNCE.1) / p) as f32)
 }
