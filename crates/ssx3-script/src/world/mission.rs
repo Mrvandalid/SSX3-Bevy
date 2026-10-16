@@ -237,6 +237,17 @@ impl Missions {
         self.lists.push(List::Idle);
     }
 
+    /// `wscript_lists_clear` (`0x308C60`): the running, next-tick and idle
+    /// lists emptied, every mission destroyed (`0x30AEE0`; no script of
+    /// theirs runs, what they showed stays as it is). The manager's other
+    /// state (the challenge under way, the queue, the result) is kept.
+    pub fn clear(&mut self) {
+        self.list.clear();
+        self.lists.clear();
+        self.running.clear();
+        self.current = None;
+    }
+
     /// `wscript_location_drop` (`0x308C98`) on the missions: every one of
     /// the location's, on any list, destroyed (`0x30AE10`); the current
     /// process kept when it is another location's.

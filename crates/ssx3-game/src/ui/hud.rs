@@ -395,6 +395,20 @@ fn read_ui(
 /// its character and override (`char_first_name`: an override seat,
 /// `brodi@zoe`, its own); a trick event the port runs, its kind and type,
 /// the heat and every slot's name (the riders with a drawn score too).
+/// The mode bytes the scripts' mode tests read (`0x535610`–`0x535612`:
+/// NewRace's kind, mode and type), live as the game's: in World Circuit
+/// the set-up's as `section_enter_event`, the transport and the map commit
+/// them, so a race entered from free ride reads a race's from then on
+/// (`Scripts::set_modes`). Outside World Circuit the race's snapshot
+/// (0, 1, 0, `crate::world`) stays.
+fn sync_script_modes(info: &ssx3_hud::overlay::RaceInfo, scripts: Option<&mut crate::world::WorldScripts>) {
+    let Some(s) = scripts else { return };
+    if info.mode != 0 || s.scripts.modes().is_none_or(|m| m[1] != 0) {
+        return;
+    }
+    s.scripts.set_modes([i32::from(info.kind), 0, i32::from(info.event_type)]);
+}
+
 fn seated_info(info: &mut ssx3_hud::overlay::RaceInfo, ride: &crate::ride::Ride) {
     info.names = ride.race.racers.iter().enumerate().map(|(k, r)| ssx3_hud::overlay::first_name(&info.characters, r.board.character, ride.names.get(k).map_or(0, |n| crate::rider::override_of(n)))).collect();
     if let Some(t) = &ride.trick {
@@ -810,6 +824,7 @@ pub fn tick(
         }
     }
     hud.flow.events = later;
+    sync_script_modes(&hud.flow.overlays.info, scripts.as_deref_mut());
     {
         let ctx = ui::Ctx { lui: &hud.assets.textures, strings: &hud.strings, fonts: [&hud.assets.fefont, &hud.assets.hudfont] };
         // The state step calls on the script engine's cinematics.
@@ -924,6 +939,24 @@ pub fn tick(
             let mission_mode = info.kind == ssx3_race::event::kind::FREE_RIDE && players == 1;
             let words = if mission_mode { career.big_challenge_words(&player_name, you) } else { Vec::new() };
             let progress = ssx3_script::world::mission::Progress { words, table: hud.missions.clone(), changed: false };
+            s.scripts.start_missions(progress, mission_mode);
+        }
+        // State 1's leave (`gamestate_setup_leave`, `0x234628`) likewise,
+        // whatever the kind: every mission destroyed (`wscript_lists_clear`
+        // `0x308C60`), then `challenges_start`. So an event entered from
+        // free ride (`section_enter_event`, state 1 with parameter 1) has
+        // no missions and every challenge's objects put away (their start
+        // beams, gates and flags), as the event loaded directly; a
+        // transport back into free ride has them made again.
+        sync_script_modes(&hud.flow.overlays.info, scripts.as_deref_mut());
+        if state == 1 && hud.flow.state != 1
+            && let Some(s) = scripts.as_deref_mut()
+        {
+            let info = &hud.flow.overlays.info;
+            let mission_mode = info.kind == ssx3_race::event::kind::FREE_RIDE && players == 1;
+            let words = if mission_mode { career.big_challenge_words(&player_name, you) } else { Vec::new() };
+            let progress = ssx3_script::world::mission::Progress { words, table: hud.missions.clone(), changed: false };
+            s.scripts.clear_missions();
             s.scripts.start_missions(progress, mission_mode);
         }
         if state == 10 && hud.flow.state != 10 && hud.flow.overlays.info.mode == 0 {

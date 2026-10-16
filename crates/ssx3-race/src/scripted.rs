@@ -365,6 +365,36 @@ impl Scripts {
         }
     }
 
+    /// `wscript_lists_clear` (`0x308C60`, state 1's leave before
+    /// `challenges_start`): every mission destroyed.
+    pub fn clear_missions(&mut self) {
+        if let Some(ms) = self.missions.as_mut() {
+            ms.clear();
+        }
+    }
+
+    /// The game mode bytes changed (`0x535610`–`0x535612`: NewRace's kind,
+    /// mode and type, which `section_enter_event`, the transport and the
+    /// map's choices commit): the scripts' mode tests read them live, so
+    /// every location's runtime reads the new ones from now on, and so do
+    /// the starts to come ([`Scripts::reset`], a location's table made).
+    pub fn set_modes(&mut self, modes: [i32; 3]) {
+        if self.origins.first().is_some_and(|o| o.modes() == modes) && self.runtimes.values().all(|rt| rt.modes == modes) {
+            return;
+        }
+        for o in std::sync::Arc::make_mut(&mut self.origins) {
+            o.set_modes(modes);
+        }
+        for rt in self.runtimes.values_mut() {
+            rt.modes = modes;
+        }
+    }
+
+    /// The mode bytes the scripts read now.
+    pub fn modes(&self) -> Option<[i32; 3]> {
+        self.origins.first().map(|o| o.modes())
+    }
+
     /// `challenges_start` (`0x308988`; state 10's leave, the race's
     /// start): in free ride with one player, every location's challenge
     /// records made missions (idle), with the back end's mission words;
@@ -381,6 +411,10 @@ impl Scripts {
                 }
             }
             self.missions = Some(ms);
+        } else if let Some(ms) = self.missions.as_mut() {
+            // The mode tests of the missions' queries read the mode bytes
+            // live: out of free ride now.
+            ms.mission_mode = false;
         }
         self.put_away_challenges();
     }

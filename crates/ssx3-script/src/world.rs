@@ -1370,6 +1370,16 @@ impl Origin {
         self.location
     }
 
+    /// The mode bytes its runtimes start with ([`Runtime::modes`]).
+    pub fn modes(&self) -> [i32; 3] {
+        self.modes
+    }
+
+    /// The mode bytes changed: the runtimes made from now on read these.
+    pub fn set_modes(&mut self, modes: [i32; 3]) {
+        self.modes = modes;
+    }
+
     /// The runtime made and started, its start scripts drawing from `rand`.
     pub fn start(&self, rand: &mut crate::rand::Rand) -> Runtime {
         self.start_from(rand, &mut 0)

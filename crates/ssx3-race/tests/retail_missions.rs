@@ -79,6 +79,44 @@ fn a_challenge_runs_its_stages_to_its_end() {
     assert!(out.contains(&MissionOutput::Completed { rider: 0, money: 0 }), "{out:?}");
 }
 
+/// An event entered from free ride (`section_enter_event`, state 1 and its
+/// leave, `0x234628`): the mode bytes become the event's and every mission
+/// is destroyed (`wscript_lists_clear`) before `challenges_start`, which
+/// outside free ride makes none and puts every challenge's objects away:
+/// the Big Challenges' green markers are drawn as in the event loaded
+/// directly.
+#[test]
+fn an_event_entered_from_free_ride_puts_the_challenges_away() {
+    let dir = root().join("extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam");
+    let (Ok(ssb), Ok(exe)) = (std::fs::read(dir.with_extension("ssb")), std::fs::read(root().join("extracted/SLES_516.97"))) else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let exe = ssx3_formats::elf::Image::parse(&exe).unwrap();
+    let table = ChallengeInfo::table(exe.read(0x43EA10, 88 * 36).unwrap());
+    let w = World::load(&ssb, |l| l == 8).unwrap();
+    let progress = || Progress { words: vec![0x11; 88], table: table.clone(), changed: false };
+    // The markers: mdl_EHP3_bigchal_green_ext_01 and _int_01.
+    let markers = |s: &Scripts| {
+        let rt = &s.runtimes[&8];
+        (0..20_000u32).filter(|&id| matches!(rt.instance_model(id), Some((8, 66 | 468)))).map(|id| rt.drawn(id)).collect::<Vec<_>>()
+    };
+    let mut scripts = Scripts::new_in(&w, |l| l == 8, [4, 0, 12]);
+    scripts.start_missions(progress(), true);
+    let free = markers(&scripts);    assert_eq!(free.len(), 12);
+    // Snow Jam's race entered: kind 0, World Circuit, type 0.
+    scripts.set_modes([0, 0, 0]);
+    scripts.clear_missions();
+    scripts.start_missions(progress(), false);
+    assert!(scripts.missions.as_ref().is_some_and(|ms| ms.list.is_empty() && !ms.mission_mode));
+    let entered = markers(&scripts);
+    // The race loaded directly.
+    let mut direct = Scripts::new_in(&w, |l| l == 8, [0, 0, 0]);
+    direct.start_missions(progress(), false);
+    assert!(free.iter().all(|&d| d) && entered.iter().all(|&d| !d), "free ride {free:?}, entered {entered:?}");
+    assert_eq!(entered, markers(&direct));
+}
+
 /// The challenge records' music kinds (`+0x22`, `big_challenge_music`):
 /// each 0–4.
 #[test]
