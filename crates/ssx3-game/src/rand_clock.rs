@@ -23,6 +23,13 @@ impl Default for RandClock {
 }
 
 impl RandClock {
+    /// The generator for this run: from the clock, but for a
+    /// `--screenshot` run, whose picture must not depend on when it ran:
+    /// there the clock reads midnight, 1 January 2000.
+    pub fn for_run(args: &crate::Args) -> Self {
+        if args.screenshot.is_some() { RandClock(Rand::seeded(clock_seed(0, 0, 0, 1, 1, 0))) } else { RandClock::default() }
+    }
+
     pub fn draw(&mut self) -> u32 {
         self.0.draw()
     }

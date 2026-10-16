@@ -385,6 +385,8 @@ fn main() -> AppExit {
         return AppExit::Success;
     }
     let title = title(&args);
+    let clock = rand_clock::RandClock::for_run(&args);
+    let screenshot = args.screenshot.is_some();
     let mut app = App::new();
     app
         .add_plugins(
@@ -410,7 +412,7 @@ fn main() -> AppExit {
         })
         .insert_resource(settings)
         .add_plugins(display::DisplayPlugin)
-        .init_resource::<rand_clock::RandClock>()
+        .insert_resource(clock)
         .add_plugins((mode::ModePlugin, ui::frontend::FrontendPlugin, ui::loadscreen::LoadScreenPlugin, ui::movie::MoviePlugin, render::screen::ScreenPlugin, render::present::PresentPlugin))
         .add_plugins((render::gs::GsPlugin, render::mesh_changes::MeshChangesPlugin, world::WorldPlugin, ui::flycam::FlyCamPlugin, ride::RidePlugin, ui::hud::HudPlugin, ui::anim_viewer::AnimViewerPlugin, audio::SoundPlugin, audio::race_music::RaceMusicPlugin, audio::speech::SpeechPlugin, trace_view::TraceViewPlugin, audio::world_sound::WorldSoundPlugin, world::stream::StreamPlugin, save::SavePlugin, fx::wipe::WipePlugin))
         .add_plugins((render::sky::SkyPlugin, render::fog::FogPlugin, render::glow::GlowPlugin, render::tint::TintPlugin, fx::lightning::LightningPlugin, fx::trail::TrailPlugin, fx::sparkle::SparklePlugin, fx::snow::SnowPlugin, fx::spray::SprayPlugin, fx::sparks::SparksPlugin, fx::punch::PunchPlugin, fx::ribbon::RibbonPlugin, render::rider_light::RiderLightPlugin, render::shadow::ShadowPlugin, render::lens::LensPlugin))
@@ -420,6 +422,13 @@ fn main() -> AppExit {
         .add_plugins((ui::overlay::OverlayPlugin, ui::debug::DebugPlugin, render::encoding::EncodingPlugin, mods::hd::HdPlugin, mods::soft_seams::SoftSeamsPlugin, smooth::SmoothPlugin))
         .add_plugins((render::dynamic::DynamicPlugin::<render::gs::ModelMaterial>::default(), render::dynamic::DynamicPlugin::<render::gs::RiderMaterial>::default(), render::pass_buffers::PassBuffersPlugin));
 
+    // A `--screenshot` run's frames are each one tick (1/60 s) of time,
+    // whatever the machine's frame times, as the front end's and the
+    // loading screen's ticks are: its picture of frame N is the same on
+    // every run (`tools/repro-check.sh`).
+    if screenshot {
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    }
     // With `SSX3_FPS` set, the frame time logged each second.
     if std::env::var_os("SSX3_FPS").is_some() {
         app.add_plugins((bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(), bevy::diagnostic::LogDiagnosticsPlugin::default())).add_systems(Last, log_worst_frame);
