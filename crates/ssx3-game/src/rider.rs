@@ -65,12 +65,13 @@ pub struct RiderLevel {
 /// the head, 6 the eyes, 8 the hands, 9 the right hand's dummy, 11 the PDA)
 /// and show the in-game head and hands (4, 7); a cinematic's actor
 /// (`rider_reset_for_run` `0x123640`, `docs/code/nis.md`) shows 5, 6, 8 and
-/// 9 and hides 4 and 7 while it acts.
-pub fn slot_shown(slot: i16, acting: bool) -> bool {
+/// 9 and hides 4 and 7 while it acts; the PDA (11, highest level only)
+/// as its clips' markers leave it (`pda`, `crate::nis::Acting::pda`).
+pub fn slot_shown(slot: i16, acting: bool, pda: bool) -> bool {
     match slot {
         5 | 6 | 8 | 9 => acting,
         4 | 7 => !acting,
-        11 => false,
+        11 => pda,
         _ => true,
     }
 }
@@ -581,7 +582,7 @@ pub fn spawn_model(
             // A blended part twice: its failing pixels drawn after it.
             // Only the highest level shows until a race draws the rider
             // (`crate::render::in_view`).
-            let shown = if level == 0 && slot_shown(model.file_id, false) { Visibility::Inherited } else { Visibility::Hidden };
+            let shown = if level == 0 && slot_shown(model.file_id, false, false) { Visibility::Inherited } else { Visibility::Hidden };
             let level = RiderLevel { level, root, slot: model.file_id };
             if let Some(failing) = failing {
                 let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone(), sort, level, shown)).id();
@@ -1517,9 +1518,15 @@ impl Outfit {
 /// right hand's dummy and hides their slots ([`slot_shown`]) but in a
 /// cinematic, and where its in-game head comes from in a character's own
 /// outfit isn't found (no worn item of a new career names `HeadA_H`): the
-/// port loads the in-game file beside each cutscene part too. The PDA (a
-/// board item, slot 11, which nothing shows) isn't drawn. The board's parts
+/// port loads the in-game file beside each cutscene part too. The PDA
+/// (item 4, `board_PDA_NIS`, slot 11) is worn by every base character in a
+/// race (`bolt_game_setup`, [`PDA_ITEM`]) and shown as a cinematic's clips
+/// say ([`slot_shown`]). The board's parts
 /// are the worn board items' (spawned on their own, [`board`]).
+/// The PDA's outfit item (id 4 of every character, `board_PDA_NIS.mpf`),
+/// which `bolt_game_setup` (`0x14D068`) puts on in every record.
+const PDA_ITEM: i16 = 4;
+
 fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit, String), String> {
     let data = std::fs::read(char_dir.join("BOLTPS2.DAT")).map_err(|e| format!("BOLTPS2.DAT: {e}"))?;
     let b = bolt::parse(&data).map_err(|e| e.to_string())?;
@@ -1530,10 +1537,16 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
         let textures = items.iter().filter(|i| !i.texture_path.is_empty()).map(|i| i.texture_path.clone()).collect();
         (items, textures)
     } else {
-        let worn: Vec<i16> = match worn {
+        let mut worn: Vec<i16> = match worn {
             Some(w) => w.to_vec(),
             None => ssx3_save::new_career_outfit(&b, character).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect(),
         };
+        // `bolt_game_setup` (`0x14D068`, as the race's module loads): the
+        // item with id 4, the PDA, worn by every character of the three
+        // banks.
+        if !worn.contains(&PDA_ITEM) {
+            worn.push(PDA_ITEM);
+        }
         let items: Vec<&bolt::Item> = b.items_of(character).filter(|i| worn.contains(&i.id)).collect();
         let textures = items.iter().filter_map(|i| b.texture_name(i, |id| worn.contains(&id))).collect();
         (items, textures)
@@ -1542,15 +1555,17 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
     let mut board: Vec<String> = Vec::new();
     for item in &items {
         let Some(file) = item.part_file().map(str::to_ascii_lowercase) else { continue };
-        if file.starts_with("board_") {
-            if !file.contains("_nis") && !board.contains(&file) {
+        // The PDA (`board_PDA_NIS.mpf`, file 11) is a part of the
+        // rider's model, held in the right hand.
+        if file.starts_with("board_") && !file.contains("_nis") {
+            if !board.contains(&file) {
                 board.push(file);
             }
             continue;
         }
         // A cutscene head or hands: the in-game file beside it first.
         let in_game = file.replace("_nis.mpf", ".mpf");
-        if in_game != file && !file.contains("_eyes") && !file.contains("_dummy") && !parts.contains(&in_game) {
+        if in_game != file && !file.starts_with("board_") && !file.contains("_eyes") && !file.contains("_dummy") && !parts.contains(&in_game) {
             parts.push(in_game);
         }
         if !parts.contains(&file) {

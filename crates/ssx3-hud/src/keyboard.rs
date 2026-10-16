@@ -91,7 +91,7 @@ pub struct Keyboard {
     last_key: usize,
     /// `+0x43C`: 0 `regular`, 1 `compact`, 2 `expanded`.
     pub layout: u32,
-    /// `+0x3E8`, `+0x3F4`: `EnterValue`'s place (with `Name bar`'s) and box;
+    /// `+0x3E8`, `+0x3F4`: `EnterValue`'s place and box;
     /// `+0x400`, `+0x40C`: `CharacterCursor`'s box and place.
     enter_pos: [f32; 3],
     enter_size: [f32; 2],
@@ -330,7 +330,7 @@ impl Keyboard {
     /// shift off; the window and cursor at the start; the labels;
     /// the layout's back shown (`back_com`, `back_exp`, `back_reg`) and its
     /// thread played alongside; `EnterValue`'s and `CharacterCursor`'s
-    /// boxes and places kept (`EnterValue`'s with `Name bar`'s added); the
+    /// boxes and places kept; the
     /// window's arrows hidden; the text given again; `StaticValue` empty;
     /// the cursor placed. Done at once.
     pub fn transition_in(&mut self, ctx: &Ctx, screen: &mut Screen, usb_caps: bool) {
@@ -369,12 +369,6 @@ impl Keyboard {
         if let Some(k) = screen.find_name("EnterValue") {
             self.enter_size = screen.size_of(k, [0.0; 2]);
             self.enter_pos = screen.elements[k].pos;
-        }
-        if let Some(k) = screen.find_name("Name bar") {
-            let p = screen.elements[k].pos;
-            for (e, p) in self.enter_pos.iter_mut().zip(p) {
-                *e += p;
-            }
         }
         for n in ["ExtendCursorLeft", "ExtendCursorRight"] {
             if let Some(k) = screen.find_name(n) {
@@ -467,11 +461,17 @@ impl Keyboard {
         self.place_cursor(ctx, screen);
     }
 
-    /// `0x1CCC78`: `CharacterCursor` as wide as the character under it
-    /// (its own box on none), placed after the window's text up to the
-    /// cursor.
+    /// `fe_keyboard_place_cursor` (`0x1CCC78`): `EnterValue`'s box and
+    /// place read again (`+0x3F4`, `+0x3E8`: as its threads have moved it,
+    /// the compact layout's 29 lower); `CharacterCursor` as wide as the
+    /// character under it (its own box on none), placed after the window's
+    /// text up to the cursor, its y `EnterValue`'s plus its box's height,
+    /// less its own height and 2 (`+0x410`).
     pub fn place_cursor(&mut self, ctx: &Ctx, screen: &mut Screen) {
         let (Some(k), Some(c)) = (screen.find_name("EnterValue"), screen.find_name("CharacterCursor")) else { return };
+        self.enter_size = screen.size_of(k, [0.0; 2]);
+        self.enter_pos = screen.elements[k].pos;
+        self.cursor_pos[1] = self.enter_pos[1] + self.enter_size[1] - self.cursor_size[1] - 2.0;
         let mut size = self.cursor_size;
         if let Some(&ch) = self.text.get(self.cursor) {
             size[0] = Self::width(ctx, screen, k, &[ch], ch == b' ');

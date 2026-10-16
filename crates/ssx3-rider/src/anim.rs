@@ -1252,21 +1252,32 @@ pub fn passed_sounds(bank: &afl::Bank, clip: usize, from: Option<f32>, to: f32, 
     if markers.iter().all(|m| m.sound().is_none()) {
         return Vec::new();
     }
+    passed_markers(bank, clip, from, to, looping, rate, length).into_iter().filter_map(|k| markers[k].sound()).collect()
+}
+
+/// The bits of `clip`'s markers an instance passed going from `from` to
+/// `to`, as [`passed_sounds`] counts them: `anim_start_clip` (`0x311C28`)
+/// gives the clip's i-th marker bit i, and `anim_markers_between`
+/// (`0x313590`) sets the bits passed in the instance's `+0xB0` and, new
+/// there, `+0xB8`.
+pub fn passed_markers(bank: &afl::Bank, clip: usize, from: Option<f32>, to: f32, looping: bool, rate: f32, length: f32) -> Vec<usize> {
+    let markers = bank.markers(clip);
     let between = |a: f32, b: f32, t: f32| if a < b { a < t && t <= b } else { b <= t && t < a };
     let start = from.is_none();
     let t0 = from.unwrap_or(0.0);
     let wrapped = looping && !start && if rate >= 0.0 { to < t0 } else { to > t0 };
     markers
         .iter()
-        .filter_map(|m| {
+        .enumerate()
+        .filter(|(_, m)| {
             let t = marker_time(m.frame);
-            let hit = if wrapped {
+            if wrapped {
                 if rate >= 0.0 { between(t0, length, t) || between(0.0, to, t) } else { between(t0, 0.0, t) || between(length, to, t) }
             } else {
                 (start && t == t0) || between(t0, to, t)
-            };
-            hit.then(|| m.sound()).flatten()
+            }
         })
+        .map(|(k, _)| k)
         .collect()
 }
 

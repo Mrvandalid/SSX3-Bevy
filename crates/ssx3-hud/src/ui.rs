@@ -1810,14 +1810,18 @@ pub(crate) fn glyphs(font: &Metrics, id: FontId, text: &[u16], at: [f32; 2], sca
 /// place plus the offset, untextured, at its layer: indexed, as triangles in
 /// their colours (`0x379710`: R, G, B as given, A halved against the GS's
 /// 0x80); else as a strip of its points.
+/// One of the GS's pixels in the UI's 640 × 480 space (its frame 512 ×
+/// 448): a line's thickness.
+const LINE_PIXEL: [f32; 2] = [640.0 / 512.0, 480.0 / 448.0];
+
 fn draw_vector(e: &Element, v: &Vector, at: [f32; 2], out: &mut Output) {
     if v.points.is_empty() {
         return;
     }
     let pos = |i: usize| [v.points[i][0] * e.scale[0] + e.pos[0] + at[0], v.points[i][1] * e.scale[1] + e.pos[1] + at[1]];
     // Indexed (`0x379710`): R, G, B as given, A halved (the GS's 0x80 is
-    // 1); a strip (`0x381610`, `0x384B20`): all four halved, so its colour
-    // shows at half.
+    // 1); a strip (`gfx_draw_line_strip` `0x381610`, `0x384B20`): all four
+    // halved, so its colour shows at half.
     let colour = |i: usize| {
         let c = v.colours[i];
         let rgb = if v.indexed { 1.0 } else { 0.5 };
@@ -1827,7 +1831,19 @@ fn draw_vector(e: &Element, v: &Vector, at: [f32; 2], out: &mut Output) {
     let verts: Vec<Vertex> = if v.indexed {
         v.indices.iter().filter(|&&i| usize::from(i) < v.points.len()).map(|&i| vert(usize::from(i))).collect()
     } else {
-        (2..v.points.len()).flat_map(|i| [vert(i - 2), vert(i - 1), vert(i)]).collect()
+        // A Gouraud line strip (PRIM 0x4A), not triangles: each segment a
+        // line one of the GS's pixels thick (the 640 × 480 space over its
+        // 512 × 448 frame), across its minor axis.
+        (1..v.points.len())
+            .flat_map(|i| {
+                let (a, b) = (vert(i - 1), vert(i));
+                let (dx, dy) = (b.pos[0] - a.pos[0], b.pos[1] - a.pos[1]);
+                let off = if dx.abs() >= dy.abs() { [0.0, LINE_PIXEL[1]] } else { [LINE_PIXEL[0], 0.0] };
+                let shift = |p: &Vertex| Vertex { pos: [p.pos[0] + off[0], p.pos[1] + off[1]], ..*p };
+                let (a2, b2) = (shift(&a), shift(&b));
+                [a, b, b2, a, b2, a2]
+            })
+            .collect()
     };
     out.items.push(Item::Prim(Prim { source: Source::Solid, verts, layer: e.layer() }));
 }

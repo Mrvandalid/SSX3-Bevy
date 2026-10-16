@@ -111,6 +111,13 @@ pub struct Acting {
     /// The puff its probe asked for this tick (`rider_spray_puff`), which
     /// the spray takes before its step (`crate::fx::spray`).
     pub puff: Option<ssx3_rider::board::PuffAsk>,
+    /// The PDA's slot (11, `board_PDA_NIS`) shown at the highest level of
+    /// detail: `rider_actor_step` (`0x124788`, after the pose) shows it
+    /// when its clip's marker 0 was passed this step (`model_part_show(…,
+    /// 0xB, 0)`), else hides it on marker 1; begun hidden (`rider_setup`'s
+    /// state 6) and hidden again when the actor's object ends
+    /// (`rider_object_restart`).
+    pub pda: bool,
 }
 
 /// A motion an actor's controller plays: anim 5 (riding, the lean blend
@@ -214,6 +221,30 @@ fn bank_clip(bank: &afl::Bank, value: u32) -> Option<usize> {
 
 use ssx3_formats::rider::afl;
 
+/// The PDA's slot after an actor's step (`now` its layer-2 play, `was` the
+/// step before's when the same instance went on), as `rider_actor_step`
+/// (`0x124788`) leaves it: the markers its instance passed this step
+/// (`+0xB0` and `+0xB8`, `0x1446A0`, `0x1446B8`): marker 0 shows the slot,
+/// else marker 1 hides it. A clip just begun passes the markers at its
+/// start time (`+0xC4`, as `anim_play_key` puts it there); one going on,
+/// those between its times (looping, `anim_markers_between`).
+fn pda_after(bank: &afl::Bank, now: Play, was: Option<Play>, shown: bool) -> bool {
+    let Play::Clip { clip, time, rate } = now else { return shown };
+    let length = ssx3_rider::anim::clip_length(bank, clip);
+    let wrap = |t: f32| if length > 0.0 { t.rem_euclid(length) } else { t };
+    let passed: Vec<usize> = match was {
+        Some(Play::Clip { clip: c, time: from, .. }) if c == clip => ssx3_rider::anim::passed_markers(bank, clip, Some(wrap(from)), wrap(time), true, rate, length),
+        _ => bank.markers(clip).iter().enumerate().filter(|(_, m)| ssx3_rider::anim::marker_time(m.frame) == wrap(time)).map(|(k, _)| k).collect(),
+    };
+    if passed.contains(&0) {
+        true
+    } else if passed.contains(&1) {
+        false
+    } else {
+        shown
+    }
+}
+
 /// The racer an actor binds (`rider_actor_binds`, `0x280180`): the rider
 /// cast in its role (`0x279C40`, `ssx3_race::nis::cast_racer`: 3–4 the
 /// players, 5–9 the AI riders then the actors, 10–14 the actors then the
@@ -247,11 +278,17 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_race
         if fresh {
             let (frame, angles) = ssx3_race::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, a.own, places);
             // The begin's controller reset and anim 5 (`rider_reset_for_run`).
-            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), from: None, key: None, flags: a.ext.flags, interface: None, puff: None });
+            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), from: None, key: None, flags: a.ext.flags, interface: None, puff: None, pda: false });
         }
         let bank = cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
         let Some(x) = cine.acting[k].as_mut() else { continue };
+        let (was, key) = (x.play, x.key);
         x.anim_step(a.clip.as_ref().map(|c| (c, bank.as_ref().and_then(|b| bank_clip(b, c.value)))));
+        if let Some(bank) = &bank {
+            // The same instance went on unless a clip began this step.
+            let went_on = (x.key == key).then_some(was);
+            x.pda = pda_after(bank, x.play, went_on, x.pda);
+        }
         x.place(&a.values);
     }
     for (k, b) in bound.iter().enumerate() {
@@ -872,7 +909,7 @@ mod tests {
     use super::*;
 
     fn acting() -> Acting {
-        Acting { script: 0, object: 0, frame: ssx3_race::nis::Frame::IDENTITY, angles: [0.0; 3], pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), from: None, key: None, flags: [0; 4], interface: None, puff: None }
+        Acting { script: 0, object: 0, frame: ssx3_race::nis::Frame::IDENTITY, angles: [0.0; 3], pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), from: None, key: None, flags: [0; 4], interface: None, puff: None, pda: false }
     }
 
     fn key(start: u16, time: f32, rate: f32, word: u32) -> ssx3_race::nis::ActorClip {

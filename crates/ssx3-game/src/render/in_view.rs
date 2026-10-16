@@ -470,8 +470,8 @@ fn decide(
         let Ok((index, _)) = riders.get(part.root) else { continue };
         let lod = in_view.2.get(index.0).copied().unwrap_or(0);
         let at_level = part.level == lod || (split.on && split.lods.iter().any(|l| l.get(index.0) == Some(&part.level)));
-        let acting = ride.cine.acting.get(index.0).is_some_and(Option::is_some);
-        visibility.set_if_neq(if at_level && crate::rider::slot_shown(part.slot, acting) { Visibility::Inherited } else { Visibility::Hidden });
+        let acting = ride.cine.acting.get(index.0).and_then(Option::as_ref);
+        visibility.set_if_neq(if at_level && crate::rider::slot_shown(part.slot, acting.is_some(), acting.is_some_and(|a| a.pda)) { Visibility::Inherited } else { Visibility::Hidden });
     }
     // The board, a part of the game's model, at the same level.
     for (parent, level, mut visibility) in &mut board_levels {

@@ -16,7 +16,10 @@
 //! menus the D-pad or the arrows move, Cross or Start choose (Enter, Space,
 //! Escape), Triangle goes back (Backspace). For a look without a pad,
 //! `SSX3_UI_KEYS=40:next,300:start,400:down,430:next` presses those (also
-//! `up`, `left`, `right`, `back`) at those game ticks.
+//! `up`, `left`, `right`, `back`) at those game ticks; `lodge` and
+//! `transport` put the player in a station's lodge or transport volume
+//! (native 68 modes 4 and 3) at that tick, so `--circuit --event A
+//! SSX3_UI_KEYS=60:lodge` asks to enter Green Base Station's lodge.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::ScalingMode;
@@ -516,9 +519,14 @@ fn tick_buttons(hud: &mut GameHud, auto: bool) -> ([bool; 4], [bool; 4]) {
     // on, then every 12), the buttons on a press.
     let mut pressed = std::mem::take(&mut hud.pressed);
     let mut held = hud.held;
+    let mut zone = None;
     for (t, k) in hud.script.iter().filter(|(t, _)| *t == hud.ticks) {
         let _ = t;
         match k.as_str() {
+            // A tool's: the player in a station's lodge volume (native 68
+            // mode 4) or its transport volume (mode 3), as `zone` asks.
+            "lodge" => zone = Some(4),
+            "transport" => zone = Some(3),
             "start" => pressed[0] = true,
             "next" => pressed[1] = true,
             "back" => pressed[2] = true,
@@ -529,6 +537,9 @@ fn tick_buttons(hud: &mut GameHud, auto: bool) -> ([bool; 4], [bool; 4]) {
             "right" => held[3] = true,
             _ => {}
         }
+    }
+    if let Some(mode) = zone {
+        hud.flow.zone(mode);
     }
     // The autopilot (a tool, `--auto`) goes on from the screen before the
     // race as soon as it takes a press.

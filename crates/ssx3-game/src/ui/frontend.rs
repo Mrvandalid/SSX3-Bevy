@@ -14,7 +14,13 @@
 //! `down`, `left`, `right`; `rleft`, `rright`, `rup`, `rdown`, `l1held`,
 //! `r1held` hold the right stick or a shoulder for that tick, the rider
 //! views' turn, height and zoom), for `--screenshot`; `p2next` and the like press them on pad 1
-//! (player 2's, which with `--players 2` is also the last device found).
+//! (player 2's, which with `--players 2` is also the last device found);
+//! `typeKAI` types those characters (`kenter`, `kback` Enter and Backspace)
+//! as the PC keyboard would while the
+//! on-screen keyboard is up. With it up, the PC keyboard is the console's
+//! USB keyboard for typing (its characters, Space, Backspace, Tab, Shift,
+//! Caps Lock, Enter, F1–F10) while its arrows and Escape stay the pad's
+//! D-pad and Start (which presses the key under the cursor).
 //! The boot's movies come first (`crate::ui::movie`: the EA logo, THX and the
 //! intro, which Start or Cross skips), unless `SSX3_MOVIES=0`.
 
@@ -452,7 +458,11 @@ fn read_input(
         if k.key_code == KeyCode::NumLock {
             fe.num_lock = !fe.num_lock;
         }
-        if usb && let Some(key) = usb_key(k) {
+        // The arrows and Escape stay the pad's D-pad and Start (below), so
+        // the on-screen keyboard's cursor moves and its keys press as with
+        // a pad; the rest type.
+        let pad_key = matches!(k.key_code, KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::Escape);
+        if usb && !pad_key && let Some(key) = usb_key(k) {
             if fe.usb_keys.len() == 64 {
                 fe.usb_keys.pop_front();
             }
@@ -468,11 +478,14 @@ fn read_input(
     // The keyboard's right stick is J, L, I and K, as in a race; L1 and R1
     // held Q and E.
     let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
+    let arrows = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
     let mut devices: Vec<([bool; 4], [bool; 7], ui::Cam)> = if usb {
-        Vec::new()
+        // The on-screen keyboard up: the PC keyboard's arrows and Escape
+        // still the pad's (its letters, Q and E among them, typed).
+        vec![(arrows, [false, false, keys.just_pressed(KeyCode::Escape), false, false, false, false], ui::Cam::default())]
     } else {
         vec![(
-            [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k)),
+            arrows,
             [keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space), keys.just_pressed(KeyCode::Backspace), keys.just_pressed(KeyCode::Escape), false, false, keys.just_pressed(KeyCode::KeyE), keys.just_pressed(KeyCode::KeyQ)],
             cam_values(Vec2::new(key(KeyCode::KeyL) - key(KeyCode::KeyJ), key(KeyCode::KeyI) - key(KeyCode::KeyK)), key(KeyCode::KeyQ), key(KeyCode::KeyE)),
         )]
@@ -537,6 +550,10 @@ fn usb_key(k: &bevy::input::keyboard::KeyboardInput) -> Option<(i32, i32)> {
         KeyCode::F9 => 0x78,
         KeyCode::F10 => 0x79,
         _ => {
+            // Space types its character (winit names it apart).
+            if k.logical_key == Key::Space {
+                return Some((-1, 0x20));
+            }
             let Key::Character(s) = &k.logical_key else { return None };
             let mut chars = s.chars();
             let (Some(c), None) = (chars.next(), chars.next()) else { return None };
@@ -618,8 +635,20 @@ fn tick(
         let mut pressed = std::mem::take(&mut fe.pressed);
         let mut held = fe.held;
         let mut cam = fe.cam;
-        // A script's key on pad 0, or with `p2` on pad 1 (`40:p2next`).
+        // A script's key on pad 0, or with `p2` on pad 1 (`40:p2next`);
+        // `typeABC` types those characters on the PC keyboard, one a tick
+        // (the USB keyboard's queue, while the on-screen keyboard is up).
+        let mut typed = Vec::new();
         for (_, k) in fe.script.iter().filter(|(t, _)| *t == fe.ticks) {
+            if let Some(text) = k.strip_prefix("type") {
+                typed.extend(text.chars().map(|c| (-1, c as i32)));
+                continue;
+            }
+            // The PC keyboard's Enter and Backspace as typed keys.
+            if k == "kenter" || k == "kback" {
+                typed.push((if k == "kenter" { 0xD } else { 8 }, -1));
+                continue;
+            }
             let (p, k) = match k.strip_prefix("p2") {
                 Some(k) => (1, k),
                 None => (0, k.as_str()),
@@ -666,6 +695,9 @@ fn tick(
             fe.fe.set_video_ended(ended);
         }
         // The USB keyboard's key waiting, one a tick (`feuiinput_poll`).
+        if fe.fe.keyboard_up() {
+            fe.usb_keys.extend(typed);
+        }
         let usb_key = fe.usb_keys.pop_front();
         fe.fe.set_usb_caps(fe.num_lock);
         // Each pad's directions repeat (25 ticks, then every 12).
