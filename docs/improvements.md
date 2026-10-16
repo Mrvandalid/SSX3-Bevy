@@ -19,9 +19,9 @@ Two lists. **Straight improvements** keep the game's look, sound and rules and o
 
 Rounds: (1) smooth motion (now the display setting `motion`); (2) `sharp-textures` and `smooth-lightmaps`; (3) `clean-edges` and `sharp-shadows`; (4) `far-detail`, `hi-fi-audio` and `input-remap`. Each round adds its mods to the catalogue in [mods.md](mods.md), with its seam, options and cost, and this list marks them made.
 
-## To check first
+## Checked (approved 2026-10-16, being made)
 
-These change what the game shows, hears or plays, or depend on taste. Each waits for a yes before it's made.
+These change what the game shows, hears or plays, or depend on taste; the user approved all of them but online multiplayer (2026-10-16), which is still being discussed (below). They are made as mods, in rounds: (1) bloom and ambient occlusion; field of view, photo mode and the replay camera; fast loads, unlocks and cheats, and the ultrawide HUD; (2) reflections, better snow spray, higher-poly riders; (3) positional audio, a higher logic rate. Each round marks its rows made, with its mods' names.
 
 | Idea | What it would do | Why it needs a look |
 |---|---|---|
@@ -36,5 +36,5 @@ These change what the game shows, hears or plays, or depend on taste. Each waits
 | Higher logic rate | Physics at 120 Hz. | Changes the riding (jumps, the AI): the game is tuned at 60. |
 | Positional audio | HRTF or surround from the riders' and the world's sounds. | The game's mix is stereo (and Pro Logic II): a new mix. |
 | Unlocks and cheats | Every rider, board and course open; the game's own cheat codes in a menu. | Changes the career. |
-| Online multiplayer | Split screen over the network. | A large new feature. |
+| Online multiplayer (being discussed) | A lobby: players free riding the same mountain together, and joining races and events together (not split screen over the network). | A large new feature: the design is still being settled. |
 | Ultrawide HUD | The HUD at the screen's edges on 21:9 and wider. | `fill-window` keeps it in the 4:3 area: where its pieces go is a design choice. |
