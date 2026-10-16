@@ -30,7 +30,7 @@ These change what the game shows, hears or plays, or depend on taste; the user a
 | Photo mode (made, 2026-10-16: `photo-mode`, pack `camera`) | Pause and fly a free camera, the HUD hidden, depth of field. | New feature: what the game never had. |
 | Replay camera (made, 2026-10-16: `replay-camera`, pack `camera`) | A free or rider-locked camera in replays. | As above. |
 | Bloom, ambient occlusion (made, 2026-10-16: `bloom`, `ambient-occlusion`, pack `post`, [mods.md](mods.md)) | Today's post-processing over the game's picture. | A new look: SSX 3's light is its lightmaps and glows. |
-| Reflections | The ice and the glass reflecting the scene (the game uses fixed environment maps). | A new look. |
+| Reflections (made, 2026-10-16: `reflections`, pack `post`, [mods.md](mods.md)) | The ice and the glass reflecting the scene (the game uses fixed environment maps). | A new look. |
 | Better snow spray | Particles with more, smaller flakes and lit by the sun. | New effects. |
 | Higher-poly riders (made, 2026-10-16: `smooth-riders`, pack `remaster`, [mods.md](mods.md)) | Smoothed (subdivided) rider meshes. | Changes the models' silhouettes. |
 | Higher logic rate | Physics at 120 Hz. | Changes the riding (jumps, the AI): the game is tuned at 60. |
