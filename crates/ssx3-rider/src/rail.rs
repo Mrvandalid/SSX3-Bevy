@@ -357,9 +357,42 @@ impl Rails {
     /// nearer one kept. A rail a script moves, or one without a spline,
     /// wherever it is, on its points within `radius`.
     pub fn nearest(&self, p: Vec3, radius: f32, near: Option<&NearSet>) -> Option<RailHit> {
+        let mut best: Option<RailHit> = None;
+        self.visit(p, radius, near, |h| {
+            if best.is_none_or(|b| h.dist < b.dist) {
+                best = Some(h);
+            }
+        });
+        best
+    }
+
+    /// The nearest point of each rail [`Rails::nearest`] searches (the
+    /// `rail-magnet` mod's `any_rail`: no other rail's point masks it),
+    /// nearest first.
+    pub fn nearest_each(&self, p: Vec3, radius: f32, near: Option<&NearSet>) -> Vec<RailHit> {
+        let mut each: HashMap<usize, RailHit> = HashMap::new();
+        self.visit(p, radius, near, |h| {
+            let e = each.entry(h.rail).or_insert(h);
+            if h.dist < e.dist {
+                *e = h;
+            }
+        });
+        let mut v: Vec<RailHit> = each.into_values().collect();
+        v.sort_by(|a, b| a.dist.total_cmp(&b.dist).then(a.rail.cmp(&b.rail)));
+        v
+    }
+
+    /// The rails a search may find now: not turned off, their location in
+    /// memory.
+    pub fn available(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.rails.len()).filter(|&r| !self.off.contains(&r) && !self.gone(r))
+    }
+
+    /// Every candidate [`Rails::nearest`] weighs, in its order: each
+    /// segment's nearest point.
+    fn visit(&self, p: Vec3, radius: f32, near: Option<&NearSet>, mut keep: impl FnMut(RailHit)) {
         let (lo, hi) = (cell(p.truncate() - Vec2::splat(radius)), cell(p.truncate() + Vec2::splat(radius)));
         let (blo, bhi) = (p - Vec3::splat(radius), p + Vec3::splat(radius));
-        let mut best: Option<RailHit> = None;
         let mut seen = std::collections::HashSet::new();
         for x in lo.0..=hi.0 {
             for y in lo.1..=hi.1 {
@@ -375,10 +408,8 @@ impl Rails {
                         continue;
                     }
                     let c = &rail.cubics[i];
-                    if let Some((point, d, t)) = c.nearest(p, blo, bhi)
-                        && best.is_none_or(|h| d < h.dist)
-                    {
-                        best = Some(RailHit { rail: r, s: c.start + c.length * t, point, dist: d, tangent: c.tangent(t) });
+                    if let Some((point, d, t)) = c.nearest(p, blo, bhi) {
+                        keep(RailHit { rail: r, s: c.start + c.length * t, point, dist: d, tangent: c.tangent(t) });
                     }
                 }
             }
@@ -387,17 +418,16 @@ impl Rails {
             for y in lo.1..=hi.1 {
                 for &(r, i) in self.grid.get(&(x, y)).into_iter().flatten() {
                     if !self.moving.contains_key(&(r as usize)) && !self.off.contains(&(r as usize)) && !self.gone(r as usize) && self.chord_near(r as usize, i as usize, near) {
-                        self.segment_hit(r as usize, i as usize, p, radius, &mut best);
+                        self.segment_hit(r as usize, i as usize, p, radius, &mut keep);
                     }
                 }
             }
         }
         for &r in self.moving.keys().filter(|r| !self.off.contains(r) && !self.gone(**r)) {
             for i in 0..self.rails[r].points.len().saturating_sub(1) {
-                self.segment_hit(r, i, p, radius, &mut best);
+                self.segment_hit(r, i, p, radius, &mut keep);
             }
         }
-        best
     }
 
     /// Whether chord `i` of rail `r` is on a near set's third list.
@@ -409,15 +439,15 @@ impl Rails {
         }
     }
 
-    fn segment_hit(&self, r: usize, i: usize, p: Vec3, radius: f32, best: &mut Option<RailHit>) {
+    fn segment_hit(&self, r: usize, i: usize, p: Vec3, radius: f32, keep: &mut impl FnMut(RailHit)) {
         let rail = &self.rails[r];
         let (a, b) = (rail.points[i], rail.points[i + 1]);
         let ab = b - a;
         let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
         let q = a + ab * t;
         let d = q.distance(p);
-        if d <= radius && best.is_none_or(|h| d < h.dist) {
-            *best = Some(RailHit { rail: r, s: rail.dist[i] + ab.length() * t, point: q, dist: d, tangent: ab.normalize_or(Vec3::X) });
+        if d <= radius {
+            keep(RailHit { rail: r, s: rail.dist[i] + ab.length() * t, point: q, dist: d, tangent: ab.normalize_or(Vec3::X) });
         }
     }
 }

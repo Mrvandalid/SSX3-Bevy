@@ -13,3 +13,7 @@ ssx3-fx.workspace = true
 ssx3-rider.workspace = true
 ssx3-script.workspace = true
 toml.workspace = true
+
+[dev-dependencies]
+# The rail-magnet test (`tests/rail_magnet.rs`): the mod's options.
+ssx3-mods.workspace = true

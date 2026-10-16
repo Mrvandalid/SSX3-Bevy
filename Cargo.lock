@@ -6654,6 +6654,7 @@ dependencies = [
  "glam",
  "ssx3-formats",
  "ssx3-fx",
+ "ssx3-mods",
  "ssx3-rider",
  "ssx3-script",
  "toml",

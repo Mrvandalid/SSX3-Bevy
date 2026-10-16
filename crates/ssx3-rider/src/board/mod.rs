@@ -40,6 +40,8 @@ mod flight;
 mod frame;
 mod grind;
 mod ground;
+mod magnet;
+pub use magnet::RailMagnet;
 mod states;
 pub use states::turn_grip;
 mod tumble;
@@ -96,6 +98,9 @@ pub struct Tuning {
     /// ground probe split within the tick ([`Tuning::flight_step`],
     /// [`Tuning::ground_substeps`]); the rest of the tick stays at 60.
     pub logic_rate: u32,
+    /// The `rail-magnet` mod's catch for the race's riders (the players',
+    /// and the AI's with its `ai`); `None`, the game's.
+    pub rail_magnet: Option<RailMagnet>,
 }
 
 /// A step of the flight (`air_substep`) at [`Tuning::logic_rate`]: the
@@ -192,6 +197,7 @@ impl Default for Tuning {
             turn_grip_floor: None,
             turn_lean_bite: 0.9,
             logic_rate: 60,
+            rail_magnet: None,
             // Rails: guesses.
         }
     }
@@ -481,6 +487,9 @@ pub struct Board {
     /// shallowest (`0x32F388`), of the fine grid's triangles where an AI
     /// rider's meets the coarse grid's (`ridertree_query_new`, `0x32F118`).
     pub human: bool,
+    /// The `rail-magnet` mod's catch, set by the race each tick from
+    /// [`Tuning::rail_magnet`] (`docs/mods.md`); `None`, the game's.
+    pub magnet: Option<RailMagnet>,
     /// The rider's index in the race's list (`Rider+0x86C`: the players
     /// first, then the AI riders): its near set is gathered when the tick
     /// and it agree modulo 3 ([`Board::tick_begin`]).
@@ -698,6 +707,7 @@ impl Board {
             finished: false,
             finish: None,
             human: false,
+            magnet: None,
             index: 0,
             outfit_size: None,
             ticks: 0,

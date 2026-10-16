@@ -1463,6 +1463,9 @@ impl Race {
             // (`state_ride_input`, `state_press`, `state_air_input`). The
             // Uber grind catches with its own stance.
             r.board.anim.uber_grind = r.tricks.uber_grind.is_some();
+            // The `rail-magnet` mod's catch, the players' (and with its
+            // `ai` the AI's); without the mod, none.
+            r.board.magnet = ssx3_rider::board::RailMagnet::for_rider(self.tuning.rail_magnet, r.board.human);
             let caught = r.board.state_catch(world, &quantized);
             // Likewise the grind state's step that starts an Uber grind
             // (`rail_uber_check`, before its boost, reaction and glances).

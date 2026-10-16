@@ -125,10 +125,23 @@ impl Board {
     /// The rail to catch, if one (`rail_find`, `0x108A48`): the nearest
     /// within 300 cm, not behind the board by more than 0.2 s of its travel,
     /// not mid-grab ([`Anims::rail_block`]), and in reach; and its tangent.
-    pub(super) fn rail_to_catch(&self, world: &CollisionWorld) -> Option<(crate::rail::RailHit, Vec3)> {
+    /// With the `rail-magnet` mod ([`Board::magnet`]), failing the game's
+    /// catch, the mod's ([`Board::magnet_catch`]); the flag says the rider
+    /// is to be moved on to the rail point.
+    pub(super) fn rail_to_catch(&self, world: &CollisionWorld) -> Option<(crate::rail::RailHit, Vec3, bool)> {
         if self.anim.rail_block || self.crash.is_some() {
             return None;
         }
+        let game = self.rail_find(world);
+        match (game, &self.magnet) {
+            (None, Some(m)) => self.magnet_catch(world, m).map(|(h, t)| (h, t, true)),
+            _ => game.map(|(h, t)| (h, t, false)),
+        }
+    }
+
+    /// `rail_find` past its mode and grab tests: the nearest rail point, not
+    /// behind, in reach.
+    fn rail_find(&self, world: &CollisionWorld) -> Option<(crate::rail::RailHit, Vec3)> {
         use crate::fpu::{dot3, mul, sub3, vlen};
         let at = self.board_place();
         let hit = world.rails.nearest(at, 300.0, Some(&self.contacts.near))?;
@@ -251,7 +264,12 @@ impl Board {
     /// (`ev.landed`).
     pub(crate) fn catch_rail(&mut self, world: &CollisionWorld, ev: &mut Events) {
         use crate::fpu::{dot3, mul, scale3, sub3, vlen};
-        let Some((hit, tan)) = self.rail_to_catch(world) else { return };
+        let Some((hit, tan, snap)) = self.rail_to_catch(world) else { return };
+        if snap {
+            // The `rail-magnet` mod's catch: the board bone on to the rail
+            // point, the rider and its pose with it.
+            self.magnet_move(hit.point - self.board_place());
+        }
         // In the game's arithmetic (`0x106848`–`0x106A34`): the speed along
         // the rail (the VU0's dot, its tangent turned by `vmulx` −1 when the
         // travel runs against it), at least 555.55554, no more than the
@@ -620,8 +638,9 @@ impl Board {
             self.grounded = false;
             self.charge = 0.0;
             // Mode 4's leave (`rail_leave`, `0x13C5A0`): the reach starts
-            // small and grows over 0.6 s; a landing leaves it alone.
-            self.smooth.reach = Smoothed { value: -0.25, target: 1.0, rate: 1.0 / 30.0 };
+            // small and grows over 0.6 s; a landing leaves it alone. (The
+            // `rail-magnet` mod's `recover`: whole at once.)
+            self.smooth.reach = if self.magnet.is_some_and(|m| m.recover) { Smoothed { value: 1.0, target: 1.0, rate: 1.0 / 30.0 } } else { Smoothed { value: -0.25, target: 1.0, rate: 1.0 / 30.0 } };
         }
     }
 

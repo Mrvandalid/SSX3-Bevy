@@ -105,16 +105,16 @@ pub struct Sample<'a> {
 
 impl Sample<'_> {
     /// The CSV columns [`Sample::csv`] writes. Units: s, cm, cm/s.
-    pub const CSV_HEADER: &'static str = "t,s,x,y,z,vx,vy,vz,speed,grounded,air,nz,surface,height,steer,tuck,wall";
+    pub const CSV_HEADER: &'static str = "t,s,x,y,z,vx,vy,vz,speed,grounded,air,nz,surface,height,steer,tuck,wall,rail";
 
     /// One CSV row: time, progress along the line, position, velocity, speed,
     /// grounded, air time, ground normal Z, surface, the spring's height,
-    /// steer, tuck, and the
-    /// speed into a wall (0 if none).
+    /// steer, tuck, the speed into a wall (0 if none) and the rail ridden
+    /// (its index, −1 off rails).
     pub fn csv(&self) -> String {
         let (b, p, v) = (self.board, self.board.pos, self.board.vel);
         format!(
-            "{:.4},{:.0},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{:.3},{:.3},{},{:.2},{:.2},{:.2},{:.0}",
+            "{:.4},{:.0},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{:.3},{:.3},{},{:.2},{:.2},{:.2},{:.0},{}",
             self.time,
             self.s,
             p.x,
@@ -131,7 +131,8 @@ impl Sample<'_> {
             b.ground_mode.height,
             self.input.steer,
             self.input.tuck,
-            self.events.wall.unwrap_or(0.0)
+            self.events.wall.unwrap_or(0.0),
+            b.rail.map_or(-1, |g| g.rail as i64)
         )
     }
 }

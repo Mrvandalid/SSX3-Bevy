@@ -30,6 +30,7 @@ pub mod input_remap;
 pub mod logic_rate;
 pub mod online;
 pub mod positional_audio;
+pub mod rail_magnet;
 pub mod reflections;
 pub mod sharp_shadows;
 pub mod sharp_textures;
@@ -176,11 +177,15 @@ pub enum Mod {
     /// listener, azimuths and levels; options: the output, the head
     /// model's strength, the distance model.
     PositionalAudio,
+    /// The rail catch made easier, for the player (the AI too if asked):
+    /// a larger reach, every rail in range tried, the reach whole off a
+    /// rail, spheres at the rails' starts, low rails caught from the snow.
+    RailMagnet,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 31] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate, Mod::PositionalAudio];
+    pub const ALL: [Mod; 32] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate, Mod::PositionalAudio, Mod::RailMagnet];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -216,6 +221,7 @@ impl Mod {
             Mod::Reflections => "reflections",
             Mod::SnowSpray => "snow-spray",
             Mod::PositionalAudio => "positional-audio",
+            Mod::RailMagnet => "rail-magnet",
         }
     }
 
@@ -252,6 +258,7 @@ impl Mod {
             Mod::SmoothRiders => "the riders' and boards' meshes refined at load into curved triangles (PN triangles): rounder outlines, the corners, UV seams and hard edges kept",
             Mod::Reflections => "what the game draws with an environment map (glass, ice, icicles, the groomers) reflects the scene along screen-space rays in place of the fixed map, as strong as the map and under its mask",
             Mod::SnowSpray => "the boards' snow spray drawn as more, smaller flakes, shaded by the course's light, softened against the snow and stretched along their motion; when and how much the game sprays unchanged",
+            Mod::RailMagnet => "rails easier to catch: a larger reach, every rail in range tried (no nearer rail masking it), spheres at the rails' starts, low rails from the snow; the player's only unless asked",
             Mod::PositionalAudio => "the sounds the game places (boards, impacts, voices, the world's emitters and crowds) heard from their direction: binaural (a head model) for headphones, or across 5.1/7.1 speakers; the game's listener, levels and mix",
         }
     }
@@ -305,6 +312,7 @@ impl Mod {
             // How the mixer renders a voice's direction and (as an option)
             // its distance: no tick reads either.
             Mod::PositionalAudio => Kind::Presentation,
+            Mod::RailMagnet => Kind::Gameplay,
         }
     }
 
@@ -338,6 +346,7 @@ impl Mod {
             Mod::Reflections => &reflections::OPTIONS,
             Mod::SnowSpray => &snow_spray::OPTIONS,
             Mod::PositionalAudio => &positional_audio::OPTIONS,
+            Mod::RailMagnet => &rail_magnet::OPTIONS,
             _ => &[],
         }
     }
@@ -425,7 +434,7 @@ impl Pack {
             Pack::Res => &[Member::Mod(Mod::FillWindow), Member::Mod(Mod::UltrawideHud)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio), Member::Mod(Mod::PositionalAudio)],
-            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::LogicRate), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
+            Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::RailMagnet), Member::Mod(Mod::LogicRate), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
             Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections), Member::Mod(Mod::SnowSpray)],
             Pack::Remaster => &[Member::Mod(Mod::SmoothRiders)],
@@ -525,6 +534,9 @@ impl ModSet {
         }
         if self.on(Mod::LogicRate) {
             logic_rate::apply(&mut t, options);
+        }
+        if self.on(Mod::RailMagnet) {
+            t.rail_magnet = Some(rail_magnet::magnet(options));
         }
         t
     }
