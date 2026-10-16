@@ -42,6 +42,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `hi-fi-audio` | presentation | Every voice (the sound chip's, at its pitch) and every stream (the music, the speech, a movie's audio) resampled straight to the output's 48 kHz through a windowed-sinc filter instead of linear interpolation, the streams without the EE mix's 36 kHz step and its 16-bit raise; the mix in floating point to the end, a peak limiter in place of the hard clip ([below](#hi-fi-audio)). The samples, volumes, envelopes, pitches, effects and every voice's place in its sample at each pass are the game's. Option: quality (the filter's taps). | `ssx3_mods::hi_fi_audio`; `ssx3-game` `audio/library.rs`, `Service::frame` and `Service::pass` (`Library::set_fine`), `audio.rs`, `VoiceDecoder::frame`, and each stream's `EeStream::mix_fine` |
 | `clean-edges` | presentation | The GS's alpha test (trees, fences, crowds, railings, banners, the riders' hair) made per sample under MSAA, alpha to coverage ([below](#clean-edges)): the alpha sharpened around AREF into a one-pixel ramp whose value is the share of the pixel's samples that pass, so only those take the pixel's depth; the depth fog averaged over the samples. The cut-outs' edges anti-aliased instead of crawling; their colour and blend the game's. Option: MSAA 1×, 2×, 4×, 8×. | `ssx3_mods::clean_edges`; `ssx3-game` `render/gs_model.wgsl`, `render/gs_rider.wgsl` (`mods/looks.wgsl`, `edge_cover`), `render/fog.wgsl`, `render/present.rs` |
 | `sharp-shadows` | presentation | The riders' projected shadows filled into a texture 2× or 4× the game's 128 texels a side, then averaged over one game texel ([below](#sharp-shadows)): the game's shape and one-texel softness without its stairs. Option: the scale. | `ssx3_mods::sharp_shadows`; `ssx3_fx::shadow::Frame::fill_scaled`; `ssx3-game` `shadow.rs` |
+| `autosave` | presentation | The memory card (`--save`'s file) written by itself whenever the career in memory changes in a way the game would save (an event's result, a purchase, an outfit, the records, the rivalries, the options), at a safe point, several changes in one write ([below](#autosave)); the game writes it only from its memory card screens and World Circuit's save question. Options: when, the save question. Its kind: no tick reads the card file, and the career in memory is the same with it or without. | `ssx3_mods::autosave`; `ssx3-game` `mods/autosave.rs`, `save.rs` (`Career::autosave_prints`, `autosave_write`) |
 | `carve` | gameplay | The riding turn grips more straight down the fall line and for small leans ([below](#carve)): the board lines up with less lean, as into a rail. Every rider's turn (the AI's too), from the next race. Options: downhill grip, small lean bite. | `ssx3_mods::carve`, through `ModSet::tuning` (`Tuning::turn_grip_floor`, `turn_lean_bite`), used by `ride.rs`'s `setup` |
 
 ## Packs
@@ -50,7 +51,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 
 | Pack | Members | What it is for |
 |---|---|---|
-| `qol` | `skip-movies`, `input-remap` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
+| `qol` | `skip-movies`, `input-remap`, `autosave` | Quality of life: conveniences that leave the riding and the rules alone. Only presentation mods belong here. |
 | `res` | `fill-window` | Resolution: the picture made for any window and display (its shape, its rate). Presentation mods only. |
 | `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps`, `far-detail`, `clean-edges`, `sharp-shadows` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
 | `sound` | `hi-fi-audio` | Sound: the game's sounds heard with today's resampling and mixing, nothing new in them (no new sounds, effects or levels). Presentation mods only. |
@@ -87,6 +88,8 @@ Seams so far:
 | The alpha test of the models and riders (`render/gs_model.wgsl`, `render/gs_rider.wgsl`): with the table's word 4 0 (`mods/looks_bindings.wgsl`, `edges_on`; `Looks::edges`) the GS's test as before, every sample written | the shaders' `SAMPLES` (the view's samples a pixel, `gs.rs`, `samples_def`; absent with one sample) and their output's `@builtin(sample_mask)`, all ones without the mod | `clean-edges` |
 | The 3D views' samples a pixel | `render/present.rs`, `retarget`: `samples`, the port's 4 with the mod off | `clean-edges` |
 | The depth fog's depth | `fog.rs`, `DepthFog::every_sample` into the uniform's `every_sample`; `render/fog.wgsl` reads sample 0 as before while it is 0 | `clean-edges` |
+| The card file written, each frame in every mode | `mods/autosave.rs`, `autosave` (`PostUpdate`), which returns at once with the mod off (or in a `--trace` run); it reads the career (`Career::autosave_prints`) and writes through `Career::autosave_write` | `autosave` |
+| World Circuit's Quit: the save question (38) or straight out | `ssx3_hud::overlay::Overlays::skip_save_question`, false unless `mods/autosave.rs` sets it for the mod with its option | `autosave` |
 | A rider's shadow square as it is filled | `shadow.rs`, `cast`: `sharp_shadows::scale` (1 with the mod off), `Frame::fill_scaled` (at 1 `Frame::fill`'s own arithmetic), `sharp_shadows::soften` (nothing at 1) | `sharp-shadows` |
 
 ## Options
@@ -117,6 +120,8 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `input-remap` | `curve` | 1–3, by 0.25: the power on the travel past the dead zone (1 linear, the game's) | 1 |
 | `hi-fi-audio` | `taps` | 16, 32, 64: the filter's length in a source's samples (longer: flatter to the source's Nyquist and a deeper stopband, at more of the mixer's time) | 32 |
 | `clean-edges` | `msaa` | 1, 2, 4, 8 (samples a pixel; 1 is no MSAA, so nothing smoothed; held to what the GPU can draw) | 4 |
+| `autosave` | `when` | `"any change"` (at the first safe point after it) or `"after events"` (only once an event has ended, with everything since) | `"any change"` |
+| `autosave` | `skip_question` | a switch: World Circuit's Quit to Main leaves without asking whether to save (the mod saves as the race is left) | on |
 | `sharp-shadows` | `scale` | 2, 4 (× the game's 128 texels a side) | 4 |
 | `carve` | `downhill_grip` | 0.1–1, by 0.05: the turn's grip straight down the fall line, in place of the surface's floor (0.1, the game's) | 0.6 |
 | `carve` | `small_lean` | 1–3×, by 0.25: × the same-way lean's 0.9, that grip held to 1 (1×, the game's) | 1.5 |
@@ -351,6 +356,17 @@ The images are gone (35–80 dB less), the music's top octave comes back by abou
 **Checks** (2560 × 1440, the window's renders 3840 × 2160 at the desktop's scale): the gate's shadows on the floor before the start (`--ride 8 --auto --frames 300`): off, the arms' and boards' outlines stepped; on, smooth, as soft.
 
 **Cost of both** (2026-10-15, RTX 5080, release, 2560 × 1440, Snow Jam `--ride 8 --auto --vsync off --frames 4000`, `SSX3_FPS`, median of the seconds' mean frame; the worst frame of each second in brackets): off 7.0–7.5 ms (9.3–10.4); `clean-edges` alone at 1× 8.2 (12.4), 2× 7.1 (10.3), 4× 6.8 (9.0), 8× 6.9 (9.4): within the noise at every level, the frame being the CPU's; `sharp-shadows` at 2× 7.4 (9.9), at 4× 8.3 (11.1): the fill at 16× the texels (on a thread a shadow) and the softening, about 1.3 ms of CPU at 4×, 0.35 at 2×, against 0.7 ms for the game's 128 texels; both at 4× 8.4 (11.0), both with 8× MSAA 8.3 (10.8). The atlas uploaded each frame: 1.5 MB at 4× (0.4 MB of RGBA before; 96 KB now with the mod off).
+
+## autosave
+
+The game writes the memory card only from its memory card screens and the save question World Circuit asks on Quit to Main; the port's career lives in memory between them (`save.rs`, `Career`; [deviations.md](deviations.md), *The save*). With the mod the card is written whenever the career changes:
+
+- **What counts as a change.** Each frame the career may have changed (Bevy's change flag on `Career`, or a change still waiting), `Career::autosave_prints` fingerprints the card the career would write, its profile and its settings (the global save as the options' save builds it: the records, the options block and word, the screen position, the slots' controls), and the card as last read or written. They differ: a change. A career back at what the mod first saw, or a card that already holds it (the game's own save screens, a load), is none.
+- **When.** Only at a safe point: not while a race is under way. Safe are the front end, the loading screens, a race whose results are ranked, and free ride (the hub: no race clock, and its collectibles and challenges change the career). The career must also hold still for two seconds (`SETTLE`), so a results screen's changes, or a few purchases in a row, are one write; changes made during a race all go in the write after its results (a race seen with `--ride 8 --auto` wrote twice, about 3 s apart, as the results screens moved the career in two steps). With `when` at "after events" the write also waits for an event to end (its results ranked or the race left) and takes everything since, a front end change too.
+- **Where.** `--save <file>`'s file, as the game's own saves. Without `--save` there is no card (the port then has none for the game either), so the mod writes nothing and says so once in the log. The profile goes to its own file; a new career, which belongs to no file yet, to the card's first free one (none free: the settings are written, the profile isn't, so no file is written over). The card file is written whole: into `<file>.tmp`, then renamed over it (`ssx3_save::Card::save`, as every write of the card now is). A write that fails is logged (`autosave: the card not written …`) and tried again 10 s later; the game goes on.
+- **The save question.** With `skip_question` (on by default) World Circuit's Quit to Main leaves at once; the mod writes the card as the front end comes back. Off: the game's question, whose Yes writes the profile as before (the mod then writes only what that leaves out, such as the settings).
+
+**Off.** The system returns at once and leaves `skip_save_question` false; the card is written where the game writes it. It never runs in a `--trace` run, and it changes nothing a tick reads: the career in memory is the same with the mod or without, only the file differs.
 
 ## carve
 

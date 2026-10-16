@@ -1166,14 +1166,39 @@ impl Card {
         }
     }
 
+    /// The card written to `path`, whole or not at all: into a file beside
+    /// it, then renamed over it, so a write cut short leaves the card as it
+    /// was.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        std::fs::write(path, self.to_bytes())
+        let mut name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?.to_os_string();
+        name.push(".tmp");
+        let temp = path.with_file_name(name);
+        std::fs::write(&temp, self.to_bytes()).and_then(|()| std::fs::rename(&temp, path)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A card written whole through the file beside it, which is gone after.
+    #[test]
+    fn save_replaces_the_file_whole() {
+        let dir = std::env::temp_dir().join(format!("ssx3-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("card.bin");
+        std::fs::write(&path, b"old").unwrap();
+        let card = Card::default();
+        card.save(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), card.to_bytes());
+        assert!(!dir.join("card.bin.tmp").exists());
+        assert!(Card::load(&path).is_ok());
+        // A write that can't be made leaves an error, not a panic.
+        assert!(card.save(&dir.join("missing").join("card.bin")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn tables() -> CareerTables {
         CareerTables { stats: [[5; 7]; 10], challenges: [(1, 0); 88], outfits: Vec::new(), trick_counts: [0; 15] }

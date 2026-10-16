@@ -5,6 +5,7 @@
 //! race HUD's draw (`crate::ui::hud`). A modded run says so on screen and in
 //! the log, so its pictures and rides aren't taken for the game's.
 
+pub mod autosave;
 pub mod hd;
 pub mod looks;
 pub mod remap;
@@ -21,7 +22,9 @@ impl Plugin for ModsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(OnEnter(crate::mode::AppState::Race), label)
             // The settings overlay may switch mods on or off mid-race.
-            .add_systems(Update, relabel.run_if(in_state(crate::mode::AppState::Race)));
+            .add_systems(Update, relabel.run_if(in_state(crate::mode::AppState::Race)))
+            // The memory card written by itself (`autosave`), in every mode.
+            .add_systems(PostUpdate, autosave::autosave);
     }
 }
 

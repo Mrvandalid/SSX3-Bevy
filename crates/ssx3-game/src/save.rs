@@ -44,6 +44,10 @@ pub struct Career {
     /// The new-career flags cleared without a profile, a bit a character
     /// ([`Career::career_new`]).
     career_old: u16,
+    /// The profile in memory belongs to the card's file `card.slot` (loaded
+    /// from it or saved to it); a new career doesn't until it is saved. For
+    /// the `autosave` mod, which never writes a new career over a file.
+    bound: bool,
     /// The global save and player 1's profile save as they stand.
     pub card: ssx3_save::Card,
     /// What a new profile is made from (`chardb_load`'s tables).
@@ -184,6 +188,7 @@ impl FromWorld for Career {
             options_block: boot_options_block(),
             replay: None,
             career_old: 0,
+            bound: false,
         }
     }
 }
@@ -241,6 +246,7 @@ impl Career {
         self.slot_name = Some(p.name.clone());
         self.card.profile = Some(p);
         self.card.slot = slot;
+        self.bound = true;
     }
 
     /// The profile's rivalries (`save_profile_load`), for bank 0; none
@@ -946,6 +952,7 @@ impl Career {
                     p.name = name;
                 }
                 self.card.slot = slot.min(ssx3_save::PROFILE_FILES - 1);
+                self.bound = true;
             }
             Job::Load { bind: Bind::Profile, slot } => {
                 self.load_profile(slot);
@@ -963,19 +970,7 @@ impl Career {
                 }
                 return;
             }
-            Job::Save { bind: Bind::Settings, .. } => {
-                let g = self.card.global.get_or_insert_with(|| ssx3_save::Global::new(self.slots.as_ref().unwrap_or(&ssx3_hud::records::Records::default())));
-                if let Some(r) = &self.records {
-                    g.records.clone_from(r);
-                }
-                g.options.clone_from(&self.options_block);
-                g.set_options_word(self.options);
-                g.options[5] = self.screen_pos.1 as u8;
-                g.options[6] = self.screen_pos.0 as u8;
-                for (i, c) in self.controls.iter().enumerate() {
-                    g.slots[i] = (g.slots[i] & !0x1FF) | u32::from(c.vibration) | (u32::from(c.layout) << 1);
-                }
-            }
+            Job::Save { bind: Bind::Settings, .. } => self.card.global = Some(self.settings_global()),
             Job::Load { bind: Bind::Settings, .. } => {
                 self.load_settings();
                 return;
@@ -1000,11 +995,76 @@ impl Career {
         self.write_card();
     }
 
+    /// The global save as the options' save builds it
+    /// (`save_settings_build`): the card's (a new one if it has none) with
+    /// the records, the options block, word and screen position and the
+    /// slots' controls of the career in memory.
+    fn settings_global(&self) -> ssx3_save::Global {
+        let mut g = self.card.global.clone().unwrap_or_else(|| ssx3_save::Global::new(self.slots.as_ref().unwrap_or(&ssx3_hud::records::Records::default())));
+        if let Some(r) = &self.records {
+            g.records.clone_from(r);
+        }
+        g.options.clone_from(&self.options_block);
+        g.set_options_word(self.options);
+        g.options[5] = self.screen_pos.1 as u8;
+        g.options[6] = self.screen_pos.0 as u8;
+        for (i, c) in self.controls.iter().enumerate() {
+            g.slots[i] = (g.slots[i] & !0x1FF) | u32::from(c.vibration) | (u32::from(c.layout) << 1);
+        }
+        g
+    }
+
+    /// The `autosave` mod's file for the profile in memory: its own, or for
+    /// a new career the card's first free file (none: the profile isn't
+    /// written, so no file is written over).
+    fn autosave_slot(&self) -> Option<usize> {
+        if self.bound { Some(self.card.slot.min(ssx3_save::PROFILE_FILES - 1)) } else { self.card.files.iter().position(Option::is_none) }
+    }
+
+    /// For the `autosave` mod (`crate::mods::autosave`): the card the career
+    /// in memory would write (its profile and its settings, as the save
+    /// screens build them) and the card as last read or written, each as a
+    /// fingerprint.
+    pub fn autosave_prints(&self) -> (u64, u64) {
+        use std::hash::{Hash, Hasher};
+        let print = |p: Option<&ssx3_save::Profile>, g: Option<&ssx3_save::Global>| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            p.map(ssx3_save::Profile::to_card).hash(&mut h);
+            g.map(ssx3_save::Global::to_card).hash(&mut h);
+            h.finish()
+        };
+        let slot = self.autosave_slot();
+        let on_card = slot.and_then(|s| self.card.files[s].as_ref());
+        let profile = if slot.is_some() { self.card.profile.as_ref() } else { on_card };
+        (print(profile, Some(&self.settings_global())), print(on_card, self.card.global.as_ref()))
+    }
+
+    /// The `autosave` mod's write: the profile in memory into its file (a
+    /// new career into the first free one) and the settings into the global
+    /// save, then the card file written. `Ok(None)`: there's no card file
+    /// (no `--save`).
+    pub fn autosave_write(&mut self) -> std::io::Result<Option<&std::path::Path>> {
+        if self.path.is_none() {
+            return Ok(None);
+        }
+        if self.card.profile.is_some()
+            && let Some(slot) = self.autosave_slot()
+        {
+            self.card.slot = slot;
+            self.bound = true;
+            self.card.commit();
+        }
+        self.card.global = Some(self.settings_global());
+        let path = self.path.as_deref().expect("checked above");
+        self.card.save(path).map(|()| Some(path))
+    }
+
     /// A new game (`newplayer_slot_reset`, `0x149A88`): slot 0's name back
     /// to a new game's and its career made new.
     pub fn new_game(&mut self) {
         self.slot_name = None;
         self.card.profile = None;
+        self.bound = false;
         self.cheat_character = 0;
     }
 

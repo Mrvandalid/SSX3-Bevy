@@ -14,6 +14,7 @@ use std::fmt;
 
 use ssx3_rider::board::Tuning;
 
+pub mod autosave;
 pub mod carve;
 pub mod clean_edges;
 pub mod far_detail;
@@ -103,11 +104,15 @@ pub enum Mod {
     /// small leans, so the board lines up with less lean (rails); options:
     /// the floor and the lean's multiplier.
     Carve,
+    /// The memory card written by itself when the career changes in a way
+    /// the game would save, at a safe point (not mid-race), several
+    /// changes in one write; options: when, and the save question.
+    Autosave,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 15] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve];
+    pub const ALL: [Mod; 16] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -127,6 +132,7 @@ impl Mod {
             Mod::CleanEdges => "clean-edges",
             Mod::SharpShadows => "sharp-shadows",
             Mod::Carve => "carve",
+            Mod::Autosave => "autosave",
         }
     }
 
@@ -148,6 +154,7 @@ impl Mod {
             Mod::CleanEdges => "the alpha test made per sample under MSAA (alpha to coverage): trees', fences' and crowds' cut-out edges anti-aliased instead of crawling; MSAA 1x-8x",
             Mod::SharpShadows => "the riders' shadows drawn into a texture 2x or 4x the game's, their shape and softness the game's, without the stairs",
             Mod::Carve => "the turn grips more straight down the fall line and for small leans: easier to line up with rails",
+            Mod::Autosave => "the memory card (--save) written by itself when the career changes, back in the front end, after the results or in free ride",
         }
     }
 
@@ -170,6 +177,9 @@ impl Mod {
             Mod::CleanEdges => Kind::Presentation,
             Mod::SharpShadows => Kind::Presentation,
             Mod::Carve => Kind::Gameplay,
+            // When the card file is written: no tick reads the file, and
+            // the career in memory is the same with it or without.
+            Mod::Autosave => Kind::Presentation,
         }
     }
 
@@ -187,6 +197,7 @@ impl Mod {
             Mod::CleanEdges => &clean_edges::OPTIONS,
             Mod::SharpShadows => &sharp_shadows::OPTIONS,
             Mod::Carve => &carve::OPTIONS,
+            Mod::Autosave => &autosave::OPTIONS,
             _ => &[],
         }
     }
@@ -258,7 +269,7 @@ impl Pack {
     /// What it holds, as written: mods and packs.
     pub fn members(self) -> &'static [Member] {
         match self {
-            Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap)],
+            Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap), Member::Mod(Mod::Autosave)],
             Pack::Res => &[Member::Mod(Mod::FillWindow)],
             Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],

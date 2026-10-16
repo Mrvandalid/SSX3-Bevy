@@ -563,6 +563,10 @@ pub struct Overlays {
     remembered: u8,
     /// gpâˆ’0x9E8: a restart asked from the pause menu.
     pub(crate) from_pause: bool,
+    /// The `autosave` mod's seam (`docs/mods.md`): World Circuit's Quit
+    /// leaves without the save question. False, the game's, unless the
+    /// game's side sets it for the mod.
+    pub skip_save_question: bool,
     /// gpâˆ’0x9F4: what the game's flow does next tick (`0x20D018`): 1 after
     /// an overlay's choice (`ov_after_close`), 2 the state's screen done, 3
     /// every overlay closed, 4 on to the transport.
@@ -3650,7 +3654,7 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
                 // (38) first (`0x20D158`'s PDA, already up under the pause
                 // menu), else `race_leave(â€¦, 0)`.
                 (0, 1) => {
-                    if o.info.mode == 0 {
+                    if o.info.mode == 0 && !o.skip_save_question {
                         o.ops.push(Op::Open(0x26));
                     } else {
                         o.requests.push(Request::Leave);
