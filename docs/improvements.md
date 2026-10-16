@@ -26,9 +26,9 @@ These change what the game shows, hears or plays, or depend on taste; the user a
 | Idea | What it would do | Why it needs a look |
 |---|---|---|
 | Fast loads (made, 2026-10-16: `fast-loads`, [mods.md](mods.md)) | Skip the waits the game keeps for the disc and the card (the loading screens' minimum times, the card's polls). | The loading screens show tips and art; some waits pace the music. |
-| Field of view | A wider (or narrower) camera angle. | The game's framing (the speed's sense, the HUD's place) is the designers'. |
-| Photo mode | Pause and fly a free camera, the HUD hidden, depth of field. | New feature: what the game never had. |
-| Replay camera | A free or rider-locked camera in replays. | As above. |
+| Field of view (made, 2026-10-16: `field-of-view`, pack `camera`, [mods.md](mods.md)) | A wider (or narrower) camera angle. | The game's framing (the speed's sense, the HUD's place) is the designers'. |
+| Photo mode (made, 2026-10-16: `photo-mode`, pack `camera`) | Pause and fly a free camera, the HUD hidden, depth of field. | New feature: what the game never had. |
+| Replay camera (made, 2026-10-16: `replay-camera`, pack `camera`) | A free or rider-locked camera in replays. | As above. |
 | Bloom, ambient occlusion | Today's post-processing over the game's picture. | A new look: SSX 3's light is its lightmaps and glows. |
 | Reflections | The ice and the glass reflecting the scene (the game uses fixed environment maps). | A new look. |
 | Better snow spray | Particles with more, smaller flakes and lit by the sun. | New effects. |
