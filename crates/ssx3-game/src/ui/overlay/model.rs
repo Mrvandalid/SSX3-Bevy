@@ -938,7 +938,7 @@ mod tests {
                 Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
                 Pack::Gameplay => &[Member::Mod(Mod::Carve)],
                 Pack::Camera => &[Member::Mod(Mod::PhotoMode)],
-                Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections)],
+                Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections), Member::Mod(Mod::SnowSpray)],
                 Pack::Remaster => &[Member::Mod(Mod::SmoothRiders)],
             }
         }

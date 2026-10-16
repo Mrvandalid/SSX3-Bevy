@@ -114,11 +114,20 @@ const PICKED: usize = 8;
 /// Each racer's effects record's lighting and its picked lights (indices
 /// into [`Lighting::lights`]).
 #[derive(Resource, Default)]
-struct Views {
+pub(crate) struct Views {
     views: Vec<ViewLighting>,
     picked: Vec<Vec<usize>>,
     /// The lights' removal count each rider's lights were picked at.
     gathered: Vec<u64>,
+}
+
+impl Views {
+    /// Racer `k`'s light set from the course's Lighting setting at it (the
+    /// effects record's, before the rim and the picked lights): for the
+    /// mods' drawings (`crate::mods::snow_spray`).
+    pub(crate) fn course_set(&self, k: usize) -> Option<&LightSet> {
+        self.views.get(k).map(|v| &v.set)
+    }
 }
 
 /// The set a rider is drawn with before any is built, and in the tools:

@@ -15,6 +15,7 @@ pub mod online;
 pub mod reflections;
 pub mod remap;
 pub mod smooth_riders;
+pub mod snow_spray;
 pub mod soft_seams;
 pub mod unlocks;
 
@@ -42,7 +43,9 @@ impl Plugin for ModsPlugin {
             // `field-of-view`, `photo-mode`, `replay-camera`.
             .add_plugins(camera::CameraModsPlugin)
             // `reflections`: the environment passes' rays and their capture.
-            .add_plugins(reflections::ReflectionsPlugin);
+            .add_plugins(reflections::ReflectionsPlugin)
+            // `snow-spray`'s flakes' pass.
+            .add_plugins(snow_spray::SnowSprayPlugin);
     }
 }
 

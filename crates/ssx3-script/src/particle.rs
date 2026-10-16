@@ -449,6 +449,23 @@ impl DynamicEmitter {
     /// block is the world's (the shape isn't turned by the object), and the
     /// slot's velocity goes in as it is, not divided by the time scale.
     pub fn particles(&self) -> Vec<Particle> {
+        let mut out = Vec::new();
+        self.particles_with(|p, _, _| out.push(p));
+        out
+    }
+
+    /// [`DynamicEmitter::particles`] with each one's velocity (world, cm/s:
+    /// the rate of [`place`] at its age) and a key that stays the particle's
+    /// while it lives (its slot's seed, its place in the slot and its trail
+    /// copy). For drawings of the particles that aren't the game's (mods);
+    /// the particles and their order are [`DynamicEmitter::particles`]'.
+    pub fn particles_moving(&self) -> Vec<(Particle, Vec3, u32)> {
+        let mut out = Vec::new();
+        self.particles_with(|p, v, key| out.push((p, v, key)));
+        out
+    }
+
+    fn particles_with(&self, mut each: impl FnMut(Particle, Vec3, u32)) {
         let p = &self.params;
         let mut out = Vec::new();
         let (n, c) = (self.slots.len(), p.count.max(1) as usize);
@@ -462,6 +479,7 @@ impl DynamicEmitter {
         for s in 0..n {
             let (pos, vel, seed) = self.slots[(self.head + 1 + s) % n];
             let Some(mut r) = seed else { continue };
+            let slot_seed = r;
             let (next_pos, next_vel, _) = self.slots[(self.head + 2 + s) % n];
             let tints = self.tints.as_ref().map(|t| (t[(self.head + 1 + s) % n], t[(self.head + 2 + s) % n]));
             for k in 0..c {
@@ -478,10 +496,19 @@ impl DynamicEmitter {
                 let f = k as f32 / c as f32;
                 let p0 = pos.lerp(next_pos, f) + corner + p.edge_a * q[0] + p.edge_b * q[1];
                 let v = vel.lerp(next_vel, f) + base + spreads[0] * q[2] + spreads[1] * q[3] + spreads[2] * q[4];
+                out.clear();
                 draw(p, age, life, q[7], [q[5], q[6]], p0, v, tints.map(|(a, b)| a.lerp(b, f)), self.alpha_spread, &mut out);
+                let drift = p.drift / (ts * ts);
+                for (j, particle) in out.drain(..).enumerate() {
+                    // The rate of `place` at the copy's age, a clock unit
+                    // being 1 / ts s.
+                    let t = age - j as f32 * p.trail_gap * ts;
+                    let d = if t < 2.7 { 2.0 * 0.113 * t - 0.73 } else { 0.0 };
+                    let velocity = (drift + (drift - v) * d) * ts;
+                    each(particle, velocity, slot_seed ^ ((k as u32) << 23) ^ ((j as u32) << 28));
+                }
             }
         }
-        out
     }
 }
 
@@ -566,6 +593,35 @@ mod tests {
             e.tick(Mat4::IDENTITY, 1.0 / 60.0);
         }
         assert!(e.done() && e.particles().is_empty());
+    }
+
+    /// The particles with their motion are the particles; each velocity is
+    /// the rate of its place, and a particle's key stays as it ages.
+    #[test]
+    fn a_dynamic_emitters_motion_is_its_places_rate() {
+        let mut w = default_words();
+        (w[0], w[5], w[3]) = (2.0, 0.5, 1.0);
+        let mut e = DynamicEmitter::new(ParticleParams::from_words(&w), 0, Vec3::ZERO, 5);
+        e.velocity = Vec3::new(300.0, 0.0, 50.0);
+        for k in 0..20 {
+            e.tick(Mat4::from_translation(Vec3::X * (100.0 * k as f32)), 1.0 / 60.0);
+        }
+        let moving = e.particles_moving();
+        assert_eq!(moving.iter().map(|m| m.0).collect::<Vec<_>>(), e.particles());
+        e.stopped = true;
+        e.tick(Mat4::IDENTITY, 1.0 / 60.0);
+        let later = e.particles_moving();
+        // A slot's particles one slot older: the span over the slots, in seconds.
+        let dt = e.params.longest() / e.slots.len() as f32;
+        let mut matched = 0;
+        for (p, v, key) in &moving {
+            let Some((q, v2, _)) = later.iter().find(|l| l.2 == *key) else { continue };
+            let rate = (q.pos - p.pos) / dt;
+            let mean = (*v + *v2) / 2.0;
+            assert!((rate - mean).length() <= 0.02 * mean.length().max(100.0), "{rate} vs {mean}");
+            matched += 1;
+        }
+        assert!(matched > 10, "{matched}");
     }
 
     #[test]

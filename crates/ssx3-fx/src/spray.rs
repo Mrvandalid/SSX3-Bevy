@@ -794,6 +794,13 @@ impl Spray {
     pub fn particles(&self) -> impl Iterator<Item = (u32, Vec<Particle>)> + '_ {
         self.emitters.iter().filter(|e| e.on && e.live()).map(|e| (e.ring.texture(), e.ring.particles()))
     }
+
+    /// [`Spray::particles`] with each particle's velocity and key
+    /// ([`DynamicEmitter::particles_moving`]), and the ring's index: for the
+    /// mods' drawings of the spray.
+    pub fn particles_moving(&self) -> impl Iterator<Item = (usize, u32, Vec<(Particle, Vec3, u32)>)> + '_ {
+        self.emitters.iter().enumerate().filter(|(_, e)| e.on && e.live()).map(|(k, e)| (k, e.ring.texture(), e.ring.particles_moving()))
+    }
 }
 
 /// The step's measures (`+0x90`–`+0x12C`).

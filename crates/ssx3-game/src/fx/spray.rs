@@ -84,10 +84,13 @@ pub(crate) struct AttachedStep;
 /// of the tick (the bones the tick posed) and whether its outfit has been
 /// put on them, and this frame's sprites.
 #[derive(Resource, Default)]
-struct Sprays {
+pub(crate) struct Sprays {
     riders: Vec<(Spray, WeatherQuery)>,
     attached: Vec<(Emitters, Option<attached::Input>, bool)>,
     sprites: Vec<Sprite>,
+    /// The rings' particles as the `snow-spray` mod draws them (empty with
+    /// it off).
+    pub(crate) fine: crate::mods::snow_spray::Fine,
 }
 
 /// Each character's worn outfit items' emitters (the items' bytes
@@ -151,7 +154,7 @@ pub(crate) struct MoreSprites(pub(crate) std::collections::HashMap<&'static str,
 /// punch's `ospk`), with the GS's values, by index; [`CLAMPED`] marks a
 /// copy sampled clamped.
 #[derive(Resource)]
-struct SprayArt(Vec<(u32, Handle<Image>)>);
+pub(crate) struct SprayArt(pub(crate) Vec<(u32, Handle<Image>)>);
 
 /// A texture's clamped copy (`sprk` and `ospk`, for `renderer_sprite`'s
 /// draws).
@@ -415,10 +418,13 @@ fn step_attached(ride: Option<Res<crate::ride::Ride>>, outfits: Option<Res<Outfi
 /// emitters' (routine 162: at most 64 pixels), of each rider in view
 /// (`fx_spray_draw`, `rider_draw_attached_emitters`: both from `riders_draw`
 /// for a rider in view).
-fn lay_out(mut sprays: ResMut<Sprays>, in_view: Res<crate::render::in_view::InView>, split: Res<crate::render::in_view::SplitDraw>) {
-    let Sprays { riders, attached, sprites } = &mut *sprays;
+fn lay_out(mut sprays: ResMut<Sprays>, in_view: Res<crate::render::in_view::InView>, split: Res<crate::render::in_view::SplitDraw>, args: Res<crate::Args>, lights: Option<Res<crate::render::rider_light::Views>>) {
+    let Sprays { riders, attached, sprites, fine } = &mut *sprays;
     sprites.clear();
-    for (k, (spray, _)) in riders.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
+    // `snow-spray`: the rings' particles drawn as its flakes instead
+    // (nothing with the mod off).
+    let flakes = fine.lay_out(&args, riders.iter().enumerate().filter(|(k, _)| in_view.of(*k)).map(|(k, (spray, _))| (k, spray, split.views_of(k))), lights.as_deref());
+    for (k, (spray, _)) in riders.iter().enumerate().filter(|(k, _)| !flakes && in_view.of(*k)) {
         let views = split.views_of(k);
         for (texture, particles) in spray.particles() {
             sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false).in_views(views)));

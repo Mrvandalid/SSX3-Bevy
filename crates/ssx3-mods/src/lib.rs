@@ -34,6 +34,7 @@ pub mod sharp_textures;
 pub mod smooth_lightmaps;
 pub mod smooth_riders;
 pub mod soft_seams;
+pub mod snow_spray;
 pub mod ultrawide_hud;
 pub mod unlocks;
 mod options;
@@ -161,11 +162,13 @@ pub enum Mod {
     /// icicles, the groomers) reflect the scene, by screen-space rays, in
     /// place of the fixed map.
     Reflections,
+    /// The boards' snow spray as more, smaller flakes, lit by the course's light (`snow_spray`).
+    SnowSpray,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 28] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections];
+    pub const ALL: [Mod; 29] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -198,6 +201,7 @@ impl Mod {
             Mod::Online => "online",
             Mod::SmoothRiders => "smooth-riders",
             Mod::Reflections => "reflections",
+            Mod::SnowSpray => "snow-spray",
         }
     }
 
@@ -232,6 +236,7 @@ impl Mod {
             Mod::Online => "online lobby (--online <room>): free ride together, the others as ghosts; the host's score events started together, shared results",
             Mod::SmoothRiders => "the riders' and boards' meshes refined at load into curved triangles (PN triangles): rounder outlines, the corners, UV seams and hard edges kept",
             Mod::Reflections => "what the game draws with an environment map (glass, ice, icicles, the groomers) reflects the scene along screen-space rays in place of the fixed map, as strong as the map and under its mask",
+            Mod::SnowSpray => "the boards' snow spray drawn as more, smaller flakes, shaded by the course's light, softened against the snow and stretched along their motion; when and how much the game sprays unchanged",
         }
     }
 
@@ -279,6 +284,7 @@ impl Mod {
             Mod::Online => Kind::Gameplay,
             Mod::SmoothRiders => Kind::Presentation,
             Mod::Reflections => Kind::Presentation,
+            Mod::SnowSpray => Kind::Presentation,
         }
     }
 
@@ -309,6 +315,7 @@ impl Mod {
             Mod::Online => &online::OPTIONS,
             Mod::SmoothRiders => &smooth_riders::OPTIONS,
             Mod::Reflections => &reflections::OPTIONS,
+            Mod::SnowSpray => &snow_spray::OPTIONS,
             _ => &[],
         }
     }
@@ -398,7 +405,7 @@ impl Pack {
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
             Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
-            Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections)],
+            Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections), Member::Mod(Mod::SnowSpray)],
             Pack::Remaster => &[Member::Mod(Mod::SmoothRiders)],
         }
     }
