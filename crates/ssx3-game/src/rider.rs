@@ -947,13 +947,13 @@ pub fn animate(
                 c.reaction = r.step(dt, clip_length(&bank, r.clip)).then_some(r);
             }
         }
-        // A racer a cinematic drives (`Rider+0xAC4`) is posed by the
-        // script's clip alone (`rider_actor_step` `0x124788`: on a fresh
+        // A racer a cinematic drives (`Rider+0xAC4`) is posed by what its
+        // actor step plays, anim 5 or the script's clip (`rider_actor_step` `0x124788`: on a fresh
         // controller, unmirrored, its roots unturned; `crate::nis::Acting`),
         // which `rider_pose` leaves as it is: in state 0xD no leg IK, and
         // the lean and the board's alignment cleared by its begin
         // (`rider_reset_for_run`, `0x123640`; `docs/code/nis.md`).
-        if let Some(pose) = acting_pose(riding.as_deref(), index, rider) {
+        if let Some(pose) = acting_pose(riding.as_deref(), index, rider, &bank) {
             if let Some(mut b) = board
                 && let Some(p) = pose.board
             {
@@ -1052,15 +1052,36 @@ pub fn pose_layer2(bank: &afl::Bank, rider: &Rider, clips: &ssx3_rider::anim::Cl
     Some(pose.board.unwrap_or(BoardPose { root: rider.board_bind[0], child: rider.board_bind[1] }))
 }
 
-/// The pose of a racer acting in a cinematic with a clip of its script's
-/// bank playing: started as anim 0x1B0 (`anim_play_key`), whose record
-/// (`0x4494D0`: update kind 2, layer 2) loops it.
-fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::RacerIndex>, rider: &Rider) -> Option<Pose> {
+/// The pose of a racer acting in a cinematic (`crate::nis::Acting`): what
+/// its controller plays on layer 2, unmirrored and its roots unturned (the
+/// begin's controller reset): anim 5 (riding at the cleared lean, from the
+/// rider's own bank `own`) or a clip of the script's bank, started as anim
+/// 0x1B0 (`anim_play_key`), whose record (`0x4494D0`: update kind 2)
+/// loops it; while a blend runs, faded in over what played before.
+fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::RacerIndex>, rider: &Rider, own: &afl::Bank) -> Option<Pose> {
     let ride = ride?;
     let a = ride.cine.acting.get(index?.0)?.as_ref()?;
-    let (clip, time) = a.clip?;
-    let bank = afl::parse(ride.cine.banks.get(&a.script)?).ok()?;
-    clip_pose(&bank, rider, clip, frame_at(&bank, clip, time, true)?, false)
+    let script = ride.cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
+    let pose = |p: &crate::nis::Play| match *p {
+        crate::nis::Play::Ride(time) => {
+            let (motion, _) = ssx3_rider::anim::clips::RIDE;
+            let p = Playing { clip: motion.centre(), looping: true, blend: Some(motion), time, ..Playing::default() };
+            playing_pose(own, rider, &p, &Lean::default())
+        }
+        crate::nis::Play::Clip { clip, time, .. } => {
+            let bank = script.as_ref()?;
+            clip_pose(bank, rider, clip, frame_at(bank, clip, time, true)?, false)
+        }
+    };
+    let now = pose(&a.play)?;
+    match a.from.as_ref().and_then(|(p, age, len)| Some((pose(p)?, age / len))) {
+        Some((before, w)) => {
+            use ssx3_rider::anim::Instance;
+            let xs = [Instance { layer: 2, weight: w, pose: now.clone(), mask: None }, Instance { layer: 2, weight: 1.0 - w, pose: before, mask: None }];
+            ssx3_rider::anim::blend(&xs).or(Some(now))
+        }
+        None => Some(now),
+    }
 }
 
 /// The flap anims (`rider_cloth_flap`, `0x120378`): steps each layer at the

@@ -94,9 +94,15 @@ pub struct Acting {
     /// Its root (`+0x110`) and frame (`+0x120`), game axes.
     pub pos: Vec3,
     pub rot: Quat,
-    /// The script's clip playing (the bank's clip index) and its time (s);
-    /// none while anim 5 plays (before the first clip, or after the last).
-    pub clip: Option<(usize, f32)>,
+    /// What its anim controller plays (layer 2): anim 5 from its begin
+    /// (`rider_reset_for_run`), a clip of the script's as its key begins
+    /// (`rider_actor_step` with flag 1), anim 5 again once none is live
+    /// (flag 2); and what it fades in from (the motion before, its age
+    /// and the blend's length, s).
+    pub play: Play,
+    pub from: Option<(Play, f32, f32)>,
+    /// The clip key begun last (its start frame and value).
+    key: Option<(u16, u32)>,
     /// The actor's bytes `+0x04`–`+0x07` (`ssx3_formats::nis::ActorExt`).
     pub flags: [u8; 4],
     /// What the riders' tick keeps of it ([`actors_tick`]), from its first
@@ -107,7 +113,78 @@ pub struct Acting {
     pub puff: Option<ssx3_rider::board::PuffAsk>,
 }
 
+/// A motion an actor's controller plays: anim 5 (riding, the lean blend
+/// `ssx3_rider::anim::clips::RIDE` of the rider's own bank, at the
+/// cleared lean: its clip 35) at its time (s), or a clip of the script's
+/// bank (anim 0x1B0, `anim_play_key` with the key `actor_clip_key`
+/// `0x280248` gives: looping) at its time (s) and rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Play {
+    Ride(f32),
+    Clip { clip: usize, time: f32, rate: f32 },
+}
+
+impl Play {
+    /// A tick of the controller (`rider_anim_tick` in `rider_actor_step`:
+    /// 1/60 s at the instance's rate).
+    fn advance(&mut self) {
+        match self {
+            Play::Ride(t) => *t += TICK,
+            Play::Clip { time, rate, .. } => *time += *rate * TICK,
+        }
+    }
+}
+
+/// A tick (s).
+const TICK: f32 = 1.0 / 60.0;
+
 impl Acting {
+    /// `next` started on the controller's layer 2 (`anim_play_key`,
+    /// `anim_play_id`), faded in over `blend` s from what plays (at once
+    /// with none).
+    fn switch(&mut self, next: Play, blend: f32) {
+        self.from = (blend > 0.0).then_some((self.play, 0.0, blend));
+        self.play = next;
+    }
+
+    /// The step's anim side (`rider_actor_step` `0x124788`): with flag 1
+    /// (a live clip key begun at t, the newest) its clip started as anim
+    /// 0x1B0 at its key's time and rate, blended in over its `word`
+    /// frames; with flag 2 and no live clip, anim 5 with its record's
+    /// blend (`anim_play_id(−1, …, 5, 0)`: 0.23 s); then the anim time
+    /// (`rider_anim_tick`, a tick; a clip begun now is already at its
+    /// key's time as the track runs it).
+    fn anim_step(&mut self, clip: Option<(&ssx3_race::nis::ActorClip, Option<usize>)>) {
+        let mut begun = false;
+        match clip {
+            Some((c, index)) => {
+                let newer = self.key.is_none_or(|(start, value)| (start, value) != (c.start, c.value) && start <= c.start);
+                if newer {
+                    self.key = Some((c.start, c.value));
+                    if let Some(clip) = index {
+                        self.switch(Play::Clip { clip, time: c.time / 60.0, rate: c.rate }, c.word as f32 * TICK);
+                        begun = true;
+                    }
+                }
+            }
+            None => {
+                if self.key.take().is_some() {
+                    self.switch(Play::Ride(0.0), ssx3_rider::anim::clips::RIDE.1);
+                }
+            }
+        }
+        if !begun {
+            self.play.advance();
+        }
+        if let Some((p, age, len)) = &mut self.from {
+            p.advance();
+            *age += TICK;
+            if *age >= *len {
+                self.from = None;
+            }
+        }
+    }
+
     /// The root and frame from the object's six curves (place in its frame,
     /// roll, pitch and yaw in degrees): at the start (`0x123640`) the place
     /// through the frame and the turn `euler_to_quat` (`0x1241C0`) of the
@@ -169,14 +246,12 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_race
         let fresh = cine.acting[k].as_ref().is_none_or(|x| (x.script, x.object) != (a.script, a.object));
         if fresh {
             let (frame, angles) = ssx3_race::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, a.own, places);
-            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, clip: None, flags: a.ext.flags, interface: None, puff: None });
+            // The begin's controller reset and anim 5 (`rider_reset_for_run`).
+            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), from: None, key: None, flags: a.ext.flags, interface: None, puff: None });
         }
         let bank = cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
         let Some(x) = cine.acting[k].as_mut() else { continue };
-        x.clip = match (&a.clip, &bank) {
-            (Some(c), Some(bank)) => bank_clip(bank, c.value).map(|clip| (clip, c.time / 60.0)),
-            _ => None,
-        };
+        x.anim_step(a.clip.as_ref().map(|c| (c, bank.as_ref().and_then(|b| bank_clip(b, c.value)))));
         x.place(&a.values);
     }
     for (k, b) in bound.iter().enumerate() {
@@ -789,5 +864,39 @@ pub fn movie_tick(
         if !more {
             ride.cine.nis.video.ended = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn acting() -> Acting {
+        Acting { script: 0, object: 0, frame: ssx3_race::nis::Frame::IDENTITY, angles: [0.0; 3], pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), from: None, key: None, flags: [0; 4], interface: None, puff: None }
+    }
+
+    fn key(start: u16, time: f32, rate: f32, word: u32) -> ssx3_race::nis::ActorClip {
+        ssx3_race::nis::ActorClip { value: 0, start, time, rate, word, extra: vec![0; 4] }
+    }
+
+    /// The flybys' actors have no clip key: anim 5 (riding) from the
+    /// begin, its time a tick a step; a key begun plays its clip at once
+    /// (no blend) or blended in over its word; once none is live, anim 5
+    /// again over its record's blend.
+    #[test]
+    fn an_actor_rides_until_a_clip_begins_and_after_the_last() {
+        let mut a = acting();
+        a.anim_step(None);
+        a.anim_step(None);
+        assert_eq!(a.play, Play::Ride(2.0 * TICK));
+        a.anim_step(Some((&key(2, 1.0, 1.0, 0), Some(3))));
+        assert_eq!((a.play, a.from), (Play::Clip { clip: 3, time: 1.0 / 60.0, rate: 1.0 }, None));
+        a.anim_step(Some((&key(2, 2.0, 1.0, 0), Some(3))));
+        assert_eq!(a.play, Play::Clip { clip: 3, time: 1.0 / 60.0 + TICK, rate: 1.0 });
+        a.anim_step(Some((&key(4, 0.0, 0.5, 10), Some(5))));
+        assert!(matches!(a.from, Some((Play::Clip { clip: 3, .. }, _, len)) if len == 10.0 * TICK));
+        a.anim_step(None);
+        assert_eq!(a.play, Play::Ride(TICK));
+        assert!(matches!(a.from, Some((Play::Clip { clip: 5, .. }, _, len)) if len == ssx3_rider::anim::clips::RIDE.1));
     }
 }
