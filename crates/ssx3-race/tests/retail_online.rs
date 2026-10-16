@@ -1,0 +1,288 @@
+//! What the `online` mod's races with rollback rest on (`docs/online.md`,
+//! *Races*), on Snow Jam (location 8, from `extracted/`; skipped without
+//! it): two human players and four AI riders, the players' pads the
+//! autopilot's, recorded once and fed again.
+//!
+//! - A race stepped twice from the same pads agrees in every group of its
+//!   checksum ([`ssx3_race::checksum`]) on every tick, start to finish.
+//! - A snapshot (the race, the collision world's changes, the scripts) put
+//!   back is the state it was taken from.
+//! - Rolled back: stepped on with wrong pads for the remote player (the
+//!   last one repeated, as GGRS predicts), then put back and stepped again
+//!   with the right ones, the race is the race stepped straight through.
+//!
+//! `SSX3_ONLINE_CHAIN=<file>` writes each tick's packed checksum, one per
+//! line, so a debug and a release build can be compared.
+
+use ssx3_formats::world::{World, names::Names};
+use ssx3_race::checksum::Checksum;
+use ssx3_race::race::Race;
+use ssx3_race::{ai::Brain, line, scripted::Scripts};
+use ssx3_rider::board::Input;
+use ssx3_rider::collide::{self, CollisionWorld, Dynamics};
+use ssx3_rider::trick::TrickInput;
+
+type Pad = (Input, TrickInput, bool);
+
+/// The world's files, less their extension, in the checkout holding
+/// `extracted/` (`SSX3_ROOT`, for a worktree, else this one).
+fn bam() -> std::path::PathBuf {
+    let root = std::env::var_os("SSX3_ROOT").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
+    root.join("extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam")
+}
+
+struct Course {
+    w: World,
+    names: Names,
+}
+
+fn load() -> Option<Course> {
+    let dir = bam();
+    let ssb = std::fs::read(dir.with_extension("ssb")).ok()?;
+    let names = Names::parse(&std::fs::read(dir.with_extension("psm")).ok()?, &std::fs::read(dir.with_extension("phm")).ok()?).ok()?;
+    Some(Course { w: World::load(&ssb, |_| true).ok()?, names })
+}
+
+/// The race as `ride-sim --race` sets it up, with two human players.
+struct Sim {
+    race: Race,
+    world: CollisionWorld,
+    scripts: Scripts,
+}
+
+/// A snapshot: what the game's replay keeps (`snapshot_save`).
+#[derive(Clone)]
+struct Saved {
+    race: Race,
+    world: Dynamics,
+    scripts: Scripts,
+}
+
+impl Sim {
+    fn new(c: &Course) -> Sim {
+        let world = collide::from_world(&c.w, &c.names);
+        let scripts = Scripts::new(&c.w, |_| true);
+        let mut race = Race::new_players(&world, line::course(&c.w, 8).unwrap(), Default::default(), 6, 2, 3.0);
+        race.rand = scripts.rand;
+        race.restart_riders(&world);
+        let mut s = Sim { race, world, scripts };
+        s.scripts.with_rand(&mut s.race.rand, |sc| sc.fire("StartlightBegin"));
+        s
+    }
+
+    fn save(&self) -> Saved {
+        Saved { race: self.race.clone(), world: self.world.dynamics(), scripts: self.scripts.saved() }
+    }
+
+    fn load(&mut self, s: &Saved) {
+        self.race = s.race.clone();
+        self.world.set_dynamics(&s.world);
+        self.scripts.load(&s.scripts);
+    }
+
+    /// A tick: the riders with the players' pads, then the scripts, as the
+    /// game's step runs them (both players' riders activate the scripts).
+    fn tick(&mut self, pads: &[Pad; 2]) {
+        let race = &mut self.race;
+        race.scripted = true;
+        let ev = race.step_words(&self.world, &mut |k, state| pads.get(k).map_or([0, 0], |(i, t, reset)| ssx3_rider::pad_word::pack(state, i, t, *reset)));
+        let world = &mut self.world;
+        self.scripts.with_rand(&mut race.rand, |s| {
+            if ev.started {
+                s.fire("StartgateOpen");
+            }
+        });
+        self.scripts.apply_boosts(world, race.racers.iter_mut().map(|r| &mut r.board));
+        self.scripts.push_objects(world, race.racers.iter_mut().map(|r| &mut r.board));
+        let riders: Vec<glam::Vec3> = race.racers.iter().map(|r| r.board.pos).collect();
+        let you = [riders[0], riders[1]];
+        self.scripts.with_rand(&mut race.rand, |s| {
+            s.step_riders(&you, &riders, Some(world));
+            for (k, src, touch) in &ev.touches {
+                s.touch_with(*src, *k, *k < 2, *touch);
+            }
+        });
+        self.scripts.apply_effects(race);
+    }
+
+    fn checksum(&self) -> u128 {
+        Checksum::of(&self.race, Some(&self.scripts)).packed()
+    }
+
+    fn over(&self) -> bool {
+        self.race.results().is_some()
+    }
+}
+
+/// The autopilot on a player's rider (as `ssx3-game`'s `--auto`, its own
+/// random numbers): the pads a race is fed.
+struct Pilots {
+    brains: [Option<Brain>; 2],
+    rand: ssx3_rider::rand::Rand,
+}
+
+impl Pilots {
+    fn pads(&mut self, race: &Race) -> [Pad; 2] {
+        std::array::from_fn(|k| {
+            if race.clock < 0.0 {
+                return Default::default();
+            }
+            let p = self.brains[k].get_or_insert_with(|| Brain::new(&race.course.ai, &race.racers[k].board, k as u32));
+            ssx3_race::race::pilot_input(p, &mut self.rand, race, k)
+        })
+    }
+}
+
+/// The longest race ridden (a Snow Jam race is about 2.5 minutes).
+const MAX_TICKS: usize = 20_000;
+
+/// The straight race: the pads recorded, the checksum of every tick.
+fn straight(c: &Course) -> (Vec<[Pad; 2]>, Vec<u128>, Sim) {
+    let mut sim = Sim::new(c);
+    let mut pilots = Pilots { brains: [None, None], rand: ssx3_rider::rand::Rand::default() };
+    let (mut pads, mut sums) = (Vec::new(), Vec::new());
+    while !sim.over() && pads.len() < MAX_TICKS {
+        let p = pilots.pads(&sim.race);
+        sim.tick(&p);
+        pads.push(p);
+        sums.push(sim.checksum());
+    }
+    (pads, sums, sim)
+}
+
+#[test]
+fn two_races_from_the_same_pads_agree_every_tick() {
+    let Some(c) = load() else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let t = std::time::Instant::now();
+    let (pads, sums, a) = straight(&c);
+    let ticks = pads.len();
+    let per_tick = t.elapsed().as_secs_f64() / ticks as f64;
+    eprintln!("race: {ticks} ticks, {:.3} ms a tick; results {:?}", per_tick * 1e3, a.race.results().map(|r| r.iter().map(|&(k, t, _)| (k, (t * 100.0).round() / 100.0)).collect::<Vec<_>>()));
+    assert!(a.over(), "the race isn't over after {ticks} ticks");
+    let mut b = Sim::new(&c);
+    for (n, p) in pads.iter().enumerate() {
+        b.tick(p);
+        let s = b.checksum();
+        if s != sums[n] {
+            let g = Checksum::first_differing(sums[n], s).map_or("?", |g| ssx3_race::checksum::GROUPS[g]);
+            panic!("parted at tick {n}: group {g}");
+        }
+    }
+    assert_eq!(a.race.results(), b.race.results());
+    if let Some(path) = std::env::var_os("SSX3_ONLINE_CHAIN") {
+        let text: String = sums.iter().map(|s| format!("{s:032x}\n")).collect();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+#[test]
+fn a_snapshot_put_back_is_the_state_taken() {
+    let Some(c) = load() else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let mut sim = Sim::new(&c);
+    let mut pilots = Pilots { brains: [None, None], rand: ssx3_rider::rand::Rand::default() };
+    for _ in 0..1500 {
+        let p = pilots.pads(&sim.race);
+        sim.tick(&p);
+    }
+    let before = sim.checksum();
+    let boards: Vec<_> = sim.race.racers.iter().map(|r| r.board.clone()).collect();
+    // What a snapshot costs (each tick of an online race takes one).
+    let t = std::time::Instant::now();
+    let n = 200;
+    let mut saved = sim.save();
+    for _ in 1..n {
+        saved = sim.save();
+    }
+    let save_cost = t.elapsed().as_secs_f64() / f64::from(n);
+    let t = std::time::Instant::now();
+    let race_only: Vec<Race> = (0..n).map(|_| sim.race.clone()).collect();
+    let race_cost = t.elapsed().as_secs_f64() / f64::from(n);
+    drop(race_only);
+    let t = std::time::Instant::now();
+    let world_only: Vec<Dynamics> = (0..n).map(|_| sim.world.dynamics()).collect();
+    let world_cost = t.elapsed().as_secs_f64() / f64::from(n);
+    drop(world_only);
+    let t = std::time::Instant::now();
+    let sum = (0..n).map(|_| sim.checksum()).fold(0, |a, s| a.max(s));
+    let sum_cost = t.elapsed().as_secs_f64() / f64::from(n);
+    eprintln!("the collision world's changes {:.1} µs, the checksum {:.1} µs ({sum:x})", world_cost * 1e6, sum_cost * 1e6);
+    for _ in 0..300 {
+        let p = pilots.pads(&sim.race);
+        sim.tick(&p);
+    }
+    assert_ne!(sim.checksum(), before);
+    let t = std::time::Instant::now();
+    sim.load(&saved);
+    let load_cost = t.elapsed().as_secs_f64();
+    eprintln!("snapshot: save {:.1} µs (the race alone {:.1} µs), load {:.1} µs", save_cost * 1e6, race_cost * 1e6, load_cost * 1e6);
+    assert_eq!(sim.checksum(), before);
+    assert!(sim.race.racers.iter().zip(&boards).all(|(r, b)| r.board == *b));
+}
+
+#[test]
+fn rolled_back_and_stepped_again_is_the_straight_race() {
+    let Some(c) = load() else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let (pads, sums, a) = straight(&c);
+    // Player 1's pads arrive `late` ticks late: until then player 0's
+    // machine steps on the last pad it had (GGRS's prediction), and when
+    // one arrives that differs it loads the state of that tick and steps
+    // again to now with what it knows. The rollbacks' depths vary.
+    let mut sim = Sim::new(&c);
+    let mut saved: std::collections::VecDeque<(usize, Saved)> = Default::default();
+    let mut used: Vec<[Pad; 2]> = Vec::new();
+    let (mut rollbacks, mut deepest, mut resim) = (0usize, 0usize, 0usize);
+    let t = std::time::Instant::now();
+    for now in 0..pads.len() {
+        let late = 1 + now / 97 % 8;
+        // Known of player 1: its pads up to `now - late`.
+        let known = (now + 1).saturating_sub(late);
+        // The earliest tick stepped with a predicted pad that was wrong.
+        let wrong = (0..used.len().min(known)).find(|&n| used[n][1] != pads[n][1]);
+        if let Some(from) = wrong {
+            let at = saved.iter().position(|(n, _)| *n == from).expect("a rollback deeper than kept");
+            sim.load(&saved[at].1);
+            saved.truncate(at);
+            used.truncate(from);
+            rollbacks += 1;
+            deepest = deepest.max(now - from);
+            resim += now - from;
+        }
+        // Step on to `now` inclusive: player 1's pad known, else predicted.
+        while used.len() <= now {
+            let n = used.len();
+            saved.push_back((n, sim.save()));
+            if saved.len() > 9 {
+                saved.pop_front();
+            }
+            let p1 = if n < known { pads[n][1] } else { used.last().map_or_else(Default::default, |u| u[1]) };
+            let p = [pads[n][0], p1];
+            sim.tick(&p);
+            used.push(p);
+        }
+    }
+    // The last ticks confirmed.
+    let wrong = (0..used.len()).find(|&n| used[n][1] != pads[n][1]);
+    if let Some(from) = wrong {
+        let at = saved.iter().position(|(n, _)| *n == from).expect("a rollback deeper than kept");
+        sim.load(&saved[at].1);
+        used.truncate(from);
+        while used.len() < pads.len() {
+            let n = used.len();
+            sim.tick(&pads[n]);
+            used.push(pads[n]);
+        }
+    }
+    eprintln!("rollbacks: {rollbacks} over {} ticks, the deepest {deepest}, {resim} ticks stepped again, {:.1} s", pads.len(), t.elapsed().as_secs_f64());
+    assert!(rollbacks > 0);
+    assert_eq!(sim.checksum(), *sums.last().unwrap());
+    assert_eq!(sim.race.results(), a.race.results());
+}

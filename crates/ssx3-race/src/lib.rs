@@ -7,6 +7,7 @@
 
 pub mod ai;
 pub mod camera;
+pub mod checksum;
 pub mod event;
 pub mod game_replay;
 pub mod line;
