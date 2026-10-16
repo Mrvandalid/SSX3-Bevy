@@ -469,12 +469,24 @@ pub fn starts(race: &ssx3_race::race::Race) -> Vec<(Vec3, f32, f32)> {
         .collect()
 }
 
+/// Each racer as the cinematics' references from 0x28 take it
+/// (`nis_rider_frame_now` `0x27B670`): its root's place and its forward's
+/// pitch and yaw ([`subject`]'s root and forward: an actor's as its script
+/// places it, else the board's).
+pub fn now(ride: &crate::ride::Ride) -> Vec<(Vec3, f32, f32)> {
+    (0..ride.race.racers.len())
+        .map(|k| subject(ride, k).map_or((Vec3::ZERO, 0.0, 0.0), |s| ssx3_race::nis::start_frame(s.root, s.forward)))
+        .collect()
+}
+
 /// The race flow's calls on the engine (`ssx3_hud::flow::Cinematics`).
 pub struct Calls<'a> {
     pub cine: &'a mut Cine,
     pub clock: &'a mut Rand,
     pub world: &'a CollisionWorld,
     pub starts: &'a [(Vec3, f32, f32)],
+    /// Each racer as it is now ([`now`]).
+    pub now: &'a [(Vec3, f32, f32)],
     /// What the finish's queue reads (`0x27A988`), while the race is at its
     /// finish.
     pub finish: Option<ssx3_race::nis::FinishCast>,
@@ -503,13 +515,13 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 
     fn queue_transport(&mut self, gondola: bool, departure: bool) {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp, cast: c.nis.cast };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, now: self.now, transp: &c.transp, cast: c.nis.cast };
         c.nis.queue_transport(gondola, departure, self.players, &c.lib, &c.roles, self.clock, &places);
     }
 
     fn transport_arrive(&mut self) -> bool {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp, cast: c.nis.cast };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, now: self.now, transp: &c.transp, cast: c.nis.cast };
         c.nis.transport_arrive(&c.lib, &c.roles, self.clock, &places)
     }
 
@@ -529,7 +541,7 @@ impl ssx3_hud::flow::Cinematics for Calls<'_> {
 
     fn start(&mut self, ch: usize, with_transition: bool, now: bool) -> u8 {
         let c = &mut *self.cine;
-        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, transp: &c.transp, cast: c.nis.cast };
+        let places = WorldPlaces { marks: &c.marks, rows: &c.rows, world: self.world, starts: self.starts, now: self.now, transp: &c.transp, cast: c.nis.cast };
         c.nis.start(ch, with_transition, now, &c.lib, self.clock, &places)
     }
 
@@ -759,7 +771,7 @@ pub fn tool_play(calls: &mut Calls) {
     if cine.nis.prepare(0, &cine.lib, &cine.roles, calls.clock) == 1 {
         cine.nis.poll_loads();
     }
-    let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts, transp: &cine.transp, cast: cine.nis.cast };
+    let places = WorldPlaces { marks: &cine.marks, rows: &cine.rows, world: calls.world, starts: calls.starts, now: calls.now, transp: &cine.transp, cast: cine.nis.cast };
     let state = cine.nis.start(0, true, true, &cine.lib, calls.clock, &places);
     info!("SSX3_NIS: situation {s} cast {c:?}: state {state}");
 }

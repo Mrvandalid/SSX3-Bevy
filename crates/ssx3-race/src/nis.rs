@@ -908,6 +908,13 @@ pub trait Places {
     fn rider(&self, _role: usize) -> Option<(Vec3, f32, f32)> {
         None
     }
+    /// The rider cast in `role` as it is now (`0x279C40`, then
+    /// `nis_rider_frame_now` `0x27B670`): its root's place (the rider
+    /// interface's `+0x2C`, `Rider+0x110`) and the pitch and yaw of its
+    /// forward (`+0x1B0`), as [`start_frame`] takes a direction's.
+    fn rider_now(&self, _role: usize) -> Option<(Vec3, f32, f32)> {
+        None
+    }
     /// Mark `index`'s instance's rows 0–2 (its rotation, `+0x10`–`+0x30`),
     /// which turn an offset from it (`nis_mark_frame`'s eighth argument).
     fn mark_rows(&self, _index: usize) -> Option<[Vec3; 3]> {
@@ -993,6 +1000,9 @@ pub struct WorldPlaces<'a> {
     pub world: &'a ssx3_rider::collide::CollisionWorld,
     /// Each racer's start ([`start_frame`]), by racer.
     pub starts: &'a [(Vec3, f32, f32)],
+    /// Each racer as it is now: its root's place and its forward's pitch
+    /// and yaw ([`start_frame`] of them), by racer.
+    pub now: &'a [(Vec3, f32, f32)],
     /// Section 43's marks (`TRANSP`'s table), as `marks`.
     pub transp: &'a [Option<(Vec3, f32, f32)>],
     /// The riders' lists ([`cast_racer`]).
@@ -1002,6 +1012,10 @@ pub struct WorldPlaces<'a> {
 impl Places for WorldPlaces<'_> {
     fn rider(&self, role: usize) -> Option<(Vec3, f32, f32)> {
         self.starts.get(cast_racer(role, self.cast)?).copied()
+    }
+
+    fn rider_now(&self, role: usize) -> Option<(Vec3, f32, f32)> {
+        self.now.get(cast_racer(role, self.cast)?).copied()
     }
 
     fn mark(&self, index: usize) -> Option<(Vec3, f32, f32)> {
@@ -1101,7 +1115,13 @@ pub fn reference(kind: u8, own: bool, places: &dyn Places) -> (Vec3, [f32; 3]) {
             };
             return (p, [0.0, pitch, yaw]);
         }
-        // The riders by role from 0x28 (`0x27B670`) aren't read.
+        // The rider in role k − 0x28 as it is now (`0x27B670`), roll 0:
+        // Happiness's arrival's shot inside the plane (script 163's
+        // subject camera, 0x2B: the player).
+        0x28..=0x3C => {
+            let Some((p, pitch, yaw)) = places.rider_now(kind as usize - 0x28) else { return none };
+            return (p, [0.0, pitch, yaw]);
+        }
         _ => return none,
     };
     let found = if own && matches!(kind, 0x1D | 0x1E) { places.transp_mark(mark) } else { places.mark(mark) };
@@ -3470,6 +3490,31 @@ mod tests {
         assert_eq!(reference(0x1D, true, &Transp).0, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(reference(0x1D, false, &Transp).0, Vec3::ZERO);
         assert_eq!(reference(0x1E, true, &Transp).0, Vec3::ZERO);
+    }
+
+    #[test]
+    fn references_from_0x28_take_the_rider_as_it_is_now() {
+        // Happiness's arrival's shot inside the plane: script 163's
+        // subject camera at reference 0x2B, the player (role 3) where the
+        // script has put it, not its start.
+        struct Now;
+        impl Places for Now {
+            fn mark(&self, _: usize) -> Option<(Vec3, f32, f32)> {
+                None
+            }
+            fn ground(&self, _: Vec3) -> Option<f32> {
+                None
+            }
+            fn rider(&self, _: usize) -> Option<(Vec3, f32, f32)> {
+                Some((Vec3::ZERO, 0.0, 0.0))
+            }
+            fn rider_now(&self, role: usize) -> Option<(Vec3, f32, f32)> {
+                (role == 3).then_some((Vec3::new(1.0, 2.0, 3.0), 0.25, 0.5))
+            }
+        }
+        assert_eq!(reference(0x2B, false, &Now), (Vec3::new(1.0, 2.0, 3.0), [0.0, 0.25, 0.5]));
+        assert_eq!(reference(0x2C, false, &Now), (Vec3::ZERO, [0.0; 3]));
+        assert_eq!(reference(0x3D, false, &Now), (Vec3::ZERO, [0.0; 3]));
     }
 
     #[test]

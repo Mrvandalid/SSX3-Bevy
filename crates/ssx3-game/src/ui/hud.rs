@@ -699,8 +699,9 @@ pub fn tick(
         let status = change_status(stream, ssx3_hud::flow::Status { hiding: crate::ride::hiding(&ride, frame.frames()), ..Default::default() });
         let r = &mut *ride;
         let starts = crate::nis::starts(&r.race);
+        let now = crate::nis::now(r);
         let players = r.race.racers.iter().filter(|x| matches!(x.control, ssx3_race::race::Control::Player)).count();
-        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, finish: None, players, intro_queued: false };
+        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, now: &now, finish: None, players, intro_queued: false };
         for c in std::mem::take(&mut stream.streaming.changes) {
             section_change(&mut hud.flow, c, &status, &mut calls);
         }
@@ -808,6 +809,7 @@ pub fn tick(
         // The state step calls on the script engine's cinematics.
         let r = &mut *ride;
         let starts = crate::nis::starts(&r.race);
+        let now = crate::nis::now(r);
         // The set-up's mode the intros are chosen by (`0x535611`), and at
         // the finish what its queue reads (`0x27A988`).
         r.cine.mode = usize::from(hud.flow.overlays.info.mode);
@@ -816,7 +818,7 @@ pub fn tick(
         r.cine.nis.anamorphic = career.options >> 20 & 3 == 2;
         let finish = (hud.flow.state == 5).then(|| crate::nis::finish_cast(r, &hud.flow.overlays.info, hud.flow.overlays.career.flags)).flatten();
         let players = r.race.racers.iter().filter(|x| matches!(x.control, ssx3_race::race::Control::Player)).count();
-        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, finish, players, intro_queued: false };
+        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, now: &now, finish, players, intro_queued: false };
         let (state, top) = (hud.flow.state, hud.flow.overlays.first_active());
         // What the options overlay reads: the options word, the cameras
         // chosen, one view.
@@ -1328,10 +1330,11 @@ pub fn engine(
         let scripts_ran = hud.flow.overlays.game_states.last().is_none_or(|&k| !holds_scripts(k));
         if scripts_ran {
             let starts = crate::nis::starts(&r.race);
+            let now = crate::nis::now(r);
             let marks = r.cine.marks.clone();
             let rows = r.cine.rows.clone();
             let transp = r.cine.transp.clone();
-            let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp, cast: r.cine.nis.cast };
+            let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, now: &now, transp: &transp, cast: r.cine.nis.cast };
             r.cine.nis.tick(&r.cine.lib, &r.cine.roles, &mut clock.0, pressed[1], &places);
             // The end of `scriptengine_tick`: while one plays, with the
             // `hud` state found (a resident from the race's load, so
@@ -1374,10 +1377,11 @@ pub fn engine(
                     break;
                 }
                 let starts = crate::nis::starts(&r.race);
+                let now = crate::nis::now(r);
                 let marks = r.cine.marks.clone();
                 let rows = r.cine.rows.clone();
                 let transp = r.cine.transp.clone();
-                let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, transp: &transp, cast: r.cine.nis.cast };
+                let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, now: &now, transp: &transp, cast: r.cine.nis.cast };
                 let voices = &r.cine.cue_voices;
                 let playing = |k: usize| voices.get(k).and_then(Option::as_ref).is_some_and(crate::audio::Voice::playing);
                 let free = speech.as_deref().is_none_or(crate::audio::speech::RaceSpeech::channel_idle);
