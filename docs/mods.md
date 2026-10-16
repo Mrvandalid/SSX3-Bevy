@@ -51,6 +51,8 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `field-of-view` | presentation | The gameplay cameras (the chase cameras, the trigger and replay cameras) drawn at a wider or narrower angle: the vertical angle scaled and degrees added ([below](#camera)). Only the projection drawn: the game's camera keeps its angle, and which riders the game counts as drawn, and at what level of detail (which the spray reads), stay the game's view's. The cinematics keep theirs unless an option says otherwise; the front end's views keep theirs. Options: scale, degrees added, cinematics. | `ssx3_mods::camera`; `ssx3-game` `mods/camera.rs` (`drawn_fov`), `ride.rs` (`chase_camera`), `views.rs`, `render/in_view.rs` (`decide`) |
 | `photo-mode` | presentation | \` (Backquote) or Select + R3, while riding or in free ride, freezes the game (as G does: no tick runs, the sounds held) and flies a free camera, the HUD and the mods' label put out and the game seeing no input; depth of field (Bevy's, focus and aperture live), a field of view, a roll; Enter or Cross saves the window's picture to `screenshots/` ([below](#camera)). Options: depth of field at the start, bokeh, aperture, fly speed. | `ssx3_mods::camera`; `ssx3-game` `mods/camera.rs`, `ui/inspect.rs` (`Inspect::set_frozen`), `ui/overlay/gate.rs` |
 | `replay-camera` | presentation | In the game's replays (the loop behind the results, the Replay choice's player, `--watch`), 0 or Select steps the camera: the game's replay cameras, an orbit about a rider you pick (the inspection camera's), a free camera ([below](#camera)); the replay's play, pause, frame on and back and slow work under any. Options: the orbit's distance, whether it turns with the rider. | `ssx3_mods::camera`; `ssx3-game` `mods/camera.rs` (`replay_camera`) |
+| `bloom` | presentation | A bloom over the game's picture ([below](#bloom)): what is above a threshold and brighter than its surroundings by a margin (the lamps, lit windows, the lens flares and light glows, the glow sprites) spread into a halo through a chain of halved levels and screened (or added) over the picture; the snowfields, as bright as the lights in the GS's 8-bit picture but no brighter than what is around them, stay as they are. Options: intensity, threshold, local contrast, low-frequency boost, composite. | `ssx3_mods::bloom`; `ssx3-game` `mods/post.rs`, `mods/post_bloom.wgsl` |
+| `ambient-occlusion` | presentation | Screen-space ambient occlusion from the views' depth alone ([below](#ambient-occlusion)): corners, contacts and what stands on the snow (the riders' boards, posts, rocks, bushes, the trees' feet, the stands) darkened a little, before the depth fog. The sky (no depth) and the 2D (other cameras) untouched. Options: quality, strength, radius. | `ssx3_mods::ambient_occlusion`; `ssx3-game` `mods/post.rs`, `mods/post_ao.wgsl` |
 
 ## Packs
 
@@ -64,6 +66,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | `sound` | `hi-fi-audio` | Sound: the game's sounds heard with today's resampling and mixing, nothing new in them (no new sounds, effects or levels). Presentation mods only. |
 | `gameplay` | `low-gravity`, `carve`, `unlocks`, `cheats` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
 | `camera` | `field-of-view`, `photo-mode`, `replay-camera` | Camera: other ways of looking at the game's state (a field of view, a photo camera, replay cameras), never changing it. Presentation mods only. |
+| `post` | `bloom`, `ambient-occlusion` | Post-processing: today's effects over the game's picture, new looks the game never had (unlike `visual`, which draws the game's own pictures more finely). Presentation mods only. |
 
 `soft-seams` stays out of `visual`: it draws something the game never does (two textures mixed where the game shows one or the other), a new look rather than the game's drawn more finely.
 
@@ -110,6 +113,7 @@ Seams so far:
 | The freeze | `ui/inspect.rs`: `Inspect::set_frozen` (G's code, moved), `Inspect::photo` (the status line empty while set) | `photo-mode` |
 | The HUD's camera, the mods' label | `mods/camera.rs`, `show`: `ui::hud::HudCamera`'s `is_active` and `mods::Label`'s visibility, touched only while photo mode is or was on | `photo-mode` |
 | The inspection camera's systems | `ui/inspect.rs`, `InspectCamSet`: `replay_camera` runs before it, putting `Inspect::camera` on for the orbit and steering its `InspectCam` | `replay-camera` |
+| A 3D view's post-processing: its parameters each frame, and its passes | `mods/post.rs`: `update` gives every 3D camera's `PostFx` the mods' parameters (none with both off), and its extraction makes nothing of a `PostFx` with neither on: no uniform, no texture, no pipeline, and the two passes (`ao_pass` before the depth fog, `bloom_pass` after the light glow and before the screen tint) find no view to run on | `bloom`, `ambient-occlusion` |
 
 ## Options
 
@@ -162,6 +166,14 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `photo-mode` | `speed` | 1–40 m/s, by 1: the photo camera's flight before the toggles | 8 |
 | `replay-camera` | `distance` | 1–20 m, by 0.5: the orbit's distance as it starts | 4 |
 | `replay-camera` | `heading` | a switch: the orbit keeps its angle to the rider's heading (off: to the world's axes) | on |
+| `bloom` | `intensity` | 0.1–2, by 0.1: the bloom's strength as it is laid over | 1.2 |
+| `bloom` | `threshold` | 0.3–1, by 0.05: the picture's brightness (0–1, as stored) where the bloom starts; fully on a threshold's span above its floor | 0.6 |
+| `bloom` | `contrast` | 0–0.5, by 0.05: how much brighter than its surroundings' mean (16 × 16 pixels) a pixel must be; 0: the threshold alone, and the snow blooms | 0.2 |
+| `bloom` | `boost` | 0–1, by 0.1: each coarser level's share as the levels are added up (0.5 + 0.5 × this): 0 a tight glow, 1 a wide halo | 0.5 |
+| `bloom` | `composite` | `"screen"` (1 − (1 − picture)(1 − bloom), in linear light: never past white) or `"additive"` (picture + bloom, the cores clip) | `"screen"` |
+| `ambient-occlusion` | `quality` | `"low"`, `"medium"`, `"high"`: 8, 16 or 32 samples a pixel | `"medium"` |
+| `ambient-occlusion` | `strength` | 0.25–3, by 0.25: how dark the occluded places get | 1 |
+| `ambient-occlusion` | `radius` | 0.25–4 m, by 0.25: how far around a point occluders are looked for | 1.5 |
 
 Besides numbers (`OptionKind::Choice`, `OptionKind::Range`) an option may be a switch (`OptionKind::Switch`: 1 or 0, `true` or `false` in the file, on and off in the overlay) or a text (`OptionKind::Text { default }`, kept apart in `Options::text`, `Options::set_text`; the overlay shows it and leaves it to the file).
 
@@ -496,6 +508,27 @@ The orbit is the inspection camera's (`InspectCam`, about the rider's hips; with
 ### Checks
 
 Off, each seam is as before: `drawn_fov` returns the game's angle, `game_v` and `game_v2` are `None`, `Photo::on` is false (the gate hides only for the overlay), `show` and `replay_camera` return at once; a `--motion tick` screenshot of the same frames is byte-identical with the pack off. Unattended, `SSX3_CAMERA_KEYS=frame:action,…` (frames from the start) presses them: `photo`, `shot`, `dof`, `hide`, `focus-rider`, `fov=<deg>`, `roll=<deg>`, `focus=<m>`, `aperture=<f>`, `move=<right>/<up>/<forward>` (m), `turn=<yaw>/<pitch>` (deg); `replay=game|orbit|free`, `rider=<n>`, `orbit=<yaw>/<pitch>/<dist>` (deg, deg, m).
+## bloom
+
+**What it changes.** The port's picture is the GS's: the bytes its blends make, sRGB-encoded in an 8-bit target (`Rgba8Unorm`, `CompositingSpace::Srgb`), no HDR and no tonemapping. Bevy's `Bloom` needs an HDR camera (`#[require(Hdr)]`): a float target under every GS pipeline, whose blends would then neither clamp nor round as the GS's 8-bit ones do (the faithful picture would change with the mod on, beyond the bloom) and at twice the bandwidth. So the mod is a pass of its own on the LDR picture, its levels in linear light (`Rgba16Float`), the picture decoded with a 2.2 power on the way in and encoded on the way out. In that picture the snow is as bright as the lights: Snow Jam's brightest snow is 0.89, Metro City's lit slopes 0.976, its street lamps 0.84 (`city` below), so a threshold alone either blooms the snow or misses the lamps. The bloom takes a pixel by how far it stands above both the threshold and its surroundings' mean brightness (16 × 16 pixels, a texture of its own, `R16Float`) plus the `contrast` margin: a lamp, a lit window, a lens flare, a glow sprite stand out of the dark around them; a snowfield is its own surroundings. The edge of a bright area against a dark one (a snowy ridge against buildings) blooms a little, as any bloom's would.
+
+**How** (`mods/post.rs`, `mods/post_bloom.wgsl`; after the light glow and the lens pass, before the screen tint and the lightning's flash, so a flash doesn't bloom the whole screen). The mean pass (8 × 8 bilinear taps a texel); the first level at half the picture's size, a 13-tap filter of the picture's taps above their floor (`down_first`); each level halved into the next (13 taps), down to the smaller side's 8 texels, 7 levels at most (`bloom::levels`); back up, each level's 9-tap tent added onto the finer one × the boost's scale (the blend's constant); the first level × intensity ÷ Σ scaleᵏ (`bloom::norm`, so the strength doesn't grow with the levels or the boost) screened or added over the picture. In split screen each view blooms the whole target and lays it over its own rectangle.
+
+**Off.** Nothing is extracted for a view (`PostFx` with neither mod on), so no pass runs: `--follow 8` and `--follow 16` renders (`--motion tick`) identical, byte for byte, to the commit before the mod.
+
+## ambient-occlusion
+
+**What it changes.** Screen-space ambient occlusion, a look the game doesn't have. Bevy's SSAO needs the depth and normal prepasses and is read by `StandardMaterial`'s lighting; the port's materials are the GS's (custom shaders that write no normals and run no prepass, their light the lightmaps and vertex colours), so Bevy's would neither see their normals nor reach their colours. The mod takes the occlusion from the depth buffer the views already have (the depth fog reads it too) and multiplies it into the picture itself.
+
+**How** (`mods/post.rs`, `mods/post_ao.wgsl`; the first post-processing pass, before the depth fog, so the fog lays over it as over the lit picture). Each pixel's view-space place from its depth (sample 0 under MSAA) through the camera's inverted projection; its normal from the nearer neighbour each way (so an edge takes the surface the pixel is on; facing the eye where a neighbour isn't drawn); `quality`'s samples on a spiral turned per pixel (interleaved gradient noise) within `radius` metres projected to the screen (at most a quarter of the view's height; under a pixel: none); each counts by how far it rises above the surface's plane (less 0.1, so the terrain's own tessellation doesn't darken itself much) and fades with its distance squared over the radius's. Into a texture (`R8Unorm`); then a 5 × 5 blur of it over pixels within 5% of the pixel's depth, and the picture × the result in linear light (the bytes × ao^(1/2.2)). Where nothing was drawn (depth 0: the sky, drawn without Z writes, `sky.rs`) nothing changes; the HUD and the menus are other cameras. Seen: under the riders' boards, the posts, rocks and bushes on the snow, the stands' crowds, the Element display's car and base (Snow Jam's gate); the terrain's own creases (where its coarse triangles meet concave) a little.
+
+**Known.** It runs after the main pass, so what is drawn there without depth (the sorted transparent draws, the particles) is darkened by the occlusion of what lies behind it. Thin cut-outs (tree branches, crowds) occlude as their depth does, sample 0 of the pixel.
+
+**Off.** As `bloom`'s: no view gets the pass; renders identical.
+
+**Pictures** (2026-10-16, 2400 × 1350, `--motion tick`, defaults; in the temp folder of the round that made them): Snow Jam's start (`--follow 8`), Metro City's streets at night (`--follow 16 --at -2224.4,-4772.0,-1050.1 --look -2217.3,-4775.6,-1044.6`: lit windows, the plaza's lamps, the bare trees' lights), Snow Jam's gate (`--follow 8 --at -1330,-2286,-136 --look -1345,-2293,-134`: the stands, the Element display and its light glows, the gondola; its crowd, gondola and car move run to run).
+
+**Cost of both:** (2026-10-16, RTX 5080, release, 2400 × 1350, Snow Jam `--ride 8 --auto --vsync off --frames 4000`, `SSX3_FPS`, the median of the seconds' mean frame, the worst frame of each second's median in brackets; other agents building on the machine): off 9.3, 8.7, 7.4, 8.0 ms (14.9, 12.8, 10.2, 13.8); `bloom` 7.2 (13.4); `ambient-occlusion` 10.5, 8.3 (29.1, 12.9); both 7.4, 7.3 (12.1, 10.3). Within the runs' noise: the frame is the CPU's, and the passes' GPU work (at 2400 × 1350 the occlusion's 16 samples and 25-tap blur a pixel, the bloom's mean, 7 levels down and up and its composite) hides behind it. Memory: an R8 texture the target's size, an R16F one 1/256 of it, and the levels (RGBA16F, a third of the target's texels), from the texture cache while a mod is on.
 
 ## Adding a mod
 

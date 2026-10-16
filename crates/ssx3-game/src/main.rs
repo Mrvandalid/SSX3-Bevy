@@ -385,7 +385,7 @@ fn main() -> AppExit {
         .add_plugins((render::sky::SkyPlugin, render::fog::FogPlugin, render::glow::GlowPlugin, render::tint::TintPlugin, fx::lightning::LightningPlugin, fx::trail::TrailPlugin, fx::sparkle::SparklePlugin, fx::snow::SnowPlugin, fx::spray::SprayPlugin, fx::sparks::SparksPlugin, fx::punch::PunchPlugin, fx::ribbon::RibbonPlugin, render::rider_light::RiderLightPlugin, render::shadow::ShadowPlugin, render::lens::LensPlugin))
         .add_plugins(fx::points::PointsPlugin)
         .add_plugins(fx::beam::BeamPlugin)
-        .add_plugins((fx::anger::AngerPlugin, fx::splash::SplashPlugin, render::passes::PassesPlugin, render::projection::FarCullPlugin, render::in_view::InViewPlugin, render::cull::CullPlugin, render::tess::TessPlugin, ui::inspect::InspectPlugin, mods::ModsPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
+        .add_plugins((fx::anger::AngerPlugin, fx::splash::SplashPlugin, render::passes::PassesPlugin, render::projection::FarCullPlugin, render::in_view::InViewPlugin, render::cull::CullPlugin, render::tess::TessPlugin, ui::inspect::InspectPlugin, mods::ModsPlugin, mods::post::PostPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
         .add_plugins((ui::overlay::OverlayPlugin, ui::debug::DebugPlugin, render::encoding::EncodingPlugin, mods::hd::HdPlugin, mods::soft_seams::SoftSeamsPlugin, smooth::SmoothPlugin))
         .add_plugins((render::dynamic::DynamicPlugin::<render::gs::ModelMaterial>::default(), render::dynamic::DynamicPlugin::<render::gs::RiderMaterial>::default(), render::pass_buffers::PassBuffersPlugin));
 

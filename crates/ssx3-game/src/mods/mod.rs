@@ -10,6 +10,7 @@ pub mod fast_loads;
 pub mod camera;
 pub mod hd;
 pub mod looks;
+pub mod post;
 pub mod remap;
 pub mod soft_seams;
 pub mod unlocks;

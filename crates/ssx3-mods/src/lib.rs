@@ -14,8 +14,10 @@ use std::fmt;
 
 use ssx3_rider::board::Tuning;
 
+pub mod ambient_occlusion;
 pub mod autosave;
 pub mod camera;
+pub mod bloom;
 pub mod carve;
 pub mod cheats;
 pub mod clean_edges;
@@ -138,11 +140,17 @@ pub enum Mod {
     /// In the game's replays, an orbit camera about a rider of your choice
     /// or a free camera in place of the replay's cameras.
     ReplayCamera,
+    /// A bloom over the game's picture: what is brighter than a threshold
+    /// (the lights, the flares, the glows; not the snow) spread into a halo.
+    Bloom,
+    /// Screen-space ambient occlusion from the views' depth: corners and
+    /// contacts darkened, the sky and the 2D left alone.
+    AmbientOcclusion,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 23] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera];
+    pub const ALL: [Mod; 25] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -170,6 +178,8 @@ impl Mod {
             Mod::FieldOfView => "field-of-view",
             Mod::PhotoMode => "photo-mode",
             Mod::ReplayCamera => "replay-camera",
+            Mod::Bloom => "bloom",
+            Mod::AmbientOcclusion => "ambient-occlusion",
         }
     }
 
@@ -199,6 +209,8 @@ impl Mod {
             Mod::FieldOfView => "the gameplay cameras' field of view scaled or widened (only the projection drawn: the game's camera, its LOD and culling for the ticks, unchanged)",
             Mod::PhotoMode => "` or Select + R3 freezes the game for a free camera, the HUD hidden: depth of field, field of view, roll; Enter or Cross saves the picture to screenshots/",
             Mod::ReplayCamera => "in the game's replays, 0 or Select switches the replay's cameras, an orbit about a rider (8/9 or the D-pad pick) and a free camera",
+            Mod::Bloom => "a bloom over the picture: the lamps, windows, lens flares and glows that stand out of their surroundings spread into a halo; the snowfields left alone",
+            Mod::AmbientOcclusion => "screen-space ambient occlusion from the depth: corners, contacts and the ground under trees darkened; the sky and the HUD left alone",
         }
     }
 
@@ -238,6 +250,8 @@ impl Mod {
             Mod::FieldOfView => Kind::Presentation,
             Mod::PhotoMode => Kind::Presentation,
             Mod::ReplayCamera => Kind::Presentation,
+            Mod::Bloom => Kind::Presentation,
+            Mod::AmbientOcclusion => Kind::Presentation,
         }
     }
 
@@ -263,6 +277,8 @@ impl Mod {
             Mod::FieldOfView => &camera::FOV_OPTIONS,
             Mod::PhotoMode => &camera::PHOTO_OPTIONS,
             Mod::ReplayCamera => &camera::REPLAY_OPTIONS,
+            Mod::Bloom => &bloom::OPTIONS,
+            Mod::AmbientOcclusion => &ambient_occlusion::OPTIONS,
             _ => &[],
         }
     }
@@ -298,6 +314,8 @@ pub enum Pack {
     Gameplay,
     /// Camera: other ways of looking at the game's state, never changing it.
     Camera,
+    /// Post-processing: today's effects over the game's picture.
+    Post,
 }
 
 /// What a pack holds: a mod, or another pack (all of its mods).
@@ -309,7 +327,7 @@ pub enum Member {
 
 impl Pack {
     /// Every pack, in the catalogue's order.
-    pub const ALL: [Pack; 6] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound, Pack::Gameplay, Pack::Camera];
+    pub const ALL: [Pack; 7] = [Pack::Qol, Pack::Res, Pack::Visual, Pack::Sound, Pack::Gameplay, Pack::Camera, Pack::Post];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -320,6 +338,7 @@ impl Pack {
             Pack::Sound => "sound",
             Pack::Gameplay => "gameplay",
             Pack::Camera => "camera",
+            Pack::Post => "post",
         }
     }
 
@@ -332,6 +351,7 @@ impl Pack {
             Pack::Sound => "sound: the game's sounds heard with today's resampling and mixing, nothing new in them",
             Pack::Gameplay => "gameplay: changes to the riding and the rules, each its own experiment",
             Pack::Camera => "camera: other ways of looking at the game (field of view, photo mode, replay cameras), the game's state unchanged",
+            Pack::Post => "post-processing: today's effects over the game's picture",
         }
     }
 
@@ -344,6 +364,7 @@ impl Pack {
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio)],
             Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
+            Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion)],
         }
     }
 
