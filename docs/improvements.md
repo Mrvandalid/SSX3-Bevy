@@ -29,7 +29,7 @@ These change what the game shows, hears or plays, or depend on taste; the user a
 | Field of view (made, 2026-10-16: `field-of-view`, pack `camera`, [mods.md](mods.md)) | A wider (or narrower) camera angle. | The game's framing (the speed's sense, the HUD's place) is the designers'. |
 | Photo mode (made, 2026-10-16: `photo-mode`, pack `camera`) | Pause and fly a free camera, the HUD hidden, depth of field. | New feature: what the game never had. |
 | Replay camera (made, 2026-10-16: `replay-camera`, pack `camera`) | A free or rider-locked camera in replays. | As above. |
-| Bloom, ambient occlusion | Today's post-processing over the game's picture. | A new look: SSX 3's light is its lightmaps and glows. |
+| Bloom, ambient occlusion (made, 2026-10-16: `bloom`, `ambient-occlusion`, pack `post`, [mods.md](mods.md)) | Today's post-processing over the game's picture. | A new look: SSX 3's light is its lightmaps and glows. |
 | Reflections | The ice and the glass reflecting the scene (the game uses fixed environment maps). | A new look. |
 | Better snow spray | Particles with more, smaller flakes and lit by the sun. | New effects. |
 | Higher-poly riders | Smoothed (subdivided) rider meshes. | Changes the models' silhouettes. |
