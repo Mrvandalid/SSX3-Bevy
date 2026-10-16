@@ -67,7 +67,9 @@ pub enum Mode {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tuning {
-    /// Gravity in the air while rising and while falling (cm/s²).
+    /// Gravity in the air while rising and while falling (cm/s²): the game's
+    /// 850 and 1,900 are [`FlightStep::GAME`]'s; another (a mod's) scales the
+    /// flight's step by its share of the game's ([`Tuning::flight_step`]).
     pub gravity_rise: f32,
     pub gravity_fall: f32,
     /// Horizontal drag in the air (1/s): the velocity loses this share per second.
@@ -122,24 +124,40 @@ impl FlightStep {
 }
 
 impl Tuning {
-    /// The flight's step at [`Tuning::logic_rate`]: [`FlightStep::GAME`] at 60.
+    /// The game's gravity rising and falling (cm/s²), [`FlightStep::GAME`]'s
+    /// −14.166667 and −31.666668 a 60th.
+    pub const GAME_GRAVITY: [f32; 2] = [850.0, 1900.0];
+
+    /// The flight's step at [`Tuning::logic_rate`], its gravity scaled by
+    /// [`Tuning::gravity_rise`] and [`Tuning::gravity_fall`] against the
+    /// game's (the `low-gravity` mod's half): [`FlightStep::GAME`] at 60 with
+    /// the game's gravity. The flight and its landing search both step by
+    /// it, so the landing predicted is the one flown.
     pub fn flight_step(&self) -> FlightStep {
-        if self.logic_rate <= 60 {
-            return FlightStep::GAME;
-        }
         let g = FlightStep::GAME;
-        let rate = f64::from(self.logic_rate);
-        let k = 60.0 / rate;
-        let step = (1.0 / rate) as f32;
-        FlightStep {
-            step,
-            per_second: rate as f32,
-            drag: ((1.0 + f64::from(g.drag)).powf(k) - 1.0) as f32,
-            rise: (f64::from(g.rise) * k) as f32,
-            fall: (f64::from(g.fall) * k) as f32,
-            aside: (f64::from(g.aside) * k) as f32,
-            stretch: (1.0 / k) as f32,
+        let mut f = if self.logic_rate <= 60 {
+            g
+        } else {
+            let rate = f64::from(self.logic_rate);
+            let k = 60.0 / rate;
+            FlightStep {
+                step: (1.0 / rate) as f32,
+                per_second: rate as f32,
+                drag: ((1.0 + f64::from(g.drag)).powf(k) - 1.0) as f32,
+                rise: (f64::from(g.rise) * k) as f32,
+                fall: (f64::from(g.fall) * k) as f32,
+                aside: (f64::from(g.aside) * k) as f32,
+                stretch: (1.0 / k) as f32,
+            }
+        };
+        let [rise, fall] = Tuning::GAME_GRAVITY;
+        if self.gravity_rise != rise {
+            f.rise = (f64::from(f.rise) * f64::from(self.gravity_rise) / f64::from(rise)) as f32;
         }
+        if self.gravity_fall != fall {
+            f.fall = (f64::from(f.fall) * f64::from(self.gravity_fall) / f64::from(fall)) as f32;
+        }
+        f
     }
 
     /// How many pieces the riding state's move and ground probe take in the
@@ -161,8 +179,8 @@ impl Default for Tuning {
         Tuning {
             // `air_substep`: 14.1667 and 31.6667 cm/s per 60 Hz step (measured 852 and 1,902),
             // and 1/300 of the horizontal velocity per step.
-            gravity_rise: 850.0,
-            gravity_fall: 1900.0,
+            gravity_rise: Tuning::GAME_GRAVITY[0],
+            gravity_fall: Tuning::GAME_GRAVITY[1],
             air_drag: 0.2,
             speed_cap: 3333.3335,
             // The stick alone doesn't spin the board in the air; spins come with tricks.

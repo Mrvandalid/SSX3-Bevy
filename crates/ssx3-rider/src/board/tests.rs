@@ -977,6 +977,44 @@ fn ollie_height_and_air_time_follow_the_kick() {
     assert!((air - flight).abs() < 3.0 * DT, "air time {air} vs {flight}");
 }
 
+/// A full-crouch ollie on the flat under `t`: its apex (cm) and air time (s).
+fn ollie_apex_and_air(t: &Tuning) -> (f32, f32) {
+    let w = slope(0.0);
+    let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+    let (press, release) = (Input { jump: true, ..Input::default() }, Input::default());
+    for _ in 0..120 {
+        b.step(&press, &w, t, DT);
+    }
+    b.step(&release, &w, t, DT);
+    let (mut top, mut air) = (0f32, DT);
+    while !b.grounded {
+        top = top.max(b.pos.z);
+        b.step(&release, &w, t, DT);
+        air += DT;
+        assert!(air < 10.0);
+    }
+    (top, air)
+}
+
+#[test]
+fn tunings_gravity_reaches_the_flight_and_its_landing_search() {
+    // Off: the game's step, constant for constant.
+    let d = Tuning::default();
+    assert_eq!(d.flight_step(), FlightStep::GAME);
+    assert_eq!([d.gravity_rise, d.gravity_fall], Tuning::GAME_GRAVITY);
+    // Half the gravity (the `low-gravity` mod's), composing with a finer step.
+    let half = Tuning { gravity_rise: d.gravity_rise * 0.5, gravity_fall: d.gravity_fall * 0.5, ..d.clone() };
+    let f = half.flight_step();
+    assert!((f.rise * 2.0 - FlightStep::GAME.rise).abs() < 1e-5 && (f.fall * 2.0 - FlightStep::GAME.fall).abs() < 1e-5);
+    let fine = Tuning { logic_rate: 120, ..half.clone() }.flight_step();
+    assert!((fine.rise * 4.0 - FlightStep::GAME.rise).abs() < 1e-4 && (fine.fall * 4.0 - FlightStep::GAME.fall).abs() < 1e-4);
+    // The same kick flies twice as high and twice as long (and the landing
+    // search, stepping by the same step, finds the ground it comes down on).
+    let ((top, air), (top2, air2)) = (ollie_apex_and_air(&d), ollie_apex_and_air(&half));
+    assert!((top2 / top - 2.0).abs() < 0.08, "apex {top} → {top2}");
+    assert!((air2 / air - 2.0).abs() < 0.08, "air {air} → {air2}");
+}
+
 #[test]
 fn a_full_charge_at_speed_kicks_harder_and_an_early_ollie_loses_speed() {
     let w = slope(0.0);
