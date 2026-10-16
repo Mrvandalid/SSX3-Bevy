@@ -698,6 +698,19 @@ impl Music {
         }
     }
 
+    /// [`Self::play_named`] with the last argument 1 (`music_play_named`'s
+    /// `t0`, `song_create`'s ninth): the map read at once
+    /// (`music_read_map` `0x2B4748` reads it without waiting,
+    /// `music_map_ready` `0x2B47C8` says yes) and `song_tick` run inside
+    /// `song_create` (`0x2B1978`), so the streams are open before the
+    /// caller's cue and pause: they reach the song, not its early slot.
+    /// `audio_fe_enter`'s `charsel`, `music_start_side`'s and the
+    /// departure's `pktrans` start so (`0x285E84`, `0x28CABC`, `0x28EB58`).
+    fn play_named_now(&mut self, name: &str, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.play_named(name, draw, out);
+        self.open_song();
+    }
+
     /// `music_start_song_frame` (`0x2B3560`): the old song stopped, the new
     /// one created; its streams open on the next tick.
     fn play(&mut self, index: usize, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
@@ -722,7 +735,7 @@ impl Music {
     /// (`music_play_named(…, "charsel", 0xC, cat 1's scalar, 1)`), its tag
     /// 0x12D (`music_set_tag`), the last screen 10 (`+0x6290`).
     pub fn fe_enter(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
-        self.play_named("charsel", draw, out);
+        self.play_named_now("charsel", draw, out);
         if let Some(s) = self.song.as_mut() {
             s.tag = 0x12D;
         }
@@ -1204,15 +1217,16 @@ impl Music {
 
     /// The back country's first visit at the transport's departure
     /// (`music_game_event(20, 1)`, `0x28EB38`–`0x28EBD8`): `pktrans`
-    /// (`0x4A2FC0`) played at the music's scalar with cue 12, tagged 0x191
+    /// (`0x4A2FC0`) played at the music's scalar, its streams open at once
+    /// ([`Self::play_named_now`]; the 0xC beside the name is `song_create`'s
+    /// `+0x34`, which only `song_destruct` reads, not a cue), tagged 0x191
     /// (`music_set_tag`), cue 2 on peak 2 else 3 (by `event`'s peak),
     /// intensity 127, paused (`music_pause`).
     fn transport_song(&mut self, event: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
-        self.play_named("pktrans", draw, out);
+        self.play_named_now("pktrans", draw, out);
         if let Some(s) = self.song.as_mut() {
             s.tag = 0x191;
         }
-        self.cue(12);
         self.cue(if crate::speech::event_peak(event as u32) == 2 { 2 } else { 3 });
         self.set_intensity(127);
         self.set_paused(true, out);
@@ -1220,17 +1234,27 @@ impl Music {
 
     /// `music_start_side` (`0x28CA70`, World Circuit's start sequence's
     /// first phase for event 14 the first time): `pktrans` (`0x4A2FC0`)
-    /// played at the music's scalar with cue 12, tagged 0x191
-    /// (`music_set_tag`), cue 1, intensity 127. (The sequence pauses it
-    /// after, `music_pause`.)
+    /// played at the music's scalar, its streams open at once (as the
+    /// departure's, [`Self::transport_song`]), tagged 0x191
+    /// (`music_set_tag`), cue 1 (`pktrans`'s map has events 1–3 only),
+    /// intensity 127. (The sequence pauses it after, `music_pause`, and
+    /// state 10's enter resumes it, `music_resume`.)
     pub fn start_side(&mut self, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
-        self.play_named("pktrans", draw, out);
+        self.play_named_now("pktrans", draw, out);
         if let Some(s) = self.song.as_mut() {
             s.tag = 0x191;
         }
-        self.cue(12);
         self.cue(1);
         self.set_intensity(127);
+    }
+
+    /// `speech_stop_for_pktrans` (`0x2A4890`, state 10's enter after its
+    /// `music_resume`): the speech's stream stopped (`speech_stop`) when the
+    /// song's tag (`music_get_tag`) is `pktrans`'s, 0x191.
+    pub fn stop_for_pktrans(&mut self) {
+        if self.song.as_ref().is_some_and(|s| s.tag == 0x191) {
+            self.dj_stop_stream = true;
+        }
     }
 
     /// `0x2A4710` (native 68's mode 3, a person in a transport zone):
@@ -1267,34 +1291,45 @@ impl Music {
     /// sent; then each frame the main voice's volume: the level byte × 0.01
     /// × Pathlevel × the category's scalar × the music trim (1), unless
     /// fading or an ambient song.
-    fn song_tick(&mut self, mix: &Mix, out: &mut dyn Output) {
+    /// `song_tick`'s first part once the map is in: PATH's main stream
+    /// (and the loop stream with LOOPDATA) opened, the early cue sent.
+    fn open_song(&mut self) {
         let Some(s) = self.song.as_mut() else { return };
-        let cfg = &self.songs[s.index];
-        match s.engine.as_mut() {
-            None => {
-                let Some(map) = self.maps.get(&s.index) else { return };
-                let mut e = Engine::new(map.clone());
-                e.open(0, 500);
-                if cfg.loop_data.is_some() {
-                    e.open(1, 10);
-                }
-                if let Some(v) = self.intensity {
-                    e.set_control(0, v);
-                }
-                if s.early != -1 {
-                    let _ = e.post(s.early);
-                    s.early = -1;
-                }
-                s.engine = Some(e);
-            }
-            Some(_) => {
-                if !s.fading && s.tick_volume {
-                    let v = f32::from(s.level) * 0.01 * cfg.path_level as f32 * mix.scalar(s.category) * crate::mix::RACE_TRIMS[cat::MUSIC];
-                    out.set_main_volume(v.clamp(0.0, 127.0) as u8);
-                }
-            }
+        if s.engine.is_some() {
+            return;
         }
+        let cfg = &self.songs[s.index];
+        let Some(map) = self.maps.get(&s.index) else { return };
+        let mut e = Engine::new(map.clone());
+        e.open(0, 500);
         if cfg.loop_data.is_some() {
+            e.open(1, 10);
+        }
+        if let Some(v) = self.intensity {
+            e.set_control(0, v);
+        }
+        if s.early != -1 {
+            let _ = e.post(s.early);
+            s.early = -1;
+        }
+        s.engine = Some(e);
+    }
+
+    fn song_tick(&mut self, mix: &Mix, out: &mut dyn Output) {
+        let Some(s) = self.song.as_ref() else { return };
+        if s.engine.is_none() {
+            if !self.maps.contains_key(&s.index) {
+                return;
+            }
+            self.open_song();
+        } else if !s.fading && s.tick_volume {
+            let cfg = &self.songs[s.index];
+            let v = f32::from(s.level) * 0.01 * cfg.path_level as f32 * mix.scalar(s.category) * crate::mix::RACE_TRIMS[cat::MUSIC];
+            out.set_main_volume(v.clamp(0.0, 127.0) as u8);
+        }
+        if let Some(s) = self.song.as_mut()
+            && self.songs[s.index].loop_data.is_some()
+        {
             s.loops = true;
         }
     }
@@ -2278,6 +2313,29 @@ PATHDATA = \"pktrans.mpf\"
         m.to_mountain(1, &mut timers, &mut || 0, &mut out);
         let s = m.song.as_ref().unwrap();
         assert_eq!((m.songs[s.index].name.as_str(), s.tag, m.dj_welcome, m.dj_stop_stream), ("pktrans", 0x191, false, true));
+    }
+
+    /// The start side's `pktrans` (`music_start_side` `0x28CA70`): its
+    /// streams open at once, so its cue 1 reaches PATH rather than the
+    /// early slot (nothing kept there); state 10's enter's
+    /// `speech_stop_for_pktrans` stops the speech for it, not for another.
+    #[test]
+    fn the_start_side_opens_pktrans_at_once() {
+        let (mut inf, p) = inf_text();
+        inf.extend(inf::parse("[pktrans]
+PATHDATA = \"pktrans.mpf\"
+").into_iter().filter(|s| s.name == "pktrans"));
+        let mut m = Music::new(&inf, &p, HashMap::new(), Setup::default());
+        let i = m.songs.iter().position(|s| s.name == "pktrans").unwrap();
+        m.maps.insert(i, Map::default());
+        let mut out = Out::default();
+        m.stop_for_pktrans();
+        assert!(!m.dj_stop_stream);
+        m.start_side(&mut || 0, &mut out);
+        let s = m.song.as_ref().unwrap();
+        assert_eq!((s.index, s.tag, s.engine.is_some(), s.early, m.last_cue), (i, 0x191, true, -1, 1));
+        m.stop_for_pktrans();
+        assert!(m.dj_stop_stream);
     }
 
     /// The cue lists' events (no flag): 19 and other numbers cue

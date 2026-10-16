@@ -378,6 +378,9 @@ pub enum MusicCall {
     /// Its tick's phase 0 for event 14: `music_start_side` (`0x28CA70`),
     /// then `music_pause`.
     StartSide,
+    /// State 10's enter (`gamestate_start_enter` `0x235498`): `music_resume`
+    /// then `speech_stop_for_pktrans` (`0x2A4890`).
+    StartEnter,
     /// `music_replay_start` (`0x28EF28`) and its stop (`0x28EFE8`): a
     /// play-back with its cameras began, or ended.
     ReplayStart,
@@ -1133,6 +1136,10 @@ fn flow_step(
             MusicCall::StartSide => {
                 music.start_side(&mut draw, &mut io);
                 music.set_paused(true, &mut io);
+            }
+            MusicCall::StartEnter => {
+                music.set_paused(false, &mut io);
+                music.stop_for_pktrans();
             }
             MusicCall::ReplayStart => music.replay_start(&mut timers.table()),
             MusicCall::ReplayStop => music.replay_stop(&mut io),

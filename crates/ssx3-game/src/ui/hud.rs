@@ -1148,6 +1148,11 @@ pub fn tick(
                     m.calls.push(crate::audio::race_music::MusicCall::StartSide);
                 }
             }
+            ssx3_hud::flow::Event::MusicStartEnter => {
+                if let Some(m) = music.as_deref_mut() {
+                    m.calls.push(crate::audio::race_music::MusicCall::StartEnter);
+                }
+            }
             // The challenge's screen before the run chosen: the music's
             // `music_session_start` (and its DJ part after it).
             // A Big Challenge's overlays chose: the script manager's result

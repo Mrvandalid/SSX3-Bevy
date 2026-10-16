@@ -187,6 +187,11 @@ pub enum Event {
     /// Its tick's phase 0 for event 14: `music_start_side` (`0x28CA70`:
     /// `pktrans`) then `music_pause`.
     MusicStartSide,
+    /// State 10's enter (`gamestate_start_enter` `0x235498`), last of
+    /// all: `music_resume` (`0x2B37C0`, the song the start side paused
+    /// let go) and `speech_stop_for_pktrans` (`0x2A4890`: the speech's
+    /// stream stopped when the song's tag is `pktrans`'s, 0x191).
+    MusicStartEnter,
     /// `music_session_start` (`0x286FD0`): the challenge's screen before
     /// the run chosen (overlay 0x14's events, `0x1FDBD0`).
     MusicSessionStart,
@@ -987,6 +992,9 @@ impl Flow {
                         nis.start(0, false, true);
                     }
                 }
+                // Last in the enter, whatever the mode: the music resumed
+                // and the speech stopped for `pktrans`.
+                self.events.push(Event::MusicStartEnter);
             }
             // The event's set-up (`gamestate_setup_enter`, `0x2340A8`): with
             // parameter 1 (outside free ride) the intro for the set-up's mode
@@ -2062,12 +2070,13 @@ mod tests {
         }
         assert!(f.side_done());
         assert_eq!(f.events, [Event::SidePlace]);
-        // The change's restart: state 10, its scripts reset, then free ride
-        // on Snow Jam (state 4) once channel 1 is idle.
+        // The change's restart: state 10 (its enter resuming the music),
+        // its scripts reset, then free ride on Snow Jam (state 4) once
+        // channel 1 is idle.
         f.events.clear();
         f.section_restart();
         f.step(&race, &mut nis);
-        assert_eq!((f.state, f.events.as_slice()), (10, &[Event::ScriptsReset][..]));
+        assert_eq!((f.state, f.events.as_slice()), (10, &[Event::MusicStartEnter, Event::ScriptsReset][..]));
         f.step(&race, &mut nis);
         assert_eq!(f.state, 4);
     }
