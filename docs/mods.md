@@ -214,6 +214,7 @@ A mod may declare options of its own (`Mod::options` in `ssx3-mods`: a key, a la
 | `online` | `server` | the signalling server's URL, a text (`--online-server`) | `ws://127.0.0.1:3536` |
 | `online` | `host` | a switch: host the room (pick and start the events) | off |
 | `online` | `name` | the name in the lobby, a text; empty: the save's profile name (`--online-name`) | empty |
+| `online` | `id` | the player's id, 16 hex digits: who the room knows it by when it comes back; made once and kept in the settings file (`--online-id`) | made |
 | `online` | `stun` | a STUN server's URL for players behind NAT, a text; empty: none | empty |
 | `online` | `input_delay` | a race together's input delay, 0–4 ticks (the host's) | 2 |
 | `online` | `rollback` | a race together's most ticks predicted ahead, 0–12 (the host's; 0 lockstep) | 8 |

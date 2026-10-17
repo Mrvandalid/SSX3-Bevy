@@ -57,6 +57,11 @@ impl Writer {
         self.f32(v.y);
         self.f32(v.z);
     }
+    /// Bytes, their count first (a `u32`).
+    pub fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
+    }
     /// A string of at most 255 bytes (longer ones cut at a character).
     pub fn str(&mut self, s: &str) {
         let mut end = s.len().min(255);
@@ -129,6 +134,10 @@ impl<'a> Reader<'a> {
     }
     pub fn vec3(&mut self) -> Result<Vec3, WireError> {
         Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
+    }
+    pub fn bytes(&mut self) -> Result<Vec<u8>, WireError> {
+        let n = self.u32()? as usize;
+        Ok(self.take(n)?.to_vec())
     }
     pub fn str(&mut self) -> Result<String, WireError> {
         let n = usize::from(self.u8()?);

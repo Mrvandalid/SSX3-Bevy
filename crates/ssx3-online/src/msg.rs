@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 6;
+pub const PROTOCOL: u16 = 7;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -131,6 +131,23 @@ pub struct Hello {
     /// The hash of what changes a tick besides the data (the gameplay
     /// mods on and their options): players racing together must share it.
     pub sim: u64,
+    /// The player's id, made once and kept in its settings: a player back
+    /// (under a new peer id) is known by it, never by its name.
+    pub player: u64,
+    /// When the player first joined the room (ms since 1970, its clock):
+    /// players under the same name are told apart in this order
+    /// ([`crate::lobby::display_names`]).
+    pub since: u64,
+}
+
+/// A seat of a race together as the host sends it to a player taking its
+/// rider back: the player's name, rider and outfit, as the race was set
+/// up with them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SeatInfo {
+    pub name: String,
+    pub rider: String,
+    pub worn: Option<Vec<i16>>,
 }
 
 /// A race the host starts: everything each machine sets its race up from,
@@ -206,6 +223,22 @@ pub enum Message {
     /// under way: watch it (its event, World Circuit's or not, and a
     /// race's set-up for who rides it) until it is over.
     Watch { event: u8, round: u32, circuit: bool, race: Option<RaceSpec> },
+    /// The host to a player back while the race it rode in slot `slot` is
+    /// under way: set the race up (`spec`, its seats `seats`) and follow
+    /// it from its first tick with the pads that come ([`Message::Pads`]),
+    /// then take the rider back ([`Message::Handover`]; `docs/online.md`,
+    /// *Taking a rider back*).
+    Retake { round: u32, event: u8, slot: u8, spec: RaceSpec, seats: Vec<SeatInfo> },
+    /// The race's confirmed pads from tick `from` on ([`crate::padlog`],
+    /// compressed).
+    Pads { round: u32, from: u32, data: Vec<u8> },
+    /// A player following the race has stepped it to `tick`, near the
+    /// newest pads.
+    CaughtUp { round: u32, tick: u32 },
+    /// The host to the race's players: from tick `at` the race is a new
+    /// session (`generation`) among `slots` (each slot's peer); a slot
+    /// absent from the session before is its player's again.
+    Handover { round: u32, at: u32, generation: u8, slots: Vec<(u8, u128)> },
 }
 
 /// Why a packet wasn't taken.
@@ -232,6 +265,25 @@ impl std::fmt::Display for DecodeError {
             DecodeError::Wire(e) => e.fmt(f),
         }
     }
+}
+
+/// An outfit's items (none: a new career's).
+fn worn(w: &mut Writer, worn: Option<&[i16]>) {
+    match worn {
+        None => w.u8(0xFF),
+        Some(items) => {
+            let n = items.len().min(0xFE);
+            w.u8(n as u8);
+            for &i in &items[..n] {
+                w.i16(i);
+            }
+        }
+    }
+}
+
+fn read_worn(r: &mut Reader<'_>) -> Result<Option<Vec<i16>>, WireError> {
+    let n = r.u8()?;
+    Ok(if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) })
 }
 
 fn race_spec(w: &mut Writer, spec: &RaceSpec) {
@@ -345,6 +397,8 @@ impl Message {
                     }
                 }
                 w.u64(h.sim);
+                w.u64(h.player);
+                w.u64(h.since);
             }
             Message::Status { ready, location, activity: a, open, host } => {
                 w.u8(2);
@@ -453,6 +507,44 @@ impl Message {
                     race_spec(&mut w, spec);
                 }
             }
+            Message::Retake { round, event, slot, spec, seats } => {
+                w.u8(12);
+                w.u32(*round);
+                w.u8(*event);
+                w.u8(*slot);
+                race_spec(&mut w, spec);
+                let n = seats.len().min(MAX_RACERS);
+                w.u8(n as u8);
+                for s in &seats[..n] {
+                    w.str(&s.name);
+                    w.str(&s.rider);
+                    worn(&mut w, s.worn.as_deref());
+                }
+            }
+            Message::Pads { round, from, data } => {
+                w.u8(13);
+                w.u32(*round);
+                w.u32(*from);
+                w.bytes(data);
+            }
+            Message::CaughtUp { round, tick } => {
+                w.u8(14);
+                w.u32(*round);
+                w.u32(*tick);
+            }
+            Message::Handover { round, at, generation, slots } => {
+                w.u8(15);
+                w.u32(*round);
+                w.u32(*at);
+                w.u8(*generation);
+                let n = slots.len().min(MAX_RACERS);
+                w.u8(n as u8);
+                for &(k, key) in &slots[..n] {
+                    w.u8(k);
+                    w.u64(key as u64);
+                    w.u64((key >> 64) as u64);
+                }
+            }
         }
         w.0
     }
@@ -472,7 +564,7 @@ impl Message {
                 let (data_hash, host, name, rider) = (r.u64()?, r.bool()?, r.str()?, r.str()?);
                 let n = r.u8()?;
                 let worn = if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) };
-                Message::Hello(Hello { data_hash, host, name, rider, worn, sim: r.u64()? })
+                Message::Hello(Hello { data_hash, host, name, rider, worn, sim: r.u64()?, player: r.u64()?, since: r.u64()? })
             }
             2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()? },
             3 => Message::Pick { event: Some(r.u8()?).filter(|&e| e != 0xFF), circuit: r.bool()? },
@@ -509,6 +601,27 @@ impl Message {
                 let (event, round, circuit) = (r.u8()?, r.u32()?, r.bool()?);
                 let race = if r.bool()? { Some(read_race_spec(&mut r)?) } else { None };
                 Message::Watch { event, round, circuit, race }
+            }
+            12 => {
+                let (round, event, slot) = (r.u32()?, r.u8()?, r.u8()?);
+                let spec = read_race_spec(&mut r)?;
+                let n = usize::from(r.u8()?);
+                if n > MAX_RACERS {
+                    return Err(WireError::Bad("seats").into());
+                }
+                let seats = (0..n).map(|_| Ok(SeatInfo { name: r.str()?, rider: r.str()?, worn: read_worn(&mut r)? })).collect::<Result<_, WireError>>()?;
+                Message::Retake { round, event, slot, spec, seats }
+            }
+            13 => Message::Pads { round: r.u32()?, from: r.u32()?, data: r.bytes()? },
+            14 => Message::CaughtUp { round: r.u32()?, tick: r.u32()? },
+            15 => {
+                let (round, at, generation) = (r.u32()?, r.u32()?, r.u8()?);
+                let n = usize::from(r.u8()?);
+                if n > MAX_RACERS {
+                    return Err(WireError::Bad("slots").into());
+                }
+                let slots = (0..n).map(|_| Ok((r.u8()?, u128::from(r.u64()?) | u128::from(r.u64()?) << 64))).collect::<Result<_, WireError>>()?;
+                Message::Handover { round, at, generation, slots }
             }
             _ => return Err(WireError::Bad("message kind").into()),
         };
@@ -599,7 +712,7 @@ mod tests {
     #[test]
     fn every_message_round_trips() {
         let msgs = [
-            Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55 }),
+            Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55, player: 0xABCD_0123_4567, since: 1_760_000_000_000 }),
             Message::Hello(Hello { name: "B".into(), rider: "mac".into(), ..Default::default() }),
             Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3 },
             Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0 },
@@ -616,6 +729,10 @@ mod tests {
             Message::Race { event: 2, round: 5, at: 9_000, spec: RaceSpec { seed: [1; 6], seats: vec![17], input_delay: 2, max_rollback: 8, circuit: Some(HeatSpec { heat: 3, ai: vec![(3, 0), (4, 12), (-1, 0)], difficulty: Some(2), deal: [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12], [13, 14, 15, -1, 0, 3]], seat: [4, 12, 3] }) } },
             Message::Watch { event: 2, round: 6, circuit: true, race: Some(RaceSpec { seed: [3; 6], seats: vec![17, 99], input_delay: 1, max_rollback: 6, circuit: Some(HeatSpec { heat: 2, ai: vec![(1, 0)], difficulty: None, ..Default::default() }) }) },
             Message::Watch { event: 9, round: 1, circuit: false, race: None },
+            Message::Retake { round: 3, event: 0, slot: 1, spec: RaceSpec { seed: [9; 6], seats: vec![1, 2], input_delay: 2, max_rollback: 8, circuit: None }, seats: vec![SeatInfo { name: "Ann".into(), rider: "zoe".into(), worn: None }, SeatInfo { name: "Bob".into(), rider: "mac".into(), worn: Some(vec![1, 2]) }] },
+            Message::Pads { round: 3, from: 600, data: vec![1, 2, 3, 0, 255] },
+            Message::CaughtUp { round: 3, tick: 4_000 },
+            Message::Handover { round: 3, at: 4_120, generation: 1, slots: vec![(0, 5), (1, u128::MAX - 1)] },
 
         ];
         for m in msgs {

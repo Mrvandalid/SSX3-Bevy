@@ -38,10 +38,16 @@
 //! score.
 //!
 //! **Rejoining.** A player gone (its connection closed: its game or its
-//! network) is remembered by its name; a hello under that name from a new
-//! peer id is the same player back ([`Lobby::rejoins`]: the game gives it
-//! its seat in a World Circuit event's next heat). One that joins while a
+//! network) is remembered by its player id ([`Hello::player`], made once
+//! and kept in its settings), never by its name; a hello with that id from
+//! a new peer id is the same player back ([`Lobby::rejoins`]: the game
+//! gives it its seat in a World Circuit event's next heat, or its rider
+//! back in a race under way, [`Message::Retake`]). One that joins while a
 //! round is under way is told to watch it ([`Message::Watch`]).
+//!
+//! **Names.** Players under the same name are told apart by a number after
+//! it in the order they first joined the room ([`display_names`]: Ann, Ann
+//! 2), every machine alike; a player gone keeps its place in that order.
 //!
 //! **World Circuit.** The host's pick may be World Circuit's ([`Lobby::
 //! circuit`]): each player says in its status which events its own career
@@ -52,7 +58,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::interp::Timeline;
-use crate::msg::{Activity, DecodeError, Hello, MAX_RACERS, Message, PROTOCOL, RaceSpec, Snapshot};
+use crate::msg::{Activity, DecodeError, Hello, MAX_RACERS, Message, PROTOCOL, RaceSpec, SeatInfo, Snapshot};
 
 /// How long a round we watch waits for its riders' scores (ms) before
 /// it is over anyway.
@@ -110,6 +116,53 @@ pub fn round_event(event: u8) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Me {
     pub hello: Hello,
+    /// Our name as the room shows it ([`display_names`]).
+    pub display: String,
+}
+
+/// The names the room shows ([module docs](self)) for players given as
+/// (player id, name, when it first joined), in that order: a name taken
+/// by more than one player gets a number after it from the second on, by
+/// when each first joined (then by player id). The same on every machine,
+/// whoever is asked.
+pub fn display_names(players: &[(u64, &str, u64)]) -> Vec<String> {
+    players
+        .iter()
+        .map(|&(id, name, since)| {
+            let before = players.iter().filter(|&&(i, n, s)| n == name && i != id && (s, i) < (since, id)).count();
+            if before == 0 { name.to_string() } else { format!("{name} {}", before + 1) }
+        })
+        .collect()
+}
+
+/// A player gone, as remembered: its peer id then, when, its name and when
+/// it first joined.
+#[derive(Debug, Clone, PartialEq)]
+struct Gone {
+    key: PeerKey,
+    at: f64,
+    name: String,
+    since: u64,
+}
+
+/// The host's word to take our rider back in a race under way
+/// ([`Message::Retake`]), for the game to take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Retake {
+    pub round: u32,
+    pub event: u8,
+    pub slot: usize,
+    pub spec: RaceSpec,
+    pub seats: Vec<SeatInfo>,
+}
+
+/// The host's word that a race's session begins again ([`Message::Handover`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handover {
+    pub round: u32,
+    pub at: u32,
+    pub generation: u8,
+    pub slots: Vec<(u8, PeerKey)>,
 }
 
 /// A peer in the room.
@@ -132,6 +185,8 @@ pub struct Peer {
     /// Its claim to host (the term), once its status said; before, its
     /// hello's (1 if it asked to host).
     pub claim: Option<u32>,
+    /// Its name as the room shows it ([`display_names`]).
+    pub display: String,
 }
 
 impl Peer {
@@ -145,7 +200,12 @@ impl Peer {
         event < 32 && self.open >> event & 1 != 0
     }
 
+    /// Its name as the room shows it (told apart from another player's
+    /// under the same name, [`display_names`]).
     pub fn name(&self) -> &str {
+        if !self.display.is_empty() {
+            return &self.display;
+        }
         self.hello.as_ref().map_or("?", |h| h.name.as_str())
     }
 
@@ -177,10 +237,10 @@ pub struct Out {
 }
 
 impl Out {
-    fn to(key: PeerKey, msg: Message) -> Out {
+    pub fn to(key: PeerKey, msg: Message) -> Out {
         Out { to: To::Peer(key), msg, reliable: true }
     }
-    fn all(msg: Message) -> Out {
+    pub fn all(msg: Message) -> Out {
         Out { to: To::All, msg, reliable: true }
     }
 }
@@ -275,17 +335,26 @@ pub struct Lobby {
     connected_at: Option<f64>,
     /// The host as last seen, for noticing a change.
     last_host: Option<PeerKey>,
-    /// The players gone, by name: their peer id then, and when.
-    gone: BTreeMap<String, (PeerKey, f64)>,
+    /// The players gone, by player id.
+    gone: BTreeMap<u64, Gone>,
     /// Players back under a new peer id (the old, the new), for the game to
     /// take (`std::mem::take`).
     pub rejoins: Vec<(PeerKey, PeerKey)>,
+    /// For the game to take: the host's word to take our rider back, the
+    /// pads of the race we follow (round, first tick, data), the players
+    /// caught up with a race we send the pads of (who, round, tick), and
+    /// the races' sessions begun again.
+    pub retake: Option<Retake>,
+    pub pads: Vec<(u32, u32, Vec<u8>)>,
+    pub caught_up: Vec<(PeerKey, u32, u32)>,
+    pub handovers: Vec<Handover>,
 }
 
 impl Lobby {
     pub fn new(hello: Hello) -> Lobby {
         let claim = u32::from(hello.host);
-        Lobby { me: Me { hello }, last_ping: f64::NEG_INFINITY, last_ping_peers: f64::NEG_INFINITY, last_status: f64::NEG_INFINITY, claim, term: claim, ..Default::default() }
+        let display = hello.name.clone();
+        Lobby { me: Me { hello, display }, last_ping: f64::NEG_INFINITY, last_ping_peers: f64::NEG_INFINITY, last_status: f64::NEG_INFINITY, claim, term: claim, ..Default::default() }
     }
 
     /// Our peer id from the signalling server (a connection made, or made
@@ -301,8 +370,8 @@ impl Lobby {
     /// again as we come back).
     pub fn disconnected(&mut self, now: f64) {
         for (k, p) in std::mem::take(&mut self.peers) {
-            if p.accepted() {
-                self.gone.insert(p.name().to_string(), (k, now));
+            if let Some(h) = p.hello.as_ref().filter(|_| p.refused.is_none()) {
+                self.gone.insert(h.player, Gone { key: k, at: now, name: h.name.clone(), since: h.since });
             }
         }
         (self.key, self.connected_at, self.host_offset, self.pings, self.last_host) = (None, None, None, 0, None);
@@ -310,6 +379,54 @@ impl Lobby {
             self.round = None;
         }
         self.notice(now, "the connection to the room was lost".into());
+    }
+
+    /// Our name as the room shows it.
+    pub fn my_name(&self) -> &str {
+        &self.me.display
+    }
+
+    /// The names shown, worked out again ([`display_names`]): ours, the
+    /// players here and those gone (who keep their place).
+    fn rename(&mut self) {
+        let h = &self.me.hello;
+        let mut who: Vec<(u64, &str, u64)> = vec![(h.player, h.name.as_str(), h.since)];
+        let here: Vec<PeerKey> = self.accepted().map(|(k, _)| k).collect();
+        for k in &here {
+            if let Some(h) = self.peers[k].hello.as_ref() {
+                who.push((h.player, h.name.as_str(), h.since));
+            }
+        }
+        for (&id, g) in &self.gone {
+            if !who.iter().any(|w| w.0 == id) {
+                who.push((id, g.name.as_str(), g.since));
+            }
+        }
+        let names = display_names(&who);
+        self.me.display = names[0].clone();
+        for (k, n) in here.iter().zip(&names[1..]) {
+            if let Some(p) = self.peers.get_mut(k) {
+                p.display = n.clone();
+            }
+        }
+    }
+
+    /// A race's seats changed (a player taking its rider back, `slots` its
+    /// session's new seats): the round's seats and entrants with them.
+    pub fn reseat(&mut self, slots: &[(u8, PeerKey)]) {
+        let me = self.key;
+        let Some(r) = self.round.as_mut() else { return };
+        let Some(spec) = r.race.as_mut() else { return };
+        for &(k, key) in slots {
+            let Some(seat) = spec.seats.get_mut(usize::from(k)) else { continue };
+            if *seat != key {
+                let old = std::mem::replace(seat, key);
+                r.entrants.retain(|&e| e != old);
+                if Some(key) != me && !r.entrants.contains(&key) {
+                    r.entrants.push(key);
+                }
+            }
+        }
     }
 
     fn notice(&mut self, now: f64, s: String) {
@@ -385,7 +502,9 @@ impl Lobby {
         {
             let hosted = self.last_host == Some(key);
             self.notice(now, format!("{} left{}", p.name(), if hosted { " (the host)" } else { "" }));
-            self.gone.insert(p.name().to_string(), (key, now));
+            if let Some(h) = &p.hello {
+                self.gone.insert(h.player, Gone { key, at: now, name: h.name.clone(), since: h.since });
+            }
         }
         if let Some(r) = &mut self.round {
             r.entrants.retain(|&k| k != key);
@@ -427,6 +546,32 @@ impl Lobby {
                 if self.round.as_ref().is_none_or(|r| r.number != round) {
                     self.begin_round(event, round, now, now, race, circuit, true);
                 }
+            }
+            Message::Retake { round, event, slot, mut spec, seats } if from_host => {
+                let (slot, me) = (usize::from(slot), self.key.unwrap_or(0));
+                if slot < spec.seats.len() {
+                    spec.seats[slot] = me;
+                    let circuit = spec.circuit.is_some();
+                    if self.round.as_ref().is_none_or(|r| r.number != round) {
+                        self.begin_round(event, round, now, now, Some(spec.clone()), circuit, true);
+                    }
+                    if let Some(r) = self.round.as_mut() {
+                        // Ours again: we ride it, its seats' players its
+                        // entrants.
+                        (r.joined, r.late, r.race) = (true, false, Some(spec.clone()));
+                        r.entrants = spec.seats.iter().copied().filter(|&k| k != me).collect();
+                    }
+                    self.notice(now, "taking our rider back: following the race".into());
+                    self.retake = Some(Retake { round, event, slot, spec, seats });
+                }
+            }
+            Message::Pads { round, from, data } if from_host => self.pads.push((round, from, data)),
+            Message::CaughtUp { round, tick } => self.caught_up.push((key, round, tick)),
+            Message::Handover { round, at, generation, slots } if from_host => {
+                if self.round.as_ref().is_some_and(|r| r.number == round) {
+                    self.reseat(&slots);
+                }
+                self.handovers.push(Handover { round, at, generation, slots });
             }
             Message::Pick { event, circuit } if from_host => {
                 self.pick = event.filter(|&e| round_event(e));
@@ -487,24 +632,30 @@ impl Lobby {
             self.term = self.term.max(1);
         }
         let first = self.peers.get(&key).is_none_or(|p| p.hello.is_none());
-        // The same player under a new peer id while its old connection
-        // hasn't closed yet (its game restarted): the old one is gone.
+        // The same player (its id) under a new peer id while its old
+        // connection hasn't closed yet (its game restarted): the old one is
+        // gone.
         if first && h.data_hash == ours {
-            let stale: Vec<PeerKey> = self.accepted().filter(|&(k, p)| k != key && p.name() == h.name).map(|(k, _)| k).collect();
+            let stale: Vec<PeerKey> = self.accepted().filter(|&(k, p)| k != key && p.hello.as_ref().is_some_and(|o| o.player == h.player)).map(|(k, _)| k).collect();
             for k in stale {
                 self.left(k, now);
             }
         }
         let p = self.peers.entry(key).or_default();
         p.refused = (h.data_hash != ours).then(|| format!("{} has other game data (hash {:016x}, ours {ours:016x}): refused", h.name, h.data_hash));
-        let name = h.name.clone();
+        let player = h.player;
+        let refused = p.refused.clone();
         p.hello = Some(h);
+        if refused.is_none() {
+            self.rename();
+        }
         if first {
-            let line = match &p.refused {
-                Some(why) => why.clone(),
-                None => match self.gone.remove(&name) {
-                    Some((old, _)) if old != key => {
-                        self.rejoins.push((old, key));
+            let name = self.peers.get(&key).map_or("?", Peer::name).to_string();
+            let line = match refused {
+                Some(why) => why,
+                None => match self.gone.remove(&player) {
+                    Some(g) if g.key != key => {
+                        self.rejoins.push((g.key, key));
                         format!("{name} is back")
                     }
                     _ => format!("{name} joined"),
@@ -697,7 +848,7 @@ impl Lobby {
     pub fn left_out(&self) -> Vec<String> {
         let mut out: Vec<String> = self.accepted().filter(|(_, p)| !self.joins(p.open)).map(|(_, p)| p.name().to_string()).collect();
         if !self.joins(self.open) {
-            out.insert(0, self.me.hello.name.clone());
+            out.insert(0, self.me.display.clone());
         }
         out
     }
@@ -856,7 +1007,7 @@ impl Lobby {
     /// finished one; those still riding last).
     pub fn results(&self) -> Vec<Row> {
         let Some(r) = &self.round else { return Vec::new() };
-        let mine = r.joined.then(|| Row { name: self.me.hello.name.clone(), me: true, score: r.scores.get(&None).copied() });
+        let mine = r.joined.then(|| Row { name: self.me.display.clone(), me: true, score: r.scores.get(&None).copied() });
         let mut rows: Vec<Row> = mine
             .into_iter()
             .chain(r.entrants.iter().filter(|k| !r.late || self.peers.contains_key(k)).map(|k| Row { name: self.peers.get(k).map_or("?", |p| p.name()).to_string(), me: false, score: r.scores.get(&Some(*k)).copied() }))
@@ -926,8 +1077,11 @@ impl Lobby {
 mod tests {
     use super::*;
 
+    /// A player's hello; its id its name's (a player is its name in these
+    /// tests but where they say otherwise).
     fn hello(name: &str, host: bool) -> Hello {
-        Hello { data_hash: 7, host, name: name.into(), rider: "zoe".into(), worn: None, sim: 0 }
+        let player = name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
+        Hello { data_hash: 7, host, name: name.into(), rider: "zoe".into(), worn: None, sim: 0, player, since: 0 }
     }
 
     /// Two lobbies wired to each other: what one sends, the other receives
@@ -1392,6 +1546,75 @@ mod tests {
         // A new name is a newcomer.
         room.join(Lobby::new(hello("Cid", false)), 20);
         assert_eq!(room.at(5).rejoins.len(), 1);
+    }
+
+    /// Two players under one name: told apart by when each first joined,
+    /// every machine alike; a player back takes its own seat (its id), not
+    /// the other's, and keeps its name.
+    #[test]
+    fn two_players_named_alike_are_told_apart_by_their_ids() {
+        assert_eq!(display_names(&[(7, "Ann", 30), (3, "Bob", 10), (9, "Ann", 20), (4, "Ann", 20)]), ["Ann 3", "Bob", "Ann 2", "Ann"]);
+        let ann = |player, since| Hello { player, since, ..hello("Ann", false) };
+        let mut room = Room::new(&[("Cid", true, 5)]);
+        room.join(Lobby::new(ann(111, 2_000)), 9);
+        room.join(Lobby::new(ann(222, 1_000)), 7);
+        room.tick(500.0);
+        for k in [5, 7, 9] {
+            let l = room.at(k);
+            let names: BTreeMap<PeerKey, String> = l.accepted().map(|(k, p)| (k, p.name().to_string())).chain(l.key.map(|k| (k, l.my_name().to_string()))).collect();
+            assert_eq!(names[&7], "Ann", "on {k}'s machine");
+            assert_eq!(names[&9], "Ann 2", "on {k}'s machine");
+        }
+        // The second Ann's game restarts: hers is the second's seat back,
+        // the first stays.
+        let gone = room.drop_player(9);
+        room.tick(500.0);
+        room.join(Lobby::new(gone.me.hello.clone()), 12);
+        assert_eq!(room.at(5).rejoins, vec![(9, 12)]);
+        assert!(room.at(5).peers.contains_key(&7));
+        assert!(room.at(5).notices.iter().any(|(_, n)| n == "Ann 2 is back"));
+        assert_eq!(room.at(12).my_name(), "Ann 2");
+        // A newcomer under the same name but its own id is a third.
+        room.join(Lobby::new(ann(333, 500)), 14);
+        assert!(room.at(5).rejoins.len() == 1 && room.at(5).peers.contains_key(&7) && room.at(5).peers.contains_key(&12));
+    }
+
+    /// The host tells a player back mid-race to take its rider back: the
+    /// round is its own again, its seat its new peer id; a session begun
+    /// again reseats the round on every machine.
+    #[test]
+    fn a_player_back_mid_race_is_told_to_take_its_rider_back() {
+        let mut room = Room::new(&[("Ann", true, 5), ("Bob", false, 9)]);
+        room.tick(500.0);
+        let out = room.at(5).pick(Some(0)).unwrap();
+        room.deliver(5, out);
+        let now = room.now;
+        let out = room.at(9).set_ready(true, now);
+        room.deliver(9, out);
+        let now = room.now;
+        let out = room.at(5).start_race(now, [1; 6], 2, 8).unwrap();
+        room.deliver(5, out);
+        let bob = room.drop_player(9);
+        room.join(Lobby::new(bob.me.hello.clone()), 11);
+        room.tick(200.0);
+        assert_eq!(std::mem::take(&mut room.at(5).rejoins), vec![(9, 11)]);
+        let spec = room.at(5).round.clone().unwrap().race.unwrap();
+        let retake = Message::Retake { round: 1, event: 0, slot: 1, spec: spec.clone(), seats: vec![SeatInfo::default(); 2] };
+        room.deliver(5, vec![Out::to(11, retake)]);
+        let r = room.at(11).round.clone().unwrap();
+        assert!(r.joined && !r.late);
+        assert_eq!(r.race.unwrap().seats, vec![5, 11]);
+        assert_eq!(r.entrants, vec![5]);
+        assert_eq!(room.at(11).retake.as_ref().map(|t| t.slot), Some(1));
+        // The pads and the handover come to it; its catching up to the host.
+        room.deliver(5, vec![Out::to(11, Message::Pads { round: 1, from: 0, data: vec![1] }), Out::all(Message::Handover { round: 1, at: 900, generation: 1, slots: vec![(0, 5), (1, 11)] })]);
+        assert_eq!(room.at(11).pads.len(), 1);
+        assert_eq!(room.at(11).handovers.len(), 1);
+        room.deliver(11, vec![Out::to(5, Message::CaughtUp { round: 1, tick: 880 })]);
+        assert_eq!(room.at(5).caught_up, vec![(11, 1, 880)]);
+        room.at(5).reseat(&[(0, 5), (1, 11)]);
+        let r = room.at(5).round.clone().unwrap();
+        assert_eq!((r.race.unwrap().seats, r.entrants), (vec![5, 11], vec![11]));
     }
 
     /// Our own connection lost (every peer at once): nobody taken over;

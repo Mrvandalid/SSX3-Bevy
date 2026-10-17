@@ -56,6 +56,11 @@ const OWN_PRESS_EVERY: f64 = 2_500.0;
 const RETRY_FIRST: f64 = 1_000.0;
 const RETRY_MOST: f64 = 30_000.0;
 
+/// How far ahead of the race the host names a handover's tick (a player
+/// taking its rider back, `online_race`): time for its word to reach every
+/// machine before it gets there.
+const HANDOVER_LEAD: i32 = 120;
+
 pub struct OnlinePlugin;
 
 impl Plugin for OnlinePlugin {
@@ -179,6 +184,14 @@ pub struct Online {
     socket: Arc<Mutex<WebRtcSocket>>,
     /// The socket's loop ended: why.
     failed: Arc<Mutex<Option<String>>>,
+    /// What the socket's signaller shares with us (the peers linked, the
+    /// signalling server's state: `online_signal`), and whether the server
+    /// was lost as last seen.
+    signal: super::online_signal::SharedRef,
+    signal_lost: bool,
+    /// Players back mid-race to give their riders back (the new peer id,
+    /// the slot), once the race has handed the rider to the AI.
+    retakes: Vec<(PeerKey, usize)>,
     /// The connection lost (or never made): why, and when the next try
     /// is (our clock); the wait before the one after (ms, doubling to
     /// [`RETRY_MOST`]) and the tries so far.
@@ -477,7 +490,7 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         warn!("online: the mod is on but no room is given (--online <room>, or the mod's room option): not online");
         return;
     };
-    let (socket, failed) = match open_socket(&config) {
+    let (socket, failed, signal) = match open_socket(&config) {
         Ok(x) => x,
         Err(e) => {
             error!("online: the socket's thread: {e}");
@@ -488,7 +501,10 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     let data_hash = ssx3_online::data_hash(extracted, &ssx3_online::KEY_FILES);
     let rider = args.rider.clone().unwrap_or_else(|| "zoe".into());
     let worn = career.worn(crate::rider::base_of(&rider));
-    let hello = Hello { data_hash, host: config.host, name: our_name(&config, &career), rider, worn, sim: sim_hash(&args) };
+    // Our id (the settings', `main.rs`), and when we first joined the room:
+    // players named alike are told apart by it (`ssx3_online::lobby`).
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let hello = Hello { data_hash, host: config.host, name: our_name(&config, &career), rider, worn, sim: sim_hash(&args), player: config.id, since };
     info!("online: joining {url} as {:?}{} (data {data_hash:016x})", hello.name, if hello.host { ", hosting" } else { "" });
     let script = std::env::var("SSX3_ONLINE_KEYS").map(|s| parse_script(&s)).unwrap_or_default();
     let shots = std::env::var("SSX3_ONLINE_SHOTS").ok().filter(|s| !s.is_empty());
@@ -499,6 +515,9 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         config,
         socket,
         failed,
+        signal,
+        signal_lost: false,
+        retakes: Vec::new(),
         lost: None,
         ever: false,
         backoff: RETRY_FIRST,
@@ -541,17 +560,25 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     });
 }
 
-/// A socket and where its loop's end is told.
-type Conn = (Arc<Mutex<WebRtcSocket>>, Arc<Mutex<Option<String>>>);
+/// A socket, where its loop's end is told and what its signaller shares.
+type Conn = (Arc<Mutex<WebRtcSocket>>, Arc<Mutex<Option<String>>>, super::online_signal::SharedRef);
 
 /// A socket to the room (`config`'s), its loop on a thread of its own,
 /// and where the loop's end is told (why; a loop that ends without an
-/// error says so too). Matchbox's own retries are one try: ours back off
-/// ([`net`]).
+/// error says so too). The first connection to the signalling server is
+/// one try: ours back off ([`net`]); once made, the signaller keeps the
+/// socket through the server lost and back (`online_signal`).
 fn open_socket(config: &Config) -> Result<Conn, String> {
     let url = config.room_url().unwrap_or_default();
     let ice = RtcIceServerConfig { urls: if config.stun.is_empty() { Vec::new() } else { vec![config.stun.clone()] }, ..Default::default() };
-    let (socket, run) = WebRtcSocket::builder(url).ice_server(ice).reconnect_attempts(Some(1)).add_reliable_channel().add_unreliable_channel().add_unreliable_channel().build();
+    let signal = super::online_signal::SharedRef::default();
+    let (socket, run) = WebRtcSocket::builder(url)
+        .ice_server(ice)
+        .signaller_builder(Arc::new(super::online_signal::Builder(signal.clone())))
+        .add_reliable_channel()
+        .add_unreliable_channel()
+        .add_unreliable_channel()
+        .build();
     let failed = Arc::new(Mutex::new(None));
     let failed_in = failed.clone();
     std::thread::Builder::new()
@@ -566,7 +593,7 @@ fn open_socket(config: &Config) -> Result<Conn, String> {
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok((Arc::new(Mutex::new(socket)), failed))
+    Ok((Arc::new(Mutex::new(socket)), failed, signal))
 }
 
 /// The connection's loop ended (the signalling server gone or unreachable,
@@ -599,8 +626,8 @@ fn reconnect(online: &mut Online, together: Option<&mut super::online_race::Onli
         online.tries += 1;
         info!("online: connecting again to {} (try {})", online.config.server, online.tries);
         match open_socket(&online.config) {
-            Ok((socket, failed)) => {
-                (online.socket, online.failed, online.lost) = (socket, failed, None);
+            Ok((socket, failed, signal)) => {
+                (online.socket, online.failed, online.signal, online.lost) = (socket, failed, signal, None);
             }
             Err(e) => {
                 let wait = jittered(online.backoff);
@@ -674,11 +701,17 @@ fn net(mut online: ResMut<Online>, mut together: Option<ResMut<super::online_rac
                 match state {
                     PeerState::Connected => {
                         online.ids.insert(k, id);
+                        if let Ok(mut s) = online.signal.lock() {
+                            s.live.insert(id);
+                        }
                         info!("online: peer {id} connected");
                         outs.extend(online.lobby.joined(k, now));
                     }
                     PeerState::Disconnected => {
                         online.ids.remove(&k);
+                        if let Ok(mut s) = online.signal.lock() {
+                            s.live.remove(&id);
+                        }
                         info!("online: peer {id} disconnected");
                         online.lobby.left(k, now);
                     }
@@ -711,6 +744,13 @@ fn net(mut online: ResMut<Online>, mut together: Option<ResMut<super::online_rac
         }
     }
     outs.extend(online.lobby.tick(now));
+    // The signalling server lost (or back) while the socket goes on: the
+    // players here stay linked, only newcomers wait for it.
+    let signal_lost = online.signal.lock().is_ok_and(|s| s.lost.is_some());
+    if signal_lost != online.signal_lost {
+        online.signal_lost = signal_lost;
+        online.say(if signal_lost { "the signalling server was lost: the players here stay connected" } else { "the signalling server is back: new players can join" });
+    }
     // The lobby's news in the log too.
     for (t, n) in &online.lobby.notices {
         if *t > online.logged {
@@ -728,7 +768,17 @@ fn net(mut online: ResMut<Online>, mut together: Option<ResMut<super::online_rac
         {
             info!("online: {name} has its seat in {}'s heats back (heat {} on, if through)", event_name(room.event), room.heat + 1);
         }
+        // Its rider in the race under way ours to give back (we host it and
+        // ride in it).
+        if online.lobby.hosting()
+            && let Some(race) = together.as_deref().filter(|r| r.outcome == super::online_race::Outcome::Racing && !r.following())
+            && let Some(slot) = race.spec.seats.iter().position(|&k| k == old)
+        {
+            info!("online: {name} was slot {} of the race under way: its rider to give back", slot + 1);
+            online.retakes.push((new, slot));
+        }
     }
+    race_links(online, together.as_deref_mut(), &mut outs);
     // The host gone and the room ours now: a World Circuit event under way
     // taken over from its heat's start (the next heat ours to start).
     let hosting = online.lobby.hosting();
@@ -744,6 +794,93 @@ fn net(mut online: ResMut<Online>, mut together: Option<ResMut<super::online_rac
     }
     online.was_hosting = hosting;
     online.send(outs);
+}
+
+/// A race together's links besides its session (`online_race`, *Taking a
+/// rider back*): the host's word to a player back to follow the race and
+/// the pads it sends it, a follower's word that it has caught up, the
+/// handover the host names then, and the pads and handovers heard.
+fn race_links(online: &mut Online, mut together: Option<&mut super::online_race::OnlineRace>, outs: &mut Vec<Out>) {
+    // The pads go on to the followers after the race is over here (up to
+    // its last tick).
+    if let Some(race) = together.as_deref_mut() {
+        for (key, msg) in race.pads_out() {
+            outs.push(Out::to(key, msg));
+        }
+    }
+    let Some(race) = together.filter(|r| r.outcome == super::online_race::Outcome::Racing) else {
+        online.retakes.clear();
+        online.lobby.caught_up.clear();
+        online.lobby.handovers.clear();
+        // A race to follow told of but not set up yet: its pads kept.
+        let round = online.lobby.round.as_ref().filter(|r| r.joined).map(|r| r.number);
+        online.lobby.pads.retain(|p| Some(p.0) == round);
+        return;
+    };
+    // The host: a player back told to follow once its rider is the AI's
+    // (GGRS's timeout may come after it is back).
+    let mut waiting = Vec::new();
+    for (key, slot) in std::mem::take(&mut online.retakes) {
+        if !online.lobby.peers.contains_key(&key) {
+            continue;
+        }
+        if !race.handed(slot) {
+            waiting.push((key, slot));
+            continue;
+        }
+        let seats = race.seats.riders.iter().map(|s| ssx3_online::msg::SeatInfo { name: s.name.clone(), rider: s.rider.clone(), worn: s.worn.clone() }).collect();
+        outs.push(Out::to(key, Message::Retake { round: race.round, event: race.event, slot: slot as u8, spec: race.spec.clone(), seats }));
+        race.add_feed(key, slot);
+        let name = online.lobby.peers.get(&key).map_or("?", |p| p.name()).to_string();
+        online.say(format!("{name} takes their rider back: following the race"));
+    }
+    online.retakes = waiting;
+    // A follower caught up: the host names the handover's tick.
+    for (key, round, tick) in std::mem::take(&mut online.lobby.caught_up) {
+        let Some(slot) = race.feed_slot(key).filter(|_| round == race.round && online.lobby.hosting() && !race.handing_over()) else { continue };
+        let Some(me) = online.lobby.key else { continue };
+        let at = race.tick_now().max(tick as i32) + HANDOVER_LEAD;
+        let mut slots: Vec<(u8, PeerKey)> = race.live_slots().into_iter().filter(|&k| k != slot).filter_map(|k| Some((k as u8, if k == race.seats.me { me } else { key_of(race.peer(k)?) }))).collect();
+        slots.push((slot as u8, key));
+        slots.sort_unstable();
+        let generation = race.generation() + 1;
+        info!("online: the race's session begins again at tick {at} (generation {generation}) among slots {:?}", slots.iter().map(|s| s.0).collect::<Vec<_>>());
+        for &(_, k) in &slots {
+            if k != me {
+                outs.push(Out::to(k, Message::Handover { round, at: at as u32, generation, slots: slots.clone() }));
+            }
+        }
+        online.lobby.reseat(&slots);
+        online.lobby.handovers.push(ssx3_online::lobby::Handover { round, at: at as u32, generation, slots });
+    }
+    // The pads of the race we follow.
+    for (round, from, data) in std::mem::take(&mut online.lobby.pads) {
+        if round == race.round && race.following() {
+            race.pads_in(from, &data);
+        }
+    }
+    if let Some(tick) = race.caught_up.take()
+        && let Some(Host::Peer(h)) = online.lobby.host()
+    {
+        outs.push(Out::to(h, Message::CaughtUp { round: race.round, tick: tick as u32 }));
+    }
+    // A handover: the new session's slots by peer (ours none).
+    for h in std::mem::take(&mut online.lobby.handovers) {
+        if h.round != race.round {
+            continue;
+        }
+        let me = online.lobby.key;
+        let slots: Option<Vec<(usize, Option<PeerId>)>> = h.slots.iter().map(|&(k, key)| if Some(key) == me { Some((usize::from(k), None)) } else { online.ids.get(&key).map(|&p| (usize::from(k), Some(p))) }).collect();
+        match slots {
+            Some(slots) => race.schedule_handover(h.at as i32, h.generation, slots),
+            None => warn!("online: a handover names a player we aren't linked to: ignored"),
+        }
+        for &(k, key) in &h.slots {
+            if let Some(seat) = race.spec.seats.get_mut(usize::from(k)) {
+                *seat = key;
+            }
+        }
+    }
 }
 
 /// While a replay plays (the loop behind the results screens, the
@@ -907,7 +1044,8 @@ fn race_seats(online: &Online, spec: &ssx3_online::msg::RaceSpec) -> Option<(sup
             online.lobby.peers.get(&key)?.hello.clone()?
         };
         let rider = rider_name(&hello.rider).unwrap_or("zoe").to_string();
-        riders.push(super::online_race::Seat { name: hello.name, rider, worn: hello.worn });
+        let name = if key == me { online.lobby.my_name().to_string() } else { online.lobby.peers.get(&key).map_or(hello.name.clone(), |p| p.name().to_string()) };
+        riders.push(super::online_race::Seat { name, rider, worn: hello.worn });
     }
     // A World Circuit heat: the room's AI riders after the players.
     let circuit = spec.circuit.as_ref().map(|c| super::online_race::HeatSeats { heat: c.heat, ai: c.ai.iter().map(|&(ch, o)| crate::ride::seat_name(i32::from(ch), i32::from(o))).collect() });
@@ -941,6 +1079,35 @@ fn flow(
         // The free ride to come back to: the race as the session found it.
         if online.free_ride.is_none() && online.in_round.is_none() {
             online.free_ride = setup.as_deref().cloned();
+        }
+    }
+    // The host's word to take our rider back in the race under way: the
+    // race set up as it was and followed from its first tick
+    // (`online_race`, *Taking a rider back*).
+    if racing
+        && leaving.is_none()
+        && let Some(t) = online.lobby.retake.take()
+    {
+        let riders: Vec<super::online_race::Seat> = t.seats.iter().map(|s| super::online_race::Seat { name: s.name.clone(), rider: rider_name(&s.rider).unwrap_or("zoe").to_string(), worn: s.worn.clone() }).collect();
+        let circuit = t.spec.circuit.as_ref().map(|c| super::online_race::HeatSeats { heat: c.heat, ai: c.ai.iter().map(|&(ch, o)| crate::ride::seat_name(i32::from(ch), i32::from(o))).collect() });
+        if t.slot < riders.len() {
+            info!("online: taking our rider back in round {} ({}), slot {}: following the race from its first tick", t.round, event_name(t.event), t.slot);
+            let seats = super::online_race::Seats { riders, me: t.slot, circuit };
+            let setup = race_setup(&args, t.event, &t.spec, &seats.riders[0].rider);
+            *gate = StartGate { hold: false, go: true, race: true, slot: t.slot, ..default() };
+            if let Some(c) = &t.spec.circuit
+                && online.wc.as_ref().is_none_or(|w| w.event != t.event || w.mine.heat() != i32::from(c.heat))
+            {
+                online.wc = Some(CircuitRun { event: t.event, mine: ssx3_online::circuit::MyHeats::at_heat(circuit_seat(&online.lobby.me.hello.rider, t.event), c.heat) });
+            }
+            online.own_heat = None;
+            let race = super::online_race::OnlineRace::follow(t.round, t.event, t.spec, seats, now, online.socket.clone());
+            super::online_race::enter(&mut commands, race, setup);
+            online.in_round = Some((t.round, epoch.0));
+            online.results_at = None;
+            outs.extend(online.lobby.set_activity(Activity::Loading { event: t.event, round: t.round }, now));
+            online.send(outs);
+            return;
         }
     }
     // A round begun: our race switched to its event.
@@ -1245,7 +1412,7 @@ const HEAT_GAP: f64 = 3_000.0;
 /// A player through to the next heat, and whether it has pressed Continue
 /// (the lobby's panel and the log).
 fn ready_name(online: &Online, key: PeerKey) -> String {
-    let name = if Some(key) == online.lobby.key { format!("{} (you)", online.lobby.me.hello.name) } else { online.lobby.peers.get(&key).map_or_else(|| "?".to_string(), |p| p.name().to_string()) };
+    let name = if Some(key) == online.lobby.key { format!("{} (you)", online.lobby.my_name()) } else { online.lobby.peers.get(&key).map_or_else(|| "?".to_string(), |p| p.name().to_string()) };
     let (done, here) = online.lobby.continued(key);
     format!("{name} {}", if !here { "gone" } else if done { "ready" } else { "on the results" })
 }
@@ -1381,7 +1548,7 @@ fn ghosts(
             // Lit as our view lights our rider; its shadow cast as a
             // racer's (`crate::mods::online_fx`).
             commands.entity(root).insert((LitAs(0), crate::render::shadow::ExtraShadow { board, up: Vec3::Z, on_ground: true }));
-            let tag = super::online_view::spawn_tag(&mut commands, &hello.name, super::online_view::TagOf::Ghost(*key));
+            let tag = super::online_view::spawn_tag(&mut commands, peer.name(), super::online_view::TagOf::Ghost(*key));
             info!("online: drawing {} as {rider}", hello.name);
             online.ghosts.insert(*key, Ghost { root, board, tag, rider, shown: false, fx: None, seq: 0 });
             // Posed from the next frame, once its joints exist.
@@ -1533,9 +1700,9 @@ fn panel(
     title += &connection_line(&online, now);
     let ready = |r: bool| if r { "ready" } else { "not ready" };
     s += &format!("{} (you){host} - {} - {}
-", l.me.hello.name, ready(l.ready), activity(l.activity));
+", l.my_name(), ready(l.ready), activity(l.activity));
     for (k, p) in &l.peers {
-        let Some(h) = &p.hello else {
+        let Some(_) = &p.hello else {
             if let Some(why) = &p.refused {
                 s += &format!("x {why}
 ");
@@ -1550,7 +1717,7 @@ fn panel(
         let hosts = if l.host() == Some(Host::Peer(*k)) { " (host)" } else { "" };
         let place = if p.location == l.location { "here" } else { "on another course" };
         s += &format!("{}{hosts} - {} - {} - {place}
-", h.name, ready(p.ready), activity(p.activity));
+", p.name(), ready(p.ready), activity(p.activity));
     }
     match l.pick {
         Some(e) if l.circuit => {
@@ -1787,7 +1954,10 @@ fn connection_line(online: &Online, now: f64) -> String {
         }
         (None, None) if online.tries > 0 => format!("ONLINE - connecting to {server} again (try {}) ...", online.tries),
         (None, None) => format!("ONLINE - connecting to {} ...", online.config.room_url().unwrap_or_default()),
-        (None, Some(_)) => format!("ONLINE - room {}", online.config.room),
+        (None, Some(_)) => match online.signal.lock().ok().and_then(|s| s.lost.as_ref().map(|l| l.1)) {
+            Some(tries) => format!("ONLINE - room {} - {server} lost: the players stay connected; trying it again (try {tries})", online.config.room),
+            None => format!("ONLINE - room {}", online.config.room),
+        },
     }
 }
 

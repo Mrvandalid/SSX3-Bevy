@@ -183,8 +183,16 @@ enum Kind<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + S
 pub struct RaceSession<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send + Sync + Debug + 'static> {
     kind: Kind<S, A>,
     settings: Settings,
-    /// The players on this machine.
+    /// The players on this machine (GGRS's handles).
     pub locals: Vec<PlayerHandle>,
+    /// The race's tick of the session's first (a session begun again for
+    /// a player taking its rider back starts at that tick, `docs/online.md`).
+    base: Frame,
+    /// Each GGRS handle's slot in the race, and the race's slots: a slot
+    /// not in the session is a player gone (its pad none, its status
+    /// `Disconnected`).
+    slots: Vec<usize>,
+    total: usize,
     pub stats: Stats,
     skip: u32,
     running: bool,
@@ -198,6 +206,16 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
     /// A race between the players `players` (by slot: this machine's
     /// `Local`, the others `Remote` at their address), over `socket`.
     pub fn p2p(settings: Settings, players: &[PlayerType<A>], socket: impl NonBlockingSocket<A> + 'static) -> Result<Self, String> {
+        let slots: Vec<(usize, PlayerType<A>)> = players.iter().cloned().enumerate().collect();
+        Self::p2p_from(settings, &slots, players.len(), 0, socket)
+    }
+
+    /// A race's session from its tick `base` (its first frame that tick)
+    /// among the players `slots` (each its race slot and where it is) of
+    /// the race's `total`: the others' pads none, their status
+    /// `Disconnected`, every tick of it.
+    pub fn p2p_from(settings: Settings, slots: &[(usize, PlayerType<A>)], total: usize, base: Frame, socket: impl NonBlockingSocket<A> + 'static) -> Result<Self, String> {
+        let players: Vec<PlayerType<A>> = slots.iter().map(|(_, p)| p.clone()).collect();
         let mut b = SessionBuilder::<Cfg<S, A>>::new()
             .with_num_players(players.len())
             .map_err(err)?
@@ -211,7 +229,8 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
             b = b.add_player(p.clone(), k).map_err(err)?;
         }
         let locals = players.iter().enumerate().filter(|(_, p)| matches!(p, PlayerType::Local)).map(|(k, _)| k).collect();
-        Ok(RaceSession { kind: Kind::P2P(Box::new(b.start_p2p_session(socket).map_err(err)?)), settings, locals, stats: Stats::default(), skip: 0, running: false })
+        let slots = slots.iter().map(|(k, _)| *k).collect();
+        Ok(RaceSession { kind: Kind::P2P(Box::new(b.start_p2p_session(socket).map_err(err)?)), settings, locals, base, slots, total, stats: Stats::default(), skip: 0, running: false })
     }
 
     /// GGRS's sync test on one machine: every tick rolled back
@@ -223,7 +242,7 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
             .with_input_delay(settings.input_delay)
             .with_max_prediction_window(settings.max_rollback.max(check_distance + 1))
             .with_check_distance(check_distance);
-        Ok(RaceSession { kind: Kind::Sync(Box::new(b.start_synctest_session().map_err(err)?)), settings, locals: (0..players).collect(), stats: Stats::default(), skip: 0, running: true })
+        Ok(RaceSession { kind: Kind::Sync(Box::new(b.start_synctest_session().map_err(err)?)), settings, locals: (0..players).collect(), base: 0, slots: (0..players).collect(), total: players, stats: Stats::default(), skip: 0, running: true })
     }
 
     pub fn settings(&self) -> Settings {
@@ -235,19 +254,33 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
         self.running
     }
 
-    /// The last tick every pad of is in.
+    /// The last tick every pad of is in (the race's tick; before the
+    /// session's first, the tick before it).
     pub fn confirmed(&self) -> Frame {
-        match &self.kind {
-            Kind::P2P(s) => s.confirmed_frame(),
-            Kind::Sync(s) => s.current_frame() - 1,
-        }
+        self.base
+            + match &self.kind {
+                Kind::P2P(s) => s.confirmed_frame().max(-1),
+                Kind::Sync(s) => s.current_frame() - 1,
+            }
     }
 
+    /// The tick the next step is (the race's).
     pub fn current(&self) -> Frame {
-        match &self.kind {
-            Kind::P2P(s) => s.current_frame(),
-            Kind::Sync(s) => s.current_frame(),
-        }
+        self.base
+            + match &self.kind {
+                Kind::P2P(s) => s.current_frame(),
+                Kind::Sync(s) => s.current_frame(),
+            }
+    }
+
+    /// The race's tick of the session's first.
+    pub fn base(&self) -> Frame {
+        self.base
+    }
+
+    /// GGRS's handle of race slot `slot`, if it is in the session.
+    fn handle(&self, slot: usize) -> Option<PlayerHandle> {
+        self.slots.iter().position(|&k| k == slot)
     }
 
     /// The packets in and out, and what happened.
@@ -265,13 +298,13 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
                 GgrsEvent::NetworkInterrupted { addr, .. } => notes.push(Note::Interrupted(addr)),
                 GgrsEvent::NetworkResumed { addr } => notes.push(Note::Resumed(addr)),
                 GgrsEvent::Disconnected { addr } => {
-                    let handles = s.handles_by_address(addr.clone());
+                    let handles = s.handles_by_address(addr.clone()).into_iter().filter_map(|h| self.slots.get(h).copied()).collect();
                     notes.push(Note::Disconnected(addr, handles));
                 }
                 GgrsEvent::WaitRecommendation { skip_frames } => self.skip += skip_frames,
                 GgrsEvent::DesyncDetected { frame, local_checksum, remote_checksum, addr } => {
                     let group = ssx3_race::checksum::Checksum::first_differing(local_checksum, remote_checksum);
-                    notes.push(Note::Desync { frame, local: local_checksum, remote: remote_checksum, group, peer: addr });
+                    notes.push(Note::Desync { frame: self.base + frame, local: local_checksum, remote: remote_checksum, group, peer: addr });
                 }
                 GgrsEvent::Synchronizing { .. } | GgrsEvent::Synchronized { .. } => {}
             }
@@ -279,11 +312,11 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
         notes
     }
 
-    /// The network's view of a remote player (its round trip, ms, and how
-    /// many ticks ahead of it we are), once known.
-    pub fn ping(&self, player: PlayerHandle) -> Option<(u128, i32)> {
+    /// The network's view of the player in race slot `slot` (its round
+    /// trip, ms, and how many ticks ahead of it we are), once known.
+    pub fn ping(&self, slot: usize) -> Option<(u128, i32)> {
         let Kind::P2P(s) = &self.kind else { return None };
-        s.network_stats(player).ok().map(|n| (n.ping, n.local_frames_behind))
+        s.network_stats(self.handle(slot)?).ok().map(|n| (n.ping, n.local_frames_behind))
     }
 
     /// One tick: this machine's players' pads (in [`RaceSession::locals`]'
@@ -327,11 +360,25 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
         Ok(self.serve(requests, host, new.then_some(before)))
     }
 
+    /// The session's pads by race slot: a slot not in it gone.
+    fn by_slot(&self, inputs: &[(NetPad, InputStatus)]) -> Vec<(NetPad, InputStatus)> {
+        if self.slots.len() == self.total && self.slots.iter().enumerate().all(|(h, &k)| h == k) {
+            return inputs.to_vec();
+        }
+        let mut out = vec![(NetPad::default(), InputStatus::Disconnected); self.total];
+        for (&k, &i) in self.slots.iter().zip(inputs) {
+            if let Some(o) = out.get_mut(k) {
+                *o = i;
+            }
+        }
+        out
+    }
+
     /// GGRS's requests, in order: the last step the new tick `new` (if
     /// any), any before it a rollback's.
     fn serve(&mut self, requests: Vec<GgrsRequest<Cfg<S, A>>>, host: &mut impl Host<State = S>, new: Option<Frame>) -> Step {
         let last = new.and_then(|_| requests.iter().rposition(|r| matches!(r, GgrsRequest::AdvanceFrame { .. })));
-        let frame = new.unwrap_or(self.current());
+        let frame = new.unwrap_or(self.current()) - self.base;
         let mut stepped = None;
         let mut again_from: Option<Instant> = None;
         let mut depth = 0;
@@ -344,7 +391,7 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
                 GgrsRequest::SaveGameState { cell, frame: f } => {
                     let t = Instant::now();
                     let want = sync || (self.settings.desync_every > 0 && (f as u32).is_multiple_of(every));
-                    let (s, sum) = host.save(f, want);
+                    let (s, sum) = host.save(self.base + f, want);
                     cell.save(f, Some(s), sum);
                     self.stats.saves += 1;
                     self.stats.save_time += t.elapsed();
@@ -352,7 +399,7 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
                 GgrsRequest::LoadGameState { cell, frame: f } => {
                     again_from.get_or_insert_with(Instant::now);
                     if let Some(s) = cell.data() {
-                        host.load(&s, f);
+                        host.load(&s, self.base + f);
                     }
                     at = Some(f);
                     self.stats.rollbacks += 1;
@@ -366,7 +413,7 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
                         self.stats.again_time += t.elapsed();
                         self.stats.rolled_back(t.elapsed(), depth);
                     }
-                    host.advance(f, &inputs, again);
+                    host.advance(self.base + f, &self.by_slot(&inputs), again);
                     at = Some(f + 1);
                     if !again {
                         stepped = Some(f);
@@ -383,7 +430,7 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
         match stepped {
             Some(f) => {
                 self.stats.ticks += 1;
-                Step::Stepped(f)
+                Step::Stepped(self.base + f)
             }
             None => Step::Wait,
         }
@@ -494,6 +541,8 @@ mod tests {
         /// The value after each tick, the latest stepped.
         after: BTreeMap<Frame, u64>,
         again: u64,
+        /// Pads of players gone (status `Disconnected`).
+        gone: u64,
     }
 
     impl Host for Toy {
@@ -505,6 +554,7 @@ mod tests {
             self.value = *s;
         }
         fn advance(&mut self, frame: Frame, pads: &[(NetPad, InputStatus)], again: bool) {
+            self.gone += pads.iter().filter(|(_, s)| *s == InputStatus::Disconnected).count() as u64;
             for (k, (p, _)) in pads.iter().enumerate() {
                 self.value = self.value.wrapping_mul(31).wrapping_add(u64::from(p.bits) ^ (k as u64) << 40 ^ u64::from(p.analog[0]));
             }
@@ -553,6 +603,44 @@ mod tests {
         assert!(a.again + b.again > 0, "no rollback at all");
         assert_eq!(desyncs, 0);
         eprintln!("{}\n{}", machines[0].0.stats, machines[1].0.stats);
+    }
+
+    /// A session begun again at a race's tick (a player taking its rider
+    /// back, `docs/online.md`) among slots 0 and 2 of three: its ticks are
+    /// the race's from there, slot 1's pad none and gone, and both
+    /// machines agree.
+    #[test]
+    fn a_session_begun_at_a_tick_among_some_slots() {
+        let wire: Wire = Default::default();
+        let settings = Settings { input_delay: 1, max_rollback: 8, desync_every: 10, sparse: false };
+        let mut machines: Vec<(RaceSession<u64, u8>, Toy, usize)> = (0..2u8)
+            .map(|me| {
+                let slots: Vec<(usize, PlayerType<u8>)> = [(0usize, 0u8), (2, 1)].iter().map(|&(slot, addr)| (slot, if addr == me { PlayerType::Local } else { PlayerType::Remote(addr) })).collect();
+                let socket = Socket::new(Mem { me, wire: wire.clone() }, 9, Some(NetSim::new(15.0, 5.0, 0.02, u64::from(me) + 3)));
+                let s = RaceSession::p2p_from(settings, &slots, 3, 500, socket).unwrap();
+                assert_eq!((s.current(), s.confirmed(), s.base()), (500, 499, 500));
+                (s, Toy::default(), if me == 0 { 0 } else { 2 })
+            })
+            .collect();
+        let start = Instant::now();
+        while machines.iter().any(|(s, _, _)| s.confirmed() < 640) && start.elapsed() < Duration::from_secs(30) {
+            for (s, toy, slot) in machines.iter_mut() {
+                s.poll();
+                let f = s.current();
+                s.step(&[pad(*slot, f)], toy).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let confirmed = machines.iter().map(|(s, _, _)| s.confirmed()).min().unwrap();
+        assert!(confirmed >= 640, "only {confirmed} ticks confirmed");
+        let (a, b) = (&machines[0].1, &machines[1].1);
+        assert_eq!(a.after.keys().next(), Some(&500));
+        for f in 500..=confirmed {
+            assert_eq!(a.after.get(&f), b.after.get(&f), "tick {f}");
+        }
+        // Slot 1 gone in every tick stepped (again ones too).
+        assert_eq!(a.gone, a.after.len() as u64 + a.again);
+        assert!(machines[0].0.ping(2).is_some() && machines[0].0.ping(1).is_none());
     }
 
     #[test]

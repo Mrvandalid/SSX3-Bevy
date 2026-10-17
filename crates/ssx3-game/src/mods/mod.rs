@@ -14,6 +14,7 @@ pub mod post;
 pub mod online;
 pub mod online_fx;
 pub mod online_race;
+pub mod online_signal;
 pub mod online_view;
 pub mod reflections;
 pub mod remap;

@@ -526,6 +526,7 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-task",
+ "futures-util",
  "log",
  "pin-project-lite",
  "tungstenite 0.28.0",
@@ -6668,12 +6669,16 @@ dependencies = [
 name = "ssx3-game"
 version = "0.1.0"
 dependencies = [
+ "async-tungstenite",
  "bevy",
  "bevy_immediate",
  "cpal",
+ "futures-timer",
+ "futures-util",
  "hidapi",
  "matchbox_socket",
  "na_mpeg2_decoder",
+ "serde_json",
  "ssx3-audio",
  "ssx3-formats",
  "ssx3-fx",
@@ -6713,6 +6718,7 @@ dependencies = [
  "ggrs",
  "glam",
  "matchbox_signaling",
+ "miniz_oxide 0.8.9",
  "serde",
  "ssx3-race",
  "ssx3-rider",

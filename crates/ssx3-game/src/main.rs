@@ -13,7 +13,7 @@
 //!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
 //!           [--render-scale 1.0|authentic] [--authentic-rate on|off] [--motion smooth|tick]
 //!           [--overlay display|mods|debug|overlay] [--debug race-line,splines,…|all]
-//!           [--online <room> | --online-host <room>] [--online-server ws://…] [--online-name <name>]
+//!           [--online <room> | --online-host <room>] [--online-server ws://…] [--online-name <name>] [--online-id <hex>]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -319,6 +319,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             }
             "--online-server" => online.push(("server", value)),
             "--online-name" => online.push(("name", value)),
+            "--online-id" => online.push(("id", value)),
             "--mod" if value == "list" => args.list_mods = true,
             "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
@@ -347,6 +348,20 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
                 "host" => args.mod_options.set(mods::Mod::Online, key, 1.0)?,
                 _ => args.mod_options.set_text(mods::Mod::Online, key, &value)?,
             }
+        }
+    }
+    // The online mod's player id (`docs/online.md`, *Names*): made once and
+    // kept in the settings file, if the run has one (a run without one, as
+    // the tools' are, is a new player each time unless `--online-id`).
+    if args.mods.on(mods::Mod::Online) && ssx3_mods::online::Config::of(&args.mod_options).id == 0 {
+        let entropy = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) ^ u64::from(std::process::id()) << 32;
+        let id = ssx3_mods::online::new_player_id(entropy);
+        args.mod_options.set_text(mods::Mod::Online, "id", &id)?;
+        settings.mod_options.set_text(mods::Mod::Online, "id", &id)?;
+        match settings.save() {
+            Ok(true) => eprintln!("online: a new player id, kept in the settings file"),
+            Ok(false) => {}
+            Err(e) => eprintln!("warning: online: the player id couldn't be kept in the settings file: {e}"),
         }
     }
     // The settings overlay stays shut in a reproducible run unless asked.

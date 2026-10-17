@@ -40,6 +40,23 @@
 //! **A desync** (the checksums of a tick differ): the first group that does
 //! is named in the log and on the screen, the session stops and the round
 //! ends (everyone back to the free ride).
+//!
+//! **Taking a rider back** (`docs/online.md`, *Taking a rider back*). Every
+//! machine keeps the race's pads tick by tick as it stepped them
+//! ([`PadLog`]). A player back mid-race is told by the host to follow the
+//! race ([`OnlineRace::follow`]): it loads the race as the others did and
+//! steps it from its first tick with the confirmed pads the host sends
+//! ([`OnlineRace::pads_out`]), many ticks a frame (stepped again: no
+//! sounds) until it is near the newest, then one a tick: it watches the
+//! race exactly. Caught up, the host names a tick ahead ([`Handover`]):
+//! every machine steps the old session until every pad before that tick
+//! is confirmed, puts back the state it saved at that tick (the confirmed
+//! one, re-saved by any rollback) and begins a new session there among the
+//! players then in the race, the one back with them; the follower begins
+//! it at the same tick, its state stepped from the same pads. At the new
+//! session's first tick each of its slots whose rider is the AI's (handed
+//! over when its player left) is its player's again: the state and the
+//! session's slots alike on every machine, so the handover is too.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -50,6 +67,7 @@ use matchbox_socket::{PeerId, WebRtcSocket};
 use ssx3_online::msg::RaceSpec;
 use ssx3_online::netpad::NetPad;
 use ssx3_online::netsim::NetSim;
+use ssx3_online::padlog::PadLog;
 use ssx3_online::session::{self, Frame, Host, InputStatus, Note, RaceSession, Settings, Stats, Step};
 use ssx3_race::checksum::{Checksum, Fnv, GAME, GROUPS};
 use ssx3_rider::board::Input;
@@ -245,6 +263,38 @@ impl session::Packets<PeerId> for Channel {
     }
 }
 
+/// A player following the race to take its rider back, whom we send the
+/// pads ([`OnlineRace::pads_out`]): its peer and the next tick to send.
+struct Feed {
+    key: ssx3_online::lobby::PeerKey,
+    slot: usize,
+    sent: usize,
+    /// The handover's tick: the pads before it are all it needs.
+    until: usize,
+}
+
+/// Our following of the race ([`OnlineRace::follow`]): the next tick to
+/// step, and whether we said we have caught up.
+struct Follow {
+    next: Frame,
+    told: bool,
+}
+
+/// A new session to begin at tick `at` ([module docs](self)): its
+/// generation, its slots (each its peer; none ours), and the state saved
+/// at that tick once there.
+pub struct Handover {
+    at: Frame,
+    generation: u8,
+    slots: Vec<(usize, Option<PeerId>)>,
+    stash: Option<Saved>,
+}
+
+/// Ticks from the newest pads within which a follower counts as caught up.
+const CAUGHT_UP: Frame = 20;
+/// How long a frame of catching up may step ticks again (ms).
+const CATCH_UP_BUDGET: f64 = 10.0;
+
 /// How a race went.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -306,6 +356,25 @@ pub struct OnlineRace {
     /// checksum groups and pads, for finding where two machines part.
     diag: Option<Diag>,
     prof: Option<Prof>,
+    /// The race's pads as stepped, tick by tick, and the last tick whose
+    /// pads are confirmed and stepped as such.
+    log: PadLog,
+    final_upto: Frame,
+    /// Players following the race, whom we send its pads.
+    feeds: Vec<Feed>,
+    /// Following the race ourselves, to take our rider back.
+    follow: Option<Follow>,
+    /// A new session to begin ([`Handover`]), the session's generation,
+    /// and its first tick with its slots (each one's rider back with its
+    /// player there, if the AI's).
+    handover: Option<Handover>,
+    generation: u8,
+    back: (Frame, Vec<usize>),
+    /// The race set up for the session (the streaming settled, the AI's
+    /// skills).
+    prepared: bool,
+    /// Caught up with the race we follow (the tick): for the host to hear.
+    pub caught_up: Option<Frame>,
 }
 
 /// `SSX3_ONLINE_PROFILE=1` (a tool's): what the session's saves, loads
@@ -375,7 +444,124 @@ impl OnlineRace {
             notes: Vec::new(),
             prof: std::env::var("SSX3_ONLINE_PROFILE").ok().map(|v| Prof(Default::default(), Default::default(), v == "compare", None)),
             diag: std::env::var_os("SSX3_ONLINE_CHECKLOG").and_then(|p| std::fs::File::create(p).ok()).map(|f| Diag { out: std::io::BufWriter::new(f), ticks: Default::default() }),
+            log: PadLog::new(n),
+            final_upto: -1,
+            feeds: Vec::new(),
+            follow: None,
+            handover: None,
+            generation: 0,
+            back: (0, Vec::new()),
+            prepared: false,
+            caught_up: None,
         }
+    }
+
+    /// A race under way followed from its first tick with the host's pads
+    /// ([module docs](self)), to take our rider (`seats.me`) back.
+    pub fn follow(round: u32, event: u8, spec: RaceSpec, seats: Seats, now: f64, socket: Arc<Mutex<WebRtcSocket>>) -> OnlineRace {
+        let n = seats.riders.len();
+        let mut race = OnlineRace::new(round, event, spec, seats, now, now, socket, vec![None; n]);
+        race.follow = Some(Follow { next: 0, told: false });
+        race
+    }
+
+    /// Following the race (not yet in its session).
+    pub fn following(&self) -> bool {
+        self.follow.is_some()
+    }
+
+    /// The host's pads for the race we follow, from tick `from`.
+    pub fn pads_in(&mut self, from: u32, data: &[u8]) {
+        if let Err(e) = self.log.decode_into(from as usize, data) {
+            warn!("online race: the pads from tick {from}: {e}");
+        }
+    }
+
+    /// A player following the race (`key`): we send it the pads.
+    pub fn add_feed(&mut self, key: ssx3_online::lobby::PeerKey, slot: usize) {
+        if !self.feeds.iter().any(|f| f.key == key) {
+            self.feeds.push(Feed { key, slot, sent: 0, until: usize::MAX });
+        }
+    }
+
+    /// The slot of a player following the race (`key`), whom we feed.
+    pub fn feed_slot(&self, key: ssx3_online::lobby::PeerKey) -> Option<usize> {
+        self.feeds.iter().find(|f| f.key == key).map(|f| f.slot)
+    }
+
+    /// Slot `k`'s rider the AI's (its player gone).
+    pub fn handed(&self, k: usize) -> bool {
+        self.handed.get(k).copied().unwrap_or(false)
+    }
+
+    /// Slot `k`'s peer (none: ours, or an AI rider's).
+    pub fn peer(&self, k: usize) -> Option<PeerId> {
+        self.peers.get(k).copied().flatten()
+    }
+
+    /// The session's generation (0 the first; one more each time it begins
+    /// again), and whether a new one is to begin.
+    pub fn generation(&self) -> u8 {
+        self.generation
+    }
+
+    pub fn handing_over(&self) -> bool {
+        self.handover.is_some()
+    }
+
+    /// The pads confirmed since last sent, for each player following the
+    /// race (a few chunks a frame).
+    pub fn pads_out(&mut self) -> Vec<(ssx3_online::lobby::PeerKey, ssx3_online::msg::Message)> {
+        let mut out = Vec::new();
+        let confirmed = (self.final_upto + 1).max(0) as usize;
+        self.feeds.retain(|f| f.sent < f.until);
+        for f in &mut self.feeds {
+            let upto = confirmed.min(f.until).min(self.log.len());
+            for _ in 0..8 {
+                if f.sent >= upto {
+                    break;
+                }
+                let n = (upto - f.sent).min(ssx3_online::padlog::CHUNK);
+                let data = self.log.encode(f.sent, f.sent + n);
+                out.push((f.key, ssx3_online::msg::Message::Pads { round: self.round, from: f.sent as u32, data }));
+                f.sent += n;
+            }
+        }
+        out
+    }
+
+    /// The tick the race is at (the session's next, or the follower's).
+    pub fn tick_now(&self) -> Frame {
+        match (&self.session, &self.follow) {
+            (Some(s), _) => s.current(),
+            (None, Some(f)) => f.next,
+            _ => 0,
+        }
+    }
+
+    /// The slots in the race's session now (a slot handed to the AI isn't).
+    pub fn live_slots(&self) -> Vec<usize> {
+        (0..self.seats.riders.len()).filter(|&k| !self.handed[k]).collect()
+    }
+
+    /// The host's word: a new session from tick `at` ([`Handover`]) among
+    /// `slots`. Too late if this machine stepped past that tick already.
+    pub fn schedule_handover(&mut self, at: Frame, generation: u8, slots: Vec<(usize, Option<PeerId>)>) {
+        if self.outcome != Outcome::Racing || generation <= self.generation {
+            return;
+        }
+        if let Some(s) = &self.session
+            && s.current() > at
+        {
+            self.fail(format!("the race's session was to begin again at tick {at}, but this machine was past it: ended"));
+            return;
+        }
+        if !slots.iter().any(|(k, p)| *k == self.seats.me && p.is_none()) {
+            self.fail(format!("the race's session begins again at tick {at} without us: ended"));
+            return;
+        }
+        self.say(format!("the race's session begins again at tick {at}: a player takes its rider back"));
+        self.handover = Some(Handover { at, generation, slots, stash: None });
     }
 
     /// The session's statistics so far.
@@ -443,8 +629,14 @@ impl OnlineRace {
         self.peers.iter().position(|p| p.as_ref() == Some(peer)).and_then(|k| self.seats.riders.get(k)).map_or_else(|| peer.to_string(), |s| s.name.clone())
     }
 
-    /// The session, once the race is loaded and its start is here.
+    /// The session, once the race is loaded and its start is here; from a
+    /// handover's tick among its slots ([`Handover`]).
     fn begin(&mut self) -> Result<RaceSession<Saved, PeerId>, String> {
+        let slots: Vec<(usize, Option<PeerId>)> = self.peers.iter().copied().enumerate().collect();
+        self.begin_at(0, &slots)
+    }
+
+    fn begin_at(&mut self, base: Frame, slots: &[(usize, Option<PeerId>)]) -> Result<RaceSession<Saved, PeerId>, String> {
         let settings = Settings {
             input_delay: usize::from(self.spec.input_delay.min(4)),
             max_rollback: usize::from(self.spec.max_rollback),
@@ -455,13 +647,15 @@ impl OnlineRace {
             info!("online race: GGRS's sync test, {} players, every tick rolled back {d} ticks", self.seats.riders.len());
             return RaceSession::sync_test(settings, self.seats.riders.len(), d);
         }
-        let players: Vec<session::PlayerType<PeerId>> = self.peers.iter().map(|p| p.map_or(session::PlayerType::Local, session::PlayerType::Remote)).collect();
+        let players: Vec<(usize, session::PlayerType<PeerId>)> = slots.iter().map(|&(k, p)| (k, p.map_or(session::PlayerType::Local, session::PlayerType::Remote))).collect();
         if let Some(n) = &self.netsim {
             info!("online race: the network made worse on purpose: {} ms ± {} ms, {:.0} % lost", n.latency, n.jitter, n.loss * 100.0);
         }
-        info!("online race: round {}, event {}, {} players (we are slot {}), input delay {}, rollback {} ticks", self.round, self.event, players.len(), self.seats.me, settings.input_delay, settings.max_rollback);
-        let socket = session::Socket::new(Channel(self.socket.clone()), self.round, self.netsim);
-        RaceSession::p2p(settings, &players, socket)
+        info!("online race: round {}, event {}, {} players in slots {:?} from tick {base} (we are slot {}), input delay {}, rollback {} ticks", self.round, self.event, players.len(), slots.iter().map(|s| s.0).collect::<Vec<_>>(), self.seats.me, settings.input_delay, settings.max_rollback);
+        // Each session's packets told apart (a new one begun at a tick).
+        let tag = self.round ^ u32::from(self.generation) << 24;
+        let socket = session::Socket::new(Channel(self.socket.clone()), tag, self.netsim);
+        RaceSession::p2p_from(settings, &players, self.seats.riders.len(), base, socket)
     }
 
     /// Our pad for the tick ([`NetPad`]): none while the flow holds the
@@ -504,6 +698,13 @@ struct WorldHost<'a> {
     notes: Vec<String>,
     diag: Option<&'a mut Diag>,
     prof: Option<&'a mut Prof>,
+    /// The pads as stepped.
+    log: &'a mut PadLog,
+    /// A handover's: the state at its tick, kept as saved.
+    stash: Option<(Frame, &'a mut Option<Saved>)>,
+    /// The session's first tick and its slots: each rider of them the
+    /// AI's there is its player's again (a session begun again).
+    back: &'a (Frame, Vec<usize>),
 }
 
 impl WorldHost<'_> {
@@ -560,6 +761,19 @@ impl WorldHost<'_> {
             self.handed[k] = true;
             // (The panel has it from the session's note, by name.)
             info!("online race: slot {}'s rider handed to the game's AI", k + 1);
+        }
+    }
+
+    /// A rider the AI's since its player left, its player's again (the
+    /// player back, [module docs](self)).
+    fn hand_back(&mut self, k: usize) {
+        let Some(mut ride) = self.world.get_resource_mut::<Ride>() else { return };
+        let Some(r) = ride.race.racers.get_mut(k) else { return };
+        if matches!(r.control, ssx3_race::race::Control::Ai(_)) {
+            r.control = ssx3_race::race::Control::Player;
+            if std::mem::take(&mut self.handed[k]) {
+                info!("online race: slot {}'s rider its player's again", k + 1);
+            }
         }
     }
 }
@@ -626,6 +840,11 @@ impl Host for WorldHost<'_> {
             replay: Prof::time(pr, "save replay", || w.get_resource::<crate::game_replay::GameReplay>().map(|r| r.replay.clone())),
             run_stats: w.get_resource::<crate::save::Career>().and_then(|c| c.run_stats),
         })));
+        if let Some((at, stash)) = self.stash.as_mut()
+            && *at == frame
+        {
+            **stash = Some(saved.clone());
+        }
         (saved, sum)
     }
 
@@ -671,6 +890,17 @@ impl Host for WorldHost<'_> {
     fn advance(&mut self, frame: Frame, pads: &[(NetPad, InputStatus)], again: bool) {
         if let Some(d) = self.diag.as_deref_mut() {
             d.ticks.entry(frame).or_default().1 = pads.iter().map(|(p, s)| format!("{:?}:{:08x}:{:08x}{:08x}", s, p.bits, p.analog[0], p.analog[1])).collect::<Vec<_>>().join(" ");
+        }
+        let row: Vec<(NetPad, bool)> = pads.iter().map(|&(p, s)| (p, s == InputStatus::Disconnected)).collect();
+        if let Ok(t) = usize::try_from(frame) {
+            self.log.set(t, &row);
+        }
+        if frame == self.back.0 && frame > 0 {
+            for k in self.back.1.clone() {
+                if k < self.players {
+                    self.hand_back(k);
+                }
+            }
         }
         for (k, (_, status)) in pads.iter().enumerate() {
             if *status == InputStatus::Disconnected {
@@ -762,45 +992,22 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     if race.set_aside.is_some() {
         world.resource_scope(|_, mut career: Mut<crate::save::Career>| race.put_career_back(&mut career));
     }
-    if race.session.is_none() {
+    if !race.prepared {
         // The race's sections streamed in before its first tick, by the
         // race camera's eye as its set-up places it: every machine's the
         // same locations, settled ([`settled`]).
         if !settled(race, world) || Instant::now() < race.start {
             return;
         }
-        if let Some(mut g) = world.get_resource_mut::<NetGate>() {
-            g.frozen = true;
-        }
-        // A World Circuit heat's AI riders at the host's race difficulty
-        // (the load set them up as a new career's), on every machine alike
-        // as the session begins.
-        if let Some(d) = race.spec.circuit.as_ref().and_then(|c| c.difficulty)
-            && let Some(mut ride) = world.get_resource_mut::<Ride>()
-        {
-            let ride = &mut *ride;
-            let code = ssx3_rider::rivals::course_code(&ride.world, ride.location);
-            let kind = ride.race.start.kind;
-            ride.race.set_ai_skill(u32::from(d), code.as_deref().and_then(ssx3_rider::stats::event_index), kind);
-        }
-        // `SSX3_ONLINE_AI_SKILL=<0–100>` (a tool's, never the game's: for
-        // running a World Circuit event to its final with the autopilot,
-        // `docs/online.md`): every AI rider's skill held to it. Every
-        // machine of the race must set the same.
-        if let Some(cap) = std::env::var("SSX3_ONLINE_AI_SKILL").ok().and_then(|v| v.parse::<f32>().ok())
-            && let Some(mut ride) = world.get_resource_mut::<Ride>()
-        {
-            for r in &mut ride.race.racers {
-                if let ssx3_race::race::Control::Ai(brain) = &mut r.control {
-                    brain.skill = brain.skill.min(cap);
-                }
-            }
-            warn!("online race: SSX3_ONLINE_AI_SKILL: the AI riders' skill held to {cap} (a tool's)");
-        }
+        prepare(race, world);
+        race.prepared = true;
+    }
+    if race.follow.is_some() {
+        follow_tick(race, world);
+        return;
+    }
+    if race.session.is_none() {
         match race.begin() {
-
-
-
             Ok(s) => race.session = Some(s),
             Err(e) => {
                 race.fail(format!("the race couldn't start: {e}"));
@@ -811,7 +1018,7 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     let Some(mut session) = race.session.take() else { return };
     for n in session.poll() {
         match n {
-            Note::Running => race.say(format!("everyone's here: the race runs (round {})", race.round)),
+            Note::Running => race.say(format!("everyone's here: the race runs (round {}{})", race.round, if session.base() > 0 { format!(", from tick {}", session.base()) } else { String::new() })),
             Note::Interrupted(p) => {
                 let who = race.player_of(&p);
                 race.say(format!("no news from {who} for a while..."));
@@ -840,18 +1047,26 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     }
     let pad = race.pad(world);
     let players = race.seats.riders.len();
-    let mut host = WorldHost { world, players, handed: &mut race.handed, notes: Vec::new(), diag: race.diag.as_mut(), prof: race.prof.as_mut() };
+    let stash_at = race.handover.as_ref().map(|h| h.at);
+    let mut stash = race.handover.as_mut().and_then(|h| h.stash.take());
+    let mut host = WorldHost { world, players, handed: &mut race.handed, notes: Vec::new(), diag: race.diag.as_mut(), prof: race.prof.as_mut(), log: &mut race.log, stash: stash_at.map(|at| (at, &mut stash)), back: &race.back };
     let pads = if race.synctest.is_some() { vec![pad; players] } else { vec![pad] };
     let t = Instant::now();
     let rollbacks = session.stats.rollbacks;
     let step = session.step(&pads, &mut host);
     let spent = t.elapsed();
     let notes = std::mem::take(&mut host.notes);
+    if let Some(h) = race.handover.as_mut() {
+        h.stash = stash;
+    }
     for n in notes {
         race.say(n);
     }
+    // The pads final: those confirmed and stepped (a peer ahead of us
+    // confirms ticks we haven't stepped yet).
     match step {
-        Ok(Step::Stepped(_)) | Ok(Step::Wait) => {}
+        Ok(Step::Stepped(_)) => race.final_upto = race.final_upto.max(session.confirmed().min(session.current() - 1)),
+        Ok(Step::Wait) => {}
         Err(e) => {
             race.session = Some(session);
             race.fail(format!("the race's session failed: {e}"));
@@ -881,8 +1096,149 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
         race.reported = session.stats;
         race.report_at = Instant::now();
     }
-    // The race over (its results there) on a tick every pad of is in: the
-    // same on every machine. The session ends; the results stand.
+    let rolled_back = session.stats.rollbacks != rollbacks;
+    if over(race, world, session.current() - 1, session.confirmed(), rolled_back) {
+        info!("online race: the whole race: {}; the deepest second {} rollbacks, the busiest tick {:.2} ms; rollbacks by depth: {}", session.stats, race.worst.0, race.worst.1.as_secs_f64() * 1e3, session.stats.depths());
+        race.final_stats = Some(session.stats);
+        race.final_upto = race.final_upto.max(session.confirmed().min(session.current() - 1));
+        return;
+    }
+    // A handover's tick reached and every pad before it confirmed: the
+    // state saved at it put back, and the new session begun there.
+    if let Some(h) = race.handover.as_ref()
+        && race.final_upto >= h.at - 1
+        && h.stash.is_some()
+    {
+        let Some(h) = race.handover.take() else { return };
+        let Some(state) = h.stash else { return };
+        let mut host = WorldHost { world, players, handed: &mut race.handed, notes: Vec::new(), diag: None, prof: None, log: &mut race.log, stash: None, back: &race.back };
+        host.load(&state, h.at);
+        // Nothing of the tick just stepped (past the handover's) runs.
+        if let Some(mut g) = world.get_resource_mut::<NetGate>() {
+            g.go = false;
+        }
+        world.remove_resource::<NetTick>();
+        restart(race, session.stats, h.at, h.generation, h.slots);
+        return;
+    }
+    race.session = Some(session);
+}
+
+/// The race set up for its first tick, on every machine alike: the
+/// streaming's locations kept, a World Circuit heat's AI riders at the
+/// host's race difficulty.
+fn prepare(race: &mut OnlineRace, world: &mut World) {
+    if let Some(mut g) = world.get_resource_mut::<NetGate>() {
+        g.frozen = true;
+    }
+    // A World Circuit heat's AI riders at the host's race difficulty (the
+    // load set them up as a new career's), on every machine alike as the
+    // session begins.
+    if let Some(d) = race.spec.circuit.as_ref().and_then(|c| c.difficulty)
+        && let Some(mut ride) = world.get_resource_mut::<Ride>()
+    {
+        let ride = &mut *ride;
+        let code = ssx3_rider::rivals::course_code(&ride.world, ride.location);
+        let kind = ride.race.start.kind;
+        ride.race.set_ai_skill(u32::from(d), code.as_deref().and_then(ssx3_rider::stats::event_index), kind);
+    }
+    // `SSX3_ONLINE_AI_SKILL=<0–100>` (a tool's, never the game's: for
+    // running a World Circuit event to its final with the autopilot,
+    // `docs/online.md`): every AI rider's skill held to it. Every machine
+    // of the race must set the same.
+    if let Some(cap) = std::env::var("SSX3_ONLINE_AI_SKILL").ok().and_then(|v| v.parse::<f32>().ok())
+        && let Some(mut ride) = world.get_resource_mut::<Ride>()
+    {
+        for r in &mut ride.race.racers {
+            if let ssx3_race::race::Control::Ai(brain) = &mut r.control {
+                brain.skill = brain.skill.min(cap);
+            }
+        }
+        warn!("online race: SSX3_ONLINE_AI_SKILL: the AI riders' skill held to {cap} (a tool's)");
+    }
+}
+
+/// The race's session begun again at tick `at` among `slots` (a player
+/// taking its rider back): the old one's end, the new one's start.
+fn restart(race: &mut OnlineRace, stats: Stats, at: Frame, generation: u8, slots: Vec<(usize, Option<PeerId>)>) {
+    info!("online race: the old session's end at tick {at}: {stats}");
+    race.generation = generation;
+    race.back = (at, slots.iter().map(|s| s.0).collect());
+    for &(k, p) in &slots {
+        if let Some(slot) = race.peers.get_mut(k) {
+            *slot = p;
+        }
+    }
+    for f in &mut race.feeds {
+        f.until = at as usize;
+    }
+    (race.reported, race.report_at) = (Stats::default(), Instant::now());
+    match race.begin_at(at, &slots) {
+        Ok(s) => {
+            race.say(format!("the race's session begins again at tick {at}"));
+            race.session = Some(s);
+        }
+        Err(e) => race.fail(format!("the race's session couldn't begin again: {e}")),
+    }
+}
+
+/// Following the race ([`OnlineRace::follow`]): the ticks the pads in
+/// allow, many a frame stepped again (no sounds) while far behind, the
+/// last one a new tick; at a handover's tick, the session begun.
+fn follow_tick(race: &mut OnlineRace, world: &mut World) {
+    let Some(next) = race.follow.as_ref().map(|f| f.next) else { return };
+    if let Some(h) = race.handover.as_ref()
+        && next >= h.at
+        && race.log.len() as Frame >= h.at
+    {
+        let Some(h) = race.handover.take() else { return };
+        race.follow = None;
+        race.final_upto = h.at - 1;
+        restart(race, Stats::default(), h.at, h.generation, h.slots);
+        return;
+    }
+    let limit = race.handover.as_ref().map_or(race.log.len() as Frame, |h| h.at.min(race.log.len() as Frame));
+    if limit <= next {
+        return;
+    }
+    if limit - next <= CAUGHT_UP
+        && let Some(f) = race.follow.as_mut().filter(|f| !f.told)
+    {
+        f.told = true;
+        race.caught_up = Some(next);
+        info!("online race: caught up with the race at tick {next}");
+    }
+    let players = race.seats.riders.len();
+    let t = Instant::now();
+    let mut at = next;
+    let mut host = WorldHost { world, players, handed: &mut race.handed, notes: Vec::new(), diag: race.diag.as_mut(), prof: race.prof.as_mut(), log: &mut race.log, stash: None, back: &race.back };
+    while at < limit {
+        let Some(row) = host.log.get(at as usize) else { break };
+        let pads: Vec<(NetPad, InputStatus)> = row.iter().map(|&(p, gone)| (p, if gone { InputStatus::Disconnected } else { InputStatus::Confirmed })).collect();
+        let again = at + 1 < limit && t.elapsed().as_secs_f64() * 1e3 < CATCH_UP_BUDGET;
+        host.advance(at, &pads, again);
+        at += 1;
+        if !again {
+            break;
+        }
+    }
+    let notes = std::mem::take(&mut host.notes);
+    for n in notes {
+        race.say(n);
+    }
+    if let Some(f) = race.follow.as_mut() {
+        f.next = at;
+    }
+    race.final_upto = at - 1;
+    if over(race, world, at - 1, at - 1, false) {
+        race.follow = None;
+    }
+}
+
+/// The race over (its results there) on a tick every pad of is in: the
+/// same on every machine. The results stand ([`Outcome::Finished`]); the
+/// race's own systems tick on alone. `now`: the tick last stepped.
+fn over(race: &mut OnlineRace, world: &mut World, now: Frame, confirmed: Frame, rolled_back: bool) -> bool {
     // The results as the game took them at the finish that ended the race
     // (`Race::taken`: the projected times of that tick).
     let results = world.get_resource::<Ride>().and_then(|r| r.race.taken.clone().or_else(|| r.race.results()));
@@ -890,8 +1246,6 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     // correction can move the finish later, and the results taken on a
     // tick still predicted would be this machine's alone. Once that tick is
     // confirmed the finish lies in what every machine has stepped alike.
-    let now = session.current() - 1;
-    let rolled_back = session.stats.rollbacks != rollbacks;
     match (&results, race.over_at) {
         (Some(_), None) => race.over_at = Some(now),
         (Some(_), Some(_)) if rolled_back => race.over_at = Some(now),
@@ -899,18 +1253,16 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
         _ => {}
     }
     if let (Some(r), Some(at)) = (results, race.over_at)
-        && session.confirmed() >= at
+        && confirmed >= at
     {
-        info!("online race: over at tick {at} (confirmed {}): {}", session.confirmed(), r.iter().map(|&(k, t, p)| format!("slot {k} {t:.2}{}", if p { "*" } else { "" })).collect::<Vec<_>>().join(", "));
-        info!("online race: the whole race: {}; the deepest second {} rollbacks, the busiest tick {:.2} ms; rollbacks by depth: {}", session.stats, race.worst.0, race.worst.1.as_secs_f64() * 1e3, session.stats.depths());
+        info!("online race: over at tick {at} (confirmed {confirmed}): {}", r.iter().map(|&(k, t, p)| format!("slot {k} {t:.2}{}", if p { "*" } else { "" })).collect::<Vec<_>>().join(", "));
         race.outcome = Outcome::Finished(r);
-        race.final_stats = Some(session.stats);
         race.outcome_at = Some(Instant::now());
         // The race's own systems tick on alone from here.
         world.remove_resource::<NetGate>();
-        return;
+        return true;
     }
-    race.session = Some(session);
+    false
 }
 
 /// The streaming settled before the session starts: the race camera made

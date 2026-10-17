@@ -14,7 +14,9 @@
 //! - [`netpad`]: a race's pads, exactly as the riders' controllers make them;
 //! - [`session`]: a race over the network with rollback (GGRS), its costs,
 //!   its socket;
-//! - [`netsim`]: a bad network on purpose, for testing on one machine.
+//! - [`netsim`]: a bad network on purpose, for testing on one machine;
+//! - [`padlog`]: a race's pads tick by tick, sent to a player taking its
+//!   rider back mid-race.
 //!
 //! The game's side (Matchbox's WebRTC socket, the ghosts, the panel) is in
 //! `ssx3-game`'s `mods/online.rs`, acting only with the mod on.
@@ -25,6 +27,7 @@ pub mod lobby;
 pub mod msg;
 pub mod netpad;
 pub mod netsim;
+pub mod padlog;
 pub mod session;
 pub mod wire;
 

@@ -317,7 +317,7 @@ pub(crate) fn net_panel(
                     None => format!("ONLINE - room {} - not connected", online.room()),
                 };
             }
-            lines.push(format!("{:<12} you", l.me.hello.name));
+            lines.push(format!("{:<12} you", l.my_name()));
             for (_, p) in l.accepted() {
                 let place = if p.location == l.location { "" } else { " (elsewhere)" };
                 lines.push(format!("{:<12} {}{place}", p.name(), ms(p.rtt)));
