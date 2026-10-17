@@ -11,7 +11,15 @@
 //! of it is taken: no ghost, no score.
 //!
 //! **The host** is the one player who asked to host; were there two, the
-//! one whose peer id is smaller (each sees the same). The host picks an
+//! one whose peer id is smaller (each sees the same). Each player's status
+//! carries its claim to host, a term: the player who asked to host claims
+//! term 1; the best claim (the highest term, then the smaller peer id)
+//! hosts. **The host gone** (`docs/online.md`, *Reconnecting*), the player
+//! with the smallest peer id left in the room claims the next term and
+//! hosts: the pick, the rounds and a World Circuit event go on from it. A
+//! host who comes back finds a higher term than its own and doesn't take
+//! the room back. A room where nobody ever asked to host has no host.
+//! The host picks an
 //! event (a score event: slope style, big air, half pipe; or a race) and
 //! starts it once everyone accepted is ready. A race's start carries its
 //! set-up ([`RaceSpec`]: the random numbers, who sits in which slot, the
@@ -28,6 +36,12 @@
 //! results are complete when every player who was in the room as the round
 //! started has sent one (or left), or [`RESULTS_WAIT`] after one's own
 //! score.
+//!
+//! **Rejoining.** A player gone (its connection closed: its game or its
+//! network) is remembered by its name; a hello under that name from a new
+//! peer id is the same player back ([`Lobby::rejoins`]: the game gives it
+//! its seat in a World Circuit event's next heat). One that joins while a
+//! round is under way is told to watch it ([`Message::Watch`]).
 //!
 //! **World Circuit.** The host's pick may be World Circuit's ([`Lobby::
 //! circuit`]): each player says in its status which events its own career
@@ -63,6 +77,12 @@ const PING_EVERY: f64 = 5_000.0;
 const PINGS_FIRST: u32 = 8;
 /// Pings to every other player, for the panel's round trips.
 const PING_PEERS_EVERY: f64 = 2_000.0;
+/// After connecting (ms), how long before a player may take over a host
+/// gone: time to hear the room first.
+pub const CLAIM_AFTER: f64 = 8_000.0;
+/// A round we watch is over once none of its riders is still in it (its
+/// statuses), at least this long after it began (ms).
+const WATCH_SETTLE: f64 = 5_000.0;
 /// The notices shown, at most, and for how long (ms).
 const NOTICES: usize = 6;
 pub const NOTICE_FOR: f64 = 10_000.0;
@@ -109,6 +129,9 @@ pub struct Peer {
     pub rtt: Option<f64>,
     /// The events its career has open in World Circuit (a bit per index).
     pub open: u32,
+    /// Its claim to host (the term), once its status said; before, its
+    /// hello's (1 if it asked to host).
+    pub claim: Option<u32>,
 }
 
 impl Peer {
@@ -124,6 +147,16 @@ impl Peer {
 
     pub fn name(&self) -> &str {
         self.hello.as_ref().map_or("?", |h| h.name.as_str())
+    }
+
+    /// Its claim to host: the term (0: none).
+    pub fn claim(&self) -> u32 {
+        self.claim.unwrap_or_else(|| u32::from(self.hello.as_ref().is_some_and(|h| h.host)))
+    }
+
+    /// In round `round` still: loading or riding it.
+    fn riding(&self, round: u32) -> bool {
+        matches!(self.activity, Activity::Loading { round: r, .. } | Activity::Running { round: r, .. } if r == round)
     }
 }
 
@@ -183,6 +216,10 @@ pub struct Round {
     /// by place, the first sent).
     pub places: BTreeMap<Option<PeerKey>, u8>,
     pub order: Option<Vec<u8>>,
+    /// When we heard of it (our clock).
+    pub begun: f64,
+    /// Told to watch it as we joined (or came back) while it was under way.
+    pub late: bool,
 }
 
 impl Round {
@@ -230,11 +267,49 @@ pub struct Lobby {
     last_status: f64,
     /// What happened lately, for the lobby's panel: (when, what).
     pub notices: VecDeque<(f64, String)>,
+    /// Our claim to host: the term (0: none; 1 to begin with if we asked
+    /// to host), and the highest term heard in the room.
+    pub claim: u32,
+    term: u32,
+    /// When we last got a peer id from the signalling server (our clock).
+    connected_at: Option<f64>,
+    /// The host as last seen, for noticing a change.
+    last_host: Option<PeerKey>,
+    /// The players gone, by name: their peer id then, and when.
+    gone: BTreeMap<String, (PeerKey, f64)>,
+    /// Players back under a new peer id (the old, the new), for the game to
+    /// take (`std::mem::take`).
+    pub rejoins: Vec<(PeerKey, PeerKey)>,
 }
 
 impl Lobby {
     pub fn new(hello: Hello) -> Lobby {
-        Lobby { me: Me { hello }, last_ping: f64::NEG_INFINITY, last_ping_peers: f64::NEG_INFINITY, last_status: f64::NEG_INFINITY, ..Default::default() }
+        let claim = u32::from(hello.host);
+        Lobby { me: Me { hello }, last_ping: f64::NEG_INFINITY, last_ping_peers: f64::NEG_INFINITY, last_status: f64::NEG_INFINITY, claim, term: claim, ..Default::default() }
+    }
+
+    /// Our peer id from the signalling server (a connection made, or made
+    /// again).
+    pub fn connected(&mut self, key: PeerKey, now: f64) {
+        self.key = Some(key);
+        self.connected_at = Some(now);
+    }
+
+    /// Our connection to the room lost (the signalling server or the
+    /// socket): every peer gone at once, which is no reason to take the
+    /// room over; a round we only watched is left (the host tells us of it
+    /// again as we come back).
+    pub fn disconnected(&mut self, now: f64) {
+        for (k, p) in std::mem::take(&mut self.peers) {
+            if p.accepted() {
+                self.gone.insert(p.name().to_string(), (k, now));
+            }
+        }
+        (self.key, self.connected_at, self.host_offset, self.pings, self.last_host) = (None, None, None, 0, None);
+        if self.round.as_ref().is_some_and(|r| !r.joined) {
+            self.round = None;
+        }
+        self.notice(now, "the connection to the room was lost".into());
     }
 
     fn notice(&mut self, now: f64, s: String) {
@@ -245,18 +320,38 @@ impl Lobby {
     }
 
     fn status(&self) -> Message {
-        Message::Status { ready: self.ready, location: self.location, activity: self.activity, open: self.open }
+        Message::Status { ready: self.ready, location: self.location, activity: self.activity, open: self.open, host: self.claim }
     }
 
-    /// Who hosts: the players who asked to, the smallest peer id of them.
+    /// The best claim to host among the peers here: (term, peer id).
+    fn best_claim(&self) -> Option<(u32, PeerKey)> {
+        self.accepted().map(|(k, p)| (p.claim(), k)).filter(|c| c.0 > 0).min_by_key(|&(t, k)| (std::cmp::Reverse(t), k))
+    }
+
+    /// Who hosts ([module docs](self)): the best claim, ours or a peer's
+    /// (the highest term, then the smaller peer id); with none here but a
+    /// host once (a term heard), the player with the smallest peer id here,
+    /// who takes it over ([`Lobby::tick`]).
     pub fn host(&self) -> Option<Host> {
-        let mine = (self.me.hello.host).then_some(self.key.unwrap_or(0));
-        let theirs = self.peers.iter().filter(|(_, p)| p.accepted() && p.hello.as_ref().is_some_and(|h| h.host)).map(|(&k, _)| k).min();
-        match (mine, theirs) {
-            (Some(m), Some(t)) if t < m => Some(Host::Peer(t)),
+        let me = self.key.unwrap_or(0);
+        let mine = (self.claim > 0).then_some((self.claim, me));
+        match (mine, self.best_claim()) {
+            (Some((mt, m)), Some((t, k))) if t > mt || (t == mt && k < m) => Some(Host::Peer(k)),
             (Some(_), _) => Some(Host::Me),
-            (None, Some(t)) => Some(Host::Peer(t)),
+            (None, Some((_, k))) => Some(Host::Peer(k)),
+            (None, None) if self.term > 0 => match self.accepted().map(|(k, _)| k).min() {
+                Some(k) if self.key.is_none_or(|m| k < m) => Some(Host::Peer(k)),
+                _ => Some(Host::Me),
+            },
             (None, None) => None,
+        }
+    }
+
+    /// The host's peer id (ours when we host).
+    fn host_key(&self) -> Option<PeerKey> {
+        match self.host()? {
+            Host::Me => self.key,
+            Host::Peer(k) => Some(k),
         }
     }
 
@@ -272,10 +367,13 @@ impl Lobby {
     /// A peer met: our hello and status to it (and the host's pick).
     pub fn joined(&mut self, key: PeerKey, now: f64) -> Vec<Out> {
         self.peers.entry(key).or_default();
-        let _ = now;
         let mut out = vec![Out::to(key, Message::Hello(self.me.hello.clone())), Out::to(key, self.status())];
-        if self.me.hello.host {
+        if self.hosting() {
             out.push(Out::to(key, Message::Pick { event: self.pick, circuit: self.circuit }));
+            // A round under way: the newcomer watches it.
+            if let Some(r) = self.round.as_ref().filter(|r| !self.round_over_at(r, now)) {
+                out.push(Out::to(key, Message::Watch { event: r.event, round: r.number, circuit: r.circuit, race: r.race.clone() }));
+            }
         }
         out
     }
@@ -285,7 +383,9 @@ impl Lobby {
         if let Some(p) = self.peers.remove(&key)
             && p.accepted()
         {
-            self.notice(now, format!("{} left", p.name()));
+            let hosted = self.last_host == Some(key);
+            self.notice(now, format!("{} left{}", p.name(), if hosted { " (the host)" } else { "" }));
+            self.gone.insert(p.name().to_string(), (key, now));
         }
         if let Some(r) = &mut self.round {
             r.entrants.retain(|&k| k != key);
@@ -317,9 +417,15 @@ impl Lobby {
         let mut out = Vec::new();
         match msg {
             Message::Hello(_) => {}
-            Message::Status { ready, location, activity, open } => {
+            Message::Status { ready, location, activity, open, host } => {
                 if let Some(p) = self.peers.get_mut(&key) {
-                    (p.ready, p.location, p.activity, p.open) = (ready, location, activity, open);
+                    (p.ready, p.location, p.activity, p.open, p.claim) = (ready, location, activity, open, Some(host));
+                }
+                self.term = self.term.max(host);
+            }
+            Message::Watch { event, round, circuit, race } if from_host => {
+                if self.round.as_ref().is_none_or(|r| r.number != round) {
+                    self.begin_round(event, round, now, now, race, circuit, true);
                 }
             }
             Message::Pick { event, circuit } if from_host => {
@@ -377,15 +483,32 @@ impl Lobby {
 
     fn hello(&mut self, key: PeerKey, h: Hello, now: f64) -> Vec<Out> {
         let ours = self.me.hello.data_hash;
+        if h.host {
+            self.term = self.term.max(1);
+        }
+        let first = self.peers.get(&key).is_none_or(|p| p.hello.is_none());
+        // The same player under a new peer id while its old connection
+        // hasn't closed yet (its game restarted): the old one is gone.
+        if first && h.data_hash == ours {
+            let stale: Vec<PeerKey> = self.accepted().filter(|&(k, p)| k != key && p.name() == h.name).map(|(k, _)| k).collect();
+            for k in stale {
+                self.left(k, now);
+            }
+        }
         let p = self.peers.entry(key).or_default();
-        let first = p.hello.is_none();
         p.refused = (h.data_hash != ours).then(|| format!("{} has other game data (hash {:016x}, ours {ours:016x}): refused", h.name, h.data_hash));
         let name = h.name.clone();
         p.hello = Some(h);
         if first {
             let line = match &p.refused {
                 Some(why) => why.clone(),
-                None => format!("{name} joined"),
+                None => match self.gone.remove(&name) {
+                    Some((old, _)) if old != key => {
+                        self.rejoins.push((old, key));
+                        format!("{name} is back")
+                    }
+                    _ => format!("{name} joined"),
+                },
             };
             self.notice(now, line);
         }
@@ -399,28 +522,45 @@ impl Lobby {
 
     /// A round begun: the host's start, or ours.
     fn begin(&mut self, event: u8, number: u32, at: f64, now: f64, race: Option<RaceSpec>, circuit: bool) {
+        self.begin_round(event, number, at, now, race, circuit, false);
+    }
+
+    /// A round begun; `late`: under way as we joined, watched.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_round(&mut self, event: u8, number: u32, at: f64, now: f64, race: Option<RaceSpec>, circuit: bool, late: bool) {
         if self.round.as_ref().is_some_and(|r| r.number == number && r.event == event) {
             return;
         }
         // A race's entrants are its seated players; a score event's, the
         // room (in World Circuit those with the event open).
+        // (Told to watch as we join, the seated players we haven't met yet
+        // count too.)
         let entrants = match &race {
-            Some(spec) => spec.seats.iter().copied().filter(|&k| Some(k) != self.key && self.peers.get(&k).is_some_and(Peer::accepted)).collect(),
+            Some(spec) => spec.seats.iter().copied().filter(|&k| Some(k) != self.key && (late || self.peers.get(&k).is_some_and(Peer::accepted))).collect(),
             None => self.accepted().filter(|(_, p)| !circuit || p.has_open(event)).map(|(k, _)| k).collect(),
         };
-        let joined = match &race {
-            Some(spec) => self.key.is_some_and(|k| spec.seats.contains(&k)),
-            None => !circuit || self.has_open(event),
-        };
-        self.round = Some(Round { event, number, at, entrants, scores: BTreeMap::new(), done_at: None, race, circuit, joined, places: BTreeMap::new(), order: None });
+        let joined = !late
+            && match &race {
+                Some(spec) => self.key.is_some_and(|k| spec.seats.contains(&k)),
+                None => !circuit || self.has_open(event),
+            };
+        self.round = Some(Round { event, number, at, entrants, scores: BTreeMap::new(), done_at: None, race, circuit, joined, places: BTreeMap::new(), order: None, begun: now, late });
         self.rounds = self.rounds.max(number);
         self.ready = false;
-        self.notice(now, if joined { "the event starts".into() } else { "the event starts: watching".into() });
+        self.notice(
+            now,
+            match (joined, late) {
+                (true, _) => "the event starts".into(),
+                (false, false) => "the event starts: watching".into(),
+                (false, true) => "an event is under way: watching it until the next".into(),
+            },
+        );
     }
 
     /// The clock's step: the status now and then, pings to the host.
     pub fn tick(&mut self, now: f64) -> Vec<Out> {
         let mut out = Vec::new();
+        self.mind_the_host(now);
         if now - self.last_status >= STATUS_EVERY {
             self.last_status = now;
             out.push(Out::all(self.status()));
@@ -448,6 +588,41 @@ impl Lobby {
         }
         self.notices.retain(|(t, _)| now - t < NOTICE_FOR);
         out
+    }
+
+    /// The host's claims ([module docs](self)): ours given up to a better
+    /// one; the room taken over when its host is gone and ours is the
+    /// smallest peer id here; a new host noticed (its clock measured
+    /// afresh).
+    fn mind_the_host(&mut self, now: f64) {
+        let Some(me) = self.key else { return };
+        let best = self.best_claim();
+        if self.claim > 0
+            && let Some((t, k)) = best
+            && (t > self.claim || (t == self.claim && k < me))
+        {
+            self.claim = 0;
+            self.last_status = f64::NEG_INFINITY;
+        }
+        let settled = self.connected_at.is_some_and(|t| now - t >= CLAIM_AFTER);
+        if self.claim == 0 && best.is_none() && self.term > 0 && settled && self.accepted().all(|(k, _)| k > me) {
+            self.term += 1;
+            self.claim = self.term;
+            self.last_status = f64::NEG_INFINITY;
+        }
+        self.term = self.term.max(self.claim);
+        let host = self.host_key();
+        if host != self.last_host {
+            // (Not while we have just connected and hear the room, unless
+            // we asked to host: who hosts then is news to us.)
+            if let Some(h) = host
+                && ((self.last_host.is_some() && settled) || (self.me.hello.host && h != me))
+            {
+                let who = if h == me { "you host the room now".to_string() } else { format!("{} hosts the room now", self.peers.get(&h).map_or("?", Peer::name)) };
+                self.notice(now, who);
+            }
+            (self.last_host, self.host_offset, self.pings) = (host, None, 0);
+        }
     }
 
     fn status_now(&mut self, now: f64) -> Vec<Out> {
@@ -654,8 +829,18 @@ impl Lobby {
 
     fn round_over_at(&self, r: &Round, now: f64) -> bool {
         let others_in = r.entrants.iter().all(|k| r.scores.contains_key(&Some(*k)));
+        if r.late {
+            // Its seats may hold players gone (ourselves before we came
+            // back): those here.
+            let mut here = r.entrants.iter().filter(|k| self.peers.get(k).is_some_and(Peer::accepted)).peekable();
+            let in_ = here.peek().is_some() && here.all(|k| r.scores.contains_key(&Some(*k)));
+            let nobody = now - r.begun >= WATCH_SETTLE && !r.entrants.iter().any(|k| self.peers.get(k).is_some_and(|p| p.riding(r.number)));
+            return in_ || nobody || now - r.begun >= WATCH_WAIT;
+        }
         if !r.joined {
-            return others_in || now - r.at >= WATCH_WAIT;
+            // Watched: its riders' scores in, or none of them in it still.
+            let nobody = now - r.begun >= WATCH_SETTLE && !r.entrants.iter().any(|k| self.peers.get(k).is_some_and(|p| p.riding(r.number)));
+            return others_in || nobody || now - r.begun >= WATCH_WAIT;
         }
         let all_in = r.scores.contains_key(&None) && others_in;
         all_in || r.done_at.is_some_and(|t| now - t >= RESULTS_WAIT)
@@ -674,7 +859,7 @@ impl Lobby {
         let mine = r.joined.then(|| Row { name: self.me.hello.name.clone(), me: true, score: r.scores.get(&None).copied() });
         let mut rows: Vec<Row> = mine
             .into_iter()
-            .chain(r.entrants.iter().map(|k| Row { name: self.peers.get(k).map_or("?", |p| p.name()).to_string(), me: false, score: r.scores.get(&Some(*k)).copied() }))
+            .chain(r.entrants.iter().filter(|k| !r.late || self.peers.contains_key(k)).map(|k| Row { name: self.peers.get(k).map_or("?", |p| p.name()).to_string(), me: false, score: r.scores.get(&Some(*k)).copied() }))
             .collect();
         rows.sort_by_key(|row| match row.score {
             Some((s, false)) => (0, -i64::from(s)),
@@ -989,7 +1174,7 @@ mod tests {
         p.a.pick_circuit(Some(0), true).unwrap();
         let out = p.b.set_ready(true, p.now + p.skew);
         p.deliver(Vec::new(), out);
-        let heat = |n| Some(crate::msg::HeatSpec { heat: n, ai: vec![(1, 0); 4], difficulty: None });
+        let heat = |n| Some(crate::msg::HeatSpec { heat: n, ai: vec![(1, 0); 4], difficulty: None, ..Default::default() });
         let seats = p.a.race_entrants(p.now).unwrap();
         let out = p.a.start_heat(0, p.now, RaceSpec { seed: [1; 6], seats, input_delay: 2, max_rollback: 8, circuit: heat(1) }).unwrap();
         p.deliver(out, Vec::new());
@@ -1027,7 +1212,7 @@ mod tests {
         p.a.pick_circuit(Some(0), true).unwrap();
         let out = p.b.set_ready(true, p.now + p.skew);
         p.deliver(Vec::new(), out);
-        let heat = Some(crate::msg::HeatSpec { heat: 1, ai: vec![(1, 0); 4], difficulty: None });
+        let heat = Some(crate::msg::HeatSpec { heat: 1, ai: vec![(1, 0); 4], difficulty: None, ..Default::default() });
         let seats = p.a.race_entrants(p.now).unwrap();
         let out = p.a.start_heat(0, p.now, RaceSpec { seed: [1; 6], seats, input_delay: 2, max_rollback: 8, circuit: heat }).unwrap();
         p.deliver(out, Vec::new());
@@ -1077,5 +1262,207 @@ mod tests {
         // Gone stale.
         p.a.location = 14;
         assert!(p.a.ghosts(140.0 + crate::interp::STALE + 1.0).is_empty());
+    }
+
+    /// Players in a full mesh, each lobby under its peer id, one clock;
+    /// some may be cut off (their packets lost both ways).
+    struct Room {
+        lobbies: Vec<(PeerKey, Lobby)>,
+        now: f64,
+    }
+
+    impl Room {
+        fn new(players: &[(&str, bool, PeerKey)]) -> Room {
+            let mut room = Room { lobbies: Vec::new(), now: 0.0 };
+            for &(name, host, key) in players {
+                room.join(Lobby::new(hello(name, host)), key);
+            }
+            room
+        }
+        /// A lobby (new, or one that lost its connection) connects under
+        /// `key` and meets everyone.
+        fn join(&mut self, mut l: Lobby, key: PeerKey) {
+            l.connected(key, self.now);
+            let mut outs = Vec::new();
+            for (k, other) in &mut self.lobbies {
+                outs.push((*k, other.joined(key, self.now)));
+                outs.push((key, l.joined(*k, self.now)));
+            }
+            self.lobbies.push((key, l));
+            for (from, o) in outs {
+                self.deliver(from, o);
+            }
+        }
+        fn at(&mut self, key: PeerKey) -> &mut Lobby {
+            &mut self.lobbies.iter_mut().find(|(k, _)| *k == key).unwrap().1
+        }
+        /// `key` gone: its connection closed for everyone.
+        fn drop_player(&mut self, key: PeerKey) -> Lobby {
+            let i = self.lobbies.iter().position(|(k, _)| *k == key).unwrap();
+            let (_, l) = self.lobbies.remove(i);
+            for (_, other) in &mut self.lobbies {
+                other.left(key, self.now);
+            }
+            l
+        }
+        fn deliver(&mut self, from: PeerKey, outs: Vec<Out>) {
+            let mut queue: VecDeque<(PeerKey, Out)> = outs.into_iter().map(|o| (from, o)).collect();
+            while let Some((from, o)) = queue.pop_front() {
+                let bytes = o.msg.encode();
+                let now = self.now;
+                for (k, l) in &mut self.lobbies {
+                    let to_it = match o.to {
+                        To::Peer(p) => p == *k,
+                        To::All => *k != from && l.peers.contains_key(&from),
+                    };
+                    if to_it && l.peers.contains_key(&from) {
+                        let key = *k;
+                        queue.extend(l.receive(from, &bytes, now).into_iter().map(|o| (key, o)));
+                    }
+                }
+            }
+        }
+        fn tick(&mut self, ms: f64) {
+            let end = self.now + ms;
+            while self.now < end {
+                self.now += 50.0;
+                let now = self.now;
+                let outs: Vec<(PeerKey, Vec<Out>)> = self.lobbies.iter_mut().map(|(k, l)| (*k, l.tick(now))).collect();
+                for (k, o) in outs {
+                    self.deliver(k, o);
+                }
+            }
+        }
+        /// Who each player thinks hosts (its peer id).
+        fn hosts(&self) -> Vec<Option<PeerKey>> {
+            self.lobbies.iter().map(|(k, l)| l.host().map(|h| if h == Host::Me { *k } else if let Host::Peer(p) = h { p } else { 0 })).collect()
+        }
+    }
+
+    /// The host gone, the player with the smallest peer id left takes the
+    /// room over (every machine agrees); the old host coming back doesn't
+    /// take it back, and only the new host picks.
+    #[test]
+    fn the_host_gone_the_smallest_id_left_hosts() {
+        let mut room = Room::new(&[("Ann", true, 5), ("Bob", false, 9), ("Cid", false, 3)]);
+        room.tick(CLAIM_AFTER);
+        assert_eq!(room.hosts(), vec![Some(5); 3]);
+        let out = room.at(5).pick(Some(8)).unwrap();
+        room.deliver(5, out);
+        let ann = room.drop_player(5);
+        room.tick(CLAIM_AFTER + 500.0);
+        assert_eq!(room.hosts(), vec![Some(3); 2], "Cid, the smallest id left");
+        assert_eq!((room.at(3).claim, room.at(9).claim), (2, 0));
+        assert!(room.at(9).notices.iter().any(|(_, n)| n == "Cid hosts the room now"));
+        assert_eq!(room.at(3).pick, Some(8), "the pick goes on");
+        // Ann's game restarted: a new lobby asking to host, a new id.
+        room.join(Lobby::new(hello("Ann", true)), 1);
+        room.tick(3_000.0);
+        assert_eq!(room.hosts(), vec![Some(3); 3], "the old host doesn't take the room back");
+        assert_eq!(room.at(1).claim, 0);
+        assert!(room.at(1).notices.iter().any(|(_, n)| n == "Cid hosts the room now"), "told who hosts");
+        assert!(room.at(1).pick(Some(9)).is_err());
+        assert!(room.at(3).pick(Some(9)).is_ok());
+        drop(ann);
+        // Two asking to host from the start: the smaller id, as before.
+        let mut two = Room::new(&[("Ann", true, 5), ("Bob", true, 4)]);
+        two.tick(500.0);
+        assert_eq!(two.hosts(), vec![Some(4); 2]);
+        // Nobody ever hosting: no host, nobody takes over.
+        let mut none = Room::new(&[("Ann", false, 5), ("Bob", false, 4)]);
+        none.tick(CLAIM_AFTER + 500.0);
+        assert_eq!(none.hosts(), vec![None; 2]);
+    }
+
+    /// A player back under its name with a new peer id is told apart from
+    /// a newcomer; one whose old connection hasn't closed yet replaces it.
+    #[test]
+    fn a_player_back_under_its_name_rejoins() {
+        let mut room = Room::new(&[("Ann", true, 5), ("Bob", false, 9)]);
+        room.tick(500.0);
+        let bob = room.drop_player(9);
+        room.tick(500.0);
+        room.join(Lobby::new(bob.me.hello.clone()), 12);
+        assert_eq!(std::mem::take(&mut room.at(5).rejoins), vec![(9, 12)]);
+        assert!(room.at(5).notices.iter().any(|(_, n)| n == "Bob is back"));
+        // Bob's game restarts again; its old connection still open.
+        room.join(Lobby::new(bob.me.hello.clone()), 14);
+        assert_eq!(room.at(5).rejoins, vec![(12, 14)]);
+        assert_eq!(room.at(5).accepted().map(|(k, _)| k).collect::<Vec<_>>(), vec![14]);
+        // A new name is a newcomer.
+        room.join(Lobby::new(hello("Cid", false)), 20);
+        assert_eq!(room.at(5).rejoins.len(), 1);
+    }
+
+    /// Our own connection lost (every peer at once): nobody taken over;
+    /// back, the room as it was.
+    #[test]
+    fn losing_our_connection_takes_nothing_over() {
+        let mut room = Room::new(&[("Ann", true, 5), ("Bob", false, 9)]);
+        room.tick(CLAIM_AFTER + 500.0);
+        let mut bob = room.drop_player(9);
+        bob.disconnected(room.now);
+        assert!(bob.peers.is_empty() && bob.key.is_none());
+        for t in 0..20 {
+            let _ = bob.tick(room.now + f64::from(t) * 1_000.0);
+        }
+        assert_eq!(bob.claim, 0, "no claim while cut off");
+        room.tick(500.0);
+        room.join(bob, 13);
+        room.tick(CLAIM_AFTER + 500.0);
+        assert_eq!(room.hosts(), vec![Some(5); 2]);
+        assert_eq!(room.at(5).rejoins, vec![(9, 13)]);
+    }
+
+    /// A player joining (or back) while a round is under way watches it,
+    /// whatever its seat was, until none of its riders is in it any more.
+    #[test]
+    fn a_player_back_mid_round_watches_until_the_next() {
+        let mut room = Room::new(&[("Ann", true, 5), ("Bob", false, 9), ("Cid", false, 3)]);
+        room.tick(500.0);
+        let out = room.at(5).pick(Some(0)).unwrap();
+        room.deliver(5, out);
+        for k in [9, 3] {
+            let now = room.now;
+            let out = room.at(k).set_ready(true, now);
+            room.deliver(k, out);
+        }
+        let now = room.now;
+        let out = room.at(5).start_race(now, [1; 6], 2, 8).unwrap();
+        room.deliver(5, out);
+        for k in [5, 9, 3] {
+            let (now, r) = (room.now, room.at(k).round.clone().unwrap().number);
+            let out = room.at(k).set_activity(Activity::Running { event: 0, round: r }, now);
+            room.deliver(k, out);
+        }
+        // Bob's connection drops mid-race; he comes back.
+        let mut bob = room.drop_player(9);
+        bob.disconnected(room.now);
+        assert!(bob.round.as_ref().is_some_and(|r| r.joined), "his own race stays his until it ends");
+        bob.end_round();
+        room.join(bob, 11);
+        room.tick(200.0);
+        let r = room.at(11).round.clone().expect("told of the round");
+        assert!(r.late && !r.joined && r.race.is_some());
+        assert_eq!(r.entrants, vec![5, 3, 9], "the seats, Bob's old one too");
+        let now = room.now;
+        assert!(!room.at(11).round_over(now));
+        // The others finish: over for the watcher too, and Bob may race
+        // the next.
+        for (k, ticks) in [(5, -4000), (3, -4100)] {
+            let now = room.now;
+            let mut out = room.at(k).submit(ticks, false, now);
+            let r = room.at(k).round.clone().unwrap().number;
+            out.extend(room.at(k).set_activity(Activity::Done { event: 0, round: r }, now));
+            room.deliver(k, out);
+        }
+        let now = room.now;
+        assert!(room.at(11).round_over(now));
+        assert!(room.at(5).round_over(now));
+        // Only statuses, no scores (missed while away): over once nobody
+        // rides it.
+        let mut late = room.at(11).clone();
+        late.round.as_mut().unwrap().scores.clear();
+        assert!(late.round_over(room.now + WATCH_SETTLE));
     }
 }

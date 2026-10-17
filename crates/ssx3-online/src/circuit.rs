@@ -26,7 +26,7 @@ use ssx3_race::event::{Drift, RaceEvent, Seat};
 use ssx3_rider::rand::Rand;
 
 use crate::lobby::PeerKey;
-use crate::msg::{HeatSpec, MAX_RACERS};
+use crate::msg::{HeatSpec, MAX_RACERS, RaceSpec};
 
 /// The heats of a World Circuit race (the qualifier, the semi-final, the
 /// final).
@@ -72,7 +72,43 @@ impl RoomEvent {
 
     /// The heat's set-up as the race's start sends it.
     pub fn spec(&self) -> HeatSpec {
-        HeatSpec { heat: self.heat, ai: self.ai.iter().map(|&(c, o)| (c as i8, o as i8)).collect(), difficulty: self.difficulty }
+        HeatSpec {
+            heat: self.heat,
+            ai: self.ai.iter().map(|&(c, o)| (c as i8, o as i8)).collect(),
+            difficulty: self.difficulty,
+            deal: self.seats.map(|row| row.map(|c| c as i8)),
+            seat: [self.seat.character as i8, self.seat.character_override as i8, self.seat.rival as i8],
+        }
+    }
+
+    /// The room's handler taken over from a heat's start (`spec`, the
+    /// heat's seats and set-up as the host sent them): what a new host
+    /// goes on with when the host leaves during the event. None if `spec`
+    /// isn't a World Circuit heat.
+    pub fn of(event: u8, spec: &RaceSpec) -> Option<RoomEvent> {
+        let c = spec.circuit.as_ref()?;
+        let seat = Seat { character: i32::from(c.seat[0]), character_override: i32::from(c.seat[1]), rival: i32::from(c.seat[2]), difficulty: 1 };
+        Some(RoomEvent {
+            event,
+            heat: c.heat,
+            players: spec.seats.clone(),
+            ai: c.ai.iter().map(|&(ch, o)| (i32::from(ch), i32::from(o))).collect(),
+            seats: c.deal.map(|row| row.map(i32::from)),
+            seat,
+            difficulty: c.difficulty,
+        })
+    }
+
+    /// A player who left and came back under a new peer id (`old` → `new`):
+    /// its seat in the heats to come is its own again.
+    pub fn rejoined(&mut self, old: PeerKey, new: PeerKey) -> bool {
+        let mut found = false;
+        for k in &mut self.players {
+            if *k == old {
+                (*k, found) = (new, true);
+            }
+        }
+        found
     }
 
     /// The heat over, `order` its slots by place: the next heat seated
@@ -128,6 +164,21 @@ impl MyHeats {
         let mut handler = RaceEvent::new(0);
         handler.setup(&seat, &mut rng);
         MyHeats { handler, seat, rng }
+    }
+
+    /// Set up for `heat` straight away: a player taking its seat back in a
+    /// later heat after its game or its connection was lost (its handler
+    /// gone with it). The handler's state that the heat's results read is
+    /// the heat's own (the rows before it aren't read again), so this
+    /// decides as the handler that ran the heats before would.
+    pub fn at_heat(seat: Seat, heat: u8) -> MyHeats {
+        let mut h = MyHeats::new(seat);
+        if heat > 1 {
+            h.handler.next = i32::from(heat.min(HEATS));
+            h.handler.seated = [false, false];
+            h.next_heat();
+        }
+        h
     }
 
     /// The heat being raced.
@@ -242,5 +293,48 @@ mod tests {
         let mut out = MyHeats::new(seat());
         assert_eq!(out.heat_over(&times([0, 1, 2, 3, 4, 5]), 4), Some(Drift::Down));
         assert!(!out.through() && out.done().is_none());
+    }
+
+    /// The host leaving during an event: the next host takes the room's
+    /// handler over from the heat's start, and seats the heats after it
+    /// as the host would have.
+    #[test]
+    fn a_new_host_takes_the_room_over_from_the_heats_start() {
+        let mut rng = Rand::seeded(9);
+        let mut room = RoomEvent::new(1, vec![10, 20, 30], seat(), &mut rng, Some(1));
+        let spec = |r: &RoomEvent| RaceSpec { seats: r.players.clone(), circuit: Some(r.spec()), ..Default::default() };
+        let mut taken = RoomEvent::of(1, &spec(&room)).expect("a heat");
+        assert_eq!(format!("{taken:?}"), format!("{room:?}"));
+        let places = [0, 4, 1, 2, 3, 5];
+        assert!(room.next(&order(places)));
+        assert!(taken.next(&order(places)));
+        assert_eq!(format!("{taken:?}"), format!("{room:?}"), "the semi-final seated alike");
+        // A player through who came back under a new id keeps its seat.
+        assert!(taken.rejoined(30, 31));
+        assert_eq!(taken.players, vec![10, 31]);
+        assert!(RoomEvent::of(1, &RaceSpec::default()).is_none());
+    }
+
+    /// A player taking its seat back in a later heat decides that heat as
+    /// the handler that ran the heats before it.
+    #[test]
+    fn a_handler_set_up_at_a_later_heat_decides_as_one_that_ran_them() {
+        for heat in [2u8, 3] {
+            let mut ran = MyHeats::new(seat());
+            for _ in 1..heat {
+                ran.heat_over(&times([0, 1, 2, 3, 4, 5]), 0);
+                ran.next_heat();
+            }
+            let mut back = MyHeats::at_heat(seat(), heat);
+            assert_eq!((back.heat(), ran.heat()), (i32::from(heat), i32::from(heat)));
+            for places in [[1, 0, 2, 3, 4, 5], [4, 0, 1, 2, 3, 5]] {
+                let (mut a, mut b) = (ran.clone(), back.clone());
+                let t = times(places);
+                assert_eq!(a.heat_over(&t, 0), b.heat_over(&t, 0), "heat {heat} {places:?}");
+                assert_eq!((a.through(), a.done()), (b.through(), b.done()));
+            }
+            back.heat_over(&times([0, 1, 2, 3, 4, 5]), 0);
+            assert_eq!(back.done().is_some(), heat == 3);
+        }
     }
 }

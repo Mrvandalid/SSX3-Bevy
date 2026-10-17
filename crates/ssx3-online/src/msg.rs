@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 5;
+pub const PROTOCOL: u16 = 6;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -161,6 +161,13 @@ pub struct HeatSpec {
     pub heat: u8,
     pub ai: Vec<(i8, i8)>,
     pub difficulty: Option<u8>,
+    /// The room's handler as the qualifier dealt it, so any player can
+    /// take it over (the host leaving, `crate::circuit::RoomEvent::of`):
+    /// the three heats' seats (`gmhandler_seat_shuffle`'s) and the first
+    /// heat's slot 0 player's seat (character, override, the event's
+    /// rival).
+    pub deal: [[i8; 6]; 3],
+    pub seat: [i8; 3],
 }
 
 /// The most players in a race: the game's six slots.
@@ -173,7 +180,9 @@ pub enum Message {
     /// The player's lobby state, sent on any change and every few seconds.
     /// `open`: the events (a bit per index, 0–13) the player's own career
     /// has open in World Circuit.
-    Status { ready: bool, location: u8, activity: Activity, open: u32 },
+    /// `host`: the player's claim to host the room, its term (0: none;
+    /// `crate::lobby`, *The host*).
+    Status { ready: bool, location: u8, activity: Activity, open: u32, host: u32 },
     /// The host's event pick (an index in the events table), or none;
     /// `circuit`: as World Circuit's.
     Pick { event: Option<u8>, circuit: bool },
@@ -193,6 +202,10 @@ pub enum Message {
     /// The host starts the race `event` as round `round` at `at` (the
     /// host's clock, ms): its set-up.
     Race { event: u8, round: u32, at: u64, spec: RaceSpec },
+    /// The host to a player who joins (or rejoins) while round `round` is
+    /// under way: watch it (its event, World Circuit's or not, and a
+    /// race's set-up for who rides it) until it is over.
+    Watch { event: u8, round: u32, circuit: bool, race: Option<RaceSpec> },
 }
 
 /// Why a packet wasn't taken.
@@ -219,6 +232,68 @@ impl std::fmt::Display for DecodeError {
             DecodeError::Wire(e) => e.fmt(f),
         }
     }
+}
+
+fn race_spec(w: &mut Writer, spec: &RaceSpec) {
+    for &x in &spec.seed {
+        w.u32(x);
+    }
+    let n = spec.seats.len().min(MAX_RACERS);
+    w.u8(n as u8);
+    for &k in &spec.seats[..n] {
+        w.u64(k as u64);
+        w.u64((k >> 64) as u64);
+    }
+    w.u8(spec.input_delay);
+    w.u8(spec.max_rollback);
+    w.bool(spec.circuit.is_some());
+    if let Some(c) = &spec.circuit {
+        w.u8(c.heat);
+        let n = c.ai.len().min(MAX_RACERS);
+        w.u8(n as u8);
+        for &(ch, over) in &c.ai[..n] {
+            w.u8(ch as u8);
+            w.u8(over as u8);
+        }
+        w.u8(c.difficulty.unwrap_or(0xFF));
+        for x in c.deal.iter().flatten().chain(&c.seat) {
+            w.u8(*x as u8);
+        }
+    }
+}
+
+fn read_race_spec(r: &mut Reader<'_>) -> Result<RaceSpec, DecodeError> {
+    let mut seed = [0; 6];
+    for x in &mut seed {
+        *x = r.u32()?;
+    }
+    let n = usize::from(r.u8()?);
+    if n == 0 || n > MAX_RACERS {
+        return Err(WireError::Bad("seat count").into());
+    }
+    let seats = (0..n).map(|_| Ok(u128::from(r.u64()?) | u128::from(r.u64()?) << 64)).collect::<Result<_, WireError>>()?;
+    let (input_delay, max_rollback) = (r.u8()?, r.u8()?);
+    let circuit = if r.bool()? {
+        let heat = r.u8()?;
+        let n = usize::from(r.u8()?);
+        if n > MAX_RACERS {
+            return Err(WireError::Bad("AI seats").into());
+        }
+        let ai = (0..n).map(|_| Ok((r.u8()? as i8, r.u8()? as i8))).collect::<Result<_, WireError>>()?;
+        let difficulty = Some(r.u8()?).filter(|&d| d != 0xFF);
+        let mut deal = [[0i8; 6]; 3];
+        for x in deal.iter_mut().flatten() {
+            *x = r.u8()? as i8;
+        }
+        let mut seat = [0i8; 3];
+        for x in &mut seat {
+            *x = r.u8()? as i8;
+        }
+        Some(HeatSpec { heat, ai, difficulty, deal, seat })
+    } else {
+        None
+    };
+    Ok(RaceSpec { seed, seats, input_delay, max_rollback, circuit })
 }
 
 fn activity(w: &mut Writer, a: Activity) {
@@ -271,12 +346,13 @@ impl Message {
                 }
                 w.u64(h.sim);
             }
-            Message::Status { ready, location, activity: a, open } => {
+            Message::Status { ready, location, activity: a, open, host } => {
                 w.u8(2);
                 w.bool(*ready);
                 w.u8(*location);
                 activity(&mut w, *a);
                 w.u32(*open);
+                w.u32(*host);
             }
             Message::Pick { event, circuit } => {
                 w.u8(3);
@@ -365,27 +441,16 @@ impl Message {
                 w.u8(*event);
                 w.u32(*round);
                 w.u64(*at);
-                for &x in &spec.seed {
-                    w.u32(x);
-                }
-                let n = spec.seats.len().min(MAX_RACERS);
-                w.u8(n as u8);
-                for &k in &spec.seats[..n] {
-                    w.u64(k as u64);
-                    w.u64((k >> 64) as u64);
-                }
-                w.u8(spec.input_delay);
-                w.u8(spec.max_rollback);
-                w.bool(spec.circuit.is_some());
-                if let Some(c) = &spec.circuit {
-                    w.u8(c.heat);
-                    let n = c.ai.len().min(MAX_RACERS);
-                    w.u8(n as u8);
-                    for &(ch, over) in &c.ai[..n] {
-                        w.u8(ch as u8);
-                        w.u8(over as u8);
-                    }
-                    w.u8(c.difficulty.unwrap_or(0xFF));
+                race_spec(&mut w, spec);
+            }
+            Message::Watch { event, round, circuit, race } => {
+                w.u8(11);
+                w.u8(*event);
+                w.u32(*round);
+                w.bool(*circuit);
+                w.bool(race.is_some());
+                if let Some(spec) = race {
+                    race_spec(&mut w, spec);
                 }
             }
         }
@@ -409,7 +474,7 @@ impl Message {
                 let worn = if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) };
                 Message::Hello(Hello { data_hash, host, name, rider, worn, sim: r.u64()? })
             }
-            2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()? },
+            2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()? },
             3 => Message::Pick { event: Some(r.u8()?).filter(|&e| e != 0xFF), circuit: r.bool()? },
             4 => Message::Start { event: r.u8()?, round: r.u32()?, at: r.u64()?, circuit: r.bool()? },
             5 => Message::Ping { sent: r.u64()? },
@@ -438,28 +503,12 @@ impl Message {
             9 => Message::Bye,
             10 => {
                 let (event, round, at) = (r.u8()?, r.u32()?, r.u64()?);
-                let mut seed = [0; 6];
-                for x in &mut seed {
-                    *x = r.u32()?;
-                }
-                let n = usize::from(r.u8()?);
-                if n == 0 || n > MAX_RACERS {
-                    return Err(WireError::Bad("seat count").into());
-                }
-                let seats = (0..n).map(|_| Ok(u128::from(r.u64()?) | u128::from(r.u64()?) << 64)).collect::<Result<_, WireError>>()?;
-                let (input_delay, max_rollback) = (r.u8()?, r.u8()?);
-                let circuit = if r.bool()? {
-                    let heat = r.u8()?;
-                    let n = usize::from(r.u8()?);
-                    if n > MAX_RACERS {
-                        return Err(WireError::Bad("AI seats").into());
-                    }
-                    let ai = (0..n).map(|_| Ok((r.u8()? as i8, r.u8()? as i8))).collect::<Result<_, WireError>>()?;
-                    Some(HeatSpec { heat, ai, difficulty: Some(r.u8()?).filter(|&d| d != 0xFF) })
-                } else {
-                    None
-                };
-                Message::Race { event, round, at, spec: RaceSpec { seed, seats, input_delay, max_rollback, circuit } }
+                Message::Race { event, round, at, spec: read_race_spec(&mut r)? }
+            }
+            11 => {
+                let (event, round, circuit) = (r.u8()?, r.u32()?, r.bool()?);
+                let race = if r.bool()? { Some(read_race_spec(&mut r)?) } else { None };
+                Message::Watch { event, round, circuit, race }
             }
             _ => return Err(WireError::Bad("message kind").into()),
         };
@@ -552,9 +601,9 @@ mod tests {
         let msgs = [
             Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55 }),
             Message::Hello(Hello { name: "B".into(), rider: "mac".into(), ..Default::default() }),
-            Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF },
-            Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0 },
-            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1 },
+            Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3 },
+            Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0 },
+            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1 },
             Message::Pick { event: Some(8), circuit: true },
             Message::Pick { event: None, circuit: false },
             Message::Start { event: 5, round: 1, at: 1_000_000, circuit: true },
@@ -564,7 +613,9 @@ mod tests {
             Message::Score { round: 3, event: 0, score: -4000, dnf: false, place: 1, order: vec![2, 0, 1, 5, 4, 3] },
             Message::Bye,
             Message::Race { event: 0, round: 4, at: 9_000, spec: RaceSpec { seed: [1, 2, 3, 4, 5, 6], seats: vec![u128::MAX - 3, 17], input_delay: 2, max_rollback: 8, circuit: None } },
-            Message::Race { event: 2, round: 5, at: 9_000, spec: RaceSpec { seed: [1; 6], seats: vec![17], input_delay: 2, max_rollback: 8, circuit: Some(HeatSpec { heat: 3, ai: vec![(3, 0), (4, 12), (-1, 0)], difficulty: Some(2) }) } },
+            Message::Race { event: 2, round: 5, at: 9_000, spec: RaceSpec { seed: [1; 6], seats: vec![17], input_delay: 2, max_rollback: 8, circuit: Some(HeatSpec { heat: 3, ai: vec![(3, 0), (4, 12), (-1, 0)], difficulty: Some(2), deal: [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12], [13, 14, 15, -1, 0, 3]], seat: [4, 12, 3] }) } },
+            Message::Watch { event: 2, round: 6, circuit: true, race: Some(RaceSpec { seed: [3; 6], seats: vec![17, 99], input_delay: 1, max_rollback: 6, circuit: Some(HeatSpec { heat: 2, ai: vec![(1, 0)], difficulty: None, ..Default::default() }) }) },
+            Message::Watch { event: 9, round: 1, circuit: false, race: None },
 
         ];
         for m in msgs {

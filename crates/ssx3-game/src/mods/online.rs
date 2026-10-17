@@ -50,6 +50,11 @@ const FINAL_SCREEN_SHOW: f64 = 10_000.0;
 const FINAL_MOST: f64 = 180_000.0;
 /// The autopilot's presses on the finish's screens (ms apart).
 const OWN_PRESS_EVERY: f64 = 2_500.0;
+/// The connection to the room tried again after this long (ms), doubling
+/// each failed try up to [`RETRY_MOST`] (`docs/online.md`,
+/// *Reconnecting*).
+const RETRY_FIRST: f64 = 1_000.0;
+const RETRY_MOST: f64 = 30_000.0;
 
 pub struct OnlinePlugin;
 
@@ -174,6 +179,18 @@ pub struct Online {
     socket: Arc<Mutex<WebRtcSocket>>,
     /// The socket's loop ended: why.
     failed: Arc<Mutex<Option<String>>>,
+    /// The connection lost (or never made): why, and when the next try
+    /// is (our clock); the wait before the one after (ms, doubling to
+    /// [`RETRY_MOST`]) and the tries so far.
+    lost: Option<(String, f64)>,
+    /// Connected at least once.
+    ever: bool,
+    backoff: f64,
+    tries: u32,
+    /// We hosted, as last seen (taking a World Circuit event over).
+    was_hosting: bool,
+    /// The lobby's news logged up to this time.
+    logged: f64,
     ids: HashMap<PeerKey, PeerId>,
     pub lobby: Lobby,
     epoch: Instant,
@@ -365,6 +382,11 @@ fn heat_times(results: &[(usize, f32, bool)], race: &ssx3_race::race::Race) -> (
 fn watch_reason(online: &Online, career: &crate::save::Career, r: &ssx3_online::lobby::Round) -> String {
     let name = event_name(r.event);
     let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
+    if r.late {
+        let which = heat.map_or(String::new(), |h| format!(" (heat {h})"));
+        let next = if heat.is_some() { "a player through rides the next heat" } else { "ready up for the next" };
+        return format!("{name}{which} is under way: watching it; {next}");
+    }
     if online.wc.as_ref().is_some_and(|w| w.event == r.event) || (heat.is_some_and(|h| h > 1) && online.lobby.has_open(r.event)) {
         return format!("out of {name}: watching heat {}", heat.unwrap_or(0));
     }
@@ -455,21 +477,13 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         warn!("online: the mod is on but no room is given (--online <room>, or the mod's room option): not online");
         return;
     };
-    let ice = RtcIceServerConfig { urls: if config.stun.is_empty() { Vec::new() } else { vec![config.stun.clone()] }, ..Default::default() };
-    let (socket, run) = WebRtcSocket::builder(url.clone()).ice_server(ice).add_reliable_channel().add_unreliable_channel().add_unreliable_channel().build();
-    let failed = Arc::new(Mutex::new(None));
-    let failed_in = failed.clone();
-    let spawned = std::thread::Builder::new().name("online".into()).spawn(move || {
-        if let Err(e) = bevy::tasks::block_on(run)
-            && let Ok(mut f) = failed_in.lock()
-        {
-            *f = Some(e.to_string());
+    let (socket, failed) = match open_socket(&config) {
+        Ok(x) => x,
+        Err(e) => {
+            error!("online: the socket's thread: {e}");
+            return;
         }
-    });
-    if let Err(e) = spawned {
-        error!("online: the socket's thread: {e}");
-        return;
-    }
+    };
     let extracted = crate::audio::extracted(&args);
     let data_hash = ssx3_online::data_hash(extracted, &ssx3_online::KEY_FILES);
     let rider = args.rider.clone().unwrap_or_else(|| "zoe".into());
@@ -483,8 +497,14 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     commands.init_resource::<super::online_fx::PuffsToSend>();
     commands.insert_resource(Online {
         config,
-        socket: Arc::new(Mutex::new(socket)),
+        socket,
         failed,
+        lost: None,
+        ever: false,
+        backoff: RETRY_FIRST,
+        tries: 0,
+        was_hosting: false,
+        logged: f64::NEG_INFINITY,
         ids: HashMap::new(),
         lobby: Lobby::new(hello),
         epoch: Instant::now(),
@@ -521,6 +541,84 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     });
 }
 
+/// A socket and where its loop's end is told.
+type Conn = (Arc<Mutex<WebRtcSocket>>, Arc<Mutex<Option<String>>>);
+
+/// A socket to the room (`config`'s), its loop on a thread of its own,
+/// and where the loop's end is told (why; a loop that ends without an
+/// error says so too). Matchbox's own retries are one try: ours back off
+/// ([`net`]).
+fn open_socket(config: &Config) -> Result<Conn, String> {
+    let url = config.room_url().unwrap_or_default();
+    let ice = RtcIceServerConfig { urls: if config.stun.is_empty() { Vec::new() } else { vec![config.stun.clone()] }, ..Default::default() };
+    let (socket, run) = WebRtcSocket::builder(url).ice_server(ice).reconnect_attempts(Some(1)).add_reliable_channel().add_unreliable_channel().add_unreliable_channel().build();
+    let failed = Arc::new(Mutex::new(None));
+    let failed_in = failed.clone();
+    std::thread::Builder::new()
+        .name("online".into())
+        .spawn(move || {
+            let why = match bevy::tasks::block_on(run) {
+                Ok(()) => "the signalling server closed the connection".to_string(),
+                Err(e) => e.to_string(),
+            };
+            if let Ok(mut f) = failed_in.lock() {
+                *f = Some(why);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((Arc::new(Mutex::new(socket)), failed))
+}
+
+/// The connection's loop ended (the signalling server gone or unreachable,
+/// the network down): every peer gone at once, a race under way left (the
+/// others' race goes on, our rider the AI's there), and the next try in a
+/// while; once it is due, a new socket (a new peer id: the others take us
+/// for the same player by our name, `ssx3_online::lobby`).
+fn reconnect(online: &mut Online, together: Option<&mut super::online_race::OnlineRace>, now: f64) {
+    if online.lost.is_none() {
+        let Some(why) = online.failed.lock().ok().and_then(|f| f.clone()) else { return };
+        let was = online.lobby.key.is_some();
+        if was {
+            online.lobby.disconnected(now);
+            online.ids.clear();
+            if let Some(race) = together.filter(|r| r.outcome == super::online_race::Outcome::Racing) {
+                race.lost(&why);
+            }
+        }
+        let wait = jittered(online.backoff);
+        online.backoff = (online.backoff * 2.0).min(RETRY_MOST);
+        online.lost = Some((why.clone(), now + wait));
+        let what = if was { "lost the connection to the room" } else { "can't reach the signalling server" };
+        warn!("online: {what} ({why}): trying again in {:.0} s", wait / 1000.0);
+        if was {
+            online.say(what);
+        }
+        return;
+    }
+    if online.lost.as_ref().is_some_and(|(_, at)| now >= *at) {
+        online.tries += 1;
+        info!("online: connecting again to {} (try {})", online.config.server, online.tries);
+        match open_socket(&online.config) {
+            Ok((socket, failed)) => {
+                (online.socket, online.failed, online.lost) = (socket, failed, None);
+            }
+            Err(e) => {
+                let wait = jittered(online.backoff);
+                online.backoff = (online.backoff * 2.0).min(RETRY_MOST);
+                online.lost = Some((e, now + wait));
+            }
+        }
+    }
+}
+
+/// A wait before trying again, up to half as long again at random: players
+/// cut off together (the signalling server gone) come back apart. Two
+/// joining the server within the same moment could fail to meet (seen with
+/// Matchbox's full mesh: each had the third player, not the other).
+fn jittered(wait: f64) -> f64 {
+    wait * (1.0 + f64::from(rand::random_seed() % 1000) / 2000.0)
+}
+
 /// What changes a tick besides the game's data: the gameplay mods on (but
 /// this one, and `unlocks`, whose grants are the career's, which a race
 /// together sets aside as it loads) and their options. Players racing
@@ -549,9 +647,13 @@ fn parse_script(s: &str) -> Vec<(f64, String)> {
 
 /// The socket: peers met and gone, packets in, the lobby's clock, and what
 /// it has to send.
-fn net(mut online: ResMut<Online>, together: Option<Res<super::online_race::OnlineRace>>) {
+fn net(mut online: ResMut<Online>, mut together: Option<ResMut<super::online_race::OnlineRace>>) {
     let online = &mut *online;
     let now = online.now();
+    reconnect(online, together.as_deref_mut(), now);
+    if online.lost.is_some() {
+        return;
+    }
     let mut outs = Vec::new();
     let mut got = Vec::new();
     {
@@ -559,8 +661,12 @@ fn net(mut online: ResMut<Online>, together: Option<Res<super::online_race::Onli
         if online.lobby.key.is_none()
             && let Some(id) = socket.id()
         {
-            online.lobby.key = Some(key_of(id));
-            info!("online: connected to the room as peer {id}");
+            online.lobby.connected(key_of(id), now);
+            info!("online: connected to the room as peer {id}{}", if online.tries > 0 { " (again)" } else { "" });
+            if online.tries > 0 {
+                online.said = Some((now, "connected to the room again".into()));
+            }
+            (online.backoff, online.ever) = (RETRY_FIRST, true);
         }
         if let Ok(changes) = socket.try_update_peers() {
             for (id, state) in changes {
@@ -586,7 +692,7 @@ fn net(mut online: ResMut<Online>, together: Option<Res<super::online_race::Onli
         }
         // A race's packets outside its session: dropped (GGRS sends its
         // own again until answered).
-        if together.is_none_or(|r| r.outcome != super::online_race::Outcome::Racing)
+        if together.as_deref().is_none_or(|r| r.outcome != super::online_race::Outcome::Racing)
             && let Ok(ch) = socket.get_channel_mut(super::online_race::RACE_CHANNEL)
         {
             ch.receive();
@@ -605,6 +711,38 @@ fn net(mut online: ResMut<Online>, together: Option<Res<super::online_race::Onli
         }
     }
     outs.extend(online.lobby.tick(now));
+    // The lobby's news in the log too.
+    for (t, n) in &online.lobby.notices {
+        if *t > online.logged {
+            info!("online: news: {n}");
+        }
+    }
+    online.logged = online.lobby.notices.back().map_or(online.logged, |n| n.0.max(online.logged));
+    // Players back under a new peer id: the host gives one through in a
+    // World Circuit event its seat in the next heat.
+    for (old, new) in std::mem::take(&mut online.lobby.rejoins) {
+        let name = online.lobby.peers.get(&new).map_or("?", |p| p.name()).to_string();
+        info!("online: {name} is back (peer {old:x} now {new:x})");
+        if let Some(room) = online.room.as_mut()
+            && room.rejoined(old, new)
+        {
+            info!("online: {name} has its seat in {}'s heats back (heat {} on, if through)", event_name(room.event), room.heat + 1);
+        }
+    }
+    // The host gone and the room ours now: a World Circuit event under way
+    // taken over from its heat's start (the next heat ours to start).
+    let hosting = online.lobby.hosting();
+    if hosting && !online.was_hosting && online.room.is_none() && online.lobby.key.is_some()
+        && let Some(r) = online.lobby.round.as_ref()
+        && let Some(room) = r.race.as_ref().and_then(|spec| ssx3_online::circuit::RoomEvent::of(r.event, spec))
+    {
+        info!("online: we host the room now: {}'s heat {} taken over", event_name(room.event), room.heat);
+        online.room = Some(room);
+    }
+    if !hosting {
+        online.room = None;
+    }
+    online.was_hosting = hosting;
     online.send(outs);
 }
 
@@ -840,8 +978,16 @@ fn flow(
                     // through to).
                     if let Some(c) = &spec.circuit {
                         match &mut online.wc {
-                            Some(w) if w.event == r.event && c.heat > 1 && w.mine.through() => w.mine.next_heat(),
-                            _ => online.wc = Some(CircuitRun { event: r.event, mine: ssx3_online::circuit::MyHeats::new(circuit_seat(&online.lobby.me.hello.rider, r.event)) }),
+                            Some(w) if w.event == r.event && c.heat > 1 && w.mine.heat() + 1 == i32::from(c.heat) && w.mine.through() => w.mine.next_heat(),
+                            // The qualifier; or our seat back in a later
+                            // heat after our game or connection was lost
+                            // (`docs/online.md`, *Reconnecting*).
+                            _ => {
+                                if c.heat > 1 {
+                                    info!("online: back in {} for heat {}", event_name(r.event), c.heat);
+                                }
+                                online.wc = Some(CircuitRun { event: r.event, mine: ssx3_online::circuit::MyHeats::at_heat(circuit_seat(&online.lobby.me.hello.rider, r.event), c.heat) });
+                            }
                         }
                         let mine = online.wc.as_ref().map_or(0, |w| w.mine.heat());
                         if mine != i32::from(c.heat) {
@@ -1346,22 +1492,26 @@ fn panel_node(node: Node) -> (Node, BackgroundColor, BorderColor, GlobalZIndex) 
 
 /// The lobby's panel at the left and, once our run is over, the round's
 /// results in the middle.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn panel(
     mut commands: Commands,
     online: Res<Online>,
-    mut parts: Query<(&PanelPart, &mut Text, &mut Node), Without<ResultsPanel>>,
+    mut parts: Query<(&PanelPart, &mut Text, &mut Node, &mut TextFont), Without<ResultsPanel>>,
     mut results: Query<(&mut Text, &mut Node), (With<ResultsPanel>, Without<PanelPart>)>,
     mut panels: Query<&mut Node, (With<Panel>, Without<PanelPart>, Without<ResultsPanel>)>,
     together: Option<Res<super::online_race::OnlineRace>>,
     gate: Res<StartGate>,
+    (state, hud): (Res<State<crate::mode::AppState>>, Option<Res<crate::ui::hud::GameHud>>),
 ) {
     use crate::ui::overlay::style;
     use bevy::text::FontSize;
+    let screen = game_screen(&state, hud.as_deref());
     if panels.is_empty() {
-        commands.spawn((Panel, panel_node(Node { position_type: PositionType::Absolute, left: vmin(1.5), top: vmin(14.0), max_width: vw(40.0), ..default() }))).with_children(|c| {
+        commands.spawn((Panel, panel_node(Node { position_type: PositionType::Absolute, left: vmin(1.5), top: vmin(14.0), ..default() }))).with_children(|c| {
             for (part, size, colour) in [(PanelPart::Title, style::NORMAL, style::ACCENT), (PanelPart::Body, style::SMALL, style::TEXT), (PanelPart::Notes, style::SMALL, style::LATER), (PanelPart::Keys, style::SMALL, style::MUTED)] {
-                c.spawn((part, Text::new(""), TextFont { font_size: FontSize::VMin(size), ..default() }, TextColor(colour), Node::default()));
+                // Wrapped here, by the panel's columns ([`wrap`]): `bevy_ui`
+                // measured a wrapped line's height short at small windows.
+                c.spawn((part, Text::new(""), TextFont { font_size: FontSize::VMin(size), ..default() }, TextLayout::no_wrap(), TextColor(colour), Node::default()));
             }
         });
         commands.spawn((
@@ -1376,16 +1526,11 @@ fn panel(
     let now = online.now();
     let l = &online.lobby;
     let (mut title, mut s, mut notes, mut keys) = (String::new(), String::new(), String::new(), String::new());
-    let failed = online.failed.lock().ok().and_then(|f| f.clone());
     let host = match l.host() {
         Some(Host::Me) => " (host)",
         _ => "",
     };
-    match (&failed, l.key) {
-        (Some(e), _) => title += &format!("ONLINE - can't reach {}: {e}", online.config.server),
-        (None, None) => title += &format!("ONLINE - connecting to {} ...", online.config.room_url().unwrap_or_default()),
-        (None, Some(_)) => title += &format!("ONLINE - room {}", online.config.room),
-    }
+    title += &connection_line(&online, now);
     let ready = |r: bool| if r { "ready" } else { "not ready" };
     s += &format!("{} (you){host} - {} - {}
 ", l.me.hello.name, ready(l.ready), activity(l.activity));
@@ -1510,41 +1655,139 @@ fn panel(
         compact += &tail;
         summary = t + &tail;
     }
-    // While the game's own results screens are up the lobby's panel goes
-    // to the bottom left, with the round's summary alone.
-    let own = gate.own && !compact.is_empty();
-    if own {
-        s = format!("{compact}\n");
-        keys.clear();
+    // While a game screen is up (the results, the standings, the medal,
+    // the podium, the pause, the screen before the race, the front end):
+    // the panel is one line at the top left, clear of the screen, with
+    // what matters now (the connection, who is ready for the next heat,
+    // the latest news).
+    // (The shared results in the middle, too: the panel kept out of them.)
+    let collapsed = screen || (!summary.is_empty() && !gate.own);
+    if collapsed {
+        let next = compact.lines().skip(1).find(|x| x.starts_with("Next heat")).map(str::to_string);
+        let news = notes.lines().last().map(|x| x.trim_start_matches("* ").to_string());
+        // Who is ready for the next heat; else the round's results in a
+        // line; else the latest news.
+        let results = compact.lines().next().map(str::to_string);
+        let what = if l.key.is_none() || online.lost.is_some() { None } else { next.or(results).or(news) };
+        let mut line = match what {
+            Some(w) => format!("{} - {w}", title.trim_end()),
+            None => title.trim_end().to_string(),
+        };
+        let most = columns(100.0, style::SMALL);
+        if line.chars().count() > most {
+            line = line.chars().take(most - 3).collect::<String>() + "...";
+        }
+        title = line;
+        (s, notes, keys) = (String::new(), String::new(), String::new());
     }
     if let Ok(mut n) = panels.single_mut() {
-        let (top, bottom) = if own { (Val::Auto, vmin(1.5)) } else { (vmin(14.0), Val::Auto) };
-        if n.top != top || n.bottom != bottom {
-            (n.top, n.bottom) = (top, bottom);
+        let top = if collapsed { vmin(1.0) } else { vmin(14.0) };
+        if n.top != top {
+            n.top = top;
         }
     }
     if let Ok((mut text, mut node)) = results.single_mut() {
-        let middle = !summary.is_empty() && !gate.own;
+        let middle = !summary.is_empty() && !gate.own && !screen;
         node.display = if middle { Display::Flex } else { Display::None };
         if middle {
             text.0 = summary;
         }
     }
-    for (part, mut text, mut node) in &mut parts {
+    for (part, mut text, mut node, mut font) in &mut parts {
+        if *part == PanelPart::Title {
+            let size = FontSize::VMin(if collapsed { style::SMALL } else { style::NORMAL });
+            if font.font_size != size {
+                font.font_size = size;
+            }
+        }
         let t = match part {
             PanelPart::Title => &title,
             PanelPart::Body => &s,
             PanelPart::Notes => &notes,
             PanelPart::Keys => &keys,
         };
-        let t = t.trim_end();
-        if text.0 != t {
-            text.0 = t.to_string();
-        }
+        let size = if *part == PanelPart::Title && !collapsed { style::NORMAL } else { style::SMALL };
+        let t = wrap(t.trim_end(), columns(if collapsed { 100.0 } else { 75.0 }, size));
         let d = if t.is_empty() { Display::None } else { Display::Flex };
+        if text.0 != t {
+            text.0 = t;
+        }
         if node.display != d {
             node.display = d;
         }
+    }
+}
+
+/// The characters a line of the lobby's panel takes at most, the panel
+/// `width` wide (in `vmin`, its padding in it) in a font `size` `vmin`
+/// high: Bevy's font is monospaced, each character 0.6 of its size
+/// (FiraMono), with a little to spare. Everything in `vmin`, the count is
+/// the same at any window size. Collapsed, the panel is 100 `vmin` wide:
+/// the window's width less the mods' label at the top right, even at 4:3.
+fn columns(width: f32, size: f32) -> usize {
+    ((width - 2.4) / (size * 0.62)).floor().max(16.0) as usize
+}
+
+/// `text`'s lines wrapped at `cols` characters, between words where it can
+/// (a word longer than a line cut), the lines after the first of each
+/// indented by two.
+fn wrap(text: &str, cols: usize) -> String {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut cur = String::new();
+        // No word on the line yet (its indent aside).
+        let mut fresh = true;
+        for word in line.split(' ') {
+            let mut word: Vec<char> = word.chars().collect();
+            loop {
+                let n = cur.chars().count();
+                if n + usize::from(!fresh) + word.len() <= cols {
+                    if !fresh {
+                        cur.push(' ');
+                    }
+                    cur.extend(&word);
+                    fresh = false;
+                    break;
+                }
+                if !fresh {
+                    out.push(std::mem::replace(&mut cur, "  ".into()));
+                    fresh = true;
+                    continue;
+                }
+                // A word longer than a line: cut.
+                let room = cols.saturating_sub(n).max(1);
+                cur.extend(word.drain(..room));
+                out.push(std::mem::replace(&mut cur, "  ".into()));
+            }
+        }
+        out.push(cur);
+    }
+    out.join("
+")
+}
+
+/// A game screen is up, which the online panels keep clear of
+/// (`docs/online.md`, *On screen*): not riding (the front end, a loading
+/// screen), or an overlay of the race's flow on top (the screen before the
+/// race, the pause, the finish, the top times, the rewards, the standings,
+/// the medal), or the podium (the flow's state 12).
+pub(crate) fn game_screen(state: &State<crate::mode::AppState>, hud: Option<&crate::ui::hud::GameHud>) -> bool {
+    *state.get() != crate::mode::AppState::Race || hud.is_some_and(|h| h.flow.overlays.first_active().is_some() || h.flow.state == 12 || h.paused())
+}
+
+/// The panel's first line: the room, or the connection's state (reaching
+/// the signalling server, lost and tried again, with when).
+fn connection_line(online: &Online, now: f64) -> String {
+    let server = &online.config.server;
+    match (&online.lost, online.lobby.key) {
+        (Some((_, at)), _) => {
+            let left = ((at - now) / 1000.0).ceil().max(0.0);
+            let what = if online.ever { format!("connection to {server} lost") } else { format!("can't reach {server}") };
+            format!("ONLINE - {what}: trying again in {left:.0} s")
+        }
+        (None, None) if online.tries > 0 => format!("ONLINE - connecting to {server} again (try {}) ...", online.tries),
+        (None, None) => format!("ONLINE - connecting to {} ...", online.config.room_url().unwrap_or_default()),
+        (None, Some(_)) => format!("ONLINE - room {}", online.config.room),
     }
 }
 
@@ -1688,7 +1931,10 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
             && !online.taken.contains(&results)
         {
             take("results", &mut online);
-            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some()) || gate.own || online.left_event.is_some();
+            // (Back during a heat we watched: our seat may come back in
+            // the next.)
+            let back = online.lobby.round.as_ref().is_some_and(|r| r.late && r.circuit);
+            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some() || back) || gate.own || online.left_event.is_some();
             if !more {
                 online.exit_at = Some(now + 3_000.0);
             }
@@ -1700,6 +1946,22 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lobby's panel wraps its lines itself, within its columns, word
+    /// by word, the same at any window size.
+    #[test]
+    fn the_panels_lines_wrap_within_its_columns() {
+        let text = "Bob (you) - not ready - done with Snow Jam (race)\nNext heat: Ann (you) ready, Bob on the results (the host goes on in 41 s at most)\nhttps://averyveryveryverylongwordthatdoesntfit";
+        let cols = 24;
+        let w = wrap(text, cols);
+        assert!(w.lines().all(|l| l.chars().count() <= cols), "{w}");
+        let words = |t: &str| t.split_whitespace().collect::<String>();
+        assert_eq!(words(&w), words(text), "nothing lost");
+        assert!(w.lines().nth(1).is_some_and(|l| l.starts_with("  ")), "{w}");
+        assert_eq!(wrap("short line", 40), "short line");
+        // In `vmin`: the same columns whatever the window.
+        assert!((60..=72).contains(&columns(75.0, 1.75)), "{}", columns(75.0, 1.75));
+    }
 
     #[test]
     fn the_gate_holds_then_presses_only_on_the_start_screen() {

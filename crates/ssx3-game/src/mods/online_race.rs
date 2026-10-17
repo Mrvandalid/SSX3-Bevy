@@ -430,6 +430,19 @@ impl OnlineRace {
         }
     }
 
+    /// Our connection to the room lost (its socket's loop ended,
+    /// `crate::mods::online`): our race stops here; on the others' machines
+    /// our rider is the game's AI's from GGRS's timeout, and their race
+    /// goes on.
+    pub fn lost(&mut self, why: &str) {
+        self.fail(format!("the connection to the room was lost ({why}): the race goes on without us, our rider the AI's"));
+    }
+
+    /// A peer's player by name (its seat's), for the panel.
+    fn player_of(&self, peer: &PeerId) -> String {
+        self.peers.iter().position(|p| p.as_ref() == Some(peer)).and_then(|k| self.seats.riders.get(k)).map_or_else(|| peer.to_string(), |s| s.name.clone())
+    }
+
     /// The session, once the race is loaded and its start is here.
     fn begin(&mut self) -> Result<RaceSession<Saved, PeerId>, String> {
         let settings = Settings {
@@ -545,7 +558,8 @@ impl WorldHost<'_> {
         ride.race.path_taken(k);
         if !self.handed[k] {
             self.handed[k] = true;
-            self.notes.push(format!("slot {k}'s player left: the game's AI rides on for them"));
+            // (The panel has it from the session's note, by name.)
+            info!("online race: slot {}'s rider handed to the game's AI", k + 1);
         }
     }
 }
@@ -798,9 +812,19 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     for n in session.poll() {
         match n {
             Note::Running => race.say(format!("everyone's here: the race runs (round {})", race.round)),
-            Note::Interrupted(p) => race.say(format!("no news from {p} for a while...")),
-            Note::Resumed(p) => race.say(format!("{p} is back")),
-            Note::Disconnected(p, slots) => race.say(format!("{p} left (slots {slots:?}): the game's AI rides on for them")),
+            Note::Interrupted(p) => {
+                let who = race.player_of(&p);
+                race.say(format!("no news from {who} for a while..."));
+            }
+            Note::Resumed(p) => {
+                let who = race.player_of(&p);
+                race.say(format!("{who} is back"));
+            }
+            Note::Disconnected(p, slots) => {
+                let who = race.player_of(&p);
+                let slots: Vec<String> = slots.iter().map(|s| (s + 1).to_string()).collect();
+                race.say(format!("{who} left (slot {}): the game's AI rides on for them", slots.join(", ")));
+            }
             Note::Desync { frame, local, remote, group, peer } => {
                 let g = group.map_or("?", |g| GROUPS[g]);
                 error!("online race: out of step with {peer} at tick {frame}: the {g} group differs (ours {local:032x}, theirs {remote:032x})");

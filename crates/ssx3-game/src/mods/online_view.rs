@@ -224,7 +224,7 @@ pub(crate) struct NetShown {
 /// The in-game online panel: who is connected (and where), each one's
 /// round trip, and in a race together each player's slot, the rollbacks a
 /// second and the deepest.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn net_panel(
     mut commands: Commands,
     online: Res<Online>,
@@ -234,7 +234,8 @@ pub(crate) fn net_panel(
     mut shown: Local<NetShown>,
     mut panels: Query<&mut Node, With<NetPanel>>,
     mut title: Query<&mut Text, (With<NetTitle>, Without<NetBody>)>,
-    mut body: Query<&mut Text, (With<NetBody>, Without<NetTitle>)>,
+    mut body: Query<(&mut Text, &mut Node), (With<NetBody>, Without<NetTitle>, Without<NetPanel>)>,
+    (state, hud): (Res<State<crate::mode::AppState>>, Option<Res<crate::ui::hud::GameHud>>),
 ) {
     if panels.is_empty() {
         commands
@@ -275,6 +276,15 @@ pub(crate) fn net_panel(
     if shown.hidden {
         return;
     }
+    // Over a game screen (the results, the podium, ...): its title alone,
+    // one line in the corner, clear of the screen.
+    let screen = super::online::game_screen(&state, hud.as_deref());
+    if let Ok((_, mut n)) = body.single_mut() {
+        let d = if screen { Display::None } else { Display::Flex };
+        if n.display != d {
+            n.display = d;
+        }
+    }
     let l = &online.lobby;
     let ms = |r: Option<f64>| r.map_or("-".to_string(), |r| format!("{r:.0} ms"));
     let mut lines = Vec::new();
@@ -302,7 +312,10 @@ pub(crate) fn net_panel(
         None => {
             shown.rate = None;
             if let Ok(mut t) = title.single_mut() {
-                t.0 = format!("ONLINE - room {} - {} connected", online.room(), 1 + l.accepted().count());
+                t.0 = match l.key {
+                    Some(_) => format!("ONLINE - room {} - {} connected", online.room(), 1 + l.accepted().count()),
+                    None => format!("ONLINE - room {} - not connected", online.room()),
+                };
             }
             lines.push(format!("{:<12} you", l.me.hello.name));
             for (_, p) in l.accepted() {
@@ -312,7 +325,7 @@ pub(crate) fn net_panel(
         }
     }
     lines.push("7 hides this".into());
-    if let Ok(mut b) = body.single_mut() {
+    if let Ok((mut b, _)) = body.single_mut() {
         let s = lines.join("\n");
         if b.0 != s {
             b.0 = s;
