@@ -87,6 +87,11 @@ pub struct Stats {
     pub deepest: u64,
     /// The time spent loading and stepping again.
     pub again_time: Duration,
+    /// The slowest rollback (its load, the ticks stepped again and their
+    /// saves): its time and depth.
+    pub busiest: (Duration, u64),
+    /// The rollbacks' time by their depth (ticks stepped again).
+    pub by_depth: [(Duration, u64); 16],
     /// The saves and their time.
     pub saves: u64,
     pub save_time: Duration,
@@ -95,6 +100,18 @@ pub struct Stats {
 }
 
 impl Stats {
+    fn rolled_back(&mut self, time: Duration, depth: u64) {
+        self.busiest = self.busiest.max((time, depth));
+        let d = &mut self.by_depth[(depth as usize).min(15)];
+        (d.0, d.1) = (d.0 + time, d.1 + 1);
+    }
+
+    /// The mean time of a rollback by its depth, those there were.
+    pub fn depths(&self) -> String {
+        let per: Vec<String> = self.by_depth.iter().enumerate().filter(|(_, d)| d.1 > 0).map(|(k, d)| format!("{k}: {:.2} ms ×{}", d.0.as_secs_f64() * 1e3 / d.1 as f64, d.1)).collect();
+        per.join(", ")
+    }
+
     /// Since `before`.
     pub fn since(&self, before: &Stats) -> Stats {
         Stats {
@@ -103,6 +120,8 @@ impl Stats {
             again: self.again - before.again,
             deepest: self.deepest,
             again_time: self.again_time.saturating_sub(before.again_time),
+            busiest: self.busiest,
+            by_depth: std::array::from_fn(|k| (self.by_depth[k].0.saturating_sub(before.by_depth[k].0), self.by_depth[k].1 - before.by_depth[k].1)),
             saves: self.saves - before.saves,
             save_time: self.save_time.saturating_sub(before.save_time),
             waited: self.waited - before.waited,
@@ -115,12 +134,14 @@ impl std::fmt::Display for Stats {
         let per = |d: Duration, n: u64| if n == 0 { 0.0 } else { d.as_secs_f64() * 1e3 / n as f64 };
         write!(
             f,
-            "{} ticks, {} rollbacks ({} ticks again, the deepest {}, {:.3} ms a tick again), {} saves ({:.3} ms each), {} waited",
+            "{} ticks, {} rollbacks ({} ticks again, the deepest {}, {:.3} ms a tick again, the slowest {:.2} ms for {}), {} saves ({:.3} ms each), {} waited",
             self.ticks,
             self.rollbacks,
             self.again,
             self.deepest,
             per(self.again_time, self.again),
+            self.busiest.0.as_secs_f64() * 1e3,
+            self.busiest.1,
             self.saves,
             per(self.save_time, self.saves),
             self.waited
@@ -343,6 +364,7 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
                         depth += 1;
                     } else if let Some(t) = again_from.take() {
                         self.stats.again_time += t.elapsed();
+                        self.stats.rolled_back(t.elapsed(), depth);
                     }
                     host.advance(f, &inputs, again);
                     at = Some(f + 1);
@@ -354,6 +376,7 @@ impl<S: Clone + Send + Sync + 'static, A: Clone + PartialEq + Eq + Hash + Send +
         }
         if let Some(t) = again_from {
             self.stats.again_time += t.elapsed();
+            self.stats.rolled_back(t.elapsed(), depth);
         }
         self.stats.again += depth;
         self.stats.deepest = self.stats.deepest.max(depth);

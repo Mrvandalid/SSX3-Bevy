@@ -286,3 +286,83 @@ fn rolled_back_and_stepped_again_is_the_straight_race() {
     assert_eq!(sim.checksum(), *sums.last().unwrap());
     assert_eq!(sim.race.results(), a.race.results());
 }
+
+/// The mean time of `f` over `n` calls, in µs.
+fn us<R>(n: u32, mut f: impl FnMut() -> R) -> f64 {
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(f());
+    }
+    t.elapsed().as_secs_f64() / f64::from(n) * 1e6
+}
+
+/// What a rollback costs, by part (`docs/online.md`, *Costs*), at three
+/// points of the race: printed, never asserted
+/// (`cargo test --release --test retail_online -- rollback_costs --nocapture`).
+/// The 8 ticks after each point are stepped plain, then again from a load
+/// of the point's snapshot: they end as the plain ones did.
+#[test]
+fn rollback_costs() {
+    let Some(c) = load() else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let mut sim = Sim::new(&c);
+    let mut pilots = Pilots { brains: [None, None], rand: ssx3_rider::rand::Rand::default() };
+    let n = if cfg!(debug_assertions) { 3 } else { 200 };
+    for at in [300i64, 1500, 4000] {
+        while sim.race.tick < at {
+            let p = pilots.pads(&sim.race);
+            sim.tick(&p);
+        }
+        let saved = sim.save();
+        let mut pads = Vec::new();
+        let t = std::time::Instant::now();
+        for _ in 0..8 {
+            let p = pilots.pads(&sim.race);
+            sim.tick(&p);
+            pads.push(p);
+        }
+        let plain = t.elapsed().as_secs_f64() / 8.0 * 1e6;
+        let after = sim.checksum();
+        let r = &saved.race;
+        eprintln!(
+            "tick {}: save {:.1} µs (the race {:.1}: its racers {:.1}; the collision world {:.1}; the scripts {:.1})",
+            r.tick,
+            us(n, || sim.save()),
+            us(n, || r.clone()),
+            us(n, || r.racers.clone()),
+            us(n, || sim.world.dynamics()),
+            us(n, || sim.scripts.saved())
+        );
+        eprintln!(
+            "  load {:.1} µs (the race {:.1}, the collision world {:.1}, the scripts {:.1})",
+            us(n, || sim.load(&saved)),
+            us(n, || sim.race = saved.race.clone()),
+            us(n, || sim.world.set_dynamics(&saved.world)),
+            us(n, || sim.scripts.load(&saved.scripts))
+        );
+        // The 8 ticks again from a load: the step alone, then with each
+        // tick's save as a session takes it.
+        let reps = n.min(20);
+        let (mut again, mut with_saves) = (0.0, 0.0);
+        for _ in 0..reps {
+            sim.load(&saved);
+            let t = std::time::Instant::now();
+            for p in &pads {
+                sim.tick(p);
+            }
+            again += t.elapsed().as_secs_f64();
+            sim.load(&saved);
+            let t = std::time::Instant::now();
+            for p in &pads {
+                std::hint::black_box(sim.save());
+                sim.tick(p);
+            }
+            with_saves += t.elapsed().as_secs_f64();
+        }
+        let per = |s: f64| s / f64::from(reps) / 8.0 * 1e6;
+        eprintln!("  a tick: plain {plain:.1} µs, stepped again {:.1} µs, with its save {:.1} µs", per(again), per(with_saves));
+        assert_eq!(sim.checksum(), after);
+    }
+}

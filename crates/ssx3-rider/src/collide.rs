@@ -366,6 +366,7 @@ impl Builder {
             inactive: 0,
             streamed: None,
             filed: 0,
+            journal: Journal::default(),
         }
     }
 }
@@ -402,6 +403,9 @@ impl Grid {
 }
 
 pub struct CollisionWorld {
+    /// The hull triangles and sphere trees the race has changed so far
+    /// ([`Journal`]), so a snapshot copies only those.
+    journal: Journal,
     /// Each terrain patch and its grid's first vertex ([`add_patch`]), in
     /// vertex order: what [`CollisionWorld::on_surface`] refines hits on.
     patches: Vec<(u32, Patch)>,
@@ -538,86 +542,140 @@ struct Moved {
 /// hiding, posing, boxes, gates and motions, the rails they move or turn
 /// off, the octree's removals): a replay's snapshot of it
 /// (`ssx3_race::game_replay`; the game's own is its objects', `snapshot_save`
-/// `0x26D540`).
-#[derive(Clone)]
+/// `0x26D540`), and an online race's every tick. Only what the race has
+/// changed is copied: the triangles' flags and the trees' placings of the
+/// instances it has touched so far ([`Journal`]), the rails it moves.
+/// A snapshot goes back into the world it was taken from.
+#[derive(Clone, Default)]
 pub struct Dynamics {
-    /// The flags of the triangles from the first hull triangle on (the
-    /// only ones a race changes: [`CollisionWorld::hull_start`]).
+    /// The flags of the journal's first `ranges` triangle ranges, in its
+    /// order.
     flags: Vec<u8>,
+    ranges: usize,
+    /// The placings of the journal's first trees, in its order.
+    trees: Vec<(Mat4, u8, (Vec3, f32))>,
     instance_bins: Arc<HashMap<(i32, i32), Vec<ObjectId>>>,
     off: std::collections::HashSet<ObjectId>,
     removals: u32,
     moving: HashMap<ObjectId, Vec<Moved>>,
-    /// Each sphere tree's placing: what a race changes of it
-    /// ([`Tree::place`], [`CollisionWorld::set_off`]).
-    trees: Vec<(Mat4, u8, (Vec3, f32))>,
     moved_boxes: std::collections::BTreeSet<u32>,
     boxes: std::collections::BTreeMap<ObjectId, (Vec3, Vec3)>,
     rolling: std::collections::HashSet<ObjectId>,
     static_boxes: Arc<HashMap<ObjectId, (Vec3, Vec3)>>,
     gates: HashMap<ObjectId, Gate>,
     motions: HashMap<ObjectId, ssx3_script::world::ObjectMotion>,
-    rails: Rails,
-    stalls: Rails,
+    rails: crate::rail::RailsSaved,
+    stalls: crate::rail::RailsSaved,
     /// The locations absent and not activated (a streamed world's).
     locations: (u64, u64),
 }
 
+/// The hull triangles' flags and the sphere trees' placings a race has
+/// changed (posed, hidden: [`CollisionWorld::set_poses`],
+/// [`CollisionWorld::clear_pose`], [`CollisionWorld::set_off`]), each as
+/// it was before its first change: everything else stays as built, so a
+/// snapshot ([`Dynamics`]) keeps these alone and a load puts any touched
+/// since back as built. It only grows.
+#[derive(Clone, Default)]
+struct Journal {
+    /// Triangle ranges (a source's), in the order first changed, and
+    /// their flags as built, concatenated.
+    ranges: Vec<(u32, u32)>,
+    seen: std::collections::HashSet<u32>,
+    flags: Vec<u8>,
+    /// Trees, likewise.
+    trees: Vec<u32>,
+    trees_seen: std::collections::HashSet<u32>,
+    tree_rests: Vec<(Mat4, u8, (Vec3, f32))>,
+}
+
 impl CollisionWorld {
-    /// What the race has changed so far ([`Dynamics`]).
-    pub fn dynamics(&self) -> Dynamics {
-        Dynamics {
-            flags: self.tris[self.hull_start()..].iter().map(|t| t.flags).collect(),
-            instance_bins: self.instance_bins.clone(),
-            off: self.off.clone(),
-            removals: self.removals,
-            moving: self.moving.clone(),
-            trees: self.trees.iter().map(|t| (t.placed.matrix, t.flags, t.reach)).collect(),
-            moved_boxes: self.moved_boxes.clone(),
-            boxes: self.boxes.clone(),
-            rolling: self.rolling.clone(),
-            static_boxes: self.static_boxes.clone(),
-            gates: self.gates.clone(),
-            motions: self.motions.clone(),
-            rails: self.rails.clone(),
-            stalls: self.stalls.clone(),
-            locations: (self.absent, self.inactive),
+    /// A triangle range about to change, in the journal.
+    fn touch_tris(&mut self, (a, b): (u32, u32)) {
+        if self.journal.seen.insert(a) {
+            self.journal.ranges.push((a, b));
+            self.journal.flags.extend(self.tris[a as usize..b as usize].iter().map(|t| t.flags));
         }
     }
 
-    /// Back as [`Self::dynamics`] took it.
+    /// A tree about to change, in the journal.
+    fn touch_tree(&mut self, k: usize) {
+        if self.journal.trees_seen.insert(k as u32) {
+            let t = &self.trees[k];
+            self.journal.trees.push(k as u32);
+            self.journal.tree_rests.push((t.placed.matrix, t.flags, t.reach));
+        }
+    }
+
+    /// What the race has changed so far ([`Dynamics`]).
+    pub fn dynamics(&self) -> Dynamics {
+        let mut d = Dynamics::default();
+        self.dynamics_into(&mut d);
+        d
+    }
+
+    /// [`Self::dynamics`] into `d`, its buffers reused.
+    pub fn dynamics_into(&self, d: &mut Dynamics) {
+        d.flags.clear();
+        for &(a, b) in &self.journal.ranges {
+            d.flags.extend(self.tris[a as usize..b as usize].iter().map(|t| t.flags));
+        }
+        d.ranges = self.journal.ranges.len();
+        d.trees.clear();
+        d.trees.extend(self.journal.trees.iter().map(|&k| {
+            let t = &self.trees[k as usize];
+            (t.placed.matrix, t.flags, t.reach)
+        }));
+        d.instance_bins.clone_from(&self.instance_bins);
+        d.off.clone_from(&self.off);
+        d.removals = self.removals;
+        d.moving.clone_from(&self.moving);
+        d.moved_boxes.clone_from(&self.moved_boxes);
+        d.boxes.clone_from(&self.boxes);
+        d.rolling.clone_from(&self.rolling);
+        d.static_boxes.clone_from(&self.static_boxes);
+        d.gates.clone_from(&self.gates);
+        d.motions.clone_from(&self.motions);
+        self.rails.saved_into(&mut d.rails);
+        self.stalls.saved_into(&mut d.stalls);
+        d.locations = (self.absent, self.inactive);
+    }
+
+    /// Back as [`Self::dynamics`] took it (from this world).
     pub fn set_dynamics(&mut self, d: &Dynamics) {
-        let first = self.hull_start();
-        for (t, &f) in self.tris[first..].iter_mut().zip(&d.flags) {
-            t.flags = f;
+        let j = &self.journal;
+        assert!(d.ranges <= j.ranges.len() && d.trees.len() <= j.trees.len(), "a collision world's snapshot put into another world");
+        let mut at = 0;
+        for (i, &(a, b)) in j.ranges.iter().enumerate() {
+            let n = (b - a) as usize;
+            let from = if i < d.ranges { &d.flags[at..at + n] } else { &j.flags[at..at + n] };
+            for (t, &f) in self.tris[a as usize..b as usize].iter_mut().zip(from) {
+                t.flags = f;
+            }
+            at += n;
+        }
+        for (i, &k) in j.trees.iter().enumerate() {
+            let (matrix, flags, reach) = d.trees.get(i).copied().unwrap_or(j.tree_rests[i]);
+            let t = &mut self.trees[k as usize];
+            (t.placed.matrix, t.flags, t.reach) = (matrix, flags, reach);
         }
         self.instance_bins.clone_from(&d.instance_bins);
         self.off.clone_from(&d.off);
         self.removals = d.removals;
         self.moving.clone_from(&d.moving);
-        for (t, &(matrix, flags, reach)) in self.trees.iter_mut().zip(&d.trees) {
-            (t.placed.matrix, t.flags, t.reach) = (matrix, flags, reach);
-        }
         self.moved_boxes.clone_from(&d.moved_boxes);
         self.boxes.clone_from(&d.boxes);
         self.rolling.clone_from(&d.rolling);
         self.static_boxes.clone_from(&d.static_boxes);
         self.gates.clone_from(&d.gates);
         self.motions.clone_from(&d.motions);
-        self.rails.clone_from(&d.rails);
-        self.stalls.clone_from(&d.stalls);
+        self.rails.load(&d.rails);
+        self.stalls.load(&d.stalls);
         (self.absent, self.inactive) = d.locations;
     }
 }
 
 impl CollisionWorld {
-    /// The first hull triangle: the triangles a race changes the flags of
-    /// (an instance's, [`Self::set_poses`], [`Self::set_off`]) all lie from
-    /// it on, the sources' ranges running to the end in triangle order.
-    fn hull_start(&self) -> usize {
-        self.sources.first().map_or(self.tris.len(), |s| s.0 as usize)
-    }
-
     /// A source's triangle range.
     fn range(&self, k: usize) -> (u32, u32) {
         (self.sources[k].0, self.sources.get(k + 1).map_or(self.tris.len() as u32, |n| n.0))
@@ -848,7 +906,8 @@ impl CollisionWorld {
     /// trees follow the first.
     pub fn set_poses(&mut self, instance: ObjectId, sets: &[Vec<Mat4>]) {
         let Some(poses) = sets.first() else { return };
-        for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
+        for k in self.trees_by_instance.get(&instance).cloned().into_iter().flatten() {
+            self.touch_tree(k);
             let t = &mut self.trees[k];
             let m = poses.get(t.source.part as usize).copied().unwrap_or(t.rest);
             t.place(m);
@@ -872,6 +931,7 @@ impl CollisionWorld {
         }
         if !self.moving.contains_key(&instance) {
             for p in &parts {
+                self.touch_tris((p.first, p.end));
                 for t in &mut self.tris[p.first as usize..p.end as usize] {
                     t.flags |= MOVED;
                 }
@@ -882,12 +942,14 @@ impl CollisionWorld {
 
     /// Puts a posed instance back where it was built.
     pub fn clear_pose(&mut self, instance: ObjectId) {
-        for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
+        for k in self.trees_by_instance.get(&instance).cloned().into_iter().flatten() {
+            self.touch_tree(k);
             let rest = self.trees[k].rest;
             self.trees[k].place(rest);
             self.moved_boxes.remove(&(k as u32));
         }
         for p in self.moving.remove(&instance).into_iter().flatten() {
+            self.touch_tris((p.first, p.end));
             for t in &mut self.tris[p.first as usize..p.end as usize] {
                 t.flags &= !MOVED;
             }
@@ -928,12 +990,14 @@ impl CollisionWorld {
         } else {
             self.off.remove(&instance);
         }
-        for &k in self.trees_by_instance.get(&instance).into_iter().flatten() {
+        for k in self.trees_by_instance.get(&instance).cloned().into_iter().flatten() {
+            self.touch_tree(k);
             let t = &mut self.trees[k];
             t.flags = if off { t.flags | OFF } else { t.flags & !OFF };
         }
         let ranges: Vec<(u32, u32)> = self.by_instance.get(&instance).into_iter().flatten().map(|&k| self.range(k)).collect();
         for (a, b) in ranges {
+            self.touch_tris((a, b));
             for t in &mut self.tris[a as usize..b as usize] {
                 t.flags = if off { t.flags | OFF } else { t.flags & !OFF };
             }

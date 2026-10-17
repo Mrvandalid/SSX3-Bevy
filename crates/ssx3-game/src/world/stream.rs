@@ -233,6 +233,14 @@ pub fn race_ticks(stream: Option<Res<WorldStream>>, net: Option<Res<crate::mods:
     stream.is_none_or(|s| !s.held)
 }
 
+/// A system the port runs every fixed tick (the cinematics' poll of their
+/// loads, `crate::nis::load_sound_banks`): in a race of the `online` mod
+/// only on a tick the session steps, so its count is the same on every
+/// machine and in a tick stepped again (with the mod off, always).
+pub fn every_tick(net: Option<Res<crate::mods::online_race::NetGate>>) -> bool {
+    net.is_none_or(|g| g.go)
+}
+
 /// The GameModule's state step runs: the race ticks, or a blocking load
 /// holds it (`0x2306A8`: then the state step alone); in a race of the
 /// `online` mod, as its session says.

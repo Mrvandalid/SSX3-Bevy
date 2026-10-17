@@ -226,7 +226,53 @@ pub struct Rails {
     absent: u64,
 }
 
+/// What a race changes of the rails ([`Rails::saved_into`]): the ones a
+/// script moves or attached (shared until one moves again), how many there
+/// are, and which are off or owned.
+#[derive(Default, Clone)]
+pub struct RailsSaved {
+    len: usize,
+    moved: Vec<(usize, Arc<Rail>)>,
+    moving: HashMap<usize, Vec<Vec3>>,
+    owners: HashMap<usize, (ObjectId, i32)>,
+    off: std::collections::HashSet<usize>,
+    absent: u64,
+}
+
 impl Rails {
+    /// A snapshot of what a race changes ([`RailsSaved`]) into `s`: every
+    /// rail but those a script moves or attached stays as built (only
+    /// [`Rails::move_rail`] changes one, and only [`Rails::attach`] adds).
+    pub fn saved_into(&self, s: &mut RailsSaved) {
+        s.len = self.rails.len();
+        s.moved.clear();
+        s.moved.extend(self.moving.keys().map(|&k| (k, self.rails[k].clone())));
+        s.moved.sort_unstable_by_key(|m| m.0);
+        s.moving.clone_from(&self.moving);
+        s.owners.clone_from(&self.owners);
+        s.off.clone_from(&self.off);
+        s.absent = self.absent;
+    }
+
+    /// Back as [`Rails::saved_into`] took it.
+    pub fn load(&mut self, s: &RailsSaved) {
+        self.rails.truncate(s.len);
+        for (k, r) in &s.moved {
+            match self.rails.get_mut(*k) {
+                Some(x) => x.clone_from(r),
+                None => {
+                    debug_assert_eq!(*k, self.rails.len());
+                    self.rails.push(r.clone());
+                }
+            }
+        }
+        debug_assert_eq!(self.rails.len(), s.len);
+        self.moving.clone_from(&s.moving);
+        self.owners.clone_from(&s.owners);
+        self.off.clone_from(&s.off);
+        self.absent = s.absent;
+    }
+
     pub fn new(rails: Vec<Rail>) -> Self {
         let mut grid: HashMap<(i32, i32), Vec<(u32, u32)>> = HashMap::new();
         let mut cubic_grid: HashMap<(i32, i32), Vec<(u32, u32)>> = HashMap::new();

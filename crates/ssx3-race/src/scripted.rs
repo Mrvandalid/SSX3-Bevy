@@ -305,10 +305,16 @@ impl Scripts {
     /// loaded over the ones now as the manager's load does
     /// ([`ssx3_script::world::mission::Missions::load`]).
     pub fn load(&mut self, saved: &Scripts) {
+        drop(self.load_replacing(saved));
+    }
+
+    /// [`Self::load`], the scripts it replaced given back (for the caller
+    /// to free when it suits it).
+    pub fn load_replacing(&mut self, saved: &Scripts) -> Scripts {
         let now = self.missions.take();
         // The show's numbers go on (the game's `rand_clock` isn't saved).
         let show = self.show;
-        *self = saved.saved();
+        let old = std::mem::replace(self, saved.saved());
         self.show = show;
         if let Some(mut now) = now {
             if let Some(s) = self.missions.as_ref() {
@@ -316,6 +322,7 @@ impl Scripts {
             }
             self.missions = Some(now);
         }
+        old
     }
 
     fn lend<R>(&mut self, location: u8, f: impl FnOnce(&mut ssx3_script::world::Runtime) -> R) -> Option<R> {

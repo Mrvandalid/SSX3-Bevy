@@ -581,7 +581,7 @@ impl Plugin for RidePlugin {
                     .in_set(RaceTick),
             )
             // The scripts' sound banks, loaded as their BIGs come in.
-            .add_systems(FixedUpdate, crate::nis::load_sound_banks.before(crate::ui::hud::tick))
+            .add_systems(FixedUpdate, crate::nis::load_sound_banks.before(crate::ui::hud::tick).run_if(crate::world::stream::every_tick))
             // The script engine's video player, after its tick in the HUD's.
             .init_race_resource::<crate::nis::NisMovie>()
             .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::ui::hud::engine).in_set(RaceTick).run_if(crate::world::stream::state_steps))
@@ -1024,7 +1024,7 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> 
         return true;
     };
     let rand = ride.race.rand;
-    ride.race.course = course;
+    ride.race.course = std::sync::Arc::new(course);
     let mut race = ride.race.restarted(&ride.world, ride.countdown());
     race.rand = rand;
     ride.race = race;
@@ -1342,7 +1342,7 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     let riders: Vec<&str> = names.iter().map(String::as_str).collect();
     let countdown = has_countdown(free_ride, None, heats.as_ref());
     let seated = Seated { riders: &riders, trick: trick.as_ref(), world_circuit: heats.is_some(), challenge: None, countdown, location: ride.location, players: 1, start: start_mode(setup), kept: ride.race.racers.first().map(|r| &r.board) };
-    let mut race = make_race(&ride.world, ride.race.course.clone(), args, &seated, ride.race.rules, ride.race.anims.clone(), career, Some(ride.race.relations.clone()));
+    let mut race = make_race(&ride.world, ssx3_race::line::Course::clone(&ride.race.course), args, &seated, ride.race.rules, ride.race.anims.clone(), career, Some(ride.race.relations.clone()));
     race.rand = ride.race.rand;
     race.painter = ride.race.painter;
     race.nis_location = ride.race.nis_location;

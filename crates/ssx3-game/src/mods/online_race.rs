@@ -142,9 +142,56 @@ struct RideSaved {
     roles: [u32; 21],
 }
 
-/// A tick's snapshot ([module docs](self)).
+/// A tick's snapshot ([module docs](self)): its parts boxed, and let go
+/// on another thread ([`Graveyard`]), so freeing the one GGRS's cell held
+/// before costs the tick nothing.
 #[derive(Clone)]
-pub struct Saved {
+pub struct Saved(Option<Box<SavedParts>>);
+
+impl std::ops::Deref for Saved {
+    type Target = SavedParts;
+    fn deref(&self) -> &SavedParts {
+        self.0.as_deref().expect("a snapshot let go")
+    }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        if let Some(parts) = self.0.take() {
+            Graveyard::bury_boxed(parts);
+        }
+    }
+}
+
+/// A thread that frees what a snapshot or a load lets go ([`Saved`], the
+/// state a load replaces): their many small allocations (the scripts'
+/// tables, the HUD's overlays) cost as much to free as to make.
+struct Graveyard;
+
+impl Graveyard {
+    fn bury(parts: impl Send + 'static) {
+        Self::bury_boxed(Box::new(parts));
+    }
+
+    fn bury_boxed(parts: Box<dyn Send>) {
+        static TO: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<Box<dyn Send>>>> = std::sync::OnceLock::new();
+        let to = TO.get_or_init(|| {
+            let (to, from) = std::sync::mpsc::channel::<Box<dyn Send>>();
+            let spawned = std::thread::Builder::new().name("online-race-graveyard".into()).spawn(move || while from.recv().is_ok() {});
+            if spawned.is_err() {
+                warn!("online race: no thread to free the snapshots on");
+            }
+            Mutex::new(to)
+        });
+        // Without the thread (or its channel gone) the parts are freed here.
+        if let Ok(to) = to.lock() {
+            let _ = to.send(parts);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SavedParts {
     race: ssx3_race::race::Race,
     world: ssx3_rider::collide::Dynamics,
     scripts: Option<ssx3_race::scripted::Scripts>,
@@ -233,6 +280,31 @@ pub struct OnlineRace {
     /// `SSX3_ONLINE_CHECKLOG=<file>` (a tool's): each confirmed tick's
     /// checksum groups and pads, for finding where two machines part.
     diag: Option<Diag>,
+    prof: Option<Prof>,
+}
+
+/// `SSX3_ONLINE_PROFILE=1` (a tool's): what the session's saves, loads
+/// and steps cost, by part, logged with each second's report;
+/// `=compare` also compares each tick saved again with its first save
+/// (the check log's line), logging the first that differs.
+#[derive(Default)]
+struct Prof(std::collections::BTreeMap<&'static str, (Duration, u64)>, std::collections::BTreeMap<Frame, String>, bool, Option<Instant>);
+
+impl Prof {
+    fn time<R>(p: &mut Option<&mut Prof>, label: &'static str, f: impl FnOnce() -> R) -> R {
+        let Some(p) = p.as_deref_mut() else { return f() };
+        let t = Instant::now();
+        let r = f();
+        let e = p.0.entry(label).or_default();
+        (e.0, e.1) = (e.0 + t.elapsed(), e.1 + 1);
+        r
+    }
+
+    fn report(&mut self) -> String {
+        let s = self.0.iter().map(|(k, (d, n))| format!("{k} {:.3} ms ×{n}", d.as_secs_f64() * 1e3 / (*n).max(1) as f64)).collect::<Vec<_>>().join(", ");
+        self.0.clear();
+        s
+    }
 }
 
 /// Each tick's checksum and pads as last stepped, written once confirmed.
@@ -276,6 +348,7 @@ impl OnlineRace {
             reported: Stats::default(),
             worst: (0, Duration::ZERO),
             notes: Vec::new(),
+            prof: std::env::var("SSX3_ONLINE_PROFILE").ok().map(|v| Prof(Default::default(), Default::default(), v == "compare", None)),
             diag: std::env::var_os("SSX3_ONLINE_CHECKLOG").and_then(|p| std::fs::File::create(p).ok()).map(|f| Diag { out: std::io::BufWriter::new(f), ticks: Default::default() }),
         }
     }
@@ -392,6 +465,7 @@ struct WorldHost<'a> {
     handed: &'a mut Vec<bool>,
     notes: Vec<String>,
     diag: Option<&'a mut Diag>,
+    prof: Option<&'a mut Prof>,
 }
 
 impl WorldHost<'_> {
@@ -456,6 +530,18 @@ impl Host for WorldHost<'_> {
 
     fn save(&mut self, frame: Frame, checksum: bool) -> (Saved, Option<u128>) {
         let sum = checksum.then(|| self.checksum());
+        if self.prof.as_ref().is_some_and(|p| p.2) {
+            let line = self.diag_line();
+            if let Some(p) = self.prof.as_deref_mut() {
+                if let Some(was) = p.1.get(&frame).filter(|was| **was != line) {
+                    error!("online race: tick {frame} stepped again differs:\n  was {was}\n  now {line}");
+                }
+                p.1.insert(frame, line);
+                if p.1.len() > 64 {
+                    p.1.pop_first();
+                }
+            }
+        }
         if self.diag.is_some() {
             let line = self.diag_line();
             if let Some(d) = self.diag.as_deref_mut() {
@@ -463,48 +549,54 @@ impl Host for WorldHost<'_> {
             }
         }
         let w = &*self.world;
+        let pr = &mut self.prof;
         let ride = w.resource::<Ride>();
         let c = &ride.cine;
-        let saved = Saved {
-            race: ride.race.clone(),
-            world: ride.world.dynamics(),
-            scripts: w.get_resource::<crate::world::WorldScripts>().map(|s| s.scripts.saved()),
-            ride: RideSaved {
-                begun: ride.begun,
-                transition: ride.transition,
-                was_resetting: ride.was_resetting,
-                prev: ride.prev.clone(),
-                prev_inputs: ride.prev_inputs.clone(),
-                last: ride.last.clone(),
-                shakes: ride.shakes.clone(),
-                last_input: ride.last_input,
-                camera: ride.camera.clone(),
-                cam_prev: ride.cam_prev,
-                triggers: ride.triggers.clone(),
-                machine_resets: ride.machine_resets.clone(),
-                wp_restarts: ride.wp_restarts,
-                ai_hidden: ride.ai_hidden,
-                race_rng: ride.race_rng,
-                sticks: ride.sticks,
-                nis: c.nis.clone(),
-                acting: c.acting.clone(),
-                cuts_seen: c.cuts_seen,
-                movie_calls: c.movie_calls.clone(),
-                roles: c.roles,
-            },
-            hud: w.get_resource::<GameHud>().map(GameHud::rollback_save),
-            replay: w.get_resource::<crate::game_replay::GameReplay>().map(|r| r.replay.clone()),
+        let race = Prof::time(pr, "save race", || ride.race.clone());
+        let world = Prof::time(pr, "save world", || ride.world.dynamics());
+        let scripts = Prof::time(pr, "save scripts", || w.get_resource::<crate::world::WorldScripts>().map(|s| s.scripts.saved()));
+        let ride_saved = Prof::time(pr, "save ride", || RideSaved {
+            begun: ride.begun,
+            transition: ride.transition,
+            was_resetting: ride.was_resetting,
+            prev: ride.prev.clone(),
+            prev_inputs: ride.prev_inputs.clone(),
+            last: ride.last.clone(),
+            shakes: ride.shakes.clone(),
+            last_input: ride.last_input,
+            camera: ride.camera.clone(),
+            cam_prev: ride.cam_prev,
+            triggers: ride.triggers.clone(),
+            machine_resets: ride.machine_resets.clone(),
+            wp_restarts: ride.wp_restarts,
+            ai_hidden: ride.ai_hidden,
+            race_rng: ride.race_rng,
+            sticks: ride.sticks,
+            nis: c.nis.clone(),
+            acting: c.acting.clone(),
+            cuts_seen: c.cuts_seen,
+            movie_calls: c.movie_calls.clone(),
+            roles: c.roles,
+        });
+        let saved = Saved(Some(Box::new(SavedParts {
+            race,
+            world,
+            scripts,
+            ride: ride_saved,
+            hud: Prof::time(pr, "save hud", || w.get_resource::<GameHud>().map(GameHud::rollback_save)),
+            replay: Prof::time(pr, "save replay", || w.get_resource::<crate::game_replay::GameReplay>().map(|r| r.replay.clone())),
             run_stats: w.get_resource::<crate::save::Career>().and_then(|c| c.run_stats),
-        };
+        })));
         (saved, sum)
     }
 
     fn load(&mut self, s: &Saved, _frame: Frame) {
         let w = &mut *self.world;
+        let pr = &mut self.prof;
         if let Some(mut ride) = w.get_resource_mut::<Ride>() {
             let r = &mut *ride;
-            r.race = s.race.clone();
-            r.world.set_dynamics(&s.world);
+            Prof::time(pr, "load race", || Graveyard::bury(std::mem::replace(&mut r.race, s.race.clone())));
+            Prof::time(pr, "load world", || r.world.set_dynamics(&s.world));
             let d = &s.ride;
             (r.begun, r.transition, r.was_resetting) = (d.begun, d.transition, d.was_resetting);
             r.prev.clone_from(&d.prev);
@@ -524,10 +616,10 @@ impl Host for WorldHost<'_> {
             r.cine.roles = d.roles;
         }
         if let (Some(mut sc), Some(saved)) = (w.get_resource_mut::<crate::world::WorldScripts>(), s.scripts.as_ref()) {
-            sc.scripts.load(saved);
+            Prof::time(pr, "load scripts", || Graveyard::bury(sc.scripts.load_replacing(saved)));
         }
         if let (Some(mut h), Some(saved)) = (w.get_resource_mut::<GameHud>(), s.hud.as_ref()) {
-            h.rollback_load(saved);
+            Prof::time(pr, "load hud", || Graveyard::bury(h.rollback_load(saved)));
         }
         if let (Some(mut r), Some(saved)) = (w.get_resource_mut::<crate::game_replay::GameReplay>(), s.replay.as_ref()) {
             r.replay.clone_from(saved);
@@ -550,7 +642,8 @@ impl Host for WorldHost<'_> {
         self.world.insert_resource(NetTick { pads, players: self.players });
         if again {
             self.world.insert_resource(Resim);
-            self.world.run_schedule(OnlineResim);
+            let world = &mut *self.world;
+            Prof::time(&mut self.prof, "step again", || world.run_schedule(OnlineResim));
             self.world.remove_resource::<Resim>();
         } else if let Some(mut g) = self.world.get_resource_mut::<NetGate>() {
             g.go = true;
@@ -564,10 +657,16 @@ impl Plugin for OnlineRacePlugin {
     fn build(&self, app: &mut App) {
         // The race's tick as `crate::ride`'s `RaceTick` chains it, the sim's
         // systems alone (no streaming hold: a tick stepped again ran once).
+        // Single-threaded: a few systems in a chain, run several times a
+        // frame, gain nothing from the task pool but its overhead.
         app.init_schedule(OnlineResim);
+        app.edit_schedule(OnlineResim, |s| {
+            s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
         app.add_systems(
             OnlineResim,
             (
+                crate::nis::load_sound_banks,
                 crate::ui::hud::pause,
                 (crate::ui::hud::tick, crate::ui::hud::game_state, crate::game_replay::after).chain(),
                 (crate::game_replay::tick, crate::ui::hud::engine, crate::ride::step, crate::nis::actors_tick.run_if(crate::ride::riders_tick), crate::ui::hud::race_posts).chain(),
@@ -575,7 +674,25 @@ impl Plugin for OnlineRacePlugin {
                 .chain(),
         )
         .add_systems(FixedPreUpdate, tick.run_if(resource_exists::<OnlineRace>))
+        .add_systems(FixedUpdate, (new_tick_begins.before(crate::ride::RaceTick), new_tick_ends.after(crate::ride::RaceTick)).run_if(resource_exists::<OnlineRace>))
         .add_systems(Update, set_aside.run_if(in_state(crate::mode::AppState::Loading)).run_if(resource_exists::<OnlineRace>));
+    }
+}
+
+/// A new tick's time (`SSX3_ONLINE_PROFILE`): the race's tick systems in
+/// `FixedUpdate`, as the session stepped it.
+fn new_tick_begins(mut race: ResMut<OnlineRace>, gate: Option<Res<NetGate>>) {
+    if let Some(p) = race.prof.as_mut().filter(|_| gate.is_some_and(|g| g.go)) {
+        p.3 = Some(Instant::now());
+    }
+}
+
+fn new_tick_ends(mut race: ResMut<OnlineRace>) {
+    if let Some(p) = race.prof.as_mut()
+        && let Some(t) = p.3.take()
+    {
+        let e = p.0.entry("step new").or_default();
+        (e.0, e.1) = (e.0 + t.elapsed(), e.1 + 1);
     }
 }
 
@@ -646,7 +763,7 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     }
     let pad = race.pad(world);
     let players = race.seats.riders.len();
-    let mut host = WorldHost { world, players, handed: &mut race.handed, notes: Vec::new(), diag: race.diag.as_mut() };
+    let mut host = WorldHost { world, players, handed: &mut race.handed, notes: Vec::new(), diag: race.diag.as_mut(), prof: race.prof.as_mut() };
     let pads = if race.synctest.is_some() { vec![pad; players] } else { vec![pad] };
     let t = Instant::now();
     let step = session.step(&pads, &mut host);
@@ -680,6 +797,9 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
         let s = session.stats.since(&race.reported);
         race.worst.0 = race.worst.0.max(s.rollbacks);
         info!("online race: last second: {s}; frame {} confirmed {}; ping {:?} ms", session.current(), session.confirmed(), (0..players).filter(|&k| k != race.seats.me).filter_map(|k| session.ping(k)).collect::<Vec<_>>());
+        if let Some(p) = race.prof.as_mut() {
+            info!("online race: costs: {}", p.report());
+        }
         race.reported = session.stats;
         race.report_at = Instant::now();
     }
@@ -698,7 +818,7 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
         && session.confirmed() >= at
     {
         info!("online race: over at tick {at} (confirmed {}): {}", session.confirmed(), r.iter().map(|&(k, t, p)| format!("slot {k} {t:.2}{}", if p { "*" } else { "" })).collect::<Vec<_>>().join(", "));
-        info!("online race: the whole race: {}; the deepest second {} rollbacks, the busiest tick {:.2} ms", session.stats, race.worst.0, race.worst.1.as_secs_f64() * 1e3);
+        info!("online race: the whole race: {}; the deepest second {} rollbacks, the busiest tick {:.2} ms; rollbacks by depth: {}", session.stats, race.worst.0, race.worst.1.as_secs_f64() * 1e3, session.stats.depths());
         race.outcome = Outcome::Finished(r);
         race.final_stats = Some(session.stats);
         race.outcome_at = Some(Instant::now());

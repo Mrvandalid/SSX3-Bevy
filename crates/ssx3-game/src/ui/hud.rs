@@ -153,15 +153,17 @@ impl GameHud {
         }
     }
 
-    /// Back as [`GameHud::rollback_save`] took it.
-    pub(crate) fn rollback_load(&mut self, s: &HudSaved) {
-        self.hud.clone_from(&s.hud);
-        self.flow.clone_from(&s.flow);
+    /// Back as [`GameHud::rollback_save`] took it; the HUD and the flow it
+    /// replaced given back (for the caller to free when it suits it).
+    pub(crate) fn rollback_load(&mut self, s: &HudSaved) -> (ssx3_hud::Hud, ssx3_hud::flow::Flow) {
+        let hud = std::mem::replace(&mut self.hud, s.hud.clone());
+        let flow = std::mem::replace(&mut self.flow, s.flow.clone());
         (self.pressed, self.held, self.repeat, self.ticks, self.tick_input) = (s.pressed, s.held, s.repeat, s.ticks, s.tick_input);
         (self.started, self.nis_skip, self.mail_seen) = (s.started, s.nis_skip, s.mail_seen);
         self.replay_events.clone_from(&s.replay_events);
         self.missions.clone_from(&s.missions);
         self.mission_hud.clone_from(&s.mission_hud);
+        (hud, flow)
     }
 
     /// The pause menu (or a dialog over it) has the game paused, or the

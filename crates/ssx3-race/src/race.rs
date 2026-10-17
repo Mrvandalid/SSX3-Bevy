@@ -203,7 +203,9 @@ pub struct Racer {
 
 #[derive(Clone)]
 pub struct Race {
-    pub course: Course,
+    /// The course: what the race runs on, never changed as it runs (shared
+    /// by its copies, a snapshot's too).
+    pub course: std::sync::Arc<Course>,
     pub tuning: Tuning,
     pub trick_tuning: TrickTuning,
     /// The course's scripts run beside it (their reset planes' event 2
@@ -639,7 +641,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = ssx3_rider::rivals::Relations::default();
-        Race { course, tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: ssx3_rider::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new(), actors: Vec::new(), actors_on: 0 }
+        Race { course: std::sync::Arc::new(course), tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: ssx3_rider::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new(), actors: Vec::new(), actors_on: 0 }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -825,7 +827,7 @@ impl Race {
     /// Circuit).
     pub fn restarted(&self, world: &CollisionWorld, countdown: f32) -> Race {
         let players = self.racers.iter().take_while(|r| matches!(r.control, Control::Player)).count();
-        let mut race = Race::new_players(world, self.course.clone(), self.tuning.clone(), self.racers.len(), players, countdown);
+        let mut race = Race::new_players(world, Course::clone(&self.course), self.tuning.clone(), self.racers.len(), players, countdown);
         race.rules = self.rules;
         race.time_limit = self.time_limit;
         race.finish_line = self.finish_line;
@@ -1030,7 +1032,7 @@ impl Race {
     /// projected from its place, not placed). The riders otherwise ride on
     /// untouched: the board, anims, tricks, the clock and the ticks.
     pub fn paths_load(&mut self, course: Course) {
-        self.course = course;
+        self.course = std::sync::Arc::new(course);
         let course = &self.course;
         for r in &mut self.racers {
             let k = r.board.index as usize;
