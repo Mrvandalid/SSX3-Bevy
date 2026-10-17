@@ -42,7 +42,7 @@ fn shown_k(s: &mut Screen, k: Option<usize>, on: bool) {
 }
 
 /// What a center's event asks of the overlay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CenterOut {
     None,
     /// A message chosen: its view opened (`0x1E5110`: pushed as a child),
@@ -55,14 +55,14 @@ pub enum CenterOut {
 
 /// What a view's event asks: to be closed (the center told 0x14:
 /// `0x1E4658` refills the list and its totals and closes the view).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ViewOut {
     None,
     Close,
 }
 
 /// The message center.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Center {
     /// `+0x18`.
     pub mode: u8,
@@ -83,7 +83,7 @@ pub struct Center {
 /// `+0x50` `From`, `+0x54` `Subject`, `+0x58` `MessageLine0`, `+0x5C`
 /// `ps2sq`, `+0x60` `MV_DeleteMessage`, `+0x64` `MV_KeepMessage`, `+0x68`
 /// the message, `+0x6C` its number.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct View {
     pub id: u32,
     pub number: i32,

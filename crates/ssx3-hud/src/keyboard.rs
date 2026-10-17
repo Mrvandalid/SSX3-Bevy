@@ -44,7 +44,7 @@ const CURRENT: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 const LEFT_ALPHA: f32 = 0.3;
 
 /// What a key press asks of the stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Done {
     /// Nothing more.
     Stay,

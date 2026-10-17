@@ -22,7 +22,7 @@ pub mod bank {
 /// the first pair of neighbouring xs that brackets x (in order, xs[i] ≤ x <
 /// xs[i+1]) the line through them; else ys[0] below xs[0], ys[4] from xs[4]
 /// on, and 0 in between (a curve whose xs go back can leave such gaps).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Curve {
     pub xs: [f32; 5],
     pub ys: [f32; 5],
@@ -114,7 +114,7 @@ fn sound_surface(b: &Board, mode: Mode, rail_surface: u16) -> u16 {
 /// rather than per rider, never reset by a race or its restart (only the
 /// functions that use them write them; their first values, the object's
 /// construction, not read, taken as 0).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shared {
     /// The surface of the rail caught last, by any rider (`+0x598C`, which
     /// `rider_catch_rail` sets from `rail_find`'s hit just before physics
@@ -151,7 +151,7 @@ pub fn class_bank(class: u8) -> u8 {
 /// km/h (`ground_post_step`, `0x13F178`), the lean's and the brake's sizes
 /// (`+0x1F0`, `+0x214`), and how far the spring is pressed in, against its
 /// second length (`ground_spring`, `0x13C878`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Feel {
     pub speed: f32,
     pub lean: f32,
@@ -171,7 +171,7 @@ impl Feel {
 }
 
 /// Which of a rider's board loops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// Voice A (`0x2914F8`, yours only): the SPU bank's slot 0, by speed.
     Speed,
@@ -184,7 +184,7 @@ pub enum Kind {
 /// One of the board's loops: what it plays and how loud and high this tick.
 /// `restart` asks for its sound to be stopped and started anew (the class
 /// changed, `0x2AB860` then the voice's starter).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Loop {
     pub kind: Kind,
     pub bank: u8,
@@ -207,7 +207,7 @@ impl Loop {
 
 /// A rider's board loops and what they keep between ticks
 /// (`board_sound_start`, `0x292778`, and the loops' callbacks).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoardSounds {
     pub human: bool,
     pub feel: Feel,
@@ -369,7 +369,7 @@ impl BoardSounds {
 }
 
 /// A sound played once.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OneShot {
     pub bank: u8,
     pub slot: u16,
@@ -505,7 +505,7 @@ pub fn trick_loop_action(was_shown: bool, shown: bool, finishing: bool) -> Trick
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TrickLoopAction {
     Start,
     Stop,
@@ -675,7 +675,7 @@ pub const TIME_WARNING_DELAY: i32 = 450;
 /// `+0x607C`; nothing but the tick writes it, so it carries over from one
 /// event to the next; its first value, the object's construction, not
 /// read, taken as 0).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TimeWarning {
     last: i32,
 }

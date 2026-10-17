@@ -27,7 +27,7 @@ pub fn name_hash(name: &str) -> u32 {
 }
 
 /// A texture record: a rectangle of one image in the `<name>_1.SSH`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Texture {
     /// The name's hash ([`name_hash`]).
     pub hash: u32,
@@ -39,7 +39,7 @@ pub struct Texture {
     pub uv: [f32; 4],
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Lui {
     pub textures: Vec<Texture>,
     /// The fonts the screens name: hash and file name (`fefont`, `hudfont`).
@@ -74,7 +74,7 @@ impl Lui {
 }
 
 /// An anim: channels of keyed values over its frames.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Anim {
     /// `+0x08`.
     pub id: u32,
@@ -85,7 +85,7 @@ pub struct Anim {
 
 /// One channel of an anim: the element channel it drives
 /// (`ui_element_set_channel`) and its keys.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Channel {
     /// `+0x02`.
     pub id: u16,
@@ -120,7 +120,7 @@ impl Channel {
 }
 
 /// A screen: its objects in file order and its threads' frames.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Screen {
     pub hash: u32,
     pub objects: Vec<Object>,
@@ -135,7 +135,7 @@ impl Screen {
 }
 
 /// An object's record (`ui_object_new`, `0x39CBC8`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Object {
     /// `+0x00`: 0x10 group, 0x11 icon, 0x12 list box, 0x13 menu, 0x15 pair,
     /// 0x16 slider, 0x17 text, 0x18 vector, 0x19 progress, 0x20 scrolling
@@ -167,7 +167,7 @@ impl Object {
 
 /// A frame of the screen's threads: the commands a thread runs when it
 /// reaches `frame` (`ui_thread_step`, `0x39C4C8`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     /// A label's hash (0 none): threads start and jump to frames by it.
     pub label: u32,
@@ -175,7 +175,7 @@ pub struct Frame {
     pub commands: Vec<Command>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Command {
     /// 0x10: the thread ends.
     Stop,

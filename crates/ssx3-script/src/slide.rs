@@ -22,7 +22,7 @@ const BRIGHTNESS: f32 = 1.0;
 const TURN: f32 = 2.094_395 / 255.0;
 
 /// A group member (`slide_add`, `0x2D8FF8`, 0x120 bytes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub instance: u32,
     /// The path's length, fade in and fade out, in ticks of 1/30 s (`+0x100`,
@@ -47,7 +47,7 @@ pub struct Entry {
 
 /// A group (0x210 bytes): its number and members, in the order they were
 /// added (the game's lists are newest first).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Group {
     pub id: i32,
     pub entries: Vec<Entry>,
@@ -57,7 +57,7 @@ pub struct Group {
 }
 
 /// A piece in play (0x2F0 bytes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Piece {
     /// Its group's entry (`+0x2E0`); none once ended.
     pub entry: Option<usize>,
@@ -78,14 +78,14 @@ pub struct Piece {
 }
 
 /// A group playing (7 words at `0x538338`): its clock (`+0x18`) and pieces.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     pub group: usize,
     pub time: f32,
     pub pieces: Vec<Piece>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slides {
     pub groups: Vec<Group>,
     /// The location's block (shared by the copies), and whether the

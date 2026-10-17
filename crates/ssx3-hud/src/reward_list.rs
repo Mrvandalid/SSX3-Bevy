@@ -17,7 +17,7 @@ const RECORD: [usize; 9] = [12, 12, 8, 16, 16, 16, 16, 16, 16];
 
 /// The rewards file's names by type (`DATA/BE/RWRDPS2.DAT`, the first
 /// word of each record, a string offset from 1 in the pool).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RewardNames {
     pub types: [Vec<String>; 9],
     /// Each record's second and third strings (`+0x04`, `+0x08`: a
@@ -75,7 +75,7 @@ impl RewardNames {
 /// What the rewards' list reads: the prize paid and the medal (the Reward
 /// interface's `+0x10`, `+0x14`), and the log's entries (milestone, kind,
 /// value) as granted.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardLog {
     pub prize: u32,
     pub medal: Option<u8>,
@@ -216,7 +216,7 @@ pub fn lines(ctx: &Ctx, log: &RewardLog, names: &RewardNames) -> Vec<String> {
 }
 
 /// The overlay's state: `+0x9C` the lines' count, `+0x48` the title set.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RewardList {
     pub lines: Vec<String>,
     titled: bool,

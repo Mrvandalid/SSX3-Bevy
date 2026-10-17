@@ -31,7 +31,7 @@ pub fn stick_axis(toward_small: f32) -> (f32, f32) {
 /// One button's state (`InputPad`, 28 bytes): its value, this tick's
 /// pressed and released edges, held, this tick's repeat, the repeat counter
 /// and the debounce counter.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Button {
     pub value: f32,
     pub pressed: bool,
@@ -43,7 +43,7 @@ pub struct Button {
 }
 
 /// The button states of one pad.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Buttons {
     pub buttons: Vec<Button>,
 }
@@ -108,7 +108,7 @@ impl Buttons {
 
 /// What a button reference reads (`inputvm_operand`: 96 + 6 × button +
 /// the modifier; with none, the frame's default, the value).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Modifier {
     Value,
     Held,

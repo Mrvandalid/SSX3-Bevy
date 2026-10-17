@@ -35,7 +35,7 @@ const NO_SONG: u32 = 0xF000_0000;
 
 /// A song's strings (`music_song_title`, `_artist`, `_album`, `0x2B3E18`…:
 /// `MUSIC.INF`'s TITLE, ARTIST and ALBUM).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Song {
     pub title: String,
     pub artist: String,
@@ -43,7 +43,7 @@ pub struct Song {
 }
 
 /// A line of the box (0x68 bytes at `+0x19C`): its text, width, height.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     pub text: Vec<u8>,
     pub width: f32,
@@ -51,7 +51,7 @@ pub struct Line {
 }
 
 /// The song box's state.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SongBox {
     /// `+0x190`: its clock (−1 when a song has just started: the next
     /// update lays it out).

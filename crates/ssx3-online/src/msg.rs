@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 7;
+pub const PROTOCOL: u16 = 8;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -223,22 +223,40 @@ pub enum Message {
     /// under way: watch it (its event, World Circuit's or not, and a
     /// race's set-up for who rides it) until it is over.
     Watch { event: u8, round: u32, circuit: bool, race: Option<RaceSpec> },
-    /// The host to a player back while the race it rode in slot `slot` is
-    /// under way: set the race up (`spec`, its seats `seats`) and follow
-    /// it from its first tick with the pads that come ([`Message::Pads`]),
-    /// then take the rider back ([`Message::Handover`]; `docs/online.md`,
-    /// *Taking a rider back*).
+    /// The race's server (the host riding it, else its player with the
+    /// smallest peer id) to a player back while the race it rode in slot
+    /// `slot` is under way: set the race up (`spec`, its seats `seats`),
+    /// ask for its state ([`Message::StateAsk`]) and follow it from there
+    /// with the pads that come ([`Message::Pads`]), then take the rider
+    /// back ([`Message::Handover`]; `docs/online.md`, *Taking a rider
+    /// back*).
     Retake { round: u32, event: u8, slot: u8, spec: RaceSpec, seats: Vec<SeatInfo> },
+    /// A player told to take its rider back, its race loaded: the race's
+    /// state, please (`state`; else the pads from tick 0, to follow the
+    /// race from its first tick). Asked again if a transfer fails or stalls.
+    StateAsk { round: u32, state: bool },
+    /// A part of the race's state at tick `tick` (`total` bytes in all,
+    /// this part from `offset`): the server's answer, the pads from that
+    /// tick after it.
+    StateChunk { round: u32, tick: u32, total: u32, offset: u32, data: Vec<u8> },
     /// The race's confirmed pads from tick `from` on ([`crate::padlog`],
     /// compressed).
     Pads { round: u32, from: u32, data: Vec<u8> },
     /// A player following the race has stepped it to `tick`, near the
     /// newest pads.
     CaughtUp { round: u32, tick: u32 },
-    /// The host to the race's players: from tick `at` the race is a new
-    /// session (`generation`) among `slots` (each slot's peer); a slot
-    /// absent from the session before is its player's again.
+    /// The race's server to the race's players: from tick `at` the race is
+    /// a new session (`generation`) among `slots` (each slot's peer); a slot
+    /// absent from the session before is its player's again. Proposed:
+    /// each answers ([`Message::HandoverAck`]), and it holds once the server
+    /// says so ([`Message::HandoverGo`]).
     Handover { round: u32, at: u32, generation: u8, slots: Vec<(u8, u128)> },
+    /// A player's answer to a handover: whether it can begin the new
+    /// session at its tick (not past it already).
+    HandoverAck { round: u32, generation: u8, ok: bool },
+    /// The server to the room: the handover proposed holds (`go`; every
+    /// player said yes) with its slots, or is off.
+    HandoverGo { round: u32, generation: u8, go: bool, slots: Vec<(u8, u128)> },
 }
 
 /// Why a packet wasn't taken.
@@ -284,6 +302,25 @@ fn worn(w: &mut Writer, worn: Option<&[i16]>) {
 fn read_worn(r: &mut Reader<'_>) -> Result<Option<Vec<i16>>, WireError> {
     let n = r.u8()?;
     Ok(if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) })
+}
+
+/// A session's slots, each its peer.
+fn seat_slots(w: &mut Writer, slots: &[(u8, u128)]) {
+    let n = slots.len().min(MAX_RACERS);
+    w.u8(n as u8);
+    for &(k, key) in &slots[..n] {
+        w.u8(k);
+        w.u64(key as u64);
+        w.u64((key >> 64) as u64);
+    }
+}
+
+fn read_seat_slots(r: &mut Reader<'_>) -> Result<Vec<(u8, u128)>, WireError> {
+    let n = usize::from(r.u8()?);
+    if n > MAX_RACERS {
+        return Err(WireError::Bad("slots"));
+    }
+    (0..n).map(|_| Ok((r.u8()?, u128::from(r.u64()?) | u128::from(r.u64()?) << 64))).collect()
 }
 
 fn race_spec(w: &mut Writer, spec: &RaceSpec) {
@@ -532,18 +569,38 @@ impl Message {
                 w.u32(*round);
                 w.u32(*tick);
             }
+            Message::StateAsk { round, state } => {
+                w.u8(16);
+                w.u32(*round);
+                w.bool(*state);
+            }
+            Message::StateChunk { round, tick, total, offset, data } => {
+                w.u8(17);
+                w.u32(*round);
+                w.u32(*tick);
+                w.u32(*total);
+                w.u32(*offset);
+                w.bytes(data);
+            }
+            Message::HandoverAck { round, generation, ok } => {
+                w.u8(18);
+                w.u32(*round);
+                w.u8(*generation);
+                w.bool(*ok);
+            }
+            Message::HandoverGo { round, generation, go, slots } => {
+                w.u8(19);
+                w.u32(*round);
+                w.u8(*generation);
+                w.bool(*go);
+                seat_slots(&mut w, slots);
+            }
             Message::Handover { round, at, generation, slots } => {
                 w.u8(15);
                 w.u32(*round);
                 w.u32(*at);
                 w.u8(*generation);
-                let n = slots.len().min(MAX_RACERS);
-                w.u8(n as u8);
-                for &(k, key) in &slots[..n] {
-                    w.u8(k);
-                    w.u64(key as u64);
-                    w.u64((key >> 64) as u64);
-                }
+                seat_slots(&mut w, slots);
             }
         }
         w.0
@@ -616,12 +673,14 @@ impl Message {
             14 => Message::CaughtUp { round: r.u32()?, tick: r.u32()? },
             15 => {
                 let (round, at, generation) = (r.u32()?, r.u32()?, r.u8()?);
-                let n = usize::from(r.u8()?);
-                if n > MAX_RACERS {
-                    return Err(WireError::Bad("slots").into());
-                }
-                let slots = (0..n).map(|_| Ok((r.u8()?, u128::from(r.u64()?) | u128::from(r.u64()?) << 64))).collect::<Result<_, WireError>>()?;
-                Message::Handover { round, at, generation, slots }
+                Message::Handover { round, at, generation, slots: read_seat_slots(&mut r)? }
+            }
+            16 => Message::StateAsk { round: r.u32()?, state: r.bool()? },
+            17 => Message::StateChunk { round: r.u32()?, tick: r.u32()?, total: r.u32()?, offset: r.u32()?, data: r.bytes()? },
+            18 => Message::HandoverAck { round: r.u32()?, generation: r.u8()?, ok: r.bool()? },
+            19 => {
+                let (round, generation, go) = (r.u32()?, r.u8()?, r.bool()?);
+                Message::HandoverGo { round, generation, go, slots: read_seat_slots(&mut r)? }
             }
             _ => return Err(WireError::Bad("message kind").into()),
         };
@@ -733,6 +792,10 @@ mod tests {
             Message::Pads { round: 3, from: 600, data: vec![1, 2, 3, 0, 255] },
             Message::CaughtUp { round: 3, tick: 4_000 },
             Message::Handover { round: 3, at: 4_120, generation: 1, slots: vec![(0, 5), (1, u128::MAX - 1)] },
+            Message::StateAsk { round: 3, state: true },
+            Message::StateChunk { round: 3, tick: 9_000, total: 300_000, offset: 16_384, data: vec![7; 40] },
+            Message::HandoverAck { round: 3, generation: 2, ok: false },
+            Message::HandoverGo { round: 3, generation: 2, go: true, slots: vec![(1, 5), (2, 9)] },
 
         ];
         for m in msgs {

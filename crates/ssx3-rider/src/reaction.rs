@@ -9,7 +9,7 @@ use crate::pose::BoneMask;
 
 /// A reaction asked for and not yet started: its kind and the seconds
 /// since it was asked. Asking again replaces it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pending {
     pub kind: u8,
     pub age: f32,

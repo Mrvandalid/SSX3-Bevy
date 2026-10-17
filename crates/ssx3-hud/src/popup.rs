@@ -34,7 +34,7 @@ pub struct Desc {
 
 /// The opening's state (`+0xA4` the frame, `+0xA8` the frames, `+0xAC`,
 /// `+0xB0` the steps; `+0x278` the box's scale).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Opening {
     frame: i32,
     frames: i32,

@@ -70,7 +70,7 @@ pub fn event_index(code: &str) -> Option<usize> {
 }
 
 /// A rider's stats in a race.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     /// The seven stats, 5–55 (the table's signed bytes).
     pub points: [u8; 7],

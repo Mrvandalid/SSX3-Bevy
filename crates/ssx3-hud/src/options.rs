@@ -19,7 +19,7 @@ pub fn item_value(hash: u32) -> Option<u32> {
 
 /// What a cheat code gives (`fe_cheat_code`, `0x187DA8`): profile 0's ten
 /// characters each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cheat {
     /// `reward_unlock_character(…, 0, c, id, 0)`: an extra character.
     Character(u32),
@@ -89,7 +89,7 @@ pub fn cheat_by_hash(hash: u32) -> Option<Cheat> {
 /// `cFEStateOptions`' fields: `+0x48` the save question answered Yes, `+0x4C`
 /// may leave (the answers' chosen on `8`), `+0x50` the cheat codes'
 /// keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     pub save: bool,
     pub may_leave: bool,
@@ -105,7 +105,7 @@ impl Default for Options {
 /// The options screens' *changed* flags (gp−0x1C20 game, −0x1C1C sound,
 /// −0x1C18 HUD, −0x1C14 controller) and whether the save question was
 /// asked (gp−0x1C10).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Changed {
     pub screens: [bool; 4],
     pub asked: bool,

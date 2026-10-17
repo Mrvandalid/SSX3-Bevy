@@ -6,7 +6,7 @@ use super::*;
 
 /// The finish (state 10, `0x12C5C8`/`0x12C678`, its object at
 /// `machine+0x360`): the rider brakes to a stop and stands.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Finish {
     /// `+0x00`: 0 braking, 1 settling, 2 the reaction, 3 standing.
     pub phase: u8,
@@ -27,7 +27,7 @@ pub const FINISH_TURN_TIME: f32 = 14.0 / 30.0;
 /// A reset to the path (state 9, its object at `machine+0x350`): the kind
 /// asked for (`+0x00` is set for kinds other than 0) and the progress
 /// (`+0x04`, 0 to 1).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reset {
     pub kind: u8,
     pub progress: f32,
@@ -39,7 +39,7 @@ pub struct Reset {
 /// it reaches 1. After a reset the same state waits for the stick forward
 /// (`0x12C0C0`, anim 1 looping), then plays anim 2, pushing off at
 /// 555.6 cm/s past its middle and riding on at its end (`0x12C130`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Gate {
     /// The rock (state `+0x10`): 0 leaning back, 0.31 at rest, 0.62
     /// forward, 1 gone. Anim 0 (clip 32, update kind 8) is posed at it.

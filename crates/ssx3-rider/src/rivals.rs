@@ -37,7 +37,7 @@ pub const FRIEND_RIVAL: [(usize, usize); 10] = [(3, 8), (3, 6), (1, 0), (4, 3), 
 /// One character's rivalry record about another (`+0xBC1` + other × 3 of
 /// its save record): the relation (0 friend, 1 neutral, 2, 3 rival), the
 /// aggression level and the points (`docs/code/backend.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rivalry {
     pub relation: i8,
     pub level: i8,
@@ -47,7 +47,7 @@ pub struct Rivalry {
 /// The characters' rivalries in the three save banks (`0x4A66A8`, 0x9B50
 /// bytes each: profile 0, profile 1, and bank 2, the AI riders'), each ten
 /// characters' records about the ten (`ai_aggression`'s table).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Relations {
     pub banks: [[[Rivalry; 10]; 10]; 3],
 }
@@ -180,7 +180,7 @@ fn shape(anim: u16) -> (u16, [u16; 3]) {
 }
 
 /// A punch or block on the rider's layer 1 (`rider_attack`, `0x1163B0`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fight {
     /// The block 0x142 or a punch 0x143/0x144, seconds into it (the anim
     /// update's, [`fight_advance`]), and held there (its rate 0) while wound
@@ -231,7 +231,7 @@ pub struct Fight {
 /// fade already under way had left (`0x313748`), and it goes there
 /// (`anim_fade_step`); its end marker gone, it holds its last frame until
 /// then.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Faded {
     pub anim: u16,
     pub time: f32,
@@ -267,7 +267,7 @@ impl Faded {
 /// the wind-up's the punch's power, the held block's the block's own as
 /// it fades in, whose fade it copies), and once let go the seconds left
 /// of its stop (`anim_layer_stop`, 0.1 s).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hold {
     pub anim: u16,
     pub time: f32,
@@ -548,7 +548,7 @@ pub fn wobble_clip(anim: u16) -> (usize, u16) {
 /// whom it knocked, who by, whether by a punch, and whether it crashed; what
 /// `rider_knock`'s rivalry events (`0x10E228`, `0x10E3A8`, `0x10E2E8`,
 /// `0x10E468`) record, and what makes their sounds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Knocked {
     pub rider: usize,
     pub by: usize,

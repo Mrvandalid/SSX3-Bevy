@@ -29,6 +29,7 @@ pub mod netpad;
 pub mod netsim;
 pub mod padlog;
 pub mod session;
+pub mod statewire;
 pub mod wire;
 
 use std::io::Read;

@@ -116,7 +116,7 @@ pub struct GameHud {
 /// snapshot (`crate::mods::online_race`): the flow and its overlays (the
 /// records with them), the HUD's own state and the tick's latches, so a
 /// tick stepped again posts its messages and records once.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HudSaved {
     hud: ssx3_hud::Hud,
     flow: ssx3_hud::flow::Flow,

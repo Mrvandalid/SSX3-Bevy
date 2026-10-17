@@ -82,7 +82,7 @@ pub fn press_field(press: f32) -> i8 {
 /// The stick's dead zone.
 const STICK_DEAD: f32 = 0.2;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     /// Started, within 5° of the start: let go now and it turns back.
     Starting,
@@ -98,7 +98,7 @@ pub enum Phase {
 /// The air controls: the D-pad's spin (right positive) and flip (up
 /// positive, a front flip), and the stick's adjustment (`AirAdjRotLR`,
 /// `AirAdjRotFB`), each −1 to 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirControls {
     pub spin: f32,
     pub flip: f32,
@@ -111,7 +111,7 @@ pub struct AirControls {
 }
 
 /// The air state's rotation; arrays are [spin, flip], angles in radians.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Rotation {
     pub phase: Phase,
     /// The rotation under way: its target (spin by half turns, flip by whole
@@ -845,7 +845,7 @@ fn follow_up(id: u16) -> Option<u16> {
 pub(crate) type AirSubclips = (usize, f32, Option<(usize, f32, f32)>);
 
 /// An air anim playing on the rider's top layer.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirPlay {
     pub id: u16,
     /// Seconds to crossfade in: the record's default blend.
@@ -1078,7 +1078,7 @@ pub fn prewind_size(prewind: [f32; 2]) -> f32 {
 /// The prewind (`Rider+0x2A4`, `+0x2B0`): while crouching, the D-pad's
 /// spin and flip each aim at −1, 0 or 1 and close a twelfth of the gap per
 /// 60 Hz step (`state_crouch_input`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Prewind {
     pub value: [f32; 2],
     /// Targets +0x2AC/+0x2B8 and per-tick rates +0x2A8/+0x2B4,

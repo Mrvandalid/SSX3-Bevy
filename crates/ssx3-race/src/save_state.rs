@@ -16,7 +16,7 @@ use ssx3_rider::rules::Rules;
 /// (`+0x40`, the events table's index), the kind (`+0x48`: 0 race … 4 free
 /// ride), the mode (`+0x49`: 0 World Circuit, 1 Quick Play, 2
 /// Multiplayer) and the event type (`+0x4A`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Setup {
     pub event: i32,
     pub kind: u8,
@@ -37,7 +37,7 @@ impl Setup {
 }
 
 /// The save state ([module docs](self)).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SaveState {
     /// How it was made: `probe` (read from PCSX2 as the trace began) or a
     /// note on what was known when written by hand.

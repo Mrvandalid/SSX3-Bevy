@@ -27,7 +27,7 @@ pub const STALL_SPOT: u16 = 2;
 /// disc has it.
 pub const PUSHED: u16 = 4;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Rail {
     pub name: String,
     pub location: u8,
@@ -52,7 +52,7 @@ pub struct Rail {
 /// A spline segment as `spline_segment_nearest` (`0x334BF0`) takes it:
 /// P(t) = A t³ + B t² + C t + D (`+0x10`–`+0x40`) and its box (`+0x6C`,
 /// `+0x78`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cubic {
     /// A, B, C, D.
     pub coeffs: [Vec3; 4],
@@ -186,7 +186,7 @@ impl Rail {
 }
 
 /// The closest point of a rail to a query.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailHit {
     pub rail: usize,
     /// Distance along the rail (cm).
@@ -229,12 +229,15 @@ pub struct Rails {
 /// What a race changes of the rails ([`Rails::saved_into`]): the ones a
 /// script moves or attached (shared until one moves again), how many there
 /// are, and which are off or owned.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RailsSaved {
     len: usize,
     moved: Vec<(usize, Arc<Rail>)>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     moving: HashMap<usize, Vec<Vec3>>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     owners: HashMap<usize, (ObjectId, i32)>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     off: std::collections::HashSet<usize>,
     absent: u64,
 }

@@ -13,7 +13,7 @@ use crate::scripted::Scripts;
 pub use ssx3_rider::board::DT;
 
 /// Why the rider was put back on the line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reset {
     /// Under 1.5 m/s for 3 s.
     Stuck,
@@ -33,7 +33,7 @@ pub enum Reset {
     Respawn,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Report {
     /// Distance to the finish along the line, and how far along it the rider got (cm).
     pub length: f32,

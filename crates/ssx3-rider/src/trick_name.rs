@@ -10,7 +10,7 @@
 use crate::trick::NAMES;
 
 /// The descriptor's two words.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Descriptor(pub [u32; 2]);
 
 /// What a jump's descriptor is built from.

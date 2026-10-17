@@ -22,7 +22,7 @@ const MODE_STEP: f32 = 0.016_666_668;
 
 /// The mode base (`mode_base_new` `0x231CC0`): `+0x04` the timer, `+0x08`
 /// leaving.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModeBase {
     pub timer: f32,
     pub leaving: bool,
@@ -69,7 +69,7 @@ impl ModeBase {
 }
 
 /// The load's progress (the game manager's `+0x38`): an exponential ease.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
     /// `+0x00`: the value, 0–100, which the screens print.
     pub value: f32,
@@ -144,7 +144,7 @@ impl Progress {
 
 /// What a module's load does to the progress as it goes: `ease_init`
 /// (`0x317258`) or `ease_set_target` (`0x317278`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Ease {
     Init(f32),
     Target(f32),
@@ -164,7 +164,7 @@ pub const FE_RATE: f32 = 3.5;
 pub const FE_TARGETS: [f32; 4] = [20.0, 50.0, 75.0, 99.0];
 
 /// What `main_loop`'s switch did this pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Step {
     Nothing,
     /// The next mode's load started (the platform's `+0x4C`).
@@ -175,7 +175,7 @@ pub enum Step {
 
 /// `main_loop`'s mode switch (`0x316C28`, step 2 of each pass, before the
 /// ticks), with the load's progress.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Switch {
     /// `+0x58`: 0 idle, 1 loading, 2 waiting for the current mode to let
     /// go.
@@ -225,7 +225,7 @@ const INDICATOR_FADE: f32 = 0.083_333_336;
 
 /// The load indicator (the game manager's `+0xA4`): `+0x00` its spin,
 /// `+0x04` its alpha.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Indicator {
     pub spin: f32,
     pub alpha: f32,
@@ -272,7 +272,7 @@ impl Indicator {
 }
 
 /// What the race's load screen shows of the setup (`0x245EB0`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EventInfo {
     /// The event (NewRace `0x535608`).
     pub event: u8,
@@ -298,7 +298,7 @@ const EVENT_LEVEL: [u8; 17] = [0, 0, 1, 2, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2
 /// The race's load screen in Quick Play (`cGameLoadState`, vtable
 /// `0x47C468`) and the hint on the way back (`cFELoadHintState`, vtable
 /// `0x47C1F8`), each a UI state of one screen on its own engine.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoadScreen {
     pub screen: Screen,
     /// `102MPMatch`'s players, shown again by the first transition in
@@ -495,7 +495,7 @@ fn set_loaded(screen: &mut Screen, k: usize, loaded: Option<u16>) {
 }
 
 /// What `102MPMatch` shows of a player (`gameload_mp_player`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MpPlayer {
     /// The slot's character's seven stats as the Stats interface keeps
     /// them (`0x534F38`'s bytes 0–6).
@@ -541,7 +541,7 @@ fn mp_player(ctx: &Ctx, s: &mut Screen, p: usize, player: &MpPlayer, picture: Op
 /// its level, its result and its run's statistics (the Score interface's
 /// block for the player's slot, `score_run_stats`, as `score_submit` copied
 /// it at the player's finish).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MpStat {
     /// The player's place from 0 (`0x536130` by the player).
     pub place: i32,
@@ -563,7 +563,7 @@ pub struct MpStat {
 }
 
 /// A slot's result as `103MPStat` shows it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MpResult {
     /// Seconds (the ticks × 1/60, gp−0x5010).
     Time(f32),
@@ -694,7 +694,7 @@ fn game_object(ctx: &Ctx, s: &mut Screen, k: usize, info: &EventInfo, peak: u8, 
 /// character's full name and level, and the Score interface's run
 /// statistics for it (`0x1552E0`: `+0x20` + profile × 0xB0, as
 /// `score_submit` copied them from the trick object at the finish).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QpStat {
     /// `0x14EE58`: `charDB.dbl`'s `+0x00`.
     pub rider: String,

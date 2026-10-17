@@ -8,7 +8,7 @@ use ssx3_formats::world::aip;
 use ssx3_rider::board::{Board, Input, flatten};
 
 /// A polyline with distances along it (cm).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     pub points: Vec<Vec3>,
     /// `along[i]`: distance from the start to `points[i]`.
@@ -211,7 +211,7 @@ impl Line {
 }
 
 /// A race: the line to ride, where the finish is on it, and the grid.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Course {
     pub line: Line,
     /// Distance along the line to the finish (cm): where the last piece's
@@ -360,7 +360,7 @@ pub fn course(w: &ssx3_formats::world::World, location: u8) -> Option<Course> {
 
 /// Steers a board along a line: aims at a point ahead on the line. (The
 /// game's own AI is `crate::ai`.)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Autopilot {
     pub line: Line,
     /// Progress along the line (cm).

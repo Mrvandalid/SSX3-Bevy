@@ -73,7 +73,7 @@ pub const PREVIEW_TEXTURE: u16 = 0x101;
 /// A picture the shop asks the game to upload under `id`: a file
 /// (`data/char/…big|….ssh`) and, for an icon, the image in it by name (the
 /// first four characters, `fe_charequip_icon` `0x19A0D0`); else its first.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Picture {
     pub id: u16,
     pub file: String,
@@ -200,7 +200,7 @@ impl Wardrobe {
 }
 
 /// The shop's state (the fields of `cFEStateCharEquip`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Equip {
     /// `+0x44` the player, `+0xBC` their character.
     pub player: u8,
@@ -234,7 +234,7 @@ pub struct Equip {
 }
 
 /// What a button did to the shop.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Done {
     /// Nothing more.
     Stay,

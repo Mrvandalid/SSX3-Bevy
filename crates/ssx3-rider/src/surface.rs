@@ -4,7 +4,7 @@
 
 /// A piecewise-linear curve of four (x, y) points, held flat past both ends,
 /// evaluated as the game does.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Curve(pub [(f32, f32); 4]);
 
 impl Curve {
@@ -29,7 +29,7 @@ impl Curve {
 
 /// One surface type's record (`Rider+0x438` indexes them; the terrain
 /// patches' surface type). Speeds in km/h, lengths in cm, angles in degrees.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Surface {
     /// Gravity along −Z (cm/s²).
     pub gravity: f32,

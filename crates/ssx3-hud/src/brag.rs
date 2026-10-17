@@ -94,7 +94,7 @@ pub fn set(rules: &mut Rules, column: usize, handicap: u8, value: i32) {
 
 /// A player's column (`+0x6D0` + 0x34 × column; built by `0x192728`, vtable
 /// `0x46ACB8`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Column {
     /// `+0x00`: its menu (`1Menu`, `2Menu`).
     pub menu: Option<usize>,
@@ -109,7 +109,7 @@ pub struct Column {
 }
 
 /// The state's own fields.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Brag {
     /// `+0x738`: the handicaps offered, a row each.
     pub list: &'static [u8],
@@ -117,7 +117,7 @@ pub struct Brag {
 }
 
 /// What an element's event asks of the flow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Done {
     Stay,
     /// Both columns confirmed: the flow's next with the element's value.

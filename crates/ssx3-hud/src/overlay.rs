@@ -63,7 +63,7 @@ pub fn time_text(seconds: i32) -> String {
 
 /// What the overlays show of the race: the back end's set-up, names,
 /// records and results as the game keeps them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RaceInfo {
     /// The set-up's mode (`0x535611`: 0 World Circuit, 1 Quick Play, 2
     /// Multiplayer), kind (`0x535610`: 0 race) and event type (`0x535612`:
@@ -221,7 +221,7 @@ const NORMAL: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 const NORMAL_OFF: [f32; 4] = [1.0, 0.3, 0.3, 0.3];
 
 /// What the overlays ask of the game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Request {
     /// The race starts again where it is (`0x230298`: the restart dialog's
     /// Yes from the pause menu).
@@ -307,7 +307,7 @@ pub enum Request {
     ReplayStart,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Pause {
     /// `+0x9C`, `+0xBC`: its options.
     options: Vec<u32>,
@@ -333,14 +333,14 @@ struct Pause {
 /// The `NewMail` pulse's step a frame (`0x49D52C`).
 const MAIL_PULSE_STEP: f32 = 0.05;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct YesNo {
     /// `+0x9C`: 0 restart, 1 quit, 2 restart the challenge, 3 quit it, 4
     /// quit the competition, 5 give up, 6 save before quitting.
     kind: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Finish {
     /// `+0x9C`: seconds since its set-up, counted while it runs.
     timer: f32,
@@ -349,20 +349,20 @@ struct Finish {
     ready: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Standings {
     /// `+0x9C`: its lines still to fill (its transition in, `0x1E6760`).
     fill: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct TopTimes {
     /// `+0xA0`: an item chosen (its setup clears it; once set, the items
     /// do nothing more).
     chosen: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 enum Kind {
     Pause(Pause),
     YesNo(YesNo),
@@ -432,7 +432,7 @@ enum Kind {
 }
 
 /// A race's save screen and the memory card dialog over it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct SaveCard {
     state: memcard::SaveRace,
     /// The dialog (`fe_memcard_show_dialog`'s `cFEPopupConfirm`, a child
@@ -442,7 +442,7 @@ struct SaveCard {
     outs: Vec<memcard::Out>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct CardPopup {
     dialog: memcard::Dialog,
     open: crate::popup::Opening,
@@ -455,7 +455,7 @@ struct CardPopup {
 }
 
 /// The replay menu's fields.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct ReplayMenu {
     /// `+0x9C`: its popup (`ReplayMenuPopup`, the menu `ReplayMenu`) open,
     /// the game-state kind 2 pushed.
@@ -479,7 +479,7 @@ const HELP_HIDDEN: i32 = 0x1E0;
 /// `+0x484` the tick, `+0x3CC` the last, `+0x630` the camera, `+0x608` a
 /// saved replay) and this tick's presses of its player's buttons; the game
 /// sets them.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct ReplayView {
     pub tick: u32,
     pub last: u32,
@@ -493,7 +493,7 @@ pub struct ReplayView {
 /// `ReplayMenuUp` and `ReplayMenuDown` (the D-pad's), `ReplayTimeLine`
 /// (Square); `any` any UI button (the state's input runs only then,
 /// `uistate_input`'s `+0x14C`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReplayKeys {
     pub start: bool,
     pub next: bool,
@@ -526,7 +526,7 @@ pub fn replay_camera_label(camera: usize) -> String {
 pub const AUDIO_STATE: u32 = 0x1010;
 
 /// A state on the stack (`uistate_new`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct State {
     /// `+0x98`: the overlay's id (5 the pause menu, 8 before the race, 11
     /// the standings, 12 the finish, 0x17 restart, 0x18 quit).
@@ -549,7 +549,7 @@ struct State {
 }
 
 /// The overlays' stack and what they keep between states.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Overlays {
     /// The stack, its top first (`UIEngine+0x18`).
     stack: Vec<State>,
@@ -665,7 +665,7 @@ pub struct Overlays {
     pub return_only: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Op {
     CloseTop,
     /// `uistack_close_top` with the state put straight in phase 7 (the

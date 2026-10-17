@@ -22,7 +22,7 @@ use crate::ui::{self, Ctx, Screen, flag};
 use ssx3_formats::lui::name_hash;
 
 /// A slot's trick (its 8-byte entry).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Trick {
     pub anim: u16,
     pub name: String,

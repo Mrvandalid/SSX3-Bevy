@@ -154,14 +154,14 @@ fn time_to_land(board: &Board) -> Option<f32> {
     matches!(board.landing.predictor.status, 1 | 3).then(|| board.landing.predictor.time_left())
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Control {
     /// Driven by the input passed to [`Race::step`].
     Player,
     Ai(Box<Brain>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Racer {
     pub board: Board,
     pub control: Control,
@@ -201,10 +201,11 @@ pub struct Racer {
     track: Option<Box<Brain>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Race {
     /// The course: what the race runs on, never changed as it runs (shared
     /// by its copies, a snapshot's too).
+    #[serde(skip, default = "crate::wire::course")]
     pub course: std::sync::Arc<Course>,
     pub tuning: Tuning,
     pub trick_tuning: TrickTuning,
@@ -234,6 +235,7 @@ pub struct Race {
     pub relations: ssx3_rider::rivals::Relations,
     /// The animations (`ssx3_rider::anim::Library`); without them the riders'
     /// clips are still picked but not posed, and the touchdown tests the root.
+    #[serde(skip, default = "crate::wire::anims")]
     pub anims: Option<std::sync::Arc<ssx3_rider::anim::Library>>,
     /// Per pair of racers (the lower index first), the ticks before they
     /// may bump again (`ssx3_rider::rivals::contact`), the first punch the second
@@ -248,6 +250,7 @@ pub struct Race {
     pub code_switch_off: i32,
     /// When kept (`Some`), who drew from `rand` each step and where:
     /// (tick, racer, site, draws). For checking the order against a trace.
+    #[serde(skip)]
     pub draws: Option<Vec<(i64, usize, &'static str, u32)>>,
     /// The location whose WorldPainter the queries ask (gp+0x788), from
     /// your rider's ground each step; a global, so a restart keeps it.
@@ -299,7 +302,7 @@ pub struct Race {
 
 /// What `rider_restart` (`0x11D390`) reads of the game mode to choose a
 /// rider's start once `rider_paths_start` has put it on its grid slot.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StartMode {
     /// The kind byte (`0x535610`): 4 free ride, 5 and 6 the time and
     /// points challenges; the others start in the gate.
@@ -314,7 +317,7 @@ pub struct StartMode {
 }
 
 /// Where `rider_restart` starts a rider.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Start {
     /// The gate (state 6, physics mode 3).
     Gate,
@@ -361,7 +364,7 @@ fn note(log: &mut Option<Vec<(i64, usize, &'static str, u32)>>, tick: i64, racer
 }
 
 /// What happened to whom during a step.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RaceEvents {
     pub started: bool,
     /// The countdown's beep this step (`sound_countdown`, `0x29C148`) and

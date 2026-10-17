@@ -60,9 +60,10 @@ pub fn is_movie(situation: u32) -> bool {
 /// out alone, `0x2E4218`), `+0x10` 0x21 (not read by the player), and the
 /// music cue sent as the entry is dropped (`0x2772C0`): `+0x14` 0 while it
 /// still plays, `+0x18` −1 (none) once it has ended.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovieRecord {
-    pub path: &'static str,
+    #[serde(deserialize_with = "ssx3_formats::wire::static_str")]
+    pub path: ssx3_formats::wire::Name,
     pub end_kind: u8,
     pub end_white: bool,
     pub end_secs: f32,
@@ -91,7 +92,7 @@ pub fn movie_record(situation: u32, anamorphic: bool) -> Option<MovieRecord> {
 /// (`0x2838A0`), and whether the letterbox was on as it began (`+0x14`,
 /// put back at its close). The game plays the file and says when it has
 /// ended ([`Video::ended`], the player's end status that `0x2838E0` reads).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Video {
     /// `+0x00`: the movie open, by its situation.
     pub open: Option<u32>,
@@ -106,11 +107,11 @@ pub struct Video {
 }
 
 /// What the video player asks of the game.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MovieCall {
     /// `nis_video_open`: the record's movie opened (a `MoviePlayer`, no
     /// separate audio).
-    Open(&'static str),
+    Open(#[serde(deserialize_with = "ssx3_formats::wire::static_str")] ssx3_formats::wire::Name),
     /// `nis_video_play`: `movie_player_play`; the game-state word pushed to
     /// kind 10 (`0xFFFFFFD7`: everything held but the script engine), the
     /// screen mode kept and set to 0 (4:3) while it plays, every voice
@@ -199,7 +200,7 @@ fn entry_roles(roles: &[u32; 21], cast: [i32; 3]) -> [u32; 21] {
 }
 
 /// What `nis_queue_finish` (`0x27A988`) reads as the finish starts.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FinishCast {
     /// The game mode's kind (`0x535610`: 0 a race, 1–3 the trick events,
     /// 4 free ride) and the set-up's mode (`0x535611`: 0 World Circuit).
@@ -243,7 +244,7 @@ pub fn challenge_intro_due(flags: u64, peak: i32, race: bool) -> bool {
 /// A situation queued on a player (`nis_player_queue`, `0x275BF8`; 0x1C
 /// bytes): the situation, its flags, the script chosen for it (`+0x0C`)
 /// and the three riders cast in roles 0–2.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub situation: u32,
     pub flags: u32,
@@ -265,13 +266,13 @@ mod fired {
 }
 
 /// A live clip (kind 1, `0x273588`): its key and its time.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Clip {
     key: usize,
     time: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum TrackState {
     /// The key in use and the curve's value (`+0x14`, `+0x1C`).
     Curve { key: usize, value: f32 },
@@ -381,7 +382,7 @@ impl TrackState {
 }
 
 /// A sequence's state (`+0x20`): made, started, running, at its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SeqState {
     None,
     Made,
@@ -392,7 +393,7 @@ pub enum SeqState {
 
 /// A script playing (`0x2742E8`; 0x48 bytes): its time in frames, its
 /// rate, its state, its objects' tracks.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Sequence {
     pub script: Arc<Script>,
     pub id: usize,
@@ -406,7 +407,7 @@ pub struct Sequence {
 }
 
 /// What one object's keys and tick asked of the game this step.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ObjectStep {
     object: usize,
     flags: u32,
@@ -537,7 +538,7 @@ impl Sequence {
 /// A screen transition the engine started on the view (`transition_start`;
 /// `docs/code/effects.md`, *Screen effects*): its clock (s, 1/60 a tick), its
 /// fade in, hold and fade out (s) and its colour (white when 1, else black).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fade {
     pub t: f32,
     pub fade_in: f32,
@@ -556,7 +557,7 @@ pub struct Fade {
 /// wipes*): kinds 1 and 7 a plain colour (its alpha × the transition's
 /// t), 2–5 a slide of the cover in from a side by (dx, dy), 6 an iris
 /// closing on a centre on the 640 × 480 screen; 0 and 8 none.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Wipe {
     Plain,
     Slide { dx: i8, dy: i8 },
@@ -628,7 +629,7 @@ const FRAME: f32 = 1.0 / 60.0;
 /// it; the director's blend lasts while it is above 0), `+0x18` the wipe's
 /// kind (none: 9), `+0x28` its colour, `+0x24`, `+0x20`, `+0x1C` the in,
 /// hold and out (s) and `+0x2C` its time (s).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 struct DirectorWipe {
     begins: i32,
     kind: Option<u8>,
@@ -643,7 +644,7 @@ struct DirectorWipe {
 /// the slot, the start and length (frames), and its wipe's bytes: the kind
 /// (0 a blend, 1–7 a wipe, 8 a plain cut), the colour (1 white, else
 /// black), the hold and the in (frames, the i16s at `+0x02` and `+0x04`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Cut {
     number: u32,
     slot: usize,
@@ -664,7 +665,7 @@ const WIPE_MARGIN: f32 = 0.01;
 /// is clipped to them, `render_set_viewport` `0x3765B0`), and the scales
 /// `render_set_projection` (`0x376798`) puts on the projection's x and y
 /// while the mode is 0–2.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenWindow {
     pub mode: u32,
     pub top: f32,
@@ -708,7 +709,7 @@ impl ScreenWindow {
 /// methods*): how far in (0 none, 1 the bars' full height); its state
 /// (`+0x10`: 0 off, 1 in, 2 easing back, 3 easing in), progress and
 /// duration (s, `+0x14`, `+0x18`) and pause count (`+0x1C`).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Letterbox {
     pub amount: f32,
     state: u8,
@@ -834,7 +835,7 @@ impl Letterbox {
 }
 
 /// What the game must do for the engine.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Output {
     /// The HUD's message 0 (hide) or 1 (show), as a cinematic starts and
     /// stops (`0x2760B0`, `0x276590`).
@@ -884,7 +885,7 @@ pub enum Output {
 
 /// One of the cue list's voices (`+0xBC` + 12 k: the voice, −1 none; its
 /// stop asked; the sound it plays).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct CueVoice {
     held: bool,
     stop: bool,
@@ -948,7 +949,7 @@ pub fn mark_frame(rows: [[f32; 4]; 4]) -> (Vec3, f32, f32) {
 /// actors (`+0x5C`, `+0x84`: `riders_create_actors`' riders, which only
 /// act), in the riders' list (`+0x28`, count `+0x78`) in that order. The
 /// default is a race's: you and five AI riders.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cast {
     pub players: usize,
     pub ai: usize,
@@ -1042,7 +1043,7 @@ impl Places for WorldPlaces<'_> {
 }
 
 /// A frame of the game's (rows, a point times it: `p · M`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub rows: [Vec4; 4],
 }
@@ -1138,7 +1139,7 @@ pub fn reference(kind: u8, own: bool, places: &dyn Places) -> (Vec3, [f32; 3]) {
 /// A `ScriptObjCam` (`0x27D310`; two a player): the camera object it shows
 /// (the sequence's object index), its weight (`+0x18`), its frame
 /// (`+0x30`) and its roll, pitch and yaw (`+0x70`–`+0x78`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptCam {
     pub object: Option<usize>,
     pub weight: f32,
@@ -1161,7 +1162,7 @@ impl Default for ScriptCam {
 /// `0x160460`), each a strength, its targets (old and new, in [−1, 1),
 /// drawn from `rand_clock`), its time and its period. The offset is the
 /// time's share of the period × the targets' change, so a sawtooth.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Jitter {
     /// `+0x00`–`+0x08` the old side, up and roll targets, `+0x0C`–`+0x14`
     /// the new.
@@ -1288,7 +1289,7 @@ pub fn object_frame(offset: [f32; 3], turn: [f32; 3], kind: u8, own_marks: bool,
 /// rider each step (`0x27C6D8`): its own bytes, the newest live clip of
 /// its first clip track, and its six curves (tracks 3–8: a place x, y, z
 /// in its frame and a roll, pitch and yaw, degrees).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Actor {
     /// The script (`scmaster.dat` index) and its object.
     pub script: usize,
@@ -1305,7 +1306,7 @@ pub struct Actor {
 /// starts at, its time (frames, run on at its rate), its rate, the blend's
 /// frames (`word`) and its own bytes (`+0x00` the roots turned round, `+0x01`
 /// the rider moved to the clip's root, `+0x02` moved on by its forward).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorClip {
     pub value: u32,
     pub start: u16,
@@ -1319,7 +1320,7 @@ pub struct ActorClip {
 /// What a subject camera looks at of its rider: the root (`+0x110`, the
 /// interface's `+0x2C`, `0x1408F0`), the frame's forward (`+0x1B0`) and up
 /// (`+0x1C0`), and the model's scale (`[+0x780]+0x140`, `+0x144`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Subject {
     pub root: Vec3,
     pub forward: Vec3,
@@ -1379,7 +1380,7 @@ fn compute(kind: u8, ext: &CameraExt, cam: &ScriptCam, v: &[f32; 10], subject: O
 }
 
 /// One of the two NIS players (`NISLists`, 0xCC bytes; `0x275A38`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Player {
     pub queue: Vec<Entry>,
     /// `+0xA4`: 0 idle, 1 loading, 2 loaded, 3 playing.
@@ -1414,7 +1415,7 @@ const QUEUE: usize = 5;
 /// (newest first), and what it sets: gp+0xA88 (the cue lists: the snowfall
 /// off) and gp+0xA84 (a cinematic plays: the WorldPainter by the race's
 /// location).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Nis {
     pub players: [Player; 2],
     active: Option<usize>,
@@ -2979,7 +2980,7 @@ impl Nis {
 /// (`rider_actor_step` `0x124788`) and what its own ground probe
 /// (`rider_interface_probe` `0x1242B0`, phase 1) finds. Its physics mode is
 /// 3, which steps nothing; its anim and pose are the actor step's.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Interface {
     /// The actor's bytes `+0x04` (`Rider+0xAD0`) and `+0x07` (`+0xAFC`: the
     /// velocity from the hips' motion).

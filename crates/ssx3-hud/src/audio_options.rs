@@ -24,7 +24,7 @@ const BOXES: [&str; 4] = ["0box", "2box", "1box", "3box"];
 const ITEMS: [(&str, u32); 5] = [("radio big", 0), ("request line", 1), ("big mountain", 2), ("playlist", 3), ("edit req", 4)];
 
 /// What a chosen item asks of the game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AudioOut {
     None,
     /// The mode stored for the character and applied (`0x158868`,
@@ -38,7 +38,7 @@ pub enum AudioOut {
     Radio,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct AudioOptions {
     pub mode: u32,
     playlist: bool,

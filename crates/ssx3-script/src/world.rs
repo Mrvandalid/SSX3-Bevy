@@ -51,7 +51,7 @@ pub const TICK: f32 = 1.0 / 60.0;
 
 /// What the runtime needs of one instance: its id (the location's instance
 /// id), its matrix, its bounds, and its model's animation (length and start).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InstanceInfo {
     pub id: u32,
     /// Row-major, translation last (`p' = p · M`).
@@ -71,7 +71,7 @@ pub struct InstanceInfo {
 
 /// A sphere tree's centre of mass, inverse inertia (row-major) and last
 /// level's radius.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TreeMass {
     pub com: Vec3,
     pub inverse: [[f32; 3]; 3],
@@ -118,7 +118,7 @@ impl AnimModel {
 
 /// A body's motion at a point, as an object's `+0x154` adds it to a hit:
 /// v + (p − origin) × ω, the cross as the VU0 takes it (`vopmula` r, ω).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Motion {
     /// cm/s.
     pub linear: Vec3,
@@ -147,7 +147,7 @@ impl Motion {
 /// adds, after that, its model object k's motion from the animation
 /// (`0x34E260`) when the hit names one (k ≥ 0, the hit's `+0x5C`). Every
 /// other class's is a stub.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectMotion {
     /// The motion modifier's, for a hit on the instance itself: what it
     /// adds, in order.
@@ -164,7 +164,7 @@ pub struct ObjectMotion {
 /// stand at rest under the copy's matrix, the places an AnimObject's
 /// motion turns about for a hit naming an instance other than its own
 /// (`anim_object_place`, `0x34E0C8`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CopyMotion {
     pub modifier: Motion,
     pub places: Vec<Vec3>,
@@ -300,7 +300,7 @@ const UNSTEPPED: f32 = 1e10;
 
 /// An AnimObject (`0x341568`, ticked by `0x341810`): it plays the instance's
 /// model animation, looping (mode 1), back and forth (2) or once (else).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimObject {
     pub mode: u16,
     pub start: f32,
@@ -400,7 +400,7 @@ impl AnimObject {
 /// A MultiSplineModifier (`0x359A50`, ticked by `0x35A028` and placed by
 /// `0x35A6E8`): `count` copies of the instance, spaced evenly along a spline
 /// that the position wraps around, moving at `speed` cm/s.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MultiSpline {
     pub spline: u32,
     pub count: usize,
@@ -480,7 +480,7 @@ impl MultiSpline {
 /// texture offset moves by a speed each tick while running, wrapped within
 /// ±1, running for `on` s and resting for `off` s; modes 2 and 6 reverse at
 /// each turn, 6 easing in and out.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UvScroll {
     pub mode: i32,
     pub offset: [f32; 2],
@@ -539,7 +539,7 @@ impl UvScroll {
 }
 
 /// A world object's type (`object+0x10`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ObjectKind {
     /// 0x11: a wrapper for scripting (native 0).
     Object,
@@ -595,7 +595,7 @@ impl ObjectKind {
 /// 0 a DeadNode in its place (`0x34F8F0`), 2 the object destroyed (the
 /// instance's flags left as the MeshAnim set them: undrawn, not colliding),
 /// else it stays (its pieces long fallen).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshAnim {
     /// Seconds left.
     pub time: f32,
@@ -618,7 +618,7 @@ enum MeshStart {
     Own,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Piece {
     pub pos: Vec3,
     pub rot: Quat,
@@ -676,7 +676,7 @@ impl MeshAnim {
 /// damping speed) × the tick; at either end of its range the time stops
 /// there, the speed × `bounce` if over 0.1, else 0; the force goes back
 /// to 0.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Teeter {
     pub time: f32,
     /// The time's last step (`+0x04`): the speed × the tick, held within
@@ -747,7 +747,7 @@ impl Teeter {
 /// (`0x356EC0`) the instance moves toward that rider by its speed × the
 /// time since, all the way once within 50 cm or past it (`done`); from then
 /// on that rider's touches count, nobody else's.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Magnet {
     /// Parameter 1 (400; kept at `+0x40`): the half-size of its moving
     /// bounds, the box the rider's query meets in place of the model
@@ -789,7 +789,7 @@ impl Magnet {
 /// new one drawn in ±`gust` (0.15 on Peak 1, 0.3 on 2, 0.45 on 3: `0x2D18C8`
 /// gives the peak), kept within 0–1; within the second the wind runs
 /// linearly toward it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Wind {
     pub now: f32,
     base: f32,
@@ -815,7 +815,7 @@ impl Wind {
 /// (5 the white one), `size` cm across, in `colour`; turned by `angle`
 /// (degrees), which grows by `spin` a tick and goes back to 0 past ±360
 /// (`0x345D20`); kinds 1 and 4 add a second, turning the other way.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Halo {
     pub kind: u32,
     /// The model object it sits on (−1: the instance's place).
@@ -839,7 +839,7 @@ impl Halo {
 /// `rider_instance_contact`, `0x105398`): the contact's point, the rider's
 /// direction of travel (unit), the contact normal (toward the rider) and
 /// the speed into it (≥ 0).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Touch {
     pub point: Vec3,
     pub dir: Vec3,
@@ -850,7 +850,7 @@ pub struct Touch {
 /// A sound a script asks for (`docs/code/sound.md`, *World sounds*). The
 /// number picks the bank: below 100 MOUNTAIN (2), 100–149 bank 8 (n − 100),
 /// 150–199 bank 9 (n − 150), from 200 TRANSPORT (4, n − 200).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ScriptSound {
     /// Native 30 (`0x2FFC28` → `0x2971C8`): once at the instance's place.
     Once { instance: u32, sound: i32 },
@@ -863,7 +863,7 @@ pub enum ScriptSound {
 }
 
 /// What a script does to a rider (native 27, `0x2FF578` → `0x10F1C0`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RiderEffect {
     /// Kind 1: a speed boost for that many seconds (`Rider+0x2E8`, the
     /// movement object's `+0x6C`, `0x10E770`).
@@ -914,7 +914,7 @@ pub enum RiderEffect {
 /// whose start scripts ask for it (native 37), each location's members
 /// joining it in turn (native 38). The scripts' owner lends it to each
 /// runtime as it runs, as the random numbers are.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Group {
     pub id: i32,
     pub value: i32,
@@ -927,7 +927,7 @@ pub struct Group {
 /// the group's members join (`mission_collectible_found`, `0x153958`, of
 /// rider 0's profile and character): NewRace's event (`0x52FFF0`) and each
 /// event record's 64-bit mask (the record's `+0x008`, 23 of them).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Collected {
     pub event: i32,
     pub masks: Vec<u64>,
@@ -951,7 +951,7 @@ impl Collected {
 /// GameModule's state 14 with parameter 2 (the transport map) and a sound
 /// (`0x2A4710`), 4 state 14 with parameter 0 (the lodge), 5 the section
 /// manager's `+0x1A4` set (the skies' swap allowed); others nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Zone {
     pub order: i32,
     pub mode: i32,
@@ -966,7 +966,7 @@ pub const RIDE_STATES: [u8; 8] = [2, 3, 4, 5, 1, 1, 1, 0];
 /// `0x490E50`): riders whose query hits its instance are pushed along a
 /// direction each tick (`0x341098` → `0x3412E0`). On the retail map, the
 /// one-way volumes between the courses.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Boost {
     /// 0 always; 1 from the start, ending once its time is out and no rider
     /// is in it; 2 once its time is out.
@@ -1015,7 +1015,7 @@ impl Boost {
 }
 
 /// A flag grid shared by the flags with the same parameters.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlagGroup {
     pub flag: crate::flag::Flag,
     pub model: ObjectId,
@@ -1028,7 +1028,7 @@ pub struct FlagGroup {
 /// the instance's event 4 if it has a script for it (the Debounce then
 /// stays), else by parameter 2: 0 a DeadNode, 3 a RestoreNode, else the
 /// object goes and the instance is back as its entry has it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Debounce {
     pub ticks: i32,
     pub end: i32,
@@ -1044,7 +1044,7 @@ pub struct Debounce {
 /// by `accel` cm/s² for `accel_time` s; at an end it stops (end modes 0
 /// and 4), bounces (2) or wraps (else). Faced and turned as the
 /// [`MultiSpline`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SplineMover {
     pub spline: u32,
     pub end_mode: i32,
@@ -1150,7 +1150,7 @@ fn spline_motion((p, t, c): (Vec3, Vec3, Vec3), m: &[[f32; 4]; 4], speed: f32) -
 /// with the flags in the high half, then the payload): kind 0 a touch, its
 /// payload the instance's id word; flag 0x20000 hands it to a process's
 /// handler for its kind, 0x10000 to its current task's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptEvent {
     pub kind: u16,
     pub flags: u32,
@@ -1160,38 +1160,125 @@ pub struct ScriptEvent {
     pub extra: u32,
 }
 
+/// What a location's runtime shares with the location loaded (its
+/// scripts, instances, splines, reach and animated models): left out of
+/// the wire form (`ssx3_formats::wire`), and read back as this machine's
+/// own ([`wire_link`]).
+#[derive(Clone, Default)]
+pub struct Statics {
+    scripts: Arc<Scripts>,
+    instances: Arc<Vec<InstanceInfo>>,
+    index: Arc<HashMap<u32, usize>>,
+    splines: Arc<HashMap<u32, Spline>>,
+    reach: Arc<HashMap<u32, (Vec3, Vec3)>>,
+    anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
+}
+
+/// `f` (a read of runtimes in their wire form) with this machine's
+/// [`Statics`] by location: each runtime read is given its location's.
+pub fn wire_link<R>(statics: HashMap<u8, Statics>, f: impl FnOnce() -> R) -> R {
+    let was = linked::LINK.with(|l| l.replace((statics, None)));
+    let r = f();
+    linked::LINK.with(|l| *l.borrow_mut() = was);
+    r
+}
+
+/// The runtime's shared parts as it is read ([`wire_link`]): its location
+/// (read first) names them.
+mod linked {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer};
+
+    use super::Statics;
+
+    thread_local! {
+        pub(super) static LINK: RefCell<(HashMap<u8, Statics>, Option<u8>)> = RefCell::new((HashMap::new(), None));
+    }
+
+    pub(super) fn location<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+        let l = u8::deserialize(d)?;
+        LINK.with(|k| k.borrow_mut().1 = Some(l));
+        Ok(l)
+    }
+
+    fn get<T: Default>(f: impl FnOnce(&Statics) -> T) -> T {
+        LINK.with(|k| {
+            let k = k.borrow();
+            k.1.and_then(|l| k.0.get(&l)).map(f).unwrap_or_default()
+        })
+    }
+
+    pub(super) fn scripts() -> Arc<ssx3_formats::world::script::Scripts> {
+        get(|s| s.scripts.clone())
+    }
+    pub(super) fn instances() -> Arc<Vec<super::InstanceInfo>> {
+        get(|s| s.instances.clone())
+    }
+    pub(super) fn index() -> Arc<HashMap<u32, usize>> {
+        get(|s| s.index.clone())
+    }
+    pub(super) fn splines() -> Arc<HashMap<u32, ssx3_formats::world::spline::Spline>> {
+        get(|s| s.splines.clone())
+    }
+    pub(super) fn reach() -> Arc<HashMap<u32, (glam::Vec3, glam::Vec3)>> {
+        get(|s| s.reach.clone())
+    }
+    pub(super) fn anim_models() -> HashMap<ssx3_formats::world::model::ObjectId, Arc<super::AnimModel>> {
+        get(|s| s.anim_models.clone())
+    }
+}
+
 /// One location's scripts, running.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
+    #[serde(deserialize_with = "linked::location")]
     pub location: u8,
     /// The location's scripts, its instances and splines: never changed
-    /// once loaded, so shared by every copy (a replay's keyframes).
+    /// once loaded, so shared by every copy (a replay's keyframes). Left
+    /// out of the wire form, as the other shared parts ([`Statics`]).
+    #[serde(skip, default = "linked::scripts")]
     scripts: Arc<Scripts>,
     /// Register 0 of every script run (the manager's per-location table).
     env: Value,
+    #[serde(skip, default = "linked::instances")]
     instances: Arc<Vec<InstanceInfo>>,
+    #[serde(skip, default = "linked::index")]
     index: Arc<HashMap<u32, usize>>,
+    #[serde(skip, default = "linked::splines")]
     splines: Arc<HashMap<u32, Spline>>,
     active: Vec<bool>,
     /// Where activation meets each instance (`world_activate`): the cell of
     /// the octree node it is taken with, grown by 0.2 of its side, by id
     /// (the caller's, from the octree's keys); without one, its bounds.
+    #[serde(skip, default = "linked::reach")]
     pub reach: Arc<HashMap<u32, (Vec3, Vec3)>>,
     /// The activation pass's last positions and tick (`world_activate`).
     last_query: Option<(Vec<Vec3>, u64)>,
     tick: u64,
     current: Option<u32>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub anims: HashMap<u32, AnimObject>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub splines_moving: HashMap<u32, MultiSpline>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub uv_scrolls: HashMap<u32, UvScroll>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub spline_movers: HashMap<u32, SplineMover>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub mesh_anims: HashMap<u32, MeshAnim>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub debounces: HashMap<u32, Debounce>,
     /// Each instance's RailModifiers: the splines (this location's ids)
     /// made rails that move with its object, and the model object each
     /// follows (parameter 2; −1 the root).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub rail_mods: HashMap<u32, Vec<(u32, i32)>>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub teeters: HashMap<u32, Teeter>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub magnets: HashMap<u32, Magnet>,
     /// The flags' shared grids (at most 15, `0x34C010`): each one's state,
     /// the model its grid comes from (its first flag's), and the instances
@@ -1208,14 +1295,17 @@ pub struct Runtime {
     /// The knocked crash bags' bodies (RollerModifiers, native 15), by
     /// instance. They're ticked with the world's collision
     /// (`ssx3_race::scripted`).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub rollers: HashMap<u32, crate::roller::Roller>,
     /// The slides (natives 93, 94, 96) and the instances following their
     /// pieces (native 95), each with its matrix now (the instance's own
     /// until its piece moves it).
     pub slides: crate::slide::Slides,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub slide_followers: HashMap<u32, Mat4>,
     /// Instances a Debounce holds where its moved object left them (a
     /// Position modifier, `debounce_wrap` `0x3559D8`), by their matrix.
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub holds: HashMap<u32, Mat4>,
     /// Instances whose object was destroyed without its flags put back:
     /// a Debounce that had cleared the drawing (its parameter 3 = 0) at its
@@ -1223,6 +1313,7 @@ pub struct Runtime {
     /// ended with parameter 1 = 2 (`meshanim_end` `0x3521D0`, its flags
     /// 2 and 0x60 cleared: `true`, its collision off too). Undrawn until
     /// another object's end restores the entry's flags.
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub stripped: HashMap<u32, bool>,
     /// The DynamicParticleModifiers' emitters, by instance (native 26).
     pub dynamic_emitters: Vec<(u32, crate::particle::DynamicEmitter)>,
@@ -1230,11 +1321,13 @@ pub struct Runtime {
     pub emitters: Vec<(u32, crate::particle::Emitter)>,
     /// ParentModifiers (native 18): each follower's parent, the parent's
     /// model object it rides and an offset in that object's frame.
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub followers: HashMap<u32, (u32, usize, Vec3)>,
     /// The Boosts, by instance (native 7).
     pub boosts: Vec<(u32, Boost)>,
     /// The location's splines whose rails a script turned off (native 35;
     /// the game's list `0x4A39D8`, 128 places).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     pub splines_off: std::collections::HashSet<u32>,
     /// The crowds' flipbook and camera flashes (native 88).
     pub crowds: crate::crowd::Crowds,
@@ -1264,6 +1357,7 @@ pub struct Runtime {
     /// Instances an Object with parameter 1 made collide by their own box
     /// (flag 0x20, [`Runtime::collide_on`]), whatever their entries say;
     /// cleared with the object.
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     pub collide_on: HashSet<u32>,
     /// By rider: whether `script_event_touch` (`0x309D88`) turns a person's
     /// rider's touches away (`Rider+0x480` set, out of time or given up,
@@ -1274,14 +1368,18 @@ pub struct Runtime {
     /// The sounds asked for (natives 30, 31, 73), for a player to take.
     pub sounds: Vec<ScriptSound>,
     /// The animated models of the location's instances, to pose them.
+    #[serde(skip, default = "linked::anim_models")]
     pub anim_models: HashMap<ObjectId, std::sync::Arc<AnimModel>>,
     /// Ticks until an Object's or AnimObject's instance takes a touch again
     /// (the wrappers' handler, `0x355238`: half a second, `+0x20`).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     cooldowns: HashMap<u32, i32>,
     /// Each instance's world object.
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub objects: HashMap<u32, ObjectKind>,
     /// Each object's creation serial: its place in group 1's list, which
     /// ticks newest first ([`Runtime::ticking`]).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     serials: HashMap<u32, u64>,
     /// The last serial given (the object manager's counter, one for the
     /// world: lent across the locations as [`Runtime::rand`] is).
@@ -1291,6 +1389,7 @@ pub struct Runtime {
     /// ([`Runtime::take_events`]).
     pub events: Vec<ScriptEvent>,
     /// Calls to natives not ported yet, by index.
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub unported: HashMap<u8, usize>,
     /// The game mode bytes the mode tests read (`0x535610`–`0x535612`):
     /// 0, 1, 0 in a race (the race snapshots).
@@ -1319,6 +1418,7 @@ pub struct Runtime {
     /// script manager holds every loaded location: a script's call on a
     /// mission of another location runs it there and then,
     /// [`Runtime::call_peer`]).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub peers: HashMap<u8, Runtime>,
 }
 
@@ -2336,6 +2436,18 @@ impl Runtime {
     /// scripts go on writing.
     pub fn copy_tables(&mut self) {
         self.env = self.env.saved_table();
+    }
+
+    /// What the runtime shares with its loaded location ([`Statics`]).
+    pub fn statics(&self) -> Statics {
+        Statics {
+            scripts: self.scripts.clone(),
+            instances: self.instances.clone(),
+            index: self.index.clone(),
+            splines: self.splines.clone(),
+            reach: self.reach.clone(),
+            anim_models: self.anim_models.clone(),
+        }
     }
 
     /// An instance of this location by its id word (−1 or another

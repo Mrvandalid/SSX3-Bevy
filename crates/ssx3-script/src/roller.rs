@@ -25,7 +25,7 @@ const RESTITUTION: f32 = 0.1;
 const FRICTION: f32 = 0.4;
 const BOUNCE_SPEED: f32 = 277.777_77;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Roller {
     /// The centre of mass in the world (`+0x30`) and the turn (`+0x40`).
     pub x: Vec3,

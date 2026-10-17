@@ -145,10 +145,12 @@ struct Gone {
     since: u64,
 }
 
-/// The host's word to take our rider back in a race under way
-/// ([`Message::Retake`]), for the game to take.
+/// The race's server's word to take our rider back in a race under way
+/// ([`Message::Retake`]), for the game to take: `from` the server (whom
+/// we ask for the state and tell we have caught up).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Retake {
+    pub from: PeerKey,
     pub round: u32,
     pub event: u8,
     pub slot: usize,
@@ -156,9 +158,11 @@ pub struct Retake {
     pub seats: Vec<SeatInfo>,
 }
 
-/// The host's word that a race's session begins again ([`Message::Handover`]).
+/// The race's server's word that a race's session begins again
+/// ([`Message::Handover`]): `from` the server, whom we answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handover {
+    pub from: PeerKey,
     pub round: u32,
     pub at: u32,
     pub generation: u8,
@@ -340,14 +344,22 @@ pub struct Lobby {
     /// Players back under a new peer id (the old, the new), for the game to
     /// take (`std::mem::take`).
     pub rejoins: Vec<(PeerKey, PeerKey)>,
-    /// For the game to take: the host's word to take our rider back, the
-    /// pads of the race we follow (round, first tick, data), the players
-    /// caught up with a race we send the pads of (who, round, tick), and
-    /// the races' sessions begun again.
+    /// For the game to take: the server's word to take our rider back, the
+    /// pads of the race we follow (round, first tick, data), the asks for
+    /// a race's state we serve (who, round, whether the state or the pads
+    /// from tick 0), the parts of the state of the race we follow (round,
+    /// tick, total, offset, data), the players caught up with a race we
+    /// serve (who, round, tick), the races' sessions begun again (proposed),
+    /// the answers to those we proposed (who, round, generation, yes) and
+    /// the server's word on them (round, generation, go).
     pub retake: Option<Retake>,
     pub pads: Vec<(u32, u32, Vec<u8>)>,
+    pub state_asks: Vec<(PeerKey, u32, bool)>,
+    pub state_chunks: Vec<(u32, u32, u32, u32, Vec<u8>)>,
     pub caught_up: Vec<(PeerKey, u32, u32)>,
     pub handovers: Vec<Handover>,
+    pub handover_acks: Vec<(PeerKey, u32, u8, bool)>,
+    pub handover_gos: Vec<(u32, u8, bool)>,
 }
 
 impl Lobby {
@@ -547,7 +559,9 @@ impl Lobby {
                     self.begin_round(event, round, now, now, race, circuit, true);
                 }
             }
-            Message::Retake { round, event, slot, mut spec, seats } if from_host => {
+            // A race's server is any player riding it (`docs/online.md`,
+            // *Taking a rider back*), not only the host.
+            Message::Retake { round, event, slot, mut spec, seats } => {
                 let (slot, me) = (usize::from(slot), self.key.unwrap_or(0));
                 if slot < spec.seats.len() {
                     spec.seats[slot] = me;
@@ -562,16 +576,22 @@ impl Lobby {
                         r.entrants = spec.seats.iter().copied().filter(|&k| k != me).collect();
                     }
                     self.notice(now, "taking our rider back: following the race".into());
-                    self.retake = Some(Retake { round, event, slot, spec, seats });
+                    self.retake = Some(Retake { from: key, round, event, slot, spec, seats });
                 }
             }
-            Message::Pads { round, from, data } if from_host => self.pads.push((round, from, data)),
+            Message::Pads { round, from, data } => self.pads.push((round, from, data)),
+            Message::StateAsk { round, state } => self.state_asks.push((key, round, state)),
+            Message::StateChunk { round, tick, total, offset, data } => self.state_chunks.push((round, tick, total, offset, data)),
             Message::CaughtUp { round, tick } => self.caught_up.push((key, round, tick)),
-            Message::Handover { round, at, generation, slots } if from_host => {
-                if self.round.as_ref().is_some_and(|r| r.number == round) {
+            Message::Handover { round, at, generation, slots } => self.handovers.push(Handover { from: key, round, at, generation, slots }),
+            Message::HandoverAck { round, generation, ok } => self.handover_acks.push((key, round, generation, ok)),
+            // The handover holds: the round's seats with it, on every
+            // machine (a host watching the race counts the player back).
+            Message::HandoverGo { round, generation, go, slots } => {
+                if go && self.round.as_ref().is_some_and(|r| r.number == round) {
                     self.reseat(&slots);
                 }
-                self.handovers.push(Handover { round, at, generation, slots });
+                self.handover_gos.push((round, generation, go));
             }
             Message::Pick { event, circuit } if from_host => {
                 self.pick = event.filter(|&e| round_event(e));
@@ -1612,9 +1632,49 @@ mod tests {
         assert_eq!(room.at(11).handovers.len(), 1);
         room.deliver(11, vec![Out::to(5, Message::CaughtUp { round: 1, tick: 880 })]);
         assert_eq!(room.at(5).caught_up, vec![(11, 1, 880)]);
+        // Its answer to the handover, then the server's word: the seats
+        // change with the word (`HandoverGo`), on every machine.
+        room.deliver(11, vec![Out::to(5, Message::HandoverAck { round: 1, generation: 1, ok: true })]);
+        assert_eq!(room.at(5).handover_acks, vec![(11, 1, 1, true)]);
         room.at(5).reseat(&[(0, 5), (1, 11)]);
         let r = room.at(5).round.clone().unwrap();
         assert_eq!((r.race.unwrap().seats, r.entrants), (vec![5, 11], vec![11]));
+    }
+
+    /// A race's server needn't be the host: a player riding it tells the
+    /// one back to take its rider back, serves its state, and its word
+    /// that the handover holds reseats the round on the host's machine
+    /// too (the host watching).
+    #[test]
+    fn a_race_served_by_a_player_who_isnt_the_host() {
+        let mut room = Room::new(&[("Ann", true, 5), ("Cid", false, 7), ("Bob", false, 9)]);
+        room.tick(500.0);
+        let out = room.at(5).pick(Some(0)).unwrap();
+        room.deliver(5, out);
+        for k in [7, 9] {
+            let now = room.now;
+            let out = room.at(k).set_ready(true, now);
+            room.deliver(k, out);
+        }
+        let now = room.now;
+        let out = room.at(5).start_race(now, [1; 6], 2, 8).unwrap();
+        room.deliver(5, out);
+        let spec = room.at(5).round.clone().unwrap().race.unwrap();
+        let bob = room.drop_player(9);
+        room.join(Lobby::new(bob.me.hello.clone()), 11);
+        room.tick(200.0);
+        let slot = spec.seats.iter().position(|&k| k == 9).unwrap() as u8;
+        room.deliver(7, vec![Out::to(11, Message::Retake { round: 1, event: 0, slot, spec: spec.clone(), seats: vec![SeatInfo::default(); 3] })]);
+        assert_eq!(room.at(11).retake.as_ref().map(|t| (t.from, t.slot)), Some((7, usize::from(slot))));
+        room.deliver(11, vec![Out::to(7, Message::StateAsk { round: 1, state: true })]);
+        assert_eq!(room.at(7).state_asks, vec![(11, 1, true)]);
+        room.deliver(7, vec![Out::to(11, Message::StateChunk { round: 1, tick: 600, total: 3, offset: 0, data: vec![1, 2, 3] })]);
+        assert_eq!(room.at(11).state_chunks.len(), 1);
+        let mut seats: Vec<(u8, PeerKey)> = spec.seats.iter().enumerate().map(|(k, &p)| (k as u8, if p == 9 { 11 } else { p })).collect();
+        seats.sort_unstable();
+        room.deliver(7, vec![Out::all(Message::HandoverGo { round: 1, generation: 1, go: true, slots: seats })]);
+        let r = room.at(5).round.clone().unwrap();
+        assert!(r.race.unwrap().seats.contains(&11) && r.entrants.contains(&11) && !r.entrants.contains(&9));
     }
 
     /// Our own connection lost (every peer at once): nobody taken over;

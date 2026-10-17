@@ -7,7 +7,7 @@ use super::*;
 /// The board flying off on its own (`Rider+0x150` set): its transform
 /// (`+0x130`, `+0x140`: the board bone's place and rotation) and the
 /// tumble object's velocity and spin (`+0x10`, `+0x20`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LostBoard {
     pub pos: Vec3,
     pub rot: Quat,

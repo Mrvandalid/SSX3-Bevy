@@ -10,7 +10,7 @@
 use super::*;
 
 /// The mod's options as the board takes them, in ticks of 1/60 s.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CoyoteTime {
     /// A release this many ticks after the leave at most still kicks.
     pub window: i32,
@@ -30,7 +30,7 @@ impl CoyoteTime {
 
 /// What the board left the ground with: the frame and velocity the
 /// on-time ollie would have kicked from.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CoyoteLeave {
     pub tick: i32,
     pub vel: Vec3,
@@ -42,7 +42,7 @@ pub struct CoyoteLeave {
 }
 
 /// The mod's state on a board.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CoyoteState {
     /// The last leave of the ground still crouching, while in the air.
     pub leave: Option<CoyoteLeave>,

@@ -42,7 +42,7 @@ const LAYER: i32 = 31;
 
 /// The loading text's object: `+0x04` the bits of who wants it, `+0x08`
 /// the pulse.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadText {
     pub wanted: u32,
     pub pulse: f32,

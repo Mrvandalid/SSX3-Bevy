@@ -37,7 +37,7 @@ pub mod event_type {
 /// A record of the trick events' table (`0x440738`, 30 of 16 bytes): the
 /// event, the heat (1–3), the five AI riders' scores ÷ 100 (the best
 /// first) and the run's time limit in seconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeatRecord {
     pub event: i16,
     pub heat: i16,
@@ -147,7 +147,7 @@ impl MaxOr for f32 {
 }
 
 /// What the set-up reads of the player and the event.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Seat {
     /// The player's character (`newplayer_character` of the first used
     /// slot) and its override (`0x147410`).
@@ -160,7 +160,7 @@ pub struct Seat {
 }
 
 /// Handler 0 and the `GameModeMan` fields it keeps (gp−0x4A0).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TrickEvent {
     /// The set-up's mode (0 World Circuit, 1 Quick Play, 2 Multiplayer),
     /// event type, kind and event.
@@ -605,7 +605,7 @@ pub const DNF_TICKS: i32 = 360_000;
 
 /// What a race's heat did to the player's race difficulty
 /// (`newplayer_difficulty_up`/`_down` with 1, `+0x280`; World Circuit only).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Drift {
     Up,
     Down,
@@ -616,7 +616,7 @@ pub enum Drift {
 /// the `GameModeMan` fields it keeps. Quick Play runs the final alone; World
 /// Circuit runs a qualifier, a semi-final and the final, each of six riders,
 /// the first three of a heat going through.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RaceEvent {
     /// The set-up's mode (`0x535611`: 0 World Circuit).
     pub mode: u8,
@@ -1030,7 +1030,7 @@ pub fn event_medal(place: usize, event_type: u8, result: i32, platinum: Option<i
 /// the time limit in seconds (`newrace_challenge_limit` `0x145600`; 0 for
 /// the time challenges, whose limit is their target), `+0x08` four splits
 /// (`0x145668`), `+0x12` the prize ÷ 100 (`0x145630`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChallengeRecord {
     pub event_type: u16,
     pub tier: u16,
@@ -1096,7 +1096,7 @@ pub fn challenge_record(table: &[ChallengeRecord], event_type: u8, tier: usize) 
 /// `gmhandler_rival_points_setup` `0x23BA70`, `race_result_score`
 /// `0x23BC90`). The player rides alone in the first two, against the
 /// location's rival in the third.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChallengeEvent {
     pub handler: u8,
     pub event_type: u8,

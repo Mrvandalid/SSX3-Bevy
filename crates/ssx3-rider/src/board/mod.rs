@@ -58,7 +58,7 @@ pub const DT: f32 = 1.0 / 60.0;
 
 /// How the rider moves (its physics mode, `rider_physics_mode`), as the
 /// camera reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     #[default]
     Ground,
@@ -69,7 +69,7 @@ pub enum Mode {
     Arc,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tuning {
     /// Gravity in the air while rising and while falling (cm/s²): the game's
     /// 850 and 1,900 are [`FlightStep::GAME`]'s; another (a mod's) scales the
@@ -111,7 +111,7 @@ pub struct Tuning {
 /// A step of the flight (`air_substep`) at [`Tuning::logic_rate`]: the
 /// game's constants at 60, each per-step factor rescaled to the step
 /// otherwise (a factor k a 60th → k^(60/rate), an amount a 60th × 60/rate).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlightStep {
     /// Its length (s) and steps a second (its reciprocal as the EE has it).
     pub step: f32,
@@ -226,7 +226,7 @@ fn fall_angle(x: f32, y: f32) -> f32 {
 }
 
 /// One step's controls. `steer` and `tuck`/`brake` are analogue.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Input {
     /// −1 (left) to 1 (right). The stick: it doesn't spin in the air (spins
     /// come from the D-pad, `crate::trick`).
@@ -286,7 +286,7 @@ impl Input {
 /// `rider_land_tricks` (`0x10E910`: a clean touchdown, a landing on an
 /// object, a rail caught from the air) and by the tumble's touchdowns
 /// (`tumble_air_post` `0x1379D4`, `phys_tumble_ground` `0x138454`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PuffAsk {
     pub strength: f32,
     pub place: Vec3,
@@ -295,7 +295,7 @@ pub struct PuffAsk {
 
 /// A hit `rider_hit_wall` judges: the speed into it, its normal, its point
 /// and its height on the rider ([`Events::wall`] and the rest).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WallHit {
     pub into: f32,
     pub normal: Vec3,
@@ -311,7 +311,7 @@ impl WallHit {
 }
 
 /// What happened during a step.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Events {
     pub jumped: bool,
     /// Left the ground without jumping (off a lip or crest).
@@ -428,7 +428,7 @@ impl Events {
 /// speed block, the ground, each physics mode's and state's own object, what
 /// the pose left, the contacts, what the AI hands over, the state machine's
 /// hand-overs and what a tick asks of the world.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Board {
     /// The point under the board's centre, on the ground while grounded
     /// (`Rider+0x1D0`, the root `+0x110`).

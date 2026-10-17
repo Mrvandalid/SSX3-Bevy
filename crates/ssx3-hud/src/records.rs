@@ -14,7 +14,7 @@
 
 /// A record (20 bytes): `+0x00` the value (whole seconds in races and the
 /// time challenges, else points), `+0x04` the character, `+0x08` the name.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub value: i32,
     pub character: u32,
@@ -49,7 +49,7 @@ fn parse_rows(d: &[u8]) -> Vec<[Entry; 5]> {
 pub const TICK_SECONDS: f32 = 0.016666668;
 
 /// What `score_submit` is told of a run and reads round it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Run<'a> {
     /// The rider's profile (`rider_profile`, `0x14A0E0`): 0 or 1 a human
     /// player's (its slot's flag bit 0), 2 a rider without one (the AI).
@@ -79,7 +79,7 @@ pub struct Run<'a> {
 }
 
 /// The records and what the last runs made of them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Records {
     /// `0x535618`: 26 rows of five, the best first. Rows 0–5 the peak
     /// challenges (types 6–11), 6–11 the back country's rival challenges,

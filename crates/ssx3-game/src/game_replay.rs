@@ -35,7 +35,7 @@ use crate::mode::RaceApp;
 pub(crate) type Word = ssx3_rider::pad_word::Words;
 
 /// The game as a frame holds it.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
     race: ssx3_race::race::Race,
     world: ssx3_rider::collide::Dynamics,

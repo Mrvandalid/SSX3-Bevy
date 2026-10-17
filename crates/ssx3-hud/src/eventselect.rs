@@ -82,16 +82,19 @@ pub fn event_name(event: u8) -> &'static str {
 /// challenges and the stations), `+0x10` named by its event, `+0x14` a
 /// name of its own, `+0x32` its help's string key, `+0x55` the path drawn
 /// for it on the peak's picture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub event: u8,
     pub kind: u8,
     pub event_type: u8,
     pub hidden: bool,
     pub named: bool,
-    pub name: &'static str,
-    pub help: &'static str,
-    pub path: &'static str,
+    #[serde(deserialize_with = "ssx3_formats::wire::static_str")]
+    pub name: ssx3_formats::wire::Name,
+    #[serde(deserialize_with = "ssx3_formats::wire::static_str")]
+    pub help: ssx3_formats::wire::Name,
+    #[serde(deserialize_with = "ssx3_formats::wire::static_str")]
+    pub path: ssx3_formats::wire::Name,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -214,7 +217,7 @@ const MENUS: [&str; 14] = [
 const MODE_NAMES: [&str; 3] = ["Race", "Freestyle", "Freeride"];
 
 /// The map's globals (gp−0xB5C…gp−0xB4C), kept across states.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Globals {
     /// gp−0xB5C: the map's mode (0 the front end; 1–4 the pause menu's
     /// transport).
@@ -233,7 +236,7 @@ pub struct Globals {
 
 /// What the career says the map may offer (the character save: the
 /// career in memory's, a new career's without a profile).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Career {
     /// Peaks 2 and 3 shut (`player_peak_locked`, `0x146008`: the record's
     /// `+0x278` bits 12 and 13, which a new career sets).
@@ -333,7 +336,7 @@ impl Career {
 }
 
 /// The event written into NewRace (`0x2018F0`'s choice on the events).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Chosen {
     pub event: u8,
     pub kind: u8,
@@ -341,7 +344,7 @@ pub struct Chosen {
 }
 
 /// The map object (`+0x48` of the state, 0x2F4 bytes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Map {
     /// `+0x00`: the info page shown rather than the map (Square, modes
     /// 2 and up).

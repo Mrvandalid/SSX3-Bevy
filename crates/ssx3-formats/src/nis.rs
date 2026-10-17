@@ -14,7 +14,7 @@ use crate::{Result, bad};
 const FORMAT: &str = "nis";
 
 /// A script in `scmaster.dat` (12 bytes each after the u32 count).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MasterEntry {
     /// A counter the choice prefers the lowest of (0 on the disc; what
     /// would raise it isn't found).
@@ -48,7 +48,7 @@ pub fn master_names(entries: &[MasterEntry], dbg: &[u8]) -> Vec<String> {
 
 /// A script a situation may play: its index in `scmaster.dat` and, per
 /// role, the characters it is made for (bit k character k; 0 any).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Candidate {
     pub script: u32,
     pub cast: [u16; 21],
@@ -56,7 +56,7 @@ pub struct Candidate {
 
 /// An event's choice table (`scfilter<event>.dat`, parsed by
 /// `scriptengine_filter_loaded` `0x27B3D8`): per situation its candidates.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Filter {
     pub situations: Vec<Vec<Candidate>>,
 }
@@ -89,7 +89,7 @@ pub fn parse_filter(data: &[u8]) -> Result<Filter> {
 /// header's `+0x08` and `+0x10`): the wipe's kind (0 none, 1 a plain colour,
 /// 2–6 wipes, 7 another sort, 8 none) and colour (0 black, 1 white), and its
 /// fade in, hold and fade out in frames.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Transition {
     pub kind: u8,
     pub colour: u8,
@@ -106,7 +106,7 @@ impl Transition {
 }
 
 /// The script header's extension (`+0x0C`, 0x20 bytes; `0x274960`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Header {
     /// `+0x00`: 0 when the script's places and handlers are the race
     /// event's location's, else the engine's own (`0x27BD98`'s byte).
@@ -119,7 +119,7 @@ pub struct Header {
 
 /// A curve's key: from `time` (frames) the value is the cubic
 /// ((a t + b) t + c) t + d in the frames since (`0x272298`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CurveKey {
     pub time: u16,
     pub coeffs: [f32; 4],
@@ -136,7 +136,7 @@ impl CurveKey {
 /// A clip's key (kind 1, cached in 0x24 bytes, `0x273588`): live from
 /// `start` to `end`, its `value` (an anim clip, a sound), a time that starts
 /// at `time` and runs at `rate` a frame, and a word.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClipKey {
     pub slot: u16,
     pub start: u16,
@@ -150,7 +150,7 @@ pub struct ClipKey {
 
 /// An interval's key (kind 2, cached in 0x1C bytes, `0x272DE8`): live from
 /// `start` to `end`, its `value` and a `length` (frames).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct IntervalKey {
     pub slot: u16,
     pub start: u16,
@@ -161,7 +161,7 @@ pub struct IntervalKey {
 }
 
 /// An event's key (kind 3, cached in 8 bytes, `0x273140`): fired at `time`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EventKey {
     pub time: u16,
     pub value: u32,
@@ -169,7 +169,7 @@ pub struct EventKey {
 }
 
 /// A track (`u16` kind, `u16` size, then its data; `0x2737D0`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Track {
     /// Kind 0 (`0x2722E0`, vtable `0x481380`): a float curve.
     Curve(Vec<CurveKey>),
@@ -183,7 +183,7 @@ pub enum Track {
 
 /// An object: its header (`u16` header size, `u8` track count, `u8` type,
 /// `u32` length in frames, then the type's own bytes) and tracks.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Object {
     /// 0 manual camera, 1 target camera, 2 subject camera, 3 algorithmic
     /// camera, 4 the director, 5 a rider, 7 the cue list.
@@ -199,7 +199,7 @@ pub struct Object {
 /// hash and the file's size, then the [`Header`] when the header is longer
 /// than 12 bytes; then the objects, each a record (u32 its size, u32 1, u32
 /// the offset of its header within it).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Script {
     pub hash: u32,
     pub header: Option<Header>,
@@ -331,7 +331,7 @@ fn track(kind: u16, d: &[u8]) -> Result<Track> {
 /// the near and far planes it asks for, a place and turn (degrees) in its
 /// reference's frame, the reference (`0x279E00`'s kind) and its number,
 /// which the director's keys name it by.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraExt {
     pub near: f32,
     pub far: f32,
@@ -357,7 +357,7 @@ impl CameraExt {
 }
 
 /// A rider's own bytes (type 5, 0x20; `actor_ext` `0x27C680`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorExt {
     /// Its role in the cast plus 1 (0 any rider; `0x280288`).
     pub role: u8,

@@ -22,7 +22,7 @@ pub fn mat_vec(rows: &[Vec4; 4], v: Vec4) -> Vec4 {
 /// A model object's frame as `instance_query` makes it: its world rows W,
 /// their inverse (the rotation's transpose, the place taken back through
 /// it) and the instance's scale (`+0x84`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub w: [Vec4; 4],
     pub inv: [Vec4; 4],
@@ -74,7 +74,7 @@ impl Frame {
 /// An instance part's collision mesh as the game holds it: its vertices
 /// and stored normals in the object's space, its triangles in the file's
 /// order, and its frame.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LocalMesh {
     pub frame: Frame,
     pub verts: Vec<Vec3>,

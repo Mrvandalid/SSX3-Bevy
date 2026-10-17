@@ -34,7 +34,7 @@ use crate::trick_name::{Descriptor, Jump};
 /// split (message 0x2A, `trick_split_time` `0x1195A8`), or the score
 /// against it (0x2B, `trick_split_points` `0x1195D8`), each for 5 s on
 /// the first rider's trick object ([`Tricks::split`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Split {
     /// Whole seconds over the split (negative: under it).
     Time(i32),
@@ -42,7 +42,7 @@ pub enum Split {
     Points(i32),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrickTuning {
     /// Meter boost uses per second.
     pub boost_drain: f32,
@@ -122,7 +122,7 @@ fn landed_backwards(board: &Board) -> bool {
 const GRAB_TRICKS: [usize; 15] = [4, 5, 6, 3, 7, 12, 9, 11, 17, 8, 16, 13, 10, 15, 14];
 
 /// An Uber: its trick id, its anim and its layer-1 overlay (clip, frames).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Uber {
     trick: usize,
     clip: GrabClip,
@@ -197,7 +197,7 @@ fn overlays(grab: usize) -> Option<(usize, usize)> {
 /// markers (frames; `anim_start_clip` reads them from the clip's record,
 /// and passing one sets its bit): the hands reach the board, the pose to
 /// hold, safe to land again, done.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GrabClip {
     pub clip: usize,
     frames: u16,
@@ -275,7 +275,7 @@ pub fn grab_rate(stats: &crate::stats::Stats) -> f32 {
 /// gp−0x72DC, all 0.33 s).
 pub const AIR_EXIT_STOP: f32 = 0.33;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GrabKind {
     Start,
     Tweak,
@@ -283,7 +283,7 @@ pub enum GrabKind {
 }
 
 /// A grab anim playing on the rider's top layer (categories 0x12–0x14).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GrabAnim {
     pub grab: usize,
     pub kind: GrabKind,
@@ -345,7 +345,7 @@ impl GrabAnim {
 /// the trick object, `docs/code/ui.md`, *The trick messages*), or one taken
 /// off (`0x1179E0`), or a call to the sound object. Posted in a step;
 /// whoever draws the HUD or plays the sounds drains them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Post {
     /// An id with its duration (s) and its two values (the slot's `+0x14`
     /// and `+0x0C`).
@@ -364,7 +364,7 @@ pub enum Post {
 
 /// The trick object's calls to the sound object (each plays for a local
 /// human rider only: `docs/code/sound.md`, *More one-shots*).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TrickSound {
     /// `sound_trick_sequence_end` (`0x29B158`, from `trick_sequence_end`
     /// for a scored jump that landed Ubers): the jump's Ubers (`trick+0x54`)
@@ -437,10 +437,11 @@ pub mod msg {
 /// modifier message (0xE), as the air state's step left it: whether the
 /// rotation has turned (`air_rotation_dir`), whether the D-pad is held
 /// (`air_dpad_dir`), and the modifier they make ([`modifier`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirHud {
     pub turning: bool,
     pub dpad: bool,
+    #[serde(deserialize_with = "ssx3_formats::wire::opt_static_str_u32")]
     pub modifier: Option<(&'static str, u32)>,
 }
 
@@ -500,7 +501,7 @@ pub const R1: u8 = 4;
 pub const R2: u8 = 8;
 
 /// The trick controls for a step.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrickInput {
     /// −1 to 1, the direction pad's left/right: spins (right is clockwise from
     /// above).
@@ -550,7 +551,7 @@ impl TrickInput {
 }
 
 /// How a landing went.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Landing {
     /// Points scored, and the trick's name.
     Clean(u32, String),
@@ -564,7 +565,7 @@ pub enum Landing {
 /// copies them for a human at the finish, and FELoad's `100QPStat` shows
 /// them, `feload_qpstat_object` `0x247478`). The fields the port keeps, by
 /// their offset in the block (the trick object's less 0xFC).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RunStats {
     /// `+0x0C`: handplants scored (`trick_stall_end`'s `+0x80`).
     pub handplants: u32,
@@ -622,7 +623,7 @@ pub struct RunStats {
     pub bonus_points: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Tricks {
     /// This tick's jump already entered the air state in the state step
     /// ([`Tricks::state_takeoff`]).
@@ -800,7 +801,7 @@ pub struct Tricks {
 /// milestone and their bonus, the rail spins' total (rad, `trick+0x34`),
 /// a rail spin's anim (0x31–0x36) and its time, and riding switch at the
 /// catch (`trick+0x00`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailPiece {
     pub kind: u8,
     pub dist: f32,
@@ -824,7 +825,7 @@ impl RailPiece {
 }
 
 /// A stall as the tricks keep it (`trick_stall_start`, `0x119BF0`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StallPiece {
     pub kind: u8,
     pub time: f32,
@@ -839,7 +840,7 @@ const STALL_MILESTONES: [(f32, u32); 11] = [(2.0, 2000), (3.0, 2000), (4.0, 2000
 /// A press as the tricks keep it: its end (`trick+0x28`), the time pressed
 /// (`trick+0x2C`) with its next milestone and their bonus, its pivots' spin,
 /// on a rail.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PressPiece {
     pub kind: u8,
     pub time: f32,
@@ -863,7 +864,7 @@ impl PressPiece {
 /// ending), its anim (0xD5 + 8 × which + …), seconds into it and its rate,
 /// the grind stance it started from (`trick+0x20`), and seconds held
 /// (`trick+0x6C`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UberGrind {
     pub which: usize,
     pub phase: u8,
@@ -890,7 +891,7 @@ pub struct UberGrind {
 /// catch's (word 6: anims 0xDB, 0xE3, 0xEB, 0xF3, their clips by the
 /// variant map and clip keys in RAM, `reference/ram/anim/ride.bin`), and
 /// the end with its marker 0's frame.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct UberGrindClips {
     pub start: [(usize, u16); 4],
     pub hold: (usize, u16),

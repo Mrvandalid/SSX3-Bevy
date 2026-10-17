@@ -12,7 +12,7 @@ use super::*;
 /// the rail balance `+0x22C`, the grind blend `+0x238`, the rail reach
 /// `+0x25C` and the ground alignment `+0x2BC`. (The bump absorption,
 /// `+0x2C8`, is the anims': [`crate::anim::Anim::body`].)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Smoothing {
     /// The rider's lean (`crate::lean`): the edge, the side grip and the turn follow it.
     pub lean: Lean,
@@ -43,7 +43,7 @@ pub struct Smoothing {
 /// `+0x2E4`, the boost pads' times `+0x2E8`, `+0x2EC`, the trick level
 /// `+0x2F4`, the boost `+0x2FC`, and the button code's words `+0x308`–
 /// `+0x314` with its object (`machine+0xD20`, [`crate::button_code`]).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Boosts {
     /// The ground speed cap (`Rider+0x2E4`, cm/s), moving toward its target.
     pub cap: f32,
@@ -86,7 +86,7 @@ pub struct Boosts {
 /// `+0x3B0`, its velocity `+0x3D0`, its object and section `+0x430`,
 /// `+0x434`, the surface `+0x438`, the point `+0x460`, the patch's (s, t)
 /// `+0xAAC`. The ground normal itself (`+0x370`) is [`Board::normal`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ground {
     /// The board's side in the ground's plane (`Rider+0x3B0`): the ground
     /// normal × the frame's forward made square to it, set by each ground
@@ -166,7 +166,7 @@ pub struct Ground {
 /// left), the rider's words its steps own (the raise `Rider+0x31C`, the
 /// height `+0x454`), and the port's hand-overs between the ground step and
 /// its post-step.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundMode {
     /// The probe found the ground higher than P[4] with `+0x308` 0: the
     /// ground step ends there, on the ground.
@@ -205,7 +205,7 @@ pub struct GroundMode {
 /// (mode 1, `air_enter`'s `+0x00`): the rotation the tricks draw and its
 /// share, the spin adjustment past 5° (`machine+0x258`), `Rider+0x330` as
 /// the air state sets it, and the port's hand-overs to the air's post-step.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirState {
     /// The rotation the tricks draw (spin, flip; set by `Tricks` each step):
     /// the board's axes in the air.
@@ -240,7 +240,7 @@ pub struct AirState {
 
 /// The landing predictor (the AirPredictor at `Rider+0x788`) and the
 /// landing it found, as the states and the air step read it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Landing {
     /// In the air, the air time at which the flight predicted at the takeoff
     /// comes down ([`Board::predict_landing`]).
@@ -257,7 +257,7 @@ pub struct Landing {
 /// a rail (`Rider+0x370`), the stuck root and its time (the machine's
 /// `+0x30`, `+0x40`), the grind state's wait off the rail (`0x132770`) and
 /// the grind stance kept off it (`Rider+0x328`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rails {
     /// This tick's physics was the rail step's (mode 4), with the rail
     /// step's direction (`machine+0xB0`): the post-step's instance contact
@@ -286,7 +286,7 @@ pub struct Rails {
 /// `machine+0x210`): `+0x00`/`+0x04` the lead, `+0x08` the attack flag,
 /// `+0x0C`/`+0x10` the grab capture; with whether the rider is in it and the
 /// steps until its own step.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fall {
     /// The fall's attack flag (`state_fall`'s `+0x08`): set on its entry,
     /// kept while either attack button stays held.
@@ -315,7 +315,7 @@ pub struct Fall {
 /// The tumble (physics mode 2, its object built by `tumble_new`,
 /// `0x136980`): its `+0x00` (in the air), and the port's hand-overs to its
 /// post-step.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TumbleMode {
     /// The tumble's ground post-step ran this tick: its stop under 50 cm/s
     /// waits for the contacts ([`Board::post_step`]).
@@ -333,7 +333,7 @@ pub struct TumbleMode {
 /// the tick: the frame's move still to come and what it reads. The crash
 /// state itself (state 8, its object at `machine+0x2C0`) is
 /// [`Board::crash`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CrashStart {
     /// A crash started whose frame move ([`Board::move_for_crash`]) is
     /// still to come, with the grind stance as the crash found it (the
@@ -352,7 +352,7 @@ pub struct CrashStart {
 /// the board times itself (the skate, the flourish, the turn round, the
 /// wobble, the catch, the landing) and the flags the tricks set on what
 /// plays.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Anims {
     /// Skating (the game's anim 0x16, clip 64 played once): the time into
     /// it. The riding state starts it below 833.3 cm/s with the tuck or the
@@ -424,7 +424,7 @@ pub struct Anims {
 /// `Rider+0xAA0`), the hips (`+0x89C`) and the board's bones
 /// (`+0x8A0`, `+0x8A4`), the drawn rider's matrix and place (`+0x160`–
 /// `+0x190`), the leg IK's weight (`+0x318`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Posed {
     /// The body's sphere centres (`RiderSphereTree`, [`crate::pose`]) as
     /// offsets from the root, from the last pose; without them the port's
@@ -491,7 +491,7 @@ pub struct Posed {
 /// (`+0x400`, `+0x410`), the instances its last instance contact hit
 /// (`+0x5B8`), its near set (`+0x860`) and patch caches (`+0x864`,
 /// `+0x868`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Contacts {
     /// The rider's box (`Rider+0x400`, `+0x410`), from its last post-step
     /// or placing (`rider_bounds`, [`crate::collide::rider_bounds`]).
@@ -526,7 +526,7 @@ pub struct Contacts {
 /// What the AI and the race line hand the rider, and the AI reads of it:
 /// the rider who last hit it (`Rider+0xF8`), near its path (`+0x4C8`,
 /// `+0x498`), the race line's direction (`+0x4CC`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiFacing {
     /// The rider who last hit this one (`Rider+0xF8`).
     pub hit_by: Option<usize>,
@@ -547,7 +547,7 @@ pub struct AiFacing {
 /// states' steps and the physics, within a tick and from one to the next.
 /// Mostly the port's own, where the game's order of calls lets a state
 /// return early or hand over; `Rider+0x360` among them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StateFlags {
     /// The press state's step (run before this one, `Tricks::press_input`)
     /// asks for the ollie out (`press_ollie`: `rider_ollie` with a full
@@ -623,7 +623,7 @@ pub struct StateFlags {
 
 /// What a tick asks of the world outside the rider, for the race to take:
 /// the world scripts' ollie events, the objects told, the spray's puffs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outbox {
     /// `rider_ollie`'s calls not yet taken (each posts the world scripts'
     /// ollie event, `wscript_post_ollie`; the race takes them in the step,

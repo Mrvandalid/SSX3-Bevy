@@ -14,7 +14,7 @@ use crate::ui::{Ctx, Screen, flag};
 use ssx3_formats::lui::name_hash;
 
 /// What an options screen changed, for the caller to apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Out {
     None,
     /// The options word changed (the caller applies its sound settings, as
@@ -37,7 +37,7 @@ pub enum Out {
 
 /// A slot's controller settings (NewPlayer: `0x1474E8`/`0x147528` the
 /// vibration, flag bit 1; `0x147618`/`0x147658` the layout, byte `+0x13`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
     pub vibration: bool,
     pub layout: u8,
@@ -314,7 +314,7 @@ const LAYOUT: [&str; 2] = ["3lb", "4lb"];
 
 /// The controller screen's state: `+0x48`, `+0x4C` each pad's test rumble
 /// ticks left, `+0x50` a bit for each running.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Control {
     pub rumble: [i32; 2],
     pub running: u8,

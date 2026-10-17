@@ -11,7 +11,7 @@ use std::f32::consts::{PI, TAU};
 /// race's index): the distance in the ground plane (`+0x08`, cm), the
 /// bearing to it (`+0x0C`, rad), whether this rider's aggression toward it
 /// is 2 or more (`+0x1C`), and the tick of the last taunt at it (`+0x20`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     pub used: bool,
     pub distance: f32,
@@ -88,7 +88,7 @@ pub fn pick(id: u16, style: u32, rand: &mut crate::rand::Rand) -> Option<usize> 
 /// checks the neck, head and clavicles, `Rider+0x8D0`; the taunts the spine
 /// and arms, `+0x8C0`). It plays on layer 1 as a reaction does
 /// ([`crate::anim::Reaction`]), at the rate 1.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Started {
     pub id: u16,
     pub clip: usize,
@@ -97,7 +97,7 @@ pub struct Started {
 
 /// The rider looking: its frame's forward (`+0x1B0`), its stance flag
 /// (`+0x320`) and its character's style bit.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Looker {
     pub heading: Vec3,
     pub stance: bool,
@@ -106,7 +106,7 @@ pub struct Looker {
 
 /// A rider's glances: the timer while anim layer 1 is empty (`+0x35C`),
 /// and whether the last step was the riding state's.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Glance {
     pub timer: f32,
     pub riding: bool,

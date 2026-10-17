@@ -24,7 +24,7 @@ const CELL: [f32; 4] = [0.6, 1.0, 1.0, 1.0];
 const FOCUSED: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 /// A reward of the kind (its 16-byte record in the rewards file).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Reward {
     /// `+0x00`: its name.
     pub name: String,
@@ -69,7 +69,7 @@ pub enum GalleryOut {
     Back,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Gallery {
     pub player: u8,
     pub character: u8,
@@ -535,7 +535,7 @@ const BITMAPS: [&str; 3] = ["Square bitmap", "Horizontal bitmap", "Vertical bitm
 /// 2026-10-11): an owned poster, card, art or toy (kinds 3, 4, 5, 7) shown
 /// over the gallery as a child (`fe_gallery_view`, `0x1D0440`; the videos,
 /// 6, go to the movie player).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Preview {
     /// `+0x68` the kind, `+0x60` the reward.
     pub kind: u32,

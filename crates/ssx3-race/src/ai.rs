@@ -17,7 +17,7 @@ use ssx3_rider::trick::{grab_buttons, grab_markers, GrabKind, TrickInput, Tricks
 
 /// Another rider as the AI sees it (`Rider+0x00` rows): where it is, how it
 /// moves, whether it's the player (`+0x874`), punching, or down.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rider {
     pub pos: Vec3,
     pub vel: Vec3,
@@ -216,7 +216,7 @@ impl Around<'_> {
 }
 
 /// The strategy besides the jump (`+0xF38`): cruise, chase, revenge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Strategy {
     Cruise,
     Chase,
@@ -267,7 +267,7 @@ const KMH: f32 = 27.77778;
 /// The AI's speed margin around its desired speed (cm/s; 5 km/h).
 const MARGIN: f32 = 138.8889;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Event {
     pub kind: u32,
     pub value: u32,
@@ -275,7 +275,7 @@ pub struct Event {
     pub end: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AiPath {
     pub line: Line,
     pub events: Vec<Event>,
@@ -366,12 +366,12 @@ impl AiPath {
 }
 
 /// The jump strategy (`+0xF38` 0, `0x1009E0`), riding at its event.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Jump {
     event: Event,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Brain {
     /// The AI path followed (`Rider+0xAB8`), the distance along it now and
     /// last step, the nearest point, how far off it the rider is, and the target.

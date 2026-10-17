@@ -32,7 +32,7 @@ const TICK_HZ: u32 = 100;
 const ASSUMED_PASSES: u32 = 94;
 
 /// A region's length as the library plays it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RegionLength {
     /// The SPU samples it plays before its last frame is reached (its
     /// frames less one over its step, rounded up); none for a looped
@@ -45,11 +45,11 @@ pub struct RegionLength {
 
 /// A sound's length: a region for each voice its play request starts
 /// (none: nothing started, the voice not found at once).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Length(pub Vec<RegionLength>);
 
 /// A region's voice as the library sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Region {
     len: RegionLength,
     /// Taken into the library's list (keyed on) at a pass.
@@ -65,7 +65,7 @@ struct Region {
 
 /// The clock and the voices it follows, by slot (a cinematic's cue list's
 /// four voices, [`crate::nis::Nis`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SoundClock {
     /// SPU samples since the clock began.
     spu: u64,

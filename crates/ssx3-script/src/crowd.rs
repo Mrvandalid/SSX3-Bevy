@@ -18,7 +18,7 @@ pub const FLASHES: usize = 40;
 
 /// A flash: at `centre + a·u + b·v` of its instance's region
 /// ([`region`]), alive `left` more ticks (3 at first).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Flash {
     pub instance: u32,
     pub u: f32,
@@ -27,7 +27,7 @@ pub struct Flash {
 }
 
 /// The crowd manager of a location's scripts.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Crowds {
     /// Meshes showing the flipbook (mode 0, `0x229810`): instance, model
     /// object, mesh. The game points the instance's material slot that mesh

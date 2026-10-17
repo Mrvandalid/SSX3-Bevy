@@ -13,7 +13,7 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec3};
 
 /// The crash state's phase (its `+0x00`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     /// 0: the crash anim plays out (`0x12CD20`).
     Crash,
@@ -28,7 +28,7 @@ pub enum Phase {
 }
 
 /// How a step of the crash state ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     /// Still down.
     Down,
@@ -42,7 +42,7 @@ pub enum Outcome {
 
 /// One of the crash's anims: its clip in `basic.afl`, frames, looping (update
 /// kind 2, else 1: once), category (the anim record's +0) and default blend.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CrashClip {
     pub clip: usize,
     pub frames: u16,
@@ -187,7 +187,7 @@ const RECOVER_PRESS: ([f32; 3], f32) = ([8.001_495, 17.002617, 34.002_766], 0.01
 
 /// What the crash state reads of the board each step: whether the tumble is
 /// off the ground, the rider's speed (cm/s), the ground's normal and surface.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Under {
     pub airborne: bool,
     pub speed: f32,
@@ -206,7 +206,7 @@ pub(crate) struct Under {
 }
 
 /// A crash under way (`Board::crash`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Crash {
     pub phase: Phase,
     /// The anim playing on the rider's top layer, and seconds into its clip.
@@ -573,7 +573,7 @@ impl Crash {
 /// The rider's axes as `air_touchdown` and the wall hit read them: side,
 /// forward and up. The wall hit (`rider_hit_wall`) reads the drawn rider's
 /// matrix (`Rider+0x160`–`+0x180`, the lean's tilt in it, [`Axes::model`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Axes {
     pub side: Vec3,
     pub forward: Vec3,
@@ -662,7 +662,7 @@ pub fn landing_anim(axes: &Axes, n: Vec3, speed: f32, rand: &mut Rand) -> u16 {
 }
 
 /// What a grab on the rider's top layer means to a wall hit in the air.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Grabbing {
     No,
     /// A grab's start or tweak (categories 0x12–0x13).
@@ -673,7 +673,7 @@ pub enum Grabbing {
 
 /// A hit on a wall: its normal, the speed into it (cm/s), and the contact's
 /// height above the rider's feet along its up (cm).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
     pub normal: Vec3,
     pub into: f32,

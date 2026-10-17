@@ -26,7 +26,7 @@ pub const TROPHY_TEXTURE: u16 = 0x111;
 pub type Paths = [[[(i8, u8); 5]; 4]; 3];
 
 /// What the rooms read of the executable and the rewards file.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Tables {
     /// `0x45A6F8`: each peak's four paths, five (type, event) pairs each, a
     /// negative type ending the list.
@@ -258,7 +258,7 @@ pub fn rewards_object(screen: &mut Screen, k: usize, t: &Tables, r: &Record) {
 const MARKERS: [(&str, usize); 6] = [("mrk_race_", 5), ("mrk_slopestyle_", 3), ("mrk_superpipe_", 3), ("mrk_bigair_", 3), ("mrk_racebackcountry_", 3), ("mrk_freestylebackcountry_", 3)];
 
 /// `cFEStateMountainRoom` (id 43, 0xC8 bytes, vtable `0x469498`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mountain {
     pub player: u8,
     pub character: u8,
@@ -424,7 +424,7 @@ const TROPHIES: [&str; 4] = ["trph_race", "trph_freestyle", "trph_explore", "trp
 const PATH_ITEMS: [&str; 4] = ["race", "freestyle", "explore", "earnings"];
 
 /// `cFEStatePeakRoom` (id 44, 0xE4 bytes, vtable `0x4693C8`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PeakRoom {
     pub player: u8,
     pub character: u8,
@@ -526,7 +526,7 @@ impl PeakRoom {
 const TROPHY_ROWS: [&str; 6] = ["trophy", "event_0", "event_1", "event_2", "event_3", "event_4"];
 
 /// `cFEStateTrophyRoom` (id 45, 0xA0 bytes, vtable `0x4692F8`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TrophyRoom {
     pub player: u8,
     pub character: u8,
@@ -663,7 +663,7 @@ const BIO_PICTURES: [&str; 10] = ["moby", "kaori", "aeriel", "mac", "zoe", "grom
 /// `cFEStateRiderBio` (id 15, vtable `0x46ADA0`; `fe_bio_new` `0x190890`):
 /// `+0x48` the slot's character, `+0x4C` the page (0 the DNA, 1 the
 /// favourites, 2 the questions, 3 the full bio).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Bio {
     pub player: u8,
     pub character: u8,
@@ -755,7 +755,7 @@ const PIC_FOCUSED: [f32; 2] = [130.0, 166.0];
 /// rewards file's order (type 8, owned by the record's id bit,
 /// `0x157F50`): `+0x78` the count, `+0x7C` the ids (the first 0), `+0xF4`
 /// the faces, `+0x16C` the names (the first the character's first name).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheatChar {
     pub player: u8,
     pub entries: Vec<(u8, String, String)>,

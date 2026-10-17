@@ -38,7 +38,7 @@ const COARSE: u8 = 0;
 /// A patch's triangles in the world's list: the first (its grid's 162 in
 /// order, by quads in rows, the far triangle of each first, less those
 /// the builder drops for want of area).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct PatchGrid {
     pub first_tri: u32,
     /// The location whose block holds the patch.
@@ -87,7 +87,7 @@ pub fn rider_bounds(root: Vec3, side: Vec3, forward: Vec3, up: Vec3) -> (Vec3, V
 /// `0x332880`): the patches whose boxes meet its box, and the instances
 /// (each place of one, [`super::Hit::copy`]) whose boxes do, as the octree
 /// held them then.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NearSet {
     /// The octree's removal count as it was gathered (`+0x04`): a set
     /// gathered before an object left the octree is stale.
@@ -102,7 +102,7 @@ pub struct NearSet {
 /// A spline's segment as the octree's third list holds it (an entry of
 /// kind 1, `world_spline_nearest`'s `spline_segment_nearest`): its spline
 /// (location, id) and its index in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SplineSegment {
     pub spline: (u8, u32),
     pub segment: u16,
@@ -142,10 +142,10 @@ impl NearSet {
 /// (`Rider+0x864`, `+0x868`: 0x10 bytes, the patch, its quad and triangle,
 /// and the query's kind), tried first when the same patch comes up again in
 /// a query of that kind. `rider_place` clears both.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PatchCache(Option<Cached>);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Cached {
     patch: u32,
     /// The quad (row × the grid's width + column) and its triangle (0 the

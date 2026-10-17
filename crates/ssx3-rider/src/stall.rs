@@ -14,7 +14,7 @@ use crate::collide::CollisionWorld;
 /// whether the spot is flagged: its spline's flag bit 0, a rail too (the
 /// hit's spline `+0x58`, its flags `+0x1C` & 1, which `phys_arc_setup` and
 /// `state_stall_setup` keep).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Target {
     pub point: Vec3,
     pub tangent: Vec3,
@@ -69,7 +69,7 @@ pub const ANIMS: [[StallAnim; 2]; 6] = [
 pub const HELD_POSE: [[(usize, u16); 2]; 2] = [[(391, 15), (390, 16)], [(385, 15), (384, 15)]];
 
 /// What a stall step tells the tricks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     None,
     /// Planted: 1 a Handplant (held), 2 a Handspring (`trick_stall_start`).
@@ -80,7 +80,7 @@ pub enum Event {
 
 /// A stall under way (state 0xB, `state_stall_input`, `0x132A30`, with the
 /// arc of physics mode 5, `0x138BA0`/`0x1391A8`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stall {
     /// `Rider+0x32C`: 1 reaching the spot, 2 planted and held, 3 a
     /// Handspring; 4–6 dropping off (4 and 5 by the way the rider leans,

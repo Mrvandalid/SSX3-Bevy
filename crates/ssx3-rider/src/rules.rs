@@ -6,7 +6,7 @@
 //! the game's ordinary one.
 
 /// The rules' words. Quick Play fills player 0's record only.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rules {
     /// Player 0's word (`0x5302B8`): bit 3 Start Event Full Boost, bit 4
     /// No Uber Tricks, bit 5 Leak Adrenaline (the bragging rights' other
@@ -62,7 +62,7 @@ pub mod gain {
 /// (`rider_apply_cheats` / `ai_apply_cheats`), over the constructor's
 /// values (`0x11B698`: drain mode 1, meter start 0, mask 0x1F, Uber flags
 /// 3, start delay 0).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RiderRules {
     /// `+0x304`.
     pub drain: u8,

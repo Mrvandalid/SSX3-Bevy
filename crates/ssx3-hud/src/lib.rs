@@ -85,7 +85,7 @@ impl Assets {
 
 /// The riders' manager's phase (`docs/code/race.md`): 4 Countdown, 5 Race,
 /// 6 EndRace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Countdown,
     Race,
@@ -93,7 +93,7 @@ pub enum Phase {
 }
 
 /// What the HUD reads of the race each tick.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Race {
     pub phase: Phase,
     /// Ticks to the start (the riders' manager's `+0x1C`).
@@ -136,7 +136,7 @@ pub struct Race {
 /// `+0x24` negative counting down), native 81's height (the rider's above
 /// the instance, cm: `wscript_height_request` `0x3098D0`), native 83's
 /// trick (its name, `0x116950` of the descriptor).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Challenge {
     pub id: u32,
     pub number: i32,
@@ -149,7 +149,7 @@ pub struct Challenge {
 }
 
 /// What the HUD reads of the view's rider.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Player {
     /// Its place, 0 first (`Rider+0xEC`).
     pub place: usize,
@@ -171,7 +171,7 @@ pub struct Player {
 
 /// A points event's numbers as the HUD reads them (`hud_update`,
 /// `hud_draw_finished`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Points {
     /// The view's rider's banked score (`trick+0x198`).
     pub score: i32,
@@ -190,7 +190,7 @@ pub struct Points {
 
 /// A row of the records board (`hud+0x3DC` + 24 each): the player's (its
 /// name drawn) or a record's, and the score as text.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BoardRow {
     pub player: bool,
     pub text: String,
@@ -294,7 +294,7 @@ const GOAL_STEP: f32 = 0.016666668;
 pub const LEVEL_COLOURS: [[f32; 4]; 4] = [[1.0, 1.0, 0.797643, 0.0], [1.0, 0.922267, 0.341797, 0.0], [1.0, 0.784764, 0.060547, 0.040625], [1.0, 0.8, 0.45, 1.0]];
 
 /// A view's state (`+0x48`, 0x8C bytes).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct View {
     /// `+0x44`, `+0x48`, `+0x4C`: the last place, its change flash (0 to 1,
     /// −1 none) and first place's pulse (0 to 2, −1 none).
@@ -332,7 +332,7 @@ impl Default for View {
 }
 
 /// The HUD's state.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Hud {
     /// `+0x3CC`.
     pub flags: u32,
@@ -414,7 +414,7 @@ pub struct Hud {
 /// The second player's view in split screen: its view state (the HUD's
 /// second 0x8C-byte view) and its rider's trick messages (its trick
 /// object's records).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SecondView {
     pub view: View,
     pub feed: Feed,

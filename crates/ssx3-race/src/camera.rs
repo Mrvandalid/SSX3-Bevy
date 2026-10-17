@@ -26,7 +26,7 @@ pub use ssx3_rider::board::Mode;
 /// stall's arc the spot's tangent (`machine+0x130`), the landing predicted
 /// (its air time, `+0x64`, `+0x9C`) and its angle (`0x15F7F0`), and the last
 /// ollie's kick (`+0x5A4`) and launch direction (`+0x3C0`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Target {
     pub hips: Vec3,
     pub root: Vec3,
@@ -134,7 +134,7 @@ const ALGO_FAR: f32 = 30_000.0;
 /// through the view's `cam_view_setup`, `0x15D770`): the field of view (the
 /// horizontal half-angle) and the near and far planes (cm), which also
 /// bound what the algorithms ask for.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Planes {
     pub fov: f32,
     pub near: f32,
@@ -162,7 +162,7 @@ pub const TWO_PLAYERS: Planes = Planes { far: 20_000.0, ..ONE_PLAYER };
 /// terrain patch (`Rider+0x430` not −1: `ground_probe`, `air_touchdown`
 /// and `tumble_probe` write −1 for anything else, and the rails leave it),
 /// the patch's location (the id's low byte), which so wins over the NIS's.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PainterLocation {
     /// gp+0x788 (0 at boot).
     pub location: u8,
@@ -185,7 +185,7 @@ impl PainterLocation {
 /// camera's own slot, then `0x2EE0E0` reads it): a `WorldPainterQuery`
 /// (`wp_query_at`, `0x2C04A0`) on a far plane (`wp_camera_new`, `0x2BC4C8`:
 /// 300 m, a first query to come).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FarQuery {
     /// How far the query has moved (cm, horizontally) since its value last
     /// matched a record; [`FIRST`] before its first query.
@@ -260,7 +260,7 @@ impl FarQuery {
 
 /// One chase algorithm's numbers (its method `+0x28`, e.g. `0x176E80` for
 /// DEFAULT_3), by the stage that takes them.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Params {
     /// The algorithm's id (0x3C, 0x3D, 0x3E).
     pub id: u32,
@@ -344,7 +344,7 @@ const FILTER: [f32; 3] = [0.011_394_524, 0.0, 0.001_278_508_5];
 /// Stage 1 (`0x1625D8`, each algorithm's frame set-up): the camera's
 /// velocity, from the last velocity worth keeping (`+0x1B0`) and the
 /// smoothed horizontal velocity (`+0x100`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Velocity {
     saved: Vec3,
     flat: Vec3,
@@ -379,7 +379,7 @@ impl Velocity {
 }
 
 /// A chase algorithm (DEFAULT_2/3/4): its state (its object, 0x390 bytes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Chase {
     pub params: Params,
     /// The camera (`+0x40`), the point it looks at (`+0x20`), the field of
@@ -437,7 +437,7 @@ pub struct Chase {
 /// slopes; solved by `0x31D378`, read by `0x31D9A8`): natural, or clamped.
 /// Each segment `j` is a + b u + c u² + d u³, u = x − x[j]; below the first
 /// point the first segment runs on, past the last the last.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 struct Spline {
     x: Vec<f32>,
     a: Vec<f32>,
@@ -537,7 +537,7 @@ fn bump_curve(shape: &[(f32, f32); 13], span: f32, size: f32) -> Spline {
 /// (`+0x2E0`, its time `+0x1F4` to `+0x200`, values `+0x20C`, `+0x210`,
 /// curves `+0x304`, `+0x310`); the kick's share (`+0x228`); landed
 /// (`+0x2E4`) and the decay then (`+0x224`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 struct Bumps {
     countdown: i32,
     takeoff: bool,
@@ -564,7 +564,7 @@ struct Bumps {
 /// (`+0x160`), the curve (`+0x334`); the time back (`+0x23C`), and a
 /// second blend from it into a new pivot (`+0x240`, `+0x244`, `+0x170`,
 /// `+0x180`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 struct Pivot {
     on: bool,
     ready: bool,
@@ -1066,7 +1066,7 @@ impl Chase {
 /// 18.3 s. It looks at the hips less 3 cm up from 126 cm back and 27 cm
 /// down, or 326 back and 123 up when the race has more than one rider (the
 /// riders' manager `+0x78`); π/4 wide, no pitch lag.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostRace {
     pub eye: Vec3,
     pub look: Vec3,
@@ -1116,7 +1116,7 @@ impl PostRace {
 /// camera eases toward a point 250 cm back along a smoothed direction and
 /// 30 cm up from the rider, looking 37 cm over it, with a π/4 field of view.
 /// The chase controller brings it in for a stall and a few course triggers.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Spoke {
     pub eye: Vec3,
     pub look: Vec3,
@@ -1238,7 +1238,7 @@ pub fn chase(id: u32) -> Params {
 /// each race's chase controller when it's made (`cam_ctrl_init`,
 /// `0x1619C0`): a choice carries over from race to race until the console
 /// is reset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Choices(pub [u32; 2]);
 
 impl Default for Choices {
@@ -1268,7 +1268,7 @@ fn sanity(eye: &mut Vec3, look: &mut Vec3, t: &Target) -> bool {
 /// from the hips at its angle from the way the rider goes (0 ahead looking
 /// back, π behind) and 53.2 up, the look-at and the offset smoothed after
 /// the first tick. No pitch lag.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Relative {
     pub eye: Vec3,
     pub look: Vec3,
@@ -1348,7 +1348,7 @@ static MANUAL: std::sync::Mutex<[f32; 3]> = std::sync::Mutex::new([0.0, 0.0, 220
 /// the yaw by a|a| × 0.05 a tick (wrapped to 0–2π), the pitch the pitch by
 /// b|b| × 0.05 (0 to 1.508, above the rider), the strafe scales the
 /// distance by 1 − c|c| × 0.05 (150 to 850 cm). No pitch lag.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Manual {
     pub eye: Vec3,
     pub look: Vec3,
@@ -1413,7 +1413,7 @@ impl Manual {
 /// (`0x176878`), a line bound projected onto the line through its two
 /// placed points (`0x16FC28`, unclamped); the field of view the action's.
 /// No pitch lag; the yaw and pitch only turn it toward the look-at.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Bounded {
     bound: Box<camtrig::Bound>,
     eye: Vec3,
@@ -1507,7 +1507,7 @@ impl Bounded {
 
 /// An algorithm on the controller's stack, by the factory's id
 /// (`cam_algo_create`, `0x15D0E8`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Algo {
     Chase(Box<Chase>),
     Spoke(Spoke),
@@ -1597,7 +1597,7 @@ impl Algo {
 
 /// A list entry (`0x15C9F8`, 0x1C bytes): the algorithm, its weight, the
 /// rate the top one blends in at, and the weight smoothstepped.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Entry {
     id: u32,
     algo: Algo,
@@ -1608,7 +1608,7 @@ struct Entry {
 
 /// The chase controller (`0x161A18`; its tick `0x161C28`) and the camera
 /// object's view of it (`0x15E6D8`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     /// The camera the player chose (`+0x24`, the options' Near, Mid or Far).
     pub chosen: Params,
@@ -1657,7 +1657,7 @@ pub struct Camera {
 /// the planes it asks for and its object's weight (`ScriptObjCam+0x18`);
 /// its roll (radians, its jitter's added) and its jitter's offset of the
 /// eye (cm), which its eye and quaternion take (`cam_scriptman_eye_quat`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptView {
     pub eye: Vec3,
     pub look: Vec3,
@@ -2072,7 +2072,7 @@ const SHAKE: [[f32; 4]; 5] = [[0.05, 0.01, 0.4, 20000.0], [0.02, 0.01366, 0.07, 
 /// second, finer layer at `+0x284`… never advances its time, so it stays
 /// at 0, though its offsets are drawn). Its random numbers are
 /// `rand_clock`'s (`0x317518`), each the draw's low 23 bits as a fraction.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 struct Shake {
     level: usize,
     /// This tick's strongest request and whether any came (`+0x454`,
@@ -2180,7 +2180,7 @@ impl Shake {
 /// met (`+0x470`) and the clearance query's patch cache (`+0x480`); the
 /// line of sight's last camera (`+0x490`), whether it was blocked last tick
 /// (`+0x4A0`) and its first tick (`+0x4A4`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Clearance {
     lift: f32,
     normal: Vec3,
@@ -2300,7 +2300,7 @@ impl Clearance {
 
 /// A trigger's request: the camera's id (the controller's), the rate it
 /// blends in at, and a bound action's numbers (the Bounded camera's).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Request {
     pub id: u32,
     pub rate: f32,
@@ -2310,7 +2310,7 @@ pub struct Request {
 /// A trigger: its volume (the point taken into the volume's frame by
 /// `to_unit` about `pos`: an ellipsoid's unit sphere, or a box's turn with
 /// its half sizes `half`), the modes it's live in and its actions.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Trigger {
     id: u32,
     modes: u32,
@@ -2327,7 +2327,7 @@ struct Trigger {
 
 /// The course's camera triggers for one player (ssb kind 17; the manager
 /// at `0x4C5230`, tested each tick by `0x16D390`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Triggers {
     triggers: Vec<Trigger>,
     /// The modes live (`cam_triggers_set_modes`, `0x16CFB8`: the octree
@@ -2352,7 +2352,7 @@ pub struct Triggers {
 
 /// The octree of the triggers filed (made from [`Triggers`]' `filed`,
 /// which it is compared by).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct TriggerTree(ssx3_fx::octree::Octree<usize>);
 
 impl PartialEq for TriggerTree {

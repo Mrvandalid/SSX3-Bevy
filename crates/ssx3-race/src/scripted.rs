@@ -11,25 +11,33 @@ use ssx3_script::world::{Origin, Runtime, Touch};
 
 use ssx3_rider::collide::{CollisionWorld, Source};
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Scripts {
     /// By location.
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     pub runtimes: HashMap<u8, Runtime>,
     /// The instances whose collision is off in the collision world, and
     /// those posed elsewhere.
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     off: HashSet<ObjectId>,
     /// The instances an Object turned on ([`ssx3_script::world::Runtime::collide_on`]).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     on: HashSet<ObjectId>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     posed: HashSet<ObjectId>,
     /// The splines whose rails are off in the collision world (native 35).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     rails_off: HashSet<(u8, u32)>,
     /// The instances whose objects answer the motion query
     /// ([`CollisionWorld::set_motion`]): those moved, and those holding
     /// rails (RailModifiers).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     in_motion: HashSet<ObjectId>,
     /// The instances given a query box (their magnets), and those whose
     /// object moves (their rollers).
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     boxed: HashSet<ObjectId>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     rolling: HashSet<ObjectId>,
     /// The game's random numbers as the scripts draw them, handed to each
     /// runtime for its call ([`Scripts::with_rand`] lends the race's).
@@ -37,7 +45,9 @@ pub struct Scripts {
     /// The show's random numbers (`rand_clock`: one generator for every
     /// location, [`ssx3_script::world::Runtime::show`]), handed to each
     /// runtime for its call likewise; the game seeds it from the clock
-    /// ([`Scripts::new_with_show`]).
+    /// ([`Scripts::new_with_show`]). Each machine's own: not in the
+    /// wire form (a load keeps it, [`Scripts::load`]).
+    #[serde(skip)]
     pub show: crate::rand::Rand,
     /// The object manager's serial, one for every location's objects,
     /// handed to each runtime for its call likewise
@@ -47,11 +57,13 @@ pub struct Scripts {
     /// `+0x2C0`), handed to each runtime for its call likewise.
     pub group: Option<ssx3_script::world::Group>,
     /// What each location's scripts start from, for a restart.
-    origins: std::sync::Arc<Vec<Origin>>,
+    #[serde(skip, default = "crate::wire::origins")]
+    pub(crate) origins: std::sync::Arc<Vec<Origin>>,
     /// Every instance's cell in the octree, and the octree's roots as the
     /// blocks loaded so far have grown them: what the activation's reach
     /// is made of ([`Scripts::set_roots`]).
-    reach_keys: std::sync::Arc<Vec<(u8, u32, ssx3_fx::octree::Key)>>,
+    #[serde(skip, default = "crate::wire::reach_keys")]
+    pub(crate) reach_keys: std::sync::Arc<Vec<(u8, u32, ssx3_fx::octree::Key)>>,
     roots: ssx3_fx::octree::Roots,
     /// The ride states the start volumes asked for (native 67) since last
     /// taken: the rider and the state's entry, for `section_enter_event`
@@ -87,7 +99,7 @@ pub fn native_speed(vel: Vec3) -> f32 {
     vel.length() * 0.016_666_668
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct BoostRider {
     vel: Vec3,
     hits: Vec<ObjectId>,

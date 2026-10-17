@@ -24,7 +24,7 @@ pub const ANIM_LEAN_STEP: f32 = 1.0 / 30.0;
 /// The bound on the lean while a jump is charging (`0x131620`, `0x12E9B8`).
 pub const CHARGING_LEAN: f32 = 0.5;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lean {
     /// The lean (`Rider+0x1F0`): −1 hard left to 1 hard right.
     pub value: f32,
@@ -101,7 +101,7 @@ impl Lean {
 
 /// How a step aims the anim lean: at the lean as it stands, at 0, or not
 /// at all (its last aim kept).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnimAim {
     Lean,
     Rest,
@@ -110,7 +110,7 @@ pub enum AnimAim {
 
 /// One of the rider's smoothed values (`Rider+0x1F0` … `+0x2D3`): a value,
 /// what it moves toward, and by at most how much per 60 Hz step.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Smoothed {
     pub value: f32,
     pub target: f32,

@@ -23,7 +23,7 @@ ssx3-save = { path = "crates/ssx3-save" }
 ssx3-online = { path = "crates/ssx3-online" }
 thiserror = "2.0.18"
 png = "0.18.1"
-serde = { version = "1.0.228", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = "1.0.150"
 # The settings file (`ssx3-game`'s `settings.rs`).
 toml = "1.1.8"
@@ -36,7 +36,7 @@ bevy_immediate = { version = "=0.8.0", default-features = false, features = ["ui
 # MPEG-2 video for the movies (`ssx3-game`'s `movie.rs`): pure Rust.
 na_mpeg2_decoder = "0.1.0"
 # The version Bevy uses, so `ssx3-rider`, `ssx3-race` and the game share vector types.
-glam = "0.32.1"
+glam = { version = "0.32.1", features = ["serde"] }
 # `ssx3-extract hd-match`: decoding HD texture packs (BC7 DDS) and matching them in parallel.
 bcdec_rs = "0.2.0"
 rayon = "1.12.0"

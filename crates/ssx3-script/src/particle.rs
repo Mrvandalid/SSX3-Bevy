@@ -9,7 +9,7 @@
 use glam::{Mat4, Vec3, Vec4};
 
 /// A particle record (0xE0 bytes, 56 words; defaults `0x4FB040`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParticleParams {
     /// Word 0: the particles alive in a cycle.
     pub count: u32,
@@ -152,7 +152,7 @@ const LIFE: usize = 8;
 
 /// An emitter: its parameters, the frame it was made in (its instance's,
 /// unscaled) and its clock.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Emitter {
     pub params: ParticleParams,
     pub frame: Mat4,
@@ -181,7 +181,7 @@ pub struct Emitter {
 
 /// A particle to draw: a square facing the screen, `size` cm from its
 /// centre to each side.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Particle {
     pub pos: Vec3,
     pub size: f32,
@@ -341,7 +341,7 @@ fn draw(p: &ParticleParams, age: f32, life: f32, size_r: f32, colour_r: [f32; 2]
 /// has stopped). Its particles follow (VU1 `0x439664` routine 162, from
 /// `0x380058`'s sibling `0x3802E0`): `count` from each slot, between it and
 /// the slot before. The fireworks' trails.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DynamicEmitter {
     /// The record (its velocity moved out to [`DynamicEmitter::velocity`]).
     pub params: ParticleParams,
@@ -517,7 +517,7 @@ impl DynamicEmitter {
 /// (`0x357AE8`), ticked once (`0x357BE8`) and drawn at each of its
 /// instances' places, moved but not turned (`0x357D28` → `0x3703C8`): the
 /// same particles at every one. The road flares.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MultiParticle {
     pub emitter: Emitter,
     /// How many instances it takes (record word 55; 128).

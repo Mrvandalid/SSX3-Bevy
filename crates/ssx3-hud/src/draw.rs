@@ -9,7 +9,7 @@ use crate::place::{self, rgba};
 use crate::{Assets, BIG_GO, BIG_MISSION, BIG_NONE, Hud, Player, Race, flags, song};
 use ssx3_formats::hud_layout::Record;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FontId {
     /// `fefont` (`hud+0x428`).
     Fe,
@@ -23,7 +23,7 @@ pub const PART: u8 = 0;
 pub const LOADICON: u8 = 70;
 
 /// Where a quad's texels come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     /// An image of `OV_1.SSH`, by its index.
     Overlay(u8),
@@ -69,7 +69,7 @@ pub fn window_prim(top: f32, height: f32, p: &mut Prim) {
 }
 
 /// A textured quad.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Quad {
     pub source: Source,
     /// Left, top, right, bottom, as fractions of the source image (top below
@@ -96,7 +96,7 @@ pub struct Quad {
 pub const CENTRE: f32 = 320.0;
 
 /// A vertex of a [`Prim`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Vertex {
     pub pos: [f32; 2],
     /// Fractions of the source image.
@@ -108,7 +108,7 @@ pub struct Vertex {
 
 /// Triangles of any shape (the UI's icons, turned in 3D, and vectors), each
 /// three vertices, at a render layer.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Prim {
     pub source: Source,
     pub verts: Vec<Vertex>,
@@ -132,7 +132,7 @@ const PIP_FRAME: &str = "ubercharbkgd";
 /// How `hud_draw_pip` draws a letter (its argument 8): 0 the frame's loop's
 /// unlit letters; 1 message 10's, the Ubers' still to land (a dim letter
 /// and its frame); 2 message 8's, the level's (lit, its frame, the panel).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Pip {
     Dim,
     Uber,
@@ -381,7 +381,7 @@ const OPAQUE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 /// What a player's options say that the HUD reads: the speed's unit (bit
 /// 19 of `0x535010`, set for km/h).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     pub kmh: bool,
     /// The widescreen option (bits 20–21) at 2, anamorphic.

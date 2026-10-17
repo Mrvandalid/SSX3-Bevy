@@ -22,7 +22,7 @@ const CODE: [u8; 9] = [5, 1, 0, 4, 1, 0, 3, 1, 0];
 /// The object's four bytes (`+0x04`–`+0x07`), all 0 as it is made and as
 /// the switch-off clears them (`0x2F6218`); `machine_reset`'s reset of it
 /// (`0x2F6210`) is empty, so a reset, a placing or a cinematic keeps them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ButtonCode {
     /// `+0x04`: 0 entering, 1 entered, −1 locked by a wrong count.
     pub state: i8,

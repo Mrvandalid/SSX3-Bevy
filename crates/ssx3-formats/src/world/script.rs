@@ -58,7 +58,7 @@ pub struct SplineFlags {
 /// words each: a hash and script ids), `+0x0C`–`+0x48` sixteen script slots
 /// (the first two set), `+0x4C` the script that puts its objects away,
 /// `+0x50` a number (2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Challenge {
     pub id: u32,
     /// Its scripts, run as it goes (the slots set, in order).
@@ -84,7 +84,7 @@ pub struct Challenge {
 /// A challenge's stage (0x38 bytes, `wscript_task_init` `0x307FA0`): an
 /// id (a name's hash) and thirteen script slots: 0 start, 1 tick, 2 end,
 /// 3–12 the events 0–9.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stage {
     pub id: u32,
     pub scripts: [Option<u32>; 13],

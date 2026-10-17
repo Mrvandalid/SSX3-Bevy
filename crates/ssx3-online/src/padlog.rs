@@ -40,6 +40,14 @@ impl PadLog {
         self.ticks.get(tick).map(Vec::as_slice)
     }
 
+    /// The ticks before `tick` taken as known, with no pads: a race whose
+    /// state came whole at that tick (`crate::statewire`) never steps them.
+    pub fn start_at(&mut self, tick: usize) {
+        if self.ticks.len() < tick {
+            self.ticks.resize(tick, vec![(NetPad::default(), false); self.slots]);
+        }
+    }
+
     /// Tick `tick`'s pads as stepped (a tick stepped again replaces them).
     /// A tick past the end leaves the ticks between as no pads.
     pub fn set(&mut self, tick: usize, pads: &[SlotPad]) {

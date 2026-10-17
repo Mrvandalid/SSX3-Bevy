@@ -23,7 +23,7 @@ pub const GAME: usize = 7;
 
 /// FNV-1a, 64 bits: the same everywhere, unlike the standard library's
 /// hasher, whose algorithm may change between versions.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Fnv(pub u64);
 
 impl Default for Fnv {
@@ -66,7 +66,7 @@ impl Write for Fnv {
 }
 
 /// The groups' hashes ([module docs](self)).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Checksum(pub [u64; 8]);
 
 impl Checksum {

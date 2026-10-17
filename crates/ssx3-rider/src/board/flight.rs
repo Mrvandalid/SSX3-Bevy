@@ -7,7 +7,7 @@ use super::*;
 /// takeoff it flies the flight ahead in stretches, each tested against the
 /// world with one straight segment, a little more each tick, until it meets
 /// ground the rider comes down on.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Predictor {
     /// `+0xAC`: 0 searching, 1 found, 2 searching again (past 60 s), 3 none.
     pub status: u8,

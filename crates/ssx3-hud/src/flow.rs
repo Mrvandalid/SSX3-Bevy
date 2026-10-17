@@ -13,7 +13,7 @@ use crate::overlay::{Overlays, Request};
 use crate::ui::{self, Ctx};
 
 /// What the flow asks of the game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     /// The race set up again on its grid (`0x230170`: the world's scripts
     /// reset and started, the cameras' start, the HUD's message 7; the
@@ -207,7 +207,7 @@ pub enum Event {
 }
 
 /// What the flow reads of the race each tick.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     /// The countdown reached 0 this tick (`StartgateOpen`, GO).
     pub started: bool,
@@ -340,7 +340,7 @@ impl Cinematics for NoCinematics {
 const FINISH_WAIT: i32 = 180;
 
 /// The GameModule's states as a race needs them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Flow {
     pub overlays: Overlays,
     /// `+0x214`: the current state; its parameter.
@@ -417,7 +417,7 @@ impl Default for Flow {
 /// `0x2339C8`; the set-up's `+0x08`, `+0x10`, `+0x14`, `+0x1C`, the
 /// finish's `+0x10`, `+0x14`, …), which the port keeps once for the state
 /// it is in. Not the overlays, nor the side state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct States {
     state: u8,
     param: u32,
@@ -441,7 +441,7 @@ const NO_EVENT: i32 = 23;
 /// State 10's start sequence as the side state: its phase (`+0x10`), its
 /// ticks (`+0x18`) and whether the back country's player event plays its
 /// intro (`+0x14`).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Side {
     phase: u8,
     ticks: i32,

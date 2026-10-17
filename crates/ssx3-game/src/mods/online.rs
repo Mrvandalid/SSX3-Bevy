@@ -192,6 +192,8 @@ pub struct Online {
     /// Players back mid-race to give their riders back (the new peer id,
     /// the slot), once the race has handed the rider to the AI.
     retakes: Vec<(PeerKey, usize)>,
+    /// The handover we proposed as a race's server ([`Proposal`]).
+    proposal: Option<Proposal>,
     /// The connection lost (or never made): why, and when the next try
     /// is (our clock); the wait before the one after (ms, doubling to
     /// [`RETRY_MOST`]) and the tries so far.
@@ -413,9 +415,13 @@ fn watch_reason(online: &Online, career: &crate::save::Career, r: &ssx3_online::
 }
 
 /// Our career's open World Circuit events, in our status.
+/// `SSX3_ONLINE_WATCH=1` (a tool's, never the game's: for running a World
+/// Circuit heat the host only watches, `docs/online.md`): none, as a career
+/// that hasn't the event open.
 fn open_events(mut online: ResMut<Online>, career: Res<crate::save::Career>) {
     let character = ssx3_rider::board::character(crate::rider::base_of(&online.lobby.me.hello.rider)).unwrap_or(4);
-    let open = career.open_events(character);
+    let watch = std::env::var("SSX3_ONLINE_WATCH").is_ok_and(|v| v == "1");
+    let open = if watch { 0 } else { career.open_events(character) };
     let now = online.now();
     let outs = online.lobby.set_open(open, now);
     online.send(outs);
@@ -518,6 +524,7 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         signal,
         signal_lost: false,
         retakes: Vec::new(),
+        proposal: None,
         lost: None,
         ever: false,
         backoff: RETRY_FIRST,
@@ -768,10 +775,9 @@ fn net(mut online: ResMut<Online>, mut together: Option<ResMut<super::online_rac
         {
             info!("online: {name} has its seat in {}'s heats back (heat {} on, if through)", event_name(room.event), room.heat + 1);
         }
-        // Its rider in the race under way ours to give back (we host it and
-        // ride in it).
-        if online.lobby.hosting()
-            && let Some(race) = together.as_deref().filter(|r| r.outcome == super::online_race::Outcome::Racing && !r.following())
+        // Its rider in the race under way to give back, if we ride in it:
+        // by the race's server ([`serves`]), once its rider is the AI's.
+        if let Some(race) = together.as_deref().filter(|r| r.outcome == super::online_race::Outcome::Racing && !r.following())
             && let Some(slot) = race.spec.seats.iter().position(|&k| k == old)
         {
             info!("online: {name} was slot {} of the race under way: its rider to give back", slot + 1);
@@ -812,13 +818,19 @@ fn race_links(online: &mut Online, mut together: Option<&mut super::online_race:
         online.retakes.clear();
         online.lobby.caught_up.clear();
         online.lobby.handovers.clear();
+        online.lobby.handover_acks.clear();
+        online.lobby.handover_gos.clear();
+        online.lobby.state_asks.clear();
+        online.lobby.state_chunks.clear();
+        online.proposal = None;
         // A race to follow told of but not set up yet: its pads kept.
         let round = online.lobby.round.as_ref().filter(|r| r.joined).map(|r| r.number);
         online.lobby.pads.retain(|p| Some(p.0) == round);
         return;
     };
-    // The host: a player back told to follow once its rider is the AI's
-    // (GGRS's timeout may come after it is back).
+    // The race's server: a player back told to follow once its rider is
+    // the AI's (GGRS's timeout may come after it is back).
+    let serving = serves(online, race);
     let mut waiting = Vec::new();
     for (key, slot) in std::mem::take(&mut online.retakes) {
         if !online.lobby.peers.contains_key(&key) {
@@ -828,56 +840,185 @@ fn race_links(online: &mut Online, mut together: Option<&mut super::online_race:
             waiting.push((key, slot));
             continue;
         }
+        let name = online.lobby.peers.get(&key).map_or("?", |p| p.name()).to_string();
+        if !serving {
+            info!("online: {name} takes their rider back, served by another player of the race");
+            continue;
+        }
         let seats = race.seats.riders.iter().map(|s| ssx3_online::msg::SeatInfo { name: s.name.clone(), rider: s.rider.clone(), worn: s.worn.clone() }).collect();
         outs.push(Out::to(key, Message::Retake { round: race.round, event: race.event, slot: slot as u8, spec: race.spec.clone(), seats }));
         race.add_feed(key, slot);
-        let name = online.lobby.peers.get(&key).map_or("?", |p| p.name()).to_string();
-        online.say(format!("{name} takes their rider back: following the race"));
+        online.say(format!("{name} takes their rider back: we serve them the race"));
     }
     online.retakes = waiting;
-    // A follower caught up: the host names the handover's tick.
-    for (key, round, tick) in std::mem::take(&mut online.lobby.caught_up) {
-        let Some(slot) = race.feed_slot(key).filter(|_| round == race.round && online.lobby.hosting() && !race.handing_over()) else { continue };
-        let Some(me) = online.lobby.key else { continue };
-        let at = race.tick_now().max(tick as i32) + HANDOVER_LEAD;
-        let mut slots: Vec<(u8, PeerKey)> = race.live_slots().into_iter().filter(|&k| k != slot).filter_map(|k| Some((k as u8, if k == race.seats.me { me } else { key_of(race.peer(k)?) }))).collect();
-        slots.push((slot as u8, key));
-        slots.sort_unstable();
-        let generation = race.generation() + 1;
-        info!("online: the race's session begins again at tick {at} (generation {generation}) among slots {:?}", slots.iter().map(|s| s.0).collect::<Vec<_>>());
-        for &(_, k) in &slots {
-            if k != me {
-                outs.push(Out::to(k, Message::Handover { round, at: at as u32, generation, slots: slots.clone() }));
-            }
+    // A follower's ask: the race's state (or the pads from tick 0).
+    for (key, round, state) in std::mem::take(&mut online.lobby.state_asks) {
+        if round == race.round {
+            race.state_asked(key, state);
         }
-        online.lobby.reseat(&slots);
-        online.lobby.handovers.push(ssx3_online::lobby::Handover { round, at: at as u32, generation, slots });
     }
-    // The pads of the race we follow.
+    // A follower caught up: the server proposes the handover's tick to the
+    // race's players.
+    for (key, round, tick) in std::mem::take(&mut online.lobby.caught_up) {
+        let Some(slot) = race.feed_slot(key).filter(|_| round == race.round && !race.handing_over() && online.proposal.is_none()) else { continue };
+        propose(online, race, (key, slot), tick as i32, 0, outs);
+    }
+    handover_answers(online, race, outs);
+    // The race we follow: the server's pads and state, our ask, our word
+    // that we have caught up.
     for (round, from, data) in std::mem::take(&mut online.lobby.pads) {
         if round == race.round && race.following() {
             race.pads_in(from, &data);
         }
     }
-    if let Some(tick) = race.caught_up.take()
-        && let Some(Host::Peer(h)) = online.lobby.host()
-    {
-        outs.push(Out::to(h, Message::CaughtUp { round: race.round, tick: tick as u32 }));
+    for (round, tick, total, offset, data) in std::mem::take(&mut online.lobby.state_chunks) {
+        if round == race.round {
+            race.state_in(tick, total, offset, &data);
+        }
     }
-    // A handover: the new session's slots by peer (ours none).
+    if let Some(server) = race.server {
+        if let Some(state) = race.state_ask.take() {
+            outs.push(Out::to(server, Message::StateAsk { round: race.round, state }));
+        }
+        if let Some(tick) = race.caught_up.take() {
+            outs.push(Out::to(server, Message::CaughtUp { round: race.round, tick: tick as u32 }));
+        }
+    }
+    // A handover proposed to us: the new session's slots by peer (ours
+    // none); our answer, whether we can begin there.
     for h in std::mem::take(&mut online.lobby.handovers) {
         if h.round != race.round {
             continue;
         }
         let me = online.lobby.key;
         let slots: Option<Vec<(usize, Option<PeerId>)>> = h.slots.iter().map(|&(k, key)| if Some(key) == me { Some((usize::from(k), None)) } else { online.ids.get(&key).map(|&p| (usize::from(k), Some(p))) }).collect();
-        match slots {
+        let ok = match slots {
             Some(slots) => race.schedule_handover(h.at as i32, h.generation, slots),
-            None => warn!("online: a handover names a player we aren't linked to: ignored"),
+            None => {
+                warn!("online: a handover names a player we aren't linked to: refused");
+                false
+            }
+        };
+        outs.push(Out::to(h.from, Message::HandoverAck { round: h.round, generation: h.generation, ok }));
+    }
+}
+
+/// Whether we serve the race's players back (`docs/online.md`, *Taking a
+/// rider back*): the host if it rides in the race's session, else the
+/// player of it with the smallest peer id. Every machine of the race
+/// knows its session's slots alike.
+fn serves(online: &Online, race: &super::online_race::OnlineRace) -> bool {
+    let Some(me) = online.lobby.key else { return false };
+    if race.following() {
+        return false;
+    }
+    let live: Vec<PeerKey> = race.live_slots().into_iter().filter_map(|k| race.spec.seats.get(k).copied()).collect();
+    let host = match online.lobby.host() {
+        Some(Host::Me) => Some(me),
+        Some(Host::Peer(k)) => Some(k),
+        None => None,
+    };
+    let server = host.filter(|h| live.contains(h)).or_else(|| live.iter().copied().min());
+    server == Some(me)
+}
+
+/// A handover proposed by us, the race's server: its round, generation,
+/// tick and slots (each slot's peer), whom we wait to hear from and since
+/// when (our clock, ms), and the follower it is for (its peer, slot).
+struct Proposal {
+    round: u32,
+    generation: u8,
+    slots: Vec<(u8, PeerKey)>,
+    waiting: Vec<PeerKey>,
+    since: f64,
+    follower: (PeerKey, usize),
+}
+
+/// How long the race's server waits for the answers to a handover (ms),
+/// before calling it off and proposing another.
+const HANDOVER_ANSWERS: f64 = 1_500.0;
+
+/// The race's server proposes a handover for the follower `key` (slot
+/// `slot`, caught up at `tick`): a tick [`HANDOVER_LEAD`] ahead of the race
+/// and of the follower, a new session among the slots now in the race and
+/// the follower's, to every player of it; it holds once each has answered
+/// yes ([`handover_answers`]).
+fn propose(online: &mut Online, race: &mut super::online_race::OnlineRace, (key, slot): (PeerKey, usize), tick: i32, at_least: u8, outs: &mut Vec<Out>) {
+    let Some(me) = online.lobby.key else { return };
+    let at = race.tick_now().max(tick) + HANDOVER_LEAD;
+    let mut slots: Vec<(u8, PeerKey)> = race.live_slots().into_iter().filter(|&k| k != slot).filter_map(|k| Some((k as u8, if k == race.seats.me { me } else { key_of(race.peer(k)?) }))).collect();
+    slots.push((slot as u8, key));
+    slots.sort_unstable();
+    let generation = (race.generation() + 1).max(at_least);
+    let ours: Option<Vec<(usize, Option<PeerId>)>> = slots.iter().map(|&(k, p)| if p == me { Some((usize::from(k), None)) } else { online.ids.get(&p).map(|&id| (usize::from(k), Some(id))) }).collect();
+    let Some(ours) = ours else { return };
+    if !race.schedule_handover(at, generation, ours) {
+        return;
+    }
+    info!("online: proposing the race's session begin again at tick {at} (generation {generation}) among slots {:?}", slots.iter().map(|s| s.0).collect::<Vec<_>>());
+    let waiting: Vec<PeerKey> = slots.iter().map(|s| s.1).filter(|&k| k != me).collect();
+    for &k in &waiting {
+        outs.push(Out::to(k, Message::Handover { round: race.round, at: at as u32, generation, slots: slots.clone() }));
+    }
+    online.proposal = Some(Proposal { round: race.round, generation, slots, waiting, since: online.now(), follower: (key, slot) });
+}
+
+/// The answers to the handover we proposed: every player yes, it holds
+/// (our word to the room, the new seats with it); one no, or one not heard
+/// in time, it is off and another is proposed. Our word on a handover
+/// proposed to us, as the server gives it.
+fn handover_answers(online: &mut Online, race: &mut super::online_race::OnlineRace, outs: &mut Vec<Out>) {
+    let now = online.now();
+    let mut refused = false;
+    for (key, round, generation, ok) in std::mem::take(&mut online.lobby.handover_acks) {
+        let Some(p) = online.proposal.as_mut().filter(|p| p.round == round && p.generation == generation) else { continue };
+        if ok {
+            p.waiting.retain(|&k| k != key);
+        } else {
+            refused = true;
         }
-        for &(k, key) in &h.slots {
-            if let Some(seat) = race.spec.seats.get_mut(usize::from(k)) {
-                *seat = key;
+    }
+    if let Some(p) = online.proposal.take().filter(|p| p.round == race.round) {
+        let late = now - p.since > HANDOVER_ANSWERS;
+        if refused || (late && !p.waiting.is_empty()) {
+            info!("online: the handover at generation {} is off ({}): proposing another", p.generation, if refused { "a player is past its tick" } else { "not every player answered" });
+            race.confirm_handover(p.generation, false);
+            for &(_, k) in &p.slots {
+                if Some(k) != online.lobby.key {
+                    outs.push(Out::to(k, Message::HandoverGo { round: p.round, generation: p.generation, go: false, slots: p.slots.clone() }));
+                }
+            }
+            let tick = race.tick_now();
+            propose(online, race, p.follower, tick, p.generation + 1, outs);
+        } else if p.waiting.is_empty() {
+            info!("online: every player of the race said yes: the handover at generation {} holds", p.generation);
+            race.confirm_handover(p.generation, true);
+            outs.push(Out::all(Message::HandoverGo { round: p.round, generation: p.generation, go: true, slots: p.slots.clone() }));
+            online.lobby.reseat(&p.slots);
+            for &(k, key) in &p.slots {
+                if let Some(seat) = race.spec.seats.get_mut(usize::from(k)) {
+                    *seat = key;
+                }
+            }
+        } else {
+            online.proposal = Some(p);
+        }
+    }
+    // The server's word on a handover proposed to us.
+    for (round, generation, go) in std::mem::take(&mut online.lobby.handover_gos) {
+        if round != race.round {
+            continue;
+        }
+        race.confirm_handover(generation, go);
+        if go
+            && let Some(slots) = online.lobby.round.as_ref().and_then(|r| r.race.as_ref()).map(|s| s.seats.clone())
+        {
+            // The lobby reseated the round with the word: the race's seats
+            // with it.
+            for (k, key) in slots.into_iter().enumerate() {
+                if let Some(seat) = race.spec.seats.get_mut(k) {
+                    *seat = key;
+                }
             }
         }
     }
@@ -1101,7 +1242,8 @@ fn flow(
                 online.wc = Some(CircuitRun { event: t.event, mine: ssx3_online::circuit::MyHeats::at_heat(circuit_seat(&online.lobby.me.hello.rider, t.event), c.heat) });
             }
             online.own_heat = None;
-            let race = super::online_race::OnlineRace::follow(t.round, t.event, t.spec, seats, now, online.socket.clone());
+            let mut race = super::online_race::OnlineRace::follow(t.round, t.event, t.spec, seats, now, online.socket.clone(), t.from);
+            race.data_hash = online.lobby.me.hello.data_hash;
             super::online_race::enter(&mut commands, race, setup);
             online.in_round = Some((t.round, epoch.0));
             online.results_at = None;
@@ -1162,7 +1304,8 @@ fn flow(
                         }
                         info!("online: World Circuit heat {} of {}; AI {:?}", c.heat, event_name(r.event), seats.circuit.as_ref().map(|s| &s.ai));
                     }
-                    let race = super::online_race::OnlineRace::new(r.number, r.event, spec.clone(), seats, r.at, now, online.socket.clone(), peers);
+                    let mut race = super::online_race::OnlineRace::new(r.number, r.event, spec.clone(), seats, r.at, now, online.socket.clone(), peers);
+                    race.data_hash = online.lobby.me.hello.data_hash;
                     super::online_race::enter(&mut commands, race, setup);
                 }
                 None => {
@@ -1752,6 +1895,10 @@ fn panel(
         }
         s += "
 ";
+        if let Some(line) = race.catch_up_line() {
+            s += &format!("{line}
+");
+        }
         for n in race.notes.iter().rev().take(3).rev() {
             notes += &format!("* {n}
 ");
@@ -1835,7 +1982,8 @@ fn panel(
         // Who is ready for the next heat; else the round's results in a
         // line; else the latest news.
         let results = compact.lines().next().map(str::to_string);
-        let what = if l.key.is_none() || online.lost.is_some() { None } else { next.or(results).or(news) };
+        let catching = together.as_deref().and_then(super::online_race::OnlineRace::catch_up_line);
+        let what = if l.key.is_none() || online.lost.is_some() { None } else { catching.or(next).or(results).or(news) };
         let mut line = match what {
             Some(w) => format!("{} - {w}", title.trim_end()),
             None => title.trim_end().to_string(),

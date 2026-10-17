@@ -112,7 +112,7 @@ const NAME_TIME: f32 = 3.0;
 const TICK: f32 = 0.016666668;
 
 /// One slot (`+0x00` the id, 0x34 for none: here `None`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     pub id: u8,
     /// `+0x08`, `+0x04`: the time shown and the duration; a held slot has
@@ -136,7 +136,7 @@ impl Slot {
 }
 
 /// What the rider was doing as `trick_hud_tick` reads it (`rider_state`).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum State {
     /// Crouching for a jump (2): the modifier's word stays as it was.
     Crouch,
@@ -153,7 +153,7 @@ pub enum State {
 /// (`air_rotation_dir`, `0x135F70`), whether the D-pad is held
 /// (`air_dpad_dir`, `0x1360C8`), and the modifier they make, by kind
 /// (1–5, [`MODIFIERS`]) with its worth.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Air {
     pub turning: bool,
     pub dpad: bool,
@@ -161,7 +161,7 @@ pub struct Air {
 }
 
 /// What `trick_hud_tick` reads of the rider and its tricks.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Rider {
     /// The boost meter (`Rider+0x2F8`, 0 to 1).
     pub meter: f32,
@@ -192,7 +192,7 @@ pub struct Rider {
 }
 
 /// The slots.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Feed {
     pub slots: Vec<Option<Slot>>,
 }
@@ -219,7 +219,7 @@ fn ease(target: f32, prev: f32, step: f32) -> f32 {
 /// announcer, `sound_trick_level`); showing, it ends once its progress has
 /// come to 1 with the timer at 0 (the level lost, `sound_level_lost`), else
 /// its progress eases toward 1 − the timer × 0.05, a sixtieth a tick.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LevelTimer {
     Idle,
     Started,

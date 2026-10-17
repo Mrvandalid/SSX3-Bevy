@@ -6653,6 +6653,8 @@ dependencies = [
 name = "ssx3-formats"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -6661,6 +6663,7 @@ name = "ssx3-fx"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "serde",
  "ssx3-formats",
  "ssx3-script",
 ]
@@ -6678,6 +6681,7 @@ dependencies = [
  "hidapi",
  "matchbox_socket",
  "na_mpeg2_decoder",
+ "serde",
  "serde_json",
  "ssx3-audio",
  "ssx3-formats",
@@ -6696,6 +6700,7 @@ dependencies = [
 name = "ssx3-hud"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "ssx3-formats",
 ]
 
@@ -6733,7 +6738,10 @@ version = "0.1.0"
 name = "ssx3-race"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "glam",
+ "miniz_oxide 0.8.9",
+ "serde",
  "ssx3-formats",
  "ssx3-fx",
  "ssx3-mods",
@@ -6747,6 +6755,7 @@ name = "ssx3-rider"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "serde",
  "ssx3-formats",
  "ssx3-fx",
  "ssx3-script",
@@ -6768,6 +6777,7 @@ name = "ssx3-script"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "serde",
  "ssx3-formats",
 ]
 

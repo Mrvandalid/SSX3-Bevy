@@ -20,7 +20,7 @@ pub const MAX: usize = 25;
 /// its sender (`0x1E2EE8`: 0–9 the characters, 10 the game, 11 DJ Atomica,
 /// 12 the FAQ), `+0x10` and `+0x14` the subject's and the body's string
 /// keys (their hashes in the game).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Message {
     pub kind: u8,
     pub variant: bool,
@@ -37,7 +37,7 @@ pub struct Message {
 /// reminders, 5 the aggression, 8 the peaks beaten pick a numbered
 /// subject), `+0x10` a folder in the list (the FAQ's, opened and closed by
 /// the kind's flag).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Kind {
     pub when: u8,
     pub count: u8,
@@ -409,7 +409,7 @@ pub fn added() -> u32 {
 
 /// A character's messages and the message center's flags, as its record
 /// holds them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Mailbox {
     /// The entries, oldest first: the message and its variant.
     pub entries: Vec<(u32, u8)>,

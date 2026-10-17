@@ -66,7 +66,7 @@ pub fn hull_role(name: &str) -> u8 {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Tri {
     pub v: [u32; 3],
     /// For terrain, the patch's surface type (the low half of header word 2,
@@ -76,7 +76,7 @@ pub struct Tri {
     pub location: u8,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
     /// Distance along the ray.
     pub t: f32,
@@ -94,7 +94,7 @@ pub struct Hit {
     pub copy: u8,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Contact {
     /// The closest point of the triangle to the sphere's centre.
     pub point: Vec3,
@@ -138,7 +138,7 @@ pub struct Builder {
 /// An instance part's record as the rider's push reads it
 /// (`rider_instance_push`, `0x1057B8`): its mass (1e30 on most solid parts;
 /// 0 only bumps the rider) and its bounce (0–1).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Body {
     pub mass: f32,
     pub bounce: f32,
@@ -174,7 +174,7 @@ impl Tree {
 }
 
 /// Where a hull triangle came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Source {
     pub instance: ObjectId,
     /// The model object (the entry's part).
@@ -366,6 +366,7 @@ impl Builder {
             inactive: 0,
             streamed: None,
             filed: 0,
+            built: None,
             journal: Journal::default(),
         }
     }
@@ -497,6 +498,10 @@ pub struct CollisionWorld {
     /// The locations whose spline segments are in [`Self::spline_tree`]
     /// and whose boxes have grown its roots.
     filed: u64,
+    /// The instances' bins and boxes as the race began
+    /// ([`CollisionWorld::mark_built`]): what the wire form of a snapshot
+    /// writes the race's changes to them against ([`wire_base`]).
+    built: Option<(Arc<Bins>, Arc<Boxes>)>,
 }
 
 /// Per location, what its blocks file in the world's one octree: every box
@@ -513,7 +518,7 @@ struct Streamed {
 
 /// The box a query must cross to meet a posed instance's parts, as
 /// `instance_list_query` (`0x333F20`) tests it before its parts.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Gate {
     /// Flag 0x20 kept (posed by an AnimObject or AnimTeeter alone): its box
     /// as placed (`+0x60`–`+0x74`).
@@ -526,7 +531,7 @@ pub enum Gate {
 
 /// A part of a posed instance: its triangles, from where they were built to
 /// where they are now and back, and its sphere where it is now.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Moved {
     first: u32,
     end: u32,
@@ -545,29 +550,116 @@ struct Moved {
 /// `0x26D540`), and an online race's every tick. Only what the race has
 /// changed is copied: the triangles' flags and the trees' placings of the
 /// instances it has touched so far ([`Journal`]), the rails it moves.
-/// A snapshot goes back into the world it was taken from.
-#[derive(Clone, Default)]
+/// A snapshot goes back into the world it was taken from, or into another
+/// built alike (another machine's, from the wire form): it names the
+/// journal's ranges and trees it holds.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Dynamics {
-    /// The flags of the journal's first `ranges` triangle ranges, in its
+    /// The flags of the journal's first triangle ranges (`ranges`), in its
     /// order.
     flags: Vec<u8>,
-    ranges: usize,
-    /// The placings of the journal's first trees, in its order.
+    ranges: Vec<(u32, u32)>,
+    /// The placings of the journal's first trees (`tree_ids`), in its order.
     trees: Vec<(Mat4, u8, (Vec3, f32))>,
+    tree_ids: Vec<u32>,
+    #[serde(serialize_with = "based::bins_out", deserialize_with = "based::bins_in")]
     instance_bins: Arc<HashMap<(i32, i32), Vec<ObjectId>>>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     off: std::collections::HashSet<ObjectId>,
     removals: u32,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     moving: HashMap<ObjectId, Vec<Moved>>,
     moved_boxes: std::collections::BTreeSet<u32>,
     boxes: std::collections::BTreeMap<ObjectId, (Vec3, Vec3)>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     rolling: std::collections::HashSet<ObjectId>,
+    #[serde(serialize_with = "based::boxes_out", deserialize_with = "based::boxes_in")]
     static_boxes: Arc<HashMap<ObjectId, (Vec3, Vec3)>>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     gates: HashMap<ObjectId, Gate>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     motions: HashMap<ObjectId, ssx3_script::world::ObjectMotion>,
     rails: crate::rail::RailsSaved,
     stalls: crate::rail::RailsSaved,
     /// The locations absent and not activated (a streamed world's).
     locations: (u64, u64),
+}
+
+/// The instances that collide, binned by their boxes as placed.
+type Bins = HashMap<(i32, i32), Vec<ObjectId>>;
+/// Each instance's box as placed.
+type Boxes = HashMap<ObjectId, (Vec3, Vec3)>;
+
+thread_local! {
+    static WIRE_BASE: std::cell::RefCell<Option<(Arc<Bins>, Arc<Boxes>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `f` (a snapshot written or read in its wire form, `ssx3_formats::wire`)
+/// with `world`'s instance bins and boxes as the race began
+/// ([`CollisionWorld::mark_built`]) as the base its [`Dynamics`] write
+/// their changes to: the whole world's bins (2 MB) the same on every
+/// machine, a race changes a few.
+pub fn wire_base<R>(world: &CollisionWorld, f: impl FnOnce() -> R) -> R {
+    let was = WIRE_BASE.with(|b| b.replace(world.built.clone()));
+    let r = f();
+    WIRE_BASE.with(|b| *b.borrow_mut() = was);
+    r
+}
+
+/// A map written as its changes to the base's (each key's value, or none:
+/// gone), in the keys' order; read back as the base's with them.
+mod based {
+    use std::collections::{BTreeMap, HashMap};
+    use std::hash::Hash;
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Bins, Boxes, WIRE_BASE};
+
+    fn out<K: Ord + Hash + Serialize, V: PartialEq + Serialize, S: Serializer>(m: &Arc<HashMap<K, V>>, base: Option<&Arc<HashMap<K, V>>>, s: S) -> Result<S::Ok, S::Error> {
+        let mut changes: BTreeMap<&K, Option<&V>> = BTreeMap::new();
+        match base {
+            Some(b) if Arc::ptr_eq(b, m) => {}
+            Some(b) => {
+                changes.extend(m.iter().filter(|(k, v)| b.get(*k) != Some(*v)).map(|(k, v)| (k, Some(v))));
+                changes.extend(b.keys().filter(|k| !m.contains_key(*k)).map(|k| (k, None)));
+            }
+            None => changes.extend(m.iter().map(|(k, v)| (k, Some(v)))),
+        }
+        changes.serialize(s)
+    }
+
+    fn back<'de, K: Ord + Hash + Clone + Deserialize<'de>, V: Clone + Deserialize<'de>, D: Deserializer<'de>>(base: Option<Arc<HashMap<K, V>>>, d: D) -> Result<Arc<HashMap<K, V>>, D::Error> {
+        let changes = BTreeMap::<K, Option<V>>::deserialize(d)?;
+        let mut m = base.unwrap_or_default();
+        if !changes.is_empty() {
+            let w = Arc::make_mut(&mut m);
+            for (k, v) in changes {
+                match v {
+                    Some(v) => w.insert(k, v),
+                    None => w.remove(&k),
+                };
+            }
+        }
+        Ok(m)
+    }
+
+    pub(super) fn bins_out<S: Serializer>(m: &Arc<Bins>, s: S) -> Result<S::Ok, S::Error> {
+        WIRE_BASE.with(|b| out(m, b.borrow().as_ref().map(|b| &b.0), s))
+    }
+
+    pub(super) fn bins_in<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Bins>, D::Error> {
+        back(WIRE_BASE.with(|b| b.borrow().as_ref().map(|b| b.0.clone())), d)
+    }
+
+    pub(super) fn boxes_out<S: Serializer>(m: &Arc<Boxes>, s: S) -> Result<S::Ok, S::Error> {
+        WIRE_BASE.with(|b| out(m, b.borrow().as_ref().map(|b| &b.1), s))
+    }
+
+    pub(super) fn boxes_in<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Boxes>, D::Error> {
+        back(WIRE_BASE.with(|b| b.borrow().as_ref().map(|b| b.1.clone())), d)
+    }
 }
 
 /// The hull triangles' flags and the sphere trees' placings a race has
@@ -576,15 +668,17 @@ pub struct Dynamics {
 /// it was before its first change: everything else stays as built, so a
 /// snapshot ([`Dynamics`]) keeps these alone and a load puts any touched
 /// since back as built. It only grows.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Journal {
     /// Triangle ranges (a source's), in the order first changed, and
     /// their flags as built, concatenated.
     ranges: Vec<(u32, u32)>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     seen: std::collections::HashSet<u32>,
     flags: Vec<u8>,
     /// Trees, likewise.
     trees: Vec<u32>,
+    #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     trees_seen: std::collections::HashSet<u32>,
     tree_rests: Vec<(Mat4, u8, (Vec3, f32))>,
 }
@@ -607,6 +701,13 @@ impl CollisionWorld {
         }
     }
 
+    /// The instances' bins and boxes now kept as the race's start, the
+    /// base of the wire form of its snapshots ([`wire_base`]): called as
+    /// the race begins, the same on every machine.
+    pub fn mark_built(&mut self) {
+        self.built = Some((self.instance_bins.clone(), self.static_boxes.clone()));
+    }
+
     /// What the race has changed so far ([`Dynamics`]).
     pub fn dynamics(&self) -> Dynamics {
         let mut d = Dynamics::default();
@@ -620,7 +721,8 @@ impl CollisionWorld {
         for &(a, b) in &self.journal.ranges {
             d.flags.extend(self.tris[a as usize..b as usize].iter().map(|t| t.flags));
         }
-        d.ranges = self.journal.ranges.len();
+        d.ranges.clone_from(&self.journal.ranges);
+        d.tree_ids.clone_from(&self.journal.trees);
         d.trees.clear();
         d.trees.extend(self.journal.trees.iter().map(|&k| {
             let t = &self.trees[k as usize];
@@ -641,14 +743,20 @@ impl CollisionWorld {
         d.locations = (self.absent, self.inactive);
     }
 
-    /// Back as [`Self::dynamics`] took it (from this world).
+    /// Back as [`Self::dynamics`] took it: from this world, or from another
+    /// built alike (another machine's, its journal in another order: what
+    /// it touched is put in ours first).
     pub fn set_dynamics(&mut self, d: &Dynamics) {
         let j = &self.journal;
-        assert!(d.ranges <= j.ranges.len() && d.trees.len() <= j.trees.len(), "a collision world's snapshot put into another world");
+        let ours = d.ranges.len() <= j.ranges.len() && d.tree_ids.len() <= j.trees.len() && j.ranges[..d.ranges.len()] == d.ranges[..] && j.trees[..d.tree_ids.len()] == d.tree_ids[..];
+        if !ours {
+            let d = self.in_our_order(d);
+            return self.set_dynamics(&d);
+        }
         let mut at = 0;
         for (i, &(a, b)) in j.ranges.iter().enumerate() {
             let n = (b - a) as usize;
-            let from = if i < d.ranges { &d.flags[at..at + n] } else { &j.flags[at..at + n] };
+            let from = if i < d.ranges.len() { &d.flags[at..at + n] } else { &j.flags[at..at + n] };
             for (t, &f) in self.tris[a as usize..b as usize].iter_mut().zip(from) {
                 t.flags = f;
             }
@@ -672,6 +780,37 @@ impl CollisionWorld {
         self.rails.load(&d.rails);
         self.stalls.load(&d.stalls);
         (self.absent, self.inactive) = d.locations;
+    }
+
+    /// Another world's snapshot in this one's journal order: its ranges and
+    /// trees journalled here (as built, if not yet), each of ours it lacks
+    /// as built.
+    fn in_our_order(&mut self, d: &Dynamics) -> Dynamics {
+        for &r in &d.ranges {
+            self.touch_tris(r);
+        }
+        for &k in &d.tree_ids {
+            self.touch_tree(k as usize);
+        }
+        let j = &self.journal;
+        let mut theirs: HashMap<u32, &[u8]> = HashMap::with_capacity(d.ranges.len());
+        let mut at = 0;
+        for &(a, b) in &d.ranges {
+            let n = (b - a) as usize;
+            theirs.insert(a, &d.flags[at..at + n]);
+            at += n;
+        }
+        let trees: HashMap<u32, (Mat4, u8, (Vec3, f32))> = d.tree_ids.iter().copied().zip(d.trees.iter().copied()).collect();
+        let mut out = Dynamics { ranges: j.ranges.clone(), tree_ids: j.trees.clone(), ..d.clone() };
+        out.flags.clear();
+        at = 0;
+        for &(a, b) in &j.ranges {
+            let n = (b - a) as usize;
+            out.flags.extend_from_slice(theirs.get(&a).copied().unwrap_or(&j.flags[at..at + n]));
+            at += n;
+        }
+        out.trees = j.trees.iter().enumerate().map(|(i, k)| trees.get(k).copied().unwrap_or(j.tree_rests[i])).collect();
+        out
     }
 }
 

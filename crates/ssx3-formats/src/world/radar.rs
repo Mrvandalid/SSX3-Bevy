@@ -15,7 +15,7 @@ use crate::{Result, bad};
 
 const FORMAT: &str = "radar";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Radar {
     pub nodes: Vec<Node>,
     /// Kind and distance along the line (cm).
@@ -24,7 +24,7 @@ pub struct Radar {
     pub length: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Node {
     /// The unit normal to the line here, in x and y (to its left).
     pub normal: [f32; 2],

@@ -20,7 +20,7 @@ use crate::save_state::{SaveState, Setup};
 use crate::{line, pad};
 
 /// What the trace shows of a rider at a row.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Seen {
     pub pos: Vec3,
     pub vel: Vec3,
@@ -63,7 +63,7 @@ pub struct Seen {
 /// transforms the crash anim saved (`+0x10`–`+0x4C`). The other riders'
 /// columns hold the crash's (its phase, meter, saved share, hit and
 /// transforms, from `det-f.csv` on) and the reset's progress only.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Objects {
     pub crash: Option<u32>,
     pub crash_share: Option<f32>,
@@ -90,7 +90,7 @@ pub struct Objects {
 /// `+0x30`), and the lost board (`lost_board_on`, `_pos`, `_rot`:
 /// `Rider+0x150`, `+0x130`, `+0x140`; `tumble_board_vel`, `_spin`: the
 /// tumble object's `+0x10`, `+0x20`).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Tumble {
     pub landing: Option<(Vec3, Vec3, [f32; 4])>,
     pub air: Option<bool>,
@@ -116,7 +116,7 @@ pub type SubClip = (u32, f32, f32, f32, bool);
 
 /// An anim layer's instance as the trace holds it (`anim_track_instances`,
 /// traces from 13 on).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Instance {
     /// Its three sub-clips.
     pub clips: [SubClip; 3],
@@ -128,7 +128,7 @@ pub struct Instance {
 
 /// What the trace holds of a rider's state beyond what it shows, which
 /// seating and resyncing take with it, each part when the trace has it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Hidden {
     /// The lean's, the brake's and the crouch's rate and target (`+0x1F4`,
     /// `+0x218`, `+0x224`), and the riding anim's lean, its rate and its
@@ -227,7 +227,7 @@ impl Hidden {
 /// Another rider at a row (`r{slot}_…`): what it shows, its character's
 /// style mask (`+0x364`), its own stance (`+0x324`) and its index in the
 /// race (`+0x86C`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Other {
     pub seen: Seen,
     pub style: u32,
@@ -273,7 +273,7 @@ pub struct Other {
 pub type Layers = [[Option<Instance>; 3]; 3];
 
 /// A tick of the trace.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     pub tick: u32,
     pub torn: bool,
@@ -395,7 +395,7 @@ pub struct Row {
 /// them with a row: the runs' count (`pad_runs0`) and the newest three,
 /// newest first (`pad_run{j}_0`, `_1`: word 0's low 12 bits the run's
 /// length in ticks).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PadRuns {
     pub count: u32,
     pub runs: [Option<ssx3_rider::pad_word::Words>; 3],
@@ -427,7 +427,7 @@ impl PadRuns {
 
 /// The game's rail step (`machine+0xB0`) and the rail's smoothed values
 /// (value, rate, target), for resyncing on a rail.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RailRow {
     pub dir: Vec3,
     pub tilt: f32,
@@ -762,7 +762,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
 }
 
 /// How to replay.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     /// The tick to start from (else just after the gate or a reset, else
     /// the first riding the snow).
@@ -846,7 +846,7 @@ pub fn streamed_locations(ssb: &std::path::Path, also: &[u8]) -> Option<Vec<bool
 }
 
 /// A World Circuit set-up ([`Options::world_circuit`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorldCircuit {
     pub kind: u8,
     pub event_type: u8,
@@ -893,7 +893,7 @@ pub struct Replay {
 }
 
 /// How a rider at a compared row stands against the game's.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Apart {
     /// The distance (cm), the velocity's difference (cm/s) and the port's
     /// physics mode, before any resync.
@@ -1736,13 +1736,13 @@ fn crash_saved_apart(b: &Board, state: u32, o: &Objects) -> Option<bool> {
 /// ([`Compared::fields`]), the random state, the other riders, and a
 /// replay that stopped early. For each kind, the compared rows it parts
 /// at, the stretches of consecutive ones, and the first tick.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Score {
     pub kinds: BTreeMap<String, Kind>,
     last: BTreeSet<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Kind {
     pub rows: usize,
     pub stretches: usize,

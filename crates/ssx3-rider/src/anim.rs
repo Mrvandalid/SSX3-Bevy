@@ -18,7 +18,7 @@ use crate::trick::Tricks;
 /// bone, and `anim` (`+0x1FC`, trailing it) picks the blend of carving clips.
 /// It also carries the brake (`+0x214`, signed by the lean's side), which
 /// blends the brake clips.
-#[derive(Default, Clone, Copy, Debug, PartialEq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Inputs {
     pub tilt: f32,
     /// Air adjustment share used by fading kind-11 instances too.
@@ -158,7 +158,7 @@ pub fn flap_pick(speed: f32, stall: bool, wind: Vec3) -> usize {
 }
 
 /// What the riding state's choice of anim reads (`state_ride_input`).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct RideState {
     pub air: bool,
     /// Charging an ollie.
@@ -270,7 +270,7 @@ pub fn clip_name(clip: usize) -> Option<&'static str> {
 /// overlays and the reactions and glances the same way ([`Clips::layer1`],
 /// [`Clips::start_reaction`]); the punches and blocks on it are the
 /// board's (`crate::rivals::Fight`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Clips {
     /// No layer-2 instance or ID after `anim_controller_reset` (0x311778).
     /// `current` is storage only while this is true.
@@ -325,7 +325,7 @@ impl Default for Clips {
 
 /// What the tricks do to layer 1 in a step (`crate::trick`), which the
 /// race hands the rider's [`Clips`] ([`Clips::layer1`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Layer1 {
     /// A grab's overlay started (`grab_state`: `anim_play_id` with the
     /// record's blend, then the grab rate into the instance's `+0x90`):
@@ -364,7 +364,7 @@ const MAX_OVERLAYS: usize = 4;
 /// Its record has no fade-in or fade-out time (`+0x14`, `+0x18`), so its
 /// weight is `+0x94` alone (`anim_sub_weight`). The blender lays it over
 /// layer 2 by its weight (`anim_blend`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Overlay {
     pub clip: usize,
     frames: u16,
@@ -508,7 +508,7 @@ pub fn layer1_busy(clips: &Clips, b: &Board) -> bool {
 }
 
 /// A motion fading out: its weight and the seconds left until it is 0.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fading {
     pub playing: Playing,
     pub weight: f32,
@@ -649,7 +649,7 @@ impl Slots for Vec3 {
 /// block, an overlay, another reaction) or the layer stopping fades it out
 /// (`out`), and it goes when that's done: its end marker gone
 /// (`0x313748`), it holds its last frame until then.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reaction {
     pub clip: usize,
     pub time: f32,
@@ -719,7 +719,7 @@ impl Reaction {
 }
 
 /// What a rider plays: one clip, or a lean blend of five.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Motion {
     Clip { clip: usize, looping: bool },
     /// The game's update kind 4 (`docs/code/anim.md`): five clips from hard
@@ -764,7 +764,7 @@ impl Motion {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Playing {
     /// The clip, or for a lean blend its sub-clip 0, whose time `time` is.
     pub clip: usize,
@@ -810,7 +810,7 @@ impl Default for Playing {
 /// A transform put before a motion's root bones (the blender: t′ = q·t +
 /// offset, r′ = q ⊗ r, after mirroring), the offset in the model's units
 /// (before its scale).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Root {
     pub offset: Vec3,
     pub rot: Quat,
@@ -994,7 +994,7 @@ impl Clips {
 /// back (`0x115640`, `0x12E9B8`), an Uber grind's and a rail spin's
 /// (`0x136268`, `0x132060`). Those last set the stance flag themselves,
 /// what plays not turned: `turned`, the flag the roots now stand for.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RootOp {
     pub flag: bool,
     pub turn: Option<f32>,
@@ -1282,7 +1282,7 @@ pub fn passed_markers(bank: &afl::Bank, clip: usize, from: Option<f32>, to: f32,
 }
 
 /// A rider's animation: its clips and what the blends read.
-#[derive(Default, Clone, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Anim {
     pub clips: Clips,
     pub inputs: Inputs,
@@ -1304,7 +1304,7 @@ pub struct Anim {
 }
 
 /// A rider posed in the game's arithmetic ([`Library::pose_exact`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Exact {
     /// The blender's locals (`Model+0x24`, `+0x28`).
     pub locals: crate::model::Locals,

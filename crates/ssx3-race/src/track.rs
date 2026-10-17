@@ -16,7 +16,7 @@ pub const FINISH: u32 = 1;
 
 /// A race piece (`TrackPaths`, 0x3C bytes, vtable `0x480DB8`): its path and
 /// its distance to the finish from its start (`+0x38`, header item 0).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Piece {
     pub path: AiPath,
     pub to_finish: f32,
@@ -37,7 +37,7 @@ impl Piece {
 }
 
 /// A rider's place on the race pieces.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Tracking {
     /// The piece (`Rider+0xAB4`) and its projection's cache (the "track path
     /// intersect info", `+0xAC0`).

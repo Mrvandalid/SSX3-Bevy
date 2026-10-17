@@ -14,7 +14,7 @@
 //! keeps no packed size), counted from its read's start.
 
 /// An entry's state (`+0x00`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum State {
     /// 0: idle (its data may still be held).
     #[default]
@@ -28,7 +28,7 @@ pub enum State {
 }
 
 /// A file's entry (0x120 bytes).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Entry {
     state: State,
     /// `+0x04`: the file's name (empty: a free entry).
@@ -58,7 +58,7 @@ const ENTRIES: usize = 256;
 const LIMIT: u64 = 10_000_000;
 
 /// The cache.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OutfitCache {
     entries: Vec<Vec<Entry>>,
     /// `+0xB4000`: the bytes held; `+0xB4004` the reads pending;

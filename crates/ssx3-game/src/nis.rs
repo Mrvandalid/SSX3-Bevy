@@ -83,7 +83,7 @@ pub fn load_sound_banks(ride: Option<ResMut<crate::ride::Ride>>, mut sounds: Res
 /// `rider_object_restart`, `0x123B48`, as it ends): placed and turned by
 /// its object's frame and curves and posed by the script's clip
 /// (`rider_actor_step`, `0x124788`), its own anim time and pose not run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Acting {
     pub script: usize,
     pub object: usize,
@@ -125,7 +125,7 @@ pub struct Acting {
 /// cleared lean: its clip 35) at its time (s), or a clip of the script's
 /// bank (anim 0x1B0, `anim_play_key` with the key `actor_clip_key`
 /// `0x280248` gives: looping) at its time (s) and rate.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Play {
     Ride(f32),
     Clip { clip: usize, time: f32, rate: f32 },

@@ -6,7 +6,7 @@
 use ssx3_formats::sfn;
 
 /// A glyph as the loader keeps it (12 bytes; the advance read signed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Glyph {
     pub code: u16,
     pub width: u8,
@@ -20,7 +20,7 @@ pub struct Glyph {
 }
 
 /// A font's metrics (`UI Font`, built by `0x3912D8`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Metrics {
     glyphs: Vec<Glyph>,
     /// The run of consecutive codes from the first glyph's, found by index.

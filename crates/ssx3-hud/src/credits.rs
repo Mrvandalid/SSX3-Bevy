@@ -29,7 +29,7 @@ pub fn keys() -> Vec<String> {
 const PLAIN_SCALE_LESS: f32 = 0.1;
 
 /// `cFEOptionsCredits`'s fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Credits {
     /// `+0x60`: the scroll, in pixels (−100 at first).
     pub pos: i32,

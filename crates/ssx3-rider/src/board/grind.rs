@@ -5,7 +5,7 @@ use super::*;
 
 /// On a rail (`docs/code/rails.md`): the rail last found and where along
 /// it, the way the board travels along it, and the rail step's state.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Grind {
     pub rail: usize,
     pub s: f32,

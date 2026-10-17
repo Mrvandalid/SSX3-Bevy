@@ -54,7 +54,7 @@ fn xyz(hx: f32, hy: f32, hz: f32) -> [f32; 4] {
 /// The front end's camera (the FEModule's view `+0x10`): its eye, the point
 /// `cam_object_look_at` (`0x15E0C0`) aims it at (no roll, Z up), and its
 /// field of view, the horizontal half angle (`render_set_projection`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     pub eye: [f32; 3],
     /// None while only `femodule_load`'s view is set (the eye (0, 0, −195)
@@ -72,7 +72,7 @@ pub const FAR: f32 = 5000.0;
 /// What a view's anim controller is asked to do (`anim_controller_reset`,
 /// `anim_play_id(−1, …, id, 0)`: the record's blend), in order; the game's
 /// side plays them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnimCmd {
     Reset,
     Play(u16),
@@ -86,7 +86,7 @@ pub const SELECT: u16 = 0x1B3;
 pub const IDLE: u16 = 0x1B4;
 
 /// A view (0xCE0 bytes, `0x19E408`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct View {
     /// `+0x00` the character in (−1 none; 10 and up draw nothing), `+0x10`
     /// the flag it was asked with.
@@ -177,7 +177,7 @@ impl Default for View {
 /// `rider_view_anim_setup` `0x19EDB8`), then the slots dressed (`+0xCC0`,
 /// `rider_view_dress_slots` `0x19F7B8`). The models' and textures' steps
 /// wait until the outfit cache holds every file they need (`0x19E270`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stages {
     pub models: bool,
     pub textures: bool,
@@ -430,7 +430,7 @@ impl View {
 /// and rider details' (`+0x48` the select anim to play, `+0x4C` the view
 /// on) fields the poses read, per player; the uber trick screen's `+0x48`
 /// (the view set up).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenFlags {
     pub select_anim: bool,
     pub select_turn: f32,
@@ -446,7 +446,7 @@ pub struct ScreenFlags {
 }
 
 /// The outfit shop's view fields (`cFEStateCharEquip` `+0xAA4`…`+0xAE0`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EquipPose {
     /// `+0xAA4`, `+0xAA8`: the zoom and height the right stick gives
     /// (`fe_charequip_input`; the setup's 0 and −1); `+0xAAC` its turn.
@@ -484,7 +484,7 @@ impl Default for EquipPose {
 }
 
 /// The two views, the camera and the screens' fields.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Views {
     pub views: [View; 2],
     pub camera: Camera,
@@ -892,7 +892,7 @@ pub fn light_set(character: i32, trick_focus: bool) -> &'static str {
 pub const LIGHT_BONE: &str = "hips";
 
 /// An anim id's record (`anim_record`, `0x446590` + id × 28).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimRecord {
     /// `+4` the update kind (0–2 play a clip, 2 looping).
     pub update: u32,
@@ -907,7 +907,7 @@ pub struct AnimRecord {
 /// (`0x449560`: anim index, weight, style mask, by the sorted ids at
 /// `0x4896D0`) and the anim indices' names (`0x48C930`, 0x206 of them), by
 /// whose hashes a bank's clips are found (`animindex_find`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimTable {
     pub records: Vec<AnimRecord>,
     pub variants: Vec<Vec<(u32, u32, u32)>>,

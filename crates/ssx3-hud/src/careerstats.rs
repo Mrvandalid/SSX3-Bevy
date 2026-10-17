@@ -42,7 +42,7 @@ const GOAL_KEYS: [&str; 8] = ["kT_STATStayOnRail", "kT_STATHoldHandplt", "kT_STA
 pub const MONSTER_TRICKS: [u32; 24] = [1, 3, 4, 5, 6, 7, 2, 8, 10, 12, 11, 19, 18, 22, 23, 9, 24, 20, 13, 15, 14, 17, 21, 16];
 
 /// What the career stats read of one character's career.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     /// The peak 2 and 3 passes not yet given (the record's flags, bits 12
     /// and 13: `0x157BE0`).
@@ -63,7 +63,7 @@ pub struct Stats {
 }
 
 /// The state (0x74 bytes).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CareerStats {
     pub player: u8,
     pub character: u8,

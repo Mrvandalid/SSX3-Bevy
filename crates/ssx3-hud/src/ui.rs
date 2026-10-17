@@ -66,7 +66,7 @@ impl Strings {
 }
 
 /// An anim playing on an element (`UIAnim`, 0x14 bytes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimState {
     /// The anim's index in the `.LUI`'s list.
     pub anim: usize,
@@ -81,7 +81,7 @@ pub struct AnimState {
 }
 
 /// A thread (`UIThread`, 0x14 bytes).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Thread {
     /// `+0x0C`, `+0x0E`: its frame and the frame last run.
     pub frame: u16,
@@ -97,7 +97,7 @@ pub struct Thread {
 }
 
 /// What a screen's threads ask of the state that owns it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StateEvent {
     /// 0x42: run (phase 3).
     Running,
@@ -110,7 +110,7 @@ pub enum StateEvent {
 }
 
 /// A menu's own fields (`UIMenu`, 0xA8 bytes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Menu {
     /// `+0x90`: bit 0 focus plays alongside; bit 2 asks the state which
     /// items it may stop on; bit 3 no sound on moving.
@@ -135,7 +135,7 @@ pub struct Menu {
 }
 
 /// An icon's fields (`UIIcon`, 0x88 bytes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Icon {
     /// `+0x74`: bit 1 flips the texture across; bits 2–3 turn its corners
     /// a quarter each.
@@ -149,7 +149,7 @@ pub struct Icon {
 }
 
 /// A text's fields (`UIText`, 0xBC bytes).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Text {
     /// `+0x74` bits 0–1: the font (the engine's list: `fefont`, `hudfont`).
     pub font: u8,
@@ -173,7 +173,7 @@ pub struct Text {
 /// vtable `0x493BE8`; `ui_object_new`'s case 0x20): a string cut into lines
 /// to the box's width, as many shown as the box's height takes, from the
 /// first shown.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScrollText {
     /// `+0x74` bits 1–2: the font.
     pub font: u8,
@@ -193,7 +193,7 @@ pub struct ScrollText {
 
 /// A progress bar's fields (`cUIProgress`, 0x88 bytes; `ui_object_new`'s
 /// case 0x19, its load `0x39BE18`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
     /// `+0x74`, `+0x78`: the record's `+0x20` and `+0x24` children: the
     /// back and the bar.
@@ -207,7 +207,7 @@ pub struct Progress {
 
 /// A slider's fields (`cUISlider`, 0x90 bytes, vtable `0x493CB8`;
 /// `ui_object_new` binds the record's `+0x24` and `+0x28` children).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slider {
     /// `+0x88`, `+0x8C`: the track and the knob.
     pub track: Option<usize>,
@@ -222,14 +222,14 @@ pub struct Slider {
 /// A pair's fields (`UIPair`, 0x80 bytes): `+0x78` and `+0x7C`, the record's
 /// `+0x20` and `+0x24` children: a label and the value it names (a list
 /// box in the rules), the second made to run across.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pair {
     pub label: Option<usize>,
     pub value: Option<usize>,
 }
 
 /// One choice of a list box (20 bytes from `+0x98`, 32 of them).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ListItem {
     /// `+0x00` the string key's hash (0 for a raw string), `+0x04` the
     /// string, `+0x0C` the value.
@@ -240,7 +240,7 @@ pub struct ListItem {
 
 /// A list box's fields (`UIListBox`, 0x31C bytes; `0x3992B8`, its load
 /// `0x399370`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ListBox {
     /// `+0x74` bits 0–1: the font (the record's `+0x20`).
     pub font: u8,
@@ -374,7 +374,7 @@ pub fn wrap_text(font: &Metrics, text: &[u16], scale_x: f32, width: f32) -> Vec<
 }
 
 /// A vector's fields (`UIVector`, 0x90 bytes): coloured triangles.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Vector {
     /// `+0x74` bit 0: indexed triangles (else a strip).
     pub indexed: bool,
@@ -386,7 +386,7 @@ pub struct Vector {
     pub colours: Vec<[f32; 4]>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Data {
     Group,
     Menu(Menu),
@@ -403,7 +403,7 @@ pub enum Data {
 }
 
 /// An element (`ui_element_new`, `0x39F680`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Element {
     pub kind: u16,
     /// `+0x38`.
@@ -482,7 +482,7 @@ const DEGREE: f32 = 0.017444445;
 const BYTE: f32 = 0.003921569;
 
 /// A screen made from its record (`UIScreen`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Screen {
     pub frames: Vec<lui::Frame>,
     /// Element 0 is the root (the screen's `+0x40` group); the rest in the
@@ -1657,7 +1657,7 @@ pub struct Output {
     pub movie: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Item {
     /// A glyph (axis-aligned).
     Quad(Quad),
@@ -1851,7 +1851,7 @@ fn draw_vector(e: &Element, v: &Vector, at: [f32; 2], out: &mut Output) {
 /// The UI input's queries the menus read (the input object's vtable,
 /// `0x46CE10`; `DATA/CONFIG/INPUT.MAP`): the directions repeat while held
 /// (on the first tick, 24 ticks on, then every 12), the buttons on a press.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Input {
     /// `+0x14` ids 0–3: `UIUp`, `UIDown`, `UILeft`, `UIRight`.
     pub dirs: [bool; 4],
@@ -1880,7 +1880,7 @@ pub struct Input {
 /// action's value (`input_value` `0x3206B8`); one counts as given when it
 /// isn't 0 (`inputmap_test` `0x320BD0`), and any of the three counts as a
 /// button for `uistate_input` (`0x180370`'s 0x90–0x92).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cam {
     /// 0x90 `UICamZoom` = L1 − R1.
     pub zoom: f32,

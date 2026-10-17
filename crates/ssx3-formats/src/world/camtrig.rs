@@ -14,7 +14,7 @@ use super::patch::Vec3;
 
 const FORMAT: &str = "camera triggers";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Triggers {
     pub version: u32,
     /// The float after the version (0.741 on location 8); unread.
@@ -24,7 +24,7 @@ pub struct Triggers {
     pub triggers: Vec<Trigger>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Trigger {
     pub id: u32,
     /// The modes it's live in (`0x16CFB8`): bit 0 replays, bit 1 play.
@@ -36,27 +36,27 @@ pub struct Trigger {
 }
 
 /// A placed shape: position, three rotations (rad) and a scale.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Transform {
     pub pos: Vec3,
     pub rot: Vec3,
     pub scale: Vec3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     /// The unit sphere scaled: an ellipsoid with the scale as its radii.
     Sphere,
     Box,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Volume {
     pub shape: Shape,
     pub at: Transform,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     /// Switch to camera algorithm `id` (the trigger's own numbering, mapped
     /// by `0x16E248`) over `time` s (0: at once).
@@ -70,7 +70,7 @@ pub enum Action {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bound {
     /// The blend time (s; 0 at once).
     pub time: f32,
@@ -89,7 +89,7 @@ pub struct Bound {
     pub shape: BoundShape,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BoundShape {
     Ellipse(Transform),
     Box(Transform),

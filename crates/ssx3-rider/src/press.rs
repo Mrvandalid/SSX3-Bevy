@@ -12,7 +12,7 @@ use crate::board::Board;
 use crate::lean::Smoothed;
 
 /// The press state's phase (its `+0x00`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     /// 0: pressing in (`press_in`, `0x130228`).
     In,
@@ -26,7 +26,7 @@ pub enum Phase {
 }
 
 /// What a step of the press did, for the tricks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     None,
     /// Fully in: the press starts scoring (`trick_press_start`).
@@ -47,7 +47,7 @@ pub enum Event {
 
 /// A press under way (`Tricks::press`; the board keeps its end in
 /// `Board::press`, `Rider+0x330`: 1 nose, 2 tail).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Press {
     pub phase: Phase,
     /// The depth `+0x268` (0–1; the in and out anims scrub by it), the hold

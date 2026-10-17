@@ -50,7 +50,7 @@ const PLAIN: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 /// picture's name (`+0x04`, `ses_<code>`), its session points (`+0x18`)
 /// and the map's corners in the world's x and y (`+0x1C`–`+0x28`: x and y
 /// at one, x and y at the other).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Area {
     pub event: i32,
     pub picture: String,
@@ -76,7 +76,7 @@ pub fn areas(exe: &ssx3_formats::elf::Image) -> Vec<Area> {
 /// back to the table's first record, `first`), and where the player is
 /// (the GameModule's view's target, `+0x0C` `+0x28` `+0x6C0` vtable
 /// `+0x2C`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct World {
     pub starts: Vec<(u32, [f32; 3])>,
     pub first: Option<[f32; 3]>,
@@ -112,7 +112,7 @@ impl World {
 }
 
 /// What an event of the overlay asks of the stack and the game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     None,
     /// Back with no popup: the overlay closed at once (`uistack_close_top`
@@ -123,7 +123,7 @@ pub enum Outcome {
 }
 
 /// The overlay's state.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     popup: bool,
     chosen: u32,

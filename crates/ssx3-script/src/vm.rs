@@ -19,9 +19,135 @@ pub enum Value {
     Func(FuncRef),
 }
 
+/// The wire form of values (`ssx3_formats::wire`): a table by its
+/// identity, as the machine keeps it (two places holding one table hold
+/// the same one read back: [`key_eq`] compares tables so). Each table is
+/// numbered as first met, its entries written then; met again, its number
+/// alone. Within one [`wire_scope`].
+mod wire {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{FuncRef, Table, Value};
+
+    thread_local! {
+        static WRITTEN: RefCell<HashMap<usize, u32>> = RefCell::new(HashMap::new());
+        static READ: RefCell<Vec<Arc<Mutex<Table>>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// `f` with the tables' numbering fresh, cleared after.
+    pub fn scope<R>(f: impl FnOnce() -> R) -> R {
+        let clear = || {
+            WRITTEN.with(|w| w.borrow_mut().clear());
+            READ.with(|r| r.borrow_mut().clear());
+        };
+        clear();
+        let r = f();
+        clear();
+        r
+    }
+
+    /// A table's number, read: a number not met before is a new table,
+    /// made now (so an entry of its own holding it finds it).
+    struct Id(u32);
+
+    impl<'de> Deserialize<'de> for Id {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Id, D::Error> {
+            let id = u32::deserialize(d)?;
+            READ.with(|r| {
+                let mut r = r.borrow_mut();
+                if id as usize == r.len() {
+                    r.push(Arc::new(Mutex::new(Table { buckets: Vec::new() })));
+                }
+                if id as usize >= r.len() { Err(D::Error::custom(format!("table {id} out of order"))) } else { Ok(Id(id)) }
+            })
+        }
+    }
+
+    #[derive(Serialize)]
+    enum Out<'a> {
+        Nil,
+        Int(i32),
+        Float(f32),
+        Kind(u32),
+        Table(u32, Option<&'a [Vec<(Value, Value)>]>),
+        Func(FuncRef),
+    }
+
+    #[derive(Deserialize)]
+    enum In {
+        Nil,
+        Int(i32),
+        Float(f32),
+        Kind(u32),
+        Table(Id, Option<Vec<Vec<(Value, Value)>>>),
+        Func(FuncRef),
+    }
+
+    impl Serialize for Value {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            match self {
+                Value::Nil => Out::Nil.serialize(s),
+                Value::Int(x) => Out::Int(*x).serialize(s),
+                Value::Float(x) => Out::Float(*x).serialize(s),
+                Value::Kind(x) => Out::Kind(*x).serialize(s),
+                Value::Func(f) => Out::Func(*f).serialize(s),
+                Value::Table(t) => {
+                    let key = Arc::as_ptr(t) as usize;
+                    let (id, first) = WRITTEN.with(|w| {
+                        let mut w = w.borrow_mut();
+                        let n = w.len() as u32;
+                        match w.get(&key) {
+                            Some(&id) => (id, false),
+                            None => {
+                                w.insert(key, n);
+                                (n, true)
+                            }
+                        }
+                    });
+                    if !first {
+                        return Out::Table(id, None).serialize(s);
+                    }
+                    let t = t.lock().map_err(|_| serde::ser::Error::custom("a table locked"))?;
+                    Out::Table(id, Some(&t.buckets)).serialize(s)
+                }
+            }
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Value {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
+            Ok(match In::deserialize(d)? {
+                In::Nil => Value::Nil,
+                In::Int(x) => Value::Int(x),
+                In::Float(x) => Value::Float(x),
+                In::Kind(x) => Value::Kind(x),
+                In::Func(f) => Value::Func(f),
+                In::Table(Id(id), buckets) => {
+                    let t = READ.with(|r| r.borrow()[id as usize].clone());
+                    if let Some(b) = buckets {
+                        t.lock().map_err(|_| D::Error::custom("a table locked"))?.buckets = b;
+                    }
+                    Value::Table(t)
+                }
+            })
+        }
+    }
+}
+
+/// `f` with the wire form's table numbering fresh ([`wire`]): every write
+/// or read of values (a whole snapshot) in one.
+pub fn wire_scope<R>(f: impl FnOnce() -> R) -> R {
+    wire::scope(f)
+}
+
 /// A function of a script: the script's index among the location's and the
 /// function's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FuncRef {
     pub script: usize,
     pub func: u32,
@@ -248,7 +374,7 @@ impl Table {
 }
 
 /// A native call's argument: the parameter it sets (its tag) and the value.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Arg {
     pub tag: u8,
     pub value: Value,

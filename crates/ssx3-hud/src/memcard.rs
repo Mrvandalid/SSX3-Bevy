@@ -21,7 +21,7 @@ use crate::ui::{Ctx, Owner, Screen, flag};
 use ssx3_formats::lui::name_hash;
 
 /// The base's kind of save (`fe_memcard_bind`'s, `+0x1BC`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Bind {
     /// 0: the career profile (`GAM`, six files).
     Profile,
@@ -45,7 +45,7 @@ impl Bind {
 /// What the card holds, as the device answers for it: its port, and each
 /// file's name (the device's `+0x74`: the name it keeps per file, `+0x1F6`,
 /// here the profile's name or the options' title) by kind.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CardView {
     pub profiles: [Option<String>; 6],
     pub settings: Option<String>,
@@ -65,7 +65,7 @@ impl CardView {
 }
 
 /// The work the caller does on the card file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Job {
     /// `mc_save_profile` (`0x241178`), or the settings' save
     /// (`save_settings_build`).
@@ -110,7 +110,7 @@ const BUSY_STATES: [u8; 13] = [0x0B, 0x0F, 0x10, 0x11, 0x12, 0x19, 0x1A, 0x1F, 0
 /// What the front end's base answers the manager's callbacks with: its
 /// fields as `fe_memcard_bind` (`0x1D54D0`) hands them over (the stubs
 /// `0x1DDD70`–`0x1DDE0C`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Wants {
     /// `+0x1DC` (callback `+0x64`): a save wanted.
     pub save: bool,
@@ -133,7 +133,7 @@ impl Wants {
 
 /// A callback the manager made (its `+0x00`–`+0xB0`), for the base to act
 /// on in order (`fe_memcard_bind`'s handlers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Call {
     /// `+0x00` (`0x1D59E8`): the save's data built and written whole
     /// (`mc_save_profile`, the replay, `save_profile_build`).
@@ -181,7 +181,7 @@ pub enum Call {
 /// come.
 ///
 /// [saves-2.md]: ../../../docs/code/saves-2.md
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Manager {
     /// `+0x434`: the card device.
     pub device: Device,
@@ -225,7 +225,7 @@ pub struct Manager {
 /// (`getinfo`), which the next poll takes in.
 ///
 /// [worldpainter-2.md]: ../../../docs/code/worldpainter-2.md
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Device {
     /// `+0x04`: the state (0 idle).
     pub state: u8,
@@ -795,7 +795,7 @@ impl Manager {
 /// A dialog (the base's `fe_memcard_show_dialog`, `0x1D8578`, a
 /// `cFEPopupConfirm`): its message, its buttons (`kT_CMNYes`/`kT_CMNNo`,
 /// one relabelled, or none while busy) and the one highlighted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dialog {
     pub message: String,
     pub buttons: Buttons,
@@ -806,7 +806,7 @@ pub struct Dialog {
     pub drive: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Buttons {
     None,
     Continue,
@@ -814,7 +814,7 @@ pub enum Buttons {
 }
 
 /// What a memory card state asks of the front end.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Out {
     /// A dialog shown: pushed as a child.
     Dialog(Dialog),
@@ -832,7 +832,7 @@ pub enum Out {
 }
 
 /// The memory card base's fields (`fe_memcard_base_new`, 0x23C bytes).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Base {
     pub bind: Bind,
     /// `+0x1C0`, the result the update acts on: 0 waiting for the card, 1
@@ -1392,7 +1392,7 @@ fn drawn(screen: &mut Screen, name: &str, on: bool) {
 /// `cFEStateOptionsDeviceSelect` (id 33, vtable `0x46BE68`;
 /// `0x18D828(…, kind, save, 0)`): the options' save and load and the
 /// replays' load.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Select {
     pub base: Base,
     /// `+0x22C`: a save.
@@ -1580,7 +1580,7 @@ impl Select {
 /// four replay files, 19 (`ov_saverecords_new` `0x1FE9B0`, vtable
 /// `0x471EF8`) the settings and the records into the one settings file;
 /// both on `119Save Replay` over the memory card base.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SaveRace {
     pub base: Base,
 }
@@ -1714,7 +1714,7 @@ impl SaveRace {
 /// (`game_new_femodule`, [`Out::Finish`]). Its questions (no card,
 /// unformatted, no space: `fe_startcard_no_card` and the others) can't come
 /// with the stand-in card.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StartCard {
     pub base: Base,
     /// gp−0x1C34: the phase (0–2 the scans of the settings, the profiles
@@ -1987,7 +1987,7 @@ impl Base {
 
 /// `cFEStateProfileLoad` (id 35, 0x280 bytes, vtable `0x46BC10`;
 /// `fe_profileload_new` `0x18ECD8(…, kind, pads)`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProfileLoad {
     pub base: Base,
     /// gp−0x1B08: 1 save, 2 load, 3 new.

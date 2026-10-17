@@ -10,7 +10,7 @@ use glam::Vec3;
 pub const COLUMNS: usize = 8;
 
 /// A flag's parameters (`0x34A750`; defaults `0x4FAF40`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlagParams {
     /// Held at its first column (parameter 1, on by default), at its last
     /// (2); both, it's held at both ends.
@@ -72,7 +72,7 @@ impl FlagParams {
 
 /// One shared grid's state: the waves' phases (turns, random to start) and
 /// the texture's scroll.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Flag {
     pub params: FlagParams,
     pub phases: [f32; 4],

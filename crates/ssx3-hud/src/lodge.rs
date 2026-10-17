@@ -56,7 +56,7 @@ pub struct BuyDesc {
 }
 
 /// A text value (`fe_text_to_string`'s types 2 and 3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Text {
     Raw(String),
     Key(&'static str),

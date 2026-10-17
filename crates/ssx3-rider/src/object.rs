@@ -27,7 +27,7 @@ const LANDING_CATEGORIES: [u8; 4] = [9, 2, 11, 1];
 /// on its animation, for a force over 100); the wrappers ask their motion
 /// modifier's `+0xCC`, which every modifier answers with none
 /// (`0x352AE8`, `0x3606B8`), and the rest are stubs.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectPush {
     pub on: Pushed,
     /// The hit's point.
@@ -37,14 +37,14 @@ pub struct ObjectPush {
 
 /// What a push names: a rail a RailModifier made (its hit's instance and
 /// model object, [`crate::rail::Rails::owner`]) or an instance's part.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Pushed {
     Rail(usize),
     Part(Source),
 }
 
 /// What the contact did.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Push {
     /// No solid part touched.
     None,
@@ -206,7 +206,7 @@ pub fn contact(board: &mut Board, world: &CollisionWorld, t: &Tuning, drawn_up: 
 /// An impact for the sound (`0x295DB0(sound, rider, instance, part)`): the
 /// part, and the rider's place and speed after the push (its movement
 /// object's `+0x2C` and `+0x14`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Impact {
     pub source: Source,
     pub at: Vec3,

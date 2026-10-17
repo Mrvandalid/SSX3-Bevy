@@ -35,7 +35,7 @@ pub const MIN_LEVEL: i32 = 11;
 
 /// A cell: its level (2^level cm a side) and its place on the grid of that
 /// level (`[level, x, y, z]`, as a root holds it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     pub level: i32,
     pub cell: [i32; 3],
@@ -86,7 +86,7 @@ fn slot(cell: [i32; 3]) -> usize {
 }
 
 /// What the cell test makes of a cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cell {
     /// Taken whole, with everything below it.
     Inside,
@@ -115,7 +115,7 @@ pub fn cell_test(key: Key, lo: Vec3, hi: Vec3) -> Cell {
     Cell::Inside
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Node<T> {
     children: [Option<usize>; 8],
     /// The third list (`+0x28`), oldest first (each insert goes to its
@@ -130,7 +130,7 @@ impl<T> Node<T> {
 }
 
 /// One of the eight roots (0x14 bytes: the level, the cell, the node).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Root {
     key: Key,
     node: usize,
@@ -142,7 +142,7 @@ struct Root {
 const WALK: [usize; 8] = [0, 1, 3, 2, 6, 7, 5, 4];
 
 /// The octree's roots and nodes, holding the objects of its third list.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Octree<T> {
     roots: [Option<Root>; 8],
     nodes: Vec<Node<T>>,
@@ -289,7 +289,7 @@ const VIEW_WALK: [usize; 8] = [0, 4, 6, 2, 3, 7, 5, 1];
 /// below one) and those crossing it (`+0x109C`), each in the order the walk
 /// filed it with the occluders still tested for it (bit k: volume k); and
 /// the nodes an occluder dropped (with all below them).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ViewNodes {
     pub inside: Vec<(usize, u8)>,
     pub crossing: Vec<(usize, u8)>,
@@ -382,7 +382,7 @@ impl<T> Octree<T> {
 }
 
 /// The eight roots' cells of an octree (none for an empty octant).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Roots([Option<Key>; 8]);
 
 impl Roots {

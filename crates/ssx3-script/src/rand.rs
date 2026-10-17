@@ -10,7 +10,7 @@
 //! a draw of it.
 
 /// The generator: six words, x0 … x5.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rand {
     pub x: [u32; 6],
 }

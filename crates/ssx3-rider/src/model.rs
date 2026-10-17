@@ -40,7 +40,7 @@ pub const BOARD_CHILD: usize = BODY + 1;
 const HALF_PI: f32 = 1.570_796_4;
 
 /// A bone record (`Model+0x0C` part's `+0x38`, 0x50 bytes).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Bone {
     pub parent: Option<usize>,
     /// The clip part whose channel drives it (0 the body, 1 the board).
@@ -63,7 +63,7 @@ pub struct Bone {
 
 /// The rider's model: its bones and where the feet sit on the board
 /// (`Rider+0x8F0`–`+0x930`, from setup).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Model {
     pub bones: [Bone; BONES],
     /// thigh, shin, foot: right (`+0x8E0`), left (`+0x910`).
@@ -71,7 +71,7 @@ pub struct Model {
 }
 
 /// One instance as the blender takes it (80 bytes: `anim_track_instances`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Inst {
     pub clip: usize,
     pub time: f32,
@@ -88,7 +88,7 @@ pub struct Inst {
 
 /// Every bone's local transform as the blender leaves it (`Model+0x24`,
 /// `+0x28`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Locals {
     pub t: [Vec4; BONES],
     pub r: [Vec4; BONES],
@@ -450,7 +450,7 @@ impl Model {
 }
 
 /// What `rider_pose` reads besides the locals.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Posing {
     /// The leaned root (place, rotation).
     pub root: World,

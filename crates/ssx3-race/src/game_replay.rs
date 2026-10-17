@@ -40,7 +40,7 @@ const HOLD_TICKS: i32 = 180;
 /// words, each word (8 bytes) with its run's length in its low 12 bits
 /// (`player_make_input` leaves them clear; [`ssx3_rider::pad_word::Words`] for
 /// the race's players).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Channel<T> {
     /// `+0x0C` the entries and `+0x00` their count.
     pub runs: Vec<(u16, T)>,
@@ -118,7 +118,7 @@ impl<T: Clone + PartialEq> Channel<T> {
 
 /// A key frame (0x38 bytes, a stream of 0x14000 bytes: ten in the pool,
 /// `0x26EEA8`): the game's state at the start of a tick.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Frame<S> {
     /// `+0x30`: the recording's tick it was taken at.
     pub tick: u32,
@@ -161,7 +161,7 @@ pub trait Host<S> {
 
 /// The replay buttons on the input map of the player it listens to
 /// (`+0x28`; `DATA/CONFIG/INPUT.MAP`'s "Replay buttons").
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Buttons {
     /// 0x66 `ReplayExit` (Start pressed).
     pub exit: bool,
@@ -184,7 +184,7 @@ pub struct Buttons {
 /// a single step, 5 and 6 a seek done, 7 started, 8 a saved replay loaded, 9
 /// asked to loop; 10 reset, 11 and 12 starting; 13 the recording closed;
 /// 14 and 15 idle; built at 15.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Replay<S, T> {
     pub state: i32,
     /// `+0x3B0`: the frames, oldest first (each `+0x14` next, `+0x18`
@@ -830,7 +830,7 @@ impl<S, T: Clone + PartialEq + Default> Replay<S, T> {
 /// `0x270F50`, and its channels, `0x271238`; read back by
 /// `replay_load_saved`, `0x271480`): its fields, the ticks of the frames
 /// saved (every frame but the return one) and each player's runs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Saved<T> {
     /// `+0x18`: a kept frame every this many ticks.
     pub key_every: u32,

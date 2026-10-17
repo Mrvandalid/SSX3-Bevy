@@ -7,7 +7,7 @@ use super::*;
 use crate::rail::RailHit;
 
 /// The mod's options as the catch takes them.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailMagnet {
     /// The reach's capsule (its radius and half-length) × this.
     pub reach: f32,

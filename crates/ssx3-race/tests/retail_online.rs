@@ -51,7 +51,7 @@ struct Sim {
 }
 
 /// A snapshot: what the game's replay keeps (`snapshot_save`).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Saved {
     race: Race,
     world: Dynamics,
@@ -66,6 +66,7 @@ impl Sim {
         race.rand = scripts.rand;
         race.restart_riders(&world);
         let mut s = Sim { race, world, scripts };
+        s.world.mark_built();
         s.scripts.with_rand(&mut s.race.rand, |sc| sc.fire("StartlightBegin"));
         s
     }
@@ -364,5 +365,81 @@ fn rollback_costs() {
         let per = |s: f64| s / f64::from(reps) / 8.0 * 1e6;
         eprintln!("  a tick: plain {plain:.1} µs, stepped again {:.1} µs, with its save {:.1} µs", per(again), per(with_saves));
         assert_eq!(sim.checksum(), after);
+    }
+}
+
+/// The snapshot's wire form (`ssx3_formats::wire`; the `online` mod's
+/// catch-up), written.
+fn to_wire(s: &Saved, from: &Sim) -> Vec<u8> {
+    let mut raw = Vec::new();
+    collide::wire_base(&from.world, || ssx3_script::vm::wire_scope(|| bincode::serialize_into(&mut raw, s))).unwrap();
+    raw
+}
+
+/// The snapshot read back into another machine's race (`into`, a race of
+/// its own loaded alike), what it shares with the course its own.
+fn from_wire(raw: &[u8], into: &Sim) -> Saved {
+    collide::wire_base(&into.world, || ssx3_race::wire::Link::of(&into.race, Some(&into.scripts)).scope(|| bincode::deserialize(raw))).unwrap()
+}
+
+/// The race's state sent to another machine (`docs/online.md`, *Taking a
+/// rider back*): a snapshot taken mid-race and late in it, written and read
+/// back into a race of its own (another collision world, other scripts:
+/// nothing shared with the first but what the disc gives), is the state
+/// taken: the same checksum, written again the same bytes; and stepped on
+/// from the same pads it is the same race to the finish, every tick's
+/// checksum and the results.
+#[test]
+fn a_snapshot_sent_to_another_machine_is_the_race() {
+    let Some(c) = load() else {
+        eprintln!("no extracted world: skipped");
+        return;
+    };
+    let (pads, sums, a) = straight(&c);
+    let mut sim = Sim::new(&c);
+    for at in [3_000, pads.len() - 2_000] {
+        while (sim.race.tick as usize) < at {
+            let n = sim.race.tick as usize;
+            sim.tick(&pads[n]);
+        }
+        let saved = sim.save();
+        let t = std::time::Instant::now();
+        let raw = to_wire(&saved, &sim);
+        let write = t.elapsed();
+        let packed = miniz_oxide::deflate::compress_to_vec(&raw, 6);
+        let deflate = t.elapsed() - write;
+        let mut other = Sim::new(&c);
+        let t = std::time::Instant::now();
+        let back = from_wire(&raw, &other);
+        let read = t.elapsed();
+        other.load(&back);
+        eprintln!(
+            "tick {at}: {} KB written ({:.1} ms), {} KB deflated ({:.1} ms), read back {:.1} ms",
+            raw.len() / 1024,
+            write.as_secs_f64() * 1e3,
+            packed.len() / 1024,
+            deflate.as_secs_f64() * 1e3,
+            read.as_secs_f64() * 1e3
+        );
+        assert_eq!(other.checksum(), sim.checksum(), "tick {at}: the state read back");
+        assert_eq!(other.checksum(), sums[at - 1]);
+        let part = |s: &Saved| -> [Vec<u8>; 3] {
+            collide::wire_base(&sim.world, || ssx3_script::vm::wire_scope(|| [bincode::serialize(&s.race).unwrap(), bincode::serialize(&s.world).unwrap(), bincode::serialize(&s.scripts).unwrap()]))
+        };
+        let (pa, pb) = (part(&saved), part(&other.save()));
+        for k in 0..3 {
+            let first = pa[k].iter().zip(&pb[k]).position(|(x, y)| x != y);
+            eprintln!("  part {k}: {} KB / {} KB, first difference at {first:?}", pa[k].len() / 1024, pb[k].len() / 1024);
+        }
+        assert!(to_wire(&other.save(), &other) == raw, "tick {at}: the state read back, written again, differs");
+        for (n, p) in pads.iter().enumerate().skip(at) {
+            other.tick(p);
+            let s = other.checksum();
+            if s != sums[n] {
+                let g = Checksum::first_differing(sums[n], s).map_or("?", |g| ssx3_race::checksum::GROUPS[g]);
+                panic!("from tick {at}: parted at tick {n}: group {g}");
+            }
+        }
+        assert_eq!(other.race.results(), a.race.results());
     }
 }

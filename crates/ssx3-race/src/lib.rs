@@ -24,3 +24,4 @@ pub mod sim;
 pub mod sound;
 pub mod sound_clock;
 pub mod track;
+pub mod wire;

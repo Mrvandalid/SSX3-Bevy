@@ -18,7 +18,7 @@ pub const SETUP_CLIP: usize = 35;
 /// builds from a list of names (`0x310A10`; with part 7's `morph` bones,
 /// which riding never drives) and the anim's start hands the controller
 /// (`+0x20`) for that one anim.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BoneMask {
     All,
     /// `Rider+0x8C0` (`0x457690`): lowerspine and up, both arms. The
@@ -103,7 +103,7 @@ pub fn tilts(lean: f32, pitch: f32, stand: f32) -> (Quat, Quat) {
 
 /// The frame a rider's model root is made in
 /// ([`crate::board::Board::pose_frame`], [`leaned_root`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RootFrame {
     /// The axes (columns: side, forward, up), turned round with the stance
     /// flag and across a rail, before the drawn rotation.
@@ -146,7 +146,7 @@ pub fn leaned_root(rest: Mat3, drawn: Mat3, lean: Quat, stand: Quat, pivot: Vec3
 /// record's table at +0x18 (k < 4 takes component k of x, y, z, w; k ≥ 4
 /// takes component k − 4 negated), and its translation scaled by the
 /// record's fourth vector.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mirror {
     pub partner: usize,
     pub table: [u8; 4],
@@ -199,7 +199,7 @@ pub fn local_bind(b: &mpf::Bone) -> (Vec3, Quat) {
 
 /// The board bones in model space (cm, Z up): `board_rootg`'s transform (a
 /// root bone, so its local is its model transform) and `board_childg`'s local.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoardPose {
     pub root: (Vec3, Quat),
     pub child: (Vec3, Quat),
@@ -272,7 +272,7 @@ impl BoardPose {
 /// A pose of the skeleton: the hips' translation, every bone's local
 /// rotation, and the board bones (none from a clip without the board's
 /// part, which doesn't write them: the model keeps what it had).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Pose {
     pub hips: Vec3,
     pub rotations: Vec<Quat>,
@@ -690,7 +690,7 @@ impl Skeleton {
 /// sphere centres and the hips (their place and own Y axis), all from the
 /// board's position; the hips' place in the model × the scale, which the
 /// drawn rotation turns about; and the board bone's rotation in the world.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Body {
     pub spheres: [Vec3; 10],
     pub hips: (Vec3, Vec3),
@@ -720,7 +720,7 @@ pub const BONES: usize = 22;
 /// `board_childg` in the second): each skeleton bone's place (cm, world,
 /// from the board's position) and rotation in the world (its axes; the
 /// model's size not in them), and `board_childg`'s.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bones {
     pub bones: [(Vec3, Quat); BONES],
     pub board_child: (Vec3, Quat),
@@ -752,7 +752,7 @@ pub struct Posed {
 /// position) is `at + rot · (p × scale) + lift` for its model place p
 /// (`lift` the bump absorption's); and the hips' (the root bone's) model
 /// transform, before the scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub at: Vec3,
     pub rot: Quat,
@@ -769,7 +769,7 @@ pub struct Frame {
 /// flag), the root's offset from the board's position (the lean's shift and
 /// the body's bump absorption), the lean's tilt (in the turned frame), the
 /// model's size, the ground's normal and the board's alignment weight.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BodyFrame {
     pub side: Vec3,
     pub forward: Vec3,

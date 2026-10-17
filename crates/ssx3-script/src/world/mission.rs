@@ -36,7 +36,7 @@ pub const ENDED: u8 = 3;
 /// 1000, 2000), `+0x18` the money's index (`0x154010`, a halfword) with
 /// the bytes `+0x1A` and `+0x1B` a new career's bits 0 and 4, `+0x1C` the
 /// next challenge's id (−1 none), `+0x20` a word.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChallengeInfo {
     pub id: u32,
     pub name: u32,
@@ -70,7 +70,7 @@ impl ChallengeInfo {
 /// set by a new career), bit 2 tried (`0x153EF0`, `0x154160`), bit 3 done
 /// (`charsave_big_challenge_done`, `0x1541D0`), bit 4 offered
 /// (`0x153F48`, `0x154240`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
     pub words: Vec<u32>,
     pub table: Vec<ChallengeInfo>,
@@ -109,7 +109,7 @@ impl Progress {
 /// the kind, the rider's index. The GameModule's tick reads its first
 /// (`0x230854`): 8 opens the challenge's start (overlay 29), 9 fails the
 /// mission and opens its failure (overlay 30).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueueEntry {
     pub id: u32,
     pub kind: i32,
@@ -124,7 +124,7 @@ pub struct QueueEntry {
 /// native 81's (`+0x2C`: an instance's id word, `+0x30` the rider: the
 /// rider's height above it), native 83's (`+0x38`: a trick's descriptor,
 /// the trick asked for).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Requests {
     pub score: Option<(i32, i32)>,
     pub count: Option<(i32, i32)>,
@@ -134,7 +134,7 @@ pub struct Requests {
 }
 
 /// What the missions ask of their owner (the riders, the sound, the career).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MissionOutput {
     /// A mission started (`0x10F2B8` on the scripts' rider: `0x11A0E0`,
     /// message 0x1A for 1 s, which starts the HUD's GO).
@@ -158,7 +158,7 @@ pub enum MissionOutput {
 /// A mission (`WScriptMission`, 0x78 bytes): its location, its record,
 /// its process's state, current stage and stages' states, and its table
 /// (register 0 of its scripts while it runs, `+0x1C`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mission {
     pub location: u8,
     pub record: Challenge,
@@ -183,7 +183,7 @@ impl Mission {
 
 /// Which list a mission is on (`+0x2B4` idle, `+0x2B8` running, `+0x2BC`
 /// to start next tick).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum List {
     Idle,
     Running,
@@ -191,7 +191,7 @@ enum List {
 }
 
 /// The script manager's missions and what goes with them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Missions {
     pub list: Vec<Mission>,
     lists: Vec<List>,
@@ -1046,7 +1046,7 @@ pub fn challenge_money(index: i16) -> i32 {
 /// never, 15–17 the trick object's `+0x138`, `+0x13C`, `+0x19C`, 18 a
 /// punch hitting), its speed (native 59, cm a tick), and the instances its
 /// last query hit (`Rider+0x5B8`, native 65; id words).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MissionRider {
     pub predicates: [i32; 19],
     pub speed: f32,

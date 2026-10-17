@@ -10,7 +10,7 @@ use ssx3_formats::hud_layout::Record;
 use ssx3_formats::world::radar::Radar;
 
 /// What the bar reads of a rider.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Racer {
     /// Its distance to the finish along its track path (`Rider+0x4D0`, cm).
     pub to_finish: f32,
@@ -24,7 +24,7 @@ pub struct Racer {
 pub const RIDERS: usize = 6;
 
 /// A rider's record (`0x4C85C8` + 24 k).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     /// `+0x00`: just placed (the radar loaded, or `rider_place`): the next
     /// update takes its distance as it is instead of stepping toward it,
@@ -48,7 +48,7 @@ const STEP: f32 = 138.8889;
 const SIDE_STEP: f32 = 46.2963;
 const SIDE_MAX: f32 = 2000.0;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
     /// The location's radar (`gp−0x9A0`, its nodes `gp−0x99C`, its
     /// checkpoints `gp−0x998`), the last loaded.
@@ -162,7 +162,7 @@ const PER_CM: f32 = 0.0001;
 
 /// The view's widget (`0x20EC60`, at the view's `+0x08`), from the
 /// rectangle of layout record 52 (`hud_setup`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Widget {
     /// `+0x00`: where the percent is centred.
     pub text: [f32; 2],

@@ -17,7 +17,7 @@ pub const SLOTS: usize = 5;
 const KEEP: u32 = 14;
 
 /// A slot (0x11C bytes).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Slot {
     /// `+0x00`: the file (`|<name>.ssh`: in the bigfile open).
     name: String,
@@ -36,7 +36,7 @@ struct Slot {
 }
 
 /// The loader (the FEModule's `+0x11C`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AsyncTextures {
     slots: [Slot; SLOTS],
     /// The graphics manager's frame counter (`+0x394`), one a tick here.
