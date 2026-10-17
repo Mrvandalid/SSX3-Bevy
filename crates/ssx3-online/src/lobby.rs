@@ -51,6 +51,10 @@ pub type PeerKey = u128;
 pub const START_DELAY: f64 = 15_000.0;
 /// How long the results wait for the others after one's own score (ms).
 pub const RESULTS_WAIT: f64 = 90_000.0;
+/// After a World Circuit heat's results are complete, how long the host
+/// waits for the players through to press Continue on their results
+/// screens before it starts the next heat anyway (ms).
+pub const CONTINUE_WAIT: f64 = 45_000.0;
 /// The status repeated this often (ms), so a lost one is mended.
 const STATUS_EVERY: f64 = 2_000.0;
 /// Pings to the host: quickly at first, then now and then.
@@ -680,6 +684,42 @@ impl Lobby {
         rows
     }
 
+    /// A World Circuit heat's players through to the next heat: the
+    /// round's seats at its first three places (its order), in place
+    /// order; none for a final or a round that isn't a heat.
+    pub fn heat_through(&self) -> Vec<PeerKey> {
+        let Some(r) = &self.round else { return Vec::new() };
+        let (Some(spec), Some(order)) = (&r.race, &r.order) else { return Vec::new() };
+        if spec.circuit.as_ref().is_none_or(|c| c.heat >= crate::circuit::HEATS) {
+            return Vec::new();
+        }
+        order.iter().take(crate::circuit::THROUGH).filter_map(|&s| spec.seats.get(usize::from(s)).copied()).collect()
+    }
+
+    /// Whether `key` (ours with our own key) has left the round's results
+    /// with its Continue ([`Activity::Continued`] for this round), and
+    /// whether it is still here.
+    pub fn continued(&self, key: PeerKey) -> (bool, bool) {
+        let Some(r) = &self.round else { return (false, false) };
+        let (activity, here) = if Some(key) == self.key {
+            (self.activity, true)
+        } else {
+            self.peers.get(&key).map_or((Activity::FreeRide, false), |p| (p.activity, p.accepted()))
+        };
+        (activity == Activity::Continued { event: r.event, round: r.number }, here)
+    }
+
+    /// The host's next heat may start: every player through and still
+    /// here has pressed Continue, or `waited` (ms since the heat's results
+    /// were complete) has reached [`CONTINUE_WAIT`].
+    pub fn heat_go(&self, waited: f64) -> bool {
+        waited >= CONTINUE_WAIT
+            || self.heat_through().into_iter().all(|k| {
+                let (done, here) = self.continued(k);
+                done || !here
+            })
+    }
+
     /// The round left behind (everyone back to free ride).
     pub fn end_round(&mut self) {
         self.round = None;
@@ -974,6 +1014,55 @@ mod tests {
         assert!(p.a.round_over(p.now));
     }
 
+    /// After a heat the host waits for every player through to press
+    /// Continue (each status's `Continued`), or for the timeout; a player
+    /// out, or gone, isn't waited for.
+    #[test]
+    fn the_next_heat_waits_for_those_through() {
+        let mut p = Pair::new();
+        p.tick(1_000.0);
+        for (o, b) in [(p.a.set_open(1, p.now), false), (p.b.set_open(1, p.now + p.skew), true)] {
+            if b { p.deliver(Vec::new(), o) } else { p.deliver(o, Vec::new()) }
+        }
+        p.a.pick_circuit(Some(0), true).unwrap();
+        let out = p.b.set_ready(true, p.now + p.skew);
+        p.deliver(Vec::new(), out);
+        let heat = Some(crate::msg::HeatSpec { heat: 1, ai: vec![(1, 0); 4], difficulty: None });
+        let seats = p.a.race_entrants(p.now).unwrap();
+        let out = p.a.start_heat(0, p.now, RaceSpec { seed: [1; 6], seats, input_delay: 2, max_rollback: 8, circuit: heat }).unwrap();
+        p.deliver(out, Vec::new());
+        // Bob first, Ann second: both through.
+        let order = vec![1, 0, 2, 3, 4, 5];
+        let out = p.a.submit_heat(-4100, false, Some(1), order.clone(), p.now);
+        p.deliver(out, Vec::new());
+        let out = p.b.submit_heat(-4000, false, Some(0), order, p.now + p.skew);
+        p.deliver(Vec::new(), out);
+        assert_eq!((p.a.heat_through(), p.b.heat_through()), (vec![B, A], vec![B, A]));
+        assert!(!p.a.heat_go(0.0));
+        // The host's own Continue isn't enough; Bob's status brings his.
+        let round = p.a.round.as_ref().unwrap().number;
+        let out = p.a.set_activity(Activity::Continued { event: 0, round }, p.now);
+        p.deliver(out, Vec::new());
+        assert_eq!((p.a.continued(A), p.a.continued(B)), ((true, true), (false, true)));
+        assert!(!p.a.heat_go(10_000.0));
+        assert!(p.a.heat_go(CONTINUE_WAIT), "the timeout");
+        let out = p.b.set_activity(Activity::Continued { event: 0, round }, p.now + p.skew);
+        p.deliver(Vec::new(), out);
+        assert_eq!(p.b.continued(A), (true, true), "who's ready shows on every machine");
+        assert!(p.a.heat_go(0.0));
+        // A Continue of another round doesn't count; a player gone isn't
+        // waited for.
+        let out = p.b.set_activity(Activity::Continued { event: 0, round: round + 1 }, p.now + p.skew);
+        p.deliver(Vec::new(), out);
+        assert!(!p.a.heat_go(0.0));
+        p.a.left(B, p.now);
+        assert!(p.a.heat_go(0.0));
+        // Ann out (fourth): only Bob through, and the final none.
+        p.a.round.as_mut().unwrap().order = Some(vec![1, 2, 3, 0, 4, 5]);
+        assert_eq!(p.a.heat_through(), vec![B]);
+        p.a.round.as_mut().unwrap().race.as_mut().unwrap().circuit.as_mut().unwrap().heat = 3;
+        assert!(p.a.heat_through().is_empty());
+    }
 
     #[test]
     fn ghosts_are_the_accepted_peers_in_our_location() {

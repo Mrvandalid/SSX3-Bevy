@@ -107,6 +107,16 @@ impl Seats {
     }
 }
 
+/// The race's screens' names (`RaceInfo::names`, by slot) with each
+/// player's lobby name before its rider's, as Multiplayer names its two
+/// players (`char_first_name`'s "%s (%s)", `0x14EEC8`); the AI riders'
+/// stay their characters'.
+pub fn player_names(names: &mut [String], seats: &Seats) {
+    for (n, seat) in names.iter_mut().zip(&seats.riders) {
+        *n = format!("{} ({n})", seat.name);
+    }
+}
+
 /// Whether the race's tick systems run this tick (read by
 /// `crate::world::stream::race_ticks`): only a tick the session stepped.
 #[derive(Resource, Debug, Default)]
@@ -1051,6 +1061,9 @@ mod tests {
         let ai: Vec<String> = ["moby", "elise", "nate", "kaori"].iter().map(|s| s.to_string()).collect();
         seats.circuit = Some(HeatSeats { heat: 2, ai });
         assert_eq!(seats.seat(quick), ["zoe", "mac", "moby", "elise", "nate", "kaori"]);
-
+        // The screens' names: the players' before their riders'.
+        let mut names: Vec<String> = ["Zoe", "Mac", "Moby", "Elise", "Nate", "Kaori"].iter().map(|s| s.to_string()).collect();
+        player_names(&mut names, &seats);
+        assert_eq!(names, ["A (Zoe)", "B (Mac)", "Moby", "Elise", "Nate", "Kaori"]);
     }
 }

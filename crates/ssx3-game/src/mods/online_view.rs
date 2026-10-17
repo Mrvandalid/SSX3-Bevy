@@ -102,7 +102,11 @@ pub(crate) fn place_tags(
     globals: Query<&GlobalTransform>,
     riders: Query<(Entity, &Rider, Option<&crate::ride::RacerIndex>, &InheritedVisibility)>,
     mut nodes: Query<(&mut NameTag, &mut Node, &mut TextFont, &mut TextColor, &mut BackgroundColor, &mut BorderColor, &ComputedNode)>,
+    hud: Option<Res<crate::ui::hud::GameHud>>,
 ) {
+    // An overlay that hides the HUD (the results screens, the pause) hides
+    // the tags too.
+    let covered = hud.as_deref().is_some_and(|h| h.flow.overlays.hide > 0);
     let scale = windows.single().map_or(1.0, |w| w.scale_factor());
     let cam = cams.iter().find(|(c, _, _)| c.is_active);
     let now = online.now();
@@ -144,7 +148,7 @@ pub(crate) fn place_tags(
             let in_window = frame.shown_at.as_vec2() + in_target * frame.shown.as_vec2() / frame.size.as_vec2().max(Vec2::ONE);
             Some((in_window / scale, distance, hidden(ride.as_deref(), ct.translation, at)))
         });
-        let target = if seen.is_some_and(|s| !s.2) { 1.0 } else { 0.0 };
+        let target = if seen.is_some_and(|s| !s.2) && !covered { 1.0 } else { 0.0 };
         if matches!(tag.of, TagOf::Slot(_)) {
             race_hidden |= seen.is_some_and(|s| s.2);
             race_shown |= target == 1.0 && tag.shown > 0.9;
@@ -226,6 +230,7 @@ pub(crate) fn net_panel(
     online: Res<Online>,
     race: Option<Res<OnlineRace>>,
     keys: Res<ButtonInput<KeyCode>>,
+    replay: Option<Res<crate::game_replay::GameReplay>>,
     mut shown: Local<NetShown>,
     mut panels: Query<&mut Node, With<NetPanel>>,
     mut title: Query<&mut Text, (With<NetTitle>, Without<NetBody>)>,
@@ -256,7 +261,9 @@ pub(crate) fn net_panel(
             });
         return;
     }
-    if keys.just_pressed(KeyCode::Digit7) {
+    // 7, outside a replay playing (whose digits are the replay camera's,
+    // `super::online::replay_digits`).
+    if keys.just_pressed(KeyCode::Digit7) && !super::online::replay_digits(replay.as_deref()) {
         shown.hidden = !shown.hidden;
     }
     if let Ok(mut n) = panels.single_mut() {

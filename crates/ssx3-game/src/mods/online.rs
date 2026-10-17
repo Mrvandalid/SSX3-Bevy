@@ -93,6 +93,12 @@ impl Plugin for OnlinePlugin {
 /// buttons (no pause), but a results screen's choices (Next Event, Go To
 /// Map, Restart, ...) none: the round takes the player back to the lobby's
 /// free ride ([`flow`]).
+///
+/// After a heat before the final (`heat`), the same, but the results
+/// screen's Continue (its one item, Next Heat or Go To Map) is taken here
+/// (`continued`) rather than by the flow: [`flow`] waits for the next
+/// heat, or leaves for the free ride (`docs/online.md`, *A heat's
+/// results*).
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct StartGate {
     pub hold: bool,
@@ -100,6 +106,8 @@ pub struct StartGate {
     pub race: bool,
     pub slot: usize,
     pub own: bool,
+    pub heat: bool,
+    pub continued: bool,
 }
 
 /// The results screens whose choices leave the event (the standings, the
@@ -109,10 +117,13 @@ const RESULTS_SCREENS: [u32; 3] = [0xA, 0xB, 0x16];
 impl StartGate {
     /// The tick's UI buttons (`pressed`: start, next, back, option) in
     /// the flow's `state`, with the overlay `top` on top.
-    pub fn apply(&self, state: u8, top: Option<u32>, pressed: &mut [bool; 4]) {
+    pub fn apply(&mut self, state: u8, top: Option<u32>, pressed: &mut [bool; 4]) {
         if self.race && self.own {
             pressed[0] = false;
             if top.is_some_and(|t| RESULTS_SCREENS.contains(&t)) {
+                if self.heat && pressed[1] {
+                    self.continued = true;
+                }
                 *pressed = [false; 4];
             }
             return;
@@ -133,7 +144,7 @@ impl StartGate {
 
     /// [`StartGate::apply`] for the pause's read (the directions held
     /// too): a race together takes none (after a final, the directions).
-    pub fn race_buttons(&self, state: u8, top: Option<u32>, pressed: &mut [bool; 4], held: &mut [bool; 4]) {
+    pub fn race_buttons(&mut self, state: u8, top: Option<u32>, pressed: &mut [bool; 4], held: &mut [bool; 4]) {
         if self.race {
             if !self.own {
                 *held = [false; 4];
@@ -216,6 +227,44 @@ pub struct Online {
     /// flash).
     podium_since: Option<f64>,
     mail_seen: (u32, Option<f64>),
+    /// After a heat before the final we raced: our own results screen
+    /// (`docs/online.md`, *A heat's results*).
+    own_heat: Option<OwnHeat>,
+    /// The host's: the heat's round and since when its results were
+    /// complete, for the next heat's wait.
+    heat_over: Option<(u32, f64)>,
+    /// Since when we have been back in the free ride from a World Circuit
+    /// race we left (out of it, or no next heat), and since when no round
+    /// has been under way (`SSX3_ONLINE_SHOTS`).
+    left_event: Option<f64>,
+    idle_since: Option<f64>,
+}
+
+/// Our own results screen after a heat before the final, raced together:
+/// the heat's event and round, whether we are through, since when its
+/// results were confirmed and since when the screen has been up, and when
+/// our Continue went.
+#[derive(Debug, Clone, Copy)]
+struct OwnHeat {
+    event: u8,
+    round: u32,
+    through: bool,
+    at: f64,
+    screen: Option<f64>,
+    sent: Option<f64>,
+}
+
+/// After a heat, how long a player through waits for the next heat's
+/// start past the host's own wait (ms) before riding free again; and how
+/// long the results screen of a player out of the event stays at most
+/// without its Continue.
+const NEXT_HEAT_LATE: f64 = 30_000.0;
+const OUT_SCREEN_MOST: f64 = 180_000.0;
+
+/// The autopilot's Continue on a heat's results screen, this long after
+/// it is up (ms; `SSX3_ONLINE_CONTINUE=<s>` for the tests).
+fn auto_continue_after() -> f64 {
+    std::env::var("SSX3_ONLINE_CONTINUE").ok().and_then(|s| s.parse::<f64>().ok()).map_or(4_000.0, |s| s * 1000.0)
 }
 
 impl Online {
@@ -274,10 +323,6 @@ struct CircuitRun {
     event: u8,
     mine: ssx3_online::circuit::MyHeats,
 }
-
-/// How long a player through to another heat waits for its start after
-/// the results (ms) before giving up and riding free again.
-const NEXT_HEAT_WAIT: f64 = 45_000.0;
 
 /// The handler's seat of a player on `rider` in `event` (`ride::race_event`'s):
 /// its character and override, the event's rival for it.
@@ -467,6 +512,10 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         final_at: None,
         final_screen: None,
         own_press_at: f64::NEG_INFINITY,
+        own_heat: None,
+        heat_over: None,
+        left_event: None,
+        idle_since: None,
         podium_since: None,
         mail_seen: (ssx3_hud::mail::added(), None),
     });
@@ -559,13 +608,22 @@ fn net(mut online: ResMut<Online>, together: Option<Res<super::online_race::Onli
     online.send(outs);
 }
 
-/// The lobby's keys (5 ready, 6 the host's next event, / the host's start; the
-/// digits 7–0 are the replay camera's and the HUD's)
-/// and `SSX3_ONLINE_KEYS`'s script.
-fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res<crate::save::Career>) {
+/// While a replay plays (the loop behind the results screens, the
+/// results' Replay), the digits 7–0 are the replay camera's
+/// (`crate::mods::camera`: 0 steps the camera, 8 and 9 the rider; 7 kept
+/// free with them): the lobby's 8 and the online panel's 7 act only
+/// outside one.
+pub(crate) fn replay_digits(replay: Option<&crate::game_replay::GameReplay>) -> bool {
+    replay.is_some_and(|r| r.replay.playing())
+}
+
+/// The lobby's keys (5 ready, 6 the host's next event, 8 World Circuit's
+/// pick outside a replay, / the host's start; the online panel's 7,
+/// `super::online_view`) and `SSX3_ONLINE_KEYS`'s script.
+fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res<crate::save::Career>, replay: Option<Res<crate::game_replay::GameReplay>>) {
     let now = online.now();
     let mut asked = Vec::new();
-    if keys.just_pressed(KeyCode::Digit8) {
+    if keys.just_pressed(KeyCode::Digit8) && !replay_digits(replay.as_deref()) {
         asked.push("circuit".to_string());
     }
     if keys.just_pressed(KeyCode::Digit5) {
@@ -775,7 +833,8 @@ fn flow(
                 Some((seats, peers)) => {
                     info!("online: racing in slot {} of {}: {}", seats.me, seats.riders.len(), seats.riders.iter().map(|s| format!("{} ({})", s.name, s.rider)).collect::<Vec<_>>().join(", "));
                     let setup = race_setup(&args, r.event, spec, &seats.riders[0].rider);
-                    *gate = StartGate { hold: false, go: true, race: true, slot: seats.me, own: false };
+                    *gate = StartGate { hold: false, go: true, race: true, slot: seats.me, ..default() };
+                    online.own_heat = None;
                     // A World Circuit heat: our own handler at it (the
                     // qualifier's new, a later heat's the next we're
                     // through to).
@@ -852,11 +911,20 @@ fn flow(
                         // the career's results are this machine's own now
                         // (our slot's place and medal), before the free
                         // ride.
+                        hud.flow.overlays.info.player = me;
+                        gate.own = true;
                         if w.mine.done().is_some() {
-                            hud.flow.overlays.info.player = me;
-                            gate.own = true;
                             (online.final_at, online.final_screen) = (Some(now), None);
                             info!("online: the final's results in: the finish, the podium and our results screen, then the free ride");
+                        } else {
+                            // A heat before the final: our results screen
+                            // (the standings, its one item Next Heat or Go
+                            // To Map), its Continue ours to take.
+                            (gate.heat, gate.continued) = (true, false);
+                            hud.flow.overlays.one_item_standings = true;
+                            let through = w.mine.through();
+                            online.own_heat = Some(OwnHeat { event: r.event, round: r.number, through, at: now, screen: None, sent: None });
+                            info!("online: heat {} results in: our results screen ({})", h.heat, if through { "through: Next Heat" } else { "out: Go To Map" });
                         }
                     }
                     if let Some(path) = std::env::var_os("SSX3_ONLINE_RESULTS") {
@@ -903,18 +971,28 @@ fn flow(
                 outs.extend(online.lobby.set_activity(Activity::Done { event: r.event, round: r.number }, now));
             }
         }
-        // After the final: our own finish screens. The autopilot (`--auto`)
-        // presses on through the finish's screen and the lists before the
-        // results (not the podium, which plays out); the results screen
-        // stays up a while, then the free ride.
+        // After a heat or the final: our own finish screens. The autopilot
+        // (`--auto`) presses on through the finish's screen and the lists
+        // before the results (not the podium, which plays out); after the
+        // final the results screen stays up a while, then the free ride;
+        // after a heat before it, its Continue is ours (below), the
+        // autopilot's a few seconds on.
         if gate.own
             && let Some(hud) = hud.as_deref_mut()
         {
             let top = hud.flow.overlays.first_active();
             let results_up = top.is_some_and(|t| RESULTS_SCREENS.contains(&t));
-            if results_up && online.final_screen.is_none() {
+            if results_up && online.final_at.is_some() && online.final_screen.is_none() {
                 info!("online: our results screen up ({:#X}), medal {:?}", top.unwrap_or(0), hud.flow.overlays.info.medal);
                 online.final_screen = Some(now);
+            }
+            if let Some(own) = online.own_heat.as_mut().filter(|o| results_up && o.screen.is_none()) {
+                info!("online: our heat results screen up ({:#X}), place {}", top.unwrap_or(0), hud.flow.overlays.info.player_place() + 1);
+                own.screen = Some(now);
+            }
+            if ride.as_deref().is_some_and(|x| x.auto) && !gate.continued && online.own_heat.and_then(|o| o.screen).is_some_and(|t| now - t >= auto_continue_after()) {
+                info!("online: the autopilot presses Continue");
+                gate.continued = true;
             }
             if hud.flow.state == 12 && online.podium_since.is_none() {
                 info!("online: the podium plays ({:?})", ride.as_deref().map(|x| x.cine.nis.situation(0, 0)));
@@ -939,45 +1017,107 @@ fn flow(
                 info!("online: round {} results: {}", r.number, rows.join(", "));
                 now
             });
-            // After the final, our own screens first.
-            let screens = gate.own && !failed && online.final_at.is_some_and(|t| now - t < FINAL_MOST) && online.final_screen.is_none_or(|t| now - t < FINAL_SCREEN_SHOW);
+            // After the final, our own screens first; after a heat before
+            // it, our results screen decides (below).
+            let screens = online.own_heat.is_some_and(|o| o.round == r.number) || (gate.own && !failed && online.final_at.is_some_and(|t| now - t < FINAL_MOST) && online.final_screen.is_none_or(|t| now - t < FINAL_SCREEN_SHOW));
             if now - at >= RESULTS_SHOW && racing && leaving.is_none() && !screens {
-                // World Circuit's race: the host seats the next heat (those
-                // through); a player through waits for it, a while.
-                let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
-                let order = online.lobby.round.as_ref().and_then(|x| x.order.clone());
-                let started = heat.is_some_and(|h| online.lobby.hosting() && next_heat(online, h, order.as_deref(), now));
-                if started {
-                    // The old heat's results stay up till the new one loads.
-                    online.results_at = None;
+                // Back from a race we rode (a round we watched kept our
+                // free ride).
+                if r.joined {
+                    back_to_free_ride(online, &mut commands, &mut gate, now, &mut outs);
                 }
-                let through = heat.is_some() && r.joined && online.wc.as_ref().is_some_and(|w| w.event == r.event && w.mine.through());
-                if !(through && now - at < RESULTS_SHOW + NEXT_HEAT_WAIT) {
-                    // Back from a race we rode (a round we watched kept
-                    // our free ride).
-                    if r.joined
-                        && let Some(free) = online.free_ride.clone()
-                    {
-                        info!("online: back to the free ride");
-                        commands.insert_resource(free);
-                        crate::mode::RaceLeave::ask(&mut commands, crate::ui::loadscreen::Loading::to_race);
-                    }
-                    if !started {
-                        online.lobby.end_round();
-                    }
-                    if heat.is_some() && r.joined {
-                        online.wc = None;
-                    }
-                    (online.in_round, online.results_at) = (None, None);
-                    (online.final_at, online.final_screen, online.podium_since) = (None, None, None);
-                    *gate = StartGate::default();
-                    super::online_race::leave(&mut commands);
-                    outs.extend(online.lobby.set_activity(Activity::FreeRide, now));
+                // The host's World Circuit race going on keeps its round
+                // for the next heat (below).
+                if !(online.lobby.hosting() && online.room.is_some()) {
+                    online.lobby.end_round();
                 }
+                (online.in_round, online.results_at) = (None, None);
             }
         }
     }
+    // After a heat before the final: our results screen's Continue. Through,
+    // it tells the others we're ready for the next heat (which the host
+    // starts once everyone through is, or its wait is over) and we wait on
+    // the screen; out of the event, it takes us to the free ride, where we
+    // watch the heats left.
+    if let Some(mut own) = online.own_heat {
+        let round_on = online.lobby.round.as_ref().is_some_and(|x| x.number == own.round);
+        let pressed = gate.heat && gate.continued;
+        if pressed && own.through && own.sent.is_none() && round_on {
+            let through: Vec<String> = online.lobby.heat_through().iter().map(|&k| ready_name(online, k)).collect();
+            info!("online: Continue: waiting for the next heat ({})", through.join(", "));
+            outs.extend(online.lobby.set_activity(Activity::Continued { event: own.event, round: own.round }, now));
+            own.sent = Some(now);
+        }
+        let late = if own.through { now - own.at >= ssx3_online::lobby::CONTINUE_WAIT + NEXT_HEAT_LATE } else { now - own.at >= OUT_SCREEN_MOST };
+        online.own_heat = Some(own);
+        if racing && leaving.is_none() && ((pressed && !own.through) || late) {
+            info!("online: {}", if own.through { "no next heat came" } else { "out of the event: to the free ride, watching" });
+            if round_on && !(online.lobby.hosting() && online.room.is_some()) {
+                online.lobby.end_round();
+            }
+            if online.in_round.is_some_and(|(n, _)| n == own.round) {
+                (online.in_round, online.results_at) = (None, None);
+            }
+            back_to_free_ride(online, &mut commands, &mut gate, now, &mut outs);
+            online.left_event = Some(now);
+        }
+    }
+    // The host's room: the next heat once its results are complete and
+    // every player through has pressed Continue (or the wait is over); the
+    // event over after the final, or with no player through.
+    if online.lobby.hosting()
+        && let Some(r) = online.lobby.round.clone()
+        && let Some(heat) = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat)
+        && online.room.as_ref().is_some_and(|x| x.heat == heat)
+        && online.lobby.round_over(now)
+    {
+        let since = match online.heat_over {
+            Some((n, t)) if n == r.number => t,
+            _ => {
+                online.heat_over = Some((r.number, now));
+                now
+            }
+        };
+        let waited = now - since;
+        if waited >= HEAT_GAP && online.lobby.heat_go(waited) {
+            let through = online.lobby.heat_through();
+            if !through.is_empty() {
+                let all = through.iter().all(|&k| online.lobby.continued(k).0);
+                info!("online: heat {heat} over: the next heat ({})", if all { "everyone through pressed Continue" } else { "the wait is over" });
+            }
+            next_heat(online, heat, r.order.as_deref(), now);
+        }
+    }
     online.send(outs);
+}
+
+/// Before the host starts the next heat, at least this long after the
+/// heat's results are complete (ms): the game's results seen first.
+const HEAT_GAP: f64 = 3_000.0;
+
+/// A player through to the next heat, and whether it has pressed Continue
+/// (the lobby's panel and the log).
+fn ready_name(online: &Online, key: PeerKey) -> String {
+    let name = if Some(key) == online.lobby.key { format!("{} (you)", online.lobby.me.hello.name) } else { online.lobby.peers.get(&key).map_or_else(|| "?".to_string(), |p| p.name().to_string()) };
+    let (done, here) = online.lobby.continued(key);
+    format!("{name} {}", if !here { "gone" } else if done { "ready" } else { "on the results" })
+}
+
+/// Back to the lobby's free ride from a round we rode: its race set up
+/// again, the gate and the round's screens left.
+fn back_to_free_ride(online: &mut Online, commands: &mut Commands, gate: &mut StartGate, now: f64, outs: &mut Vec<Out>) {
+    if let Some(free) = online.free_ride.clone() {
+        info!("online: back to the free ride");
+        commands.insert_resource(free);
+        crate::mode::RaceLeave::ask(commands, crate::ui::loadscreen::Loading::to_race);
+    }
+    online.wc = None;
+    online.own_heat = None;
+    (online.final_at, online.final_screen, online.podium_since) = (None, None, None);
+    *gate = StartGate::default();
+    super::online_race::leave(commands);
+    outs.extend(online.lobby.set_activity(Activity::FreeRide, now));
 }
 
 /// Our rider's look, ~25 times a second, to every accepted peer: the
@@ -1212,8 +1352,9 @@ fn panel(
     online: Res<Online>,
     mut parts: Query<(&PanelPart, &mut Text, &mut Node), Without<ResultsPanel>>,
     mut results: Query<(&mut Text, &mut Node), (With<ResultsPanel>, Without<PanelPart>)>,
-    panels: Query<(), With<Panel>>,
+    mut panels: Query<&mut Node, (With<Panel>, Without<PanelPart>, Without<ResultsPanel>)>,
     together: Option<Res<super::online_race::OnlineRace>>,
+    gate: Res<StartGate>,
 ) {
     use crate::ui::overlay::style;
     use bevy::text::FontSize;
@@ -1314,6 +1455,81 @@ fn panel(
         notes += &format!("* {said}
 ");
     }
+    // The shared results, once our own score is in: in the middle, or
+    // while the game's own results screen is up (after a heat or the
+    // final, `StartGate::own`) in the lobby's panel, under it.
+    let show = l.round.as_ref().is_some_and(|r| r.scores.contains_key(&None));
+    let (mut summary, mut compact) = (String::new(), String::new());
+    if let Some(r) = l.round.as_ref().filter(|_| show) {
+        let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
+        let mut t = match heat {
+            Some(h) => format!("{} - {}\n", event_name(r.event), ["qualifier", "semi-final", "final"][usize::from(h.clamp(1, 3) - 1)]),
+            None => format!("{} - round {}\n", event_name(r.event), r.number),
+        };
+        let race = r.race.is_some();
+        let mut rows = Vec::new();
+        for (i, row) in l.results().iter().enumerate() {
+            let score = match row.score {
+                // A race's score is its time less (ticks).
+                Some((s, false)) if race => race_time(-i64::from(s)),
+                Some((s, true)) if race => format!("{} (projected)", race_time(-i64::from(s))),
+                Some((s, false)) => format!("{s}"),
+                Some((s, true)) => format!("{s} DNF"),
+                None => "riding...".into(),
+            };
+            rows.push(format!("{}. {}{}  {score}", i + 1, row.name, if row.me { " (you)" } else { "" }));
+        }
+        // Under the game's own results screen: the same, in fewer lines.
+        compact = format!("{}: {}\n", t.trim_end(), rows.join(", "));
+        for row in &rows {
+            t += &format!("{row}\n");
+        }
+        let mut tail = String::new();
+        // A heat: where we stand in it (the six riders), and what next.
+        let wc = online.wc.as_ref().filter(|w| heat.is_some() && w.event == r.event).map(|w| &w.mine.handler);
+        if let Some(h) = wc {
+            tail += &format!("Your place in the heat: {}. ", h.places[0] + 1);
+        }
+        tail += match wc {
+            _ if !l.round_over(now) => "Waiting for the others...",
+            Some(h) if h.through == Some(true) && !h.done => "Through: Continue for the next heat.",
+            Some(h) if h.done => "The event is decided: free ride soon.",
+            Some(_) => "Out of the event: Continue for the free ride.",
+            None => "All in. Back to the free ride shortly.",
+        };
+        // Who is through, and who has pressed Continue (the host goes on
+        // without the others once its wait is over).
+        let through = l.heat_through();
+        if l.round_over(now) && !through.is_empty() {
+            tail += &format!("\nNext heat: {}", through.iter().map(|&k| ready_name(&online, k)).collect::<Vec<_>>().join(", "));
+            if let Some(at) = online.results_at {
+                let left = ((at + ssx3_online::lobby::CONTINUE_WAIT - now) / 1000.0).ceil().max(0.0);
+                tail += &format!(" (the host goes on in {left:.0} s at most)");
+            }
+        }
+        compact += &tail;
+        summary = t + &tail;
+    }
+    // While the game's own results screens are up the lobby's panel goes
+    // to the bottom left, with the round's summary alone.
+    let own = gate.own && !compact.is_empty();
+    if own {
+        s = format!("{compact}\n");
+        keys.clear();
+    }
+    if let Ok(mut n) = panels.single_mut() {
+        let (top, bottom) = if own { (Val::Auto, vmin(1.5)) } else { (vmin(14.0), Val::Auto) };
+        if n.top != top || n.bottom != bottom {
+            (n.top, n.bottom) = (top, bottom);
+        }
+    }
+    if let Ok((mut text, mut node)) = results.single_mut() {
+        let middle = !summary.is_empty() && !gate.own;
+        node.display = if middle { Display::Flex } else { Display::None };
+        if middle {
+            text.0 = summary;
+        }
+    }
     for (part, mut text, mut node) in &mut parts {
         let t = match part {
             PanelPart::Title => &title,
@@ -1328,44 +1544,6 @@ fn panel(
         let d = if t.is_empty() { Display::None } else { Display::Flex };
         if node.display != d {
             node.display = d;
-        }
-    }
-    // The shared results, once our own score is in.
-    let show = l.round.as_ref().is_some_and(|r| r.scores.contains_key(&None));
-    if let Ok((mut text, mut node)) = results.single_mut() {
-        node.display = if show { Display::Flex } else { Display::None };
-        if let Some(r) = l.round.as_ref().filter(|_| show) {
-            let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
-            let mut t = match heat {
-                Some(h) => format!("{} - {}\n", event_name(r.event), ["qualifier", "semi-final", "final"][usize::from(h.clamp(1, 3) - 1)]),
-                None => format!("{} - round {}\n", event_name(r.event), r.number),
-            };
-            let race = r.race.is_some();
-            for (i, row) in l.results().iter().enumerate() {
-                let score = match row.score {
-                    // A race's score is its time less (ticks).
-                    Some((s, false)) if race => race_time(-i64::from(s)),
-                    Some((s, true)) if race => format!("{} (projected)", race_time(-i64::from(s))),
-                    Some((s, false)) => format!("{s}"),
-                    Some((s, true)) => format!("{s} DNF"),
-                    None => "riding...".into(),
-                };
-                t += &format!("{}. {}{}  {score}\n", i + 1, row.name, if row.me { " (you)" } else { "" });
-            }
-            // A heat: where we stand in it (the six riders), and what next.
-            let wc = online.wc.as_ref().filter(|w| heat.is_some() && w.event == r.event).map(|w| &w.mine.handler);
-            if let Some(h) = wc {
-                t += &format!("Your place in the heat: {}\n", h.places[0] + 1);
-            }
-            t += match wc {
-                _ if !l.round_over(now) => "Waiting for the others...",
-                Some(h) if h.through == Some(true) && !h.done => "Through: the next heat soon.",
-                Some(h) if h.done => "The event is decided: free ride soon.",
-                Some(_) => "Out of the event: free ride soon.",
-                None => "All in. Back to the free ride shortly.",
-            };
-
-            text.0 = t;
         }
     }
 }
@@ -1386,6 +1564,7 @@ fn activity(a: Activity) -> String {
         Activity::Loading { event, .. } => format!("loading {}", event_name(event)),
         Activity::Running { event, .. } => format!("riding {}", event_name(event)),
         Activity::Done { event, .. } => format!("done with {}", event_name(event)),
+        Activity::Continued { event, .. } => format!("ready for {}'s next heat", event_name(event)),
     }
 }
 
@@ -1436,6 +1615,30 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
         take("back", &mut online);
         online.exit_at = Some(now + 5_000.0);
     }
+    // Out of a World Circuit race: watching from the free ride, the heats
+    // left (`-watch.png` 10 s back, the others' riders as ghosts when on
+    // our course), then, once no round has been under way for 30 s (the
+    // event over) and the host's room is done, `-back.png` and it quits.
+    online.idle_since = if online.lobby.round.is_some() { None } else { online.idle_since.or(Some(now)) };
+    if let Some(t) = online.left_event {
+        if now - t > 10_000.0 {
+            take("watch", &mut online);
+        }
+        if online.exit_at.is_none() && online.room.is_none() && online.idle_since.is_some_and(|i| now - i > 30_000.0) {
+            take("back", &mut online);
+            online.exit_at = Some(now + 5_000.0);
+        }
+    }
+    // After a heat before the final: our results screen (2.5 s up), and
+    // 2 s after our Continue (who is ready, on the lobby's panel).
+    if let Some(own) = online.own_heat {
+        if own.screen.is_some_and(|t| now - t > 2_500.0) {
+            take("standings", &mut online);
+        }
+        if own.sent.is_some_and(|t| now - t > 2_000.0) {
+            take("ready", &mut online);
+        }
+    }
     if let Some(r) = online.lobby.round.clone() {
         // A message added in a race together (a rival's, `msg_aggression`):
         // its flash on the HUD.
@@ -1485,7 +1688,7 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
             && !online.taken.contains(&results)
         {
             take("results", &mut online);
-            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some()) || gate.own;
+            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some()) || gate.own || online.left_event.is_some();
             if !more {
                 online.exit_at = Some(now + 3_000.0);
             }
@@ -1510,7 +1713,7 @@ mod tests {
         StartGate { hold: true, go: false, ..default() }.apply(3, None, &mut pressed);
         assert_eq!(pressed, [true, true, false, false]);
         // A race together: no button but the start screen's Continue.
-        let race = StartGate { race: true, slot: 1, ..default() };
+        let mut race = StartGate { race: true, slot: 1, ..default() };
         let (mut pressed, mut held) = ([true, false, true, true], [true; 4]);
         race.race_buttons(4, None, &mut pressed, &mut held);
         assert_eq!((pressed, held), ([false; 4], [false; 4]));
@@ -1519,6 +1722,31 @@ mod tests {
         let mut pressed = [false; 4];
         StartGate::default().apply(2, None, &mut pressed);
         assert_eq!(pressed, [false; 4]);
+    }
+
+    /// After a heat before the final, the results screen's Continue is the
+    /// mod's: taken (not the flow's), and only on a results screen; the
+    /// finish's lists before it take the buttons as the game's.
+    #[test]
+    fn a_heats_results_continue_is_taken() {
+        let mut gate = StartGate { race: true, own: true, heat: true, ..default() };
+        let mut pressed = [true, true, false, false];
+        gate.apply(7, Some(0xF), &mut pressed);
+        assert_eq!((pressed, gate.continued), ([false, true, false, false], false), "the top times: the game's");
+        for top in [0xA, 0xB] {
+            let mut gate = gate;
+            let mut pressed = [false, false, true, true];
+            gate.apply(7, Some(top), &mut pressed);
+            assert_eq!((pressed, gate.continued), ([false; 4], false), "back and option: nothing");
+            let mut pressed = [false, true, false, false];
+            gate.apply(7, Some(top), &mut pressed);
+            assert_eq!((pressed, gate.continued), ([false; 4], true), "{top:#X}: Continue taken");
+        }
+        // The final's results screen: nothing taken, nothing pressed.
+        let mut last = StartGate { race: true, own: true, ..default() };
+        let mut pressed = [false, true, false, false];
+        last.apply(7, Some(0xB), &mut pressed);
+        assert_eq!((pressed, last.continued), ([false; 4], false));
     }
 
     #[test]

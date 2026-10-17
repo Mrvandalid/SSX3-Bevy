@@ -250,7 +250,7 @@ fn ssh(images: &mut Assets<Image>, path: &std::path::Path) -> Vec<(String, (Hand
 /// Loads the HUD once a race is set up (not in a trace's replay, which
 /// shows its own readouts), and puts a 2D camera over the 3D one.
 #[allow(clippy::too_many_arguments)]
-fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut tried: Local<crate::mode::Fresh<bool>>, career: Res<crate::save::Career>, setup: Option<Res<crate::mode::RaceSetup>>) {
+fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::ride::Ride>>, trace: Option<Res<crate::trace_view::TraceView>>, hud: Option<Res<GameHud>>, mut images: ResMut<Assets<Image>>, mut clock: ResMut<crate::rand_clock::RandClock>, race_epoch: Res<crate::mode::RaceEpoch>, mut tried: Local<crate::mode::Fresh<bool>>, career: Res<crate::save::Career>, setup: Option<Res<crate::mode::RaceSetup>>, online_seats: Option<Res<crate::mods::online_race::Seats>>) {
     let tried = tried.get(&race_epoch);
     if *tried || hud.is_some() || ride.is_none() || trace.is_some() {
         return;
@@ -318,6 +318,11 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         }
         info.characters = std::fs::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
         seated_info(&mut info, ride);
+        // A race of the `online` mod: its players' names on the race's
+        // screens, as Multiplayer's ("Ann (Zoe)").
+        if let Some(seats) = online_seats.as_deref() {
+            crate::mods::online_race::player_names(&mut info.names, seats);
+        }
     }
     // The set-up's mode (`0x535611`), and free ride's and the challenges'
     // kind and type (a race's are taken as a race's, whatever the event's
@@ -673,7 +678,7 @@ pub fn pause(
     mut audio: crate::audio::Audio,
     mixer: Res<crate::audio::Mixer>,
     mut overlay: Option<ResMut<crate::ui::overlay::Overlay>>,
-    online_gate: Option<Res<crate::mods::online::StartGate>>,
+    mut online_gate: Option<ResMut<crate::mods::online::StartGate>>,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -683,7 +688,7 @@ pub fn pause(
     // before the race's Continue pressed on every machine alike. No gate
     // with the mod off.
     let racing_online = online_gate.as_ref().is_some_and(|g| g.race);
-    if let Some(g) = online_gate.as_deref() {
+    if let Some(g) = online_gate.as_deref_mut() {
         g.race_buttons(hud.flow.state, hud.flow.overlays.first_active(), &mut pressed, &mut held);
     }
     // The settings overlay closed over the pause it took: the pause menu's
@@ -763,7 +768,7 @@ pub fn tick(
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
     mut stream: Option<ResMut<crate::world::stream::WorldStream>>,
     (timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::audio::world_sound::WorldSounds>>),
-    (mut replay, nis_movie, online_gate, resim): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>, Option<Res<crate::mods::online::StartGate>>, Option<Res<crate::mods::online_race::Resim>>),
+    (mut replay, nis_movie, online_gate, resim): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>, Option<ResMut<crate::mods::online::StartGate>>, Option<Res<crate::mods::online_race::Resim>>),
     mut speech: Option<ResMut<crate::audio::speech::RaceSpeech>>,
 ) {
     // A replay playing back runs the race again: its finishes submit no
@@ -817,7 +822,7 @@ pub fn tick(
     // The `online` mod's shared start (`crate::mods::online`): the screen
     // before the race's Continue held, then pressed at the moment the
     // host set; no gate with the mod off.
-    if let Some(gate) = online_gate {
+    if let Some(mut gate) = online_gate {
         gate.apply(hud.flow.state, hud.flow.overlays.first_active(), &mut pressed);
     }
     let mut dirs = [false; 4];

@@ -567,6 +567,12 @@ pub struct Overlays {
     /// leaves without the save question. False, the game's, unless the
     /// game's side sets it for the mod.
     pub skip_save_question: bool,
+    /// The `online` mod's seam (`docs/online.md`, *A heat's results*): the
+    /// standings show their first item alone, with its offline option
+    /// (Next Heat, Go To Map), as the game's online standings show item 0
+    /// alone; the mod takes its choice. False, the game's, unless the
+    /// game's side sets it for the mod.
+    pub one_item_standings: bool,
     /// gpâˆ’0x9F4: what the game's flow does next tick (`0x20D018`): 1 after
     /// an overlay's choice (`ov_after_close`), 2 the state's screen done, 3
     /// every overlay closed, 4 on to the transport.
@@ -2888,6 +2894,11 @@ impl Overlays {
             if let Some(k) = screen.find_name(&format!("overlayOpt{i}")) {
                 screen.set_text_key(k, name_hash(RESULT_LABELS[o as usize]));
                 screen.elements[k].value = o;
+                // The `online` mod's seam: the first item alone.
+                if i > 0 && self.one_item_standings {
+                    screen.elements[k].set(flag::VISIBLE, false);
+                    screen.elements[k].set(flag::SKIP, true);
+                }
             }
         }
     }
@@ -3863,6 +3874,37 @@ mod tests {
                 let sum: f32 = l.iter().map(|&c| font.lookup_code(c).map_or(0.0, |g| f32::from(g.advance)) * e.scale[0]).sum();
                 assert!(sum <= e.size[0], "{name}: {:?} {sum} > {}", String::from_utf16_lossy(l), e.size[0]);
             }
+        }
+    }
+
+    /// A World Circuit qualifier's standings (the final standings' screen,
+    /// heat 1): the player through gets Next Heat, one out Go To Map; with
+    /// the `online` mod's seam that item alone.
+    #[test]
+    fn retail_a_heats_standings_and_the_one_item_seam() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        for (player, one, option) in [(1, false, 1), (1, true, 1), (4, true, 2)] {
+            let names = ["Ann (Zoe)", "Bob (Mac)", "Kaori", "Moby", "Elise", "Psymon"].map(String::from).to_vec();
+            let info = RaceInfo { mode: 0, heat: 1, event: "Snow Jam".into(), names, times: vec![10_800; 6], places: (0..6).collect(), dnf: vec![false; 6], order: (0..6).collect(), player, ..RaceInfo::default() };
+            let mut o = Overlays { info, one_item_standings: one, ..Overlays::default() };
+            o.open(results_screen(0, 1));
+            for _ in 0..60 {
+                o.tick(&ctx, &Input::default());
+            }
+            let s = &o.stack[0];
+            let screen = &s.screens[s.main];
+            let item = |i: usize| &screen.elements[screen.find_name(&format!("overlayOpt{i}")).unwrap()];
+            assert_eq!(item(0).value, option, "player at {player}");
+            for i in 1..5 {
+                assert_eq!(item(i).is(flag::VISIBLE), !one, "item {i}");
+                assert_eq!(item(i).is(flag::SKIP), one, "item {i}");
+            }
+            let line = &screen.elements[screen.find_name("rider1").unwrap()];
+            assert!(matches!(&line.data, ui::Data::Text(_)));
         }
     }
 

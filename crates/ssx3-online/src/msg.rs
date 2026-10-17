@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 4;
+pub const PROTOCOL: u16 = 5;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -110,6 +110,9 @@ pub enum Activity {
     Running { event: u8, round: u32 },
     /// Its run over, its score sent.
     Done { event: u8, round: u32 },
+    /// A World Circuit heat's results screen left with its Continue (Next
+    /// Heat): waiting for the next heat (`crate::lobby::Lobby::heat_go`).
+    Continued { event: u8, round: u32 },
 }
 
 /// Who a player is: sent once to each peer as it is met.
@@ -224,6 +227,7 @@ fn activity(w: &mut Writer, a: Activity) {
         Activity::Loading { event, round } => (1, event, round),
         Activity::Running { event, round } => (2, event, round),
         Activity::Done { event, round } => (3, event, round),
+        Activity::Continued { event, round } => (4, event, round),
     };
     w.u8(k);
     w.u8(event);
@@ -237,6 +241,7 @@ fn read_activity(r: &mut Reader) -> Result<Activity, WireError> {
         1 => Activity::Loading { event, round },
         2 => Activity::Running { event, round },
         3 => Activity::Done { event, round },
+        4 => Activity::Continued { event, round },
         _ => return Err(WireError::Bad("activity")),
     })
 }
@@ -549,6 +554,7 @@ mod tests {
             Message::Hello(Hello { name: "B".into(), rider: "mac".into(), ..Default::default() }),
             Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF },
             Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0 },
+            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1 },
             Message::Pick { event: Some(8), circuit: true },
             Message::Pick { event: None, circuit: false },
             Message::Start { event: 5, round: 1, at: 1_000_000, circuit: true },
