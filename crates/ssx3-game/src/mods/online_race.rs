@@ -81,13 +81,28 @@ pub struct Seat {
 pub struct Seats {
     pub riders: Vec<Seat>,
     pub me: usize,
+    /// A World Circuit heat's (`ssx3_online::circuit`): its heat and the AI
+    /// riders after the players, the room's.
+    pub circuit: Option<HeatSeats>,
+}
+
+/// A World Circuit heat's seats past the players.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeatSeats {
+    pub heat: u8,
+    /// The AI riders (file-name prefixes), slot by slot after the players.
+    pub ai: Vec<String>,
 }
 
 impl Seats {
-    /// The event's racers (file-name prefixes, Quick Play's: you, then its
-    /// AI riders) with the players in the first slots.
+    /// The event's racers (file-name prefixes, the event's: you, then its
+    /// AI riders) with the players in the first slots; a World Circuit
+    /// heat's AI riders the room's.
     pub fn seat(&self, names: Vec<String>) -> Vec<String> {
-        let ai = names.into_iter().skip(1);
+        let ai: Vec<String> = match &self.circuit {
+            Some(c) => c.ai.clone(),
+            None => names.into_iter().skip(1).collect(),
+        };
         self.riders.iter().map(|r| r.rider.clone()).chain(ai).take(ssx3_online::msg::MAX_RACERS.max(self.riders.len())).collect()
     }
 }
@@ -733,7 +748,21 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
         if let Some(mut g) = world.get_resource_mut::<NetGate>() {
             g.frozen = true;
         }
+        // A World Circuit heat's AI riders at the host's race difficulty
+        // (the load set them up as a new career's), on every machine alike
+        // as the session begins.
+        if let Some(d) = race.spec.circuit.as_ref().and_then(|c| c.difficulty)
+            && let Some(mut ride) = world.get_resource_mut::<Ride>()
+        {
+            let ride = &mut *ride;
+            let code = ssx3_rider::rivals::course_code(&ride.world, ride.location);
+            let kind = ride.race.start.kind;
+            ride.race.set_ai_skill(u32::from(d), code.as_deref().and_then(ssx3_rider::stats::event_index), kind);
+        }
         match race.begin() {
+
+
+
             Ok(s) => race.session = Some(s),
             Err(e) => {
                 race.fail(format!("the race couldn't start: {e}"));
@@ -907,8 +936,13 @@ mod tests {
 
     #[test]
     fn the_players_take_the_first_slots() {
-        let seats = Seats { riders: vec![Seat { name: "A".into(), rider: "zoe".into(), worn: None }, Seat { name: "B".into(), rider: "mac".into(), worn: Some(vec![1]) }], me: 1 };
+        let mut seats = Seats { riders: vec![Seat { name: "A".into(), rider: "zoe".into(), worn: None }, Seat { name: "B".into(), rider: "mac".into(), worn: Some(vec![1]) }], me: 1, circuit: None };
         let quick: Vec<String> = ["psymon", "kaori", "moby", "elise", "griff", "viggo"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(seats.seat(quick), ["zoe", "mac", "kaori", "moby", "elise", "griff"]);
+        assert_eq!(seats.seat(quick.clone()), ["zoe", "mac", "kaori", "moby", "elise", "griff"]);
+        // A World Circuit heat: the room's AI riders.
+        let ai: Vec<String> = ["moby", "elise", "nate", "kaori"].iter().map(|s| s.to_string()).collect();
+        seats.circuit = Some(HeatSeats { heat: 2, ai });
+        assert_eq!(seats.seat(quick), ["zoe", "mac", "moby", "elise", "nate", "kaori"]);
+
     }
 }

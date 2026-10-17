@@ -3,6 +3,7 @@
 //! looks like; the others drawn as ghosts. This crate is the part that
 //! needs neither a network nor Bevy, tested as it is:
 //!
+//! - [`circuit`]: World Circuit's race events raced together, heat by heat;
 //! - [`msg`]: the messages and their encoding, versioned ([`msg::PROTOCOL`]);
 //! - [`wire`]: the bytes (numbers, strings, packed rotations);
 //! - [`interp`]: a remote rider drawn between its snapshots, a short delay
@@ -18,6 +19,7 @@
 //! The game's side (Matchbox's WebRTC socket, the ghosts, the panel) is in
 //! `ssx3-game`'s `mods/online.rs`, acting only with the mod on.
 
+pub mod circuit;
 pub mod interp;
 pub mod lobby;
 pub mod msg;

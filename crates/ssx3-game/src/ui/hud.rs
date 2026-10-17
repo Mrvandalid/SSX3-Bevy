@@ -67,7 +67,7 @@ pub struct GameHud {
     hud: ssx3_hud::Hud,
     assets: ssx3_hud::Assets,
     /// The localised strings the overlays look keys up in.
-    strings: ui::Strings,
+    pub(crate) strings: ui::Strings,
     /// The race's flow and its overlays.
     pub(crate) flow: ssx3_hud::flow::Flow,
     /// `OV_1.SSH`'s images by index, the fonts' atlases, `part`.
@@ -821,7 +821,7 @@ pub fn tick(
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
     let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: pressed[3], misc: false, r1: false, l1: false, cam: ui::Cam::default(), key: None };
-    let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+    let you = ride.race.racers.get(ride.you).map_or(4, |r| r.board.character);
     let player_name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
     // `NISSkip`, which the script engine's tick reads ([`engine`]).
     hud.nis_skip = pressed[1];
@@ -901,7 +901,16 @@ pub fn tick(
         r.cine.nis.anamorphic = career.options >> 20 & 3 == 2;
         let finish = (hud.flow.state == 5).then(|| crate::nis::finish_cast(r, &hud.flow.overlays.info, hud.flow.overlays.career.flags)).flatten();
         let players = r.race.racers.iter().filter(|x| matches!(x.control, ssx3_race::race::Control::Player)).count();
-        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: &mut clock.0, world: &r.world, starts: &starts, now: &now, finish, players, intro_queued: false };
+        // In a race of the `online` mod the cinematics draw from the race's
+        // own state, the same on every machine (the clock is each
+        // machine's own: World Circuit's intros are chosen by it).
+        let mut shared = r.online.then(|| ssx3_rider::rand::Rand::seeded(r.race.rand.x[0] ^ r.race.tick as u32 | 1));
+        let draws = match shared.as_mut() {
+            Some(s) => s,
+            None => &mut clock.0,
+        };
+        let mut calls = crate::nis::Calls { cine: &mut r.cine, clock: draws, world: &r.world, starts: &starts, now: &now, finish, players, intro_queued: false };
+
         let (state, top) = (hud.flow.state, hud.flow.overlays.first_active());
         // What the options overlay reads: the options word, the cameras
         // chosen, one view.
@@ -1134,7 +1143,9 @@ pub fn tick(
             // `msg_aggression`.
             ssx3_hud::flow::Event::Decay => {
                 let told = ride.race.decay_rivalries();
-                if hud.flow.overlays.info.mode == 0 && !replaying {
+                // (Not in a race of the `online` mod: its rivalries are a
+                // new career's, the career set aside as it loads.)
+                if hud.flow.overlays.info.mode == 0 && !replaying && !ride.online {
                     let you = ride.race.racers.first().map_or(0, |r| r.board.character);
                     career.aggression_messages(&player_name, you, &told, &mut || clock.draw());
                 }
@@ -1318,14 +1329,14 @@ pub fn tick(
             }
             // The rewards' list seen: `reward_event_start` (`0x158EA0`).
             ssx3_hud::flow::Event::RewardsSeen => {
-                let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+                let you = ride.race.racers.get(ride.you).map_or(4, |r| r.board.character);
                 career.event_start(you);
             }
             // The audio options' mode: kept for the character (`0x158868`)
             // and given the sound object (`music_set_radio_mode`), the mix's
             // DJ by it.
             ssx3_hud::flow::Event::RadioMode(m) => {
-                let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+                let you = ride.race.racers.get(ride.you).map_or(4, |r| r.board.character);
                 career.set_character_radio(&player_name, you, m);
                 career.radio_mode = m;
                 let list = career.character_radio(you).1;
@@ -1390,7 +1401,7 @@ pub fn tick(
     // `profile_hint_seen` with 1 and 2: your character's events started
     // against the masks at `0x45A3E4` (the second view's rider has no
     // profile in the port: `Hud::update_second` takes it as unseen).
-    let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+    let you = ride.race.racers.get(ride.you).map_or(4, |r| r.board.character);
     hud.hud.hints_seen = career.events_done(you) & (0x0018_924C | 0x0021_A490) != 0;
     hud.hud.update(&r, &p);
     if two {
@@ -1623,9 +1634,13 @@ pub fn race_posts(
     timers: ResMut<crate::audio::SoundTimers>,
     replay: Option<Res<crate::game_replay::GameReplay>>,
     online_gate: Option<Res<crate::mods::online::StartGate>>,
+    resim: Option<Res<crate::mods::online_race::Resim>>,
 ) {
     let replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
+    // A race of the `online` mod's tick stepped again (a rollback): the
+    // career was paid as the tick was first stepped.
+    let again = resim.is_some();
     let hud = &mut *hud;
     // In a race of the `online` mod, this machine's player's slot: its run
     // is the profile's (0), the other players' the second's (1).
@@ -1649,11 +1664,12 @@ pub fn race_posts(
     let projected: Vec<i32> = race.racers.iter().map(|r| ssx3_race::event::projected_score(r.tricks.score, r.length, r.tracking.left)).collect();
     let mut trick_results = Vec::new();
     let mut meter = None;
-    let you = ride.race.racers.first().map_or(4, |r| r.board.character);
+    let you = ride.race.racers.get(ride.you).map_or(4, |r| r.board.character);
     let player_name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
     // `aggression_tally`'s `msg_aggression` (the setup's mode 0, World
-    // Circuit; not while a replay plays back).
-    if hud.flow.overlays.info.mode == 0 && !replaying {
+    // Circuit; not while a replay plays back, nor in a race of the `online`
+    // mod, whose rivalries are a new career's).
+    if hud.flow.overlays.info.mode == 0 && !replaying && !ride.online {
         career.aggression_messages(&player_name, you, &ride.last.aggression, &mut || clock.draw());
     }
     if let Some(t) = &mut ride.trick {
@@ -1764,7 +1780,7 @@ pub fn race_posts(
             career.run_stats = Some((r.tricks.run_stats(), r.finished.unwrap_or(race.clock)));
             // In World Circuit (`0x52FFF9` 0) the career's bests and the
             // character's best for the event (the port's one profile).
-            if hud.flow.overlays.info.mode == 0 {
+            if hud.flow.overlays.info.mode == 0 && !again {
                 let lower = run.kind == 0 || run.kind == 5;
                 let value = if lower { (run.result as f32 * ssx3_hud::records::TICK_SECONDS) as i32 } else { run.result as i32 };
                 let event = if run.event == 0x16 { 0 } else { run.event };
@@ -1791,7 +1807,7 @@ pub fn race_posts(
     // then `rider_result_submit`'s `score_event_finished` once the event is
     // done (the medal, the prize: `crate::save`).
     let taken_now = results.map(|r| r.iter().map(|&(k, t, _)| (k, (t * 60.0).round() as i32, race.racers[k].dnf)).collect::<Vec<_>>());
-    let you = race.racers.first().map_or(4, |r| r.board.character);
+    let you = race.racers.get(ride.you).map_or(4, |r| r.board.character);
     if let Some(h) = &mut ride.heats {
         if let Some(taken) = taken_now.filter(|_| !h.taken) {
             h.taken = true;
@@ -1859,9 +1875,14 @@ pub fn race_posts(
             if let Some(r) = ride.race.racers.get_mut(k) {
                 r.tricks.reward(3, amount);
             }
+            // In a race of the `online` mod only your own rider's find is
+            // your career's.
+            if ride.online && (k != ride.you || again) {
+                continue;
+            }
             career.collectible_found(&player_name, you, event + group, index, peak, amount as u32, &mut || clock.draw());
         }
-        if !collects.is_empty() {
+        if !collects.is_empty() && !ride.online {
             s.scripts.set_collected(&career.collected(you, hud.flow.overlays.info.event_id));
         }
         for (_, z) in std::mem::take(&mut s.scripts.zones) {
@@ -1972,9 +1993,11 @@ pub fn race_posts(
     // `trick_reward`'s credit in the step (kinds 0–2, World Circuit's free
     // ride): the earnings pass messages and the pay, for the rider with a
     // profile (yours); nothing while a replay plays back.
+    let yours = ride.you;
     for (k, r) in ride.race.racers.iter_mut().enumerate() {
         let earned = std::mem::take(&mut r.tricks.earned);
-        if k != 0 || replaying || !matches!(r.control, ssx3_race::race::Control::Player) {
+        if k != yours || replaying || again || !matches!(r.control, ssx3_race::race::Control::Player) {
+
             continue;
         }
         for n in earned {

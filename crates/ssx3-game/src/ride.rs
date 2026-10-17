@@ -252,6 +252,17 @@ pub(crate) struct Heats {
 }
 
 impl Heats {
+    /// Heat `heat` as a race of the `online` mod races it (`docs/online.md`,
+    /// *World Circuit together*): the handler at that heat, its results
+    /// already taken (the heat's results are the confirmed race's, which
+    /// `crate::mods::online` records for this machine's player; the
+    /// handler stays as loaded, outside the race's snapshot).
+    pub(crate) fn at_heat(&mut self, heat: i32) {
+        let e = &mut self.event;
+        (e.heat, e.next, e.last, e.heats_on, e.fresh) = (heat, heat, heat, heat == 3, false);
+        self.taken = true;
+    }
+
     /// The rider each slot draws: its character's, or a slot with an
     /// override (10â€“16) that character's outfit over its base character,
     /// the player's (`crate::rider::dressed`).
@@ -262,16 +273,19 @@ impl Heats {
 
 /// The riders handler 1's slots draw ([`Heats::riders`]).
 fn seated_riders(event: &ssx3_race::event::RaceEvent) -> Vec<String> {
-    (0..=event.ai_on_course())
-        .map(|k| {
-            let base = crate::ui::frontend::RIDERS[event.characters[k].clamp(0, 9) as usize];
-            match crate::rider::EXTRA_RIDERS.get((event.overrides[k] - 10).max(0) as usize).filter(|_| event.overrides[k] >= 10) {
-                Some(over) => crate::rider::dressed(over, base),
-                None => base.to_string(),
-            }
-        })
-        .collect()
+    (0..=event.ai_on_course()).map(|k| seat_name(event.characters[k], event.overrides[k])).collect()
 }
+
+/// The rider a slot of handler 1 draws, by its character and override
+/// (10–16 worn over the character).
+pub(crate) fn seat_name(character: i32, over: i32) -> String {
+    let base = crate::ui::frontend::RIDERS[character.clamp(0, 9) as usize];
+    match crate::rider::EXTRA_RIDERS.get((over - 10).max(0) as usize).filter(|_| over >= 10) {
+        Some(over) => crate::rider::dressed(over, base),
+        None => base.to_string(),
+    }
+}
+
 
 /// Quick Play's race (the set-up's mode 1, kind 0): handler 1 made and set
 /// up once (`gmhandler_heats_setup`: outside World Circuit always the

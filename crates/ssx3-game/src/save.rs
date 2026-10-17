@@ -611,6 +611,28 @@ impl Career {
         r
     }
 
+    /// Why World Circuit's transport map wouldn't offer `event` (an index
+    /// in the events table) to `character`, if it wouldn't: the first
+    /// peak's events always open, a later peak's only once the career has
+    /// opened it (`player_peak_locked`, `0x146008`: the record's `+0x278`
+    /// bits 12 and 13, which a new career sets, as the map's peaks read
+    /// them). What the `online` mod's World Circuit events ask of each
+    /// player's own career (`docs/online.md`).
+    pub fn event_shut(&self, character: usize, event: u8) -> Option<String> {
+        let peak = ssx3_hud::eventselect::EVENTS.get(usize::from(event))?.2;
+        if peak == 0 {
+            return None;
+        }
+        let locked = self.card.profile.as_ref().is_none_or(|p| p.flags(character.min(9)) >> (11 + peak) & 1 != 0);
+        locked.then(|| format!("peak {} isn't open in this career yet", peak + 1))
+    }
+
+    /// The events (a bit per index, the races and score events 0–13) open
+    /// to `character` in World Circuit ([`Career::event_shut`]).
+    pub fn open_events(&self, character: usize) -> u32 {
+        (0..14u8).filter(|&e| self.event_shut(character, e).is_none()).fold(0, |m, e| m | 1 << e)
+    }
+
     /// The map's flags of `character` (the passes, the notices, the events
     /// started).
     fn map_flags(&self, character: usize) -> Option<ssx3_hud::eventselect::Career> {
@@ -1318,17 +1340,24 @@ fn cheat_items(b: &ssx3_formats::rider::bolt::Bolt) -> Vec<(u8, i16, i8, bool)> 
         .collect()
 }
 
+/// A career as the game makes it for `world` (its tables from the dump
+/// six folders up), with no card: for tests.
+#[cfg(test)]
+pub(crate) fn test_career(world: &str) -> Career {
+    use bevy::prelude::FromWorld;
+    let args = crate::Args { world: world.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: crate::mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
+    let mut w = World::new();
+    w.insert_resource(args);
+    Career::from_world(&mut w)
+}
+
 #[cfg(test)]
 mod tests {
     use ssx3_formats::rider::bolt::{Bolt, Item};
 
     /// A career with no tables (nothing on disc) and a blank profile.
     fn blank_career() -> super::Career {
-        use bevy::prelude::FromWorld;
-        let args = crate::Args { world: "no/such/a/b/c/d/e.ssb".into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: crate::mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
-        let mut world = bevy::prelude::World::new();
-        world.insert_resource(args);
-        let mut career = super::Career::from_world(&mut world);
+        let mut career = super::test_career("no/such/a/b/c/d/e.ssb");
         career.card.profile = Some(ssx3_save::Profile { name: "A".into(), slot_byte: 0, bank: vec![0; ssx3_save::BANK] });
         career
     }

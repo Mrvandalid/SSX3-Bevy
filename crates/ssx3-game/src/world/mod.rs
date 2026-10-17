@@ -384,7 +384,11 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
     let (modes, collected) = match event {
         Some((event, kind, ty)) if setup.location.is_some() && setup.mode() == 0 => {
             let you = setup.rider.as_deref().map(crate::rider::base_of).and_then(ssx3_rider::board::character).unwrap_or(4);
-            ([i32::from(kind), 0, i32::from(ty)], l.career.collected(you, i32::from(event)))
+            // (A race of the `online` mod's: a new career's, the same on
+            // every machine.)
+            let collected = if l.online.is_some() { Default::default() } else { l.career.collected(you, i32::from(event)) };
+            ([i32::from(kind), 0, i32::from(ty)], collected)
+
         }
         _ if setup.location.is_some() => ([0, 1, 0], Default::default()),
         _ => ([0, 0, 0], Default::default()),
@@ -447,7 +451,12 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(args, setup, &you, race_rng, career));
     // World Circuit's race: handler 1, its riders seated from the race's
     // generator (`crate::ride::race_event`).
-    let heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(setup, &you, race_rng));
+    let mut heats = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::race_event(setup, &you, race_rng));
+    // A World Circuit heat of the `online` mod: the handler at its heat.
+    if let (Some(h), Some(heat)) = (&mut heats, l.online.as_deref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat)) {
+        h.at_heat(i32::from(heat));
+    }
+
     // A challenge's handler (`crate::challenge`): the peak challenges, the
     // player alone; the rival points challenge, the rival beside.
     let challenge = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::challenge::challenge_event(args, setup, &you, career));

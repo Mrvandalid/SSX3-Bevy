@@ -50,7 +50,7 @@ impl Plugin for OnlinePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, connect)
             .add_plugins(super::online_race::OnlineRacePlugin)
-            .add_systems(Update, (net, keys, flow, panel).chain().run_if(resource_exists::<Online>))
+            .add_systems(Update, (net, open_events, keys, flow, panel).chain().run_if(resource_exists::<Online>))
             .add_systems(
                 Update,
                 (capture, ghosts, super::online_view::race_tags, super::online_view::place_tags, super::online_view::net_panel, shots)
@@ -159,7 +159,12 @@ pub struct Online {
     script: Vec<(f64, String)>,
     /// `SSX3_ONLINE_SHOTS`: a prefix for the evidence pictures, those taken.
     shots: Option<String>,
-    taken: Vec<&'static str>,
+    taken: Vec<String>,
+    /// A World Circuit race event we ride (`ssx3_online::circuit`): our own
+    /// handler, for our career.
+    wc: Option<CircuitRun>,
+    /// The host's: the room's handler of the World Circuit race under way.
+    room: Option<ssx3_online::circuit::RoomEvent>,
     /// Since when a ghost's name tag has been on screen
     /// (`crate::mods::online_view`).
     pub(crate) tag_since: Option<f64>,
@@ -222,6 +227,123 @@ impl Online {
         info!("online: {s}");
         let now = self.now();
         self.said = Some((now, s));
+    }
+}
+
+/// A World Circuit race event we ride: the event, our own handler.
+struct CircuitRun {
+    event: u8,
+    mine: ssx3_online::circuit::MyHeats,
+}
+
+/// How long a player through to another heat waits for its start after
+/// the results (ms) before giving up and riding free again.
+const NEXT_HEAT_WAIT: f64 = 45_000.0;
+
+/// The handler's seat of a player on `rider` in `event` (`ride::race_event`'s):
+/// its character and override, the event's rival for it.
+fn circuit_seat(rider: &str, event: u8) -> ssx3_race::event::Seat {
+    let character = ssx3_rider::board::character(crate::rider::base_of(rider)).unwrap_or(4);
+    let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
+    ssx3_race::event::Seat { character: character as i32, character_override: crate::rider::override_of(rider), rival: ssx3_rider::rivals::event_rival(code, character) as i32, difficulty: 1 }
+}
+
+/// A World Circuit heat raced together, recorded in our career as a solo
+/// player's heat is (`crate::ui::hud`'s heats: `race_results`, then
+/// `Career::heat_done`: the race difficulty's drift, and once the final
+/// is run the event's medal and prize, `score_event_finished`): our own
+/// handler fed the heat's times by slot (`times`, ticks and DNF) seen from
+/// our slot `me`. The medal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_heat(career: &mut crate::save::Career, name: &str, character: usize, event: u8, mine: &mut ssx3_online::circuit::MyHeats, times: &[(i32, bool)], me: usize, draw: &mut dyn FnMut() -> u32) -> Option<u8> {
+    let drift = mine.heat_over(times, me);
+    career.heat_done(name, character, event, ssx3_race::event::event_type::RACE, mine.done(), drift, draw)
+}
+
+/// A heat's times by slot (ticks; DNF) from the race's results (each
+/// racer's slot and time, s), and its order (the slots by place, as
+/// `race_results` ranks them).
+fn heat_times(results: &[(usize, f32, bool)], race: &ssx3_race::race::Race) -> (Vec<(i32, bool)>, Vec<u8>) {
+    let n = race.racers.len().min(10);
+    let mut times = vec![(ssx3_race::event::DNF_TICKS, true); n];
+    for &(k, t, _) in results.iter().filter(|x| x.0 < n) {
+        times[k] = ((t * 60.0).round() as i32, race.racers[k].dnf);
+    }
+    let mut ranked = [i32::MAX; 10];
+    for (k, &(t, dnf)) in times.iter().enumerate() {
+        ranked[k] = if dnf { ssx3_race::event::DNF_TICKS } else { t };
+    }
+    let (order, _) = ssx3_race::event::rank_times(&ranked, n);
+    (times, order[..n].iter().map(|&k| k as u8).collect())
+}
+
+/// Why we watch a round rather than ride it.
+fn watch_reason(online: &Online, career: &crate::save::Career, r: &ssx3_online::lobby::Round) -> String {
+    let name = event_name(r.event);
+    let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
+    if online.wc.as_ref().is_some_and(|w| w.event == r.event) || (heat.is_some_and(|h| h > 1) && online.lobby.has_open(r.event)) {
+        return format!("out of {name}: watching heat {}", heat.unwrap_or(0));
+    }
+    if r.circuit && !online.lobby.has_open(r.event) {
+        let rider = &online.lobby.me.hello.rider;
+        let character = ssx3_rider::board::character(crate::rider::base_of(rider)).unwrap_or(4);
+        let why = career.event_shut(character, r.event).unwrap_or_else(|| "it isn't open in this career".into());
+        return format!("{name} in World Circuit: {why} (the `unlocks` mod opens it): watching");
+    }
+    format!("{name}: not seated, watching")
+}
+
+/// Our career's open World Circuit events, in our status.
+fn open_events(mut online: ResMut<Online>, career: Res<crate::save::Career>) {
+    let character = ssx3_rider::board::character(crate::rider::base_of(&online.lobby.me.hello.rider)).unwrap_or(4);
+    let open = career.open_events(character);
+    let now = online.now();
+    let outs = online.lobby.set_open(open, now);
+    online.send(outs);
+}
+
+/// The host starts its pick, a World Circuit race, as the event's first
+/// heat: the room's handler (`ssx3_online::circuit::RoomEvent`) seated
+/// from the race's random numbers for the first player's rider, the AI at
+/// the host's race difficulty.
+fn start_circuit(online: &mut Online, career: &crate::save::Career, now: f64) -> Result<Vec<Out>, String> {
+    let seats = online.lobby.race_entrants(now)?;
+    let event = online.lobby.pick.unwrap_or(0);
+    let first = if Some(seats[0]) == online.lobby.key { online.lobby.me.hello.rider.clone() } else { online.lobby.peers.get(&seats[0]).and_then(|p| p.hello.as_ref()).map_or_else(|| "zoe".into(), |h| h.rider.clone()) };
+    let mut rng = ssx3_rider::rand::Rand::seeded(rand::random_seed());
+    let host = ssx3_rider::board::character(crate::rider::base_of(&online.lobby.me.hello.rider)).unwrap_or(4);
+    let difficulty = career.race_difficulty(host).and_then(|d| u8::try_from(d).ok());
+    let room = ssx3_online::circuit::RoomEvent::new(event, seats.clone(), circuit_seat(&first, event), &mut rng, difficulty);
+    let seed = ssx3_rider::rand::Rand::seeded(rand::random_seed()).x;
+    let spec = ssx3_online::msg::RaceSpec { seed, seats, input_delay: online.config.input_delay, max_rollback: online.config.rollback, circuit: Some(room.spec()) };
+    let out = online.lobby.start_heat(event, now, spec)?;
+    online.room = Some(room);
+    Ok(out)
+}
+
+/// The host's next heat of the World Circuit race under way, once its
+/// results are in (`order`: the slots by place): whether one started.
+fn next_heat(online: &mut Online, heat: u8, order: Option<&[u8]>, now: f64) -> bool {
+    let Some(room) = online.room.as_mut().filter(|x| x.heat == heat) else { return false };
+    let order: Vec<usize> = order.unwrap_or_default().iter().map(|&k| usize::from(k)).collect();
+    if order.is_empty() || !room.next(&order) {
+        info!("online: World Circuit's {} over", event_name(room.event));
+        online.room = None;
+        return false;
+    }
+    let event = room.event;
+    let spec = ssx3_online::msg::RaceSpec { seed: ssx3_rider::rand::Rand::seeded(rand::random_seed()).x, seats: room.players.clone(), input_delay: online.config.input_delay, max_rollback: online.config.rollback, circuit: Some(room.spec()) };
+    match online.lobby.start_heat(event, now, spec) {
+        Ok(outs) => {
+            online.say(format!("heat {} of {} for those through", heat + 1, event_name(event)));
+            online.send(outs);
+            true
+        }
+        Err(e) => {
+            online.say(e);
+            online.room = None;
+            false
+        }
     }
 }
 
@@ -295,6 +417,8 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         script,
         shots,
         taken: Vec::new(),
+        wc: None,
+        room: None,
         tag_since: None,
         tag_near: f32::INFINITY,
         race_tag_since: None,
@@ -305,10 +429,12 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
 }
 
 /// What changes a tick besides the game's data: the gameplay mods on (but
-/// this one) and their options. Players racing together must share it.
+/// this one, and `unlocks`, whose grants are the career's, which a race
+/// together sets aside as it loads) and their options. Players racing
+/// together must share it.
 fn sim_hash(args: &Args) -> u64 {
     let mut h = ssx3_race::checksum::Fnv::default();
-    for m in args.mods.gameplay().filter(|&m| m != super::Mod::Online) {
+    for m in args.mods.gameplay().filter(|&m| m != super::Mod::Online && m != super::Mod::Unlocks) {
         h.debug(&m.name());
         for o in m.options() {
             h.debug(&o.key);
@@ -392,9 +518,12 @@ fn net(mut online: ResMut<Online>, together: Option<Res<super::online_race::Onli
 /// The lobby's keys (5 ready, 6 the host's next event, / the host's start; the
 /// digits 7–0 are the replay camera's and the HUD's)
 /// and `SSX3_ONLINE_KEYS`'s script.
-fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>) {
+fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res<crate::save::Career>) {
     let now = online.now();
     let mut asked = Vec::new();
+    if keys.just_pressed(KeyCode::Digit8) {
+        asked.push("circuit".to_string());
+    }
     if keys.just_pressed(KeyCode::Digit5) {
         asked.push(if online.lobby.ready { "unready".to_string() } else { "ready".to_string() });
     }
@@ -420,6 +549,11 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>) {
         let result: Result<Vec<Out>, String> = match a.as_str() {
             "ready" => Ok(online.lobby.set_ready(true, now)),
             "unready" => Ok(online.lobby.set_ready(false, now)),
+            "circuit" => {
+                let (pick, on) = (online.lobby.pick, !online.lobby.circuit);
+                online.lobby.pick_circuit(pick, on)
+            }
+            "start" if online.lobby.circuit && online.lobby.pick.is_some_and(ssx3_online::lobby::race_event) => start_circuit(&mut online, &career, now),
             "start" if online.lobby.pick.is_some_and(ssx3_online::lobby::race_event) => {
                 // A race's set-up: its random numbers, the session's settings.
                 let seed = ssx3_rider::rand::Rand::seeded(rand::random_seed()).x;
@@ -429,10 +563,13 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>) {
             "start" => online.lobby.start(now).inspect_err(|_| {
                 // Retried by the script while it is still due.
             }),
-            pick if pick.starts_with("pick=") => {
-                let code = &pick[5..];
+            pick if pick.starts_with("pick=") || pick.starts_with("wc=") => {
+                let (code, circuit) = match pick.strip_prefix("wc=") {
+                    Some(c) => (c, true),
+                    None => (&pick[5..], false),
+                };
                 match ssx3_hud::eventselect::EVENTS.iter().position(|e| e.1.eq_ignore_ascii_case(code)) {
-                    Some(k) => online.lobby.pick(Some(k as u8)),
+                    Some(k) => online.lobby.pick_circuit(Some(k as u8), circuit),
                     None => Err(format!("no event {code}")),
                 }
             }
@@ -442,7 +579,10 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>) {
             Ok(outs) => {
                 if a == "start" {
                     let event = online.lobby.round.as_ref().map_or(0, |r| r.event);
-                    online.say(format!("starting {} for everyone", event_name(event)));
+                    let out = online.lobby.left_out();
+                    let without = if out.is_empty() || !online.lobby.circuit { String::new() } else { format!(" ({} watching: not open in their careers)", out.join(", ")) };
+                    let wc = if online.lobby.circuit { " in World Circuit" } else { "" };
+                    online.say(format!("starting {}{wc} for everyone{without}", event_name(event)));
                 }
                 online.send(outs);
             }
@@ -487,20 +627,21 @@ fn event_name(event: u8) -> String {
     format!("{name} ({kind})")
 }
 
-/// The race set up for `event` as Quick Play's (the player's rider, one
-/// human), on the event's course.
-fn event_setup(args: &Args, event: u8) -> crate::mode::RaceSetup {
+/// The race set up for `event` as Quick Play's or World Circuit's
+/// (`circuit`: its heats, its medal and prize, as `--circuit` races it):
+/// the player's rider, one human, on the event's course.
+fn event_setup(args: &Args, event: u8, circuit: bool) -> crate::mode::RaceSetup {
     let mut a = args.clone();
-    (a.event, a.event_type, a.ride, a.circuit, a.players) = (Some(event), None, None, false, 1);
+    (a.event, a.event_type, a.ride, a.circuit, a.players) = (Some(event), None, None, circuit, 1);
     crate::mode::RaceSetup::from_args(&a)
 }
 
 /// A race together's set-up, the same on every machine: Quick Play's race
-/// for the host's rider (slot 0, whose character its seating draws by),
-/// no rules, the host's random numbers.
+/// (or a World Circuit heat's) for slot 0's rider (whose character its
+/// seating draws by), no rules, the host's random numbers.
 fn race_setup(args: &Args, event: u8, spec: &ssx3_online::msg::RaceSpec, host_rider: &str) -> crate::mode::RaceSetup {
     let mut a = args.clone();
-    (a.event, a.event_type, a.ride, a.circuit, a.players) = (Some(event), None, None, false, 1);
+    (a.event, a.event_type, a.ride, a.circuit, a.players) = (Some(event), None, None, spec.circuit.is_some(), 1);
     a.rider = Some(host_rider.to_string());
     a.rules = ssx3_rider::rules::Rules::default();
     let mut setup = crate::mode::RaceSetup::from_args(&a);
@@ -528,7 +669,9 @@ fn race_seats(online: &Online, spec: &ssx3_online::msg::RaceSpec) -> Option<(sup
         let rider = rider_name(&hello.rider).unwrap_or("zoe").to_string();
         riders.push(super::online_race::Seat { name: hello.name, rider, worn: hello.worn });
     }
-    Some((super::online_race::Seats { riders, me: mine? }, peers))
+    // A World Circuit heat: the room's AI riders after the players.
+    let circuit = spec.circuit.as_ref().map(|c| super::online_race::HeatSeats { heat: c.heat, ai: c.ai.iter().map(|&(ch, o)| crate::ride::seat_name(i32::from(ch), i32::from(o))).collect() });
+    Some((super::online_race::Seats { riders, me: mine?, circuit }, peers))
 }
 
 /// The rounds: the race switched to the host's event as one starts, the
@@ -540,13 +683,14 @@ fn flow(
     mut online: ResMut<Online>,
     args: Res<Args>,
     ride: Option<Res<crate::ride::Ride>>,
-    hud: Option<Res<crate::ui::hud::GameHud>>,
+    mut hud: Option<ResMut<crate::ui::hud::GameHud>>,
     setup: Option<Res<crate::mode::RaceSetup>>,
     state: Res<State<crate::mode::AppState>>,
     epoch: Res<crate::mode::RaceEpoch>,
     mut gate: ResMut<StartGate>,
     leaving: Option<Res<crate::mode::RaceLeave>>,
     online_race: Option<Res<super::online_race::OnlineRace>>,
+    (mut career, mut clock): (ResMut<crate::save::Career>, ResMut<crate::rand_clock::RandClock>),
 ) {
     let online = &mut *online;
     let now = online.now();
@@ -567,7 +711,20 @@ fn flow(
         && leaving.is_none()
         && !online.lobby.round_over(now)
     {
-        info!("online: round {} - {} starts in {:.1} s; loading it", r.number, event_name(r.event), (r.at - now) / 1000.0);
+        online.results_at = None;
+        // Watching: not seated (out of a World Circuit event), or the
+        // event not open in our career; our free ride goes on.
+        if !r.joined {
+            let why = watch_reason(online, &career, r);
+            online.say(why);
+            online.in_round = Some((r.number, epoch.0));
+            if online.wc.as_ref().is_some_and(|w| w.event == r.event && !w.mine.through()) {
+                online.wc = None;
+            }
+            online.send(outs);
+            return;
+        }
+        info!("online: round {} - {}{} starts in {:.1} s; loading it", r.number, event_name(r.event), if r.circuit { " (World Circuit)" } else { "" }, (r.at - now) / 1000.0);
         match &r.race {
             // A race together: every machine sets up the same race.
             Some(spec) => match race_seats(online, spec) {
@@ -575,6 +732,20 @@ fn flow(
                     info!("online: racing in slot {} of {}: {}", seats.me, seats.riders.len(), seats.riders.iter().map(|s| format!("{} ({})", s.name, s.rider)).collect::<Vec<_>>().join(", "));
                     let setup = race_setup(&args, r.event, spec, &seats.riders[0].rider);
                     *gate = StartGate { hold: false, go: true, race: true, slot: seats.me };
+                    // A World Circuit heat: our own handler at it (the
+                    // qualifier's new, a later heat's the next we're
+                    // through to).
+                    if let Some(c) = &spec.circuit {
+                        match &mut online.wc {
+                            Some(w) if w.event == r.event && c.heat > 1 && w.mine.through() => w.mine.next_heat(),
+                            _ => online.wc = Some(CircuitRun { event: r.event, mine: ssx3_online::circuit::MyHeats::new(circuit_seat(&online.lobby.me.hello.rider, r.event)) }),
+                        }
+                        let mine = online.wc.as_ref().map_or(0, |w| w.mine.heat());
+                        if mine != i32::from(c.heat) {
+                            warn!("online: World Circuit heat {} raced, our handler's at {mine}", c.heat);
+                        }
+                        info!("online: World Circuit heat {} of {}; AI {:?}", c.heat, event_name(r.event), seats.circuit.as_ref().map(|s| &s.ai));
+                    }
                     let race = super::online_race::OnlineRace::new(r.number, r.event, spec.clone(), seats, r.at, now, online.socket.clone(), peers);
                     super::online_race::enter(&mut commands, race, setup);
                 }
@@ -586,7 +757,7 @@ fn flow(
                 }
             },
             None => {
-                commands.insert_resource(event_setup(&args, r.event));
+                commands.insert_resource(event_setup(&args, r.event, r.circuit));
                 crate::mode::RaceLeave::ask(&mut commands, crate::ui::loadscreen::Loading::to_race);
                 *gate = StartGate { hold: true, go: false, ..default() };
             }
@@ -612,12 +783,40 @@ fn flow(
                     let mine = results.iter().find(|x| x.0 == me);
                     let ticks = mine.map_or(i32::MAX, |x| (x.1 * 60.0).round() as i32);
                     let dnf = mine.is_none_or(|x| x.2);
+                    let (times, order) = ride.as_deref().map(|x| heat_times(results, &x.race)).unwrap_or_default();
+                    let place = order.iter().position(|&k| usize::from(k) == me).map(|p| p as u8);
+                    // A World Circuit heat: recorded in our career as a
+                    // solo player's heat (the confirmed results; our slot
+                    // as the player's).
+                    let mut recorded = String::new();
+                    if r.circuit
+                        && let Some(w) = online.wc.as_mut().filter(|w| w.event == r.event)
+                        && let (Some(x), Some(hud)) = (ride.as_deref(), hud.as_deref_mut())
+                        && let Some(you) = x.race.racers.get(me)
+                    {
+                        let name = hud.flow.overlays.info.slot_name(&hud.strings, me);
+                        let character = you.board.character;
+                        let medal = record_heat(&mut career, &name, character, r.event, &mut w.mine, &times, me, &mut || clock.draw());
+                        hud.flow.overlays.info.medal = medal;
+                        if let Some(c) = career.map_career(character) {
+                            hud.flow.overlays.career = c;
+                        }
+                        let h = &w.mine.handler;
+                        recorded = format!("heat {} place {} through {:?} done {} medal {medal:?} money {}", h.heat, h.places[0] + 1, h.through, h.done, career.money(character));
+                        info!("online: World Circuit {}: {recorded}", event_name(r.event));
+                    }
                     if let Some(path) = std::env::var_os("SSX3_ONLINE_RESULTS") {
                         let lines: Vec<String> = results.iter().enumerate().map(|(place, &(k, t, projected))| format!("{} {k} {t:.4} {}", place + 1, if projected { "projected" } else { "finished" })).collect();
                         let stats = race.stats().map_or(String::new(), |s| s.to_string());
-                        let _ = std::fs::write(path, format!("round {} event {} slot {me}\n{}\n# {stats}\n", r.number, r.event, lines.join("\n")));
+                        let text = format!("round {} event {} slot {me}\n{}\n# {stats}\n{}", r.number, r.event, lines.join("\n"), if recorded.is_empty() { String::new() } else { format!("# career: {recorded}\n") });
+                        if r.circuit {
+                            use std::io::Write;
+                            let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(text.as_bytes()));
+                        } else {
+                            let _ = std::fs::write(path, text);
+                        }
                     }
-                    outs.extend(online.lobby.submit(-ticks, dnf, now));
+                    outs.extend(online.lobby.submit_heat(-ticks, dnf, place, order, now));
                     outs.extend(online.lobby.set_activity(Activity::Done { event: r.event, round: r.number }, now));
                 }
                 super::online_race::Outcome::Failed(why) if !matches!(online.lobby.activity, Activity::Done { .. }) => {
@@ -627,21 +826,26 @@ fn flow(
                 }
                 _ => {}
             }
-        } else if in_event {
+        } else if in_event && r.joined {
             let go = now >= r.at;
             *gate = StartGate { hold: !go, go, ..default() };
             if go && hud.as_ref().is_some_and(|h| h.flow.state > 2) && matches!(online.lobby.activity, Activity::Loading { .. }) {
                 info!("online: round {} under way ({:+.0} ms from the shared start)", r.number, now - r.at);
                 outs.extend(online.lobby.set_activity(Activity::Running { event: r.event, round: r.number }, now));
             }
+            // World Circuit's score events run their heats (each the
+            // game's own, recorded by its own code): the score goes once
+            // the final is decided, or as we fail to go through (out).
+            let wc_over = |ride: &crate::ride::Ride| ride.trick.as_ref().is_some_and(|t| t.event.done || t.event.through == Some(false));
             if let Some(ride) = ride.as_deref()
                 && matches!(online.lobby.activity, Activity::Running { .. })
                 && let Some(you) = ride.race.racers.first()
-                && (you.finished.is_some() || you.dnf || ride.race.results().is_some())
+                && (if r.circuit { wc_over(ride) || you.dnf } else { you.finished.is_some() || you.dnf || ride.race.results().is_some() })
             {
                 let score = ride.trick.as_ref().and_then(|t| t.event.results.first().copied()).filter(|&s| s != 0).unwrap_or(you.tricks.score);
-                info!("online: our run is over: {score} points{}", if you.dnf { " (DNF)" } else { "" });
-                outs.extend(online.lobby.submit(score, you.dnf, now));
+                let dnf = you.dnf || (r.circuit && !ride.trick.as_ref().is_some_and(|t| t.event.done));
+                info!("online: our run is over: {score} points{}", if dnf { " (DNF, or out of the heats)" } else { "" });
+                outs.extend(online.lobby.submit(score, dnf, now));
                 outs.extend(online.lobby.set_activity(Activity::Done { event: r.event, round: r.number }, now));
             }
         }
@@ -657,16 +861,37 @@ fn flow(
                 now
             });
             if now - at >= RESULTS_SHOW && racing && leaving.is_none() {
-                if let Some(free) = online.free_ride.clone() {
-                    info!("online: back to the free ride");
-                    commands.insert_resource(free);
-                    crate::mode::RaceLeave::ask(&mut commands, crate::ui::loadscreen::Loading::to_race);
+                // World Circuit's race: the host seats the next heat (those
+                // through); a player through waits for it, a while.
+                let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
+                let order = online.lobby.round.as_ref().and_then(|x| x.order.clone());
+                let started = heat.is_some_and(|h| online.lobby.hosting() && next_heat(online, h, order.as_deref(), now));
+                if started {
+                    // The old heat's results stay up till the new one loads.
+                    online.results_at = None;
                 }
-                online.lobby.end_round();
-                (online.in_round, online.results_at) = (None, None);
-                *gate = StartGate::default();
-                super::online_race::leave(&mut commands);
-                outs.extend(online.lobby.set_activity(Activity::FreeRide, now));
+                let through = heat.is_some() && r.joined && online.wc.as_ref().is_some_and(|w| w.event == r.event && w.mine.through());
+                if !(through && now - at < RESULTS_SHOW + NEXT_HEAT_WAIT) {
+                    // Back from a race we rode (a round we watched kept
+                    // our free ride).
+                    if r.joined
+                        && let Some(free) = online.free_ride.clone()
+                    {
+                        info!("online: back to the free ride");
+                        commands.insert_resource(free);
+                        crate::mode::RaceLeave::ask(&mut commands, crate::ui::loadscreen::Loading::to_race);
+                    }
+                    if !started {
+                        online.lobby.end_round();
+                    }
+                    if heat.is_some() && r.joined {
+                        online.wc = None;
+                    }
+                    (online.in_round, online.results_at) = (None, None);
+                    *gate = StartGate::default();
+                    super::online_race::leave(&mut commands);
+                    outs.extend(online.lobby.set_activity(Activity::FreeRide, now));
+                }
             }
         }
     }
@@ -681,20 +906,19 @@ fn capture(
     riders: Query<(&crate::ride::RacerIndex, &Rider, &Transform)>,
     boards: Query<(&crate::ride::BoardVisual, &Transform)>,
     joints: Query<&Transform>,
-    together: Option<Res<super::online_race::OnlineRace>>,
     (trails, ribbons, holds, mut puffs): (Res<crate::fx::trail::Trails>, Option<Res<crate::fx::ribbon::Ribbons>>, Res<crate::fx::ribbon::PressHolds>, ResMut<super::online_fx::PuffsToSend>),
 ) {
     let Some(ride) = ride else { return };
-    // Racing together, the others see our rider in their own race.
-    if together.is_some() {
-        return;
-    }
+    // Racing together, the others racing see our rider in their own race;
+    // those watching (out of a World Circuit event, or without it open)
+    // see it as a ghost. Our rider: `Ride::you`.
+    let you = ride.you;
     let now = online.now();
     if now - online.last_sent < SEND_EVERY {
         return;
     }
-    let Some((_, rider, root)) = riders.iter().find(|(k, _, _)| k.0 == 0) else { return };
-    let Some((_, board)) = boards.iter().find(|(k, _)| k.0 == 0) else { return };
+    let Some((_, rider, root)) = riders.iter().find(|(k, _, _)| k.0 == you) else { return };
+    let Some((_, board)) = boards.iter().find(|(k, _)| k.0 == you) else { return };
     let vel = match online.last_root {
         Some((at, t)) if now > t => (root.translation - at) / ((now - t) / 1000.0) as f32,
         _ => Vec3::ZERO,
@@ -709,7 +933,7 @@ fn capture(
         location: ride.location,
         // Not while a cinematic acts our rider (the others' cameras aren't
         // in it).
-        shown: ride.cine.acting.first().is_none_or(Option::is_none),
+        shown: ride.cine.acting.get(you).is_none_or(Option::is_none),
         pos: root.translation,
         rot: root.rotation,
         scale: root.scale.x,
@@ -719,7 +943,7 @@ fn capture(
         board_pos: local.translation,
         board_rot: local.rotation,
         board_scale: local.scale.x,
-        fx: ribbons.as_deref().and_then(|r| super::online_fx::board_fx(&ride, 0, &trails, r, &holds, std::mem::take(&mut puffs.0))).map(Box::new),
+        fx: ribbons.as_deref().and_then(|r| super::online_fx::board_fx(&ride, you, &trails, r, &holds, std::mem::take(&mut puffs.0))).map(Box::new),
     };
     online.last_sent = now;
     online.send(vec![Out { to: To::All, msg: Message::State(s), reliable: false }]);
@@ -961,12 +1185,21 @@ fn panel(
 ", h.name, ready(p.ready), activity(p.activity));
     }
     match l.pick {
+        Some(e) if l.circuit => {
+            s += &format!("Event: {} in World Circuit
+", event_name(e));
+            let out = l.left_out();
+            if !out.is_empty() {
+                s += &format!("Not open in their careers (watching): {}
+", out.join(", "));
+            }
+        }
         Some(e) => s += &format!("Event: {}
 ", event_name(e)),
         None => s += "Event: none picked
 ",
     }
-    keys += if l.hosting() { "5 ready, 6 next event, / start, 7 online panel" } else { "5 ready, 7 online panel" };
+    keys += if l.hosting() { "5 ready, 6 next event, 8 World Circuit, / start, 7 online panel" } else { "5 ready, 7 online panel" };
     if let Some(r) = &l.round
         && now < r.at
     {
@@ -1020,7 +1253,11 @@ fn panel(
     if let Ok((mut text, mut node)) = results.single_mut() {
         node.display = if show { Display::Flex } else { Display::None };
         if let Some(r) = l.round.as_ref().filter(|_| show) {
-            let mut t = format!("{} - round {}\n", event_name(r.event), r.number);
+            let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
+            let mut t = match heat {
+                Some(h) => format!("{} - {}\n", event_name(r.event), ["qualifier", "semi-final", "final"][usize::from(h.clamp(1, 3) - 1)]),
+                None => format!("{} - round {}\n", event_name(r.event), r.number),
+            };
             let race = r.race.is_some();
             for (i, row) in l.results().iter().enumerate() {
                 let score = match row.score {
@@ -1033,7 +1270,19 @@ fn panel(
                 };
                 t += &format!("{}. {}{}  {score}\n", i + 1, row.name, if row.me { " (you)" } else { "" });
             }
-            t += if l.round_over(now) { "All in. Back to the free ride shortly." } else { "Waiting for the others..." };
+            // A heat: where we stand in it (the six riders), and what next.
+            let wc = online.wc.as_ref().filter(|w| heat.is_some() && w.event == r.event).map(|w| &w.mine.handler);
+            if let Some(h) = wc {
+                t += &format!("Your place in the heat: {}\n", h.places[0] + 1);
+            }
+            t += match wc {
+                _ if !l.round_over(now) => "Waiting for the others...",
+                Some(h) if h.through == Some(true) && !h.done => "Through: the next heat soon.",
+                Some(h) if h.done => "The event is decided: free ride soon.",
+                Some(_) => "Out of the event: free ride soon.",
+                None => "All in. Back to the free ride shortly.",
+            };
+
             text.0 = t;
         }
     }
@@ -1070,11 +1319,18 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
         exit.write(AppExit::Success);
         return;
     }
-    let mut take = |name: &'static str, online: &mut Online| {
+    // A World Circuit heat's pictures by heat (`<prefix>-heat2-race.png`).
+    let heat = together.as_deref().map(|x| &x.spec).or_else(|| online.lobby.round.as_ref().and_then(|r| r.race.as_ref())).and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
+
+    let mut take = |name: &str, online: &mut Online| {
+        let name = match heat {
+            Some(h) if !name.starts_with("ghost") => format!("heat{h}-{name}"),
+            _ => name.to_string(),
+        };
         if online.taken.contains(&name) {
             return;
         }
-        online.taken.push(name);
+        online.taken.push(name.clone());
         let path = format!("{prefix}-{name}.png");
         info!("online: picture {path}");
         commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(path));
@@ -1085,7 +1341,7 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
     let riding = ride.as_ref().is_some_and(|x| x.race.clock > 8.0) && fx.is_some_and(|f| f.spraying()) && online.ghosts.values().any(|g| g.shown && g.fx.as_ref().is_some_and(|f| f.mode == 0));
     if online.tag_since.is_some_and(|t| (now - t > 1_000.0 && online.tag_near < 15.0 && riding) || now - t > 60_000.0) && online.lobby.round.is_none() {
         // Four, 3 s apart (the picture's luck: our rider in front, a jump).
-        if let Some(name) = ["ghost", "ghost2", "ghost3", "ghost4"].into_iter().find(|n| !online.taken.contains(n))
+        if let Some(name) = ["ghost", "ghost2", "ghost3", "ghost4"].into_iter().find(|n| !online.taken.iter().any(|t| t == n))
             && now - online.ghost_shot_at > 3_000.0
         {
             online.ghost_shot_at = now;
@@ -1114,13 +1370,20 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
         if together.as_deref().and_then(|x| x.outcome_at).is_some_and(|t| t.elapsed().as_secs_f64() > 4.0) {
             take("over", &mut online);
         }
+        // The shared results: then the app quits, unless a World Circuit
+        // race goes on (another heat for us, or the host's room).
+        let results = heat.map_or_else(|| "results".to_string(), |h| format!("heat{h}-results"));
         if let Some(t) = online.results_at
             && now - t > 1_500.0
-            && !online.taken.contains(&"results")
+            && !online.taken.contains(&results)
         {
             take("results", &mut online);
-            online.exit_at = Some(now + 3_000.0);
+            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some());
+            if !more {
+                online.exit_at = Some(now + 3_000.0);
+            }
         }
+
     }
 }
 
@@ -1160,8 +1423,78 @@ mod tests {
         assert_eq!(rider_name(""), None);
     }
 
+    /// A World Circuit race's heats raced together go into the career
+    /// exactly as the same placings in a solo run's heats do (the HUD's
+    /// path: the handler's `race_results`, then `Career::heat_done`): the
+    /// difficulty's drifts, the medal, the prize, the unlocks; here from
+    /// slot 2, the solo run's times seen from it. (Needs the dump:
+    /// `SSX3_EXTRACTED`.)
+    #[test]
+    fn a_heat_together_records_as_a_solo_one() {
+        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        if !root.join("SLES_516.97").exists() {
+            eprintln!("skipped: no dump at {}", root.display());
+            return;
+        }
+        let world = root.join("DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb");
+        let world = world.to_string_lossy();
+        let seat = ssx3_race::event::Seat { character: 4, character_override: 0, rival: 3, difficulty: 1 };
+        // Each heat's six times (ticks) with the player's first: second in
+        // the qualifier, first by 10 s in the semi-final (a drift up),
+        // first in the final (gold); and a run out in the semi-final.
+        let won = [[3700, 3600, 3800, 3900, 4000, 4100], [3500, 4100, 4200, 4300, 4400, 4500], [3400, 3450, 3500, 3600, 3700, 3800]];
+        let out = [[3700, 3600, 3800, 3900, 4000, 4100], [4400, 4100, 4200, 4300, 3500, 4500]];
+        for heats in [&won[..], &out[..]] {
+            let (mut solo, mut together) = (crate::save::test_career(&world), crate::save::test_career(&world));
+            let (mut d1, mut d2) = (0u32, 0u32);
+            // Solo: `ride::race_event`'s handler, the HUD's heats.
+            let mut rng = ssx3_rider::rand::Rand::seeded(9);
+            let mut h = ssx3_race::event::RaceEvent::new(0);
+            h.setup(&seat, &mut rng);
+            let mut mine = ssx3_online::circuit::MyHeats::new(seat);
+            let (mut m1, mut m2) = (Vec::new(), Vec::new());
+            for t in heats {
+                let times: Vec<(i32, bool)> = t.iter().map(|&x| (x, false)).collect();
+                let drift = h.results(&times);
+                m1.push(solo.heat_done("A", 4, 0, 0, h.done.then_some((h.places[0], h.results[0])), drift, &mut || {
+                    d1 += 1;
+                    d1
+                }));
+                h.setup(&seat, &mut rng);
+                // Together, from slot 2.
+                let slots = ssx3_online::circuit::view(&times, 2);
+                m2.push(record_heat(&mut together, "A", 4, 0, &mut mine, &slots, 2, &mut || {
+                    d2 += 1;
+                    d2
+                }));
+                if mine.through() {
+                    mine.next_heat();
+                }
+            }
+            assert_eq!(m1, m2);
+            let bank = |c: &crate::save::Career| c.card.profile.as_ref().map(|p| p.bank.clone());
+            assert!(bank(&solo).is_some());
+            assert_eq!(bank(&solo), bank(&together), "the careers differ");
+            assert_eq!((solo.last_reward, solo.money(4)), (together.last_reward, together.money(4)));
+        }
+        // The won event: its medal (platinum, the time under the target) and prize.
+        let mut c = crate::save::test_career(&world);
+        let mut mine = ssx3_online::circuit::MyHeats::new(seat);
+        let mut last = None;
+        for t in won {
+            let times: Vec<(i32, bool)> = t.iter().map(|&x| (x, false)).collect();
+            last = record_heat(&mut c, "A", 4, 0, &mut mine, &times, 0, &mut || 1);
+            if mine.through() {
+                mine.next_heat();
+            }
+        }
+        assert_eq!(last, Some(0), "platinum: 56.7 s beats the target");
+        assert!(c.money(4) > 0);
+    }
+
     #[test]
     fn the_events_named() {
+
         use ssx3_online::lobby::score_event;
         assert_eq!(event_name(8), "Crow's Nest (big air)");
         assert_eq!(event_name(5), "R&B (slope style)");
