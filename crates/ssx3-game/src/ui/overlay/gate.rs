@@ -16,7 +16,8 @@
 //! tab's focus one column left, else close); Esc or Start close; Tab /
 //! Page Up / Page Down or L1 / R1 switch tabs. While `input-remap`'s
 //! press-to-bind waits (`Overlay::capture`), the pads' buttons go to it
-//! instead (Start cancels, as Esc does; L3 + Select still closes).
+//! instead (Start cancels, as Esc does; L3 + Select still closes). While a
+//! text is typed the pads type on the on-screen keyboard (`super::osk`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -126,6 +127,7 @@ pub fn gate(
     // waits for a typing to start).
     let typed: Vec<bevy::input::keyboard::KeyboardInput> = typed.read().filter(|k| k.state.is_pressed()).cloned().collect();
     let mut script_typed = String::new();
+    let mut script_key = false;
     gate.frame += 1;
     let no_pad = args.no_pad;
 
@@ -153,6 +155,8 @@ pub fn gate(
             "tab" => intents.push(Intent::Tab(1)),
             "prevtab" => intents.push(Intent::Tab(-1)),
             "look" => intents.push(Intent::Look),
+            // The on-screen keyboard's key under its cursor, as Cross types it.
+            "key" => script_key = true,
             k if k.starts_with("type=") => script_typed += &k["type=".len()..],
             _ => {}
         }
@@ -233,33 +237,56 @@ pub fn gate(
             }
         }
         super::model::typed(&mut e.text, &script_typed);
+        // The pads type on the on-screen keyboard (`osk`): Cross its key,
+        // Square deletes, Triangle shifts, Start keeps, Circle drops; the
+        // directions (the arrows too) move its cursor.
+        let mut osk = overlay.osk;
         if !no_pad {
             for (_, pad) in &pads {
-                if pad.just_pressed(GamepadButton::South) {
+                if pad.just_pressed(GamepadButton::South)
+                    && let Some(keep) = osk.press(&mut e.text)
+                {
+                    end = Some(keep);
+                }
+                if pad.just_pressed(GamepadButton::West) {
+                    e.text.pop();
+                }
+                if pad.just_pressed(GamepadButton::North) {
+                    osk.shift = !osk.shift;
+                }
+                if pad.just_pressed(GamepadButton::Start) {
                     end = Some(true);
                 }
-                if pad.just_pressed(GamepadButton::East) || pad.just_pressed(GamepadButton::Start) {
+                if pad.just_pressed(GamepadButton::East) {
                     end = Some(false);
                 }
             }
+        }
+        for i in directions(gate, &keys, &pads, no_pad, time.delta_secs()) {
+            osk.step(i);
+        }
+        if script_key && let Some(keep) = osk.press(&mut e.text) {
+            end = Some(keep);
         }
         for i in intents.drain(..) {
             match i {
                 Intent::Confirm => end = Some(true),
                 Intent::Back | Intent::Close => end = Some(false),
+                Intent::Up | Intent::Down | Intent::Left | Intent::Right => osk.step(i),
                 _ => {}
             }
         }
+        overlay.osk = osk;
         match end {
-            Some(keep) => overlay.edited = Some((e, keep)),
+            Some(keep) => {
+                overlay.edited = Some((e, keep));
+                // What's held as it ends (Enter) doesn't move.
+                gate.dirs = [true; 4];
+                gate.repeat = REPEAT_FIRST;
+            }
             None => overlay.edit = Some(e),
         }
-        // What's held as it ends (Enter) doesn't move.
-        gate.dirs = [true; 4];
-        gate.repeat = REPEAT_FIRST;
     } else if overlay.open && !toggle {
-        // The directions held, from every device.
-        let mut dirs = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
         let mut press = |cond: bool, i: Intent| {
             if cond {
                 intents.push(i);
@@ -273,10 +300,6 @@ pub fn gate(
         press(keys.just_pressed(KeyCode::Tab) && shift || keys.just_pressed(KeyCode::PageUp), Intent::Tab(-1));
         if !no_pad {
             for (_, pad) in &pads {
-                stick(&mut dirs, pad.left_stick());
-                for (d, b) in [GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight].into_iter().enumerate() {
-                    dirs[d] |= pad.pressed(b);
-                }
                 press(pad.just_pressed(GamepadButton::South), Intent::Confirm);
                 press(pad.just_pressed(GamepadButton::East), Intent::Back);
                 press(pad.just_pressed(GamepadButton::Start), Intent::Close);
@@ -285,26 +308,7 @@ pub fn gate(
                 press(pad.just_pressed(GamepadButton::LeftTrigger), Intent::Tab(-1));
             }
         }
-        // A new direction moves at once; one held repeats.
-        let fresh = (0..4).any(|d| dirs[d] && !gate.dirs[d]);
-        gate.repeat -= time.delta_secs();
-        let fire = if fresh {
-            gate.repeat = REPEAT_FIRST;
-            true
-        } else if dirs.iter().any(|&d| d) && gate.repeat <= 0.0 {
-            gate.repeat = REPEAT_NEXT;
-            true
-        } else {
-            false
-        };
-        if fire {
-            for (d, i) in [Intent::Up, Intent::Down, Intent::Left, Intent::Right].into_iter().enumerate() {
-                if dirs[d] && (!fresh || !gate.dirs[d]) {
-                    intents.push(i);
-                }
-            }
-        }
-        gate.dirs = dirs;
+        intents.extend(directions(gate, &keys, &pads, no_pad, time.delta_secs()));
     } else {
         gate.dirs = [false; 4];
     }
@@ -373,6 +377,41 @@ pub fn gate(
         return;
     }
     swallow(&gate.swallow, &mut keys, &mut mouse, &mut pads);
+}
+
+/// The directions held, from every device (the arrows, the D-pads, the
+/// left sticks): a new one moves at once; one held repeats.
+fn directions(gate: &mut Gate, keys: &ButtonInput<KeyCode>, pads: &Query<(Entity, &mut Gamepad)>, no_pad: bool, dt: f32) -> Vec<Intent> {
+    let mut dirs = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| keys.pressed(k));
+    if !no_pad {
+        for (_, pad) in pads {
+            stick(&mut dirs, pad.left_stick());
+            for (d, b) in [GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight].into_iter().enumerate() {
+                dirs[d] |= pad.pressed(b);
+            }
+        }
+    }
+    let fresh = (0..4).any(|d| dirs[d] && !gate.dirs[d]);
+    gate.repeat -= dt;
+    let fire = if fresh {
+        gate.repeat = REPEAT_FIRST;
+        true
+    } else if dirs.iter().any(|&d| d) && gate.repeat <= 0.0 {
+        gate.repeat = REPEAT_NEXT;
+        true
+    } else {
+        false
+    };
+    let mut out = Vec::new();
+    if fire {
+        for (d, i) in [Intent::Up, Intent::Down, Intent::Left, Intent::Right].into_iter().enumerate() {
+            if dirs[d] && (!fresh || !gate.dirs[d]) {
+                out.push(i);
+            }
+        }
+    }
+    gate.dirs = dirs;
+    out
 }
 
 /// Hides what `held` holds.

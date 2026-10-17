@@ -28,6 +28,8 @@ pub mod msg;
 pub mod netpad;
 pub mod netsim;
 pub mod padlog;
+#[cfg(feature = "server")]
+pub mod serve;
 pub mod session;
 pub mod statewire;
 pub mod wire;

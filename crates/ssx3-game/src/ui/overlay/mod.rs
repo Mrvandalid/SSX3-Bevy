@@ -31,6 +31,8 @@
 
 mod gate;
 pub mod model;
+pub mod online_tab;
+pub mod osk;
 mod ui;
 
 use bevy::camera::visibility::RenderLayers;
@@ -111,7 +113,7 @@ pub struct Overlay {
     pub tab: Tab,
     pub look: Shown,
     /// The row picked on each tab (the mods tab's are in `mods`).
-    pub row: [usize; 4],
+    pub row: [usize; 5],
     /// The mods tab's focused column and picks.
     pub mods: model::ModsNav,
     /// The last save's outcome.
@@ -134,6 +136,9 @@ pub struct Overlay {
     pub edit: Option<Edit>,
     /// How a typing ended this frame: kept (Enter) or dropped.
     pub edited: Option<(Edit, bool)>,
+    /// The on-screen keyboard's cursor while a text is typed (`osk`):
+    /// the pads type with it.
+    pub osk: osk::Osk,
     /// Each pad table's first pad's own labels, when its maker's differ
     /// from the PlayStation's (`ssx3_mods::input_remap::labels`).
     pub pad_labels: [Option<&'static [&'static str; ssx3_mods::input_remap::ACTIONS]>; ssx3_mods::input_remap::PADS],

@@ -213,11 +213,13 @@ pub(crate) struct NetTitle;
 #[derive(Component)]
 pub(crate) struct NetBody;
 
-/// Whether the in-game panel is shown, and the rollbacks a second as last
-/// measured (the count then, since when).
+/// The in-game panel hidden (7, or the Online tab's row: kept for the run).
+#[derive(Resource, Default)]
+pub(crate) struct NetHidden(pub(crate) bool);
+
+/// The rollbacks a second as last measured (the count then, since when).
 #[derive(Default)]
 pub(crate) struct NetShown {
-    hidden: bool,
     rate: Option<(Instant, u64, f64)>,
 }
 
@@ -232,6 +234,7 @@ pub(crate) fn net_panel(
     keys: Res<ButtonInput<KeyCode>>,
     replay: Option<Res<crate::game_replay::GameReplay>>,
     mut shown: Local<NetShown>,
+    mut hidden: ResMut<NetHidden>,
     mut panels: Query<&mut Node, With<NetPanel>>,
     mut title: Query<&mut Text, (With<NetTitle>, Without<NetBody>)>,
     mut body: Query<(&mut Text, &mut Node), (With<NetBody>, Without<NetTitle>, Without<NetPanel>)>,
@@ -265,15 +268,15 @@ pub(crate) fn net_panel(
     // 7, outside a replay playing (whose digits are the replay camera's,
     // `super::online::replay_digits`).
     if keys.just_pressed(KeyCode::Digit7) && !super::online::replay_digits(replay.as_deref()) {
-        shown.hidden = !shown.hidden;
+        hidden.0 = !hidden.0;
     }
     if let Ok(mut n) = panels.single_mut() {
-        let d = if shown.hidden { Display::None } else { Display::Flex };
+        let d = if hidden.0 { Display::None } else { Display::Flex };
         if n.display != d {
             n.display = d;
         }
     }
-    if shown.hidden {
+    if hidden.0 {
         return;
     }
     // Over a game screen (the results, the podium, ...): its title alone,

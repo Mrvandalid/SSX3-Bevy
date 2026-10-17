@@ -22,6 +22,7 @@ use bevy_immediate::{Imm, ImmCtx};
 use super::model::{self, MODS, ModsNav, OPTIONS, PACKS, Row, Run, Tab, View, When};
 use super::{Intent, Overlay, OverlayCamera, Shown};
 use crate::display::{self, FrameCap};
+use crate::mods::online_menu::{OnlineAsks, OnlineStatus};
 use crate::settings::Settings;
 use ssx3_mods::Mod;
 use ssx3_mods::input_remap::{self as remap, Capture, Captured};
@@ -67,6 +68,8 @@ enum Click {
     /// The mods tab: a row's box or its `<` / `>`, picked, focused and
     /// changed by the step (0 a switch).
     Change(usize, usize, i32),
+    /// A key of the on-screen keyboard.
+    Key(super::osk::Key),
     Close,
 }
 
@@ -79,6 +82,7 @@ pub fn build(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut cap: ResMut<FrameCap>,
     mut cams: Query<(Entity, &mut Camera), With<OverlayCamera>>,
+    (mut asks, online_status): (ResMut<OnlineAsks>, Res<OnlineStatus>),
 ) {
     let Ok((cam, mut camera)) = cams.single_mut() else { return };
     // The debug readout and graph (`crate::ui::debug`) are drawn on it too.
@@ -100,7 +104,7 @@ pub fn build(
     let intents = std::mem::take(&mut overlay.intents);
     let mut changed = false;
     for i in intents {
-        changed |= press(&mut overlay, &mut settings, run, i);
+        changed |= press(&mut overlay, &mut settings, run, i, (&mut asks, &online_status));
     }
     // A press-to-bind ended (`gate`): bound (swapping), or not.
     let mut note = None;
@@ -137,7 +141,12 @@ pub fn build(
     let mods_tab = tab == Tab::Mods;
     let rows = Row::of(tab);
     let picked = overlay.row[tab as usize].min(rows.len() - 1);
-    let views: Vec<(Row, View)> = if mods_tab { Vec::new() } else { rows.iter().map(|&r| (r, model::view(r, &settings, run))).collect() };
+    // The Online tab's rows from the connection's status.
+    let row_view = |r: Row| match r {
+        Row::Online(o) => super::online_tab::view(o, &online_status, &settings),
+        _ => model::view(r, &settings, run),
+    };
+    let mut views: Vec<(Row, View)> = if mods_tab { Vec::new() } else { rows.iter().map(|&r| (r, row_view(r))).collect() };
     let mut nav = overlay.mods.clone();
     let cols = model::columns(&mut nav);
     overlay.mods = nav.clone();
@@ -158,13 +167,17 @@ pub fn build(
     }
     // The text being typed, with its cursor.
     if let Some(e) = &overlay.edit {
-        for (row, v) in &mut col_views[OPTIONS] {
+        for (row, v) in col_views[OPTIONS].iter_mut().chain(views.iter_mut()) {
             if model::text_option(*row) == Some((e.m, e.key)) {
                 v.value = format!("{}_", if ssx3_mods::is_secret(e.m, e.key) { ssx3_mods::masked(&e.text) } else { e.text.clone() });
             }
         }
     }
-    let prompt = overlay.capture.map(|c| format!("Press a button on pad {} for {}... (Esc or Start to cancel)", c.table + 1, remap::NAMES[c.action])).or_else(|| overlay.edit.as_ref().map(|_| "Type on the keyboard: Enter keeps it, Esc drops it, Backspace deletes".to_string()));
+    let prompt = overlay.capture.map(|c| format!("Press a button on pad {} for {}... (Esc or Start to cancel)", c.table + 1, remap::NAMES[c.action])).or_else(|| {
+        overlay.edit.as_ref().map(|_| "Type on the keyboard (Enter keeps it, Esc drops it, Backspace deletes), or on the keys below: the D-pad moves, Cross types, Square deletes, Triangle shifts, Start keeps, Circle drops".to_string())
+    });
+    // The on-screen keyboard while a text is typed (`super::osk`).
+    let osk = overlay.edit.as_ref().map(|_| overlay.osk);
     let status = overlay.status.clone();
     let mut clicks = Vec::new();
     let mut shown = Vec::new();
@@ -233,6 +246,9 @@ pub fn build(
                         let (l, r) = list(ui, tab, picked, &views, &mut clicks);
                         shown.extend(r.map(|r| (l, r)));
                     }
+                    if let Some(o) = osk {
+                        keyboard(ui, o, &mut clicks);
+                    }
                     footer(ui, tab, &status, prompt.as_deref());
                 });
         });
@@ -246,9 +262,25 @@ pub fn build(
         overlay.follow = true;
         match c {
             Click::Tab(t) => overlay.tab = t,
+            // A key of the on-screen keyboard: typed (Done keeps the text,
+            // the build after next saving it).
+            Click::Key(key) => {
+                if let Some(mut e) = overlay.edit.take() {
+                    let mut o = overlay.osk;
+                    if let Some(at) = super::osk::Osk::find(key) {
+                        (o.row, o.col) = (at.row, at.col);
+                    }
+                    let end = o.press_key(key, &mut e.text);
+                    overlay.osk = o;
+                    match end {
+                        Some(keep) => overlay.edited = Some((e, keep)),
+                        None => overlay.edit = Some(e),
+                    }
+                }
+            }
             Click::Row(k, step) => {
                 overlay.row[tab as usize] = k;
-                changed |= model::change(rows[k], &mut settings, run, step);
+                changed |= row_press(&mut overlay, &mut settings, run, rows[k], step, (&mut asks, &online_status));
             }
             Click::Focus(c) => overlay.mods.focus = c,
             Click::Pick(c, k) => {
@@ -260,7 +292,7 @@ pub fn build(
                 overlay.mods.select(c, k);
                 // A text option clicked: typed.
                 if let Some((m, key)) = model::text_option(cols[c][k]) {
-                    overlay.edit = Some(super::Edit { m, key, text: settings.mod_options.text(m, key).to_string() });
+                    start_edit(&mut overlay, &settings, m, key);
                 }
                 changed |= model::change(cols[c][k], &mut settings, run, step);
             }
@@ -275,8 +307,35 @@ pub fn build(
     }
 }
 
+/// The Online tab's asks and the status its rows show.
+type OnlineIo<'a> = (&'a mut OnlineAsks, &'a OnlineStatus);
+
+/// A text option typed from now (`gate`), the on-screen keyboard's
+/// cursor at its first key.
+fn start_edit(overlay: &mut Overlay, settings: &Settings, m: Mod, key: &'static str) {
+    overlay.edit = Some(super::Edit { m, key, text: settings.mod_options.text(m, key).to_string() });
+    overlay.osk = super::osk::Osk::default();
+}
+
+/// A press on a list tab's row (`step` as [`model::change`]'s): a text
+/// typed, the Online tab's action asked, or the value changed.
+fn row_press(overlay: &mut Overlay, settings: &mut Settings, run: Run, row: Row, step: i32, (asks, status): OnlineIo) -> bool {
+    if step == 0
+        && let Some((m, key)) = model::text_option(row)
+    {
+        start_edit(overlay, settings, m, key);
+        return false;
+    }
+    if let Row::Online(r) = row {
+        let (changed, ask) = super::online_tab::press(r, step, status, settings);
+        asks.0.extend(ask);
+        return changed;
+    }
+    model::change(row, settings, run, step)
+}
+
 /// A key's or a button's press. Returns whether the settings changed.
-fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent) -> bool {
+fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent, online: OnlineIo) -> bool {
     let tab = overlay.tab;
     match i {
         Intent::Tab(s) => overlay.tab = tab.step(s),
@@ -285,19 +344,20 @@ fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent) ->
         // Cross on an `input-remap` button: wait for the new button (`gate`).
         Intent::Confirm if tab == Tab::Mods && let Some((t, a)) = model::binding_row(&overlay.mods) => overlay.capture = Some(Capture::new(t, a)),
         // Cross on a text option: type it (`gate`).
-        Intent::Confirm if tab == Tab::Mods && let Some((m, key)) = model::text_row(&overlay.mods) => overlay.edit = Some(super::Edit { m, key, text: settings.mod_options.text(m, key).to_string() }),
+        Intent::Confirm if tab == Tab::Mods && let Some((m, key)) = model::text_row(&overlay.mods) => start_edit(overlay, settings, m, key),
         _ if tab == Tab::Mods => return model::mods_press(&mut overlay.mods, settings, run, i),
         _ => {
             let rows = Row::of(tab);
             let n = rows.len();
             let k = &mut overlay.row[tab as usize];
             *k = (*k).min(n - 1);
+            let row = rows[*k];
             match i {
                 Intent::Up => *k = (*k + n - 1) % n,
                 Intent::Down => *k = (*k + 1) % n,
-                Intent::Left => return model::change(rows[*k], settings, run, -1),
-                Intent::Right => return model::change(rows[*k], settings, run, 1),
-                Intent::Confirm => return model::change(rows[*k], settings, run, 0),
+                Intent::Left => return row_press(overlay, settings, run, row, -1, online),
+                Intent::Right => return row_press(overlay, settings, run, row, 1, online),
+                Intent::Confirm => return row_press(overlay, settings, run, row, 0, online),
                 // Back closes, in the gate.
                 _ => {}
             }
@@ -374,7 +434,7 @@ fn tabs(ui: &mut Imm<CapsUi>, now: Tab, clicks: &mut Vec<Click>) {
 fn when_color(w: When) -> Color {
     match w {
         When::Live => LIVE,
-        When::Restart | When::NextRace | When::NextLoad => LATER,
+        When::NextJoin | When::NextRace | When::NextLoad => LATER,
         When::Windowed | When::Fixed(_) => OFF,
     }
 }
@@ -401,6 +461,7 @@ fn list(ui: &mut Imm<CapsUi>, tab: Tab, picked: usize, views: &[(Row, View)], cl
                 let section = match row {
                     Row::Debug(crate::ui::debug::Item::RaceLine) => Some("In the world (none of them the game's)"),
                     Row::Debug(crate::ui::debug::Item::Readouts) => Some("On the screen"),
+                    _ if tab == Tab::Online => super::online_tab::section(*row),
                     _ => None,
                 };
                 if let Some(s) = section {
@@ -657,7 +718,10 @@ fn line(ui: &mut Imm<CapsUi>, id: impl Hash, look: Look, v: &View, value_width: 
                 }
             }
             ui.ch_id("label").on_spawn_insert(|| Node { flex_grow: 1.0, flex_shrink: 1.0, ..default() }).add(|ui| text(ui, "t", v.label.clone(), NORMAL, main));
-            if v.on.is_none() {
+            if v.action {
+                // An action: Cross (or a click) does it.
+                text(ui, "value", v.value.clone(), SMALL, if enabled { ACCENT } else { OFF });
+            } else if v.on.is_none() {
                 // A list of values: `<` and `>` step it.
                 for (id, s, d) in [("prev", "<", -1), ("value", "", 0), ("next", ">", 1)] {
                     if d == 0 {
@@ -700,6 +764,46 @@ pub fn one_click(mut click: On<Pointer<bevy::picking::events::Click>>, tracked: 
     if tracked.contains(click.entity) {
         click.propagate(false);
     }
+}
+
+/// The on-screen keyboard (`super::osk`), under the list while a text is
+/// typed: its keys in rows, the cursor's lit, each one clickable.
+fn keyboard(ui: &mut Imm<CapsUi>, osk: super::osk::Osk, clicks: &mut Vec<Click>) {
+    let cursor = osk.key();
+    ui.ch_id("osk")
+        .on_spawn_insert(|| Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: vmin(0.5), padding: UiRect::all(vmin(0.8)), flex_shrink: 0.0, ..default() })
+        .add(|ui| {
+            for (r, row) in super::osk::keys().iter().enumerate() {
+                ui.ch_id(("osk-row", r)).on_spawn_insert(|| row_node(0.5)).add(|ui| {
+                    for (c, &key) in row.iter().enumerate() {
+                        let w = key.width();
+                        let mut b = ui.ch_id(("key", r, c)).on_spawn_insert(move || {
+                            (
+                                Node {
+                                    width: vmin(4.6 * w + 0.5 * (w - 1.0)),
+                                    height: vmin(4.6),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    border: UiRect::all(px(1.0)),
+                                    border_radius: BorderRadius::all(vmin(0.5)),
+                                    ..default()
+                                },
+                                BorderColor::all(EDGE_DIM),
+                            )
+                        });
+                        let hovered = b.hovered();
+                        let lit = key == cursor;
+                        let mut b = b
+                            .background_color(if lit { PICKED } else if hovered { HOVER } else { NONE })
+                            .border_color(&BorderColor::all(if lit { ACCENT } else { EDGE_DIM }))
+                            .add(|ui| text(ui, "t", key.cap(osk.shift), NORMAL, if lit { TEXT } else { MUTED }));
+                        if b.clicked() {
+                            clicks.push(Click::Key(key));
+                        }
+                    }
+                });
+            }
+        });
 }
 
 /// The overlay minimised (`Shown::Mini`): a strip at the bottom with the tab,

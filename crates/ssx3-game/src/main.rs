@@ -12,9 +12,10 @@
 //!           [--settings <file> | --no-settings] [--window windowed|borderless|fullscreen]
 //!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
 //!           [--render-scale 1.0|authentic] [--authentic-rate on|off] [--motion smooth|tick]
-//!           [--overlay display|mods|debug|overlay] [--debug race-line,splines,…|all]
+//!           [--overlay display|mods|online|debug|overlay] [--debug race-line,splines,…|all]
 //!           [--online <room> | --online-host <room>] [--online-server ws://…] [--online-name <name>] [--online-id <hex>]
 //!           [--online-stun stun:…[,…]|none] [--online-turn turn:…[,…]] [--online-turn-user <user>] [--online-turn-password <pw>]
+//!           [--online-serve <port>|<address:port>]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -308,7 +309,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
                 let (k, v) = value.split_once('=').ok_or("--size: expected K=SIZE")?;
                 args.sizes.push((k.parse().map_err(|e| format!("--size: {e}"))?, v.parse().map_err(|e| format!("--size: {e}"))?));
             }
-            "--overlay" => args.overlay = Some(ui::overlay::Tab::from_name(&value).ok_or_else(|| format!("--overlay: {value:?}: display, mods, debug or overlay"))?),
+            "--overlay" => args.overlay = Some(ui::overlay::Tab::from_name(&value).ok_or_else(|| format!("--overlay: {value:?}: display, mods, debug, overlay or online"))?),
             "--debug" => debug_flags = debug_flags.or(ui::debug::DebugView::parse(&value).map_err(|e| format!("--debug: {e}"))?),
             // The `online` mod (`docs/online.md`): the room joined (or
             // hosted), the signalling server, the player's name.
@@ -328,6 +329,12 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             "--online-turn" => online.push(("turn", value)),
             "--online-turn-user" => online.push(("turn_user", value)),
             "--online-turn-password" => online.push(("turn_password", value)),
+            // Host on this PC: the signalling server in the game, on this
+            // port (or address and port).
+            "--online-serve" => {
+                online.push(("serve", "1".into()));
+                online.push(("serve_port", value));
+            }
             "--mod" if value == "list" => args.list_mods = true,
             "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
@@ -349,12 +356,18 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     settings.debug_flags = debug_flags;
     args.mods.extend(settings.mod_set());
     args.mod_options = settings.mod_options.clone();
+    // On for the run as `--mod online` would be, and the options in the
+    // settings too, so the overlay's Online tab shows them and a change
+    // made there keeps them (a file is written only when a setting changes).
     if !online.is_empty() {
         args.mods.insert(mods::Mod::Online);
+        settings.flag_mods.insert(mods::Mod::Online);
         for (key, value) in online {
-            match key {
-                "host" => args.mod_options.set(mods::Mod::Online, key, 1.0)?,
-                _ => args.mod_options.set_text(mods::Mod::Online, key, &value)?,
+            for options in [&mut args.mod_options, &mut settings.mod_options] {
+                match key {
+                    "host" | "serve" => options.set(mods::Mod::Online, key, 1.0)?,
+                    _ => options.set_text(mods::Mod::Online, key, &value)?,
+                }
             }
         }
     }

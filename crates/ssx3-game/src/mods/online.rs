@@ -10,8 +10,14 @@
 //! the free ride. The host's races are raced together, every rider on
 //! every machine, kept together with rollback (`crate::mods::online_race`).
 //!
-//! With the mod off nothing here runs: [`OnlinePlugin`]'s systems ask for
-//! the [`Online`] resource, made only with the mod on and a room given, and
+//! Connected and left while the game runs ([`control`]): the mod switched
+//! on or off, or the settings overlay's Online tab's Host, Join and Leave
+//! (`crate::mods::online_menu`), the signalling server run in the game when
+//! hosting on this PC (`ssx3_online::serve`).
+//!
+//! With the mod off nothing here runs but [`control`], which watches for
+//! it switched on: [`OnlinePlugin`]'s other systems ask for the [`Online`]
+//! resource, made only with the mod on and a room given, and
 //! the two seams elsewhere ([`StartGate`] in the HUD's tick,
 //! `crate::render::rider_light::LitAs` in the riders' lighting) see no
 //! resource and no entity.
@@ -27,6 +33,7 @@ use ssx3_mods::online::Config;
 use ssx3_online::lobby::{Host, Lobby, Out, PeerKey, To};
 use ssx3_online::msg::{Activity, Hello, Message, Snapshot};
 
+use super::online_menu::{Ask, Link, OnlineAsks, OnlineStatus};
 use crate::Args;
 use crate::render::gs::RiderMaterial;
 use crate::render::rider_light::LitAs;
@@ -65,7 +72,14 @@ pub struct OnlinePlugin;
 
 impl Plugin for OnlinePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, connect)
+        // Connected and left while the game runs ([`control`]: the mod
+        // switched, the Online tab's asks), the run's start with the mod on
+        // too.
+        app.init_resource::<OnlineAsks>()
+            .init_resource::<OnlineStatus>()
+            .init_resource::<Control>()
+            .init_resource::<super::online_view::NetHidden>()
+            .add_systems(Update, control.before(net))
             .add_plugins(super::online_race::OnlineRacePlugin)
             .add_systems(Update, (net, open_events, keys, flow, panel).chain().run_if(resource_exists::<Online>))
             .add_systems(
@@ -270,6 +284,9 @@ pub struct Online {
     /// has been under way (`SSX3_ONLINE_SHOTS`).
     left_event: Option<f64>,
     idle_since: Option<f64>,
+    /// The lobby's actions the Online tab asked for ([`control`]), done
+    /// with the keys' ([`keys`]).
+    asked: Vec<String>,
 }
 
 /// Our own results screen after a heat before the final, raced together:
@@ -485,36 +502,27 @@ fn our_name(config: &Config, career: &crate::save::Career) -> String {
     career.card.profile.as_ref().map(|p| p.name.trim().to_string()).filter(|n| !n.is_empty()).or_else(|| career.slot_name.clone()).unwrap_or_else(|| "Player".into())
 }
 
-/// With the mod on and a room given: the socket to the room, its loop on a
-/// thread of its own, and the lobby.
-fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Career>) {
-    if !super::on(&args, super::Mod::Online) {
-        return;
-    }
-    let config = Config::of(&args.mod_options);
+/// The socket to the room `config` names, its loop on a thread of its
+/// own, and the lobby: the [`Online`] resource and its company. `first`:
+/// the run's first connection, which takes the tools' script and
+/// pictures (`SSX3_ONLINE_KEYS`, `SSX3_ONLINE_SHOTS`).
+fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, config: Config, first: bool) -> Result<(), String> {
     let Some(url) = config.room_url() else {
-        warn!("online: the mod is on but no room is given (--online <room>, or the mod's room option): not online");
-        return;
+        return Err("no room is given (--online <room>, or the Online tab's room)".into());
     };
     log_ice(&config);
-    let (socket, failed, signal) = match open_socket(&config) {
-        Ok(x) => x,
-        Err(e) => {
-            error!("online: the socket's thread: {e}");
-            return;
-        }
-    };
-    let extracted = crate::audio::extracted(&args);
+    let (socket, failed, signal) = open_socket(&config).map_err(|e| format!("the socket's thread: {e}"))?;
+    let extracted = crate::audio::extracted(args);
     let data_hash = ssx3_online::data_hash(extracted, &ssx3_online::KEY_FILES);
     let rider = args.rider.clone().unwrap_or_else(|| "zoe".into());
     let worn = career.worn(crate::rider::base_of(&rider));
     // Our id (the settings', `main.rs`), and when we first joined the room:
     // players named alike are told apart by it (`ssx3_online::lobby`).
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    let hello = Hello { data_hash, host: config.host, name: our_name(&config, &career), rider, worn, sim: sim_hash(&args), player: config.id, since };
+    let hello = Hello { data_hash, host: config.host, name: our_name(&config, career), rider, worn, sim: sim_hash(args), player: config.id, since };
     info!("online: joining {url} as {:?}{} (data {data_hash:016x})", hello.name, if hello.host { ", hosting" } else { "" });
-    let script = std::env::var("SSX3_ONLINE_KEYS").map(|s| parse_script(&s)).unwrap_or_default();
-    let shots = std::env::var("SSX3_ONLINE_SHOTS").ok().filter(|s| !s.is_empty());
+    let script = if first { std::env::var("SSX3_ONLINE_KEYS").map(|s| parse_script(&s)).unwrap_or_default() } else { Vec::new() };
+    let shots = std::env::var("SSX3_ONLINE_SHOTS").ok().filter(|s| first && !s.is_empty());
     commands.insert_resource(StartGate::default());
     commands.init_resource::<super::online_fx::GhostFx>();
     commands.init_resource::<super::online_fx::PuffsToSend>();
@@ -565,7 +573,252 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         idle_since: None,
         podium_since: None,
         mail_seen: (ssx3_hud::mail::added(), None),
+        asked: Vec::new(),
     });
+    Ok(())
+}
+
+/// What the session drew that [`leave`] takes down besides the ghosts:
+/// the panels and the name tags.
+type Leftovers<'w, 's> = Query<'w, 's, Entity, Or<(With<Panel>, With<ResultsPanel>, With<super::online_view::NetPanel>, With<super::online_view::NameTag>)>>;
+
+/// What [`control`] does about the connection this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Nothing,
+    Connect,
+    Leave,
+    /// Connected under other options: leave, then connect under these.
+    Again,
+}
+
+/// [`control`]'s decision: `wanted` is the frame's last word (the mod
+/// switched on or off, the Online tab's Host, Join or Leave: `Some(true)`
+/// to be in the room), `now` the options of the connection there is,
+/// `config` the options' as they are.
+fn decide(wanted: Option<bool>, now: Option<&Config>, config: &Config) -> Step {
+    match (wanted, now) {
+        (Some(true), None) => Step::Connect,
+        (Some(true), Some(c)) if c != config => Step::Again,
+        (Some(false), Some(_)) => Step::Leave,
+        _ => Step::Nothing,
+    }
+}
+
+/// The connection's state kept between frames ([`control`]): the mod as
+/// last seen (on or off), whether the run has connected yet (the tools'
+/// script and pictures are the first connection's), the built-in
+/// signalling server and its URLs, and why the last try couldn't start.
+#[derive(Resource, Default)]
+pub(crate) struct Control {
+    mod_was: Option<bool>,
+    started: bool,
+    server: Option<(ssx3_online::serve::LocalServer, Vec<String>)>,
+    server_error: Option<String>,
+    failed: Option<String>,
+}
+
+impl Control {
+    /// The built-in server listening on `bind`: kept if it already is,
+    /// else (re)started.
+    fn serve(&mut self, bind: std::net::SocketAddr) -> Result<(), String> {
+        if self.server.as_ref().is_some_and(|(s, _)| s.addr() == bind && s.ended().is_none()) {
+            return Ok(());
+        }
+        self.stop_server();
+        match ssx3_online::serve::LocalServer::start(bind) {
+            Ok(s) => {
+                let urls = s.urls();
+                info!("online: the signalling server runs in the game on {bind}; others join at {}", if urls.is_empty() { "this PC's address".to_string() } else { urls.join(", ") });
+                self.server = Some((s, urls));
+                self.server_error = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.server_error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    fn stop_server(&mut self) {
+        if let Some((mut s, _)) = self.server.take() {
+            s.stop();
+            info!("online: the built-in signalling server stopped");
+        }
+    }
+}
+
+/// The connection made and ended while the game runs (`docs/online.md`,
+/// *The Online tab*): the mod switched on (with a room) connects, as the
+/// run's start with it on does, and switched off leaves; the Online tab's
+/// Host, Join and Leave ([`OnlineAsks`]) do the same at once, and its
+/// lobby actions go to [`keys`]. Hosting on this PC (the option `serve`)
+/// runs the signalling server in the game first, stopped when leaving.
+/// Then what the tab shows ([`OnlineStatus`]).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn control(
+    mut commands: Commands,
+    (mut args, mut settings, career): (ResMut<Args>, ResMut<crate::settings::Settings>, Res<crate::save::Career>),
+    (mut asks, mut ctl, mut status, mut hidden): (ResMut<OnlineAsks>, ResMut<Control>, ResMut<OnlineStatus>, ResMut<super::online_view::NetHidden>),
+    mut online: Option<ResMut<Online>>,
+    mut gate: Option<ResMut<StartGate>>,
+    together: Option<Res<super::online_race::OnlineRace>>,
+    leftovers: Leftovers,
+    (mut trails, mut sprites): (Option<ResMut<crate::fx::trail::Trails>>, Option<ResMut<crate::fx::spray::MoreSprites>>),
+) {
+    let on = super::on(&args, super::Mod::Online);
+    let mut wanted = match ctl.mod_was {
+        None => on.then_some(true),
+        Some(was) if was != on => Some(on),
+        _ => None,
+    };
+    ctl.mod_was = Some(on);
+    let mut lobby = Vec::new();
+    for a in std::mem::take(&mut asks.0) {
+        match a {
+            Ask::Connect => wanted = Some(true),
+            Ask::Leave => wanted = Some(false),
+            Ask::Panel => hidden.0 = !hidden.0,
+            other => lobby.push(other),
+        }
+    }
+    // A player id, made once, for a run that had none (the mod switched
+    // on in the overlay: `main.rs` makes it for a run that starts with it).
+    if wanted == Some(true) && Config::of(&args.mod_options).id == 0 {
+        let entropy = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) ^ u64::from(std::process::id()) << 32;
+        let id = ssx3_mods::online::new_player_id(entropy);
+        let _ = args.mod_options.set_text(super::Mod::Online, "id", &id);
+        if settings.mod_options.set_text(super::Mod::Online, "id", &id).is_ok() {
+            let _ = settings.save();
+        }
+    }
+    let config = Config::of(&args.mod_options);
+    // The races' settings are the host's as each race starts: kept live.
+    if let Some(o) = online.as_deref_mut() {
+        (o.config.input_delay, o.config.rollback) = (config.input_delay, config.rollback);
+    }
+    let step = decide(wanted, online.as_deref().map(|o| &o.config), &config);
+    if matches!(step, Step::Leave | Step::Again)
+        && let Some(o) = online.as_deref_mut()
+    {
+        leave(&mut commands, o, together.is_some(), gate.as_deref_mut(), &leftovers, trails.as_deref_mut(), sprites.as_deref_mut());
+        online = None;
+    }
+    if step == Step::Leave || step == Step::Again && !config.serve {
+        ctl.stop_server();
+    }
+    if matches!(step, Step::Connect | Step::Again) {
+        ctl.failed = None;
+        let served = if config.serve { config.serve_bind().and_then(|b| ctl.serve(b)).map_err(|e| format!("the built-in signalling server: {e}")) } else { Ok(()) };
+        if !config.serve {
+            ctl.stop_server();
+        }
+        let first = !ctl.started;
+        match served.and_then(|()| start(&mut commands, &args, &career, config.clone(), first)) {
+            Ok(()) => ctl.started = true,
+            Err(e) => {
+                warn!("online: not online: {e}");
+                ctl.failed = Some(e);
+            }
+        }
+    }
+    if let Some(o) = online.as_deref_mut() {
+        for a in lobby {
+            let action = match a {
+                Ask::Ready => if o.lobby.ready { "unready" } else { "ready" }.to_string(),
+                Ask::Pick(step) => {
+                    let e = if step < 0 { prev_event(o.lobby.pick) } else { next_event(o.lobby.pick) };
+                    format!("{}={}", if o.lobby.circuit { "wc" } else { "pick" }, ssx3_hud::eventselect::EVENTS[usize::from(e)].1)
+                }
+                Ask::Circuit => "circuit".into(),
+                _ => "start".into(),
+            };
+            o.asked.push(action);
+        }
+    } else if !lobby.is_empty() {
+        ctl.failed = Some("not in a room: host or join first".into());
+    }
+
+    // What the Online tab shows.
+    let mut s = OnlineStatus { panel: !hidden.0, ..default() };
+    if config.serve || ctl.server.is_some() {
+        s.server = Some(match (&ctl.server, &ctl.server_error) {
+            (Some((_, urls)), _) => Ok(urls.clone()),
+            (None, Some(e)) => Err(e.clone()),
+            (None, None) => Err("runs while hosting on this PC".into()),
+        });
+    }
+    match online.as_deref() {
+        Some(o) => {
+            let now = o.now();
+            s.line = connection_line(o, now).trim_start_matches("ONLINE - ").to_string();
+            s.link = if o.lost.is_some() {
+                Link::Retrying(s.line.clone())
+            } else if o.lobby.key.is_none() {
+                Link::Connecting
+            } else {
+                Link::Connected
+            };
+            let l = &o.lobby;
+            (s.room, s.hosting, s.ready, s.circuit, s.round) = (o.config.room.clone(), l.hosting(), l.ready, l.circuit, l.round.is_some());
+            s.pick = l.pick.map(event_name);
+            s.players = l.accepted().map(|(_, p)| format!("{} ({})", p.name(), p.rtt.map_or("-".to_string(), |r| format!("{r:.0} ms")))).collect();
+            s.said = o.said.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+        }
+        None => {
+            // Just started (the resource comes with the frame's commands): connecting.
+            s.link = if matches!(step, Step::Connect | Step::Again) && ctl.failed.is_none() { Link::Connecting } else { ctl.failed.clone().map_or(Link::Off, Link::Failed) };
+            s.room = config.room.clone();
+        }
+    }
+    if *status != s {
+        *status = s;
+    }
+}
+
+/// Leaving the room: a goodbye to the others, a round under way left for
+/// the free ride (a race together's set aside), the socket closed, and
+/// everything the session drew taken down.
+fn leave(
+    commands: &mut Commands,
+    online: &mut Online,
+    racing: bool,
+    gate: Option<&mut StartGate>,
+    leftovers: &Leftovers,
+    trails: Option<&mut crate::fx::trail::Trails>,
+    sprites: Option<&mut crate::fx::spray::MoreSprites>,
+) {
+    let now = online.now();
+    info!("online: leaving room {}", online.config.room);
+    let mut outs = vec![Out { to: To::All, msg: Message::Bye, reliable: true }];
+    if (racing || online.in_round.is_some() || online.wc.is_some())
+        && let Some(g) = gate
+    {
+        back_to_free_ride(online, commands, g, now, &mut outs);
+    }
+    online.send(outs);
+    if let Ok(mut s) = online.socket.lock() {
+        s.close();
+    }
+    for (_, g) in online.ghosts.drain() {
+        for e in [g.root, g.board, g.tag] {
+            commands.entity(e).try_despawn();
+        }
+    }
+    for e in leftovers {
+        commands.entity(e).try_despawn();
+    }
+    if let Some(t) = trails {
+        t.more.clear();
+    }
+    if let Some(s) = sprites {
+        s.0.remove("online ghosts");
+    }
+    commands.remove_resource::<Online>();
+    commands.remove_resource::<StartGate>();
+    commands.remove_resource::<super::online_fx::GhostFx>();
+    commands.remove_resource::<super::online_fx::PuffsToSend>();
 }
 
 /// The STUN and TURN servers a run uses, by host only (never the TURN
@@ -646,7 +899,7 @@ fn reconnect(online: &mut Online, together: Option<&mut super::online_race::Onli
     }
     if online.lost.as_ref().is_some_and(|(_, at)| now >= *at) {
         online.tries += 1;
-        info!("online: connecting again to {} (try {})", online.config.server, online.tries);
+        info!("online: connecting again to {} (try {})", online.config.server_url(), online.tries);
         match open_socket(&online.config) {
             Ok((socket, failed, signal)) => {
                 (online.socket, online.failed, online.signal, online.lost) = (socket, failed, signal, None);
@@ -1097,7 +1350,8 @@ pub(crate) fn replay_digits(replay: Option<&crate::game_replay::GameReplay>) -> 
 /// `super::online_view`) and `SSX3_ONLINE_KEYS`'s script.
 fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res<crate::save::Career>, replay: Option<Res<crate::game_replay::GameReplay>>) {
     let now = online.now();
-    let mut asked = Vec::new();
+    // The Online tab's (`control`), then the keys'.
+    let mut asked = std::mem::take(&mut online.asked);
     if keys.just_pressed(KeyCode::Digit8) && !replay_digits(replay.as_deref()) {
         asked.push("circuit".to_string());
     }
@@ -1180,6 +1434,15 @@ fn next_event(pick: Option<u8>) -> u8 {
     match pick {
         Some(e) if e < 13 => e + 1,
         _ => 0,
+    }
+}
+
+/// The round before `pick` (the Online tab's Left), wrapping; the last
+/// without one.
+fn prev_event(pick: Option<u8>) -> u8 {
+    match pick {
+        Some(e) if (1..=13).contains(&e) => e - 1,
+        _ => 13,
     }
 }
 
@@ -2152,7 +2415,7 @@ pub(crate) fn game_screen(state: &State<crate::mode::AppState>, hud: Option<&cra
 /// The panel's first line: the room, or the connection's state (reaching
 /// the signalling server, lost and tried again, with when).
 fn connection_line(online: &Online, now: f64) -> String {
-    let server = &online.config.server;
+    let server = &online.config.server_url();
     match (&online.lost, online.lobby.key) {
         (Some((_, at)), _) => {
             let left = ((at - now) / 1000.0).ceil().max(0.0);
@@ -2464,6 +2727,83 @@ mod tests {
         }
         assert_eq!(last, Some(0), "platinum: 56.7 s beats the target");
         assert!(c.money(4) > 0);
+    }
+
+    #[test]
+    fn connecting_and_leaving_while_the_game_runs() {
+        let mut o = ssx3_mods::Options::default();
+        o.set_text(super::super::Mod::Online, "room", "duo").unwrap();
+        let a = Config::of(&o);
+        // Nothing asked: nothing done, connected or not.
+        assert_eq!(decide(None, None, &a), Step::Nothing);
+        assert_eq!(decide(None, Some(&a), &a), Step::Nothing);
+        // Asked in: connects; already in under the same options: stays.
+        assert_eq!(decide(Some(true), None, &a), Step::Connect);
+        assert_eq!(decide(Some(true), Some(&a), &a), Step::Nothing);
+        // Under other options (Host after Join, another room): again.
+        o.set(super::super::Mod::Online, "host", 1.0).unwrap();
+        let b = Config::of(&o);
+        assert_eq!(decide(Some(true), Some(&a), &b), Step::Again);
+        // Asked out: leaves if in, else nothing.
+        assert_eq!(decide(Some(false), Some(&a), &b), Step::Leave);
+        assert_eq!(decide(Some(false), None, &b), Step::Nothing);
+        // The rounds stepped both ways, wrapping.
+        assert_eq!((next_event(None), prev_event(None), next_event(Some(13)), prev_event(Some(0)), prev_event(Some(5))), (0, 13, 0, 13, 4));
+    }
+
+    /// The Online tab's Host on this PC, Leave and Join again in one run:
+    /// the built-in server and the socket started and stopped live (on
+    /// 127.0.0.1, no STUN: nothing leaves the machine).
+    #[test]
+    fn hosting_on_this_pc_and_leaving_without_a_restart() {
+        use super::super::Mod;
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let at = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let world = "no/such/a/b/c/d/e.ssb";
+        let mut args = crate::save::test_args(world);
+        args.mods.insert(Mod::Online);
+        for (k, v) in [("room", "t".to_string()), ("serve_port", at.to_string()), ("stun", "none".into()), ("id", "00000000000000a1".into())] {
+            args.mod_options.set_text(Mod::Online, k, &v).unwrap();
+        }
+        args.mod_options.set(Mod::Online, "serve", 1.0).unwrap();
+        args.mod_options.set(Mod::Online, "host", 1.0).unwrap();
+        let mut app = App::new();
+        app.insert_resource(args)
+            .insert_resource(crate::settings::Settings::default())
+            .insert_resource(crate::save::test_career(world))
+            .init_resource::<OnlineAsks>()
+            .init_resource::<OnlineStatus>()
+            .init_resource::<Control>()
+            .init_resource::<super::super::online_view::NetHidden>()
+            .add_systems(Update, control);
+        let reachable = || std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_millis(500)).is_ok();
+        let ask = |app: &mut App, a: Ask| app.world_mut().resource_mut::<OnlineAsks>().0.push(a);
+        // The mod on at the start: hosted on this PC at once.
+        app.update();
+        assert!(app.world().contains_resource::<Online>());
+        let status = app.world().resource::<OnlineStatus>().clone();
+        assert_eq!(status.server, Some(Ok(vec![format!("ws://{at}")])));
+        assert!(status.online(), "{status:?}");
+        assert!(reachable());
+        // Leave: the socket and the server gone, the panel's status off.
+        ask(&mut app, Ask::Leave);
+        app.update();
+        assert!(!app.world().contains_resource::<Online>());
+        assert!(!app.world().contains_resource::<StartGate>());
+        assert_eq!(app.world().resource::<OnlineStatus>().link, Link::Off);
+        assert!(!reachable(), "the built-in server stopped");
+        // A lobby action out of a room is refused, said.
+        ask(&mut app, Ask::Ready);
+        app.update();
+        assert!(matches!(app.world().resource::<OnlineStatus>().link, Link::Failed(_)));
+        // Back again without a restart.
+        ask(&mut app, Ask::Connect);
+        app.update();
+        assert!(app.world().contains_resource::<Online>());
+        assert!(reachable());
+        ask(&mut app, Ask::Leave);
+        app.update();
+        assert!(!app.world().contains_resource::<Online>() && !reachable());
     }
 
     #[test]

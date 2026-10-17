@@ -1,0 +1,79 @@
+//! The `online` mod's seam with the settings overlay's Online tab
+//! (`docs/online.md`, *The Online tab*; `crate::ui::overlay::online_tab`):
+//! what the tab asks of the connection ([`OnlineAsks`]: host, join, leave,
+//! the lobby's actions) and what it shows of it ([`OnlineStatus`]), kept
+//! apart so the tab is plain logic and the connection stays the mod's
+//! (`crate::mods::online`, `control`). Both resources exist in every run;
+//! with the mod off and nothing asked they stay empty and nothing reads
+//! them.
+
+use bevy::prelude::*;
+
+/// What the Online tab (or a key) asks of the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Connect to the room the options name (host, join or host on this
+    /// PC, as the options say); connected under other options, again.
+    Connect,
+    /// Leave the room (a round under way left for the free ride), the
+    /// built-in server stopped.
+    Leave,
+    /// The lobby's: ready or not (5), the host's pick stepped (6), Quick
+    /// Play's or World Circuit's (8), start (/), the panel shown (7).
+    Ready,
+    Pick(i32),
+    Circuit,
+    Start,
+    Panel,
+}
+
+/// The asks of this frame, taken by the mod's `control`.
+#[derive(Resource, Default, Debug)]
+pub struct OnlineAsks(pub Vec<Ask>);
+
+/// The connection as the tab shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Link {
+    /// Not online.
+    #[default]
+    Off,
+    /// Connecting: the socket open, no peer id from the server yet.
+    Connecting,
+    Connected,
+    /// The connection lost or not made: trying again (why).
+    Retrying(String),
+    /// Couldn't start (why: no room, the built-in server's port taken...).
+    Failed(String),
+}
+
+/// What the Online tab shows, written each frame by the mod's `control`.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct OnlineStatus {
+    pub link: Link,
+    /// The connection's line, as the lobby's panel says it.
+    pub line: String,
+    pub room: String,
+    pub hosting: bool,
+    pub ready: bool,
+    /// The host's pick (its name), and whether as World Circuit's.
+    pub pick: Option<String>,
+    pub circuit: bool,
+    /// A round under way.
+    pub round: bool,
+    /// The online panel (7) shown.
+    pub panel: bool,
+    /// The other players: name, round trip.
+    pub players: Vec<String>,
+    /// The built-in signalling server: the URLs others can give, or why
+    /// it isn't running; none while it isn't asked for.
+    pub server: Option<Result<Vec<String>, String>>,
+    /// The last thing said (the news, or why an ask couldn't be done).
+    pub said: String,
+}
+
+impl OnlineStatus {
+    /// In a room (connected, or trying to be).
+    pub fn online(&self) -> bool {
+        matches!(self.link, Link::Connecting | Link::Connected | Link::Retrying(_))
+    }
+}

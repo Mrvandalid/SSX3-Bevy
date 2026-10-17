@@ -17,7 +17,8 @@ ssx3-formats.workspace = true
 ssx3-fx.workspace = true
 ssx3-hud.workspace = true
 ssx3-mods.workspace = true
-ssx3-online.workspace = true
+# With `server`: the built-in signalling server ("Host on this PC", docs/online.md).
+ssx3-online = { workspace = true, features = ["server"] }
 # The `online` mod's peer-to-peer socket (WebRTC data channels, met through a
 # Matchbox signalling server: docs/online.md).
 matchbox_socket = "=0.14.0"

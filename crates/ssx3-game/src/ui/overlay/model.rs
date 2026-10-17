@@ -20,10 +20,13 @@ pub enum Tab {
     Debug,
     /// The overlay's own look: its colour and opacity.
     Overlay,
+    /// The `online` mod: host, join, leave, the lobby, its options
+    /// (`super::online_tab`).
+    Online,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Display, Tab::Mods, Tab::Debug, Tab::Overlay];
+    pub const ALL: [Tab; 5] = [Tab::Display, Tab::Mods, Tab::Online, Tab::Debug, Tab::Overlay];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -31,6 +34,7 @@ impl Tab {
             Tab::Mods => "mods",
             Tab::Debug => "debug",
             Tab::Overlay => "overlay",
+            Tab::Online => "online",
         }
     }
 
@@ -40,6 +44,7 @@ impl Tab {
             Tab::Mods => "Mods",
             Tab::Debug => "Debug",
             Tab::Overlay => "Overlay",
+            Tab::Online => "Online",
         }
     }
 
@@ -83,6 +88,8 @@ pub enum Row {
     /// Every debug drawing off: the game's picture.
     NoDebug,
     Debug(Item),
+    /// The Online tab's actions and news (its options are `ModOption`s).
+    Online(super::online_tab::OnlineRow),
 }
 
 impl Row {
@@ -102,6 +109,7 @@ impl Row {
             Tab::Mods => packs_column(Pack::members),
             Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
             Tab::Overlay => vec![Row::OverlayHue, Row::OverlaySaturation, Row::OverlayLightness, Row::OverlayOpacity],
+            Tab::Online => super::online_tab::rows(),
         }
     }
 
@@ -349,8 +357,9 @@ pub enum When {
     Live,
     /// The window's size, kept while the window isn't windowed.
     Windowed,
-    /// Read as the game starts (the `online` mod's texts).
-    Restart,
+    /// Read as the room is joined (the `online` mod's texts): the next
+    /// Host or Join.
+    NextJoin,
     NextRace,
     /// Applies to what loads next (a race, a screen): `hd-textures` on,
     /// whose textures are those loaded while it's on.
@@ -364,7 +373,7 @@ impl When {
         match self {
             When::Live => "applies at once",
             When::Windowed => "used when windowed",
-            When::Restart => "applies on restart",
+            When::NextJoin => "applies at the next Host or Join",
             When::NextRace => "applies next race",
             When::NextLoad => "applies from the next load (off: at once)",
             When::Fixed(why) => why,
@@ -393,6 +402,8 @@ pub struct View {
     pub when: When,
     /// The values offered but not made yet ("not yet").
     pub not_yet: Option<&'static str>,
+    /// An action (Cross does it: Host, Join, Start...): no `<` `>`.
+    pub action: bool,
 }
 
 impl View {
@@ -494,7 +505,7 @@ fn mods_when(mods: &BTreeSet<Mod>, run: Run) -> When {
 
 pub fn view(row: Row, s: &Settings, run: Run) -> View {
     let d = s.effective();
-    let plain = |label: &str, value: String, on: Option<bool>, about: &str, when: When| View { label: label.into(), value, on, partly: false, about: about.into(), when, not_yet: None };
+    let plain = |label: &str, value: String, on: Option<bool>, about: &str, when: When| View { label: label.into(), value, on, partly: false, about: about.into(), when, not_yet: None, action: false };
     match row {
         Row::Window => plain("Window mode", match d.window {
             WindowKind::Windowed => "Windowed".into(),
@@ -518,6 +529,7 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             about: "The resolution the picture is drawn at: a share of the window's, or the PS2's 512 x 512 frame, unfiltered.".into(),
             when: When::Live,
             not_yet: None,
+            action: false,
         },
         Row::AuthenticRate => plain("Authentic 50 Hz rate", on_off(d.authentic_rate), Some(d.authentic_rate), "One picture per 50 Hz frame, as the PAL game draws.", When::Live),
         Row::Motion => plain(
@@ -545,6 +557,7 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 about: if flags { format!("Switches off every mod but --mod's ({}), on for this run.", s.flag_mods) } else { "The port as the game is: no mod on.".into() },
                 when: When::Live,
                 not_yet: None,
+                action: false,
             }
         }
         Row::Group(g, _) => {
@@ -567,6 +580,7 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 },
                 when: if fixed { When::Fixed("on by --mod for this run") } else { mods_when(&mods, run) },
                 not_yet: None,
+                action: false,
             }
         }
         Row::Mod(m, _) => {
@@ -579,6 +593,7 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 about: m.summary().into(),
                 when: if s.flag_mods.on(m) { When::Fixed("on by --mod for this run") } else { mods_when(&BTreeSet::from([m]), run) },
                 not_yet: None,
+                action: false,
             }
         }
         Row::ModOption(m, k) => {
@@ -598,17 +613,34 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 partly: false,
                 about: o.about.into(),
                 when: match o.kind {
-                    ssx3_mods::OptionKind::Text { .. } if m == Mod::Online => When::Restart,
+                    // The room's options: as the room is joined (the races'
+                    // two numbers as each race starts).
+                    ssx3_mods::OptionKind::Text { .. } | ssx3_mods::OptionKind::Switch if m == Mod::Online => When::NextJoin,
                     ssx3_mods::OptionKind::Text { .. } => mods_when(&BTreeSet::from([m]), Run { trace: false }),
                     _ if m == Mod::HdTextures => When::Live,
                     _ => mods_when(&BTreeSet::from([m]), Run { trace: false }),
                 },
                 not_yet: None,
+                action: false,
             }
         }
         Row::NoDebug => plain("No debug drawing (the game's picture)", String::new(), Some(!s.debug_view().any()), "Switches every drawing and readout below off.", When::Live),
         Row::Debug(i) => plain(i.label(), String::new(), Some(s.debug_view().get(i)), i.about(), When::Live),
+        // As shown without a connection's news (the build gives it its
+        // status: `online_tab::view`).
+        Row::Online(r) => super::online_tab::view(r, &Default::default(), s),
     }
+}
+
+/// A mod switched on or off in the file (one `--mod` or `--online` put
+/// on for the run stays on). Returns whether it changed.
+pub fn set_mod(s: &mut Settings, m: Mod, on: bool) -> bool {
+    let mut file = file_mods(s);
+    let changed = if on { !mods_on(s).on(m) && file.insert(m) } else { file.remove(&m) };
+    if changed {
+        s.mods = canonical(&file);
+    }
+    changed
 }
 
 /// The file's mod list for `set`: the packs it holds whole, then the mods
@@ -624,7 +656,8 @@ pub fn canonical(set: &BTreeSet<Mod>) -> Vec<String> {
 /// file's settings changed. A display value set clears its command-line
 /// override, so it shows at once.
 pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
-    if !view(row, s, run).enabled() || text_option(row).is_some() {
+    // The Online tab's actions ask the connection (`online_tab::press`).
+    if !view(row, s, run).enabled() || text_option(row).is_some() || matches!(row, Row::Online(_)) {
         return false;
     }
     let d = s.effective();
@@ -694,6 +727,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             s.debug = Default::default();
             s.debug_flags = Default::default();
         }
+        Row::Online(_) => {}
         Row::Debug(i) => {
             let on = s.debug_view().get(i);
             s.debug.set(i, !on);
@@ -837,7 +871,7 @@ mod tests {
         assert!(!s.debug_view().any());
         assert_eq!(Row::of(Tab::Debug).len(), 1 + Item::ALL.len());
         assert_eq!(Tab::from_name("debug"), Some(Tab::Debug));
-        assert_eq!(Tab::Mods.step(1), Tab::Debug);
+        assert_eq!(Tab::Mods.step(2), Tab::Debug);
     }
 
     #[test]
@@ -995,7 +1029,7 @@ mod tests {
         assert_eq!(text_option(Row::ModOption(Mod::Online, 2)), None, "host is a switch");
         assert!(!change(row, &mut s, Run::default(), 1));
         assert!(!change(row, &mut s, Run::default(), 0));
-        assert_eq!(view(row, &s, Run::default()).when, When::Restart);
+        assert_eq!(view(row, &s, Run::default()).when, When::NextJoin);
         let mut t = String::from("An");
         typed(&mut t, "n\u{8}!\n");
         assert_eq!(t, "Ann!");
