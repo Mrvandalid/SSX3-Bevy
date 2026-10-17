@@ -817,6 +817,18 @@ impl Lobby {
         self.status_now(now)
     }
 
+    /// Our rider and outfit as we ride them now (the ride's own: the front
+    /// end's character select, `--rider`, the World Circuit career's): our
+    /// hello again to every peer when they change, whose ghost of us is
+    /// made again from it (`docs/online.md`, *Ghosts*).
+    pub fn set_look(&mut self, rider: &str, worn: Option<Vec<i16>>) -> Vec<Out> {
+        if self.me.hello.rider == rider && self.me.hello.worn == worn {
+            return Vec::new();
+        }
+        (self.me.hello.rider, self.me.hello.worn) = (rider.to_string(), worn);
+        vec![Out::all(Message::Hello(self.me.hello.clone()))]
+    }
+
     pub fn set_activity(&mut self, activity: Activity, now: f64) -> Vec<Out> {
         if self.activity == activity {
             return Vec::new();
@@ -1157,6 +1169,23 @@ mod tests {
         assert!(p.a.peers[&B].accepted() && p.b.peers[&A].accepted());
         assert_eq!((p.a.host(), p.b.host()), (Some(Host::Me), Some(Host::Peer(A))));
         assert_eq!(p.b.peers[&A].name(), "Ann");
+    }
+
+    #[test]
+    fn a_new_rider_or_outfit_is_told_again() {
+        let mut p = Pair::new();
+        assert_eq!(p.a.peers[&B].hello.as_ref().unwrap().rider, "zoe");
+        let out = p.b.set_look("allegra", Some(vec![3, 40]));
+        assert_eq!(out.len(), 1);
+        p.deliver(Vec::new(), out);
+        let h = p.a.peers[&B].hello.as_ref().unwrap();
+        assert_eq!((h.rider.as_str(), h.worn.as_deref()), ("allegra", Some(&[3i16, 40][..])));
+        // Still the same player, met once.
+        assert!(p.a.peers[&B].accepted() && p.a.peers[&B].name() == "Bob");
+        assert!(p.b.set_look("allegra", Some(vec![3, 40])).is_empty());
+        let out = p.b.set_look("allegra", None);
+        p.deliver(Vec::new(), out);
+        assert_eq!(p.a.peers[&B].hello.as_ref().unwrap().worn, None);
     }
 
     #[test]

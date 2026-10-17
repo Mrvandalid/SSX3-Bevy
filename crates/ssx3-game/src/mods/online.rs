@@ -84,7 +84,7 @@ impl Plugin for OnlinePlugin {
             .add_systems(Update, (net, open_events, keys, flow, panel).chain().run_if(resource_exists::<Online>))
             .add_systems(
                 Update,
-                (capture, ghosts, super::online_view::race_tags, super::online_view::place_tags, super::online_view::net_panel, shots)
+                (look, capture, ghosts, super::online_view::race_tags, super::online_view::place_tags, super::online_view::net_panel, shots)
                     .chain()
                     .after(crate::ride::RideFrame)
                     .after(net)
@@ -185,7 +185,10 @@ struct Ghost {
     root: Entity,
     board: Entity,
     tag: Entity,
+    /// The rider and outfit it was made in (made again when its player's
+    /// hello names others).
     rider: String,
+    worn: Option<Vec<i16>>,
     shown: bool,
     fx: Option<Box<ssx3_online::msg::BoardFx>>,
     seq: u32,
@@ -1473,10 +1476,12 @@ fn event_name(event: u8) -> String {
 
 /// The race set up for `event` as Quick Play's or World Circuit's
 /// (`circuit`: its heats, its medal and prize, as `--circuit` races it):
-/// the player's rider, one human, on the event's course.
-fn event_setup(args: &Args, event: u8, circuit: bool) -> crate::mode::RaceSetup {
+/// the player's rider (`rider`: as last ridden, not `--rider`'s), one
+/// human, on the event's course.
+fn event_setup(args: &Args, event: u8, circuit: bool, rider: &str) -> crate::mode::RaceSetup {
     let mut a = args.clone();
     (a.event, a.event_type, a.ride, a.circuit, a.players) = (Some(event), None, None, circuit, 1);
+    a.rider = Some(rider.to_string());
     crate::mode::RaceSetup::from_args(&a)
 }
 
@@ -1510,7 +1515,7 @@ fn race_seats(online: &Online, spec: &ssx3_online::msg::RaceSpec) -> Option<(sup
             peers.push(Some(*online.ids.get(&key)?));
             online.lobby.peers.get(&key)?.hello.clone()?
         };
-        let rider = rider_name(&hello.rider).unwrap_or("zoe").to_string();
+        let rider = rider_name(&hello.rider).unwrap_or_else(|| "zoe".into());
         let name = if key == me { online.lobby.my_name().to_string() } else { online.lobby.peers.get(&key).map_or(hello.name.clone(), |p| p.name().to_string()) };
         riders.push(super::online_race::Seat { name, rider, worn: hello.worn });
     }
@@ -1555,7 +1560,7 @@ fn flow(
         && leaving.is_none()
         && let Some(t) = online.lobby.retake.take()
     {
-        let riders: Vec<super::online_race::Seat> = t.seats.iter().map(|s| super::online_race::Seat { name: s.name.clone(), rider: rider_name(&s.rider).unwrap_or("zoe").to_string(), worn: s.worn.clone() }).collect();
+        let riders: Vec<super::online_race::Seat> = t.seats.iter().map(|s| super::online_race::Seat { name: s.name.clone(), rider: rider_name(&s.rider).unwrap_or_else(|| "zoe".into()), worn: s.worn.clone() }).collect();
         let circuit = t.spec.circuit.as_ref().map(|c| super::online_race::HeatSeats { heat: c.heat, ai: c.ai.iter().map(|&(ch, o)| crate::ride::seat_name(i32::from(ch), i32::from(o))).collect() });
         if t.slot < riders.len() {
             info!("online: taking our rider back in round {} ({}), slot {}: following the race from its first tick", t.round, event_name(t.event), t.slot);
@@ -1642,7 +1647,7 @@ fn flow(
                 }
             },
             None => {
-                commands.insert_resource(event_setup(&args, r.event, r.circuit));
+                commands.insert_resource(event_setup(&args, r.event, r.circuit, &online.lobby.me.hello.rider));
                 crate::mode::RaceLeave::ask(&mut commands, crate::ui::loadscreen::Loading::to_race);
                 *gate = StartGate { hold: true, go: false, ..default() };
             }
@@ -1902,6 +1907,39 @@ fn back_to_free_ride(online: &mut Online, commands: &mut Commands, gate: &mut St
     outs.extend(online.lobby.set_activity(Activity::FreeRide, now));
 }
 
+/// Our rider and outfit as the ride has them (`Ride::names`, the player's
+/// own pick whichever way it was made: the front end's character select,
+/// `--rider`, the World Circuit career's), told to the peers again when
+/// they change ([`ssx3_online::lobby::Lobby::set_look`]): the hello sent at
+/// connecting has only `--rider`'s (or Zoe). A race together's seats are
+/// the hellos', so not while one is raced.
+fn look(mut online: ResMut<Online>, ride: Option<Res<crate::ride::Ride>>, career: Res<crate::save::Career>, together: Option<Res<super::online_race::OnlineRace>>) {
+    let Some(ride) = ride else { return };
+    if together.is_some() {
+        return;
+    }
+    let Some((rider, worn)) = our_look(&ride.names, ride.you, |r| career.worn(r)) else { return };
+    let outs = online.lobby.set_look(&rider, worn);
+    if !outs.is_empty() {
+        info!("online: riding as {rider} now: told to the room");
+        online.send(outs);
+    }
+}
+
+/// Racer `you`'s rider of `names` and its outfit (`worn`, the profile's,
+/// for the first racer only, as `crate::world` dresses the ride's riders).
+fn our_look(names: &[String], you: usize, worn: impl FnOnce(&str) -> Option<Vec<i16>>) -> Option<(String, Option<Vec<i16>>)> {
+    let rider = rider_name(names.get(you)?)?;
+    let worn = if you == 0 { worn(&rider) } else { None };
+    Some((rider, worn))
+}
+
+/// Whether a ghost made in `rider` and `worn` is made again for its
+/// player's hello's `now` (its rider as [`rider_name`] reads it) and `worn_now`.
+fn ghost_stale(rider: &str, worn: Option<&[i16]>, now: &str, worn_now: Option<&[i16]>) -> bool {
+    rider != now || worn != worn_now
+}
+
 /// Our rider's look, ~25 times a second, to every accepted peer: the
 /// model's root, its joints and its board as drawn this frame.
 fn capture(
@@ -1954,9 +1992,10 @@ fn capture(
 }
 
 /// A name the network gave as a rider's file-name prefix, if it may be one
-/// (letters, digits, `_` and an override's `@`).
-fn rider_name(s: &str) -> Option<&str> {
-    (!s.is_empty() && s.len() <= 24 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '@')).then_some(s)
+/// (letters, digits, `_` and an override's `@`), as its file names it
+/// (`allegra` is `arielle`: [`crate::rider_file_name`]).
+fn rider_name(s: &str) -> Option<String> {
+    (!s.is_empty() && s.len() <= 24 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '@')).then(|| crate::rider_file_name(s))
 }
 
 /// The ghosts: made as a peer's rider is first seen in our location, posed
@@ -1991,8 +2030,8 @@ fn ghosts(
     for (key, s) in &seen {
         let Some(peer) = online.lobby.peers.get(key) else { continue };
         let Some(hello) = peer.hello.clone() else { continue };
-        let Some(rider) = rider_name(&hello.rider).map(str::to_string) else { continue };
-        if online.ghosts.get(key).is_some_and(|g| g.rider != rider)
+        let Some(rider) = rider_name(&hello.rider) else { continue };
+        if online.ghosts.get(key).is_some_and(|g| ghost_stale(&g.rider, g.worn.as_deref(), &rider, hello.worn.as_deref()))
             && let Some(g) = online.ghosts.remove(key)
         {
             for e in [g.root, g.board, g.tag] {
@@ -2019,7 +2058,7 @@ fn ghosts(
             commands.entity(root).insert((LitAs(0), crate::render::shadow::ExtraShadow { board, up: Vec3::Z, on_ground: true }));
             let tag = super::online_view::spawn_tag(&mut commands, peer.name(), super::online_view::TagOf::Ghost(*key));
             info!("online: drawing {} as {rider}", hello.name);
-            online.ghosts.insert(*key, Ghost { root, board, tag, rider, shown: false, fx: None, seq: 0 });
+            online.ghosts.insert(*key, Ghost { root, board, tag, rider, worn: hello.worn.clone(), shown: false, fx: None, seq: 0 });
             // Posed from the next frame, once its joints exist.
             continue;
         }
@@ -2602,6 +2641,30 @@ mod tests {
         assert_ne!(sim_hash(&args), carve);
     }
 
+    /// We tell the ride's rider (whatever picked it), not `--rider`'s; the
+    /// profile's outfit only for the first racer, as the ride dresses it.
+    #[test]
+    fn our_look_is_the_rides_rider() {
+        let names: Vec<String> = ["arielle", "mac", "zoe"].map(String::from).to_vec();
+        let worn = |r: &str| (r == "arielle").then(|| vec![7, 41]);
+        assert_eq!(our_look(&names, 0, worn), Some(("arielle".into(), Some(vec![7, 41]))));
+        assert_eq!(our_look(&names, 1, worn), Some(("mac".into(), None)));
+        assert_eq!(our_look(&names, 5, worn), None);
+        assert_eq!(our_look(&["Bad Name".into()], 0, worn), None);
+    }
+
+    /// A ghost is made again when its player's hello names another rider
+    /// or outfit (a mid-session pick), kept otherwise.
+    #[test]
+    fn a_ghost_follows_its_players_hello() {
+        let h = Hello { rider: "allegra".into(), worn: Some(vec![7, 41]), ..Default::default() };
+        let now = rider_name(&h.rider).unwrap();
+        assert_eq!(now, "arielle");
+        assert!(ghost_stale("zoe", None, &now, h.worn.as_deref()));
+        assert!(ghost_stale("arielle", None, &now, h.worn.as_deref()));
+        assert!(!ghost_stale("arielle", Some(&[7, 41]), &now, h.worn.as_deref()));
+    }
+
     /// The lobby's panel wraps its lines itself, within its columns, word
     /// by word, the same at any window size.
     #[test]
@@ -2669,8 +2732,9 @@ mod tests {
     #[test]
     fn the_script_and_rider_names() {
         assert_eq!(parse_script("8:start, 2:ready,5:pick=ABA1,x"), vec![(2.0, "ready".into()), (5.0, "pick=ABA1".into()), (8.0, "start".into())]);
-        assert_eq!(rider_name("zoe"), Some("zoe"));
-        assert_eq!(rider_name("brodi@zoe"), Some("brodi@zoe"));
+        assert_eq!(rider_name("zoe").as_deref(), Some("zoe"));
+        assert_eq!(rider_name("allegra").as_deref(), Some("arielle"));
+        assert_eq!(rider_name("brodi@zoe").as_deref(), Some("brodi@zoe"));
         assert_eq!(rider_name("../etc"), None);
         assert_eq!(rider_name(""), None);
     }

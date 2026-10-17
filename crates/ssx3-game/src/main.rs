@@ -212,6 +212,16 @@ pub struct Args {
     pub overlay_keys: bool,
 }
 
+/// A rider named as its file names it: one of the ten characters by its
+/// shown name (`allegra`, `griff`, `nate`, `viggo`, any case) as its file
+/// prefix (`arielle`, `grommet`, `rocco`, `deiter`); any other name as given.
+pub fn rider_file_name(name: &str) -> String {
+    match ssx3_rider::board::character(name) {
+        Some(c) if !name.contains('@') => ui::frontend::RIDERS[c].to_string(),
+        _ => name.to_string(),
+    }
+}
+
 fn parse_args() -> Result<(Args, settings::Settings), String> {
     let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
     let vec3 = |s: &str| -> Result<Vec3, String> {
@@ -285,8 +295,8 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             "--at" => args.at = Some(vec3(&value)?),
             "--look" => args.look = Some(vec3(&value)?),
             "--screenshot" => args.screenshot = Some(value),
-            "--rider" => args.rider = Some(value),
-            "--rider2" => args.rider2 = Some(value),
+            "--rider" => args.rider = Some(rider_file_name(&value)),
+            "--rider2" => args.rider2 = Some(rider_file_name(&value)),
             "--players" => {
                 args.players = value.parse().map_err(|e| format!("--players: {e}"))?;
                 if !(1..=2).contains(&args.players) {
