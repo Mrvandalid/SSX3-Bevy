@@ -737,6 +737,13 @@ pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo,
         (None, Some(t)) => (t.event.heats_on, t.event.done, t.event.overrides.to_vec()),
         _ => (false, false, vec![0; n]),
     };
+    // A World Circuit final of the `online` mod (`docs/online.md`, *The
+    // final's podium*): its handler stays outside the race (each player's
+    // career takes the confirmed results, `crate::mods::online`), so the
+    // event is done once the race has taken its results (`Race::taken`,
+    // the same on every machine): the finish casts its top three as a solo
+    // final's does.
+    let done = done || (ride.online && ride.heats.as_ref().is_some_and(|h| h.event.heat == 3) && ride.race.taken.is_some());
     if heats && !done {
         return None;
     }

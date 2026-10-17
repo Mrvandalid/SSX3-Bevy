@@ -1245,7 +1245,17 @@ fn persist(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::ui::hud:
     if trace.is_some() {
         return;
     }
-    let rivalries = ride.race.relations.banks[0];
+    // In a race of the `online` mod the race's rivalries are a new
+    // career's: the career's own are kept apart (`Ride::career_rivalries`,
+    // unchanged until they are first asked for).
+    let rivalries = if ride.online {
+        match &ride.career_rivalries {
+            Some(r) => r.banks[0],
+            None => career.rivalries().unwrap_or(ride.race.relations.banks[0]),
+        }
+    } else {
+        ride.race.relations.banks[0]
+    };
     let records = hud.records().to_bytes();
     if career.card.profile.as_ref().is_some_and(|p| p.rivalries() == rivalries) && career.records.as_ref().is_some_and(|r| *r == records) {
         return;

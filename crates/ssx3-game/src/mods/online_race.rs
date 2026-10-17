@@ -759,6 +759,20 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
             let kind = ride.race.start.kind;
             ride.race.set_ai_skill(u32::from(d), code.as_deref().and_then(ssx3_rider::stats::event_index), kind);
         }
+        // `SSX3_ONLINE_AI_SKILL=<0–100>` (a tool's, never the game's: for
+        // running a World Circuit event to its final with the autopilot,
+        // `docs/online.md`): every AI rider's skill held to it. Every
+        // machine of the race must set the same.
+        if let Some(cap) = std::env::var("SSX3_ONLINE_AI_SKILL").ok().and_then(|v| v.parse::<f32>().ok())
+            && let Some(mut ride) = world.get_resource_mut::<Ride>()
+        {
+            for r in &mut ride.race.racers {
+                if let ssx3_race::race::Control::Ai(brain) = &mut r.control {
+                    brain.skill = brain.skill.min(cap);
+                }
+            }
+            warn!("online race: SSX3_ONLINE_AI_SKILL: the AI riders' skill held to {cap} (a tool's)");
+        }
         match race.begin() {
 
 
@@ -899,6 +913,81 @@ fn set_aside(mut race: ResMut<OnlineRace>, mut career: ResMut<crate::save::Caree
     }
 }
 
+/// This machine's player's career's rivalries in a race together
+/// ([`Ride::career_rivalries`]), made the first time they're asked for (the
+/// career back from the load): the profile's (a new career's without
+/// one), decayed for the player's character as the game's set-up decays
+/// the riders' (`aggression_decay`; told nothing, as there).
+/// `SSX3_ONLINE_RIVALRY=<points>` (a tool's, for the evidence) sets every
+/// record of the player's character to those points first (the level
+/// points ÷ 5, a rival from level 2).
+fn career_rivalries<'a>(ride: &'a mut Ride, career: &crate::save::Career) -> &'a mut ssx3_rider::rivals::Relations {
+    let character = ride.race.racers.get(ride.you).map_or(4, |r| r.board.character).min(9);
+    ride.career_rivalries.get_or_insert_with(|| {
+        let mut rel = ssx3_rider::rivals::Relations::default();
+        if let Some(bank) = career.rivalries() {
+            rel.banks[0] = bank;
+        }
+        if let Some(p) = std::env::var("SSX3_ONLINE_RIVALRY").ok().and_then(|v| v.parse::<i8>().ok()) {
+            for (other, r) in rel.banks[0][character].iter_mut().enumerate() {
+                if other != character {
+                    *r = ssx3_rider::rivals::Rivalry { relation: if p / 5 >= 2 { 3 } else { r.relation }, level: p / 5, points: p };
+                }
+            }
+        }
+        rel.decay(&[(0, character)]);
+        Box::new(rel)
+    })
+}
+
+/// The career's side of the race's knocks in a race together (`docs/online.md`,
+/// *The rivals' messages*): each knock this machine's player gave this
+/// step (`Ride::you`, the hitter: `aggression_tally`'s player 1) tallied
+/// on its career's rivalries as the game tallies it, kept for a knock on
+/// an AI rider and not for one on another player's (the tally made on a
+/// copy). What `msg_aggression` is told: the knocked character and its
+/// points, for each record risen a level.
+pub(crate) fn online_tallies(ride: &mut Ride, career: &crate::save::Career) -> Vec<(usize, i32)> {
+    let me = ride.you;
+    let knocks: Vec<(usize, bool, u8)> = ride
+        .last
+        .knocks
+        .iter()
+        .filter(|k| k.by == me && k.rider != me)
+        .filter_map(|k| {
+            let r = ride.race.racers.get(k.rider)?;
+            Some((r.board.character, matches!(r.control, ssx3_race::race::Control::Player), u8::from(k.crashed) + 2 * u8::from(k.punch)))
+        })
+        .collect();
+    if knocks.is_empty() {
+        return Vec::new();
+    }
+    let character = ride.race.racers.get(me).map_or(4, |r| r.board.character).min(9);
+    tally_knocks(career_rivalries(ride, career), character, &knocks)
+}
+
+/// [`online_tallies`]'s rule: `knocks` (the knocked character, whether a
+/// player rides it, the knock's kind) by the player on `character`,
+/// tallied on bank 0's records (kept only for the AI's riders); what
+/// `msg_aggression` is told.
+fn tally_knocks(rel: &mut ssx3_rider::rivals::Relations, character: usize, knocks: &[(usize, bool, u8)]) -> Vec<(usize, i32)> {
+    let mut told = Vec::new();
+    for &(knocked, human, kind) in knocks {
+        let rose = if human { rel.clone().tally((0, character), knocked, kind) } else { rel.tally((0, character), knocked, kind) };
+        if let Some(points) = rose {
+            told.push((knocked, points));
+        }
+    }
+    told
+}
+
+/// The finish's `aggression_decay` on the career's side in a race together:
+/// the player's character's records, what `msg_aggression` is told.
+pub(crate) fn online_decay(ride: &mut Ride, career: &crate::save::Career) -> Vec<(usize, i32)> {
+    let character = ride.race.racers.get(ride.you).map_or(4, |r| r.board.character).min(9);
+    career_rivalries(ride, career).decay(&[(0, character)])
+}
+
 /// A race set up: its resources in, the career set aside, the load asked
 /// for. With the mod off nothing calls this.
 pub fn enter(commands: &mut Commands, race: OnlineRace, setup: crate::mode::RaceSetup) {
@@ -933,6 +1022,25 @@ pub fn leave(commands: &mut Commands) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_knock_on_a_player_is_told_but_not_kept() {
+        use ssx3_rider::rivals::{Relations, Rivalry};
+        let (zoe, mac) = (4, 3);
+        let mut rel = Relations::default();
+        rel.banks[0][zoe][mac] = Rivalry { relation: 3, level: 3, points: 19 };
+        let before = rel.clone();
+        // A bump that wobbles Mac, ridden by another player: told (the
+        // level would rise to 4 at 20 points), the career's record as it
+        // was.
+        assert_eq!(tally_knocks(&mut rel, zoe, &[(mac, true, 0)]), [(mac, 20)]);
+        assert_eq!(rel, before);
+        // The same on an AI rider: told and kept.
+        assert_eq!(tally_knocks(&mut rel, zoe, &[(mac, false, 0)]), [(mac, 20)]);
+        assert_eq!(rel.banks[0][zoe][mac], Rivalry { relation: 3, level: 4, points: 20 });
+        // No level risen, nothing told.
+        assert!(tally_knocks(&mut rel, zoe, &[(mac, false, 0)]).is_empty());
+    }
 
     #[test]
     fn the_players_take_the_first_slots() {

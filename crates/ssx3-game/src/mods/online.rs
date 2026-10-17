@@ -43,6 +43,13 @@ const RELIABLE: usize = 0;
 const UNRELIABLE: usize = 1;
 /// How long a failed race's message stays before the free ride (ms).
 const FAILED_SHOW: f64 = 6_000.0;
+/// After a World Circuit final raced together: how long the career's
+/// results screen stays up before the free ride, and the longest the
+/// finish's screens may take in all (ms).
+const FINAL_SCREEN_SHOW: f64 = 10_000.0;
+const FINAL_MOST: f64 = 180_000.0;
+/// The autopilot's presses on the finish's screens (ms apart).
+const OWN_PRESS_EVERY: f64 = 2_500.0;
 
 pub struct OnlinePlugin;
 
@@ -79,18 +86,37 @@ impl Plugin for OnlinePlugin {
 /// no button of this machine's (every machine steps the same flow): the
 /// screen before the race's Continue pressed as it comes up, nothing else;
 /// `slot` is this machine's player's, whose run its career records.
+///
+/// After a World Circuit final raced together, once its results are
+/// confirmed (`own`), the flow is this machine's own again: the finish's
+/// screen, the podium and the career's result screens take this machine's
+/// buttons (no pause), but a results screen's choices (Next Event, Go To
+/// Map, Restart, ...) none: the round takes the player back to the lobby's
+/// free ride ([`flow`]).
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct StartGate {
     pub hold: bool,
     pub go: bool,
     pub race: bool,
     pub slot: usize,
+    pub own: bool,
 }
+
+/// The results screens whose choices leave the event (the standings, the
+/// final standings, a peak challenge's results).
+const RESULTS_SCREENS: [u32; 3] = [0xA, 0xB, 0x16];
 
 impl StartGate {
     /// The tick's UI buttons (`pressed`: start, next, back, option) in
-    /// the flow's `state`.
-    pub fn apply(&self, state: u8, pressed: &mut [bool; 4]) {
+    /// the flow's `state`, with the overlay `top` on top.
+    pub fn apply(&self, state: u8, top: Option<u32>, pressed: &mut [bool; 4]) {
+        if self.race && self.own {
+            pressed[0] = false;
+            if top.is_some_and(|t| RESULTS_SCREENS.contains(&t)) {
+                *pressed = [false; 4];
+            }
+            return;
+        }
         if self.race {
             *pressed = [false, state == 2, false, false];
             return;
@@ -106,11 +132,13 @@ impl StartGate {
     }
 
     /// [`StartGate::apply`] for the pause's read (the directions held
-    /// too): a race together takes none.
-    pub fn race_buttons(&self, state: u8, pressed: &mut [bool; 4], held: &mut [bool; 4]) {
+    /// too): a race together takes none (after a final, the directions).
+    pub fn race_buttons(&self, state: u8, top: Option<u32>, pressed: &mut [bool; 4], held: &mut [bool; 4]) {
         if self.race {
-            *held = [false; 4];
-            self.apply(state, pressed);
+            if !self.own {
+                *held = [false; 4];
+            }
+            self.apply(state, top, pressed);
         }
     }
 }
@@ -177,6 +205,17 @@ pub struct Online {
     pub(crate) tag_hidden_since: Option<f64>,
     ghost_shot_at: f64,
     exit_at: Option<f64>,
+    /// After a World Circuit final we raced (`docs/online.md`, *The
+    /// final's podium*): since when its results were in, since when a
+    /// results screen has been up, and the autopilot's last press.
+    final_at: Option<f64>,
+    final_screen: Option<f64>,
+    own_press_at: f64,
+    /// Since when the podium has played (`SSX3_ONLINE_SHOTS`), and the
+    /// messages added as last seen, since when (a rival's message's
+    /// flash).
+    podium_since: Option<f64>,
+    mail_seen: (u32, Option<f64>),
 }
 
 impl Online {
@@ -425,6 +464,11 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         tag_hidden_since: None,
         ghost_shot_at: f64::NEG_INFINITY,
         exit_at: None,
+        final_at: None,
+        final_screen: None,
+        own_press_at: f64::NEG_INFINITY,
+        podium_since: None,
+        mail_seen: (ssx3_hud::mail::added(), None),
     });
 }
 
@@ -731,7 +775,7 @@ fn flow(
                 Some((seats, peers)) => {
                     info!("online: racing in slot {} of {}: {}", seats.me, seats.riders.len(), seats.riders.iter().map(|s| format!("{} ({})", s.name, s.rider)).collect::<Vec<_>>().join(", "));
                     let setup = race_setup(&args, r.event, spec, &seats.riders[0].rider);
-                    *gate = StartGate { hold: false, go: true, race: true, slot: seats.me };
+                    *gate = StartGate { hold: false, go: true, race: true, slot: seats.me, own: false };
                     // A World Circuit heat: our own handler at it (the
                     // qualifier's new, a later heat's the next we're
                     // through to).
@@ -804,6 +848,16 @@ fn flow(
                         let h = &w.mine.handler;
                         recorded = format!("heat {} place {} through {:?} done {} medal {medal:?} money {}", h.heat, h.places[0] + 1, h.through, h.done, career.money(character));
                         info!("online: World Circuit {}: {recorded}", event_name(r.event));
+                        // The final: the finish's screens, the podium and
+                        // the career's results are this machine's own now
+                        // (our slot's place and medal), before the free
+                        // ride.
+                        if w.mine.done().is_some() {
+                            hud.flow.overlays.info.player = me;
+                            gate.own = true;
+                            (online.final_at, online.final_screen) = (Some(now), None);
+                            info!("online: the final's results in: the finish, the podium and our results screen, then the free ride");
+                        }
                     }
                     if let Some(path) = std::env::var_os("SSX3_ONLINE_RESULTS") {
                         let lines: Vec<String> = results.iter().enumerate().map(|(place, &(k, t, projected))| format!("{} {k} {t:.4} {}", place + 1, if projected { "projected" } else { "finished" })).collect();
@@ -849,6 +903,31 @@ fn flow(
                 outs.extend(online.lobby.set_activity(Activity::Done { event: r.event, round: r.number }, now));
             }
         }
+        // After the final: our own finish screens. The autopilot (`--auto`)
+        // presses on through the finish's screen and the lists before the
+        // results (not the podium, which plays out); the results screen
+        // stays up a while, then the free ride.
+        if gate.own
+            && let Some(hud) = hud.as_deref_mut()
+        {
+            let top = hud.flow.overlays.first_active();
+            let results_up = top.is_some_and(|t| RESULTS_SCREENS.contains(&t));
+            if results_up && online.final_screen.is_none() {
+                info!("online: our results screen up ({:#X}), medal {:?}", top.unwrap_or(0), hud.flow.overlays.info.medal);
+                online.final_screen = Some(now);
+            }
+            if hud.flow.state == 12 && online.podium_since.is_none() {
+                info!("online: the podium plays ({:?})", ride.as_deref().map(|x| x.cine.nis.situation(0, 0)));
+                online.podium_since = Some(now);
+            }
+            // (The finish's screen closes by itself; the results' replay
+            // loops behind the lists, running the flow's states again.)
+            let presses = matches!(top, Some(0xF | 0x10));
+            if ride.as_deref().is_some_and(|x| x.auto) && presses && now - online.own_press_at >= OWN_PRESS_EVERY {
+                online.own_press_at = now;
+                hud.press_next();
+            }
+        }
         // A race that failed: everyone back soon, whatever the others.
         let failed = online_race.as_deref().is_some_and(|x| matches!(x.outcome, super::online_race::Outcome::Failed(_)));
         if failed && online.results_at.is_none() {
@@ -860,7 +939,9 @@ fn flow(
                 info!("online: round {} results: {}", r.number, rows.join(", "));
                 now
             });
-            if now - at >= RESULTS_SHOW && racing && leaving.is_none() {
+            // After the final, our own screens first.
+            let screens = gate.own && !failed && online.final_at.is_some_and(|t| now - t < FINAL_MOST) && online.final_screen.is_none_or(|t| now - t < FINAL_SCREEN_SHOW);
+            if now - at >= RESULTS_SHOW && racing && leaving.is_none() && !screens {
                 // World Circuit's race: the host seats the next heat (those
                 // through); a player through waits for it, a while.
                 let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
@@ -888,6 +969,7 @@ fn flow(
                         online.wc = None;
                     }
                     (online.in_round, online.results_at) = (None, None);
+                    (online.final_at, online.final_screen, online.podium_since) = (None, None, None);
                     *gate = StartGate::default();
                     super::online_race::leave(&mut commands);
                     outs.extend(online.lobby.set_activity(Activity::FreeRide, now));
@@ -1310,7 +1392,7 @@ fn activity(a: Activity) -> String {
 /// `SSX3_ONLINE_SHOTS=<prefix>` (a tool's): pictures for the evidence: a
 /// ghost's name tag on screen for 3 s, the ghost within 40 m (`<prefix>-ghost.png`), the round's run under way
 /// (`-run.png`), the results complete (`-results.png`, then the app quits).
-fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWriter<AppExit>, together: Option<Res<super::online_race::OnlineRace>>, ride: Option<Res<crate::ride::Ride>>, fx: Option<Res<super::online_fx::GhostFx>>) {
+fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWriter<AppExit>, together: Option<Res<super::online_race::OnlineRace>>, ride: Option<Res<crate::ride::Ride>>, fx: Option<Res<super::online_fx::GhostFx>>, gate: Res<StartGate>) {
     let Some(prefix) = online.shots.clone() else { return };
     let now = online.now();
     if let Some(t) = online.exit_at
@@ -1348,7 +1430,32 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
             take(name, &mut online);
         }
     }
+    // Back in the free ride after a World Circuit final's screens: then the
+    // app quits.
+    if !gate.own && online.exit_at.is_none() && online.taken.iter().any(|t| t.ends_with("medal")) && online.lobby.round.is_none() {
+        take("back", &mut online);
+        online.exit_at = Some(now + 5_000.0);
+    }
     if let Some(r) = online.lobby.round.clone() {
+        // A message added in a race together (a rival's, `msg_aggression`):
+        // its flash on the HUD.
+        let added = ssx3_hud::mail::added();
+        if added != online.mail_seen.0 {
+            online.mail_seen = (added, Some(now));
+        }
+        if together.as_deref().is_some_and(super::online_race::OnlineRace::running) && online.mail_seen.1.is_some_and(|t| now - t > 400.0) {
+            take("mail", &mut online);
+        }
+        // The final's podium, twice, and our results screen.
+        if online.podium_since.is_some_and(|t| now - t > 5_000.0) {
+            take("podium", &mut online);
+        }
+        if online.podium_since.is_some_and(|t| now - t > 11_000.0) {
+            take("podium2", &mut online);
+        }
+        if online.final_screen.is_some_and(|t| now - t > 2_500.0) {
+            take("medal", &mut online);
+        }
         if matches!(online.lobby.activity, Activity::Running { .. }) && now - r.at > 6_000.0 && online.tag_since.is_some() {
             take("run", &mut online);
         }
@@ -1378,7 +1485,7 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
             && !online.taken.contains(&results)
         {
             take("results", &mut online);
-            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some());
+            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some()) || gate.own;
             if !more {
                 online.exit_at = Some(now + 3_000.0);
             }
@@ -1394,23 +1501,23 @@ mod tests {
     #[test]
     fn the_gate_holds_then_presses_only_on_the_start_screen() {
         let mut pressed = [true, true, false, false];
-        StartGate { hold: true, go: false, ..default() }.apply(2, &mut pressed);
+        StartGate { hold: true, go: false, ..default() }.apply(2, None, &mut pressed);
         assert_eq!(pressed, [false, false, false, false]);
         let mut pressed = [false; 4];
-        StartGate { hold: false, go: true, ..default() }.apply(2, &mut pressed);
+        StartGate { hold: false, go: true, ..default() }.apply(2, None, &mut pressed);
         assert!(pressed[1]);
         let mut pressed = [true, true, false, false];
-        StartGate { hold: true, go: false, ..default() }.apply(3, &mut pressed);
+        StartGate { hold: true, go: false, ..default() }.apply(3, None, &mut pressed);
         assert_eq!(pressed, [true, true, false, false]);
         // A race together: no button but the start screen's Continue.
         let race = StartGate { race: true, slot: 1, ..default() };
         let (mut pressed, mut held) = ([true, false, true, true], [true; 4]);
-        race.race_buttons(4, &mut pressed, &mut held);
+        race.race_buttons(4, None, &mut pressed, &mut held);
         assert_eq!((pressed, held), ([false; 4], [false; 4]));
-        race.race_buttons(2, &mut pressed, &mut held);
+        race.race_buttons(2, None, &mut pressed, &mut held);
         assert_eq!(pressed, [false, true, false, false]);
         let mut pressed = [false; 4];
-        StartGate::default().apply(2, &mut pressed);
+        StartGate::default().apply(2, None, &mut pressed);
         assert_eq!(pressed, [false; 4]);
     }
 

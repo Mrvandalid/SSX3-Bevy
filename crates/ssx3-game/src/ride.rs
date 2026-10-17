@@ -737,6 +737,13 @@ pub struct Ride {
     /// A race of the `online` mod: the other players' riders are another
     /// machine's, heard and shown as the AI's are (`Ride::local`).
     pub(crate) online: bool,
+    /// A race of the `online` mod: this machine's player's career's
+    /// rivalries (its profile's, bank 0, decayed as the race was set up),
+    /// for which the race's own (a new career's, the same on every
+    /// machine) stand in; tallied for this player's knocks on the AI
+    /// riders (`docs/online.md`, *The rivals' messages*). Not in the
+    /// rollback's snapshot: the career's side, as first stepped.
+    pub(crate) career_rivalries: Option<Box<ssx3_rider::rivals::Relations>>,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -963,6 +970,7 @@ pub fn setup(
         wp_restarts: 0,
         you: 0,
         online: false,
+        career_rivalries: None,
     });
     Ok(starts)
 }

@@ -2047,8 +2047,15 @@ impl Nis {
         if p.skip != 0 {
             return end;
         }
-        if p.start_wait {
-            return if p.start_frames - 1 > 0 { 2 } else { end };
+        // By the first entry's flag 8 (`+0x08`, re-read 2026-10-17 from the
+        // disassembly, `0x276950`): with it, 2 unless the start's
+        // transition waits (`+0xB0`) at its last frame (`+0xB8`); without,
+        // whether its script has finished (`0x282560`), whatever the
+        // start's transition (the port read the wait for every entry, so a
+        // podium at its start transition's fade out was "at its end" and
+        // state 12 went on before it played).
+        if p.queue.first().is_some_and(|e| e.flags & flags::LOOP != 0) {
+            return if !p.start_wait || p.start_frames - 1 > 0 { 2 } else { end };
         }
         if self.first_finished(ch) { end } else { 1 }
     }
@@ -3281,6 +3288,13 @@ mod tests {
         let mut nis = Nis::default();
         nis.queue_finish(&won, &lib, &roles, &mut clock);
         assert_eq!(nis.prepare(0, &lib, &roles, &mut clock), 2);
+        // Two players (a final of the `online` mod): the last of them in
+        // the top three picks the situation, here third; the cast is the
+        // three placed riders, players and AI alike.
+        let two = FinishCast { order: vec![1, 2, 0], places: vec![2, 0, 1], human: vec![true, true, false], players: vec![0, 1], ..f.clone() };
+        let mut nis = Nis::default();
+        nis.queue_finish(&two, &lib, &roles, &mut clock);
+        assert_eq!((nis.players[0].queue[0].situation, nis.players[0].queue[0].cast), (8, [1, 2, 0]));
         // Quick Play, or out of the top three: nothing.
         let mut nis = Nis::default();
         nis.queue_finish(&FinishCast { mode: 1, ..f.clone() }, &lib, &roles, &mut clock);
@@ -3452,7 +3466,8 @@ mod tests {
         for _ in 0..121 {
             step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
-        assert_eq!((nis.situation(1, 0), nis.status(1)), (0xE, 1));
+        // A looping entry (flag 8) reads 2 while it plays (`0x276900`).
+        assert_eq!((nis.situation(1, 0), nis.status(1)), (0xE, 2));
         for _ in 0..1500 {
             step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }

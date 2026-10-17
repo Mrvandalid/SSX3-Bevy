@@ -134,6 +134,12 @@ pub(crate) struct HudSaved {
 }
 
 impl GameHud {
+    /// The UI's Cross pressed for the next tick, as a tool presses it
+    /// (the `online` mod's autopilot on the finish's screens).
+    pub(crate) fn press_next(&mut self) {
+        self.pressed[1] = true;
+    }
+
     /// The HUD's part of a rollback's snapshot ([`HudSaved`]).
     pub(crate) fn rollback_save(&self) -> HudSaved {
         HudSaved {
@@ -678,7 +684,7 @@ pub fn pause(
     // with the mod off.
     let racing_online = online_gate.as_ref().is_some_and(|g| g.race);
     if let Some(g) = online_gate.as_deref() {
-        g.race_buttons(hud.flow.state, &mut pressed, &mut held);
+        g.race_buttons(hud.flow.state, hud.flow.overlays.first_active(), &mut pressed, &mut held);
     }
     // The settings overlay closed over the pause it took: the pause menu's
     // Back, as the player would close it (the menu takes it once its
@@ -757,7 +763,7 @@ pub fn tick(
     (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
     mut stream: Option<ResMut<crate::world::stream::WorldStream>>,
     (timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::audio::world_sound::WorldSounds>>),
-    (mut replay, nis_movie, online_gate): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>, Option<Res<crate::mods::online::StartGate>>),
+    (mut replay, nis_movie, online_gate, resim): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>, Option<Res<crate::mods::online::StartGate>>, Option<Res<crate::mods::online_race::Resim>>),
     mut speech: Option<ResMut<crate::audio::speech::RaceSpeech>>,
 ) {
     // A replay playing back runs the race again: its finishes submit no
@@ -812,7 +818,7 @@ pub fn tick(
     // before the race's Continue held, then pressed at the moment the
     // host set; no gate with the mod off.
     if let Some(gate) = online_gate {
-        gate.apply(hud.flow.state, &mut pressed);
+        gate.apply(hud.flow.state, hud.flow.overlays.first_active(), &mut pressed);
     }
     let mut dirs = [false; 4];
     for i in 0..4 {
@@ -904,7 +910,17 @@ pub fn tick(
         // In a race of the `online` mod the cinematics draw from the race's
         // own state, the same on every machine (the clock is each
         // machine's own: World Circuit's intros are chosen by it).
-        let mut shared = r.online.then(|| ssx3_rider::rand::Rand::seeded(r.race.rand.x[0] ^ r.race.tick as u32 | 1));
+        // Once the race's results are taken, from them alone: the race
+        // steps on after its session ends (each machine's own pads), and
+        // the podium's choice must not follow that.
+        let mut shared = r.online.then(|| match (&r.race.taken, hud.flow.state) {
+            (Some(taken), 5 | 12) => {
+                let mut h = ssx3_race::checksum::Fnv::default();
+                h.debug(taken);
+                ssx3_rider::rand::Rand::seeded(h.0 as u32 ^ (h.0 >> 32) as u32 | 1)
+            }
+            _ => ssx3_rider::rand::Rand::seeded(r.race.rand.x[0] ^ r.race.tick as u32 | 1),
+        });
         let draws = match shared.as_mut() {
             Some(s) => s,
             None => &mut clock.0,
@@ -981,6 +997,9 @@ pub fn tick(
         // would reach only at its end. Never in a player's game.
         if hud.flow.state == 4 && state != 4 {
             crate::nis::tool_play(&mut calls);
+        }
+        if hud.flow.state != state {
+            debug!("flow: state {state} to {} at tick {} (channel 0 {:?})", hud.flow.state, hud.ticks, calls.cine.nis.status(0));
         }
         // A tool's (`SSX3_MISSION=<id, hex>`): that big challenge's start
         // offered as the race starts, as its scripts' request would (the
@@ -1143,11 +1162,20 @@ pub fn tick(
             // `msg_aggression`.
             ssx3_hud::flow::Event::Decay => {
                 let told = ride.race.decay_rivalries();
-                // (Not in a race of the `online` mod: its rivalries are a
-                // new career's, the career set aside as it loads.)
+                // (In a race of the `online` mod its rivalries are a new
+                // career's: the career's side decays apart, as first
+                // stepped.)
                 if hud.flow.overlays.info.mode == 0 && !replaying && !ride.online {
                     let you = ride.race.racers.first().map_or(0, |r| r.board.character);
                     career.aggression_messages(&player_name, you, &told, &mut || clock.draw());
+                }
+                if ride.online && !replaying && resim.is_none() {
+                    let told = crate::mods::online_race::online_decay(&mut ride, &career);
+                    if hud.flow.overlays.info.mode == 0 {
+                        let you = ride.race.racers.get(ride.you).map_or(0, |r| r.board.character);
+                        let name = hud.flow.overlays.info.slot_name(&hud.strings, ride.you);
+                        career.aggression_messages(&name, you, &told, &mut || clock.draw());
+                    }
                 }
             }
             // Leaving the race (`race_leave`): the race taken down and the
@@ -1689,6 +1717,22 @@ pub fn race_posts(
     // mod, whose rivalries are a new career's).
     if hud.flow.overlays.info.mode == 0 && !replaying && !ride.online {
         career.aggression_messages(&player_name, you, &ride.last.aggression, &mut || clock.draw());
+    }
+    // In a race of the `online` mod the race's rivalries are a new
+    // career's (every machine's alike), so the career's side is kept apart
+    // (`docs/online.md`, *The rivals' messages*): this machine's player
+    // (`Ride::you`, the game's player 1) tallies its knocks on its own
+    // career's rivalries as `aggression_tally` does, and is told
+    // `msg_aggression` as the game tells player 1; a knock on another
+    // player's rider is told the same way (the game's rule is by
+    // character, whoever rides it) but not kept.
+    if ride.online && !replaying && !again {
+        let told = crate::mods::online_race::online_tallies(&mut ride, &career);
+        if hud.flow.overlays.info.mode == 0 && !told.is_empty() {
+            let name = hud.flow.overlays.info.slot_name(&hud.strings, ride.you);
+            info!("online: rivalries told {told:?} (racer {}'s knocks)", ride.you);
+            career.aggression_messages(&name, you, &told, &mut || clock.draw());
+        }
     }
     if let Some(t) = &mut ride.trick {
         for &k in &finished {

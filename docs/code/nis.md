@@ -27,7 +27,7 @@ The race's states call the engine through small wrappers (gp−0x84C, its two pl
 | `nis_set_skip_debounce` `0x278B10` | — | the skip's debounce `+0x554` set (the finish's leave: 1) |
 | `nis_situation` `0x278E70` | `0x2766C0` | entry k's situation (0x1C for none, or from 0x1C on) |
 | `nis_load_state` `0x278F00` | `0x2768C0` | the player's state `+0xA4` (after the file poll) |
-| `nis_status` `0x278F48` | `nis_player_status` `0x276900` | 0 not playing, 1 playing, 2 held by its start transition, 3 paused, 4 at its end with a next ready, 5 at its end with none |
+| `nis_status` `0x278F48` | `nis_player_status` `0x276900` | 0 not playing (`+0xA4` ≠ 3), 3 paused (`+0xC4`), then 4 or 5 (at its end, with or without a next, `+0xBC`) when skipped (`+0xC8`); else by the first entry's flag 8 (looping): with it 2, or at its end once the start transition's wait (`+0xB0`) reaches its last frame (`+0xB8` − 1 ≤ 0); without it, 1 until its script has finished (`0x282560`), whatever the start transition (re-read 2026-10-17 from the disassembly; the port had read the wait for every entry, so the podium went on at its start transition's fade out) |
 | `nis_count` `0x278F70` | `0x2769D0` | the entries queued |
 | `nis_waiting` `0x278FC0` | `0x276FE0` | the one playing waits on its start transition (`+0xB0`) |
 | `nis_pause` `0x278D68` | `0x2763D8` → `nis_player_pause` `0x277930` | paused (counted) or resumed |
@@ -154,7 +154,7 @@ The handler (the engine's `+0x2AC`, vtable `0x481A70`) binds (`0x2827A8`): of th
 | `0x2766C0`, `0x276730` | `nis_player_situation`, `nis_player_movie` | read | Entry k's situation, 0x1C for none or for one of 0x1C or more (`slti`: capped, as the port's `Nis::situation`; re-read 2026-10-11); entry k's situation when it is a movie (0x1D or more), else 0x20 (the `bnel`'s delay slot). |
 | `0x2767A0`, `0x276830` | — | skim | Entry k's preset script or its slot's state; its script's data. |
 | `0x2768C0` | `nis_player_state` | read | `+0xA4` (a loading one polled). |
-| `0x276900` | `nis_player_status` | read | 0–5 (above). |
+| `0x276900` | `nis_player_status` | read, ported | 0–5 (above; `Nis::status`). |
 | `0x2769D0` | `nis_player_count` | read | The queue's length. |
 | `0x2769F0` | `nis_player_tick` | read | Above. |
 | `0x276C70`, `0x276D88` | `nis_player_skip`, `nis_player_may_skip` | read | Above. |
