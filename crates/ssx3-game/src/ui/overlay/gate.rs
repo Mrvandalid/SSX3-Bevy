@@ -121,6 +121,7 @@ pub fn gate(
     time: Res<Time<Real>>,
     photo: Option<Res<crate::mods::camera::Photo>>,
     mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let gate = &mut *gate;
     // The keyboard's characters this frame (read every frame, so none
@@ -130,6 +131,27 @@ pub fn gate(
     let mut script_key = false;
     gate.frame += 1;
     let no_pad = args.no_pad;
+    // The window not focused (`--background-input` reads it anyway): the
+    // devices' input hidden from everything, the overlay's own reading
+    // too, as under the overlay; the scripts (`SSX3_OVERLAY_KEYS` here,
+    // the others outside the device state) still play.
+    let unfocused = !args.background_input && windows.single().is_ok_and(|w| !w.focused);
+    if unfocused {
+        gate.keys = Some(keys.clone());
+        gate.mouse = Some(mouse.clone());
+        for (e, pad) in &pads {
+            gate.pads.insert(e, (pad.digital().clone(), pad.analog().all_axes_and_values().map(|(k, v)| (*k, v)).collect()));
+        }
+        keys.reset_all();
+        mouse.reset_all();
+        motion.delta = Vec2::ZERO;
+        scroll.delta = Vec2::ZERO;
+        for (_, mut pad) in &mut pads {
+            pad.digital_mut().reset_all();
+            *pad.analog_mut() = Axis::default();
+        }
+    }
+    let typed: Vec<_> = if unfocused { Vec::new() } else { typed };
 
     // The opener: F1 (Shift+F1 is the passes' list), or L3 + Select.
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -338,7 +360,11 @@ pub fn gate(
         info!("settings overlay {} (frame {})", if overlay.open { "open" } else { "shut" }, gate.frame);
     }
     gate.was_open = overlay.open;
-    gate.was_held = held;
+    // Focused again: what's held as it comes back stays hidden until let go.
+    gate.was_held = held || unfocused;
+    if unfocused {
+        return;
+    }
     // The `input-remap` mod's seam (`crate::mods::remap`): the pads rewritten
     // after the overlay's own keys were read above, from the true state,
     // which goes aside with the rest and back before the next frame.

@@ -5,7 +5,7 @@
 //! ssx3-game [--world <bam.ssb>] [--tracks 6,8]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
-//!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad]
+//!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad] [--background-input]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //!           [--mod <name,…>] [--mod list] [--save <card file> [--watch <replay 0-3>]] [--frontend [--ride <location>]]
 //!           [--rules super-ai,unlimited-boost,head-start=5,…] [--players 2 [--rider2 mac]]
@@ -37,7 +37,11 @@
 //! follows a rider (N steps a tick, U slows the game, Y the camera on and
 //! off: `inspect.rs`);
 //! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step,
-//! `--no-pad` ignores gamepads. `--anim <rider>` opens the animation viewer
+//! `--no-pad` ignores gamepads. The keyboard, mouse and pads are ignored
+//! while the window isn't focused (two games on one machine each take only
+//! their own window's input); `--background-input` reads them anyway.
+//! Scripted inputs (`SSX3_UI_KEYS`, `SSX3_ONLINE_KEYS`, `--auto`) aren't
+//! affected. `--anim <rider>` opens the animation viewer
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
 //! replays a trace of the game through the port, the game's riders drawn
 //! beside the port's, with a timeline of where they part (`trace_view.rs`).
@@ -148,6 +152,9 @@ pub struct Args {
     pub ride_log: Option<String>,
     /// Ignore gamepads when riding.
     pub no_pad: bool,
+    /// Read the keyboard, mouse and pads while the window isn't focused
+    /// (otherwise hidden then, `ui::overlay::gate`).
+    pub background_input: bool,
     /// Open the animation viewer with this rider instead of the mountain.
     pub anim: Option<String>,
     /// The frame `--screenshot` captures.
@@ -206,7 +213,7 @@ pub struct Args {
 }
 
 fn parse_args() -> Result<(Args, settings::Settings), String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -249,6 +256,10 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             }
             "--no-pad" => {
                 args.no_pad = true;
+                continue;
+            }
+            "--background-input" => {
+                args.background_input = true;
                 continue;
             }
             "--trace-free" => {
