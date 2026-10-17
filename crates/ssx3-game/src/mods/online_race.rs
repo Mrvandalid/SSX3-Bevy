@@ -766,6 +766,7 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     let mut host = WorldHost { world, players, handed: &mut race.handed, notes: Vec::new(), diag: race.diag.as_mut(), prof: race.prof.as_mut() };
     let pads = if race.synctest.is_some() { vec![pad; players] } else { vec![pad] };
     let t = Instant::now();
+    let rollbacks = session.stats.rollbacks;
     let step = session.step(&pads, &mut host);
     let spent = t.elapsed();
     let notes = std::mem::take(&mut host.notes);
@@ -808,9 +809,15 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     // The results as the game took them at the finish that ended the race
     // (`Race::taken`: the projected times of that tick).
     let results = world.get_resource::<Ride>().and_then(|r| r.race.taken.clone().or_else(|| r.race.results()));
+    // The tick they were seen at, seen again after each rollback: a
+    // correction can move the finish later, and the results taken on a
+    // tick still predicted would be this machine's alone. Once that tick is
+    // confirmed the finish lies in what every machine has stepped alike.
     let now = session.current() - 1;
+    let rolled_back = session.stats.rollbacks != rollbacks;
     match (&results, race.over_at) {
         (Some(_), None) => race.over_at = Some(now),
+        (Some(_), Some(_)) if rolled_back => race.over_at = Some(now),
         (None, Some(_)) => race.over_at = None,
         _ => {}
     }
