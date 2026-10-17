@@ -48,6 +48,16 @@ impl BoneMask {
         }
     }
 
+    /// Whether it covers part 7's morph weights (the in-game hands'):
+    /// `rider_setup` (`0x11C878`) ORs `model_bone_mask(model, 7, "morph")`
+    /// (`0x310A10`: the part's morph bit, which `model_finish` `0x30D8F8`
+    /// puts after every bone, at the bone count + the part's index among
+    /// the morphing parts) into the spine's and the upper body's masks,
+    /// not the head's; every bit for [`BoneMask::All`].
+    pub fn morphs(self) -> bool {
+        self != BoneMask::Head
+    }
+
     /// Its place in [`BoneMask::LISTED`] (none for [`BoneMask::All`]).
     pub fn index(self) -> Option<usize> {
         BoneMask::LISTED.iter().position(|&m| m == self)

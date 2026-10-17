@@ -47,7 +47,19 @@ pub struct Rider {
     /// mirrored (`Rider+0x950`…`+0x9C0`, kept conjugated).
     pub flap_bones: [Option<usize>; 3],
     pub flap_rest: [[Quat; 3]; 2],
+    /// The in-game hands' (model part 7's) morph keys: per key, the key
+    /// whose value a mirrored clip gives it (`Part+0x40`, `mpf::Model::morph_ids`
+    /// of the part's highest level: the left hand's nine and the right's
+    /// swapped); empty without a morphing part 7.
+    pub hand_ids: Vec<i32>,
 }
+
+/// The in-game hands' morph weights as the blender left them (`Model+0x3C`
+/// from part 7's first morph): the riding's, tricks' and crashes' clips'
+/// part-7 channel blended over the anim layers ([`animate`]), which
+/// [`morph_parts`] moves the hands' vertices by.
+#[derive(Component, Default)]
+pub struct HandMorphs(pub Vec<f32>);
 
 /// A part's mesh at a level of detail (0 the highest, `…_H`; 1 `…_M`; 2
 /// `…_L`) and the rider's root: `rider_draw` (`0x122448`) draws the model
@@ -528,7 +540,26 @@ pub fn spawn_model(
     let smoothed: Option<Vec<Vec<ssx3_mods::smooth_riders::Tris>>> = crate::mods::smooth_riders::current().map(|s| {
         let tris: Vec<_> = parts.iter().flat_map(|model| &model.meshes).map(|m| {
             let (joints, weights) = skin_of(&m.influences);
-            ssx3_mods::smooth_riders::Tris { positions: m.positions.clone(), normals: m.normals.clone(), uvs: m.uvs.clone(), joints, weights, indices: m.indices.clone() }
+            // A morphing mesh's targets go through the refinement too, each
+            // key's offsets (in the bytes' units) at every vertex.
+            let morphs = if m.morphs.iter().any(|k| !k.is_empty()) {
+                m.morphs
+                    .iter()
+                    .map(|key| {
+                        let mut d = vec![[0.0f32; 3]; m.positions.len()];
+                        for t in key {
+                            if let Some(v) = d.get_mut(t.vertex as usize) {
+                                let o = t.offset.map(f32::from);
+                                *v = [v[0] + o[0], v[1] + o[1], v[2] + o[2]];
+                            }
+                        }
+                        d
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ssx3_mods::smooth_riders::Tris { positions: m.positions.clone(), normals: m.normals.clone(), uvs: m.uvs.clone(), joints, weights, indices: m.indices.clone(), morphs }
         }).collect();
         let start = std::time::Instant::now();
         let fine = ssx3_mods::smooth_riders::smooth(&tris, &s);
@@ -575,11 +606,15 @@ pub fn spawn_model(
                     (materials.add(material), failing)
                 })
                 .clone();
-            // A morphing mesh's targets (not on the `smooth-riders` mod's
-            // refined meshes, whose vertices are others): its positions kept
-            // in the main world to be moved ([`morph_parts`]).
+            // A morphing mesh's targets (on the `smooth-riders` mod's
+            // refined mesh, its refined targets): its positions kept in the
+            // main world to be moved ([`morph_parts`]).
             let smooth = smoothed.as_ref().filter(|_| level == 0).map(|f| &f[p][k]);
-            let morphs = (smooth.is_none() && m.morphs.iter().any(|k| !k.is_empty())).then(|| Morphs { base: m.positions.clone(), keys: m.morphs.clone(), weights: vec![0.0; m.morphs.len()], drawn: vec![0.0; m.morphs.len()] });
+            let morphs = match smooth {
+                Some(t) if !t.morphs.is_empty() => Some(Morphs::new(t.positions.clone(), t.morphs.iter().map(|d| d.iter().enumerate().filter(|(_, o)| **o != [0.0; 3]).map(|(v, &o)| (v as u32, o)).collect()).collect())),
+                Some(_) => None,
+                None => m.morphs.iter().any(|k| !k.is_empty()).then(|| Morphs::new(m.positions.clone(), m.morphs.iter().map(|key| key.iter().map(|t| (t.vertex, t.offset.map(f32::from))).collect()).collect())),
+            };
             let usage = if morphs.is_some() { RenderAssetUsages::default() } else { RenderAssetUsages::RENDER_WORLD };
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
             if let Some(t) = smooth {
@@ -683,7 +718,14 @@ pub fn spawn_model(
             commands.insert_race_resource(Animation { data, clip: 0, time: 0.0, paused: false });
         }
     }
-    let masks = ssx3_rider::pose::BoneMask::LISTED.map(|m| m.of(skeleton.iter().map(|b| b.name.as_str())));
+    // Each mask's bones, then whether it has part 7's morph bit (the
+    // blender's [`Pose`] slot after the bones').
+    let masks = ssx3_rider::pose::BoneMask::LISTED.map(|m| {
+        let mut bones = m.of(skeleton.iter().map(|b| b.name.as_str()));
+        bones.push(m.morphs());
+        bones
+    });
+    let hand_ids = parts.iter().find(|m| m.file_id == HANDS_PART && !m.morph_ids.is_empty()).map_or_else(Vec::new, |m| m.morph_ids.clone());
     // The shadow meshes and the bones that bound the shadow
     // (`shadow_set_bones` `0x374820`: head, hands, feet, hips).
     let shadow = crate::render::shadow::ShadowCaster {
@@ -702,7 +744,8 @@ pub fn spawn_model(
     commands.entity(root).insert((
         shadow,
         RiderMaterials(slot_materials.into_values().flat_map(|(m, f)| std::iter::once(m).chain(f)).collect()),
-        Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, masks, accessories, flap_bones, flap_rest },
+        Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, masks, accessories, flap_bones, flap_rest, hand_ids },
+        HandMorphs::default(),
         BoardPose { root: board_bind[0], child: board_bind[1] },
         Flap::default(),
     ));
@@ -738,6 +781,22 @@ struct Pose {
     hips: Vec3,
     rotations: Vec<Quat>,
     board: Option<BoardPose>,
+    /// The in-game hands' morph weights (part 7's channel; none from a clip
+    /// without it, which doesn't cover them, `anim_blend`).
+    hands: Option<Vec<f32>>,
+}
+
+/// The model part of the in-game hands, whose morph weights the riding,
+/// trick and crash clips of `basic.afl` drive (18 keys).
+pub const HANDS_PART: i16 = 7;
+
+/// Morph weights lerped toward `b` by `f`, lane by lane, as `anim_blend`
+/// lerps a part's weights (`(1 − f)·w + f·v`); none taken as the other's.
+fn lerp_hands(a: Option<&Vec<f32>>, b: Option<&Vec<f32>>, f: f32) -> Option<Vec<f32>> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.iter().zip(b).map(|(&x, &v)| (1.0 - f) * x + f * v).collect()),
+        (a, b) => b.or(a).cloned(),
+    }
 }
 
 /// Two board poses blended; one missing leaves the other's.
@@ -751,37 +810,49 @@ fn blend_board(a: Option<BoardPose>, b: Option<BoardPose>, w: f32) -> Option<Boa
 /// The blender's values (`ssx3_rider::anim::blend`), as
 /// `ssx3_rider::pose::Pose` has them: each joint's rotation, then the
 /// hips' translation (in a mask with the hips), then the board's bones (in
-/// none of the masks).
+/// none of the masks), then the hands' morph weights (in a mask with part
+/// 7's morph bit: the flag after its bones, [`Rider::masks`]). The weights
+/// are one value to the blender as a bone is: `anim_blend` (`0x30EFD8`)
+/// covers a part's morphs by the bit `model_finish` (`0x30D8F8`) gave it,
+/// so they take the factor of the group holding that bit.
 impl ssx3_rider::anim::Slots for Pose {
     fn slots(&self) -> usize {
-        self.rotations.len() + 2
+        self.rotations.len() + 3
     }
 
     fn in_mask(&self, i: usize, mask: &[bool]) -> bool {
         let n = self.rotations.len();
-        mask.get(if i == n { 0 } else { i }).copied().unwrap_or(false) && i <= n
+        match i {
+            _ if i < n => mask.get(i).copied().unwrap_or(false),
+            _ if i == n => mask.first().copied().unwrap_or(false),
+            _ if i == n + 2 => mask.get(n).copied().unwrap_or(false),
+            _ => false,
+        }
     }
 
     fn lerp_slot(&mut self, i: usize, to: &Self, f: f32) {
         let n = self.rotations.len();
-        match i.cmp(&n) {
-            std::cmp::Ordering::Less => self.rotations[i] = self.rotations[i].lerp(to.rotations.get(i).copied().unwrap_or(Quat::IDENTITY), f),
-            std::cmp::Ordering::Equal => self.hips = self.hips.lerp(to.hips, f),
-            std::cmp::Ordering::Greater => self.board = blend_board(self.board, to.board, f),
+        match i {
+            _ if i < n => self.rotations[i] = self.rotations[i].lerp(to.rotations.get(i).copied().unwrap_or(Quat::IDENTITY), f),
+            _ if i == n => self.hips = self.hips.lerp(to.hips, f),
+            _ if i == n + 1 => self.board = blend_board(self.board, to.board, f),
+            _ => self.hands = lerp_hands(self.hands.as_ref(), to.hands.as_ref(), f),
         }
     }
 
     fn copy_slot(&mut self, i: usize, from: &Self) {
         let n = self.rotations.len();
-        match i.cmp(&n) {
-            std::cmp::Ordering::Less => self.rotations[i] = from.rotations.get(i).copied().unwrap_or(Quat::IDENTITY),
-            std::cmp::Ordering::Equal => self.hips = from.hips,
-            std::cmp::Ordering::Greater => self.board = from.board.or(self.board),
+        match i {
+            _ if i < n => self.rotations[i] = from.rotations.get(i).copied().unwrap_or(Quat::IDENTITY),
+            _ if i == n => self.hips = from.hips,
+            _ if i == n + 1 => self.board = from.board.or(self.board),
+            _ => self.hands = from.hands.clone().or(self.hands.take()),
         }
     }
 
     fn writes(&self, i: usize) -> bool {
-        i <= self.rotations.len() || self.board.is_some()
+        let n = self.rotations.len();
+        i <= n || (i == n + 1 && self.board.is_some()) || (i == n + 2 && self.hands.is_some())
     }
 }
 
@@ -793,6 +864,7 @@ impl Pose {
             hips: self.hips.lerp(other.hips, w),
             rotations: self.rotations.iter().zip(&other.rotations).map(|(a, b)| a.lerp(*b, w)).collect(),
             board: blend_board(self.board, other.board, w),
+            hands: lerp_hands(self.hands.as_ref(), other.hands.as_ref(), w),
         }
     }
 }
@@ -817,7 +889,14 @@ fn clip_pose(bank: &afl::Bank, rider: &Rider, clip: usize, frame: f32, mirror: b
     // A clip without the board's part (the gate's, crash 0x169's) leaves
     // the board's bones as they were.
     let board = bank.sample_part(clip, 1, frame).filter(|v| v.len() >= 12).map(|v| BoardPose::from_values(Some(&v), &rider.board_bind, mirror.then_some(&rider.board_mirror)));
-    Some(Pose { hips: Vec3::new(v[0], v[1], v[2]) * rule(0).scale, rotations, board })
+    // The hands' morph weights (`anim_blend` `0x30EFD8`): the part's
+    // channel, a value a key; a mirrored instance's key k takes value
+    // `Part+0x40[k]` (the other hand's), an unmirrored one's as they are.
+    let hands = bank.sample_part(clip, HANDS_PART as u8, frame).map(|v| match (mirror, rider.hand_ids.is_empty()) {
+        (true, false) => rider.hand_ids.iter().map(|&k| usize::try_from(k).ok().and_then(|k| v.get(k)).copied().unwrap_or(0.0)).collect(),
+        _ => v,
+    });
+    Some(Pose { hips: Vec3::new(v[0], v[1], v[2]) * rule(0).scale, rotations, board, hands })
 }
 
 /// What `p` shows now. A lean blend samples sub-clip 0 at its time and
@@ -918,7 +997,7 @@ fn unrooted_pose(bank: &afl::Bank, rider: &Rider, p: &Playing, lean: &Lean) -> O
 }
 
 /// What [`animate`] reads and writes for each rider.
-type Animated = (Entity, &'static Rider, Option<&'static mut Clips>, Option<&'static mut BoardPose>, Option<&'static Lean>, Option<&'static mut Flap>, Option<&'static crate::ride::RacerIndex>);
+type Animated = (Entity, &'static Rider, Option<&'static mut Clips>, Option<&'static mut BoardPose>, Option<&'static Lean>, Option<&'static mut Flap>, Option<&'static crate::ride::RacerIndex>, Option<&'static mut HandMorphs>);
 
 /// Samples the current clip's skeleton channel and poses every rider: hip
 /// translation (cm) from the first three values, then a rotation per bone.
@@ -971,7 +1050,7 @@ pub fn animate(
     *elapsed += dt;
     let global = (*clip).min(count.saturating_sub(1));
     let global_frame = frame_at(&bank, global, *elapsed, true);
-    for (entity, rider, mut clips, board, lean, flap, index) in &mut riders {
+    for (entity, rider, mut clips, board, lean, flap, index, hands) in &mut riders {
         let lean = lean.copied().unwrap_or_default();
         // The viewer's own clips step here (the race's step with the race).
         if let Some(c) = clips.as_deref_mut()
@@ -1000,6 +1079,11 @@ pub fn animate(
                 if i == 0 {
                     t.translation = pose.hips;
                 }
+            }
+            // The hands' part hidden while acting ([`slot_shown`]): out of
+            // the model's mask, their weights zeroed.
+            if let Some(mut h) = hands {
+                h.0.fill(0.0);
             }
             continue;
         }
@@ -1047,7 +1131,19 @@ pub fn animate(
             Some(c) => xs.extend(layer2_instances(&bank, rider, c, &lean)),
             None => xs.extend(global_frame.and_then(|f| clip_pose(&bank, rider, global, f, lean.mirror)).map(|pose| Instance { layer: 2, weight: 1.0, pose, mask: None })),
         }
-        let pose = ssx3_rider::anim::blend(&xs).or_else(|| clips.as_deref().and_then(|c| playing_pose(&bank, rider, &c.current, &lean)));
+        // `+0xB1C`: the blend keeps to the body's and the board's bones.
+        let body_only = index.zip(in_view.as_deref()).is_some_and(|(k, v)| v.drawn(k.0).body_only);
+        let blended = ssx3_rider::anim::blend(&xs);
+        // The hands' morph weights: blended with the bones (`anim_blend`,
+        // [`Pose`]'s last slot), and zeroed when no instance of weight
+        // covers part 7's morph bit (the clip's part, its mask) or the
+        // blend keeps to the body and board (`+0x158`).
+        if let Some(mut h) = hands {
+            let n = rider.joints.len();
+            let covered = !body_only && xs.iter().any(|x| x.weight >= 0.03 && x.pose.hands.is_some() && x.mask.is_none_or(|m| m.get(n).copied().unwrap_or(false)));
+            h.0 = blended.as_ref().and_then(|p| p.hands.clone()).filter(|_| covered).unwrap_or_default();
+        }
+        let pose = blended.or_else(|| clips.as_deref().and_then(|c| playing_pose(&bank, rider, &c.current, &lean)));
         let Some(pose) = pose else { continue };
         if let Some(mut b) = board
             && let Some(p) = pose.board
@@ -1062,8 +1158,6 @@ pub fn animate(
             }
         }
         if let Some(mut f) = flap {
-            // `+0xB1C`: the blend keeps to the body's and the board's bones.
-            let body_only = index.zip(in_view.as_deref()).is_some_and(|(k, v)| v.drawn(k.0).body_only);
             flap_step(&bank, entity, rider, &mut f, lean.mirror, dt, body_only, &mut joints);
         }
     }
@@ -1127,9 +1221,18 @@ fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::Rac
 #[derive(Component)]
 pub struct Morphs {
     base: Vec<[f32; 3]>,
-    keys: Vec<Vec<mpf::Morph>>,
+    /// Per key, the vertices it moves and their offsets in the bytes'
+    /// units (`mpf::Morph`'s, or a refined mesh's between them).
+    keys: Vec<Vec<(u32, [f32; 3])>>,
     weights: Vec<f32>,
     drawn: Vec<f32>,
+}
+
+impl Morphs {
+    fn new(base: Vec<[f32; 3]>, keys: Vec<Vec<(u32, [f32; 3])>>) -> Self {
+        let n = keys.len();
+        Morphs { base, keys, weights: vec![0.0; n], drawn: vec![0.0; n] }
+    }
 }
 
 /// An acting racer's morph weights for model part `part` (`anim_blend`
@@ -1192,14 +1295,20 @@ fn acting_morphs(ride: &crate::ride::Ride, index: usize, part: u8, shown: bool, 
 /// them (`gfx_draw_character` `0x37A150`, `mpf::morph_weights_drawn`: each
 /// key's target after its chunk, pair 75 adding the offsets × the weight ×
 /// 12800 ÷ 32768 to the positions before pair 115 skins them): the weights
-/// an acting racer's clip gives ([`acting_morphs`]); a racer not acting, and
-/// the in-game hands' part 7 (`basic.afl`'s clips, not driven here:
-/// `docs/deviations.md`), at 0, the base shape.
-pub fn morph_parts(ride: Option<Res<crate::ride::Ride>>, riders: Query<&crate::ride::RacerIndex>, mut parts: Query<(&RiderLevel, &Mesh3d, &mut Morphs)>, mut meshes: ResMut<Assets<Mesh>>) {
+/// an acting racer's clip gives ([`acting_morphs`]); the in-game hands'
+/// (part 7) those the rider's own clips blend to ([`HandMorphs`], from
+/// [`animate`]); a racer not acting at 0, the base shape.
+pub fn morph_parts(ride: Option<Res<crate::ride::Ride>>, riders: Query<(Option<&crate::ride::RacerIndex>, Option<&HandMorphs>)>, mut parts: Query<(&RiderLevel, &Mesh3d, &mut Morphs)>, mut meshes: ResMut<Assets<Mesh>>) {
     for (level, mesh, mut m) in &mut parts {
         let m = &mut *m;
-        match (ride.as_deref(), riders.get(level.root), u8::try_from(level.slot)) {
-            (Some(ride), Ok(index), Ok(part)) => {
+        let (index, hands) = riders.get(level.root).unwrap_or((None, None));
+        match (hands.filter(|_| level.slot == HANDS_PART), ride.as_deref(), index, u8::try_from(level.slot)) {
+            (Some(h), ..) => {
+                for (k, w) in m.weights.iter_mut().enumerate() {
+                    *w = h.0.get(k).copied().unwrap_or(0.0);
+                }
+            }
+            (None, Some(ride), Some(index), Ok(part)) => {
                 let a = ride.cine.acting.get(index.0).and_then(Option::as_ref);
                 let shown = slot_shown(level.slot, a.is_some(), a.is_some_and(|a| a.pda));
                 acting_morphs(ride, index.0, part, shown, &mut m.weights);
@@ -1215,9 +1324,9 @@ pub fn morph_parts(ride: Option<Res<crate::ride::Ride>>, riders: Query<&crate::r
             if w == 0.0 {
                 continue;
             }
-            for t in key {
-                if let Some(p) = positions.get_mut(t.vertex as usize) {
-                    let d = mpf::morph_offset(t.offset, w);
+            for &(vertex, offset) in key {
+                if let Some(p) = positions.get_mut(vertex as usize) {
+                    let d = mpf::morph_offset_of(offset, w);
                     *p = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
                 }
             }

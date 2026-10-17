@@ -34,6 +34,12 @@ pub struct Model {
     /// The level's data block and its blend lists, for the load's fix-up
     /// ([`super::blend`]).
     pub blend: BlendData,
+    /// Per morph key, the key whose value a mirrored clip gives it (the
+    /// header's eighth offset, an i32 a key: `model_attach_lod` `0x30D5E0`
+    /// keeps it at `Part+0x40`, and `anim_blend` `0x30EFD8` reads a
+    /// mirrored instance's weights through it: key k takes the sampled
+    /// value `morph_ids[k]`). Empty without morph keys.
+    pub morph_ids: Vec<i32>,
 }
 
 /// A level's decompressed data and its blend lists (the weight records:
@@ -111,8 +117,14 @@ pub struct Morph {
 /// that (`muly.x`), and each byte by `itof15` (÷ 32768) times the product
 /// (`maddx` onto the position).
 pub fn morph_offset(offset: [i8; 3], weight: f32) -> Vec3 {
+    morph_offset_of(offset.map(f32::from), weight)
+}
+
+/// [`morph_offset`] of an offset in the bytes' units as a float (a
+/// refined mesh's, the `smooth-riders` mod's, which lie between bytes).
+pub fn morph_offset_of(offset: [f32; 3], weight: f32) -> Vec3 {
     let w = weight * 12800.0;
-    offset.map(|b| f32::from(b) / 32768.0 * w)
+    offset.map(|b| b / 32768.0 * w)
 }
 
 /// The weights `gfx_draw_character` (`0x37A150`) draws a morphing part's
@@ -144,7 +156,7 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
     for o in &mut off {
         *o = r.u32_le()? as usize;
     }
-    let [data_at, size, bones_at, _ik, groups_at, _mesh, materials_at, _morph, refs_at, weights_at] = off;
+    let [data_at, size, bones_at, _ik, groups_at, _mesh, materials_at, morph_at, refs_at, weights_at] = off;
     r.seek(header + 0x44)?;
     let mut counts = [0usize; 9];
     for c in &mut counts {
@@ -236,6 +248,12 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
         groups.push((kind, material, entries));
     }
 
+    let mut morph_ids = Vec::with_capacity(morph_keys);
+    for k in 0..morph_keys.min(64) {
+        r.seek(morph_at + 4 * k)?;
+        morph_ids.push(r.u32_le()? as i32);
+    }
+
     let mut meshes = Vec::new();
     let mut shadow = Vec::new();
     let mut entry_index = 0;
@@ -268,7 +286,7 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
         }
     }
     let blend = BlendData { data, records };
-    Ok(Model { name, file_id, materials, bones, meshes, shadow, stated_triangles: triangles, blend })
+    Ok(Model { name, file_id, materials, bones, meshes, shadow, stated_triangles: triangles, blend, morph_ids })
 }
 
 /// A weight in hundredths as the palette takes it (`gfx_blend_bone_palette`
@@ -548,5 +566,25 @@ mod tests {
         assert_eq!(morph_offset([-6, -14, -7], 1.0), [-2.34375, -5.46875, -2.734375]);
         assert_eq!(morph_weights_drawn(&[0.005]), [0.0]);
         assert_eq!(morph_weights_drawn(&[0.5, 0.005]), [0.5, 0.0]);
+        assert_eq!(model.morph_ids, [0]);
+    }
+
+    /// The in-game hands (`arielle_HandsA.mpf`, part 7): 18 morph keys at
+    /// the highest level, the left hand's nine and the right's, which a
+    /// mirrored clip swaps (`Part+0x40`); the lower levels have none.
+    #[test]
+    fn retail_hands_morph_ids() {
+        let Some(path) = crate::test_data::iso_path() else { return };
+        let mut iso = crate::iso::Iso::open(std::io::BufReader::new(std::fs::File::open(path).unwrap())).unwrap();
+        let e = iso.find("DATA/CHAR/MDLPS2.BIG").unwrap().unwrap();
+        let big = iso.read(&e).unwrap();
+        let index = crate::big::parse_index(&big).unwrap();
+        let m = index.members.iter().find(|m| m.name.eq_ignore_ascii_case("arielle_HandsA.mpf")).unwrap();
+        let raw = crate::big::unpack(big[m.offset as usize..(m.offset + m.size) as usize].to_vec()).unwrap();
+        let models = parse(&raw).unwrap();
+        assert_eq!(models[0].file_id, 7);
+        let ids: Vec<i32> = (9..18).chain(0..9).collect();
+        assert_eq!(models[0].morph_ids, ids);
+        assert!(models[1..].iter().all(|m| m.morph_ids.is_empty()));
     }
 }

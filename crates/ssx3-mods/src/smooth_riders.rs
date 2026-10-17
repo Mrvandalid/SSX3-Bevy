@@ -15,6 +15,12 @@
 //! normals differ, the split-normal hard edges, sharp folds) stays the
 //! straight line the game draws. UV seams cost nothing: a seam with the
 //! same normals on both sides has the same curve on both.
+//!
+//! A morphing mesh's targets (the hands', the PDA's) are refined with it:
+//! a PN patch is linear in its corners' positions (the normals and which
+//! edges curve held), so each key's offsets go through the same patch
+//! formulas as the positions, and the refined mesh moved by a key's
+//! refined offsets is the patch through the moved corners.
 
 use std::collections::HashMap;
 
@@ -85,6 +91,10 @@ pub struct Tris {
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
+    /// A morphing mesh's targets: per key, every vertex's offset (in
+    /// whatever unit the caller's are; zero for a vertex the key doesn't
+    /// move). Empty for a mesh without morphs.
+    pub morphs: Vec<Vec<[f32; 3]>>,
 }
 
 type V = [f32; 3];
@@ -137,6 +147,49 @@ struct Edge {
 
 /// An edge's control points: near the low end, near the high end.
 type Controls = [V; 2];
+
+/// How an edge curves: by its ends' unit normals (low, high), or straight.
+type Shape = Option<[V; 2]>;
+
+/// The control points of the edge from `p0` (the low end) to `p1` shaped
+/// by `shape`: PN's (each third of the way bent along its end's normal by
+/// the edge's projection on it) or a straight line's thirds. Linear in the
+/// ends, so it also takes a morph key's offsets.
+fn control_points(p0: V, p1: V, shape: Shape) -> Controls {
+    let straight = [mul(add(mul(p0, 2.0), p1), 1.0 / 3.0), mul(add(mul(p1, 2.0), p0), 1.0 / 3.0)];
+    match shape {
+        Some([n0, n1]) => {
+            let w01 = dot(sub(p1, p0), n0);
+            let w10 = dot(sub(p0, p1), n1);
+            [sub(straight[0], mul(n0, w01 / 3.0)), sub(straight[1], mul(n1, w10 / 3.0))]
+        }
+        None => straight,
+    }
+}
+
+/// A triangle's patch point at barycentric (u, w, x) on corners A, B, C
+/// from its control net (b210, b120, b021, b012, b102, b201) and centre
+/// b111.
+#[allow(clippy::too_many_arguments)]
+fn patch_point(pa: V, pb: V, pc: V, net: [V; 6], b111: V, u: f32, w: f32, x: f32) -> V {
+    let [b210, b120, b021, b012, b102, b201] = net;
+    add(
+        add(add(mul(pa, u * u * u), mul(pb, w * w * w)), add(mul(pc, x * x * x), mul(b111, 6.0 * u * w * x))),
+        add(
+            add(mul(b210, 3.0 * u * u * w), mul(b120, 3.0 * u * w * w)),
+            add(add(mul(b021, 3.0 * w * w * x), mul(b012, 3.0 * w * x * x)), add(mul(b102, 3.0 * x * x * u), mul(b201, 3.0 * x * u * u))),
+        ),
+    )
+}
+
+/// A control net's centre (b111): the edges' controls' mean pushed half
+/// again away from the corners'.
+fn patch_centre(pa: V, pb: V, pc: V, net: [V; 6]) -> V {
+    let [b210, b120, b021, b012, b102, b201] = net;
+    let e = mul(add(add(add(b210, b120), add(b021, b012)), add(b102, b201)), 1.0 / 6.0);
+    let v = mul(add(add(pa, pb), pc), 1.0 / 3.0);
+    add(e, mul(sub(e, v), 0.5))
+}
 
 fn ordered(a: Key, b: Key) -> (Key, Key, bool) {
     if a <= b { (a, b, false) } else { (b, a, true) }
@@ -192,34 +245,49 @@ pub fn smooth(meshes: &[Tris], s: &SmoothRiders) -> Vec<Tris> {
         }
     }
     // Each edge's control points: PN's where it is smooth, a straight
-    // line's otherwise.
-    let controls: HashMap<(Key, Key), Controls> = edges
+    // line's otherwise; and its shape, for the morph targets' offsets.
+    let edges: Edges = edges
         .into_iter()
         .map(|(k, e)| {
-            let [p0, p1] = e.p;
-            let straight = [mul(add(mul(p0, 2.0), p1), 1.0 / 3.0), mul(add(mul(p1, 2.0), p0), 1.0 / 3.0)];
             let smooth = e.faces == 2 && e.agree && e.least >= crease_cos;
-            let c = match (smooth, unit(e.n[0]), unit(e.n[1])) {
-                (true, Some(n0), Some(n1)) => {
-                    let w01 = dot(sub(p1, p0), n0);
-                    let w10 = dot(sub(p0, p1), n1);
-                    [sub(straight[0], mul(n0, w01 / 3.0)), sub(straight[1], mul(n1, w10 / 3.0))]
-                }
-                _ => straight,
+            let shape = match (smooth, unit(e.n[0]), unit(e.n[1])) {
+                (true, Some(n0), Some(n1)) => Some([n0, n1]),
+                _ => None,
             };
-            (k, c)
+            (k, (control_points(e.p[0], e.p[1], shape), shape))
         })
         .collect();
     let n = s.segments();
-    meshes.iter().map(|m| refine(m, &controls, n)).collect()
+    meshes.iter().map(|m| refine(m, &edges, n)).collect()
 }
 
+/// The edges by their ends' keys: their control points and shapes.
+type Edges = HashMap<(Key, Key), (Controls, Shape)>;
+
 /// The control points of edge `i` → `j` of `m`, nearest `i` first.
-fn controls_of(m: &Tris, controls: &HashMap<(Key, Key), Controls>, i: usize, j: usize) -> Controls {
+fn controls_of(m: &Tris, edges: &Edges, i: usize, j: usize) -> Controls {
     let (lo, hi, flip) = ordered(key(m.positions[i]), key(m.positions[j]));
     let (pi, pj) = (m.positions[i], m.positions[j]);
-    let c = controls.get(&(lo, hi)).copied().unwrap_or([mul(add(mul(pi, 2.0), pj), 1.0 / 3.0), mul(add(mul(pj, 2.0), pi), 1.0 / 3.0)]);
+    let c = edges.get(&(lo, hi)).map(|e| e.0).unwrap_or([mul(add(mul(pi, 2.0), pj), 1.0 / 3.0), mul(add(mul(pj, 2.0), pi), 1.0 / 3.0)]);
     if flip { [c[1], c[0]] } else { c }
+}
+
+/// The same for a morph key's offsets `d`: the edge's shape applied to
+/// the offsets at its ends, nearest `i` first.
+fn offset_controls_of(m: &Tris, edges: &Edges, d: &[V], i: usize, j: usize) -> Controls {
+    let (lo, hi, flip) = ordered(key(m.positions[i]), key(m.positions[j]));
+    let shape = edges.get(&(lo, hi)).and_then(|e| e.1);
+    let (d_lo, d_hi) = if flip { (d[j], d[i]) } else { (d[i], d[j]) };
+    let c = control_points(d_lo, d_hi, shape);
+    if flip { [c[1], c[0]] } else { c }
+}
+
+/// A triangle's control net (b210, b120, b021, b012, b102, b201).
+fn net_of(controls: impl Fn(usize, usize) -> Controls, ia: usize, ib: usize, ic: usize) -> [V; 6] {
+    let [b210, b120] = controls(ia, ib);
+    let [b021, b012] = controls(ib, ic);
+    let [b102, b201] = controls(ic, ia);
+    [b210, b120, b021, b012, b102, b201]
 }
 
 /// The vertices' attributes blended by `w` (weights summing to 1).
@@ -275,7 +343,7 @@ fn blend(m: &Tris, out: &mut Tris, corners: &[(usize, f32)]) {
     }
 }
 
-fn refine(m: &Tris, controls: &HashMap<(Key, Key), Controls>, n: u32) -> Tris {
+fn refine(m: &Tris, controls: &Edges, n: u32) -> Tris {
     let mut out = Tris {
         positions: m.positions.clone(),
         normals: m.normals.clone(),
@@ -283,6 +351,7 @@ fn refine(m: &Tris, controls: &HashMap<(Key, Key), Controls>, n: u32) -> Tris {
         joints: m.joints.clone(),
         weights: m.weights.clone(),
         indices: Vec::with_capacity(m.indices.len() * (n * n) as usize),
+        morphs: m.morphs.clone(),
     };
     let nf = n as f32;
     // The new vertices on each edge (by its mesh vertices, lower first),
@@ -298,9 +367,15 @@ fn refine(m: &Tris, controls: &HashMap<(Key, Key), Controls>, n: u32) -> Tris {
             let (_, _, flip) = ordered(key(m.positions[l]), key(m.positions[h]));
             let (p0, p1) = if flip { (m.positions[h], m.positions[l]) } else { (m.positions[l], m.positions[h]) };
             let [c0, c1] = controls_of(m, controls, if flip { h } else { l }, if flip { l } else { h });
+            // Each morph key's offsets along the same curve.
+            let (from, to) = if flip { (h, l) } else { (l, h) };
+            let keys: Vec<(V, Controls, V)> = m.morphs.iter().map(|d| (d[from], offset_controls_of(m, controls, d, from, to), d[to])).collect();
             for k in 1..n {
                 let j = if flip { n - k } else { k };
                 out.positions.push(bezier(p0, c0, c1, p1, j as f32 / nf));
+                for (key, &(d0, [e0, e1], d1)) in out.morphs.iter_mut().zip(&keys) {
+                    key.push(bezier(d0, e0, e1, d1, j as f32 / nf));
+                }
                 let t = k as f32 / nf;
                 blend(m, out, &[(l, 1.0 - t), (h, t)]);
             }
@@ -312,12 +387,17 @@ fn refine(m: &Tris, controls: &HashMap<(Key, Key), Controls>, n: u32) -> Tris {
         let (ia, ib, ic) = (a as usize, b as usize, c as usize);
         let (pa, pb, pc) = (m.positions[ia], m.positions[ib], m.positions[ic]);
         // The triangle's control net (b300 = A, b030 = B, b003 = C).
-        let [b210, b120] = controls_of(m, controls, ia, ib);
-        let [b021, b012] = controls_of(m, controls, ib, ic);
-        let [b102, b201] = controls_of(m, controls, ic, ia);
-        let e = mul(add(add(add(b210, b120), add(b021, b012)), add(b102, b201)), 1.0 / 6.0);
-        let v = mul(add(add(pa, pb), pc), 1.0 / 3.0);
-        let b111 = add(e, mul(sub(e, v), 0.5));
+        let net = net_of(|i, j| controls_of(m, controls, i, j), ia, ib, ic);
+        let b111 = patch_centre(pa, pb, pc, net);
+        // Each morph key's: its offsets at the corners, its net and centre.
+        let keys: Vec<([V; 3], [V; 6], V)> = m
+            .morphs
+            .iter()
+            .map(|d| {
+                let net = net_of(|i, j| offset_controls_of(m, controls, d, i, j), ia, ib, ic);
+                ([d[ia], d[ib], d[ic]], net, patch_centre(d[ia], d[ib], d[ic], net))
+            })
+            .collect();
         let ab = edge_vertices(&mut out, a, b);
         let bc = edge_vertices(&mut out, b, c);
         let ca = edge_vertices(&mut out, c, a);
@@ -337,14 +417,10 @@ fn refine(m: &Tris, controls: &HashMap<(Key, Key), Controls>, n: u32) -> Tris {
                 (_, 0, _) => along(ca, c, a, i),
                 _ => *interior.entry((i, j)).or_insert_with(|| {
                     let (u, w, x) = (i as f32 / nf, j as f32 / nf, k as f32 / nf);
-                    let p = add(
-                        add(add(mul(pa, u * u * u), mul(pb, w * w * w)), add(mul(pc, x * x * x), mul(b111, 6.0 * u * w * x))),
-                        add(
-                            add(mul(b210, 3.0 * u * u * w), mul(b120, 3.0 * u * w * w)),
-                            add(add(mul(b021, 3.0 * w * w * x), mul(b012, 3.0 * w * x * x)), add(mul(b102, 3.0 * x * x * u), mul(b201, 3.0 * x * u * u))),
-                        ),
-                    );
-                    out.positions.push(p);
+                    out.positions.push(patch_point(pa, pb, pc, net, b111, u, w, x));
+                    for (key, &([da, db, dc], net, centre)) in out.morphs.iter_mut().zip(&keys) {
+                        key.push(patch_point(da, db, dc, net, centre, u, w, x));
+                    }
                     blend(m, out, &[(ia, u), (ib, w), (ic, x)]);
                     out.positions.len() as u32 - 1
                 }),
@@ -386,6 +462,7 @@ mod tests {
             joints: (0..6).map(|i| [i as u16, 0, 0, 0]).collect(),
             weights: vec![[1.0, 0.0, 0.0, 0.0]; 6],
             indices: faces.iter().flatten().copied().collect(),
+            morphs: Vec::new(),
         }
     }
 
@@ -404,6 +481,30 @@ mod tests {
             assert!(out.positions[6..].iter().all(|&p| len(p) > 0.6));
             // The weights sum as the corners' did.
             assert!(out.weights.iter().all(|w| (w.iter().sum::<f32>() - 1.0).abs() < 1e-5));
+        }
+    }
+
+    #[test]
+    fn a_morph_target_refines_as_the_moved_corners_would() {
+        // The top corner pulled up and out: the refined mesh plus the
+        // refined offsets is the refinement of the moved mesh (the normals
+        // and every edge's shape held), and the bottom half's offsets
+        // stay 0.
+        for level in [1, 2] {
+            let s = SmoothRiders { crease: 180.0, ..settings(level) };
+            let mut o = octahedron();
+            let mut d = vec![[0.0; 3]; 6];
+            d[4] = [0.1, 0.05, 0.3];
+            o.morphs = vec![d.clone()];
+            let out = &smooth(std::slice::from_ref(&o), &s)[0];
+            let mut moved = octahedron();
+            moved.positions[4] = add(moved.positions[4], d[4]);
+            let want = &smooth(std::slice::from_ref(&moved), &s)[0];
+            assert_eq!(out.morphs[0].len(), out.positions.len());
+            for ((p, o), w) in out.positions.iter().zip(&out.morphs[0]).zip(&want.positions) {
+                assert!(len(sub(add(*p, *o), *w)) < 1e-5, "{p:?} + {o:?} vs {w:?}");
+            }
+            assert!(out.positions.iter().zip(&out.morphs[0]).filter(|(p, _)| p[2] < -1e-6).all(|(_, o)| *o == [0.0; 3]));
         }
     }
 
