@@ -1430,6 +1430,10 @@ pub struct Nis {
     cue_ends: Vec<u32>,
     /// The cue list's four voices (`+0xBC`, 12 bytes each).
     cue_voices: [CueVoice; 4],
+    /// Whether each still plays (`0x2AD278`), from the sound's length and
+    /// the ticks since it started ([`crate::sound_clock`]): the voices as
+    /// the simulation knows them, the same on every machine.
+    pub cue_clock: crate::sound_clock::SoundClock,
     /// Audio command 0x10's mark (`+0xF4`): the cinematic moves on once
     /// speech channel 0 is free ([`Nis::cues_tick`]).
     cue_wait: bool,
@@ -2830,28 +2834,38 @@ impl Nis {
         self.cue_ends.clear();
         self.cue_wait = false;
         self.cue_voices = Default::default();
+        self.cue_clock.forget_all();
         self.cue_script = self.players[ch].seq.as_ref().map(|s| s.id);
+    }
+
+    /// A cue voice's sound started ([`Output::CueSound`] played): its
+    /// length, for [`Nis::cues_tick`]'s question whether it still plays
+    /// (none: the sound isn't there, as a voice not found). Counted in a
+    /// tick stepped again too, where nothing is heard.
+    pub fn cue_started(&mut self, voice: usize, length: &crate::sound_clock::Length) {
+        self.cue_clock.start(voice, length);
     }
 
     /// `cues_tick` (`0x280368`, from `scriptengine_tick` after the
     /// sequences, the video player and the camera blocks): each voice asked
-    /// to stop is stopped and forgotten, one no longer `playing` forgotten;
-    /// then, with audio command 0x10's mark, the mark cleared and, when
-    /// speech channel 0 is free (`speech_channel_free`), the cinematic
-    /// playing skipped ahead to its next entry with its end transition
-    /// (`nis_skip_ahead(engine, +0x550, 1, 1)`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn cues_tick(&mut self, playing: &dyn Fn(usize) -> bool, speech_free: bool, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
+    /// to stop is stopped and forgotten, one no longer playing (`0x2AD278`,
+    /// [`Nis::cue_clock`]) forgotten; then, with audio command 0x10's mark,
+    /// the mark cleared and, when speech channel 0 is free
+    /// (`speech_channel_free`), the cinematic playing skipped ahead to its
+    /// next entry with its end transition (`nis_skip_ahead(engine, +0x550,
+    /// 1, 1)`).
+    pub fn cues_tick(&mut self, speech_free: bool, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) {
         for (k, v) in self.cue_voices.iter_mut().enumerate() {
             if !v.held {
                 continue;
             }
             if v.stop {
                 self.out.push(Output::CueStop(k));
-            } else if playing(k) {
+            } else if self.cue_clock.playing(k) {
                 continue;
             }
             *v = CueVoice::default();
+            self.cue_clock.forget(k);
         }
         if std::mem::take(&mut self.cue_wait)
             && speech_free
@@ -2874,6 +2888,7 @@ impl Nis {
             }
             *v = CueVoice::default();
         }
+        self.cue_clock.forget_all();
         self.cue_wait = false;
         self.cue_script = None;
         self.snow_off = false;
@@ -3546,24 +3561,112 @@ mod tests {
         let sounds = |out: &[Output]| out.iter().filter(|o| matches!(o, Output::CueSound { .. } | Output::CueStop(_))).cloned().collect::<Vec<_>>();
         // Frame 0: both begin, the negative byte held to 0.
         assert_eq!(sounds(&nis.out), [Output::CueSound { voice: 1, script, slot: 0, volume: 127 }, Output::CueSound { voice: 2, script, slot: 5, volume: 0 }]);
-        nis.out.clear();
-        let all = |_: usize| true;
-        let mut tick = |nis: &mut Nis, playing: &dyn Fn(usize) -> bool, free: bool| {
+        // Every sound looped: each plays until stopped.
+        let looped = crate::sound_clock::Length(vec![crate::sound_clock::RegionLength { samples: None, env_ticks: None }]);
+        let started = |nis: &mut Nis, out: &[Output]| {
+            for o in out {
+                if let Output::CueSound { voice, .. } = o {
+                    nis.cue_started(*voice, &looped);
+                }
+            }
+        };
+        let out = std::mem::take(&mut nis.out);
+        started(&mut nis, &out);
+        let mut tick = |nis: &mut Nis, free: bool| {
             step(nis, &lib, &roles, &mut clock, false, &Flat);
-            nis.cues_tick(playing, free, &lib, &roles, &mut clock, &Flat);
+            let out = sounds(&nis.out);
+            started(nis, &out);
+            nis.cues_tick(free, &lib, &roles, &mut clock, &Flat);
             sounds(&std::mem::take(&mut nis.out))
         };
         // Frames 1, 2: slot 2's key goes at 2, its voice asked to stop and
         // stopped in the same tick.
-        assert_eq!(tick(&mut nis, &all, false), []);
-        assert_eq!(tick(&mut nis, &all, false), [Output::CueStop(2)]);
+        assert_eq!(tick(&mut nis, false), []);
+        assert_eq!(tick(&mut nis, false), [Output::CueStop(2)]);
         // Frame 3: slot 1's first goes as its second begins: stopped, then
         // the new one.
-        let out = tick(&mut nis, &all, false);
+        let out = tick(&mut nis, false);
         assert_eq!(out, [Output::CueStop(1), Output::CueSound { voice: 1, script, slot: 2, volume: 0x40 }]);
         // A voice that ended by itself is forgotten without a stop.
-        assert_eq!(tick(&mut nis, &|_| false, false), []);
+        nis.cue_started(1, &crate::sound_clock::Length::default());
+        assert_eq!(tick(&mut nis, false), []);
         assert_eq!(nis.situation(0, 0), 4);
+    }
+
+    /// A cue voice's end comes from its sound's length on the race's
+    /// ticks: a key begun again with the same sound is passed over while
+    /// the voice plays and started once it has ended, on the same tick
+    /// whatever the audio heard (none at all here), and a tick stepped
+    /// again from a snapshot (a rollback) counts the starts it makes.
+    #[test]
+    fn a_cue_voices_end_follows_its_length_and_survives_a_rollback() {
+        use crate::sound_clock::{Length, RegionLength};
+        use ssx3_formats::nis::ClipKey;
+        // Slot 1 plays bank slot 4 from frame 0 to 3 and again from 3 (the
+        // same sound) to 40.
+        let sound = |start, end| ClipKey { slot: 1, start, end, value: 4, time: 0, rate: 1.0, word: 0, extra: vec![0x7F, 0, 0, 0] };
+        let none = || Track::Events(Vec::new());
+        let cues = Object { kind: 7, length: 60, ext: Vec::new(), tracks: vec![none(), none(), none(), Track::Clips(vec![sound(0, 3), sound(3, 40)]), Track::Intervals(Vec::new())] };
+        let mut lib = library();
+        let mut with_cues = (*lib.scripts[0].clone().expect("script")).clone();
+        with_cues.objects.push(cues);
+        lib.scripts[0] = Some(Arc::new(with_cues));
+        lib.scripts[1] = lib.scripts[0].clone();
+        let roles = [0u32; 21];
+        // Each tick as the game steps it: the clock, the step, the starts
+        // of the sounds it asked for, the cue list's tick.
+        let tick = |nis: &mut Nis, clock: &mut Rand, length: &Length| {
+            nis.cue_clock.tick(false);
+            step(nis, &lib, &roles, clock, false, &Flat);
+            let out = std::mem::take(&mut nis.out);
+            for o in &out {
+                if let Output::CueSound { voice, .. } = o {
+                    nis.cue_started(*voice, length);
+                }
+            }
+            nis.cues_tick(true, &lib, &roles, clock, &Flat);
+            out.into_iter().chain(std::mem::take(&mut nis.out)).filter(|o| matches!(o, Output::CueSound { .. } | Output::CueStop(_))).collect::<Vec<_>>()
+        };
+        let run = |samples: u64, rollback: bool| {
+            let length = Length(vec![RegionLength { samples: Some(samples), env_ticks: None }]);
+            let mut clock = Rand::seeded(1);
+            let mut nis = Nis::default();
+            nis.queue_intro(0, 1, &lib, &roles, &mut clock);
+            nis.prepare(0, &lib, &roles, &mut clock);
+            nis.start(0, true, true, &lib, &mut clock, &Flat);
+            for o in std::mem::take(&mut nis.out) {
+                if let Output::CueSound { voice, .. } = o {
+                    nis.cue_started(voice, &length);
+                }
+            }
+            let mut seen = Vec::new();
+            let mut t = 0;
+            while t < 8 {
+                if rollback && t == 2 {
+                    // Ticks 2–4 predicted, then put back and stepped again.
+                    let (saved, saved_clock) = (nis.clone(), clock);
+                    for _ in 0..3 {
+                        tick(&mut nis, &mut clock, &length);
+                    }
+                    (nis, clock) = (saved, saved_clock);
+                }
+                seen.push(tick(&mut nis, &mut clock, &length));
+                t += 1;
+            }
+            seen
+        };
+        // A short sound (one tick's samples) has ended by frame 3: the key
+        // begun again starts it again; a long one is still playing: passed
+        // over.
+        let short = run(800, false);
+        let long = run(48_000, false);
+        let starts = |seen: &[Vec<Output>]| seen.iter().position(|o| o.iter().any(|x| matches!(x, Output::CueSound { .. })));
+        assert_eq!(starts(&short), Some(2), "{short:?}");
+        assert!(matches!(short[2][..], [Output::CueSound { voice: 1, slot: 4, .. }]), "{short:?}");
+        assert_eq!(starts(&long), None, "{long:?}");
+        // A rollback changes nothing.
+        assert_eq!(run(800, true), short);
+        assert_eq!(run(48_000, true), long);
     }
 
     #[test]
@@ -3618,11 +3721,11 @@ mod tests {
             nis.start(0, true, true, &lib, &mut clock, &Flat);
             for _ in 0..2 {
                 step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
-                nis.cues_tick(&|_| true, free, &lib, &roles, &mut clock, &Flat);
+                nis.cues_tick(free, &lib, &roles, &mut clock, &Flat);
             }
             // The mark is checked once, in the tick that set it.
             step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
-            nis.cues_tick(&|_| true, true, &lib, &roles, &mut clock, &Flat);
+            nis.cues_tick(true, &lib, &roles, &mut clock, &Flat);
             assert_eq!(nis.situation(0, 0), situation, "free {free}");
         }
     }

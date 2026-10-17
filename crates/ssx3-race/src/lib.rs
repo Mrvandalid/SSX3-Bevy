@@ -22,4 +22,5 @@ pub mod save_state;
 pub mod scripted;
 pub mod sim;
 pub mod sound;
+pub mod sound_clock;
 pub mod track;

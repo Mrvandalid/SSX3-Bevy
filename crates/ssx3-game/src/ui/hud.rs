@@ -1424,11 +1424,16 @@ pub fn engine(
     mut music: Option<ResMut<crate::audio::race_music::RaceMusic>>,
     mut speech: Option<ResMut<crate::audio::speech::RaceSpeech>>,
     replay: Option<Res<crate::game_replay::GameReplay>>,
+    frame: Res<crate::audio::AudioFrame>,
+    mut check: Local<crate::audio::ClockCheck>,
 ) {
     let replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
     let pressed = [false, std::mem::take(&mut hud.nis_skip)];
+    // The sounds' clock: the cue voices' tick, held while every voice is
+    // (`voices_pause_all`).
+    ride.cine.nis.cue_clock.tick(frame.voices_held());
     // The script engine's tick (`scriptengine_tick`, after the state step
     // in `gamemodule_tick`), unless the game-state word holds it (flag 8:
     // any kind pushed, the screen before the race and the pause among
@@ -1495,10 +1500,18 @@ pub fn engine(
                 let rows = r.cine.rows.clone();
                 let transp = r.cine.transp.clone();
                 let places = ssx3_race::nis::WorldPlaces { marks: &marks, rows: &rows, world: &r.world, starts: &starts, now: &now, transp: &transp, cast: r.cine.nis.cast };
-                let voices = &r.cine.cue_voices;
-                let playing = |k: usize| voices.get(k).and_then(Option::as_ref).is_some_and(crate::audio::Voice::playing);
-                let free = speech.as_deref().is_none_or(crate::audio::speech::RaceSpeech::channel_idle);
-                r.cine.nis.cues_tick(&playing, free, &r.cine.lib, &r.cine.roles, &mut clock.0, &places);
+                // Whether a cue voice plays, from the sounds' clock
+                // (`Nis::cue_clock`); whether speech channel 0 is free,
+                // from the speech's model of it, but in a race of the
+                // `online` mod, where each machine's speech is its own
+                // player's: free (no cinematic on the disc asks).
+                if crate::audio::clock_check_on() {
+                    for (k, v) in r.cine.cue_voices.iter().enumerate() {
+                        check.note(&format!("cue voice {k}"), r.race.tick, r.cine.nis.cue_clock.playing(k), v.as_ref().is_some_and(crate::audio::Voice::playing));
+                    }
+                }
+                let free = r.online || speech.as_deref().is_none_or(crate::audio::speech::RaceSpeech::channel_idle);
+                r.cine.nis.cues_tick(free, &r.cine.lib, &r.cine.roles, &mut clock.0, &places);
             }
             for o in std::mem::take(&mut r.cine.nis.out) {
                 match o {
@@ -1538,10 +1551,15 @@ pub fn engine(
                     // A cue list's sound on its script's bank (`cues_keys`:
                     // the mix's category 4, no place).
                     ssx3_race::nis::Output::CueSound { voice, script, slot, volume } => {
-                        let started = r.cine.sound_banks.get(&script).and_then(|&bank| audio.play_unplaced(bank, slot as usize, &mixer, ssx3_audio::mix::cat::CHARACTER, -1, volume, 1.0));
+                        let bank = r.cine.sound_banks.get(&script).copied();
+                        let started = bank.and_then(|bank| audio.play_unplaced(bank, slot as usize, &mixer, ssx3_audio::mix::cat::CHARACTER, -1, volume, 1.0));
                         if let Some(v) = r.cine.cue_voices.get_mut(voice) {
                             *v = started;
                         }
+                        // Its length on the sounds' clock, stepped again
+                        // or not, heard or not.
+                        let length = bank.map(|bank| audio.length(bank, slot as usize)).unwrap_or_default();
+                        r.cine.nis.cue_started(voice, &length);
                     }
                     // A cast rider's sounds (`rider_anim_sounds`), for the
                 // racer the object drives.

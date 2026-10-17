@@ -50,6 +50,9 @@ struct Queued {
     /// Its voice record (kind 3, `speech_play_stream` → `voice_start`),
     /// held while its request is queued or playing.
     _record: Option<Voice>,
+    /// Which push it was (the race's channel: the heard deck's and the
+    /// model's copies alike, [`Channel`]).
+    id: u64,
 }
 
 impl Queued {
@@ -285,6 +288,76 @@ impl Deck {
     }
 }
 
+impl Deck {
+    /// The segment of push `id` at pitch `pitch` (the 3D update's).
+    fn pitch(&mut self, id: u64, pitch: f32) {
+        if let Some(q) = self.queue.iter_mut().find(|q| q.id == id) {
+            q.pitch = pitch;
+        }
+    }
+
+    /// A service pass's block of the EE's mix with nothing heard: the
+    /// stream's bookkeeping alone (the model's, [`model_tick`]).
+    fn pass(&mut self) {
+        for i in 0..crate::audio::library::BLOCK {
+            self.mix36(i == 0, None);
+        }
+    }
+}
+
+/// Channel 0 in the race's speech tick: the deck heard and the model
+/// ([`RaceSpeech`]'s), pushed and stopped together; the speech's questions
+/// answered from the model.
+struct Channel<'a> {
+    heard: std::sync::MutexGuard<'a, Deck>,
+    model: &'a mut Deck,
+    pushes: &'a mut u64,
+}
+
+impl Channel<'_> {
+    fn state(&self) -> StreamState {
+        self.model.state()
+    }
+
+    fn stop(&mut self) {
+        self.heard.stop();
+        self.model.stop();
+    }
+
+    /// A segment queued: on the deck heard, and its length on the model.
+    fn push(&mut self, mut q: Queued) {
+        *self.pushes += 1;
+        q.id = *self.pushes;
+        self.model.queue.push_back(Queued { pcm: None, frames: q.frames, rate: q.rate, left: 0.0, right: 0.0, pitch: q.pitch, speaker: q.speaker, azimuth: None, _record: None, id: q.id });
+        self.heard.queue.push_back(q);
+    }
+}
+
+/// Each race tick, before the race's systems (as the library's service
+/// runs without an output, `crate::audio::frame_tick`): the model's
+/// stream through the passes that fall in the tick's 800 output frames.
+fn model_tick(rs: Option<ResMut<RaceSpeech>>, mut check: Local<crate::audio::ClockCheck>) {
+    let Some(mut rs) = rs else { return };
+    let rs = &mut *rs;
+    model_advance(&mut rs.model, &mut rs.model_frames);
+    if crate::audio::clock_check_on() {
+        let (model, heard) = (rs.model.state().idle(), rs.heard_idle());
+        check.note("speech channel 0 idle", (rs.model_frames / 800) as i64, model, heard);
+    }
+}
+
+/// A tick's 800 output frames on the model, `frames` counting them: a
+/// pass's block at each pass (`crate::audio::passes_in`).
+fn model_advance(model: &mut Deck, frames: &mut u64) {
+    let from = *frames;
+    *frames += u64::from(crate::audio::OUT_RATE / ssx3_audio::frame::TICKS_HZ);
+    for f in from + 1..=*frames {
+        if crate::audio::passes_in(f).0 {
+            model.pass();
+        }
+    }
+}
+
 /// A segment's 3D state, beside the deck's copy (same order).
 struct Heard {
     seg: Segment,
@@ -321,6 +394,16 @@ struct DjKept(speech::DjResult);
 pub struct RaceSpeech {
     speech: Option<Speech>,
     deck: Arc<Mutex<Deck>>,
+    /// Channel 0 as the race's ticks play it (`crate::audio::speech`'s
+    /// [`model_tick`]): the same segments, stops and pitches as the deck
+    /// heard, its passes counted off the ticks. Every question the game
+    /// asks of the stream is answered from it, so what the speech decides
+    /// and what the cinematics read don't hang on the output's timing
+    /// (`docs/code/sound.md`, *The sounds' clock*).
+    model: Deck,
+    /// The output frames the model has run (800 a tick), and the pushes.
+    model_frames: u64,
+    pushes: u64,
     heard: VecDeque<Heard>,
     audible: bool,
     /// The library's clock (the 60 Hz timer's count) and the last audio
@@ -361,15 +444,20 @@ impl RaceSpeech {
     }
 
     /// `speech_channel_free(0)` (`0x2B0B50`): channel 0's stream idle, as
-    /// the deck plays it.
+    /// the race's ticks play it (the model).
     pub fn channel_idle(&self) -> bool {
+        self.model.state().idle()
+    }
+
+    /// The same, as the deck heard plays it (`SSX3_SOUND_CLOCK`'s check).
+    pub fn heard_idle(&self) -> bool {
         self.deck.lock().is_ok_and(|d| d.state().idle())
     }
 
     /// Channel 0's segment is the DJ's (`speech_is_riders(10)` `0x2A0DE8`:
-    /// its voice's `+0x80`), as the deck plays it.
+    /// its voice's `+0x80`), as the race's ticks play it.
     pub fn dj_speaking(&self) -> bool {
-        self.deck.lock().is_ok_and(|d| Speech::is_speaking(&d.state(), speech::speaker::DJ))
+        Speech::is_speaking(&self.model.state(), speech::speaker::DJ)
     }
 
     /// The DJ's first-banter mark (`+0x5790`), which a music zone's DJ
@@ -400,7 +488,7 @@ impl RaceSpeech {
             race_like: matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5),
             game_mode_4: setup.game_mode == 4,
         };
-        let stream = self.deck.lock().map(|d| d.state()).unwrap_or_default();
+        let stream = self.model.state();
         sp.pa_rider_line(who, true, setup.event_type, &stream, self.ticks as u32) != speech::PaTook::Refused
     }
 }
@@ -416,6 +504,7 @@ impl Plugin for SpeechPlugin {
             .add_systems(Update, (fe_load.after(crate::ui::frontend::FrontendTick), fe_tick.after(crate::ui::frontend::FrontendTick)).chain().run_if(in_state(crate::mode::AppState::FrontEnd)))
             // After the race's results (`crate::ui::hud::race_posts`): `audio_rider_finish`
             // runs after `rider_result_submit` in `rider_finish`.
+            .add_systems(FixedUpdate, model_tick.after(crate::audio::frame_tick).before(crate::ride::RaceTick))
             .add_systems(FixedUpdate, (load_grunts, tick, keep_dj).chain().after(crate::audio::ride_sound::tick).after(crate::audio::race_music::tick).after(crate::audio::race_music::flow_tick).after(crate::audio::world_sound::tick).after(crate::ui::hud::race_posts));
     }
 }
@@ -445,6 +534,9 @@ fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::libr
     commands.insert_race_resource(RaceSpeech {
         speech,
         deck,
+        model: Deck::default(),
+        model_frames: 0,
+        pushes: 0,
         heard: VecDeque::new(),
         audible,
         ticks: 1000,
@@ -530,7 +622,7 @@ fn fe_tick(fe: Option<ResMut<crate::ui::frontend::Fe>>, fs: Option<ResMut<FrontE
         let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
         let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
         let g = mixer.gain_for(seg.category, seg.speaker);
-        deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker, azimuth: None, _record: Some(record) });
+        deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker, azimuth: None, _record: Some(record), id: 0 });
     }
     if audio::log_on() {
         for l in sp.log.drain(..) {
@@ -606,8 +698,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     let racers = &ride.race.racers;
     let Some(you) = ride.yours() else { return };
     let setup = ride.audio_setup();
-    let deck = rs.deck.clone();
-    let mut deck = deck.lock().expect("speech deck");
+    let heard_deck = rs.deck.clone();
+    let mut deck = Channel { heard: heard_deck.lock().expect("speech deck"), model: &mut rs.model, pushes: &mut rs.pushes };
     if ride.is_added() {
         // A new race (`audio_race_leave` stopped the speech and cleared the
         // DJ's flags, `dj_flags_clear`; `audio_race_enter` took the
@@ -657,7 +749,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // 0 through `0x2A9C60` → the library's stream pitch `0x3B7B08`, which
     // holds it as `music_pause` holds the song's; level 0).
     if frame.change() == Some(audio::PauseChange::Pause) {
-        for q in deck.queue.iter_mut() {
+        for q in deck.heard.queue.iter_mut().chain(deck.model.queue.iter_mut()) {
             (q.pitch, q.left, q.right) = (0.0, 0.0, 0.0);
         }
     }
@@ -1074,12 +1166,12 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             let Some(record) = audio.claim_record() else { continue };
             let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
             let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
-            deck.queue.push_back(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker, azimuth: None, _record: Some(record) });
+            deck.push(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker, azimuth: None, _record: Some(record), id: 0 });
             rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, azimuth: 0, sent_azimuth: None, view: None, begun: false });
         }
         // A segment coming up takes its category's scalar
         // (`speech_mix_scalar`): a DJ's ducks the rest (`mix_duck`).
-        while rs.heard.len() > deck.queue.len() {
+        while rs.heard.len() > deck.heard.queue.len() {
             rs.heard.pop_front();
         }
         if let Some(h) = rs.heard.front_mut()
@@ -1122,11 +1214,11 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // the speaker's character slot), its sides by the library's speaker
     // tables.
     if let Some(dt) = frame_dt.filter(|_| frame.voices()) {
-        while rs.heard.len() > deck.queue.len() {
+        while rs.heard.len() > deck.heard.queue.len() {
             rs.heard.pop_front();
         }
         let speakers = ssx3_audio::snd::Speakers::stereo();
-        for (h, q) in rs.heard.iter_mut().zip(deck.queue.iter_mut()) {
+        for (h, q) in rs.heard.iter_mut().zip(deck.heard.queue.iter_mut()) {
             let gain = mixer.gain_for(h.seg.category, h.seg.speaker);
             let v = match h.seg.rider.and_then(|k| racers.get(k)) {
                 Some(r) => {
@@ -1140,6 +1232,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                         (h.sent_azimuth, h.azimuth) = (Some(az), az as u16);
                     }
                     q.pitch = heard.pitch.clamp(0, 0x3FFF) as f32 / 4096.0;
+                    deck.model.pitch(q.id, q.pitch);
                     heard.volume as f32 / 127.0 * gain
                 }
                 None => gain,
@@ -1161,7 +1254,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // 0x1000, its level left for the next 3D update; the distances
     // forgotten (`0x2AD538`).
     if frame.change() == Some(audio::PauseChange::Resume) {
-        for q in deck.queue.iter_mut() {
+        for q in deck.heard.queue.iter_mut().chain(deck.model.queue.iter_mut()) {
             q.pitch = 1.0;
         }
         for h in rs.heard.iter_mut() {
@@ -1193,7 +1286,7 @@ mod tests {
     use super::*;
 
     fn seg(frames: usize, rate: u32) -> Queued {
-        Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0, azimuth: None, _record: None }
+        Queued { pcm: None, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: 0, azimuth: None, _record: None, id: 0 }
     }
 
     /// One service pass's block of the EE mix from the deck.
@@ -1228,6 +1321,63 @@ mod tests {
         // samples (a step of 0.5) mixed, waiting for their post.
         block(&mut d);
         assert_eq!((d.queue.len(), d.cur, d.pos), (1, 1, 0.0));
+    }
+
+    /// Channel 0's answers follow the ticks, not the output: two machines
+    /// pushing the same lines on the same ticks, one heard through an
+    /// output that runs its passes 30% fast and the other with none, ask
+    /// the same of their models on every tick; and the model is the deck
+    /// as the library runs it without an output (its passes counted off
+    /// the ticks).
+    #[test]
+    fn channel_0s_answers_follow_the_ticks_not_the_output() {
+        let run = |output: Option<f64>| {
+            let heard = Mutex::new(Deck::default());
+            let (mut model, mut pushes, mut frames, mut out) = (Deck::default(), 0, 0, 0.0);
+            let mut seen = Vec::new();
+            for t in 0..900 {
+                model_advance(&mut model, &mut frames);
+                match output {
+                    // The output's own passes, whenever its buffer asks.
+                    Some(rate) => {
+                        let before = out;
+                        out += 800.0 * rate;
+                        for _ in 0..((out / 512.0) as u64 - (before / 512.0) as u64) {
+                            block(&mut heard.lock().expect("deck"));
+                        }
+                    }
+                    // None: as the library without one, off the ticks.
+                    None => {
+                        for f in t * 800 + 1..=(t + 1) * 800 {
+                            if crate::audio::passes_in(f).0 {
+                                block(&mut heard.lock().expect("deck"));
+                            }
+                        }
+                    }
+                }
+                let mut ch = Channel { heard: heard.lock().expect("deck"), model: &mut model, pushes: &mut pushes };
+                match t {
+                    10 | 11 => ch.push(seg(22_050, 22_050)),
+                    200 => ch.push(seg(5_000, 16_000)),
+                    400 => ch.stop(),
+                    401 => ch.push(seg(30_000, 22_050)),
+                    _ => {}
+                }
+                let heard_idle = ch.heard.state().idle();
+                seen.push((ch.state(), heard_idle));
+            }
+            seen
+        };
+        let (fast, none) = (run(Some(1.3)), run(None));
+        let model = |s: &[(StreamState, bool)]| s.iter().map(|(m, _)| (m.idle(), m.requests, m.left_ms)).collect::<Vec<_>>();
+        assert_eq!(model(&fast), model(&none));
+        assert!(fast.iter().any(|(m, h)| m.idle() != *h), "the fast output's deck ends its lines early");
+        assert!(none.iter().all(|(m, h)| m.idle() == *h), "without an output the deck is the model");
+        // Busy from the first push until the second line has less than
+        // half a second left (2 s of lines from tick 10: about tick 100).
+        let idle: Vec<bool> = none.iter().map(|(m, _)| m.idle()).collect();
+        let free = (10..).find(|&t| idle[t]).expect("free again");
+        assert!(idle[..10].iter().all(|&i| i) && free == 101, "{free}");
     }
 
     /// A line mixed to its end stays the current request until the pass

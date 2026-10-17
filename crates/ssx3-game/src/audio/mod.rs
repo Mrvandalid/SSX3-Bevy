@@ -31,6 +31,7 @@ use crate::mode::RaceApp;
 use ssx3_audio::mix::Mix;
 use ssx3_audio::snd;
 use ssx3_formats::ea_audio::{Bank, Region};
+use ssx3_race::sound_clock::{Length, RegionLength};
 
 use crate::Args;
 
@@ -875,13 +876,47 @@ impl Slot {
 #[derive(Resource)]
 pub struct Sounds {
     banks: HashMap<u8, BankSlots>,
+    /// Each slot's length from its bank's header ([`slot_length`]), for
+    /// the simulation's clock: there whether its WAVs are or not.
+    lengths: HashMap<u8, Arc<Vec<Length>>>,
     lib: Option<crate::audio::library::Library>,
+}
+
+/// A slot's length as its play request starts it, from the bank's own
+/// header (`ssx3_race::sound_clock`): each region the template's key and
+/// velocity take (`0x3BB0D8`), its sample's frames (tag 0x85) at its rate
+/// (0x84) and its pitch at that key (the fine tune and the root key, the
+/// bend at its centre; no spread, no vibrato), unless it loops (0x86,
+/// 0x87); its envelope's ticks, unless a segment holds for ever.
+fn slot_length(bank: &Bank, slot: usize) -> Length {
+    let Some(Some(patch)) = bank.slots.get(slot) else { return Length::default() };
+    Length(
+        patch
+            .regions
+            .iter()
+            .filter(|r| r.plays(snd::VELOCITY, snd::KEY))
+            .map(|r| {
+                let mut cents = i32::from(r.fine_tune) + (i32::from(r.root_key) - i32::from(snd::KEY)) * -100;
+                if r.bend_range != 0 {
+                    cents += ((snd::BEND - 0x40) * i32::from(r.bend_range) * 100) >> 6;
+                }
+                let ratio = snd::cents_ratio(cents).max(0) as u32;
+                let samples = ssx3_race::sound_clock::sample_length(u64::from(r.stream.samples()), r.stream.rate(), ratio, r.stream.looping().is_some());
+                let env_ticks = if r.envelope.is_empty() { None } else { r.envelope.iter().try_fold(0u32, |n, &(t, _)| (t >= 0).then(|| n.saturating_add(t.max(1) as u32))) };
+                RegionLength { samples, env_ticks }
+            })
+            .collect(),
+    )
+}
+
+fn lengths_of(bank: &Bank) -> Arc<Vec<Length>> {
+    Arc::new((0..bank.slots.len()).map(|slot| slot_length(bank, slot)).collect())
 }
 
 impl FromWorld for Sounds {
     fn from_world(world: &mut World) -> Self {
         let lib = world.get_resource_or_init::<crate::audio::library::Library>().clone();
-        let s = Sounds { banks: HashMap::new(), lib: Some(lib) };
+        let s = Sounds { banks: HashMap::new(), lengths: HashMap::new(), lib: Some(lib) };
         s.mirror();
         s
     }
@@ -903,13 +938,15 @@ impl Sounds {
             .map(|e| (e.file_name().to_string_lossy().to_ascii_lowercase(), e.path()))
             .collect();
         let mut banks = HashMap::new();
+        let mut lengths = HashMap::new();
         for (index, name) in WORLD_BANKS {
             let Some(path) = files.get(name) else { continue };
             let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
             let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| files.get(&format!("{name}.{wav}")).cloned())).collect();
             banks.insert(index, Arc::new(slots));
+            lengths.insert(index, lengths_of(&bank));
         }
-        Sounds { banks, lib: None }
+        Sounds { banks, lengths, lib: None }
     }
 
     /// The banks handed to the library's thread.
@@ -922,6 +959,7 @@ impl Sounds {
     /// Every bank replaced by those of `other` (a race's world banks).
     pub fn replace(&mut self, other: Sounds) {
         self.banks = other.banks;
+        self.lengths = other.lengths;
         self.mirror();
     }
 
@@ -932,12 +970,18 @@ impl Sounds {
         let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { return false };
         let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| Some(PathBuf::from(format!("{}.{wav}", path.display()))))).collect();
         self.banks.insert(index, Arc::new(slots));
+        self.lengths.insert(index, lengths_of(&bank));
         self.mirror();
         true
     }
 
     pub fn get(&self, bank: u8, slot: usize) -> Option<Arc<Slot>> {
         self.banks.get(&bank)?.get(slot)?.clone()
+    }
+
+    /// A slot's length ([`slot_length`]; none for a bank not loaded).
+    pub fn length(&self, bank: u8, slot: usize) -> Length {
+        self.lengths.get(&bank).and_then(|l| l.get(slot)).cloned().unwrap_or_default()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -951,6 +995,7 @@ impl Sounds {
 
     /// A bank let go (its sounds no longer start).
     pub fn unload_bank(&mut self, bank: u8) {
+        self.lengths.remove(&bank);
         if self.banks.remove(&bank).is_some() {
             self.mirror();
         }
@@ -1232,6 +1277,12 @@ impl Audio<'_, '_> {
     /// Whether a bank is loaded.
     pub fn has_bank(&self, bank: u8) -> bool {
         self.sounds.has_bank(bank)
+    }
+
+    /// A slot's length from its bank's header, for the simulation's clock
+    /// ([`Sounds::length`]): known in a tick stepped again too.
+    pub fn length(&self, bank: u8, slot: usize) -> Length {
+        self.sounds.length(bank, slot)
     }
 
     /// The library ([`crate::audio::library::Library`]): its sequencer, timers and
@@ -1926,6 +1977,31 @@ fn device_channels() -> usize {
 pub fn log_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SSX3_SOUND_LOG").is_some())
+}
+
+/// With `SSX3_SOUND_CLOCK` set, each change of an answer the simulation
+/// takes from the sounds' clock (`ssx3_race::sound_clock`, the speech's
+/// model) is logged beside the same question asked of the audio heard,
+/// with its tick: the check that the two agree (`docs/code/sound.md`, *The
+/// sounds' clock*).
+pub fn clock_check_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SSX3_SOUND_CLOCK").is_some())
+}
+
+/// The answers last logged by [`clock_check_on`]'s check, by question.
+#[derive(Default)]
+pub struct ClockCheck(HashMap<String, (bool, bool)>);
+
+impl ClockCheck {
+    /// The model's and the heard answer to `what` at tick `tick`: logged
+    /// when either changes.
+    pub fn note(&mut self, what: &str, tick: i64, model: bool, heard: bool) {
+        let last = self.0.insert(what.to_owned(), (model, heard));
+        if last.is_none_or(|l| l != (model, heard)) {
+            info!("sound clock: tick {tick} {what} model {} heard {}", u8::from(model), u8::from(heard));
+        }
+    }
 }
 
 /// The extracted dump's root, from the world's path.
