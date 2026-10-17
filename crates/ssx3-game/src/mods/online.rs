@@ -931,8 +931,12 @@ fn sim_hash(args: &Args) -> u64 {
         h.debug(&m.name());
         for o in m.options() {
             h.debug(&o.key);
-            h.f32(args.mod_options.get(m, o.key));
-            h.debug(&args.mod_options.text(m, o.key));
+            // Each option by its kind: a text's string, else its number
+            // (`text` panics on a number, `carve.downhill_grip`).
+            match o.kind {
+                ssx3_mods::OptionKind::Text { .. } => h.debug(&args.mod_options.text(m, o.key)),
+                _ => h.f32(args.mod_options.get(m, o.key)),
+            }
         }
     }
     h.0
@@ -2586,6 +2590,17 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gameplay mods' hash reads each option by its kind: `carve`'s
+    /// are numbers, which `Options::text` refuses (a panic on 2026-10-17).
+    #[test]
+    fn the_gameplay_hash_reads_number_options() {
+        let mut args = crate::save::test_args("no/such.ssb");
+        args.mods = super::super::ModSet::parse("carve,low-gravity,online").unwrap();
+        let carve = sim_hash(&args);
+        args.mod_options.set(super::super::Mod::Carve, "downhill_grip", 0.3).unwrap();
+        assert_ne!(sim_hash(&args), carve);
+    }
 
     /// The lobby's panel wraps its lines itself, within its columns, word
     /// by word, the same at any window size.
