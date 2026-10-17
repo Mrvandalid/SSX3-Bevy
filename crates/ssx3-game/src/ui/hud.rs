@@ -906,7 +906,7 @@ pub fn tick(
         let o = &mut hud.flow.overlays;
         (o.options, o.cameras, o.views) = (career.options, choices.0.0, 1);
         // What the session overlay reads: where the player is, its money.
-        if let Some(p) = r.race.racers.first() {
+        if let Some(p) = r.race.racers.get(r.you) {
             o.world.player = p.board.pos.to_array();
         }
         o.world.money = career.money(you);
@@ -1374,6 +1374,7 @@ pub fn tick(
         hud.hud.second = Some(ssx3_hud::SecondView::default());
     }
     hud.hud.views = crate::views::count(&ride);
+    hud.hud.you = ride.you;
     // GO (message 6 to the HUD, `gamestate_countdown_tick` at 0).
     if started && !paused {
         hud.hud.go();
@@ -1986,7 +1987,9 @@ pub fn race_posts(
         // `trick_tick` (`trick_hud_tick` and the slots' clock), with the
         // character's money as `econ_money_rider` reads it (player 2 has
         // no career in the port: 0).
-        feed_player(&mut hud.hud.feed, &ride, 0, career.money(you));
+        // (In a race of the `online` mod your own rider's: `Ride::you`.)
+        let feed_you = ride.yours().map_or(you, |r| r.board.character);
+        feed_player(&mut hud.hud.feed, &ride, ride.you, career.money(feed_you));
         if two && let Some(v) = hud.hud.second.as_mut() {
             feed_player(&mut v.feed, &ride, 1, 0);
         }

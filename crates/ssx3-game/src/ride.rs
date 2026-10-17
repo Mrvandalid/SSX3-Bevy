@@ -131,6 +131,24 @@ impl Trick {
 }
 
 impl Ride {
+    /// The racer this machine's player rides (`Ride::you`): racer 0 but in
+    /// a race of the `online` mod. What the HUD, the sounds and the camera
+    /// follow; the race's own flow keeps the game's slot 0.
+    pub(crate) fn yours(&self) -> Option<&ssx3_race::race::Racer> {
+        self.race.racers.get(self.you)
+    }
+
+    /// The racers this machine's views belong to, as the sounds take "a
+    /// local human": the first riders while they are human (one, or two
+    /// with the split screen); in a race of the `online` mod yours alone.
+    pub(crate) fn locals(&self) -> std::ops::Range<usize> {
+        if self.online {
+            self.you..self.you + 1
+        } else {
+            0..self.race.racers.iter().take_while(|r| r.board.human).count()
+        }
+    }
+
     /// What the sound code reads of the event (`ssx3_audio::music::Setup`):
     /// the set-up's mode (`[0x535611]`), in a trick event its kind
     /// (`[0x535610]`), id (the record's first word, the event's index) and
@@ -702,6 +720,9 @@ pub struct Ride {
     /// but in a race of the `online` mod (`crate::mods::online_race`),
     /// where the slots are the host's order on every machine.
     pub(crate) you: usize,
+    /// A race of the `online` mod: the other players' riders are another
+    /// machine's, heard and shown as the AI's are (`Ride::local`).
+    pub(crate) online: bool,
 }
 
 /// The players' chosen cameras (`camera::Choices`), outside any race as the
@@ -927,6 +948,7 @@ pub fn setup(
         race_rng,
         wp_restarts: 0,
         you: 0,
+        online: false,
     });
     Ok(starts)
 }
@@ -2442,7 +2464,7 @@ fn hud(ride: Option<Res<Ride>>, settings: Res<crate::settings::Settings>, mut te
         return;
     }
     let race = &ride.race;
-    let you = &race.racers[0];
+    let you = &race.racers[ride.you];
     let place = you.place + 1;
     for mut t in &mut text {
         t.0 = if race.clock < 0.0 {

@@ -409,7 +409,7 @@ fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, stream: Option<
     // Without it (no stream index): the first rider's location's, as it
     // changes. Location 0 is the board's before its first ground (the
     // game's −1).
-    let Some(location) = ride.race.racers.first().map(|r| r.board.ground.location).filter(|&l| l != 0) else { return };
+    let Some(location) = ride.yours().map(|r| r.board.ground.location).filter(|&l| l != 0) else { return };
     if ws.streamed.contains(&location) {
         return;
     }
@@ -461,7 +461,9 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     let views = crate::views::count(&ride);
     let eyes = [Some(cam.view), ride.second.as_ref().and_then(|s| s.camera.as_ref()).map(|c| c.view)];
     // The human players (the first racers), each its own view's crowd.
-    let players = ride.race.racers.iter().take_while(|r| r.board.human).count().clamp(1, 2);
+    // In a race of the `online` mod, yours alone (`Ride::locals`).
+    let locals = ride.locals();
+    let players = locals.len().clamp(1, 2);
     let ws = &mut *ws;
     // The audio frame, if one follows this tick; the voices' part of it
     // (their callbacks and 3D update) only in the voice manager's frames.
@@ -515,7 +517,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // audio frame): a new location for the first rider starts it in an
     // event's own section, else stops it and fades banks 8 and 9's voices.
     if frame_dt.is_some()
-        && let Some((location, section)) = ride.race.racers.first().map(|r| (r.board.ground.location, r.board.ground.section)).filter(|&(l, _)| l != 0)
+        && let Some((location, section)) = ride.yours().map(|r| (r.board.ground.location, r.board.ground.section)).filter(|&(l, _)| l != 0)
         && ws.zone_location != Some(location)
     {
         ws.zone_location = Some(location);
@@ -545,7 +547,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
             crowd::anticipation_level(r.board.physics_mode() == Mode::Air, matches!(p.status, 1 | 3), p.time, p.now, r.tricks.sequence_acc())
         })
     };
-    let anticipation = [level(0), if players > 1 { level(1) } else { 3 }];
+    let anticipation = [level(locals.start), if players > 1 { level(locals.start + 1) } else { 3 }];
     let mut out = Out {
         audio: &mut audio,
         mixer: &mixer,
@@ -621,9 +623,10 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     let racing = !ride.race.counting && ride.race.clock >= 0.0;
     // Each player's cues to its own view's crowd (`sound_view_for_rider`:
     // a local human's own view).
-    for k in 0..players {
+    for v in 0..players {
+        let k = locals.start + v;
         let Some(you) = ride.race.racers.get(k) else { continue };
-        let crowd = &mut ws.crowds[k];
+        let crowd = &mut ws.crowds[v];
         for post in &you.tricks.posts {
             match post {
                 Post::Sound(TrickSound::Landed(gain)) => match crowd::cue_level(*gain) {
@@ -651,16 +654,16 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
                         crowd.anticipate();
                     }
                 } else {
-                    ws.takeoff_retry[j] = true;
+                    ws.takeoff_retry[v] = true;
                 }
             }
         }
         // `takeoff_cue_retry` in the audio frame while racing,
         // `takeoff_cue_clear` otherwise.
-        if frame_dt.is_some() && ws.takeoff_retry[k] && !racing {
-            ws.takeoff_retry[k] = false;
-        } else if frame_dt.is_some() && ws.takeoff_retry[k] && answered {
-            ws.takeoff_retry[k] = false;
+        if frame_dt.is_some() && ws.takeoff_retry[v] && !racing {
+            ws.takeoff_retry[v] = false;
+        } else if frame_dt.is_some() && ws.takeoff_retry[v] && answered {
+            ws.takeoff_retry[v] = false;
             if p.time > 2.0 {
                 crowd.anticipate();
             }

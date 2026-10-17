@@ -395,6 +395,10 @@ pub struct Hud {
     /// screen), which pick the layout table, and the second player's view
     /// with two players (`docs/code/multiplayer.md`).
     pub views: usize,
+    /// The racer the (first) view follows: 0, the game's player, but in a
+    /// race of the port's `online` mod, where this machine's player rides
+    /// its own slot. The progress bar's middle marker and its sides.
+    pub you: usize,
     pub second: Option<SecondView>,
     /// The race's goal as the last update read it ([`Race::goal`]).
     pub goal: Option<i32>,
@@ -423,6 +427,7 @@ pub const MINIMAL_CLEARS: u32 = 0x0710_8040;
 impl Default for Hud {
     fn default() -> Self {
         Hud {
+            you: 0,
             flags: 0,
             big: BIG_NONE,
             big_progress: 0.0,
@@ -685,7 +690,7 @@ impl Hud {
         // does, once a tick) their sides eased.
         self.progress.update(&race.racers);
         if self.progress_drawn() {
-            self.progress.ease(0, race.racers.len());
+            self.progress.ease(self.you.min(race.racers.len().saturating_sub(1)), race.racers.len());
         }
     }
 

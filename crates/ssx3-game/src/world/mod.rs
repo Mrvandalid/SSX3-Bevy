@@ -491,6 +491,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
             if let Some(mut r) = world.get_resource_mut::<crate::ride::Ride>() {
                 r.second = None;
                 r.you = me;
+                r.online = true;
             }
         });
     }

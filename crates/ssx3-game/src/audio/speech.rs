@@ -391,9 +391,9 @@ impl RaceSpeech {
     /// speaks. Without the speech's data, taken.
     pub fn pa_trigger_line(&mut self, ride: &Ride) -> bool {
         let Some(sp) = self.speech.as_mut() else { return true };
-        let Some(you) = ride.race.racers.first() else { return true };
+        let Some(you) = ride.yours() else { return true };
         let setup = ride.audio_setup();
-        let rider = Speaker { index: 0, character: you.board.character, variant: 0, local: true, focused: true, finished: you.board.finished, near: true };
+        let rider = Speaker { index: ride.you, character: you.board.character, variant: 0, local: true, focused: true, finished: you.board.finished, near: true };
         let who = speech::PaRider::Focus {
             rider,
             place: you.place as i32,
@@ -551,7 +551,7 @@ struct GruntBanks(Option<usize>);
 /// `grunt_banks_load` (`0x29F120`): bank 14 your character's grunts, bank
 /// 15 the AI's, as a race begins.
 fn load_grunts(ride: Option<Res<Ride>>, mut loaded: ResMut<GruntBanks>, mut sounds: ResMut<audio::Sounds>, args: Res<Args>) {
-    let Some(you) = ride.as_ref().and_then(|r| r.race.racers.first()) else { return };
+    let Some(you) = ride.as_ref().and_then(|r| r.yours()) else { return };
     if loaded.0 == Some(you.board.character) || args.screenshot.is_some() {
         return;
     }
@@ -604,7 +604,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // sounds take theirs: `crate::audio::ride_sound::Listeners`).
     let Some(listeners) = crate::audio::ride_sound::Listeners::of(&ride) else { return };
     let racers = &ride.race.racers;
-    let Some(you) = racers.first() else { return };
+    let Some(you) = ride.yours() else { return };
     let setup = ride.audio_setup();
     let deck = rs.deck.clone();
     let mut deck = deck.lock().expect("speech deck");
@@ -642,11 +642,13 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // (`0x285AC0`): the local human in the best place, else the first
     // (with two players, either); near is within 30 m of some view's
     // camera (`0x288868`).
-    let players = listeners.players.max(1).min(racers.len());
-    let focus = (0..players).min_by_key(|&k| racers[k].place).unwrap_or(0);
+    // In a race of the `online` mod the local human is yours alone
+    // (`Ride::locals`), the other players' riders spoken of as the AI's.
+    let locals = listeners.players.start..listeners.players.end.max(listeners.players.start + 1).min(racers.len());
+    let focus = locals.clone().min_by_key(|&k| racers[k].place).unwrap_or(locals.start);
     let speaker = |k: usize| -> Speaker {
         let r = &racers[k];
-        Speaker { index: k, character: r.board.character, variant: 0, local: k < players, focused: k == focus, finished: r.board.finished, near: listeners.within(r.board.pos, speech::LINE_REACH) }
+        Speaker { index: k, character: r.board.character, variant: 0, local: locals.contains(&k), focused: k == focus, finished: r.board.finished, near: listeners.within(r.board.pos, speech::LINE_REACH) }
     };
     let you = &racers[focus];
     // The riders' manager's first two, for the DJ's rival line.
@@ -728,7 +730,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
                 rs.heard.clear();
                 sp.log.push(format!("cut rider {k}'s line"));
             }
-            let g = ride_sound::grunt(kind, k == 0, s.character, 0, racers[k].board.vel.length(), s.local, || clock.draw(), &mut rs.grunt_cycle);
+            let g = ride_sound::grunt(kind, k == ride.you, s.character, 0, racers[k].board.vel.length(), s.local, || clock.draw(), &mut rs.grunt_cycle);
             let voice = audio.play(g.bank, usize::from(g.slot), audio::Gain { scalar: 0.0, master: 0 }, 0, 0.0, 1.0);
             queue.push(ssx3_audio::queue::cat::GRUNT, voice.as_ref(), timers.count(), 50, 0);
             rs.grunt = voice.map(|voice| Grunt { voice, rider: k, spatial: Spatial::new(g.falloff, g.cutoff), volume: g.volume, character: s.character as i32, view: None });
@@ -747,7 +749,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // behind; lost, with the rider now ahead as the passer.
     if racing && setup.game_mode == 0 && racers.len() > 1 && !nis {
         let at = |place: usize| racers.iter().position(|r| r.place == place);
-        for &(k, before, place) in ride.last.places.iter().filter(|p| p.0 < players || p.0 == focus) {
+        for &(k, before, place) in ride.last.places.iter().filter(|p| locals.contains(&p.0) || p.0 == focus) {
             let pair = if place < before { at(place + 1).map(|b| (k, b)) } else { place.checked_sub(1).and_then(at).map(|a| (a, k)) };
             if let Some((a, b)) = pair {
                 let dir = racers[b].board.ai.line_dir.map_or(Vec3::ZERO, |d| d.with_z(0.0).normalize_or_zero());
@@ -798,8 +800,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     // over: the HUD's `RaceInfo`), else 9 as the handler's set-up cleared
     // it (`0x238C08`).
     let race_like = matches!(setup.event_kind, 0..=4) || matches!(setup.game_mode, 0 | 5);
-    let race_over = racers.iter().take(players).all(|r| r.board.finished);
-    for k in (0..players).filter(|k| ride.last.finished.contains(k) && !racers[*k].dnf) {
+    let race_over = racers[locals.clone()].iter().all(|r| r.board.finished);
+    for k in locals.clone().filter(|k| ride.last.finished.contains(k) && !racers[*k].dnf) {
         let place = hud.as_ref().and_then(|h| h.flow.overlays.info.places.first().copied()).map_or(9, |p| p as i32);
         let finish_line = race_like || if setup.setup_mode == 2 { race_over } else { !ride.heats_to_go() };
         if finish_line {
@@ -1061,7 +1063,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         // `speech_tick` (in `audio_tick_systems`); the banter draws from
         // the sound object's generator.
         let state = deck.state();
-        let segs = sp.tick(&state, now, |k| k < players, &mut || clock.draw());
+        let segs = sp.tick(&state, now, |k| locals.contains(&k), &mut || clock.draw());
         if std::mem::take(&mut sp.stop_stream) {
             deck.stop();
             rs.heard.clear();

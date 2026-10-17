@@ -1381,7 +1381,7 @@ impl Hud {
         // (its third argument the view isn't the first).
         if self.progress_drawn() {
             if d.base == 0 {
-                self.draw_progress(d, race, 0);
+                self.draw_progress(d, race, self.you.min(race.racers.len().saturating_sub(1)));
             } else {
                 self.draw_progress_split(d, race, usize::from(d.view != 0));
             }

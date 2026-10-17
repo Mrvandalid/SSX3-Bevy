@@ -290,7 +290,10 @@ fn one_shot(slot: &mut Option<Playing>, audio: &mut Audio, s: OneShot, rider: us
 /// split. `players` is the local humans (the first riders).
 pub(crate) struct Listeners {
     pub(crate) views: Vec<Listener>,
-    pub(crate) players: usize,
+    /// The local humans' racers (`Ride::locals`): the first riders, or in a
+    /// race of the `online` mod this machine's player's alone, the others
+    /// heard as the AI riders are.
+    pub(crate) players: std::ops::Range<usize>,
 }
 
 impl Listeners {
@@ -304,8 +307,7 @@ impl Listeners {
         {
             views.push(Listener::new(c.view, c.look));
         }
-        let players = ride.race.racers.iter().take_while(|r| r.board.human).count();
-        Some(Listeners { views, players })
+        Some(Listeners { views, players: ride.locals() })
     }
 
     /// `sound_view_for_rider` (`0x288748`): a local human's own view (its
@@ -313,8 +315,8 @@ impl Listeners {
     /// camera's eye is nearer (`0x288668`, the second on a tie). A sound on
     /// no rider (the world's) takes view 0.
     pub(crate) fn for_rider(&self, rider: usize, pos: Vec3) -> usize {
-        if rider < self.players {
-            return rider.min(self.views.len() - 1);
+        if self.players.contains(&rider) {
+            return (rider - self.players.start).min(self.views.len() - 1);
         }
         if rider == usize::MAX || self.views.len() < 2 {
             return 0;
@@ -324,6 +326,11 @@ impl Listeners {
     }
 
     /// `0x288868(m, …)`: some view's camera eye within `m` metres.
+    /// Whether `rider` is a local human (one with a view of its own).
+    pub(crate) fn local(&self, rider: usize) -> bool {
+        self.players.contains(&rider)
+    }
+
     pub(crate) fn within(&self, p: Vec3, m: f32) -> bool {
         self.views.iter().any(|l| l.within(p, m))
     }
@@ -395,7 +402,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             v.stop();
         }
         rs.trick_letters = false;
-        rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == 0, k, &rs.shared), loops: Vec::new(), impact: 0.0, tumble: None }).collect();
+        rs.riders = racers.iter().enumerate().map(|(k, r)| RiderSounds { logic: BoardSounds::start(&r.board, k == ride.you, k, &rs.shared), loops: Vec::new(), impact: 0.0, tumble: None }).collect();
     }
     // The go as the gates open (`gamestate_countdown_tick` at 0), then the
     // countdown's beep the race's step made (`RaceEvents::countdown`: as
@@ -410,7 +417,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         flat(&mut audio, sound::countdown_beep(), gain(cat::EFFECTS));
     }
     // Your boost (`rider_boost`'s sounds) and trick level.
-    if let (Some(before), Some(you)) = (ride.prev.first(), racers.first()) {
+    if let (Some(before), Some(you)) = (ride.prev.get(ride.you), ride.yours()) {
         let held = ride.last_input.boost;
         let pressed = held && !rs.held;
         rs.held = held;
@@ -452,7 +459,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         }
         // Taking first place (`rider_places` → `sound_place_change`).
         // Not while a category-1 entry plays; queued for 200 passes.
-        if ride.race.racers.len() > 1 && !ride.race.counting && ride.last.places.iter().any(|&(k, _, now)| k == 0 && now == 0) && !queue.playing(qcat::FIRST_PLACE, 0) {
+        if ride.race.racers.len() > 1 && !ride.race.counting && ride.last.places.iter().any(|&(k, _, now)| k == ride.you && now == 0) && !queue.playing(qcat::FIRST_PLACE, 0) {
             let v = flat(&mut audio, sound::first_place(), gain(cat::ARCADE));
             queue.push(qcat::FIRST_PLACE, v.as_ref(), passes, 200, 0);
         }
@@ -538,7 +545,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         let (was, now) = (before.physics_mode(), b.physics_mode());
         // Takeoff: off the snow or a rail into the air, yours alone, with
         // the readings from before this step.
-        if k == 0 && matches!(was, Mode::Ground | Mode::Rail) && now == Mode::Air {
+        if k == ride.you && matches!(was, Mode::Ground | Mode::Rail) && now == Mode::Air {
             one_shot(&mut rs.takeoff, &mut audio, sound::takeoff(b, &s.logic.feel), k, cat::BOARD);
         }
         if was == Mode::Ground {
@@ -554,14 +561,14 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             s.impact = impact;
         }
         if (e.landed.is_some() && b.crash.is_none()) || caught {
-            let human = k < listener.players;
+            let human = listener.local(k);
             if human || listener.within(b.pos, 100.0) {
                 one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, human, rs.shared.rail_surface), k, cat::BOARD);
             }
         }
         // Crashes: the impact as one starts and at the air tumble's hits;
         // the tumble's loop through phase 2; your recover taps.
-        let heard = k < listener.players || listener.within(b.pos, 100.0);
+        let heard = listener.local(k) || listener.within(b.pos, 100.0);
         let (was_phase, phase) = (before.crash.map(|c| c.phase), b.crash.map(|c| c.phase));
         let hit = was_phase == Some(Phase::Air) && matches!(phase, Some(Phase::Ground | Phase::Respawn));
         if heard && ((was_phase.is_none() && phase.is_some()) || hit) {
@@ -577,7 +584,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             // Over 0.75 s (`0x2AD318` with 0.75).
             p.stop_over(0.75);
         }
-        if k == 0 {
+        if k == ride.you {
             if was_phase.is_none() && phase.is_some() {
                 rs.recover_last = 0.0;
             }
@@ -598,25 +605,25 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         }
         // Up from a crash on the snow: the landing's sound.
         if e.got_up.is_some() && !e.respawn && heard {
-            one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, k < listener.players, rs.shared.rail_surface), k, cat::BOARD);
+            one_shot(&mut rs.landing, &mut audio, sound::landing(b, s.impact, listener.local(k), rs.shared.rail_surface), k, cat::BOARD);
         }
         // A stall begun (`state_stall_enter` → `sound_stall_start`
         // `0x29D970`): a local human's, MAIN 0x61 at the default volume,
         // mix 9, no position.
-        if k < listener.players && before.stall.is_none() && b.stall.is_some() {
+        if listener.local(k) && before.stall.is_none() && b.stall.is_some() {
             flat(&mut audio, stall_start_sound(), gain(cat::ARCADE));
         }
         // The anim markers its instances passed in the step's pose
         // (`anim_marker_sounds` → `rider_anim_sound_play`, `0x289840`), a
         // local human's alone.
-        if k < listener.players {
+        if listener.local(k) {
             for s in r.anim.sounds.iter().filter_map(|&id| anim_marker_sound(id)) {
                 rs.marks.push(Playing::start(&mut audio, s.bank, s.slot, k, Spatial::new(s.falloff, s.cutoff), s.volume, cat::EFFECTS));
             }
         }
         // A wall met on the snow (the ground's body collision), yours alone,
         // not while a category-6 entry plays; queued for 50 passes.
-        if k == 0 && before.grounded && e.wall.is_some() && !queue.playing(qcat::WALL, 0) {
+        if k == ride.you && before.grounded && e.wall.is_some() && !queue.playing(qcat::WALL, 0) {
             knock_sound(&mut rs.knocks, &mut queue, &mut audio, sound::wall_hit(), k, qcat::WALL, passes);
         }
     }
@@ -624,7 +631,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
     // knockout's chime.
     for kn in &ride.last.knocks {
         let (Some(v), Some(h)) = (racers.get(kn.rider), racers.get(kn.by)) else { continue };
-        if kn.rider != 0 && kn.by != 0 {
+        if kn.rider != ride.you && kn.by != ride.you {
             continue;
         }
         if kn.punch {

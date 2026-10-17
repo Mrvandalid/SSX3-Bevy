@@ -249,7 +249,7 @@ fn step(
         // A player's rider (`C+0x870` ≥ 0): your racer.
         // Their rings set up as each rider's are made (`fx_spray_init`),
         // drawing on `rand_clock` (`dynemitter_setup`).
-        sprays.riders = (0..racers.len()).map(|k| (Spray::new(k == 0, &mut clock.0), WeatherQuery::default())).collect();
+        sprays.riders = (0..racers.len()).map(|k| (Spray::new(k == ride.you, &mut clock.0), WeatherQuery::default())).collect();
         sprays.attached = (0..racers.len()).map(|_| (Emitters::new(), None, false)).collect();
     }
     let mut slot_bones = std::collections::HashMap::new();

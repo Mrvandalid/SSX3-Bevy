@@ -882,7 +882,7 @@ pub(crate) fn tick(
     };
     let rm = &mut *rm;
     let Some(music) = rm.music.as_mut() else { return };
-    let Some(you) = ride.race.racers.first() else { return };
+    let Some(you) = ride.yours() else { return };
     // Whether channel 0's segment is the DJ's (`speech_is_riders(10)`), as
     // the speech last played it.
     music.dj_speaking = speech.as_ref().is_some_and(|s| s.dj_speaking());
@@ -1092,7 +1092,7 @@ fn flow_step(
     let (Some(ride), Some(mut rm)) = (ride, rm.filter(|rm| rm.music.is_some())) else { return };
     let rm = &mut *rm;
     let Some(music) = rm.music.as_mut() else { return };
-    let Some(you) = ride.race.racers.first() else { return };
+    let Some(you) = ride.yours() else { return };
     let timers = &mut *timers;
     let deck = rm.deck.clone();
     let mut deck = deck.lock().expect("deck");
