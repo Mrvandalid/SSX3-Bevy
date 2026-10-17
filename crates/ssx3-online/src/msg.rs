@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 8;
+pub const PROTOCOL: u16 = 9;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -233,8 +233,10 @@ pub enum Message {
     Retake { round: u32, event: u8, slot: u8, spec: RaceSpec, seats: Vec<SeatInfo> },
     /// A player told to take its rider back, its race loaded: the race's
     /// state, please (`state`; else the pads from tick 0, to follow the
-    /// race from its first tick). Asked again if a transfer fails or stalls.
-    StateAsk { round: u32, state: bool },
+    /// race from its first tick), for its slot `slot`. Asked again if a
+    /// transfer fails or stalls, and of the next server if its server
+    /// leaves (which serves it by the slot: any player riding the race can).
+    StateAsk { round: u32, slot: u8, state: bool },
     /// A part of the race's state at tick `tick` (`total` bytes in all,
     /// this part from `offset`): the server's answer, the pads from that
     /// tick after it.
@@ -569,9 +571,10 @@ impl Message {
                 w.u32(*round);
                 w.u32(*tick);
             }
-            Message::StateAsk { round, state } => {
+            Message::StateAsk { round, slot, state } => {
                 w.u8(16);
                 w.u32(*round);
+                w.u8(*slot);
                 w.bool(*state);
             }
             Message::StateChunk { round, tick, total, offset, data } => {
@@ -675,7 +678,7 @@ impl Message {
                 let (round, at, generation) = (r.u32()?, r.u32()?, r.u8()?);
                 Message::Handover { round, at, generation, slots: read_seat_slots(&mut r)? }
             }
-            16 => Message::StateAsk { round: r.u32()?, state: r.bool()? },
+            16 => Message::StateAsk { round: r.u32()?, slot: r.u8()?, state: r.bool()? },
             17 => Message::StateChunk { round: r.u32()?, tick: r.u32()?, total: r.u32()?, offset: r.u32()?, data: r.bytes()? },
             18 => Message::HandoverAck { round: r.u32()?, generation: r.u8()?, ok: r.bool()? },
             19 => {
@@ -792,7 +795,7 @@ mod tests {
             Message::Pads { round: 3, from: 600, data: vec![1, 2, 3, 0, 255] },
             Message::CaughtUp { round: 3, tick: 4_000 },
             Message::Handover { round: 3, at: 4_120, generation: 1, slots: vec![(0, 5), (1, u128::MAX - 1)] },
-            Message::StateAsk { round: 3, state: true },
+            Message::StateAsk { round: 3, slot: 2, state: true },
             Message::StateChunk { round: 3, tick: 9_000, total: 300_000, offset: 16_384, data: vec![7; 40] },
             Message::HandoverAck { round: 3, generation: 2, ok: false },
             Message::HandoverGo { round: 3, generation: 2, go: true, slots: vec![(1, 5), (2, 9)] },

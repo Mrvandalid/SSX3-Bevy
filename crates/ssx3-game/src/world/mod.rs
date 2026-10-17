@@ -484,7 +484,7 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     let players = l.online.as_deref().map_or_else(|| crate::views::players(args, setup), |seats| seats.riders.len());
     let racers: Vec<&str> = names.iter().map(String::as_str).collect();
     s.trace = trace.is_some();
-    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, players, race_rng, s.collision.take(), crate::ride::start_mode(setup), s.roots) {
+    s.riding = setup.location.and_then(|location| match crate::ride::setup(&mut l.commands, &mut l.meshes, &mut l.rider_materials, &mut l.images, w, args, location, &racers, trace.clone(), setup.rules(), trick, heats, challenge, game_rand, career, free_ride, players, l.online.is_some(), race_rng, s.collision.take(), crate::ride::start_mode(setup), s.roots) {
         Ok(start) => Some(start),
         Err(e) => {
             error!("ride: {e}");

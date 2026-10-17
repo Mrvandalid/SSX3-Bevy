@@ -818,6 +818,26 @@ pub(crate) fn dir_to_bevy(v: Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
 }
 
+/// The human players of a race, in its first slots: Multiplayer's two
+/// (`crate::views`) in its race and trick events (`mp_trick`: no trick
+/// event, or a Multiplayer one) but never in World Circuit's heats, a
+/// challenge or free ride (`solo_only`); a race of the `online` mod's
+/// (`crate::mods::online_race`) all its seats (`asked`), whatever its
+/// event, a World Circuit heat's included; else one. Before a heat of the
+/// `online` mod counted its two players as one (Multiplayer's rule), and
+/// its second player's rider was the AI's from the load.
+pub(crate) fn racing_players(asked: usize, online: bool, trace: bool, mp_trick: bool, solo_only: bool, riders: usize) -> usize {
+    if trace {
+        1
+    } else if online {
+        asked.clamp(1, riders.max(1))
+    } else if asked == 2 && mp_trick && !solo_only && riders >= 2 {
+        2
+    } else {
+        1
+    }
+}
+
 /// Builds the collision world, the course and the race, and returns where each
 /// racer stands and faces (Bevy space), you first, or why it can't.
 #[allow(clippy::too_many_arguments)]
@@ -839,6 +859,7 @@ pub fn setup(
     career: &crate::save::Career,
     free_ride: bool,
     players: usize,
+    online: bool,
     race_rng: ssx3_rider::rand::Rand,
     collision: Option<CollisionWorld>,
     start: ssx3_race::race::StartMode,
@@ -853,17 +874,8 @@ pub fn setup(
     // flights take their marks from.
     let transp = names.locations.iter().position(|n| n == "TRANSP").and_then(|l| u8::try_from(l).ok());
     let location_names = names.locations.clone();
-    // Multiplayer's race and trick events (`crate::views`): two human
-    // players, in the first two slots.
     let mp_trick = trick.as_ref().is_none_or(|t| t.event.multiplayer.is_some());
-    // (More than two: a race of the `online` mod's, `crate::mods::online_race`.)
-    let players = if players == 2 && trace.is_none() && mp_trick && heats.is_none() && challenge.is_none() && !free_ride && riders.len() >= 2 {
-        2
-    } else if players > 2 && trace.is_none() && riders.len() >= players {
-        players
-    } else {
-        1
-    };
+    let players = racing_players(players, online, trace.is_some(), mp_trick, heats.is_some() || challenge.is_some() || free_ride, riders.len());
     let started = std::time::Instant::now();
     let pilot = None;
     // A trace's replay makes the race and its world itself (`crate::trace_view`).
@@ -2544,5 +2556,90 @@ mod tests {
         assert_eq!((crate::rider::base_of("marisol@zoe"), crate::rider::override_of("marisol@zoe")), ("zoe", 14));
         assert_eq!(ssx3_rider::board::override_size(14), Some(0.85));
         assert_eq!((crate::rider::base_of("mac"), crate::rider::override_of("mac")), ("mac", 0));
+    }
+
+    /// A World Circuit heat of the `online` mod with two players: both
+    /// seats are their players', and both riders ride on their own pads
+    /// from the start to the finish, never the AI's. (Multiplayer's rule,
+    /// which never seats two players in a heat, made the second player's
+    /// rider the AI's from the load: `docs/online.md`.) The race on Snow
+    /// Jam needs the dump (`SSX3_EXTRACTED`); the seating's rule is
+    /// checked without it.
+    #[test]
+    fn an_online_heat_of_two_rides_on_both_players_pads() {
+        assert_eq!(racing_players(2, true, false, true, true, 6), 2);
+        assert_eq!(racing_players(4, true, false, true, true, 6), 4);
+        assert_eq!(racing_players(2, false, false, true, true, 6), 1);
+        assert_eq!(racing_players(2, false, false, true, false, 6), 2);
+        assert_eq!(racing_players(2, true, true, true, false, 6), 1);
+        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        let dir = root.join("DATA/WORLDS/BAM.BIG/data/worlds/bam");
+        let (Ok(ssb), Ok(psm), Ok(phm)) = (std::fs::read(dir.with_extension("ssb")), std::fs::read(dir.with_extension("psm")), std::fs::read(dir.with_extension("phm"))) else {
+            eprintln!("skipped: no dump at {}", root.display());
+            return;
+        };
+        let w = World::load(&ssb, |_| true).unwrap();
+        let names = Names::parse(&psm, &phm).unwrap();
+        let world = collide::from_world(&w, &names);
+        let path = dir.with_extension("ssb").to_string_lossy().into_owned();
+        let (args, career) = (crate::save::test_args(&path), crate::save::test_career(&path));
+        // The qualifier as the room's handler seats it for slot 0's rider
+        // (Zoe), the two players in the first slots.
+        let seat = ssx3_race::event::Seat { character: 4, character_override: 0, rival: 3, difficulty: 1 };
+        let mut event = ssx3_race::event::RaceEvent::new(0);
+        event.setup(&seat, &mut ssx3_rider::rand::Rand::seeded(7));
+        let heats = Heats { event, seat, rng: ssx3_rider::rand::Rand::default(), id: 0, event_type: 0, taken: false };
+        let mut riders = heats.riders();
+        riders[1] = "mac".into();
+        let riders: Vec<&str> = riders.iter().map(String::as_str).collect();
+        let players = racing_players(2, true, false, true, true, riders.len());
+        let start = ssx3_race::race::StartMode { kind: ssx3_race::event::kind::RACE, world_circuit: true, event: 0, career_new: false };
+        let seated = Seated { riders: &riders, trick: None, world_circuit: true, challenge: None, countdown: true, location: 8, players, start, kept: None };
+        let mut race = make_race(&world, ssx3_race::line::course(&w, 8).unwrap(), &args, &seated, ssx3_rider::rules::Rules::default(), None, &career, None);
+        let mut world = world;
+        let mut scripts = ssx3_race::scripted::Scripts::new(&w, |_| true);
+        race.rand = scripts.rand;
+        world.mark_built();
+        scripts.with_rand(&mut race.rand, |sc| sc.fire("StartlightBegin"));
+        let mut pilots: [Option<ssx3_race::ai::Brain>; 2] = [None, None];
+        let mut rand = ssx3_rider::rand::Rand::default();
+        for tick in 0..20_000 {
+            assert!(race.racers[..2].iter().all(|r| matches!(r.control, ssx3_race::race::Control::Player)), "tick {tick}: a player's rider is the AI's");
+            let pads: [(ssx3_rider::board::Input, ssx3_rider::trick::TrickInput, bool); 2] = std::array::from_fn(|k| {
+                if race.clock < 0.0 {
+                    return Default::default();
+                }
+                let p = pilots[k].get_or_insert_with(|| ssx3_race::ai::Brain::new(&race.course.ai, &race.racers[k].board, k as u32));
+                ssx3_race::race::pilot_input(p, &mut rand, &race, k)
+            });
+            let mut read = [false; 2];
+            race.scripted = true;
+            let ev = race.step_words(&world, &mut |k, state| {
+                if let Some(r) = read.get_mut(k) {
+                    *r = true;
+                }
+                pads.get(k).map_or([0, 0], |(i, t, reset)| ssx3_rider::pad_word::pack(state, i, t, *reset))
+            });
+            assert_eq!(read, [true; 2], "tick {tick}: each player's pad read");
+            scripts.with_rand(&mut race.rand, |s| {
+                if ev.started {
+                    s.fire("StartgateOpen");
+                }
+            });
+            scripts.apply_boosts(&world, race.racers.iter_mut().map(|r| &mut r.board));
+            scripts.push_objects(&world, race.racers.iter_mut().map(|r| &mut r.board));
+            let at: Vec<Vec3> = race.racers.iter().map(|r| r.board.pos).collect();
+            scripts.with_rand(&mut race.rand, |s| {
+                s.step_riders(&at[..2], &at, Some(&mut world));
+                for (k, src, touch) in &ev.touches {
+                    s.touch_with(*src, *k, *k < 2, *touch);
+                }
+            });
+            scripts.apply_effects(&mut race);
+            if race.results().is_some() {
+                break;
+            }
+        }
+        assert!(race.racers[..2].iter().all(|r| r.finished.is_some()), "both players past the line");
     }
 }

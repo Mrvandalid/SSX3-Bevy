@@ -346,7 +346,7 @@ pub struct Lobby {
     pub rejoins: Vec<(PeerKey, PeerKey)>,
     /// For the game to take: the server's word to take our rider back, the
     /// pads of the race we follow (round, first tick, data), the asks for
-    /// a race's state we serve (who, round, whether the state or the pads
+    /// a race's state we serve (who, round, its slot, whether the state or the pads
     /// from tick 0), the parts of the state of the race we follow (round,
     /// tick, total, offset, data), the players caught up with a race we
     /// serve (who, round, tick), the races' sessions begun again (proposed),
@@ -354,7 +354,7 @@ pub struct Lobby {
     /// the server's word on them (round, generation, go).
     pub retake: Option<Retake>,
     pub pads: Vec<(u32, u32, Vec<u8>)>,
-    pub state_asks: Vec<(PeerKey, u32, bool)>,
+    pub state_asks: Vec<(PeerKey, u32, u8, bool)>,
     pub state_chunks: Vec<(u32, u32, u32, u32, Vec<u8>)>,
     pub caught_up: Vec<(PeerKey, u32, u32)>,
     pub handovers: Vec<Handover>,
@@ -580,7 +580,7 @@ impl Lobby {
                 }
             }
             Message::Pads { round, from, data } => self.pads.push((round, from, data)),
-            Message::StateAsk { round, state } => self.state_asks.push((key, round, state)),
+            Message::StateAsk { round, slot, state } => self.state_asks.push((key, round, slot, state)),
             Message::StateChunk { round, tick, total, offset, data } => self.state_chunks.push((round, tick, total, offset, data)),
             Message::CaughtUp { round, tick } => self.caught_up.push((key, round, tick)),
             Message::Handover { round, at, generation, slots } => self.handovers.push(Handover { from: key, round, at, generation, slots }),
@@ -1666,8 +1666,8 @@ mod tests {
         let slot = spec.seats.iter().position(|&k| k == 9).unwrap() as u8;
         room.deliver(7, vec![Out::to(11, Message::Retake { round: 1, event: 0, slot, spec: spec.clone(), seats: vec![SeatInfo::default(); 3] })]);
         assert_eq!(room.at(11).retake.as_ref().map(|t| (t.from, t.slot)), Some((7, usize::from(slot))));
-        room.deliver(11, vec![Out::to(7, Message::StateAsk { round: 1, state: true })]);
-        assert_eq!(room.at(7).state_asks, vec![(11, 1, true)]);
+        room.deliver(11, vec![Out::to(7, Message::StateAsk { round: 1, slot, state: true })]);
+        assert_eq!(room.at(7).state_asks, vec![(11, 1, slot, true)]);
         room.deliver(7, vec![Out::to(11, Message::StateChunk { round: 1, tick: 600, total: 3, offset: 0, data: vec![1, 2, 3] })]);
         assert_eq!(room.at(11).state_chunks.len(), 1);
         let mut seats: Vec<(u8, PeerKey)> = spec.seats.iter().enumerate().map(|(k, &p)| (k as u8, if p == 9 { 11 } else { p })).collect();

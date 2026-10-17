@@ -288,7 +288,8 @@ enum Serve {
     /// Written, being deflated on a thread.
     Packing { at: Frame, from: Mutex<std::sync::mpsc::Receiver<Vec<u8>>> },
     /// Its parts going out, `next` the next one's index.
-    Sending { at: Frame, bytes: Vec<u8>, next: usize },
+    /// (`last`: when the last went.)
+    Sending { at: Frame, bytes: Vec<u8>, next: usize, last: Instant },
     /// Sent: the pads from its tick follow.
     Sent,
 }
@@ -333,16 +334,25 @@ const STATE_RETRY: f64 = 8.0;
 /// The state's parts sent a frame (16 KB each).
 const STATE_PARTS_A_FRAME: usize = 4;
 
+/// `SSX3_ONLINE_STATE_EVERY=<ms>` (a tool's): the state's parts sent one
+/// each that long instead, so a test can cut a transfer short.
+fn state_every() -> Option<f64> {
+    static EVERY: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| std::env::var("SSX3_ONLINE_STATE_EVERY").ok().and_then(|v| v.parse().ok()).filter(|&ms: &f64| ms > 0.0))
+}
+
 /// A new session to begin at tick `at` ([module docs](self)): its
 /// generation, its slots (each its peer; none ours), the state saved at
-/// that tick once there, and whether the race's server said it holds
-/// (every player of it able to begin there).
+/// that tick once there, whether the race's server said it holds
+/// (every player of it able to begin there), and the server that proposed
+/// it (none: us).
 pub struct Handover {
     at: Frame,
     generation: u8,
     slots: Vec<(usize, Option<PeerId>)>,
     stash: Option<Saved>,
     committed: bool,
+    from: Option<ssx3_online::lobby::PeerKey>,
 }
 
 /// Ticks from the newest pads within which a follower counts as caught up.
@@ -651,15 +661,25 @@ impl OnlineRace {
                 match from.lock().map_err(|_| std::sync::mpsc::TryRecvError::Disconnected).and_then(|r| r.try_recv()) {
                     Ok(bytes) => {
                         info!("online race: the race's state at tick {at} for slot {}: {} KB to send", f.slot + 1, bytes.len() / 1024);
-                        f.serve = Serve::Sending { at: *at, bytes, next: 0 };
+                        f.serve = Serve::Sending { at: *at, bytes, next: 0, last: Instant::now() };
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => f.serve = Serve::Waiting,
                 }
             }
-            if let Serve::Sending { at, bytes, next } = &mut f.serve {
+            if let Serve::Sending { at, bytes, next, last } = &mut f.serve {
                 let parts: Vec<(u32, &[u8])> = ssx3_online::statewire::parts(bytes).collect();
-                for &(offset, data) in parts.iter().skip(*next).take(STATE_PARTS_A_FRAME) {
+                // `SSX3_ONLINE_STATE_EVERY=<ms>` (a tool's): one part each
+                // that long, for a transfer slow enough to cut short.
+                let n = match state_every() {
+                    Some(ms) if last.elapsed().as_secs_f64() * 1e3 < ms => 0,
+                    Some(_) => 1,
+                    None => STATE_PARTS_A_FRAME,
+                };
+                if n > 0 {
+                    *last = Instant::now();
+                }
+                for &(offset, data) in parts.iter().skip(*next).take(n) {
                     out.push((f.key, ssx3_online::msg::Message::StateChunk { round: self.round, tick: *at as u32, total: bytes.len() as u32, offset, data: data.to_vec() }));
                     *next += 1;
                 }
@@ -702,7 +722,7 @@ impl OnlineRace {
     /// ([`Handover`]) among `slots`, to hold once the server says so
     /// ([`Self::confirm_handover`]). Whether we can: not if this machine
     /// has saved that tick already (stepped past it).
-    pub fn schedule_handover(&mut self, at: Frame, generation: u8, slots: Vec<(usize, Option<PeerId>)>) -> bool {
+    pub fn schedule_handover(&mut self, at: Frame, generation: u8, slots: Vec<(usize, Option<PeerId>)>, from: Option<ssx3_online::lobby::PeerKey>) -> bool {
         if self.outcome != Outcome::Racing || generation <= self.generation {
             return false;
         }
@@ -721,8 +741,38 @@ impl OnlineRace {
             return false;
         }
         info!("online race: a handover at tick {at} proposed (generation {generation})");
-        self.handover = Some(Handover { at, generation, slots, stash: None, committed: false });
+        self.handover = Some(Handover { at, generation, slots, stash: None, committed: false, from });
         true
+    }
+
+    /// A handover proposed by a server that has left (`connected` says
+    /// who is still here) before it said it holds: dropped, for the next
+    /// server to propose another ([`Self::server_gone`]).
+    pub fn drop_orphan_handover(&mut self, connected: impl Fn(ssx3_online::lobby::PeerKey) -> bool) {
+        if let Some(h) = self.handover.as_ref().filter(|h| !h.committed && h.from.is_some_and(|k| !connected(k))) {
+            info!("online race: the handover at tick {} proposed by a player who left: dropped", h.at);
+            self.handover = None;
+        }
+    }
+
+    /// Following: our server left the room (`docs/online.md`, *Taking a
+    /// rider back*): `next` serves us now. The transfer starts again from
+    /// it (the state asked afresh, our word that we have caught up told
+    /// again), and a handover the old server proposed but never said holds
+    /// is dropped.
+    pub fn server_gone(&mut self, next: ssx3_online::lobby::PeerKey) {
+        let Some(f) = self.follow.as_mut() else { return };
+        let old = self.server.replace(next);
+        f.catch = Catch::Ask { asked: None };
+        f.told = false;
+        self.caught_up = None;
+        self.state_ask = None;
+        if self.handover.as_ref().is_some_and(|h| !h.committed) {
+            self.handover = None;
+        }
+        let line = format!("the race's server left: asking the next ({next:x}) for its state");
+        info!("online race: our server {:x} left: {line}", old.unwrap_or(0));
+        self.say(line);
     }
 
     /// The server's word on the handover proposed (`generation`): it holds
@@ -918,7 +968,14 @@ impl WorldHost<'_> {
         };
         let parts = [h(&r.counting), h(&r.game_racing), h(&r.code_switch_off), h(&r.painter), h(&r.nis_location), h(&r.taken), h(&r.time_limit), h(&r.checkpoint_counts), h(&r.rows), h(&r.relations), h(&r.rival_character), h(&r.actors_on)];
         let boards: Vec<u16> = r.racers.iter().map(|x| h(&x.board)).collect();
-        let extra = format!(" b{boards:04x?}");
+        // Each slot's controller: P its player's pad, A the AI's, H the
+        // AI's since its player left (handed over).
+        let ctl: String = r.racers.iter().enumerate().map(|(k, x)| match x.control {
+            ssx3_race::race::Control::Player => 'P',
+            _ if self.handed.get(k).copied().unwrap_or(false) => 'H',
+            _ => 'A',
+        }).collect();
+        let extra = format!(" b{boards:04x?} ctl {ctl}");
         format!("{:016x?} t{} c{:08x} rand{:08x?} s{:08x?} p{:04x?} {} | {flow}{extra}", c.0, ride.race.tick, ride.race.clock.to_bits(), ride.race.rand.x, scripts.map(|s| s.scripts.rand.x), parts, racers.join(" "))
     }
 
@@ -1086,6 +1143,17 @@ impl Host for WorldHost<'_> {
         for (k, (_, status)) in pads.iter().enumerate() {
             if *status == InputStatus::Disconnected {
                 self.hand_to_ai(k);
+            }
+        }
+        // A connected player's rider is never the AI's: only a player gone
+        // hands its rider over (`hand_to_ai`), and its player's again at
+        // the session's first tick once back (`hand_back`).
+        if cfg!(debug_assertions)
+            && let Some(ride) = self.world.get_resource::<Ride>()
+        {
+            for (k, (_, status)) in pads.iter().enumerate().take(self.players) {
+                let ai = ride.race.racers.get(k).is_some_and(|r| !matches!(r.control, ssx3_race::race::Control::Player));
+                debug_assert!(*status == InputStatus::Disconnected || !ai, "online race: tick {frame}: slot {}'s player is connected but its rider is the AI's", k + 1);
             }
         }
         let pads = pads.iter().map(|&(p, status)| if status == InputStatus::Disconnected { NetPad::default() } else { p }).collect();

@@ -1355,10 +1355,15 @@ fn cheat_items(b: &ssx3_formats::rider::bolt::Bolt) -> Vec<(u8, i16, i8, bool)> 
 #[cfg(test)]
 pub(crate) fn test_career(world: &str) -> Career {
     use bevy::prelude::FromWorld;
-    let args = crate::Args { world: world.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: crate::mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
     let mut w = World::new();
-    w.insert_resource(args);
+    w.insert_resource(test_args(world));
     Career::from_world(&mut w)
+}
+
+/// The game's arguments with nothing given but `world`: for tests.
+#[cfg(test)]
+pub(crate) fn test_args(world: &str) -> crate::Args {
+    crate::Args { world: world.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: crate::mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true }
 }
 
 #[cfg(test)]
