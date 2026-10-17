@@ -29,26 +29,26 @@ use ssx3_mods::input_remap::{self as remap, Capture, Captured};
 /// Opaque: the race doesn't show through the panel. (At 0.97 it did,
 /// faintly: before the overlay had a picture of its own, the dim was
 /// drawn again each frame over the last and the panel sat on black.)
-const EDGE: Color = Color::srgba(0.35, 0.6, 0.95, 0.8);
+pub(crate) const EDGE: Color = Color::srgba(0.35, 0.6, 0.95, 0.8);
 /// A column without the focus: its edge, and its picked row.
 const EDGE_DIM: Color = Color::srgba(0.35, 0.6, 0.95, 0.22);
 const SELECTED: Color = Color::srgba(0.16, 0.36, 0.72, 0.22);
 /// The focused column's ground.
 const FOCUSED: Color = Color::srgba(0.35, 0.6, 0.95, 0.06);
-const ACCENT: Color = Color::srgb(0.45, 0.72, 1.0);
-const TEXT: Color = Color::srgb(0.93, 0.95, 0.98);
-const MUTED: Color = Color::srgb(0.62, 0.66, 0.72);
+pub(crate) const ACCENT: Color = Color::srgb(0.45, 0.72, 1.0);
+pub(crate) const TEXT: Color = Color::srgb(0.93, 0.95, 0.98);
+pub(crate) const MUTED: Color = Color::srgb(0.62, 0.66, 0.72);
 const OFF: Color = Color::srgb(0.42, 0.44, 0.48);
 const LIVE: Color = Color::srgb(0.5, 0.85, 0.55);
-const LATER: Color = Color::srgb(0.95, 0.75, 0.35);
+pub(crate) const LATER: Color = Color::srgb(0.95, 0.75, 0.35);
 const PICKED: Color = Color::srgba(0.16, 0.36, 0.72, 0.6);
 const HOVER: Color = Color::srgba(1.0, 1.0, 1.0, 0.07);
 const NONE: Color = Color::srgba(0.0, 0.0, 0.0, 0.0);
 
 /// Text sizes, in hundredths of the window's smaller side.
-const BIG: f32 = 3.6;
-const NORMAL: f32 = 2.4;
-const SMALL: f32 = 1.75;
+pub(crate) const BIG: f32 = 3.6;
+pub(crate) const NORMAL: f32 = 2.4;
+pub(crate) const SMALL: f32 = 1.75;
 /// A level's indent in the packs' column (a pack in a pack).
 const INDENT: f32 = 2.4;
 /// A wheel's line, in logical pixels.
@@ -90,6 +90,8 @@ pub fn build(
         overlay.intents.clear();
         overlay.capture = None;
         overlay.captured = None;
+        overlay.edit = None;
+        overlay.edited = None;
         return;
     }
     let run = Run { trace: overlay.trace };
@@ -111,6 +113,23 @@ pub fn build(
             }
             Captured::Cancelled => "Binding cancelled".into(),
             Captured::TimedOut => "Binding timed out: no button pressed".into(),
+        });
+    }
+    // A typing ended (`gate`): kept into the file, or dropped.
+    if let Some((e, keep)) = overlay.edited.take() {
+        let label = e.m.options().iter().find(|o| o.key == e.key).map_or(e.key, |o| o.label);
+        note = Some(if keep && settings.mod_options.text(e.m, e.key) != e.text {
+            match settings.mod_options.set_text(e.m, e.key, e.text.trim()) {
+                Ok(()) => {
+                    changed = true;
+                    format!("{label} set")
+                }
+                Err(why) => format!("{label} not set: {why}"),
+            }
+        } else if keep {
+            format!("{label} unchanged")
+        } else {
+            format!("{label}: typing dropped")
         });
     }
 
@@ -137,7 +156,15 @@ pub fn build(
             v.value = format!("{} ({l})", v.value);
         }
     }
-    let prompt = overlay.capture.map(|c| format!("Press a button on pad {} for {}... (Esc or Start to cancel)", c.table + 1, remap::NAMES[c.action]));
+    // The text being typed, with its cursor.
+    if let Some(e) = &overlay.edit {
+        for (row, v) in &mut col_views[OPTIONS] {
+            if model::text_option(*row) == Some((e.m, e.key)) {
+                v.value = format!("{}_", e.text);
+            }
+        }
+    }
+    let prompt = overlay.capture.map(|c| format!("Press a button on pad {} for {}... (Esc or Start to cancel)", c.table + 1, remap::NAMES[c.action])).or_else(|| overlay.edit.as_ref().map(|_| "Type on the keyboard: Enter keeps it, Esc drops it, Backspace deletes".to_string()));
     let status = overlay.status.clone();
     let mut clicks = Vec::new();
     let mut shown = Vec::new();
@@ -231,6 +258,10 @@ pub fn build(
             Click::Change(c, k, step) => {
                 overlay.mods.focus = c;
                 overlay.mods.select(c, k);
+                // A text option clicked: typed.
+                if let Some((m, key)) = model::text_option(cols[c][k]) {
+                    overlay.edit = Some(super::Edit { m, key, text: settings.mod_options.text(m, key).to_string() });
+                }
                 changed |= model::change(cols[c][k], &mut settings, run, step);
             }
             Click::Close => overlay.open = false,
@@ -253,6 +284,8 @@ fn press(overlay: &mut Overlay, settings: &mut Settings, run: Run, i: Intent) ->
         Intent::Look => overlay.look = overlay.look.next(),
         // Cross on an `input-remap` button: wait for the new button (`gate`).
         Intent::Confirm if tab == Tab::Mods && let Some((t, a)) = model::binding_row(&overlay.mods) => overlay.capture = Some(Capture::new(t, a)),
+        // Cross on a text option: type it (`gate`).
+        Intent::Confirm if tab == Tab::Mods && let Some((m, key)) = model::text_row(&overlay.mods) => overlay.edit = Some(super::Edit { m, key, text: settings.mod_options.text(m, key).to_string() }),
         _ if tab == Tab::Mods => return model::mods_press(&mut overlay.mods, settings, run, i),
         _ => {
             let rows = Row::of(tab);

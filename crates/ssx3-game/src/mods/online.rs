@@ -53,13 +53,20 @@ impl Plugin for OnlinePlugin {
             .add_systems(Update, (net, keys, flow, panel).chain().run_if(resource_exists::<Online>))
             .add_systems(
                 Update,
-                (capture, ghosts, tags, shots)
+                (capture, ghosts, super::online_view::race_tags, super::online_view::place_tags, super::online_view::net_panel, shots)
                     .chain()
                     .after(crate::ride::RideFrame)
                     .after(net)
                     .in_set(crate::mode::RaceSystems)
                     .run_if(resource_exists::<Online>),
-            );
+            )
+            // The ghosts' board effects, each tick after the racers'
+            // (`crate::mods::online_fx`), and our rider's puffs to send.
+            .add_systems(
+                FixedPostUpdate,
+                (super::online_fx::collect_puffs, super::online_fx::step.after(crate::fx::spray::SprayStep)).run_if(resource_exists::<Online>).run_if(crate::ride::riders_tick),
+            )
+            .add_systems(PostUpdate, super::online_fx::lay_out.in_set(crate::mode::RaceSystems).run_if(resource_exists::<Online>));
     }
 }
 
@@ -108,12 +115,17 @@ impl StartGate {
     }
 }
 
-/// A remote rider drawn: its model's root, its board, its name tag.
+/// A remote rider drawn: its model's root, its board, its name tag, and
+/// as last sampled: shown, its board's effects' state and its snapshot's
+/// number (`crate::mods::online_fx`).
 struct Ghost {
     root: Entity,
     board: Entity,
     tag: Entity,
     rider: String,
+    shown: bool,
+    fx: Option<Box<ssx3_online::msg::BoardFx>>,
+    seq: u32,
 }
 
 /// The online session ([module docs](self)).
@@ -148,14 +160,43 @@ pub struct Online {
     /// `SSX3_ONLINE_SHOTS`: a prefix for the evidence pictures, those taken.
     shots: Option<String>,
     taken: Vec<&'static str>,
-    /// Since when a ghost's name tag has been on screen.
-    tag_since: Option<f64>,
+    /// Since when a ghost's name tag has been on screen
+    /// (`crate::mods::online_view`).
+    pub(crate) tag_since: Option<f64>,
     /// The nearest ghost on screen (m from the camera).
-    tag_near: f32,
+    pub(crate) tag_near: f32,
+    /// In a race together, since when another player's tag has shown, and
+    /// since when one in the picture has been hidden by the world (for
+    /// `SSX3_ONLINE_SHOTS`).
+    pub(crate) race_tag_since: Option<f64>,
+    pub(crate) tag_hidden_since: Option<f64>,
+    ghost_shot_at: f64,
     exit_at: Option<f64>,
 }
 
 impl Online {
+    /// The ghosts drawn now, for their effects (`crate::mods::online_fx`),
+    /// in a steady order.
+    pub(crate) fn ghost_views(&self) -> impl Iterator<Item = super::online_fx::GhostView<'_>> {
+        let mut keys: Vec<&PeerKey> = self.ghosts.iter().filter(|(_, g)| g.shown).map(|(k, _)| k).collect();
+        keys.sort();
+        keys.into_iter().map(|k| {
+            let g = &self.ghosts[k];
+            super::online_fx::GhostView { key: *k, root: g.root, board: g.board, fx: g.fx.as_deref(), seq: g.seq }
+        })
+    }
+
+    /// The room's name.
+    pub(crate) fn room(&self) -> &str {
+        &self.config.room
+    }
+
+    /// A ghost's model's root and whether it is shown, for its tag
+    /// (`crate::mods::online_view`).
+    pub(crate) fn ghost_root(&self, key: PeerKey) -> Option<(Entity, bool)> {
+        self.ghosts.get(&key).map(|g| (g.root, g.shown))
+    }
+
     pub(crate) fn now(&self) -> f64 {
         self.epoch.elapsed().as_secs_f64() * 1000.0
     }
@@ -232,6 +273,8 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     let script = std::env::var("SSX3_ONLINE_KEYS").map(|s| parse_script(&s)).unwrap_or_default();
     let shots = std::env::var("SSX3_ONLINE_SHOTS").ok().filter(|s| !s.is_empty());
     commands.insert_resource(StartGate::default());
+    commands.init_resource::<super::online_fx::GhostFx>();
+    commands.init_resource::<super::online_fx::PuffsToSend>();
     commands.insert_resource(Online {
         config,
         socket: Arc::new(Mutex::new(socket)),
@@ -254,6 +297,9 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         taken: Vec::new(),
         tag_since: None,
         tag_near: f32::INFINITY,
+        race_tag_since: None,
+        tag_hidden_since: None,
+        ghost_shot_at: f64::NEG_INFINITY,
         exit_at: None,
     });
 }
@@ -636,6 +682,7 @@ fn capture(
     boards: Query<(&crate::ride::BoardVisual, &Transform)>,
     joints: Query<&Transform>,
     together: Option<Res<super::online_race::OnlineRace>>,
+    (trails, ribbons, holds, mut puffs): (Res<crate::fx::trail::Trails>, Option<Res<crate::fx::ribbon::Ribbons>>, Res<crate::fx::ribbon::PressHolds>, ResMut<super::online_fx::PuffsToSend>),
 ) {
     let Some(ride) = ride else { return };
     // Racing together, the others see our rider in their own race.
@@ -672,6 +719,7 @@ fn capture(
         board_pos: local.translation,
         board_rot: local.rotation,
         board_scale: local.scale.x,
+        fx: ribbons.as_deref().and_then(|r| super::online_fx::board_fx(&ride, 0, &trails, r, &holds, std::mem::take(&mut puffs.0))).map(Box::new),
     };
     online.last_sent = now;
     online.send(vec![Out { to: To::All, msg: Message::State(s), reliable: false }]);
@@ -698,6 +746,7 @@ fn ghosts(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     together: Option<Res<super::online_race::OnlineRace>>,
+    mut extra: Query<&mut crate::render::shadow::ExtraShadow>,
 ) {
     let online = &mut *online;
     // A new race took the old one's entities down with it.
@@ -736,24 +785,23 @@ fn ghosts(
                     continue;
                 }
             };
-            commands.entity(root).insert(LitAs(0));
             let board = spawn_ghost_board(&mut commands, &mut meshes, &mut materials, &mut images, extracted, &rider, worn);
-            let tag = commands
-                .spawn((
-                    Node { position_type: PositionType::Absolute, padding: UiRect::axes(px(5.0), px(1.0)), display: Display::None, ..default() },
-                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
-                    Text::new(hello.name.clone()),
-                    TextFont { font_size: bevy::text::FontSize::Px(16.0), ..default() },
-                    TextColor(Color::srgb(1.0, 0.85, 0.3)),
-                    GhostTag(*key),
-                ))
-                .id();
+            // Lit as our view lights our rider; its shadow cast as a
+            // racer's (`crate::mods::online_fx`).
+            commands.entity(root).insert((LitAs(0), crate::render::shadow::ExtraShadow { board, up: Vec3::Z, on_ground: true }));
+            let tag = super::online_view::spawn_tag(&mut commands, &hello.name, super::online_view::TagOf::Ghost(*key));
             info!("online: drawing {} as {rider}", hello.name);
-            online.ghosts.insert(*key, Ghost { root, board, tag, rider });
+            online.ghosts.insert(*key, Ghost { root, board, tag, rider, shown: false, fx: None, seq: 0 });
             // Posed from the next frame, once its joints exist.
             continue;
         }
-        let Some(g) = online.ghosts.get(key) else { continue };
+        let Some(g) = online.ghosts.get_mut(key) else { continue };
+        g.shown = true;
+        g.fx.clone_from(&s.fx);
+        g.seq = s.seq;
+        if let (Ok(mut x), Some(f)) = (extra.get_mut(g.root), s.fx.as_ref()) {
+            (x.up, x.on_ground) = (f.up, f.mode == 0);
+        }
         let base = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
         if let Ok(mut t) = transforms.get_mut(g.root) {
             *t = base;
@@ -790,7 +838,8 @@ fn ghosts(
             }
             continue;
         }
-        let Some(g) = online.ghosts.get(&k) else { continue };
+        let Some(g) = online.ghosts.get_mut(&k) else { continue };
+        g.shown = false;
         for e in [g.root, g.board] {
             if let Ok(mut v) = visibility.get_mut(e) {
                 v.set_if_neq(Visibility::Hidden);
@@ -807,8 +856,9 @@ fn spawn_ghost_board(commands: &mut Commands, meshes: &mut Assets<Mesh>, materia
         Vec::new()
     });
     let lit = RiderMaterials(pieces.iter().map(|(_, m, _)| m.clone()).collect());
+    let shadow = crate::render::shadow::BoardShadow(crate::rider::board_shadow(extracted, rider, worn));
     commands
-        .spawn((Transform::default(), Visibility::Hidden, lit, LitAs(0)))
+        .spawn((Transform::default(), Visibility::Hidden, lit, LitAs(0), shadow))
         .with_children(|c| {
             for (mesh, material, level) in pieces.into_iter().filter(|p| p.2 == 0) {
                 c.spawn((Mesh3d(mesh), MeshMaterial3d(material), crate::rider::BoardLevel(level)));
@@ -817,82 +867,36 @@ fn spawn_ghost_board(commands: &mut Commands, meshes: &mut Assets<Mesh>, materia
         .id()
 }
 
-/// A ghost's name tag.
-#[derive(Component)]
-struct GhostTag(PeerKey);
-
-/// The name tags over the ghosts' heads, where the race's camera sees them.
-#[allow(clippy::too_many_arguments)]
-fn tags(
-    mut online: ResMut<Online>,
-    frame: Res<crate::render::present::Frame>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    cams: Query<(&Camera, &Transform, &Projection), With<crate::ride::ChaseCam>>,
-    globals: Query<&GlobalTransform>,
-    shown: Query<&Visibility>,
-    riders: Query<&Rider>,
-    mut nodes: Query<(&GhostTag, &mut Node)>,
-) {
-    let scale = windows.single().map_or(1.0, |w| w.scale_factor());
-    let cam = cams.iter().find(|(c, _, _)| c.is_active);
-    let now = online.now();
-    let mut any = false;
-    let mut near = f32::INFINITY;
-    for (tag, mut node) in &mut nodes {
-        // Over the head (its joint, else 2 m over the model's root).
-        let at = online.ghosts.get(&tag.0).filter(|g| shown.get(g.root).is_ok_and(|v| *v != Visibility::Hidden)).and_then(|g| {
-            let head = riders.get(g.root).ok().and_then(|r| r.flap_bones[0].and_then(|j| r.joints.get(j))).and_then(|&j| globals.get(j).ok());
-            match head {
-                Some(h) => Some(h.translation() + Vec3::Y * 0.45),
-                None => globals.get(g.root).ok().map(|r| r.translation() + Vec3::Y * 2.0),
-            }
-        });
-        let place = cam.zip(at).and_then(|((c, ct, p), at)| {
-            // Through the race camera as it is placed this frame, then
-            // where its picture is in the window.
-            let clip = p.get_clip_from_view() * ct.to_matrix().inverse() * at.extend(1.0);
-            if clip.w <= 0.0 {
-                return None;
-            }
-            let ndc = clip.truncate() / clip.w;
-            if ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0 {
-                return None;
-            }
-            let (vp_at, vp_size) = c.viewport.as_ref().map_or((Vec2::ZERO, frame.size.as_vec2()), |v| (v.physical_position.as_vec2(), v.physical_size.as_vec2()));
-            let in_target = vp_at + Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * vp_size;
-            let in_window = frame.shown_at.as_vec2() + in_target * frame.shown.as_vec2() / frame.size.as_vec2().max(Vec2::ONE);
-            Some(in_window / scale)
-        });
-        any |= place.is_some();
-        if place.is_some()
-            && let (Some((_, ct, _)), Some(at)) = (cam, at)
-        {
-            near = near.min(ct.translation.distance(at));
-        }
-        match place {
-            Some(p) => {
-                node.display = Display::Flex;
-                node.left = px(p.x - 24.0);
-                node.top = px(p.y - 24.0);
-            }
-            None => node.display = Display::None,
-        }
-    }
-    online.tag_near = near;
-    online.tag_since = match (any, online.tag_since) {
-        (true, None) => Some(now),
-        (true, s) => s,
-        (false, _) => None,
-    };
-}
-
-/// The lobby's panel.
+/// The lobby's panel: its parts, each in its colour.
 #[derive(Component)]
 struct Panel;
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum PanelPart {
+    /// The room and who we are (the accent).
+    Title,
+    /// The players, the event, the race (the text).
+    Body,
+    /// What happened lately (the amber).
+    Notes,
+    /// The keys (muted).
+    Keys,
+}
 
 /// The shared results' panel.
 #[derive(Component)]
 struct ResultsPanel;
+
+/// A panel's ground and edge, as the settings overlay's
+/// (`crate::ui::overlay::style`).
+fn panel_node(node: Node) -> (Node, BackgroundColor, BorderColor, GlobalZIndex) {
+    (
+        Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.4), padding: UiRect::axes(vmin(1.2), vmin(0.8)), border: UiRect::all(px(1.0)), border_radius: BorderRadius::all(vmin(0.8)), ..node },
+        BackgroundColor(Color::srgba(0.03, 0.05, 0.09, 0.85)),
+        BorderColor::all(crate::ui::overlay::style::EDGE),
+        GlobalZIndex(i32::MAX - 3),
+    )
+}
 
 /// The lobby's panel at the left and, once our run is over, the round's
 /// results in the middle.
@@ -900,70 +904,74 @@ struct ResultsPanel;
 fn panel(
     mut commands: Commands,
     online: Res<Online>,
-    mut panels: Query<(&mut Text, &mut Node), (With<Panel>, Without<ResultsPanel>)>,
-    mut results: Query<(&mut Text, &mut Node), (With<ResultsPanel>, Without<Panel>)>,
+    mut parts: Query<(&PanelPart, &mut Text, &mut Node), Without<ResultsPanel>>,
+    mut results: Query<(&mut Text, &mut Node), (With<ResultsPanel>, Without<PanelPart>)>,
+    panels: Query<(), With<Panel>>,
     together: Option<Res<super::online_race::OnlineRace>>,
 ) {
+    use crate::ui::overlay::style;
+    use bevy::text::FontSize;
     if panels.is_empty() {
-        commands.spawn((
-            Panel,
-            Node { position_type: PositionType::Absolute, left: px(12.0), top: px(60.0), padding: UiRect::all(px(6.0)), ..default() },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
-            Text::new(""),
-            TextFont { font_size: bevy::text::FontSize::Px(14.0), ..default() },
-            TextColor(Color::srgb(0.9, 0.95, 1.0)),
-            GlobalZIndex(i32::MAX - 3),
-        ));
+        commands.spawn((Panel, panel_node(Node { position_type: PositionType::Absolute, left: vmin(1.5), top: vmin(14.0), max_width: vw(40.0), ..default() }))).with_children(|c| {
+            for (part, size, colour) in [(PanelPart::Title, style::NORMAL, style::ACCENT), (PanelPart::Body, style::SMALL, style::TEXT), (PanelPart::Notes, style::SMALL, style::LATER), (PanelPart::Keys, style::SMALL, style::MUTED)] {
+                c.spawn((part, Text::new(""), TextFont { font_size: FontSize::VMin(size), ..default() }, TextColor(colour), Node::default()));
+            }
+        });
         commands.spawn((
             ResultsPanel,
-            Node { position_type: PositionType::Absolute, left: percent(35.0), top: percent(25.0), padding: UiRect::all(px(12.0)), display: Display::None, ..default() },
-            BackgroundColor(Color::srgba(0.0, 0.05, 0.15, 0.8)),
+            panel_node(Node { position_type: PositionType::Absolute, left: percent(32.0), top: percent(22.0), padding: UiRect::all(vmin(2.0)), display: Display::None, ..default() }),
             Text::new(""),
-            TextFont { font_size: bevy::text::FontSize::Px(22.0), ..default() },
-            TextColor(Color::WHITE),
-            GlobalZIndex(i32::MAX - 3),
+            TextFont { font_size: FontSize::VMin(style::BIG), ..default() },
+            TextColor(style::TEXT),
         ));
         return;
     }
     let now = online.now();
     let l = &online.lobby;
-    let mut s = String::new();
+    let (mut title, mut s, mut notes, mut keys) = (String::new(), String::new(), String::new(), String::new());
     let failed = online.failed.lock().ok().and_then(|f| f.clone());
     let host = match l.host() {
         Some(Host::Me) => " (host)",
         _ => "",
     };
     match (&failed, l.key) {
-        (Some(e), _) => s += &format!("ONLINE - can't reach {}: {e}\n", online.config.server),
-        (None, None) => s += &format!("ONLINE - connecting to {} ...\n", online.config.room_url().unwrap_or_default()),
-        (None, Some(_)) => s += &format!("ONLINE - room {} - you: {}{host}\n", online.config.room, l.me.hello.name),
+        (Some(e), _) => title += &format!("ONLINE - can't reach {}: {e}", online.config.server),
+        (None, None) => title += &format!("ONLINE - connecting to {} ...", online.config.room_url().unwrap_or_default()),
+        (None, Some(_)) => title += &format!("ONLINE - room {}", online.config.room),
     }
     let ready = |r: bool| if r { "ready" } else { "not ready" };
-    s += &format!("  {}{host} - {} - {}\n", l.me.hello.name, ready(l.ready), activity(l.activity));
+    s += &format!("{} (you){host} - {} - {}
+", l.me.hello.name, ready(l.ready), activity(l.activity));
     for (k, p) in &l.peers {
         let Some(h) = &p.hello else {
             if let Some(why) = &p.refused {
-                s += &format!("  x {why}\n");
+                s += &format!("x {why}
+");
             }
             continue;
         };
         if let Some(why) = &p.refused {
-            s += &format!("  x {why}\n");
+            s += &format!("x {why}
+");
             continue;
         }
         let hosts = if l.host() == Some(Host::Peer(*k)) { " (host)" } else { "" };
         let place = if p.location == l.location { "here" } else { "on another course" };
-        s += &format!("  {}{hosts} - {} - {} - {place}\n", h.name, ready(p.ready), activity(p.activity));
+        s += &format!("{}{hosts} - {} - {} - {place}
+", h.name, ready(p.ready), activity(p.activity));
     }
     match l.pick {
-        Some(e) => s += &format!("Event: {}\n", event_name(e)),
-        None => s += "Event: none picked\n",
+        Some(e) => s += &format!("Event: {}
+", event_name(e)),
+        None => s += "Event: none picked
+",
     }
-    s += if l.hosting() { "5 ready, 6 next event, / start\n" } else { "5 ready\n" };
+    keys += if l.hosting() { "5 ready, 6 next event, / start, 7 online panel" } else { "5 ready, 7 online panel" };
     if let Some(r) = &l.round
         && now < r.at
     {
-        s += &format!("{} starts in {:.0} s\n", event_name(r.event), ((r.at - now) / 1000.0).ceil());
+        s += &format!("{} starts in {:.0} s
+", event_name(r.event), ((r.at - now) / 1000.0).ceil());
     }
     // A race together: our slot, the network, what the rollbacks cost.
     if let Some(race) = together.as_deref() {
@@ -974,21 +982,38 @@ fn panel(
         if let Some(st) = race.stats() {
             s += &format!(", {} rollbacks (deepest {})", st.rollbacks, st.deepest);
         }
-        s += "\n";
+        s += "
+";
         for n in race.notes.iter().rev().take(3).rev() {
-            s += &format!("* {n}\n");
+            notes += &format!("* {n}
+");
         }
     }
     for (_, n) in &l.notices {
-        s += &format!("* {n}\n");
+        notes += &format!("* {n}
+");
     }
     if let Some((t, said)) = &online.said
         && now - t < ssx3_online::lobby::NOTICE_FOR
     {
-        s += &format!("* {said}\n");
+        notes += &format!("* {said}
+");
     }
-    if let Ok((mut text, _)) = panels.single_mut() {
-        text.0 = s.trim_end().to_string();
+    for (part, mut text, mut node) in &mut parts {
+        let t = match part {
+            PanelPart::Title => &title,
+            PanelPart::Body => &s,
+            PanelPart::Notes => &notes,
+            PanelPart::Keys => &keys,
+        };
+        let t = t.trim_end();
+        if text.0 != t {
+            text.0 = t.to_string();
+        }
+        let d = if t.is_empty() { Display::None } else { Display::Flex };
+        if node.display != d {
+            node.display = d;
+        }
     }
     // The shared results, once our own score is in.
     let show = l.round.as_ref().is_some_and(|r| r.scores.contains_key(&None));
@@ -1036,7 +1061,7 @@ fn activity(a: Activity) -> String {
 /// `SSX3_ONLINE_SHOTS=<prefix>` (a tool's): pictures for the evidence: a
 /// ghost's name tag on screen for 3 s, the ghost within 40 m (`<prefix>-ghost.png`), the round's run under way
 /// (`-run.png`), the results complete (`-results.png`, then the app quits).
-fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWriter<AppExit>, together: Option<Res<super::online_race::OnlineRace>>, ride: Option<Res<crate::ride::Ride>>) {
+fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWriter<AppExit>, together: Option<Res<super::online_race::OnlineRace>>, ride: Option<Res<crate::ride::Ride>>, fx: Option<Res<super::online_fx::GhostFx>>) {
     let Some(prefix) = online.shots.clone() else { return };
     let now = online.now();
     if let Some(t) = online.exit_at
@@ -1056,8 +1081,16 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
     };
     // A ghost's tag on screen for 3 s with the ghost within 40 m (or for
     // 30 s, however far).
-    if online.tag_since.is_some_and(|t| (now - t > 3_000.0 && online.tag_near < 40.0) || now - t > 30_000.0) && online.lobby.round.is_none() {
-        take("ghost", &mut online);
+    // (Riding: 8 s past the start, the ghost on the snow throwing spray.)
+    let riding = ride.as_ref().is_some_and(|x| x.race.clock > 8.0) && fx.is_some_and(|f| f.spraying()) && online.ghosts.values().any(|g| g.shown && g.fx.as_ref().is_some_and(|f| f.mode == 0));
+    if online.tag_since.is_some_and(|t| (now - t > 1_000.0 && online.tag_near < 15.0 && riding) || now - t > 60_000.0) && online.lobby.round.is_none() {
+        // Four, 3 s apart (the picture's luck: our rider in front, a jump).
+        if let Some(name) = ["ghost", "ghost2", "ghost3", "ghost4"].into_iter().find(|n| !online.taken.contains(n))
+            && now - online.ghost_shot_at > 3_000.0
+        {
+            online.ghost_shot_at = now;
+            take(name, &mut online);
+        }
     }
     if let Some(r) = online.lobby.round.clone() {
         if matches!(online.lobby.activity, Activity::Running { .. }) && now - r.at > 6_000.0 && online.tag_since.is_some() {
@@ -1067,6 +1100,16 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
         // (the game's own results), then the shared results.
         if together.as_deref().is_some_and(super::online_race::OnlineRace::running) && ride.as_ref().is_some_and(|x| x.race.clock > 30.0) {
             take("race", &mut online);
+        }
+        // Another player's tag over its rider, and one the world hides
+        // (the rider in the picture, behind the terrain), once each.
+        if together.as_deref().is_some_and(super::online_race::OnlineRace::running) && ride.as_ref().is_some_and(|x| x.race.clock > 5.0) {
+            if online.race_tag_since.is_some_and(|t| now - t > 1_000.0) {
+                take("tag", &mut online);
+            }
+            if online.tag_hidden_since.is_some_and(|t| now - t > 500.0) {
+                take("hidden", &mut online);
+            }
         }
         if together.as_deref().and_then(|x| x.outcome_at).is_some_and(|t| t.elapsed().as_secs_f64() > 4.0) {
             take("over", &mut online);

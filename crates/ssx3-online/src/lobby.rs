@@ -47,6 +47,8 @@ const STATUS_EVERY: f64 = 2_000.0;
 const PING_FIRST: f64 = 500.0;
 const PING_EVERY: f64 = 5_000.0;
 const PINGS_FIRST: u32 = 8;
+/// Pings to every other player, for the panel's round trips.
+const PING_PEERS_EVERY: f64 = 2_000.0;
 /// The notices shown, at most, and for how long (ms).
 const NOTICES: usize = 6;
 pub const NOTICE_FOR: f64 = 10_000.0;
@@ -88,6 +90,9 @@ pub struct Peer {
     pub activity: Activity,
     /// Its rider's snapshots.
     pub timeline: Timeline,
+    /// The round trip to it (ms), its pongs' smoothed: the in-game online
+    /// panel's ping.
+    pub rtt: Option<f64>,
 }
 
 impl Peer {
@@ -187,6 +192,7 @@ pub struct Lobby {
     pub host_offset: Option<(f64, f64)>,
     pings: u32,
     last_ping: f64,
+    last_ping_peers: f64,
     last_status: f64,
     /// What happened lately, for the lobby's panel: (when, what).
     pub notices: VecDeque<(f64, String)>,
@@ -194,7 +200,7 @@ pub struct Lobby {
 
 impl Lobby {
     pub fn new(hello: Hello) -> Lobby {
-        Lobby { me: Me { hello }, last_ping: f64::NEG_INFINITY, last_status: f64::NEG_INFINITY, ..Default::default() }
+        Lobby { me: Me { hello }, last_ping: f64::NEG_INFINITY, last_ping_peers: f64::NEG_INFINITY, last_status: f64::NEG_INFINITY, ..Default::default() }
     }
 
     fn notice(&mut self, now: f64, s: String) {
@@ -297,11 +303,16 @@ impl Lobby {
                 let local = at as f64 - self.host_offset.map_or(0.0, |o| o.0);
                 self.begin(event, round, local, now, Some(spec));
             }
-            Message::Ping { sent } if self.hosting() => out.push(Out::to(key, Message::Pong { sent, host: now.max(0.0) as u64 })),
-            Message::Pong { sent, host } if from_host => {
+            // Every player answers (its clock is the host's only from the
+            // host).
+            Message::Ping { sent } => out.push(Out::to(key, Message::Pong { sent, host: now.max(0.0) as u64 })),
+            Message::Pong { sent, host } => {
                 let rtt = (now - sent as f64).max(0.0);
+                if let Some(p) = self.peers.get_mut(&key) {
+                    p.rtt = Some(p.rtt.map_or(rtt, |r| r + (rtt - r) * 0.25));
+                }
                 let offset = host as f64 + rtt / 2.0 - now;
-                if self.host_offset.is_none_or(|(_, best)| rtt <= best) {
+                if from_host && self.host_offset.is_none_or(|(_, best)| rtt <= best) {
                     self.host_offset = Some((offset, rtt));
                 }
             }
@@ -374,6 +385,16 @@ impl Lobby {
                 self.last_ping = now;
                 self.pings += 1;
                 out.push(Out::to(h, Message::Ping { sent: now.max(0.0) as u64 }));
+            }
+        }
+        // The others (the host has its own pings): their round trips.
+        if now - self.last_ping_peers >= PING_PEERS_EVERY {
+            self.last_ping_peers = now;
+            let host = self.host();
+            for (&k, p) in &self.peers {
+                if p.accepted() && host != Some(Host::Peer(k)) {
+                    out.push(Out::to(k, Message::Ping { sent: now.max(0.0) as u64 }));
+                }
             }
         }
         self.notices.retain(|(t, _)| now - t < NOTICE_FOR);
@@ -643,6 +664,20 @@ mod tests {
         // The same instant: b's clock is skew ahead.
         assert!((rb.at - p.skew - ra.at).abs() <= 20.0, "{} vs {}", rb.at - p.skew, ra.at);
         assert!(!p.b.ready, "a round clears ready");
+    }
+
+    #[test]
+    fn every_player_knows_its_round_trip_to_the_others() {
+        let mut p = Pair::new();
+        p.tick(5_000.0);
+        // `deliver` takes 10 ms a hop: 20 ms there and back.
+        for rtt in [p.a.peers[&B].rtt, p.b.peers[&A].rtt] {
+            assert!(rtt.is_some_and(|r| (r - 20.0).abs() < 1.0), "{rtt:?}");
+        }
+        // The host's clock still from the host alone.
+        let (offset, _) = p.b.host_offset.unwrap();
+        assert!((offset + p.skew).abs() <= 11.0, "offset {offset}");
+        assert!(p.a.host_offset.is_none());
     }
 
     #[test]

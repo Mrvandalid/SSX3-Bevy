@@ -308,6 +308,34 @@ pub fn binding_row(nav: &ModsNav) -> Option<(usize, usize)> {
     }
 }
 
+/// The mod and key of a text option's row ([`ssx3_mods::OptionKind::Text`]),
+/// which is typed rather than stepped.
+pub fn text_option(row: Row) -> Option<(Mod, &'static str)> {
+    let Row::ModOption(m, k) = row else { return None };
+    let o = m.options().get(k)?;
+    matches!(o.kind, ssx3_mods::OptionKind::Text { .. }).then_some((m, o.key))
+}
+
+/// The text option the mods tab's settings column has focused, if that is
+/// where the focus is: Cross on it starts typing (`Overlay::edit`).
+pub fn text_row(nav: &ModsNav) -> Option<(Mod, &'static str)> {
+    let mut nav = nav.clone();
+    let cols = columns(&mut nav);
+    cols[OPTIONS].get(nav.pick[OPTIONS]).filter(|_| nav.focus == OPTIONS).and_then(|&r| text_option(r))
+}
+
+/// A text typed: the printable characters added, at most `MAX_TEXT`.
+pub fn typed(text: &mut String, chars: &str) {
+    for c in chars.chars().filter(|c| !c.is_control()) {
+        if text.chars().count() < MAX_TEXT {
+            text.push(c);
+        }
+    }
+}
+
+/// The longest text the overlay types.
+pub const MAX_TEXT: usize = 120;
+
 /// The window sizes offered (the present one joins them if it isn't one).
 pub const SIZES: [(u32, u32); 8] = [(1024, 768), (1280, 720), (1280, 960), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
 /// The frame caps offered (the present one joins them if it isn't one).
@@ -321,9 +349,7 @@ pub enum When {
     Live,
     /// The window's size, kept while the window isn't windowed.
     Windowed,
-    /// No setting needs it now (the render scale applies at once); kept
-    /// for one that will.
-    #[allow(dead_code)]
+    /// Read as the game starts (the `online` mod's texts).
     Restart,
     NextRace,
     /// Applies to what loads next (a race, a screen): `hd-textures` on,
@@ -559,7 +585,7 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             let o = &m.options()[k];
             View {
                 label: o.label.into(),
-                // A text (a folder) is shown, set in the file.
+                // A text: Cross types it (`Overlay::edit`).
                 value: match o.kind {
                     ssx3_mods::OptionKind::Text { .. } => s.mod_options.text(m, o.key).to_string(),
                     // A pad's button by its PlayStation name (Cross, …).
@@ -570,7 +596,8 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 partly: false,
                 about: o.about.into(),
                 when: match o.kind {
-                    ssx3_mods::OptionKind::Text { .. } => When::Fixed("set in the settings file"),
+                    ssx3_mods::OptionKind::Text { .. } if m == Mod::Online => When::Restart,
+                    ssx3_mods::OptionKind::Text { .. } => mods_when(&BTreeSet::from([m]), Run { trace: false }),
                     _ if m == Mod::HdTextures => When::Live,
                     _ => mods_when(&BTreeSet::from([m]), Run { trace: false }),
                 },
@@ -595,7 +622,7 @@ pub fn canonical(set: &BTreeSet<Mod>) -> Vec<String> {
 /// file's settings changed. A display value set clears its command-line
 /// override, so it shows at once.
 pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
-    if !view(row, s, run).enabled() {
+    if !view(row, s, run).enabled() || text_option(row).is_some() {
         return false;
     }
     let d = s.effective();
@@ -955,5 +982,35 @@ mod tests {
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
         assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::ReplayCamera, Mod::Online, Mod::LogicRate, Mod::RailMagnet, Mod::CoyoteTime]);
+    }
+
+    #[test]
+    fn a_text_option_is_typed_not_stepped() {
+        let mut s = Settings::default();
+        let k = Mod::Online.options().iter().position(|o| o.key == "name").unwrap();
+        let row = Row::ModOption(Mod::Online, k);
+        assert_eq!(text_option(row), Some((Mod::Online, "name")));
+        assert_eq!(text_option(Row::ModOption(Mod::Online, 2)), None, "host is a switch");
+        assert!(!change(row, &mut s, Run::default(), 1));
+        assert!(!change(row, &mut s, Run::default(), 0));
+        assert_eq!(view(row, &s, Run::default()).when, When::Restart);
+        let mut t = String::from("An");
+        typed(&mut t, "n\u{8}!\n");
+        assert_eq!(t, "Ann!");
+        typed(&mut t, &"x".repeat(MAX_TEXT));
+        assert_eq!(t.chars().count(), MAX_TEXT);
+    }
+
+    #[test]
+    fn the_online_name_is_reached_from_the_mods_tab() {
+        // The path the evidence's script takes (`docs/settings.md`): the
+        // gameplay pack (after the original game's row), its eighth mod,
+        // its fourth option.
+        let (mut nav, mut s) = (ModsNav::default(), Settings::default());
+        let presses = [[Intent::Down; 5].as_slice(), &[Intent::Right], &[Intent::Down; 7], &[Intent::Right], &[Intent::Down; 3]].concat();
+        for i in presses {
+            mods_press(&mut nav, &mut s, Run::default(), i);
+        }
+        assert_eq!(text_row(&nav), Some((Mod::Online, "name")));
     }
 }

@@ -296,6 +296,14 @@ impl OnlineRace {
         (0..self.peers.len()).filter(|&k| self.peers[k].is_some()).filter_map(|k| s.ping(k).map(|p| p.0)).max()
     }
 
+    /// Our round trip to slot `k`'s player (ms; none for ours, an AI's,
+    /// or before the session), for the online panel.
+    pub fn slot_ping(&self, k: usize) -> Option<u128> {
+        let s = self.session.as_ref()?;
+        self.peers.get(k)?.as_ref()?;
+        s.ping(k).map(|p| p.0)
+    }
+
     /// The career set aside for the load ([`crate::save::Career::set_aside`]).
     pub fn set_career_aside(&mut self, career: &mut crate::save::Career) {
         if self.set_aside.is_none() {

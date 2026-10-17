@@ -64,7 +64,15 @@ impl Gate {
             .unwrap_or_default()
             .split(',')
             .filter_map(|s| s.split_once(':'))
-            .filter_map(|(t, k)| Some((t.trim().parse().ok()?, k.trim().to_ascii_lowercase())))
+            // `type=<text>` keeps its text's case.
+            .filter_map(|(t, k)| {
+                let k = k.trim();
+                let k = match k.split_once('=') {
+                    Some((a, b)) => format!("{}={b}", a.to_ascii_lowercase()),
+                    None => k.to_ascii_lowercase(),
+                };
+                Some((t.trim().parse().ok()?, k))
+            })
             .collect();
         Gate { script, ..Gate::default() }
     }
@@ -111,8 +119,13 @@ pub fn gate(
     args: Res<crate::Args>,
     time: Res<Time<Real>>,
     photo: Option<Res<crate::mods::camera::Photo>>,
+    mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
 ) {
     let gate = &mut *gate;
+    // The keyboard's characters this frame (read every frame, so none
+    // waits for a typing to start).
+    let typed: Vec<bevy::input::keyboard::KeyboardInput> = typed.read().filter(|k| k.state.is_pressed()).cloned().collect();
+    let mut script_typed = String::new();
     gate.frame += 1;
     let no_pad = args.no_pad;
 
@@ -140,6 +153,7 @@ pub fn gate(
             "tab" => intents.push(Intent::Tab(1)),
             "prevtab" => intents.push(Intent::Tab(-1)),
             "look" => intents.push(Intent::Look),
+            k if k.starts_with("type=") => script_typed += &k["type=".len()..],
             _ => {}
         }
     }
@@ -149,6 +163,9 @@ pub fn gate(
         // The opener (F1, L3 + Select) is never captured: it ends a capture.
         if overlay.capture.take().is_some() {
             overlay.status = "Binding cancelled".into();
+        }
+        if let Some(e) = overlay.edit.take() {
+            overlay.edited = Some((e, false));
         }
     }
 
@@ -196,6 +213,48 @@ pub fn gate(
         }
         intents.clear();
         // What's held as it ends (a D-pad direction just bound) doesn't move.
+        gate.dirs = [true; 4];
+        gate.repeat = REPEAT_FIRST;
+    } else if overlay.open && !toggle && let Some(mut e) = overlay.edit.take() {
+        // A text being typed: the keyboard's characters, Backspace, Enter
+        // to keep it, Esc to drop it (Cross keeps, Circle drops on a pad;
+        // the script's `type=`, `confirm` and `back` too).
+        use bevy::input::keyboard::Key;
+        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        let mut end = None;
+        for k in &typed {
+            match &k.logical_key {
+                Key::Enter => end = Some(true),
+                Key::Escape => end = Some(false),
+                Key::Backspace => _ = e.text.pop(),
+                Key::Space => super::model::typed(&mut e.text, " "),
+                Key::Character(c) if !ctrl => super::model::typed(&mut e.text, c),
+                _ => {}
+            }
+        }
+        super::model::typed(&mut e.text, &script_typed);
+        if !no_pad {
+            for (_, pad) in &pads {
+                if pad.just_pressed(GamepadButton::South) {
+                    end = Some(true);
+                }
+                if pad.just_pressed(GamepadButton::East) || pad.just_pressed(GamepadButton::Start) {
+                    end = Some(false);
+                }
+            }
+        }
+        for i in intents.drain(..) {
+            match i {
+                Intent::Confirm => end = Some(true),
+                Intent::Back | Intent::Close => end = Some(false),
+                _ => {}
+            }
+        }
+        match end {
+            Some(keep) => overlay.edited = Some((e, keep)),
+            None => overlay.edit = Some(e),
+        }
+        // What's held as it ends (Enter) doesn't move.
         gate.dirs = [true; 4];
         gate.repeat = REPEAT_FIRST;
     } else if overlay.open && !toggle {

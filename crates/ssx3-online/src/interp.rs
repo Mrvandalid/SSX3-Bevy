@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 
-use crate::msg::Snapshot;
+use crate::msg::{BoardFx, Snapshot};
 
 /// How far behind the newest news the ghost is drawn (ms): two or three
 /// snapshots at 25 Hz, so one lost packet still leaves a pair around it.
@@ -121,7 +121,40 @@ pub fn blend(a: &Snapshot, b: &Snapshot, w: f32) -> Snapshot {
         board_pos: a.board_pos.lerp(b.board_pos, w),
         board_rot: slerp(a.board_rot, b.board_rot),
         board_scale: a.board_scale + (b.board_scale - a.board_scale) * w,
+        fx: blend_fx(a.fx.as_deref(), b.fx.as_deref(), w).map(Box::new),
     }
+}
+
+/// The board's effects' state between two snapshots: its places and
+/// amounts lerped, its modes and flags the nearer's, the puffs `b`'s (each
+/// snapshot's asked for once, as the newer is reached: `crate`'s users
+/// take them by `seq`).
+fn blend_fx(a: Option<&BoardFx>, b: Option<&BoardFx>, w: f32) -> Option<BoardFx> {
+    let (a, b) = match (a, b) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return if w < 0.5 { a.cloned() } else { b.cloned() },
+    };
+    let near = if w < 0.5 { a } else { b };
+    let f = |x: f32, y: f32| x + (y - x) * w;
+    Some(BoardFx {
+        lean: f(a.lean, b.lean),
+        brake: f(a.brake, b.brake),
+        hold: f(a.hold, b.hold),
+        height: f(a.height, b.height),
+        velocity: a.velocity.lerp(b.velocity, w),
+        normal: a.normal.lerp(b.normal, w).normalize_or(near.normal),
+        side: a.side.lerp(b.side, w).normalize_or(near.side),
+        up: a.up.lerp(b.up, w).normalize_or(near.up),
+        ground: a.ground.lerp(b.ground, w),
+        corners: std::array::from_fn(|k| a.corners[k].lerp(b.corners[k], w)),
+        colour: std::array::from_fn(|k| f(a.colour[k], b.colour[k])),
+        wake: match (a.wake, b.wake) {
+            (Some(x), Some(y)) => Some(x.lerp(y, w)),
+            _ => near.wake,
+        },
+        puffs: b.puffs.clone(),
+        ..near.clone()
+    })
 }
 
 #[cfg(test)]

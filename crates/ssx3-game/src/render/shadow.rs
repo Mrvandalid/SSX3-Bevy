@@ -55,6 +55,18 @@ pub struct ShadowCaster {
 #[derive(Component)]
 pub struct BoardShadow(pub Vec<ShadowPart>);
 
+/// A rider that isn't a racer casting its shadow as a racer does, in a
+/// square no racer takes (the `online` mod's ghosts,
+/// `crate::mods::online_fx`; nothing has it with the mod off): its board
+/// (with a [`BoardShadow`]), its board's up (game axes) and whether it is
+/// on the ground, as its owner's tick left them.
+#[derive(Component)]
+pub struct ExtraShadow {
+    pub board: Entity,
+    pub up: Vec3,
+    pub on_ground: bool,
+}
+
 /// The shadow textures side by side, the GS's values (the grey every
 /// channel of the game's holds, one channel here).
 #[derive(Resource)]
@@ -88,13 +100,40 @@ type OverlayKey = (TerrainKey, u32, u8);
 
 /// A shadow to fill: its rider, frame, whether on the ground, and its
 /// meshes (part id, positions in game space, indices).
-type Cast<'a> = (usize, Frame, bool, Vec<(i16, Vec<Vec3>, &'a [u32])>);
+type Cast<'a> = (usize, Frame, bool, Drawn<'a>);
 
 /// The overlays drawn last frame.
+/// A shadow caster's bones (the shadow's bounds: head, hands, feet,
+/// hips) and its meshes posed as drawn (game axes), by part id: none
+/// while a bone isn't there.
+type Drawn<'a> = Vec<(i16, Vec<Vec3>, &'a [u32])>;
+
+fn skinned<'a>(caster: &'a ShadowCaster, globals: &Query<&GlobalTransform>) -> Option<(Vec<Vec3>, Drawn<'a>)> {
+    let skin: Vec<Mat4> = caster.joints.iter().zip(&caster.inverse_binds).map(|(&e, ib)| globals.get(e).map_or(Mat4::IDENTITY, |g| Mat4::from(g.affine())) * *ib).collect();
+    let joint = |j: Option<usize>| j.and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation()));
+    let bones = caster.bones.iter().map(|&j| joint(j)).collect::<Option<Vec<Vec3>>>()?;
+    let drawn = caster
+        .parts
+        .iter()
+        .map(|p| {
+            let world = p.positions.iter().zip(&p.joints).zip(&p.weights).map(|((&q, j), w)| {
+                let m = (0..4).fold(Mat4::ZERO, |acc, i| acc + skin.get(usize::from(j[i])).copied().unwrap_or(Mat4::IDENTITY) * w[i]);
+                game(m.transform_point3(q))
+            });
+            (p.part_id, world.collect(), p.indices.as_slice())
+        })
+        .collect();
+    Some((bones, drawn))
+}
+
 #[derive(Default)]
 struct Overlays {
     entities: HashMap<OverlayKey, (Entity, Handle<Mesh>, Handle<TerrainShadowMaterial>)>,
 }
+
+/// The riders that aren't racers' shadows, their boards', and every
+/// joint's place.
+type Extras<'w, 's> = (Query<'w, 's, (&'static ShadowCaster, &'static ExtraShadow, &'static InheritedVisibility)>, Query<'w, 's, (&'static BoardShadow, &'static GlobalTransform)>, Query<'w, 's, &'static GlobalTransform>);
 
 #[allow(clippy::too_many_arguments)]
 fn cast(
@@ -107,7 +146,7 @@ fn cast(
     tess: Option<Res<crate::render::tess::TerrainTess>>,
     riders: Query<(&ShadowCaster, &crate::ride::RacerIndex)>,
     boards: Query<(&BoardShadow, &crate::render::rider_light::BoardOf, &GlobalTransform)>,
-    globals: Query<&GlobalTransform>,
+    (extra, extra_boards, globals): Extras,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TerrainShadowMaterial>>,
@@ -141,9 +180,7 @@ fn cast(
         let k = index.0;
         // Only a rider in view (`rider_shadow_if_visible`, `Rider+0xB18`).
         let Some(racer) = ride.race.racers.get(k).filter(|_| k < MOST && in_view.of(k)) else { continue };
-        let skin: Vec<Mat4> = caster.joints.iter().zip(&caster.inverse_binds).map(|(&e, ib)| globals.get(e).map_or(Mat4::IDENTITY, |g| Mat4::from(g.affine())) * *ib).collect();
-        let joint = |j: Option<usize>| j.and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation()));
-        let Some(bones) = caster.bones.iter().map(|&j| joint(j)).collect::<Option<Vec<Vec3>>>() else { continue };
+        let Some((bones, mut drawn)) = skinned(caster, &globals) else { continue };
         // The feet's midpoint (`Rider+0x918`, `+0x8E8`), the board's up
         // (`Rider+0x1C0`), the light straight down.
         let centre = (bones[3] + bones[4]) * 0.5;
@@ -155,17 +192,6 @@ fn cast(
         let frame = Frame::new(centre, up, shadow::LIGHT, &bones);
         let on_ground = acting.is_none() && racer.board.physics_mode() == ssx3_race::camera::Mode::Ground;
         // The model's parts in their ids' order, the board's among them.
-        let mut drawn: Vec<(i16, Vec<Vec3>, &[u32])> = caster
-            .parts
-            .iter()
-            .map(|p| {
-                let world = p.positions.iter().zip(&p.joints).zip(&p.weights).map(|((&q, j), w)| {
-                    let m = (0..4).fold(Mat4::ZERO, |acc, i| acc + skin.get(usize::from(j[i])).copied().unwrap_or(Mat4::IDENTITY) * w[i]);
-                    game(m.transform_point3(q))
-                });
-                (p.part_id, world.collect(), p.indices.as_slice())
-            })
-            .collect();
         for (board, of, g) in &boards {
             if of.0 == k {
                 let m = Mat4::from(g.affine());
@@ -175,6 +201,25 @@ fn cast(
         drawn.sort_by_key(|d| d.0);
         frames[k] = Some(frame);
         casts.push((k, frame, on_ground, drawn));
+    }
+    // Riders that aren't racers (`ExtraShadow`), those shown: the squares
+    // no racer's shadow takes this frame (past the racers, or a racer's
+    // out of view), while any is left.
+    let mut free = (0..MOST).filter(|&k| frames[k].is_none()).collect::<Vec<_>>().into_iter();
+    for (caster, x, seen) in &extra {
+        if !seen.get() {
+            continue;
+        }
+        let Some(k) = free.next() else { break };
+        let Some((bones, mut drawn)) = skinned(caster, &globals) else { continue };
+        let frame = Frame::new((bones[3] + bones[4]) * 0.5, x.up, shadow::LIGHT, &bones);
+        if let Ok((board, g)) = extra_boards.get(x.board) {
+            let m = Mat4::from(g.affine());
+            drawn.extend(board.0.iter().map(|p| (p.part_id, p.positions.iter().map(|&q| game(m.transform_point3(q))).collect(), p.indices.as_slice())));
+        }
+        drawn.sort_by_key(|d| d.0);
+        frames[k] = Some(frame);
+        casts.push((k, frame, x.on_ground, drawn));
     }
     let fill = |square: &mut [u8], (_, frame, on_ground, drawn): &Cast| {
         for (part_id, world, indices) in drawn {

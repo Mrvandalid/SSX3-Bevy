@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 2;
+pub const PROTOCOL: u16 = 3;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -43,12 +43,58 @@ pub struct Snapshot {
     pub board_pos: Vec3,
     pub board_rot: Quat,
     pub board_scale: f32,
+    /// What the board's snow effects read of the rider (its trail, its
+    /// spray), for drawing the ghost's as the game draws an AI rider's;
+    /// none while it isn't riding.
+    pub fx: Option<Box<BoardFx>>,
 }
 
 impl Default for Snapshot {
     fn default() -> Self {
-        Snapshot { seq: 0, time: 0, location: 0, shown: true, pos: Vec3::ZERO, rot: Quat::IDENTITY, scale: 1.0, vel: Vec3::ZERO, hips: Vec3::ZERO, joints: Vec::new(), board_pos: Vec3::ZERO, board_rot: Quat::IDENTITY, board_scale: 1.0 }
+        Snapshot { seq: 0, time: 0, location: 0, shown: true, pos: Vec3::ZERO, rot: Quat::IDENTITY, scale: 1.0, vel: Vec3::ZERO, hips: Vec3::ZERO, joints: Vec::new(), board_pos: Vec3::ZERO, board_rot: Quat::IDENTITY, board_scale: 1.0, fx: None }
     }
+}
+
+/// The most puffs a snapshot carries (those asked for since the last).
+pub const MAX_PUFFS: usize = 4;
+
+/// The board's state as its trail and spray read it (`ssx3_fx::trail::
+/// Input`, `ssx3_fx::spray::Input`), less what the ghost's drawn pose
+/// gives: in the game's axes and units (cm, Z up), as the sender's tick
+/// left them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BoardFx {
+    /// The physics mode (0 ground, 1 air, 2 tumble, 3 frozen, 4 rail, 5 arc).
+    pub mode: u8,
+    /// The trail marks the snow.
+    pub marking: bool,
+    pub surface: u16,
+    pub stance: bool,
+    pub resetting: bool,
+    pub getting_up: bool,
+    /// A board press's anim, while pressing.
+    pub press: Option<u16>,
+    pub lean: f32,
+    pub brake: f32,
+    pub hold: f32,
+    /// The board's height over the ground (`Rider+0x454`).
+    pub height: f32,
+    pub velocity: Vec3,
+    pub normal: Vec3,
+    pub side: Vec3,
+    /// The board's up (`Rider+0x1C0`), which its shadow's frame takes.
+    pub up: Vec3,
+    /// The ground hit (`Rider+0x460`).
+    pub ground: Vec3,
+    /// The four points the trail is laid from.
+    pub corners: [Vec3; 4],
+    /// The ground colour (A, R, G, B).
+    pub colour: [f32; 4],
+    /// The wake's newest outer fan, while one lives.
+    pub wake: Option<Vec3>,
+    /// The spray's puffs asked for since the last snapshot: strength,
+    /// place, normal.
+    pub puffs: Vec<(f32, Vec3, Vec3)>,
 }
 
 /// What a player is doing, as its status tells the others.
@@ -245,6 +291,33 @@ impl Message {
                 w.vec3(s.board_pos);
                 w.quat(s.board_rot);
                 w.f32(s.board_scale);
+                w.bool(s.fx.is_some());
+                if let Some(f) = &s.fx {
+                    w.u8(f.mode);
+                    w.u8(u8::from(f.marking) | u8::from(f.stance) << 1 | u8::from(f.resetting) << 2 | u8::from(f.getting_up) << 3 | u8::from(f.press.is_some()) << 4 | u8::from(f.wake.is_some()) << 5);
+                    w.u16(f.surface);
+                    w.u16(f.press.unwrap_or(0));
+                    for x in [f.lean, f.brake, f.hold, f.height] {
+                        w.f32(x);
+                    }
+                    for v in [f.velocity, f.normal, f.side, f.up, f.ground] {
+                        w.vec3(v);
+                    }
+                    for &c in &f.corners {
+                        w.vec3(c);
+                    }
+                    for c in f.colour {
+                        w.f32(c);
+                    }
+                    w.vec3(f.wake.unwrap_or(Vec3::ZERO));
+                    let n = f.puffs.len().min(MAX_PUFFS);
+                    w.u8(n as u8);
+                    for &(strength, place, normal) in &f.puffs[..n] {
+                        w.f32(strength);
+                        w.vec3(place);
+                        w.vec3(normal);
+                    }
+                }
             }
             Message::Score { round, event, score, dnf } => {
                 w.u8(8);
@@ -306,7 +379,8 @@ impl Message {
                 }
                 let joints = (0..n).map(|_| r.quat()).collect::<Result<_, _>>()?;
                 let (board_pos, board_rot, board_scale) = (r.vec3()?, r.quat()?, r.f32()?);
-                Message::State(Snapshot { seq, time, location, shown, pos, rot, scale, vel, hips, joints, board_pos, board_rot, board_scale })
+                let fx = if r.bool()? { Some(Box::new(read_fx(&mut r)?)) } else { None };
+                Message::State(Snapshot { seq, time, location, shown, pos, rot, scale, vel, hips, joints, board_pos, board_rot, board_scale, fx })
             }
             8 => Message::Score { round: r.u32()?, event: r.u8()?, score: r.i32()?, dnf: r.bool()? },
             9 => Message::Bye,
@@ -332,6 +406,44 @@ impl Message {
     }
 }
 
+/// A snapshot's [`BoardFx`].
+fn read_fx(r: &mut Reader) -> Result<BoardFx, WireError> {
+    let (mode, flags, surface, press) = (r.u8()?, r.u8()?, r.u16()?, r.u16()?);
+    let (lean, brake, hold, height) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
+    let (velocity, normal, side, up, ground) = (r.vec3()?, r.vec3()?, r.vec3()?, r.vec3()?, r.vec3()?);
+    let corners = [r.vec3()?, r.vec3()?, r.vec3()?, r.vec3()?];
+    let colour = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
+    let wake = r.vec3()?;
+    let n = usize::from(r.u8()?);
+    if n > MAX_PUFFS {
+        return Err(WireError::Bad("puff count"));
+    }
+    let puffs = (0..n).map(|_| Ok((r.f32()?, r.vec3()?, r.vec3()?))).collect::<Result<_, WireError>>()?;
+    let bit = |k: u8| flags & 1 << k != 0;
+    Ok(BoardFx {
+        mode,
+        marking: bit(0),
+        surface,
+        stance: bit(1),
+        resetting: bit(2),
+        getting_up: bit(3),
+        press: bit(4).then_some(press),
+        lean,
+        brake,
+        hold,
+        height,
+        velocity,
+        normal,
+        side,
+        up,
+        ground,
+        corners,
+        colour,
+        wake: bit(5).then_some(wake),
+        puffs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,6 +463,23 @@ mod tests {
             board_pos: Vec3::new(1.0, 2.0, 3.0),
             board_rot: Quat::from_rotation_z(0.5),
             board_scale: 1.0,
+            fx: Some(Box::new(BoardFx {
+                mode: 4,
+                marking: true,
+                surface: 7,
+                stance: true,
+                press: Some(0x1E3),
+                lean: -0.25,
+                hold: 0.5,
+                height: -2.0,
+                velocity: Vec3::new(900.0, 10.0, -40.0),
+                normal: Vec3::Z,
+                corners: [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE],
+                colour: [1.0, 0.5, 0.5, 0.5],
+                wake: Some(Vec3::new(5.0, 6.0, 7.0)),
+                puffs: vec![(2.0, Vec3::ONE, Vec3::Z); MAX_PUFFS],
+                ..Default::default()
+            })),
         }
     }
 
@@ -380,8 +509,9 @@ mod tests {
         let s = snapshot();
         let bytes = Message::State(s.clone()).encode();
         // Under the ~1200 bytes a WebRTC datagram carries unsplit.
-        assert!(bytes.len() < 600, "{} bytes", bytes.len());
+        assert!(bytes.len() < 900, "{} bytes", bytes.len());
         let Ok(Message::State(back)) = Message::decode(&bytes) else { panic!() };
+        assert_eq!(back.fx, s.fx);
         assert_eq!((back.seq, back.time, back.location, back.pos, back.hips, back.joints.len()), (s.seq, s.time, s.location, s.pos, s.hips, 60));
         for (a, b) in back.joints.iter().zip(&s.joints) {
             assert!(a.dot(*b).abs() > 0.999_99);

@@ -77,11 +77,14 @@ pub(crate) struct Trails {
     /// (`crate::fx::spray`).
     pub(crate) rand: FxRand,
     snap: bool,
+    /// Tracks of riders that aren't racers, drawn with the racers': the
+    /// `online` mod's ghosts' (`crate::mods::online_fx`; none with it off).
+    pub(crate) more: Vec<Trail>,
 }
 
 impl Default for Trails {
     fn default() -> Self {
-        Trails { trails: Vec::new(), colours: Vec::new(), rand: FxRand::default(), snap: true }
+        Trails { trails: Vec::new(), colours: Vec::new(), rand: FxRand::default(), snap: true, more: Vec::new() }
     }
 }
 
@@ -169,7 +172,6 @@ pub(crate) fn ground_colours(ride: Option<Res<crate::ride::Ride>>, terrain: Opti
 /// from the bones the tick posed (`crate::fx::ribbon`'s, as the wake's), at the
 /// tick's position; a racer not yet drawn isn't stepped.
 pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<Res<crate::fx::ribbon::Ribbons>>, mut trails: ResMut<Trails>, mut seen: Local<Vec<u32>>) {
-    use ssx3_race::camera::Mode;
     let (Some(ride), Some(ribbons)) = (ride, ribbons) else { return };
     let racers = &ride.race.racers;
     fit(&mut trails, racers.len());
@@ -180,10 +182,22 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<
         }
     }
     let Trails { trails, colours, rand, .. } = &mut *trails;
-    for (k, ((trail, racer), colour)) in trails.iter_mut().zip(racers).zip(colours.iter()).enumerate() {
+    for (k, (trail, colour)) in trails.iter_mut().zip(colours.iter()).enumerate() {
+        let Some(input) = racer_input(&ride, &ribbons, k, colour.0) else { continue };
+        trail.step(&input, rand);
+    }
+}
+
+/// What racer `k`'s track reads of the tick (`fx_trail_step`), with its
+/// ground colour: none for a racer not yet drawn. (The `online` mod sends
+/// it for a ghost's track: `crate::mods::online_fx`.)
+pub(crate) fn racer_input(ride: &crate::ride::Ride, ribbons: &crate::fx::ribbon::Ribbons, k: usize, colour: [f32; 4]) -> Option<Input> {
+    use ssx3_race::camera::Mode;
+    let racer = ride.race.racers.get(k)?;
+    {
         let b = &racer.board;
-        let Some(bones) = ribbons.bones_at(k, b.pos) else { continue };
-        let driven = crate::nis::driven(&ride, k);
+        let bones = ribbons.bones_at(k, b.pos)?;
+        let driven = crate::nis::driven(ride, k);
         // The second bone table's rows carry the model's scale.
         let (x, z) = (bones.board_x * bones.scale, bones.board_z * bones.scale);
         let mode = b.physics_mode();
@@ -205,7 +219,7 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<
             normal: b.normal,
             ground: b.ground.point,
             height: b.ground_mode.height,
-            colour: colour.0,
+            colour,
             interface: false,
         };
         // A racer a cinematic drives (physics mode 3, `fx_trail_on_snow`):
@@ -224,7 +238,7 @@ pub(crate) fn step_trails(ride: Option<Res<crate::ride::Ride>>, ribbons: Option<
                 ..input
             };
         }
-        trail.step(&input, rand);
+        Some(input)
     }
 }
 
@@ -263,7 +277,7 @@ fn strip_pair(trail: &Trail, (a, b): (usize, usize), start: usize, n: usize, out
 fn extract_trails(trails: Extract<Res<Trails>>, art: Extract<Option<Res<TrailArt>>>, mut out: ResMut<ExtractedTrails>) {
     out.vertices.clear();
     out.texture = art.as_ref().map(|a| a.0.id());
-    let drawn: Vec<(&Trail, usize, usize)> = trails.trails.iter().filter_map(|t| t.drawn().map(|(s, n)| (t, s, n.min(SECTIONS)))).collect();
+    let drawn: Vec<(&Trail, usize, usize)> = trails.trails.iter().chain(&trails.more).filter_map(|t| t.drawn().map(|(s, n)| (t, s, n.min(SECTIONS)))).collect();
     for &(t, start, n) in &drawn {
         strip_pair(t, FOOTPRINT, start, n, &mut out.vertices);
     }

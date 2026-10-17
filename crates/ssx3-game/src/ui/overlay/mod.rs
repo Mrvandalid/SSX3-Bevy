@@ -42,6 +42,13 @@ use ssx3_mods::input_remap::{Capture, Captured};
 
 pub use model::Tab;
 
+/// The overlay's look, for the port's other panels (the `online` mod's:
+/// `crate::mods::online_view`): its colours and text sizes (hundredths of
+/// the window's smaller side).
+pub mod style {
+    pub(crate) use super::ui::{ACCENT, BIG, EDGE, LATER, MUTED, NORMAL, SMALL, TEXT};
+}
+
 /// The overlay's camera's layer: nothing else is drawn on it.
 const LAYER: usize = 30;
 /// After every other camera (the screen's mask is 1000).
@@ -121,9 +128,23 @@ pub struct Overlay {
     pub capture: Option<Capture>,
     /// How it ended this frame, for the build to apply and say.
     pub captured: Option<(Capture, Captured)>,
+    /// A text option being typed (Cross on its row, `model::text_row`):
+    /// the keyboard's characters go to it (`gate`), Enter keeps it, Esc
+    /// drops it; nothing else of the overlay's moves meanwhile.
+    pub edit: Option<Edit>,
+    /// How a typing ended this frame: kept (Enter) or dropped.
+    pub edited: Option<(Edit, bool)>,
     /// Each pad table's first pad's own labels, when its maker's differ
     /// from the PlayStation's (`ssx3_mods::input_remap::labels`).
     pub pad_labels: [Option<&'static [&'static str; ssx3_mods::input_remap::ACTIONS]>; ssx3_mods::input_remap::PADS],
+}
+
+/// A text option as typed so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub m: ssx3_mods::Mod,
+    pub key: &'static str,
+    pub text: String,
 }
 
 impl Overlay {
