@@ -92,8 +92,27 @@ impl ModOption {
 }
 
 /// The options' values a run has: those not given are their defaults.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Its `Debug` masks the secrets ([`is_secret`]).
+#[derive(Clone, Default, PartialEq)]
 pub struct Options(BTreeMap<(Mod, &'static str), f32>, BTreeMap<(Mod, &'static str), String>);
+
+/// Whether mod `m`'s option `key` is a secret (the online mod's TURN
+/// password): never logged, masked in the overlay.
+pub fn is_secret(m: Mod, key: &str) -> bool {
+    m == Mod::Online && crate::online::SECRETS.contains(&key)
+}
+
+/// A secret as shown: a star a character.
+pub fn masked(text: &str) -> String {
+    "*".repeat(text.chars().count())
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let texts: BTreeMap<_, String> = self.1.iter().map(|(&(m, k), v)| ((m, k), if is_secret(m, k) { masked(v) } else { v.clone() })).collect();
+        f.debug_tuple("Options").field(&self.0).field(&texts).finish()
+    }
+}
 
 impl Options {
     /// Mod `m`'s option `key`, its default if not set.

@@ -160,7 +160,7 @@ pub fn build(
     if let Some(e) = &overlay.edit {
         for (row, v) in &mut col_views[OPTIONS] {
             if model::text_option(*row) == Some((e.m, e.key)) {
-                v.value = format!("{}_", e.text);
+                v.value = format!("{}_", if ssx3_mods::is_secret(e.m, e.key) { ssx3_mods::masked(&e.text) } else { e.text.clone() });
             }
         }
     }

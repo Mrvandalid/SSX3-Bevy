@@ -587,6 +587,8 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
                 label: o.label.into(),
                 // A text: Cross types it (`Overlay::edit`).
                 value: match o.kind {
+                    // A secret (the TURN password) masked.
+                    ssx3_mods::OptionKind::Text { .. } if ssx3_mods::is_secret(m, o.key) => ssx3_mods::masked(s.mod_options.text(m, o.key)),
                     ssx3_mods::OptionKind::Text { .. } => s.mod_options.text(m, o.key).to_string(),
                     // A pad's button by its PlayStation name (Cross, …).
                     _ if m == Mod::InputRemap && remap::binding_of(k).is_some() => remap::NAMES.get(s.mod_options.get(m, o.key) as usize).copied().unwrap_or("?").into(),

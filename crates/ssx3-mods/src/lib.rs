@@ -43,7 +43,7 @@ pub mod ultrawide_hud;
 pub mod unlocks;
 mod options;
 
-pub use options::{ModOption, OptionKind, Options};
+pub use options::{ModOption, OptionKind, Options, is_secret, masked};
 
 /// What a mod may change, which decides where it may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

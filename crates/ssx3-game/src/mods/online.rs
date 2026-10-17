@@ -496,6 +496,7 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
         warn!("online: the mod is on but no room is given (--online <room>, or the mod's room option): not online");
         return;
     };
+    log_ice(&config);
     let (socket, failed, signal) = match open_socket(&config) {
         Ok(x) => x,
         Err(e) => {
@@ -567,6 +568,17 @@ fn connect(mut commands: Commands, args: Res<Args>, career: Res<crate::save::Car
     });
 }
 
+/// The STUN and TURN servers a run uses, by host only (never the TURN
+/// password), and those left out.
+fn log_ice(config: &Config) {
+    let ice = config.ice();
+    for why in &ice.dropped {
+        warn!("online: {why}");
+    }
+    let list = |hosts: &[String]| if hosts.is_empty() { "none".to_string() } else { hosts.join(", ") };
+    info!("online: STUN {}; TURN {}", list(&ice.stun_hosts), list(&ice.turn_hosts));
+}
+
 /// A socket, where its loop's end is told and what its signaller shares.
 type Conn = (Arc<Mutex<WebRtcSocket>>, Arc<Mutex<Option<String>>>, super::online_signal::SharedRef);
 
@@ -577,7 +589,10 @@ type Conn = (Arc<Mutex<WebRtcSocket>>, Arc<Mutex<Option<String>>>, super::online
 /// socket through the server lost and back (`online_signal`).
 fn open_socket(config: &Config) -> Result<Conn, String> {
     let url = config.room_url().unwrap_or_default();
-    let ice = RtcIceServerConfig { urls: if config.stun.is_empty() { Vec::new() } else { vec![config.stun.clone()] }, ..Default::default() };
+    // The STUN and TURN servers (`docs/online.md`, *Playing over the
+    // internet*): one entry, as Matchbox 0.14 takes them.
+    let ice = config.ice();
+    let ice = RtcIceServerConfig { urls: ice.urls, username: ice.username, credential: ice.credential };
     let signal = super::online_signal::SharedRef::default();
     let (socket, run) = WebRtcSocket::builder(url)
         .ice_server(ice)
@@ -711,7 +726,10 @@ fn net(mut online: ResMut<Online>, mut together: Option<ResMut<super::online_rac
                         if let Ok(mut s) = online.signal.lock() {
                             s.live.insert(id);
                         }
-                        info!("online: peer {id} connected");
+                        // Direct or through the TURN relay can't be told:
+                        // Matchbox 0.14 keeps the peer connection (and the
+                        // candidate pair it chose) to itself.
+                        info!("online: peer {id} connected (direct or relayed: Matchbox doesn't tell)");
                         outs.extend(online.lobby.joined(k, now));
                     }
                     PeerState::Disconnected => {

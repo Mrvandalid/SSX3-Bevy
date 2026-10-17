@@ -14,6 +14,7 @@
 //!           [--render-scale 1.0|authentic] [--authentic-rate on|off] [--motion smooth|tick]
 //!           [--overlay display|mods|debug|overlay] [--debug race-line,splines,…|all]
 //!           [--online <room> | --online-host <room>] [--online-server ws://…] [--online-name <name>] [--online-id <hex>]
+//!           [--online-stun stun:…[,…]|none] [--online-turn turn:…[,…]] [--online-turn-user <user>] [--online-turn-password <pw>]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -320,6 +321,13 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             "--online-server" => online.push(("server", value)),
             "--online-name" => online.push(("name", value)),
             "--online-id" => online.push(("id", value)),
+            // The STUN and TURN servers (`docs/online.md`, *Playing over
+            // the internet*); a password given here is seen by the
+            // machine's other processes: the settings file is better.
+            "--online-stun" => online.push(("stun", value)),
+            "--online-turn" => online.push(("turn", value)),
+            "--online-turn-user" => online.push(("turn_user", value)),
+            "--online-turn-password" => online.push(("turn_password", value)),
             "--mod" if value == "list" => args.list_mods = true,
             "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
