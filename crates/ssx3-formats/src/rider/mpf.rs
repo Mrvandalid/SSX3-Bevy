@@ -90,6 +90,40 @@ pub struct Mesh {
     pub lists: Vec<usize>,
     /// Triangles, with degenerate strip joins dropped.
     pub indices: Vec<u32>,
+    /// A morphing mesh's (material group type 256) targets, one per morph
+    /// key of the level: the vertices each moves and by how much, in
+    /// 1/32768ths of 12800 cm per unit of the key's weight (the V4-8
+    /// offsets `gfx_draw_character` `0x37A150` sends after each chunk and
+    /// the kind-6 program's pair 75 adds, [`Morph`]).
+    pub morphs: Vec<Vec<Morph>>,
+}
+
+/// One vertex a morph target moves (`docs/formats/rider.md`, *Morph
+/// targets*): its index in the mesh and its offset's three signed bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Morph {
+    pub vertex: u32,
+    pub offset: [i8; 3],
+}
+
+/// A morph offset in cm at `weight`, as the kind-6 program's pair 75 takes
+/// it (read 2026-10-17): the weight, unpacked with 12800.0 beside it, times
+/// that (`muly.x`), and each byte by `itof15` (÷ 32768) times the product
+/// (`maddx` onto the position).
+pub fn morph_offset(offset: [i8; 3], weight: f32) -> Vec3 {
+    let w = weight * 12800.0;
+    offset.map(|b| f32::from(b) / 32768.0 * w)
+}
+
+/// The weights `gfx_draw_character` (`0x37A150`) draws a morphing part's
+/// targets with: none when no key's weight is above 0.01 (gp−0x2774,
+/// gp−0x2770); else the first key's with its weight (0 when negative) and
+/// each later key's whose weight is above 0.01 (gp−0x276C).
+pub fn morph_weights_drawn(weights: &[f32]) -> Vec<f32> {
+    if !weights.iter().any(|&w| 0.01 < w) {
+        return vec![0.0; weights.len()];
+    }
+    weights.iter().enumerate().map(|(k, &w)| if k == 0 { if w < 0.0 { 0.0 } else { w } } else if 0.01 < w { w } else { 0.0 }).collect()
 }
 
 /// Parses every level of detail in a part file.
@@ -116,7 +150,7 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
     for c in &mut counts {
         *c = r.u16_le()? as usize;
     }
-    let [weight_count, ref_count, group_count, bone_count, material_count, _, _, _, triangles] = counts;
+    let [weight_count, ref_count, group_count, bone_count, material_count, _, morph_keys, _, triangles] = counts;
     r.seek(header + 0x52)?;
     let file_id = r.u16_le()? as i16;
 
@@ -189,10 +223,13 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
         for k in 0..n.min(256) {
             r.seek(table + 8 * k)?;
             let (list, items) = (r.u32_le()? as usize, r.u32_le()? as usize);
+            // A morphing group's item's second word is its morph targets'
+            // place from the chunk (`charmodel_fixup` `0x386240` adds the
+            // chunk's address to it); −1 elsewhere.
             let mut starts = Vec::with_capacity(items);
             for j in 0..items.min(256) {
                 r.seek(list + 8 * j)?;
-                starts.push(r.u32_le()? as usize);
+                starts.push((r.u32_le()? as usize, r.u32_le()?));
             }
             entries.push(starts);
         }
@@ -204,17 +241,26 @@ fn model(file: &[u8], header: usize, data_base: usize) -> Result<Model> {
     let mut entry_index = 0;
     for (kind, material, entries) in groups {
         let mut mesh = Mesh { material, ..Default::default() };
+        if kind == MORPHING {
+            mesh.morphs = vec![Vec::new(); morph_keys];
+        }
         for starts in entries {
             let weight_list = refs.get(entry_index).cloned().unwrap_or_default();
             entry_index += 1;
-            // Type 1 is an ordinary skinned mesh and 256 a morphing one (hands, faces):
-            // its base shape uses the same batches, and the morph packets are skipped.
+            // Type 1 is an ordinary skinned mesh and 256 a morphing one (hands, faces,
+            // the PDA): its base shape uses the same batches, each chunk followed by
+            // its morph targets ([`morph_targets`]).
             // Type 17 (shadow meshes) stores positions differently.
-            if kind != 1 && kind != 256 && kind != SHADOW {
+            if kind != 1 && kind != MORPHING && kind != SHADOW {
                 continue;
             }
-            for start in starts {
-                chunk(d, start, &weight_list, &weights, &mut mesh, kind == SHADOW)?;
+            for (start, targets) in starts {
+                let base = chunk(d, start, &weight_list, &weights, &mut mesh, kind == SHADOW)?;
+                if kind == MORPHING
+                    && let Some(base) = base
+                {
+                    morph_targets(d, start.wrapping_add(targets as usize), base, &mut mesh.morphs);
+                }
             }
         }
         if !mesh.indices.is_empty() {
@@ -234,6 +280,56 @@ pub fn weight_of(hundredths: i16) -> f32 {
 
 /// The material group type of shadow meshes.
 const SHADOW: u32 = 17;
+/// The material group type of morphing meshes (part flag 0x100).
+const MORPHING: u32 = 256;
+
+/// A chunk's morph targets, key after key, from `at` (`gfx_draw_character`
+/// `0x37A150` calls each as a DMA chain: a `ret` tag with its quadword
+/// count, the next key's after it): each holds an `UNPACK` V4-8 (signed)
+/// to TOPS + 0xB5 whose first entry's x is the count of those after it,
+/// each the offset's three bytes and in w three times the vertex's place
+/// in the chunk's batch (pair 75 adds it to the position at TOPS + the
+/// strip count + 4 + w: the batch's positions, every third quadword after
+/// the header). A key whose block unpacks nothing moves no vertex.
+fn morph_targets(d: &[u8], mut at: usize, base: u32, out: &mut [Vec<Morph>]) {
+    for key in out.iter_mut() {
+        let Some(head) = d.get(at..at + 16) else { return };
+        let lo = u32::from_le_bytes(head[0..4].try_into().unwrap());
+        if (lo >> 28) & 7 != 6 {
+            return;
+        }
+        let qwc = (lo & 0xFFFF) as usize;
+        let Some(packet) = d.get(at + 8..at + 16 + 16 * qwc) else { return };
+        let mut p = 0;
+        while p + 4 <= packet.len() {
+            let code = u32::from_le_bytes(packet[p..p + 4].try_into().unwrap());
+            p += 4;
+            let cmd = ((code >> 24) & 0x7F) as u8;
+            match cmd {
+                0x20 => p += 4,
+                0x30 | 0x31 => p += 16,
+                _ => {}
+            }
+            if cmd & 0x60 != 0x60 {
+                continue;
+            }
+            let num = ((code >> 16) & 0xFF) as usize;
+            let n = if num == 0 { 256 } else { num };
+            let (vn, vl) = (usize::from((cmd >> 2) & 3) + 1, cmd & 3);
+            let len = if vl == 3 { 2 * n } else { vn * [4, 2, 1][usize::from(vl)] * n };
+            if cmd & 0x6F == 0x6E
+                && let Some(data) = packet.get(p..p + len)
+            {
+                let count = usize::from(data[0]);
+                for e in data.chunks_exact(4).skip(1).take(count) {
+                    key.push(Morph { vertex: base + u32::from(e[3]) / 3, offset: [e[0] as i8, e[1] as i8, e[2] as i8] });
+                }
+            }
+            p += len.div_ceil(4) * 4;
+        }
+        at += 16 * (qwc + 1);
+    }
+}
 
 /// Walks one chunk: a DMA chain of `cnt` tags (id 1), each followed by its packet,
 /// ending at the first tag of another kind. VIF codes sit in each tag's upper
@@ -242,7 +338,9 @@ const SHADOW: u32 = 17;
 /// V4-16 UVs (4096 = 1.0) with the weight address in Z, V3-16 normals, V3-32 positions.
 /// A shadow mesh's batch is the header, then V4-32 positions at TOPS + 9 with
 /// the weight address as the integer in W (`MSCAL 4`: pair 407).
-fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh, shadow: bool) -> Result<()> {
+/// Returns the first vertex of the chunk's last batch (the one left in VU
+/// memory for the morph targets after it), if it added one.
+fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh, shadow: bool) -> Result<Option<u32>> {
     let mut batches: Vec<Batch> = Vec::new();
     let mut tag = start;
     for _ in 0..4096 {
@@ -258,10 +356,14 @@ fn chunk(d: &[u8], start: usize, weight_list: &[usize], weights: &[Vec<Influence
         }
         tag += 16 + qwc;
     }
+    let mut last = None;
     for b in batches {
-        b.append(weight_list, weights, out);
+        let base = out.positions.len() as u32;
+        if b.append(weight_list, weights, out) {
+            last = Some(base);
+        }
     }
-    Ok(())
+    Ok(last)
 }
 
 fn vif(codes: &[u8], batches: &mut Vec<Batch>, shadow: bool) -> Result<()> {
@@ -338,10 +440,11 @@ struct Batch {
 }
 
 impl Batch {
-    fn append(self, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh) {
+    /// Adds the batch's vertices and triangles; false when it has none.
+    fn append(self, weight_list: &[usize], weights: &[Vec<Influence>], out: &mut Mesh) -> bool {
         let n = self.positions.len();
         if n == 0 || self.uvs.len() < n || self.normals.len() < n {
-            return;
+            return false;
         }
         let base = out.positions.len() as u32;
         for i in 0..n {
@@ -371,6 +474,7 @@ impl Batch {
             }
             start += len;
         }
+        true
     }
 }
 
@@ -419,5 +523,30 @@ mod tests {
         assert!(bad.len() * 50 < ok, "{} of {} mismatch, e.g. {:?}", bad.len(), ok + bad.len(), &bad[..bad.len().min(5)]);
         // The shadow levels parse into positions with their bones.
         assert!(shadows > 300 && shadow_ok * 10 > shadows * 9 && shadow_unweighted == 0, "{shadows} shadow levels, {shadow_ok} matching, {shadow_unweighted} unweighted");
+    }
+
+    /// The PDA (`board_PDA_NIS.mpf`, a morphing mesh of one key): its four
+    /// chunks' targets move 56, 10, 55 and no vertices, each by the same
+    /// bytes (−6, −14, −7): its upper half slid along, 6.5 cm at weight 1.
+    #[test]
+    fn retail_pda_morph() {
+        let Some(path) = crate::test_data::iso_path() else { return };
+        let mut iso = crate::iso::Iso::open(std::io::BufReader::new(std::fs::File::open(path).unwrap())).unwrap();
+        let e = iso.find("DATA/CHAR/MDLPS2.BIG").unwrap().unwrap();
+        let big = iso.read(&e).unwrap();
+        let index = crate::big::parse_index(&big).unwrap();
+        let m = index.members.iter().find(|m| m.name.eq_ignore_ascii_case("board_PDA_NIS.mpf")).unwrap();
+        let raw = crate::big::unpack(big[m.offset as usize..(m.offset + m.size) as usize].to_vec()).unwrap();
+        let model = parse(&raw).unwrap().into_iter().next().unwrap();
+        let [mesh] = &model.meshes[..] else { panic!("{} meshes", model.meshes.len()) };
+        let [key] = &mesh.morphs[..] else { panic!("{} keys", mesh.morphs.len()) };
+        assert_eq!(key.len(), 56 + 10 + 55);
+        assert!(key.iter().all(|m| m.offset == [-6, -14, -7] && (m.vertex as usize) < mesh.positions.len()));
+        let mut vertices: Vec<u32> = key.iter().map(|m| m.vertex).collect();
+        vertices.dedup();
+        assert_eq!(vertices.len(), key.len());
+        assert_eq!(morph_offset([-6, -14, -7], 1.0), [-2.34375, -5.46875, -2.734375]);
+        assert_eq!(morph_weights_drawn(&[0.005]), [0.0]);
+        assert_eq!(morph_weights_drawn(&[0.5, 0.005]), [0.5, 0.0]);
     }
 }

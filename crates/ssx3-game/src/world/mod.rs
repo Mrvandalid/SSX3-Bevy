@@ -36,7 +36,7 @@ impl Plugin for WorldPlugin {
             // The race's load as it runs over frames behind its loading screen.
             .add_systems(Update, step_load.run_if(resource_exists::<WorldLoad>))
             .add_systems(PostUpdate, crate::world::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
-            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, late_models.after(wave_flags).after(fade_pieces), draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, draw_cables, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, late_models.after(wave_flags).after(fade_pieces), draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, draw_cables, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate, crate::rider::morph_parts.after(crate::rider::animate)).in_set(crate::mode::RaceSystems))
             // Counts every frame, the front end's too.
             .add_systems(Update, screenshot);
     }

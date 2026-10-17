@@ -541,7 +541,7 @@ The UI's rectangles and quads (`0x38DC68`–`0x38E8E0`, from the UI framework) f
 | `0x377550` | `gfx_end_frame` | read | vtable `+0xA4`: `renderer_build_lists`, hand the chains to the thread, flip the packet buffers, reset the draw list, textures and state. |
 | `0x3793A0` | `gfx_draw_strip` | read | vtable `+0x23C`: a strip of 0x30-byte vertices in batches of 72, kind 3, pair 599. |
 | `0x38DC68` | `ui_draw_rect` | read | A rectangle (x, y, w, h) as four vertices to `gfx_draw_strip`. |
-| `0x37A150` | `gfx_draw_character` | read | vtable `+0x31C`: a rider's model: light set, material states, bone matrices, chunks, morph targets, kind 6. |
+| `0x37A150` | `gfx_draw_character` | read | vtable `+0x31C`: a rider's model: light set, material states, bone matrices, chunks, morph targets, kind 6. The morph path re-read 2026-10-17 (chunks in pairs, each followed by its key-0 block with the weight's float bits and 12800.0 to TOPS + 0xB4, then later keys above 0.01; `FLUSH` and `MSCAL 115`); ported as `mpf::morph_weights_drawn`, `morph_offset` and `ssx3-game`'s `rider::morph_parts` (the vertices moved on the CPU). |
 | `0x396690` | `gfx_set_character_lights` | read | vtable `+0x3E4` (not a Ghidra function): render kind 6, the light set `gfx+0x6BB0` to VU 7 and `MSCAL 554` (× 255). |
 | `0x386720` | `gfx_blend_bone_palette` | skim | vtable `+0x37C`: the bone palette as weighted sums of matrices. |
 | `0x388E58` | `lightset_add_directional` | read | A directional light into a light set (the harmonics' constants above). |

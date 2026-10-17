@@ -575,8 +575,14 @@ pub fn spawn_model(
                     (materials.add(material), failing)
                 })
                 .clone();
-            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-            if let Some(t) = smoothed.as_ref().filter(|_| level == 0).map(|f| &f[p][k]) {
+            // A morphing mesh's targets (not on the `smooth-riders` mod's
+            // refined meshes, whose vertices are others): its positions kept
+            // in the main world to be moved ([`morph_parts`]).
+            let smooth = smoothed.as_ref().filter(|_| level == 0).map(|f| &f[p][k]);
+            let morphs = (smooth.is_none() && m.morphs.iter().any(|k| !k.is_empty())).then(|| Morphs { base: m.positions.clone(), keys: m.morphs.clone(), weights: vec![0.0; m.morphs.len()], drawn: vec![0.0; m.morphs.len()] });
+            let usage = if morphs.is_some() { RenderAssetUsages::default() } else { RenderAssetUsages::RENDER_WORLD };
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
+            if let Some(t) = smooth {
                 mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, t.positions.clone());
                 mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, t.normals.clone());
                 mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, t.uvs.clone());
@@ -614,6 +620,9 @@ pub fn spawn_model(
                 commands.entity(root).add_child(child);
             }
             let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), skin, cull, sort, level, shown)).id();
+            if let Some(morphs) = morphs {
+                commands.entity(child).insert(morphs);
+            }
             commands.entity(root).add_child(child);
         }
     }
@@ -1107,6 +1116,116 @@ fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::Rac
             ssx3_rider::anim::blend(&xs).or(Some(now))
         }
         None => Some(now),
+    }
+}
+
+/// A morphing part's mesh (material group type 256: the PDA, a cutscene's
+/// hands and heads; `ssx3_formats::rider::mpf::Morph`): its base positions,
+/// its targets, the part's morph weights as the blender left them
+/// (`Model+0x3C` from the part's first morph `Part+8`) and those its
+/// positions were last moved by.
+#[derive(Component)]
+pub struct Morphs {
+    base: Vec<[f32; 3]>,
+    keys: Vec<Vec<mpf::Morph>>,
+    weights: Vec<f32>,
+    drawn: Vec<f32>,
+}
+
+/// An acting racer's morph weights for model part `part` (`anim_blend`
+/// `0x30EFD8`, read 2026-10-17): a morphing part takes the channel of its
+/// part id as its weights, one value a key (`Part+0x4C` of them), and is
+/// covered like a bone by the instances whose clip has that channel, while
+/// the model's mask has the part (shown, `model_part_show`): over the
+/// actor's layer 2, newest first, each instance from 0.03 adds its weight
+/// to the sum and sets the weights toward its values by its weight ÷ the
+/// sum (from 0.97 outright, below 0.03 not at all), lane by lane; weights
+/// no instance set outright are zeroed. An unmirrored clip's values go in
+/// as they are.
+fn acting_morphs(ride: &crate::ride::Ride, index: usize, part: u8, shown: bool, weights: &mut [f32]) {
+    let Some(a) = ride.cine.acting.get(index).and_then(Option::as_ref) else {
+        weights.fill(0.0);
+        return;
+    };
+    let script = ride.cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
+    // Anim 5 (the rider's own bank) drives no cutscene part.
+    let values = |p: &crate::nis::Play| match *p {
+        crate::nis::Play::Ride(_) => None,
+        crate::nis::Play::Clip { clip, time, .. } => {
+            let bank = script.as_ref()?;
+            bank.sample_part(clip, part, frame_at(bank, clip, time, true)?)
+        }
+    };
+    let snap = |f: f32| if f < 0.03 { 0.0 } else if 0.97 <= f { 1.0 } else { f };
+    let insts = match &a.from {
+        Some((before, age, len)) => {
+            let w = age / len;
+            vec![(a.play, w), (*before, 1.0 - w)]
+        }
+        None => vec![(a.play, 1.0)],
+    };
+    let (mut sum, mut written) = (0.0f32, false);
+    for (play, w) in insts {
+        if w < 0.03 || !shown {
+            continue;
+        }
+        let Some(v) = values(&play) else { continue };
+        sum += w;
+        let f = snap(w / sum);
+        if f == 1.0 {
+            for (k, x) in weights.iter_mut().enumerate() {
+                *x = v.get(k).copied().unwrap_or(0.0);
+            }
+            written = true;
+        } else if f != 0.0 {
+            for (k, x) in weights.iter_mut().enumerate() {
+                *x = (1.0 - f) * *x + f * v.get(k).copied().unwrap_or(0.0);
+            }
+        }
+    }
+    if !written {
+        weights.fill(0.0);
+    }
+}
+
+/// Moves each morphing part's vertices by its weights as the game draws
+/// them (`gfx_draw_character` `0x37A150`, `mpf::morph_weights_drawn`: each
+/// key's target after its chunk, pair 75 adding the offsets × the weight ×
+/// 12800 ÷ 32768 to the positions before pair 115 skins them): the weights
+/// an acting racer's clip gives ([`acting_morphs`]); a racer not acting, and
+/// the in-game hands' part 7 (`basic.afl`'s clips, not driven here:
+/// `docs/deviations.md`), at 0, the base shape.
+pub fn morph_parts(ride: Option<Res<crate::ride::Ride>>, riders: Query<&crate::ride::RacerIndex>, mut parts: Query<(&RiderLevel, &Mesh3d, &mut Morphs)>, mut meshes: ResMut<Assets<Mesh>>) {
+    for (level, mesh, mut m) in &mut parts {
+        let m = &mut *m;
+        match (ride.as_deref(), riders.get(level.root), u8::try_from(level.slot)) {
+            (Some(ride), Ok(index), Ok(part)) => {
+                let a = ride.cine.acting.get(index.0).and_then(Option::as_ref);
+                let shown = slot_shown(level.slot, a.is_some(), a.is_some_and(|a| a.pda));
+                acting_morphs(ride, index.0, part, shown, &mut m.weights);
+            }
+            _ => m.weights.fill(0.0),
+        }
+        let drawn = mpf::morph_weights_drawn(&m.weights);
+        if drawn == m.drawn {
+            continue;
+        }
+        let mut positions = m.base.clone();
+        for (key, &w) in m.keys.iter().zip(&drawn) {
+            if w == 0.0 {
+                continue;
+            }
+            for t in key {
+                if let Some(p) = positions.get_mut(t.vertex as usize) {
+                    let d = mpf::morph_offset(t.offset, w);
+                    *p = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+                }
+            }
+        }
+        if let Some(mut mesh) = meshes.get_mut(&mesh.0) {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        }
+        m.drawn = drawn;
     }
 }
 
