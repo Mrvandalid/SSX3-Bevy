@@ -3,16 +3,13 @@
 //! game's: the fonts (`fefont`, `hudfont`) with their shadow, the song
 //! box's chyron (`chyronleft`, `chyron`, `chyronright`) as the panels' and
 //! the notes' ground, the button glyphs of the HUD's glyph texts (`@x`, `@circle`),
-//! and the generic confirm popup (`popup`, [`crate::popup`]) for an
-//! invitation, opened as the game opens it.
+//! and an invitation as a compact toast in the song box's look.
 //!
 //! The game's side (`ssx3-game`'s `mods::online_hud`) says what to show
 //! each frame; with the mod off nothing here is used.
 
 use crate::Assets;
 use crate::draw::{FontId, Painter, Quad};
-use crate::popup::{self, Desc, Opening};
-use crate::ui::{self, Ctx, Data, Output, Screen};
 
 /// The layer the panel, the notes and the tags draw at: over the HUD's
 /// own (its records' run to 27), under the overlays' screens drawn after.
@@ -278,119 +275,53 @@ pub fn tag(a: &Assets, name: &str, at: [f32; 2], scale: f32, argb: [f32; 4], alp
     out
 }
 
-/// The confirm popup ([`crate::popup`], the `popup` screen of the race's
-/// `.LUI`) as the game's message popups open it: loaded with its thread
-/// 0, grown from a fifth (`fe_popup_trans_in`), then started on its first
-/// button; described again as its words change (`0x1C5E20`). Ticked at
-/// the game's 60 a second by the caller.
-#[derive(Default)]
-pub struct Prompt {
-    screen: Option<Screen>,
-    open: Opening,
-    desc: Option<Desc>,
-    running: bool,
-    again: bool,
+/// An invitation to us, as a compact toast in the song box's look (not
+/// the game's confirm popup, which covered the middle of the screen while
+/// riding): an `INVITATION` heading in `hudfont`, the words in `fefont`,
+/// the answers as the HUD's glyph texts, and the countdown as a bar along
+/// its foot. `left` is the share of the countdown left (0–1), `t` how long
+/// it has shown (s).
+pub struct Toast<'a> {
+    pub lines: &'a [String],
+    pub yes: &'a str,
+    pub no: &'a str,
+    pub left: f32,
+    pub t: f32,
 }
 
-/// An owner that takes nothing (the popup's events are the caller's).
-struct Quiet;
+/// The toast's answers' scale (× the glyph texts' 0.7 for their words).
+const TOAST_GLYPHS: f32 = 0.9;
 
-impl ui::Owner for Quiet {
-    fn element_event(&mut self, _: &Ctx, _: &mut Screen, _: usize, _: u32) {}
-
-    fn menu_query(&mut self, _: usize, _: u32, _: u8) -> u32 {
-        0
-    }
-}
-
-impl Prompt {
-    /// Whether it shows.
-    pub fn up(&self) -> bool {
-        self.screen.is_some()
-    }
-
-    /// A tick: `want` what to show (none: put away). True when it opened
-    /// this tick (the caller plays the popup's sound).
-    pub fn tick(&mut self, ctx: &Ctx, want: Option<&Desc>) -> bool {
-        let Some(want) = want else {
-            *self = Prompt::default();
-            return false;
-        };
-        let mut opened = false;
-        if self.screen.is_none() {
-            let Some(data) = ctx.lui.screen("popup") else { return false };
-            let mut s = Screen::new(ctx, &data);
-            s.play(0, false);
-            *self = Prompt { screen: Some(s), open: Opening::default(), desc: Some(want.clone()), running: false, again: true };
-            opened = true;
-        }
-        let Some(s) = self.screen.as_mut() else { return false };
-        s.tick(ctx, &mut Quiet);
-        let desc = self.desc.clone().unwrap_or_else(|| want.clone());
-        if !self.running {
-            let again = std::mem::take(&mut self.again);
-            if self.open.transition_in(ctx, s, &desc, again) {
-                self.running = true;
-                start(ctx, s);
-            }
-        } else if self.desc.as_ref() != Some(want) {
-            self.desc = Some(want.clone());
-            self.open.redescribe(ctx, s, want);
-            start(ctx, s);
-        }
-        opened
-    }
-
-    /// Its screen drawn: the box, the words and the buttons, not its
-    /// backgrounds over the whole screen (the grey wash, the white and
-    /// black grounds: the riding goes on under it).
-    pub fn draw(&mut self, ctx: &Ctx, out: &mut Output) {
-        let Some(s) = self.screen.as_mut() else { return };
-        let mut mine = Output::default();
-        s.draw(ctx, &mut mine);
-        let whole = |x0: f32, y0: f32, x1: f32, y1: f32| x1 - x0 >= 600.0 && y1 - y0 >= 440.0;
-        out.items.extend(mine.items.into_iter().filter(|i| match i {
-            ui::Item::Quad(q) => !whole(q.pos[0], q.pos[1], q.pos[0] + q.size[0], q.pos[1] + q.size[1]),
-            ui::Item::Prim(p) => {
-                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-                for v in &p.verts {
-                    (x0, y0, x1, y1) = (x0.min(v.pos[0]), y0.min(v.pos[1]), x1.max(v.pos[0]), y1.max(v.pos[1]));
-                }
-                !whole(x0, y0, x1, y1)
-            }
-        }));
-    }
-
-    /// The buttons' boxes as drawn (Yes, No), once it has started.
-    pub fn buttons(&mut self, ctx: &Ctx) -> [Option<[f32; 4]>; 2] {
-        let mut out = [None; 2];
-        let Some(s) = self.screen.as_mut().filter(|_| self.running) else { return out };
-        for (i, b) in out.iter_mut().enumerate() {
-            if let Some(k) = s.find_name(&format!("Option{i}"))
-                && s.elements[k].is(ui::flag::VISIBLE)
-                && matches!(s.elements[k].data, Data::Text(_))
-            {
-                *b = Some(s.bounds(ctx, k));
-            }
-        }
-        out
-    }
-
-    /// The button at a point of the 640 × 480 space: 0 the first (Yes), 1
-    /// the second.
-    pub fn button_at(&mut self, ctx: &Ctx, p: [f32; 2]) -> Option<usize> {
-        self.buttons(ctx).iter().position(|b| b.is_some_and(|b| p[0] >= b[0] - 6.0 && p[0] <= b[2] + 6.0 && p[1] >= b[1] - 4.0 && p[1] <= b[3] + 4.0))
-    }
-}
-
-/// `0x1C5BD0` and the caller's: the texts opaque, the menu on its first
-/// button and active.
-fn start(ctx: &Ctx, s: &mut Screen) {
-    popup::start(s);
-    if let Some(m) = s.find_name("Menu0000") {
-        s.menu_select(ctx, &mut Quiet, m, 1);
-        s.activate(ctx, &mut Quiet, m, true);
-    }
+/// The [`Toast`] centred on `x` with its top at `top`, sliding down from
+/// the screen's top edge over its first 0.3 s: its quads, and the
+/// answers' boxes (Yes, No) for a click.
+pub fn toast(a: &Assets, t: &Toast, x: f32, top: f32, layer: i32) -> (Vec<Quad>, [[f32; 4]; 2]) {
+    let mut lines = vec![Line::heading("INVITATION", BLACK)];
+    lines.extend(t.lines.iter().map(|l| Line::new(l.clone(), WHITE)));
+    let lines = wrapped(a, &lines, 360.0);
+    let text = panel_size(a, &lines);
+    let [yw, gh] = glyph_size(a, t.yes, TOAST_GLYPHS);
+    let nw = glyph_size(a, t.no, TOAST_GLYPHS)[0];
+    let gap = 24.0;
+    let bar = 4.0;
+    let size = [text[0].max(yw + gap + nw + 40.0), text[1] + gh + 6.0 + bar];
+    let slide = (1.0 - (t.t / 0.3).clamp(0.0, 1.0)).powi(2);
+    let pos = [x - size[0] * 0.5, top - slide * (top + size[1] + 8.0)];
+    let mut out = panel_at(a, &lines, pos, size, 1.0, 1.0, layer, x);
+    // The answers under the words: Yes in the menus' orange, No white.
+    let gy = pos[1] + text[1] - 10.0;
+    let yes_at = [pos[0] + INSET[0], gy];
+    let no_at = [yes_at[0] + yw + gap, gy];
+    out.extend(glyph_text(a, t.yes, yes_at, TOAST_GLYPHS, ORANGE, [-1, -1], layer + 2, x));
+    out.extend(glyph_text(a, t.no, no_at, TOAST_GLYPHS, WHITE, [-1, -1], layer + 2, x));
+    // The countdown: a bar along the foot, shrinking to the left.
+    let mut p = painter(a, layer + 1, x);
+    let foot = [pos[0] + INSET[0], pos[1] + size[1] - 12.0 - bar];
+    let full = size[0] - INSET[0] - 20.0;
+    p.solid(foot, [full, bar], [0.0, 0.0, 0.0, 0.35]);
+    p.solid(foot, [full * t.left.clamp(0.0, 1.0), bar], [ORANGE[1], ORANGE[2], ORANGE[3], 1.0]);
+    out.extend(p.out);
+    (out, [[yes_at[0], gy, yes_at[0] + yw, gy + gh], [no_at[0], gy, no_at[0] + nw, gy + gh]])
 }
 
 #[cfg(test)]
@@ -415,28 +346,14 @@ mod tests {
         assert!(!tag(&a, "Ann", [320.0, 200.0], 1.0, BLUE, 1.0, LAYER).is_empty());
         let w = glyph_size(&a, "@x Yes   @circle No", 1.0);
         assert!(w[0] > 60.0 && w[1] >= 20.0, "{w:?}");
-        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
-        let strings = ui::Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
-        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
-        let mut p = Prompt::default();
-        let desc = Desc { message: "Ann is starting Snow Jam (race). Join? 14 s".into(), labels: vec!["kT_CMNYes", "kT_CMNNo"] };
-        assert!(p.tick(&ctx, Some(&desc)));
-        for _ in 0..40 {
-            p.tick(&ctx, Some(&desc));
-        }
-        assert!(p.running);
-        let mut out = Output::default();
-        p.draw(&ctx, &mut out);
-        assert!(out.quads().count() > 0);
-        // Its box, not the backgrounds over the whole screen.
-        let wide = |p: &crate::draw::Prim| p.verts.iter().map(|v| v.pos[0]).fold(f32::MIN, f32::max) - p.verts.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
-        assert!(out.prims().count() > 0 && out.prims().all(|p| wide(p) < 600.0));
-        // Its buttons where they are drawn.
-        let s = p.screen.as_mut().unwrap();
-        let k = s.find_name("Option1").unwrap();
-        let b = s.bounds(&ctx, k);
-        assert_eq!(p.button_at(&ctx, [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5]), Some(1));
-        p.tick(&ctx, None);
-        assert!(!p.up());
+        // The invitation's toast: compact, its answers' boxes inside it.
+        let lines = ["Ann is starting Snow Jam (race)".to_string(), "Peak 1, Snow Jam - 14 s".to_string()];
+        let t = Toast { lines: &lines, yes: "SELECT + @x Join", no: "SELECT + @circle No", left: 0.7, t: 1.0 };
+        let (q, [yes, no]) = toast(&a, &t, 320.0, 60.0, LAYER);
+        let x0 = q.iter().map(|q| q.pos[0]).fold(f32::MAX, f32::min);
+        let x1 = q.iter().map(|q| q.pos[0] + q.size[0]).fold(f32::MIN, f32::max);
+        let y1 = q.iter().map(|q| q.pos[1] + q.size[1]).fold(f32::MIN, f32::max);
+        assert!(x1 - x0 < 420.0 && y1 < 180.0, "compact: {x0} {x1} {y1}");
+        assert!(yes[0] >= x0 && no[2] <= x1 && yes[2] < no[0] && yes[1] > 60.0, "{yes:?} {no:?}");
     }
 }

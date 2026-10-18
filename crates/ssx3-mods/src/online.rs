@@ -142,7 +142,27 @@ impl Config {
     pub fn of(options: &Options) -> Config {
         let t = |k| options.text(Mod::Online, k).trim().to_string();
         let n = |k, max: f32| options.get(Mod::Online, k).round().clamp(0.0, max) as u8;
-        Config { room: t("room"), server: t("server"), host: options.get(Mod::Online, "host") != 0.0, name: t("name"), id: player_id(&t("id")).unwrap_or(0), stun: t("stun"), turn: t("turn"), turn_user: t("turn_user"), turn_password: t("turn_password"), input_delay: n("input_delay", 4.0), rollback: n("rollback", 12.0), serve: options.get(Mod::Online, "serve") != 0.0, serve_port: t("serve_port") }
+        // A join code (`ROOM@host[:port]`, [`join_code`]) names the
+        // signalling server too.
+        let (room, server) = match join_code(&t("room")) {
+            (room, Some(server)) => (room, server),
+            (room, None) => (room, t("server")),
+        };
+        Config { room, server, host: options.get(Mod::Online, "host") != 0.0, name: t("name"), id: player_id(&t("id")).unwrap_or(0), stun: t("stun"), turn: t("turn"), turn_user: t("turn_user"), turn_password: t("turn_password"), input_delay: n("input_delay", 4.0), rollback: n("rollback", 12.0), serve: options.get(Mod::Online, "serve") != 0.0, serve_port: t("serve_port") }
+    }
+
+    /// What to tell the others so they can join: the room, and with this
+    /// PC's server (hosting on this PC) the address they reach it at
+    /// (`ROOM@192.168.1.20`, the port only when it isn't the default):
+    /// what Join takes ([`join_code`]). `lan` is this PC's first LAN
+    /// address; none (this PC only): the room alone.
+    pub fn share_code(&self, lan: Option<std::net::IpAddr>) -> String {
+        let port = self.serve_bind().map_or(DEFAULT_PORT, |a| a.port());
+        match lan.filter(|_| self.serve) {
+            Some(ip) if port == DEFAULT_PORT => format!("{}@{ip}", self.room),
+            Some(ip) => format!("{}@{ip}:{port}", self.room),
+            None => self.room.clone(),
+        }
     }
 
     /// Where the built-in signalling server listens: `3536` (all the
@@ -177,8 +197,9 @@ impl Config {
             return None;
         }
         let server = self.server_url();
-        // The room is a path segment: keep it to letters, digits, - and _.
-        let room: String = self.room.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        // The room is a path segment: keep it to letters, digits, - and _,
+        // in lower case (a code typed as "xk4p" is the room "XK4P").
+        let room: String = self.room.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '_' }).collect();
         Some(format!("{server}/ssx3-{room}"))
     }
 }
@@ -287,6 +308,39 @@ impl Config {
     }
 }
 
+/// A join code as a player types it: `ROOM`, or `ROOM@host`, `ROOM@host:port`
+/// or `ROOM@ws://host:port` (the host's signalling server, port 3536 when
+/// not given). The room (trimmed), and the server's URL if one is named.
+pub fn join_code(text: &str) -> (String, Option<String>) {
+    let text = text.trim();
+    let Some((room, at)) = text.split_once('@') else { return (text.to_string(), None) };
+    let at = at.trim().trim_end_matches('/');
+    if at.is_empty() {
+        return (room.trim().to_string(), None);
+    }
+    let bare = at.strip_prefix("ws://").or_else(|| at.strip_prefix("wss://")).unwrap_or(at);
+    let scheme = if at.starts_with("wss://") { "wss" } else { "ws" };
+    // A port given: the host's last `:` followed by digits (an IPv6
+    // address is bracketed: `[::1]:3536`).
+    let has_port = bare.rsplit_once(':').is_some_and(|(h, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (!h.contains(':') || h.ends_with(']')));
+    let server = if has_port { format!("{scheme}://{bare}") } else { format!("{scheme}://{bare}:{DEFAULT_PORT}") };
+    (room.trim().to_string(), Some(server))
+}
+
+/// A new room code from `entropy`: four letters and digits a player reads
+/// out and types without mistakes (no 0, O, 1, I or L).
+pub fn new_room_code(entropy: u64) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let mut z = u64::from_str_radix(&new_player_id(entropy), 16).unwrap_or(entropy);
+    (0..4)
+        .map(|_| {
+            let c = ALPHABET[(z % ALPHABET.len() as u64) as usize];
+            z /= ALPHABET.len() as u64;
+            char::from(c)
+        })
+        .collect()
+}
+
 /// A player id as the option writes it (16 hex digits); none if it isn't
 /// one, or is 0.
 pub fn player_id(text: &str) -> Option<u64> {
@@ -319,23 +373,52 @@ mod tests {
     }
 
     #[test]
+    fn a_join_code_names_the_room_and_the_hosts_server() {
+        assert_eq!(join_code(" XK4P "), ("XK4P".to_string(), None));
+        assert_eq!(join_code("XK4P@192.168.1.20"), ("XK4P".to_string(), Some("ws://192.168.1.20:3536".to_string())));
+        assert_eq!(join_code("xk4p@example.test:4000"), ("xk4p".to_string(), Some("ws://example.test:4000".to_string())));
+        assert_eq!(join_code("XK4P@ws://10.0.0.2:3600/"), ("XK4P".to_string(), Some("ws://10.0.0.2:3600".to_string())));
+        assert_eq!(join_code("XK4P@[::1]:3536").1.unwrap(), "ws://[::1]:3536");
+        assert_eq!(join_code("XK4P@").1, None);
+        // The room option as a code: the server from it, the room case-blind.
+        let mut o = Options::default();
+        o.set_text(Mod::Online, "room", "xk4p@192.168.1.20").unwrap();
+        let c = Config::of(&o);
+        assert_eq!((c.room.as_str(), c.room_url().unwrap()), ("xk4p", "ws://192.168.1.20:3536/ssx3-xk4p".to_string()));
+        o.set_text(Mod::Online, "room", "XK4P").unwrap();
+        assert_eq!(Config::of(&o).room_url().unwrap(), "ws://127.0.0.1:3536/ssx3-xk4p");
+        // What a host on this PC tells the others.
+        o.set(Mod::Online, "serve", 1.0).unwrap();
+        let lan = Some("192.168.1.20".parse().unwrap());
+        assert_eq!(Config::of(&o).share_code(lan), "XK4P@192.168.1.20");
+        assert_eq!(Config::of(&o).share_code(None), "XK4P");
+        o.set_text(Mod::Online, "serve_port", "4000").unwrap();
+        assert_eq!(Config::of(&o).share_code(lan), "XK4P@192.168.1.20:4000");
+        // A new code: four characters of the alphabet, by the entropy.
+        let (a, b) = (new_room_code(1), new_room_code(2));
+        assert_eq!(a.len(), 4);
+        assert_ne!(a, b);
+        assert!(a.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) && !a.contains(['0', 'O', '1', 'I', 'L']));
+    }
+
+    #[test]
     fn the_room_url() {
         let mut o = Options::default();
         assert_eq!(Config::of(&o).room_url(), None);
         o.set_text(Mod::Online, "room", "Friday night!").unwrap();
-        assert_eq!(Config::of(&o).room_url().unwrap(), "ws://127.0.0.1:3536/ssx3-Friday_night_");
+        assert_eq!(Config::of(&o).room_url().unwrap(), "ws://127.0.0.1:3536/ssx3-friday_night_");
         o.set_text(Mod::Online, "server", "ws://example.test:9000/").unwrap();
         o.set(Mod::Online, "host", 1.0).unwrap();
         let c = Config::of(&o);
         assert!(c.host);
         assert_eq!((c.input_delay, c.rollback), (2, 8));
-        assert_eq!(c.room_url().unwrap(), "ws://example.test:9000/ssx3-Friday_night_");
+        assert_eq!(c.room_url().unwrap(), "ws://example.test:9000/ssx3-friday_night_");
         // Hosting on this PC: the built-in server, reached on this PC.
         o.set(Mod::Online, "serve", 1.0).unwrap();
         assert_eq!(Config::of(&o).serve_bind().unwrap(), "0.0.0.0:3536".parse().unwrap());
-        assert_eq!(Config::of(&o).room_url().unwrap(), "ws://127.0.0.1:3536/ssx3-Friday_night_");
+        assert_eq!(Config::of(&o).room_url().unwrap(), "ws://127.0.0.1:3536/ssx3-friday_night_");
         o.set_text(Mod::Online, "serve_port", "127.0.0.1:3600").unwrap();
-        assert_eq!(Config::of(&o).room_url().unwrap(), "ws://127.0.0.1:3600/ssx3-Friday_night_");
+        assert_eq!(Config::of(&o).room_url().unwrap(), "ws://127.0.0.1:3600/ssx3-friday_night_");
         o.set_text(Mod::Online, "serve_port", "4000").unwrap();
         assert_eq!(Config::of(&o).serve_bind().unwrap(), "0.0.0.0:4000".parse().unwrap());
         o.set_text(Mod::Online, "serve_port", "nope").unwrap();

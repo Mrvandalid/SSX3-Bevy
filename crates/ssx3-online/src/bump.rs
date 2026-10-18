@@ -118,7 +118,16 @@ pub struct Bumping {
     next_id: u32,
     /// The bodies offered to the last step, where each was.
     offered: Vec<(PeerKey, Vec3)>,
+    /// Our punches sent (to whom, the id, the tick), for their machines'
+    /// word that they crashed it ([`Bumping::knocked_down`]); the punches
+    /// heard for the next step (from whom, the id), answered when one
+    /// crashes our rider.
+    punched: Vec<(PeerKey, u32, u64)>,
+    punches_heard: Vec<(PeerKey, u32)>,
 }
+
+/// How long our punch waits for its knockdown's word (ticks: 2 s).
+const KNOCKDOWN_WAIT: u64 = 120;
 
 impl Bumping {
     /// A riders' tick: our rider at `pos`; `placed` (a drop, a reset, the
@@ -196,6 +205,16 @@ impl Bumping {
             }
         }
         let mut out = Vec::new();
+        // A punch heard that crashed our rider: its sender told, so its
+        // machine shows the game's knockdown message.
+        let heard = std::mem::take(&mut self.punches_heard);
+        for h in hits.iter().filter(|h| h.punch && h.theirs.is_none() && h.ours == Some(true)) {
+            if let Some(&(_, id)) = heard.iter().rev().find(|(k, _)| *k == h.with) {
+                out.push((h.with, Message::KnockedDown { id }));
+            }
+        }
+        let tick = self.tick;
+        self.punched.retain(|(_, _, t)| tick < t + KNOCKDOWN_WAIT);
         for h in hits {
             let Some((impulse, dir)) = h.theirs else { continue };
             if !h.punch {
@@ -203,6 +222,9 @@ impl Bumping {
             }
             let at = self.offered.iter().find(|(k, _)| *k == h.with).map_or(Vec3::ZERO, |(_, at)| *at);
             self.next_id = self.next_id.wrapping_add(1);
+            if h.punch {
+                self.punched.push((h.with, self.next_id, self.tick));
+            }
             out.push((h.with, Message::Bump { id: self.next_id, impulse, dir, punch: h.punch, at }));
         }
         out
@@ -232,7 +254,19 @@ impl Bumping {
             }
             p.counted = Some(tick);
         }
+        if k.punch {
+            self.punches_heard.push((from, k.id));
+        }
         Ok((from, k.impulse, k.dir, k.punch))
+    }
+
+    /// `from`'s word that our punch `id` crashed its rider: true once, for
+    /// a punch of ours to it still waiting (then the game's knockdown
+    /// message is ours, as for an AI rider knocked down).
+    pub fn knocked_down(&mut self, from: PeerKey, id: u32) -> bool {
+        let Some(at) = self.punched.iter().position(|&(k, i, _)| k == from && i == id) else { return false };
+        self.punched.remove(at);
+        true
     }
 
     /// A player gone (or not bumping now): its pair forgotten.
@@ -325,6 +359,40 @@ mod tests {
         }
         assert!(a.receive(2, knock(1, false), true).is_ok());
         assert!(a.receive(2, knock(2, true), true).is_ok());
+    }
+
+    #[test]
+    fn a_punch_that_crashes_is_told_to_its_attacker_once() {
+        let (mut a, mut b) = (Bumping::default(), Bumping::default());
+        for _ in 0..200 {
+            a.tick(Vec3::ZERO, false);
+            b.tick(Vec3::ZERO, false);
+        }
+        // A's punch on B's rider, sent.
+        a.bodies(vec![(2, body(50.0), false)]);
+        let sent = a.after_step(&[], &[Hit { with: 2, ours: None, theirs: Some((-700.0, Vec3::X)), punch: true }]);
+        let [(_, Message::Bump { id, impulse, dir, punch, at })] = sent.as_slice() else { panic!() };
+        // B takes it and crashes: A told, with the punch's id.
+        assert!(b.receive(1, Knock { id: *id, impulse: *impulse, dir: *dir, punch: *punch, at: *at }, true).is_ok());
+        let told = b.after_step(&[], &[Hit { with: 1, ours: Some(true), theirs: None, punch: true }]);
+        assert_eq!(told, vec![(1, Message::KnockedDown { id: *id })]);
+        // A's knockdown, once; another id or another player's word: none.
+        assert!(!a.knocked_down(3, *id));
+        assert!(!a.knocked_down(2, id + 1));
+        assert!(a.knocked_down(2, *id));
+        assert!(!a.knocked_down(2, *id));
+        // A punch that only wobbles, or a bump that crashes: nothing told.
+        assert!(b.receive(1, knock(id + 5, true), true).is_ok());
+        assert!(b.after_step(&[], &[Hit { with: 1, ours: Some(false), theirs: None, punch: true }]).is_empty());
+        assert!(b.after_step(&[], &[Hit { with: 1, ours: Some(true), theirs: None, punch: false }]).is_empty());
+        // The word comes too late (past 2 s): not ours to show.
+        let sent = a.after_step(&[], &[Hit { with: 2, ours: None, theirs: Some((-700.0, Vec3::X)), punch: true }]);
+        let [(_, Message::Bump { id, .. })] = sent.as_slice() else { panic!() };
+        for _ in 0..KNOCKDOWN_WAIT {
+            a.tick(Vec3::ZERO, false);
+        }
+        a.after_step(&[], &[]);
+        assert!(!a.knocked_down(2, *id));
     }
 
     #[test]

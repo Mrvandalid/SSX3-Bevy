@@ -6672,6 +6672,7 @@ dependencies = [
 name = "ssx3-game"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "async-tungstenite",
  "bevy",
  "bevy_immediate",

@@ -199,7 +199,17 @@ struct Ghost {
     shown: bool,
     fx: Option<Box<ssx3_online::msg::BoardFx>>,
     seq: u32,
+    /// Bumping: how far ahead of its interpolated place the ghost is drawn
+    /// (towards where the contact takes its rider, eased), and when last
+    /// set (ms).
+    lead: Vec3,
+    lead_at: f64,
 }
+
+/// How quickly a bumping ghost's lead follows where the contact takes it
+/// (ms, the time constant): quick enough to stay on the contact's body,
+/// slow enough that each new snapshot's correction doesn't jump.
+const LEAD_EASE: f64 = 60.0;
 
 /// The online session ([module docs](self)).
 #[derive(Resource)]
@@ -322,6 +332,9 @@ pub struct Online {
     /// Backspace pressed as the keyboard would, read by everything that
     /// reads the key this frame ([`press`]); then released.
     pub(crate) press: Option<(KeyCode, bool)>,
+    /// A tool's `punch` (`SSX3_ONLINE_KEYS`): R1 (E) tapped every 0.4 s
+    /// from then on, when the last tap was (ms).
+    pub(crate) punching: Option<f64>,
     pub(crate) dropped: u32,
     pub(crate) dropped_at: Option<(f64, bool)>,
     /// Riding free now (as `super::online_invite` last saw): a tool's drop
@@ -570,13 +583,32 @@ fn key_of(id: PeerId) -> PeerKey {
     id.0.as_u128()
 }
 
+/// The address in a signalling server's URL (`ws://192.168.1.20:3536`).
+fn url_ip(url: &str) -> Option<std::net::IpAddr> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.parse::<std::net::SocketAddr>().ok().map(|a| a.ip())
+}
+
 /// The lobby's name for us: the option's, else the save's profile's, else
 /// the slot's ("Player").
 fn our_name(config: &Config, career: &crate::save::Career) -> String {
     if !config.name.is_empty() {
         return config.name.clone();
     }
-    career.card.profile.as_ref().map(|p| p.name.trim().to_string()).filter(|n| !n.is_empty()).or_else(|| career.slot_name.clone()).unwrap_or_else(|| "Player".into())
+    let saved = career.card.profile.as_ref().map(|p| p.name.trim().to_string()).filter(|n| !n.is_empty()).or_else(|| career.slot_name.clone());
+    // A new save's own name ("PLAYER 1") says nothing to the others: the
+    // computer's user name instead, when there is one.
+    let user = || std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty() && u.len() <= 24);
+    match saved {
+        Some(n) if !generic_name(&n) => n,
+        n => user().or(n).unwrap_or_else(|| "Player".into()),
+    }
+}
+
+/// A save's name as the game makes it for a new slot ("PLAYER 1").
+fn generic_name(name: &str) -> bool {
+    let n = name.trim().to_ascii_uppercase();
+    n == "PLAYER" || n.strip_prefix("PLAYER ").is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The socket to the room `config` names, its loop on a thread of its
@@ -663,6 +695,7 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
         drop_pick: 0,
         answer: None,
         press: None,
+        punching: None,
         dropped: 0,
         dropped_at: None,
         free_now: false,
@@ -775,6 +808,8 @@ fn control(
             Ask::Connect => wanted = Some(true),
             Ask::Leave => wanted = Some(false),
             Ask::Panel => hidden.0 = !hidden.0,
+            // The tab's own (`ui::overlay::online_tab`).
+            Ask::Copy | Ask::TypeJoin => {}
             other => lobby.push(other),
         }
     }
@@ -871,6 +906,10 @@ fn control(
             s.drop_pick = o.drop_pick.min(targets.len().saturating_sub(1));
             s.drop_targets = targets.into_iter().map(|(_, n)| n).collect();
             s.invite = l.invite.as_ref().filter(|i| i.open(now)).map(|i| format!("{} is starting {}", i.name, event_name(i.event)));
+            // What the others type to join: hosting on this PC, this PC's
+            // first LAN address (none found: the room, for this PC alone).
+            let lan = ctl.server.as_ref().and_then(|(_, urls)| urls.iter().find_map(|u| url_ip(u)));
+            s.share = (l.key.is_some() && o.config.serve).then(|| o.config.share_code(lan));
         }
         None => {
             // Just started (the resource comes with the frame's commands): connecting.
@@ -878,6 +917,7 @@ fn control(
             s.room = config.room.clone();
         }
     }
+    s.name = our_name(&config, &career);
     if *status != s {
         *status = s;
     }
@@ -1052,6 +1092,14 @@ fn sim_hash(args: &Args) -> u64 {
 /// A tool's popup key ([`Online::press`]): pressed after the input gate
 /// (so an unfocused window's game sees it too), released the next frame.
 fn press(mut online: ResMut<Online>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    let now = online.now();
+    if online.press.is_none()
+        && let Some(last) = online.punching
+        && now - last >= 400.0
+    {
+        online.punching = Some(now);
+        online.press = Some((KeyCode::KeyE, false));
+    }
     match online.press {
         Some((k, false)) => {
             keys.press(k);
@@ -1558,6 +1606,10 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res
             }
             x if x.starts_with("popup=") => {
                 online.press = Some((if x.starts_with("popup=yes") { KeyCode::Enter } else { KeyCode::Backspace }, false));
+                Ok(Vec::new())
+            }
+            "punch" => {
+                online.punching = Some(0.0);
                 Ok(Vec::new())
             }
             "drop" => {
@@ -2244,6 +2296,7 @@ fn ghosts(
     mut visibility: Query<&mut Visibility>,
     together: Option<Res<super::online_race::OnlineRace>>,
     mut extra: Query<&mut crate::render::shadow::ExtraShadow>,
+    bumps: Option<Res<super::online_bump::Bumps>>,
 ) {
     let online = &mut *online;
     // A new race took the old one's entities down with it.
@@ -2288,18 +2341,27 @@ fn ghosts(
             commands.entity(root).insert((LitAs(0), crate::render::shadow::ExtraShadow { board, up: Vec3::Z, on_ground: true }));
             let tag = super::online_view::spawn_tag(&mut commands, peer.name(), super::online_view::TagOf::Ghost(*key));
             info!("online: drawing {} as {rider}", hello.name);
-            online.ghosts.insert(*key, Ghost { root, board, tag, rider, worn: hello.worn.clone(), shown: false, fx: None, seq: 0 });
+            online.ghosts.insert(*key, Ghost { root, board, tag, rider, worn: hello.worn.clone(), shown: false, fx: None, seq: 0, lead: Vec3::ZERO, lead_at: now });
             // Posed from the next frame, once its joints exist.
             continue;
         }
+        // A player we may bump: drawn where our contact meets its rider
+        // (its newest news carried to now, `Timeline::place_now`), not
+        // 100 ms behind, the lead eased so a snapshot's correction doesn't
+        // jitter; back to the interpolated place as bumping stops.
+        let ahead = if bumps.as_deref().is_some_and(|b| b.meets(*key)) { online.lobby.peers.get(key).and_then(|p| p.timeline.place_now(now)).map_or(Vec3::ZERO, |p| p - s.pos) } else { Vec3::ZERO };
         let Some(g) = online.ghosts.get_mut(key) else { continue };
+        let k = 1.0 - (-(now - g.lead_at).clamp(0.0, 200.0) / LEAD_EASE).exp() as f32;
+        // A jump (a drop, a reset's placing) is taken at once.
+        g.lead = if (ahead - g.lead).length() > 10.0 { ahead } else { g.lead + (ahead - g.lead) * k };
+        g.lead_at = now;
         g.shown = true;
         g.fx.clone_from(&s.fx);
         g.seq = s.seq;
         if let (Ok(mut x), Some(f)) = (extra.get_mut(g.root), s.fx.as_ref()) {
             (x.up, x.on_ground) = (f.up, f.mode == 0);
         }
-        let base = Transform { translation: s.pos, rotation: s.rot, scale: Vec3::splat(s.scale) };
+        let base = Transform { translation: s.pos + g.lead, rotation: s.rot, scale: Vec3::splat(s.scale) };
         if let Ok(mut t) = transforms.get_mut(g.root) {
             *t = base;
         }
@@ -2514,7 +2576,13 @@ fn panel(
             None => title,
         }
     });
-    shown.results = if !results.is_empty() && !gate.own && !screen { results } else { Vec::new() };
+    // The shared results: in the middle, or over a game screen (a score
+    // event's finish and results screens stay up until the free ride) as
+    // their panel at the top left instead of the line (`online_hud::draw`).
+    // (Before 2026-10-18 they were only ever the line: the middle's panel
+    // was drawn only without the line, which they themselves called for.)
+    shown.results = if !results.is_empty() && !gate.own { results } else { Vec::new() };
+    shown.screen = screen;
     shown.lobby = lines.into_iter().map(|l| l.scaled(0.8)).collect();
     // The statuses: ours (the race's), and the invitation's (`online_invite`).
     let invite = super::online_invite::status(online, now);

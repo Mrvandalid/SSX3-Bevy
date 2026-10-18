@@ -605,9 +605,13 @@ fn tick(
     mut career: ResMut<crate::save::Career>,
     mut fe_music: Option<ResMut<crate::audio::race_music::FeMusic>>,
     mut position: ResMut<crate::render::screen::Position>,
+    (online, mut overlay): (Res<crate::mods::online_menu::OnlineStatus>, ResMut<crate::ui::overlay::Overlay>),
 ) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
+    // The `online` mod's seam: the main menu's Online item live, its words
+    // the room's state (`docs/online.md`, *In the front end*).
+    fe.fe.set_online(crate::mods::on(&args, ssx3_mods::Mod::Online).then(|| crate::mods::online_menu::menu_words(&online)));
     // `main_loop`'s switch once PreGameLoad is the next mode: its load (a
     // pass), done (a pass), then the FEModule's may-leave each pass
     // (`femodule_may_leave`: the mode base's, 12 ticks) before the swap.
@@ -749,6 +753,11 @@ fn tick(
                     fe.leaving = Some(0);
                 }
                 Request::Unported(what) => warn!("the front end: {what} isn't ported"),
+                // The `online` mod's Online item: its tab over the menu.
+                Request::Online => {
+                    overlay.open = true;
+                    overlay.tab = crate::ui::overlay::Tab::Online;
+                }
                 // The intro asked for by the title's attract loop (gp−0x1724).
                 Request::Movie(m) => fe.boot.pending |= u32::from(m),
                 // The outfit shop's change, into player 1's profile.

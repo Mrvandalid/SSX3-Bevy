@@ -4,18 +4,17 @@
 //! one's round trip; in a race together its slots and rollbacks), one
 //! line at the top left over a game screen, the shared results in the
 //! middle, the notes ("Bob joined", "the signalling server was lost…") in
-//! the song box's look sliding in at the left, an invitation as the game's
-//! confirm popup, and the name tags over the other players' riders. The
+//! the song box's look sliding in at the left, an invitation as a compact
+//! toast at the top (answered with Select + Cross or Select + Circle, so
+//! the riding buttons stay the rider's), and the name tags over the other players' riders. The
 //! mod's systems fill [`OnlineHud`] each frame; the HUD's draw
 //! (`crate::ui::hud`) draws it with the game's own quads, in the 640 × 480
 //! space with the HUD's scaling and the `fill-window`/`ultrawide-hud`
 //! sides. Nothing with the mod off (no [`OnlineHud`] filled).
 
 use bevy::prelude::*;
-use ssx3_hud::draw::FontId;
-use ssx3_hud::online_ui::{self, LAYER, Line, Note, Prompt};
-use ssx3_hud::popup::Desc;
-use ssx3_hud::ui::{self, Ctx, Item};
+use ssx3_hud::online_ui::{self, LAYER, Line, Note, Toast};
+use ssx3_hud::ui::{Ctx, Item};
 use ssx3_hud::{Assets, Quad};
 
 /// How long a note shows (s): the song box's 8 s less a little, longer
@@ -28,9 +27,19 @@ pub(crate) fn hold_for(text: &str) -> f32 {
 /// a cinematic's movie (49).
 const LINE_LAYER: i32 = 45;
 
-/// The popup's lowest layer: over the notes and the panel (`LAYER`, its
-/// words 2 up).
-const POPUP_LAYER: i32 = LAYER + 3;
+/// The toast's layer: its ground just over the notes' and the panel's
+/// (`LAYER`), its words at 31 (the HUD's quads past 31 aren't seen); the
+/// online panel, which it would cover, isn't drawn while it's up.
+const TOAST_LAYER: i32 = LAYER + 1;
+
+/// The toast's top in the 640 × 480 space: under the timer at the top
+/// middle, clear of the rider.
+const TOAST_TOP: f32 = 58.0;
+
+/// The answers' words on the toast: a pad's (Select held with Cross or
+/// Circle), then the keyboard's.
+pub(crate) const YES: &str = "SELECT + @x Join";
+pub(crate) const NO: &str = "SELECT + @circle No";
 
 /// A note to show: its words, when it came, when it began to show, how
 /// long it shows.
@@ -70,26 +79,30 @@ pub(crate) struct OnlineHud {
     pub lobby: Vec<Line>,
     /// Over a game screen: the one line at the top left instead.
     pub line: Option<String>,
-    /// The shared results in the middle (none: not shown).
+    /// The shared results (none: not shown): in the middle, or over a
+    /// game screen ([`OnlineHud::screen`]) at the top left.
     pub results: Vec<Line>,
+    /// A game screen is up (the results' place).
+    pub screen: bool,
     /// Statuses shown while they apply (as notes that stay).
     pub status: Vec<String>,
-    /// The invitation's popup wanted (none: not up).
-    pub ask: Option<Desc>,
+    /// The invitation's toast wanted: its lines and the share of its
+    /// countdown left (none: not up).
+    pub ask: Option<(Vec<String>, f32)>,
     /// The name tags.
     pub tags: Vec<Tag>,
-    /// A click this frame in the 640 × 480 space (for the popup).
+    /// A click this frame in the 640 × 480 space (for the toast).
     pub click: Option<[f32; 2]>,
-    /// The popup's button clicked: true Yes, false No.
+    /// The toast's answer clicked: true Yes, false No.
     pub clicked: Option<bool>,
     /// The notes: words, when they came and when they began to show (s,
     /// real time: a note waits while a game screen is up), how long.
     notes: Vec<Pending>,
     /// The statuses as they began (they slide in once).
     status_since: Vec<(String, f64)>,
-    prompt: Prompt,
-    /// Time not yet ticked into the popup (s), at 60 ticks a second.
-    behind: f32,
+    /// Since when the toast shows (s), and its answers' boxes as drawn.
+    toast_since: Option<f64>,
+    toast_boxes: [[f32; 4]; 2],
     now: f64,
     /// A sound to play on the next draw.
     sound: Option<u32>,
@@ -109,46 +122,42 @@ impl OnlineHud {
         }
     }
 
-    /// The popup answered: its sound (`OVUISound` 2 chosen, 3 back) on
-    /// the next draw.
+    /// The invitation answered: the menus' sound (`OVUISound` 2 chosen,
+    /// 3 back) on the next draw.
     pub(crate) fn answered(&mut self, yes: bool) {
         self.sound = Some(if yes { 2 } else { 3 });
     }
 
-    /// Whether the popup is up.
+    /// Whether the invitation's toast is up.
     pub(crate) fn popup_up(&self) -> bool {
-        self.prompt.up()
+        self.toast_since.is_some()
     }
 }
 
 /// The time the notes go by (real, s), each frame.
 pub(crate) fn clock(time: Res<Time<Real>>, hud: Option<ResMut<OnlineHud>>) {
     let Some(mut hud) = hud else { return };
-    let dt = time.delta_secs().min(0.1);
     hud.now = time.elapsed_secs_f64();
-    hud.behind = (hud.behind + dt).min(0.25);
 }
 
 /// What the HUD's draw adds for the mod (`crate::ui::hud`'s draw), the
 /// HUD hidden or not: `hide` (an overlay's screen hides the HUD), `shift`
 /// an element's sideways shift by its anchor (the `fill-window` mod's
-/// sides). The popup ticked here at 60 a second (its screen needs the
-/// UI's assets); its sound pushed to `sounds`.
-pub(crate) fn draw(o: &mut OnlineHud, a: &Assets, ctx: &Ctx, hide: bool, shift: &dyn Fn(f32) -> f32, sounds: &mut Vec<u32>, items: &mut Vec<Item>) {
+/// sides). The toast's opening sound (the popups', 6) pushed to `sounds`.
+pub(crate) fn draw(o: &mut OnlineHud, a: &Assets, _ctx: &Ctx, hide: bool, shift: &dyn Fn(f32) -> f32, sounds: &mut Vec<u32>, items: &mut Vec<Item>) {
     let now = o.now;
     sounds.extend(o.sound.take());
-    // The popup: grown in as the game's, ticked at 60 a second.
-    while o.behind >= 1.0 / 60.0 {
-        o.behind -= 1.0 / 60.0;
-        if o.prompt.tick(ctx, o.ask.as_ref()) {
+    match (&o.ask, o.toast_since) {
+        (Some(_), None) => {
+            o.toast_since = Some(now);
             sounds.push(6);
         }
-    }
-    if o.ask.is_none() && o.prompt.up() {
-        o.prompt.tick(ctx, None);
+        (None, Some(_)) => o.toast_since = None,
+        _ => {}
     }
     if let Some(p) = o.click.take()
-        && let Some(b) = o.prompt.button_at(ctx, p)
+        && o.toast_since.is_some()
+        && let Some(b) = o.toast_boxes.iter().position(|b| p[0] >= b[0] - 6.0 && p[0] <= b[2] + 6.0 && p[1] >= b[1] - 4.0 && p[1] <= b[3] + 4.0)
     {
         o.clicked = Some(b == 0);
     }
@@ -164,13 +173,21 @@ pub(crate) fn draw(o: &mut OnlineHud, a: &Assets, ctx: &Ctx, hide: bool, shift: 
             o.status_since.push((s.clone(), now));
         }
     }
-    if let Some(line) = &o.line {
+    let corner = o.screen && !o.results.is_empty();
+    if let Some(line) = o.line.as_ref().filter(|_| o.results.is_empty() || corner) {
         // Over a game screen: one line at the top left, clear of its frame.
         // (Over the letterbox's bars too, `crate::ui::hud`'s 40, under a
         // cinematic's movie.)
-        quads.extend(online_ui::text(a, FontId::Fe, line, [12.0, 6.0], 0.6, online_ui::WHITE, 31, 12.0).into_iter().map(|mut q| {
+        // The shared results, once in, as their panel at the top left
+        // instead (a score event's finish and results screens stay up
+        // until the free ride: the middle is theirs), scaled down; the line
+        // otherwise, wrapped within the screen.
+        let (lines, ground, scale) = if o.results.is_empty() { (vec![Line::new(line.clone(), online_ui::WHITE)], 0.0, 1.0) } else { (o.results.clone(), 1.0, 0.8) };
+        let lines: Vec<Line> = lines.into_iter().map(|l| l.scaled(scale)).collect();
+        let at = if ground > 0.0 { [6.0, 6.0] } else { [-8.0, -8.0] };
+        let (q, _) = online_ui::panel(a, &lines, at, [-1, -1], 560.0, ground, 1.0, LINE_LAYER - 2);
+        quads.extend(q.into_iter().map(|mut q| {
             q.pos[0] += shift(12.0);
-            q.layer += LINE_LAYER - 31;
             q
         }));
     } else if !hide {
@@ -187,7 +204,7 @@ pub(crate) fn draw(o: &mut OnlineHud, a: &Assets, ctx: &Ctx, hide: bool, shift: 
         }));
         // The online panel: top right, under the score and the Uber
         // letters, left of the meter.
-        if !o.panel.is_empty() {
+        if !o.panel.is_empty() && o.toast_since.is_none() {
             let lines: Vec<Line> = o.panel.iter().chain(&o.lobby).cloned().collect();
             let (q, _) = online_ui::panel(a, &lines, [532.0, 104.0], [1, -1], 300.0, 0.85, 1.0, LAYER);
             quads.extend(q.into_iter().map(|mut q| {
@@ -197,36 +214,17 @@ pub(crate) fn draw(o: &mut OnlineHud, a: &Assets, ctx: &Ctx, hide: bool, shift: 
         }
     }
     // The shared results in the middle.
-    if !o.results.is_empty() && o.line.is_none() {
+    if !o.results.is_empty() && !corner {
         let (q, _) = online_ui::panel(a, &o.results, [320.0, 230.0], [0, 0], 380.0, 1.0, 1.0, LAYER);
         quads.extend(q);
     }
     items.extend(quads.into_iter().map(Item::Quad));
-    // The popup over it all (its layers above the HUD's and the notes').
-    if o.prompt.up() {
-        let mut out = ui::Output::default();
-        o.prompt.draw(ctx, &mut out);
-        // Its layers kept in their order, from just over the notes' up to
-        // under the side bars (`crate::ui::hud`'s 40).
-        let layer = |i: &Item| match i {
-            Item::Quad(q) => q.layer,
-            Item::Prim(p) => p.layer,
-        };
-        let low = out.items.iter().map(layer).min().unwrap_or(0);
-        // No's button glyph, as the game's cross by the highlighted Yes:
-        // Circle (the keyboard's Backspace) answers no.
-        if let [_, Some(b)] = o.prompt.buttons(ctx) {
-            let top = out.items.iter().map(layer).max().unwrap_or(0);
-            out.items.extend(online_ui::glyph_text(a, "@circle", [b[0] - 4.0, (b[1] + b[3]) * 0.5], 0.85, online_ui::WHITE, [1, 0], top, ssx3_hud::draw::CENTRE).into_iter().map(Item::Quad));
-        }
-        for mut i in out.items {
-            let l = (POPUP_LAYER + layer(&i) - low).min(39);
-            match &mut i {
-                Item::Quad(q) => q.layer = l,
-                Item::Prim(p) => p.layer = l,
-            }
-            items.push(i);
-        }
+    // The invitation's toast over the rest, at the top middle.
+    if let (Some((lines, left)), Some(since)) = (&o.ask, o.toast_since) {
+        let t = Toast { lines, yes: YES, no: NO, left: *left, t: (now - since) as f32 };
+        let (q, boxes) = online_ui::toast(a, &t, 320.0, TOAST_TOP, TOAST_LAYER);
+        o.toast_boxes = boxes;
+        items.extend(q.into_iter().map(Item::Quad));
     }
 }
 

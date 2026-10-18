@@ -1585,8 +1585,11 @@ fn read_input(
         }
         c.right += dead_zone(pad.right_stick());
         c.left(dead_zone(pad.left_stick()));
-        c.i.jump |= pad.pressed(GamepadButton::South);
-        c.i.plant |= pad.pressed(GamepadButton::East);
+        // Not while the `online` mod's Select is held (an invitation's
+        // answers are Select + Cross and Select + Circle).
+        let answers = crate::mods::online_invite::hides_answers(&args, pad);
+        c.i.jump |= pad.pressed(GamepadButton::South) && !answers;
+        c.i.plant |= pad.pressed(GamepadButton::East) && !answers;
         c.i.boost |= pad.pressed(GamepadButton::West);
         c.ollie |= pad.pressed(GamepadButton::RightThumb);
     }

@@ -245,16 +245,17 @@ pub(crate) fn invitations(
             }
         }
     }
-    // An invitation to us: our answer, while its popup is up (Cross or
-    // Enter, Circle or Backspace, a click on its Yes or No), or the
-    // tools' and the Online tab's.
+    // An invitation to us: our answer, while its toast is up (Select held
+    // with Cross or Circle on a pad, which keeps those from the rider, or
+    // Enter and Backspace, a click on its Yes or No), or the tools' and
+    // the Online tab's.
     let clicked = shown.as_deref_mut().and_then(|s| s.clicked.take());
     if online.lobby.invite.as_ref().is_some_and(|i| i.open(now)) {
         let (mut yes, mut no) = (false, false);
         if shown.as_deref().is_some_and(super::online_hud::OnlineHud::popup_up) {
             yes = keys.just_pressed(KeyCode::Enter);
             no = keys.just_pressed(KeyCode::Backspace);
-            for p in pads.iter().filter(|_| !args.no_pad) {
+            for p in pads.iter().filter(|p| !args.no_pad && p.pressed(GamepadButton::Select)) {
                 yes |= p.just_pressed(GamepadButton::South);
                 no |= p.just_pressed(GamepadButton::East);
             }
@@ -423,10 +424,10 @@ pub(crate) fn drops(
     online.dropping = None;
 }
 
-/// An invitation to us as the game's confirm popup (`super::online_hud`,
-/// the `popup` screen as the game's message popups open it): the
-/// starter's event and where, the countdown, Yes and No (Cross or Enter,
-/// Circle or Backspace, a click on either). Up while we ride with no
+/// An invitation to us as a compact toast at the top (`super::online_hud`):
+/// the starter's event and where, the countdown (its seconds and a bar),
+/// Yes and No (Select + Cross or Enter, Select + Circle or Backspace, a
+/// click on either; [`hides_answers`]). Up while we ride with no
 /// game screen over the HUD; under a game screen (the pause, the map,
 /// which marks the event joinable) it waits, said in a note and in the
 /// line over the screen. Our own invitation and an answer under way are
@@ -445,7 +446,7 @@ pub(crate) fn prompt(
     let now = online.now();
     let riding = *state.get() == crate::mode::AppState::Race && hud.as_deref().is_some_and(|h| h.flow.overlays.first_active().is_none() && h.flow.overlays.hide == 0 && !h.paused() && h.flow.state == 4);
     let q = question(&online, now);
-    shown.ask = q.as_ref().filter(|_| riding).map(|q| ssx3_hud::popup::Desc { message: q.clone(), labels: vec!["kT_CMNYes", "kT_CMNNo"] });
+    shown.ask = toast_lines(&online, now).filter(|_| riding);
     if let Some(q) = q.filter(|_| !riding) {
         shown.status.push(format!("{q} (answer it riding, or on the Online Map)"));
     }
@@ -457,6 +458,21 @@ pub(crate) fn prompt(
     {
         shown.click = Some([p.x + 320.0, 240.0 - p.y]);
     }
+}
+
+/// The invitation's toast: who starts what, where and the seconds left,
+/// and the share of its countdown left (none: no question).
+pub(crate) fn toast_lines(online: &Online, now: f64) -> Option<(Vec<String>, f32)> {
+    let i = online.lobby.invite.as_ref().filter(|i| i.open(now) && i.cannot.is_none() && i.answer.is_none())?;
+    let lines = vec![format!("{} is starting {}", i.name, super::online::event_name(i.event)), format!("{} - join? {:.0} s", place_name(&online.places, i.location), i.left_s(now)), "Keys: Enter yes, Backspace no".into()];
+    Some((lines, (i.left_s(now) * 1000.0 / ssx3_online::invite::INVITE_FOR) as f32))
+}
+
+/// Whether a pad's Cross and Circle are kept from the rider this frame:
+/// Select held, with the mod on (the invitation's answers are Select +
+/// Cross and Select + Circle; Select alone rides nothing).
+pub fn hides_answers(args: &crate::Args, pad: &Gamepad) -> bool {
+    super::on(args, super::Mod::Online) && pad.pressed(GamepadButton::Select)
 }
 
 /// The invitation to us still to answer, in words (none: no question).

@@ -424,6 +424,9 @@ pub struct Lobby {
     /// ours, for the game to take ([`crate::bump`]).
     pub bumping: bool,
     pub bumps: Vec<(PeerKey, crate::bump::Knock)>,
+    /// Our punches that crashed another player's rider, as its machine
+    /// told us (the punch's id).
+    pub knocked_down: Vec<(PeerKey, u32)>,
     /// Our rider's progress down its location's course (0–254, 255
     /// unknown) and the heat we ride (0 none), told in our status every
     /// few seconds.
@@ -687,6 +690,7 @@ impl Lobby {
             }
             Message::Pads { round, from, data } => self.pads.push((round, from, data)),
             Message::Bump { id, impulse, dir, punch, at } => self.bumps.push((key, crate::bump::Knock { id, impulse, dir, punch, at })),
+            Message::KnockedDown { id } => self.knocked_down.push((key, id)),
             Message::StateAsk { round, slot, state } => self.state_asks.push((key, round, slot, state)),
             Message::StateChunk { round, tick, total, offset, data } => self.state_chunks.push((round, tick, total, offset, data)),
             Message::CaughtUp { round, tick } => self.caught_up.push((key, round, tick)),

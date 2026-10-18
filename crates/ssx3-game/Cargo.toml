@@ -26,6 +26,9 @@ matchbox_socket = "=0.14.0"
 # (`mods/online_signal.rs`): the WebSocket Matchbox itself uses.
 async-tungstenite = { version = "=0.32.1", features = ["async-std-runtime"] }
 futures-timer = "3.0"
+# The Online tab's "Code for your friends" copied to the clipboard (the
+# version Bevy's own clipboard uses).
+arboard = { version = "=3.6.1", default-features = false }
 futures-util = "0.3"
 serde_json.workspace = true
 ssx3-save.workspace = true

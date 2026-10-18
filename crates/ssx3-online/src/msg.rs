@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 14;
+pub const PROTOCOL: u16 = 15;
 
 /// The most start groups a [`Message::StartSum`] carries.
 pub const MAX_SUMS: usize = 16;
@@ -308,6 +308,10 @@ pub enum Message {
     /// other seated player: each start group's hash (the checksum's groups,
     /// then the start's own), compared before the session begins.
     StartSum { round: u32, sums: Vec<u64> },
+    /// Bumping: the sender's rider crashed from our punch `id` (a
+    /// [`Message::Bump`] of ours), so our machine shows the game's
+    /// knockdown message for it as for an AI rider knocked down.
+    KnockedDown { id: u32 },
 }
 
 /// Why a packet wasn't taken.
@@ -630,6 +634,10 @@ impl Message {
                     w.u64(x);
                 }
             }
+            Message::KnockedDown { id } => {
+                w.u8(25);
+                w.u32(*id);
+            }
             Message::Bump { id, impulse, dir, punch, at } => {
                 w.u8(23);
                 w.u32(*id);
@@ -828,6 +836,7 @@ impl Message {
             20 => Message::Invite { id: r.u32()?, event: r.u8()?, circuit: r.bool()?, location: r.u8()?, ms: r.u32()? },
             21 => Message::InviteAnswer { id: r.u32()?, yes: r.bool()? },
             22 => Message::InviteOver { id: r.u32()?, go: r.bool()? },
+            25 => Message::KnockedDown { id: r.u32()? },
             23 => Message::Bump { id: r.u32()?, impulse: r.f32()?, dir: r.vec3()?, punch: r.bool()?, at: r.vec3()? },
             24 => {
                 let round = r.u32()?;
@@ -946,6 +955,7 @@ mod tests {
             Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1, bumping: false, progress: 0, heat: 1 },
             Message::Bump { id: 3, impulse: 250.5, dir: Vec3::X, punch: false, at: Vec3::new(1.0, 2.0, 3.0) },
             Message::StartSum { round: 2, sums: vec![1, u64::MAX, 0x1234_5678_9ABC_DEF0] },
+            Message::KnockedDown { id: 0xDEAD_BEEF },
             Message::Pick { event: Some(8), circuit: true },
             Message::Pick { event: None, circuit: false },
             Message::Start { event: 5, round: 1, at: 1_000_000, circuit: true, seats: Vec::new() },

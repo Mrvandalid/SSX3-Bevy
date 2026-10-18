@@ -22,7 +22,7 @@ use bevy_immediate::{Imm, ImmCtx};
 use super::model::{self, MODS, ModsNav, OPTIONS, PACKS, Row, Run, Tab, View, When};
 use super::{Intent, Overlay, OverlayCamera, Shown};
 use crate::display::{self, FrameCap};
-use crate::mods::online_menu::{OnlineAsks, OnlineStatus};
+use crate::mods::online_menu::{Ask, OnlineAsks, OnlineStatus};
 use crate::settings::Settings;
 use ssx3_mods::Mod;
 use ssx3_mods::input_remap::{self as remap, Capture, Captured};
@@ -96,6 +96,7 @@ pub fn build(
         overlay.captured = None;
         overlay.edit = None;
         overlay.edited = None;
+        overlay.joining = false;
         return;
     }
     let run = Run { trace: overlay.trace };
@@ -120,6 +121,19 @@ pub fn build(
         });
     }
     // A typing ended (`gate`): kept into the file, or dropped.
+    // Join a game's code typed: kept, joined (`online_tab::joined`).
+    if overlay.joining && overlay.edit.is_none() && overlay.edited.is_none() {
+        overlay.joining = false;
+    }
+    if overlay.joining
+        && let Some((e, keep)) = overlay.edited.take()
+    {
+        overlay.joining = false;
+        let (c, ask) = if keep { super::online_tab::joined(&e.text, &mut settings) } else { (false, None) };
+        changed |= c;
+        note = Some(if ask.is_some() { format!("Joining {}...", e.text.trim()) } else { "Join: no code typed".into() });
+        asks.0.extend(ask);
+    }
     if let Some((e, keep)) = overlay.edited.take() {
         let label = e.m.options().iter().find(|o| o.key == e.key).map_or(e.key, |o| o.label);
         note = Some(if keep && settings.mod_options.text(e.m, e.key) != e.text {
@@ -166,9 +180,17 @@ pub fn build(
         }
     }
     // The text being typed, with its cursor.
+    for (row, v) in views.iter_mut() {
+        super::online_tab::decorate(*row, v, &online_status);
+    }
     if let Some(e) = &overlay.edit {
         for (row, v) in col_views[OPTIONS].iter_mut().chain(views.iter_mut()) {
-            if model::text_option(*row) == Some((e.m, e.key)) {
+            // Join a game's code is typed on its own row.
+            let join_row = *row == Row::Online(super::online_tab::OnlineRow::Join);
+            if overlay.joining && model::text_option(*row).is_some() {
+                continue;
+            }
+            if join_row && overlay.joining || model::text_option(*row) == Some((e.m, e.key)) {
                 v.value = format!("{}_", if ssx3_mods::is_secret(e.m, e.key) { ssx3_mods::masked(&e.text) } else { e.text.clone() });
             }
         }
@@ -327,8 +349,27 @@ fn row_press(overlay: &mut Overlay, settings: &mut Settings, run: Run, row: Row,
         return false;
     }
     if let Row::Online(r) = row {
-        let (changed, ask) = super::online_tab::press(r, step, status, settings);
-        asks.0.extend(ask);
+        let entropy = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) ^ u64::from(std::process::id()) << 32;
+        let (changed, ask) = super::online_tab::press(r, step, status, settings, entropy);
+        match ask {
+            // Join a game: its code typed first (kept: joined, `build`).
+            Some(Ask::TypeJoin) => {
+                start_edit(overlay, settings, Mod::Online, "room");
+                if let Some(e) = overlay.edit.as_mut() {
+                    e.text.clear();
+                }
+                overlay.joining = true;
+            }
+            // The code for the others: on the clipboard.
+            Some(Ask::Copy) => {
+                let code = status.share.clone().unwrap_or_default();
+                overlay.status = match arboard::Clipboard::new().and_then(|mut c| c.set_text(code.clone())) {
+                    Ok(()) => format!("{code} copied: paste it to your friends"),
+                    Err(e) => format!("couldn't copy {code}: {e}"),
+                };
+            }
+            a => asks.0.extend(a),
+        }
         return changed;
     }
     model::change(row, settings, run, step)

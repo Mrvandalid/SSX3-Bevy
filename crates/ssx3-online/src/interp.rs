@@ -76,6 +76,19 @@ impl Timeline {
         self.snaps.is_empty() || now - self.last_arrival > STALE
     }
 
+    /// Where the rider is at our clock's `now` (ms) as well as we know: the
+    /// newest snapshot's place carried on along its velocity for its age
+    /// (at most [`EXTRAPOLATE`]), as bumping's contact takes its body
+    /// (`crate::bump::body_now`); none when stale.
+    pub fn place_now(&self, now: f64) -> Option<glam::Vec3> {
+        if self.stale(now) {
+            return None;
+        }
+        let s = self.snaps.back()?;
+        let age = (self.newest_age(now)?.clamp(0.0, EXTRAPOLATE) / 1000.0) as f32;
+        Some(s.pos + s.vel * age)
+    }
+
     /// The rider to draw at our clock's `now` (ms), none when stale.
     pub fn sample(&self, now: f64) -> Option<Snapshot> {
         if self.stale(now) {
@@ -219,6 +232,21 @@ mod tests {
         let s = tl.sample(40.0 + DELAY + 1000.0).unwrap();
         assert!((s.pos.x - (0.4 + EXTRAPOLATE as f32 / 100.0)).abs() < 1e-4);
         assert!(tl.sample(40.0 + STALE + 1.0).is_none());
+    }
+
+    #[test]
+    fn the_place_now_is_the_newest_carried_to_now() {
+        let mut tl = Timeline::default();
+        tl.push(at(0, 0), 20.0);
+        tl.push(at(1, 40), 60.0);
+        // Its clock 20 ms behind ours: at our 110 the newest (40) is 50 ms
+        // old, carried 0.5 m on; the drawn ghost is DELAY behind.
+        let now = tl.place_now(110.0).unwrap();
+        assert!((now.x - 0.9).abs() < 1e-4, "{}", now.x);
+        assert!((tl.place_now(200.0).unwrap().x - tl.sample(200.0).unwrap().pos.x - DELAY as f32 / 100.0).abs() < 1e-4);
+        // Carried at most EXTRAPOLATE.
+        assert!((tl.place_now(1000.0).unwrap().x - (0.4 + EXTRAPOLATE as f32 / 100.0)).abs() < 1e-4);
+        assert!(tl.place_now(60.0 + STALE + 1.0).is_none());
     }
 
     #[test]

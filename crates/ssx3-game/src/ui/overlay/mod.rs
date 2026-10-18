@@ -30,10 +30,11 @@
 //! from the true state, before the remap) and binds it.
 
 mod gate;
+pub mod hint;
 pub mod model;
 pub mod online_tab;
 pub mod osk;
-mod ui;
+pub(crate) mod ui;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::input::InputSystems;
@@ -129,6 +130,8 @@ pub struct Overlay {
     pub edit: Option<Edit>,
     /// How a typing ended this frame: kept (Enter) or dropped.
     pub edited: Option<(Edit, bool)>,
+    /// The text typed is the Online tab's Join a game code (`online_tab::joined`).
+    pub joining: bool,
     /// The on-screen keyboard's cursor while a text is typed (`osk`):
     /// the pads type with it.
     pub osk: osk::Osk,
@@ -177,7 +180,8 @@ impl Plugin for OverlayPlugin {
         app.insert_resource(overlay)
             .insert_resource(gate::Gate::new())
             .add_plugins(BevyImmediatePlugin::<CapsUi>::new())
-            .add_systems(Startup, spawn_camera)
+            .add_systems(Startup, (spawn_camera, hint::first_run))
+            .add_systems(Update, hint::hint)
             .add_systems(PreUpdate, gate::restore.before(InputSystems))
             .add_systems(PreUpdate, gate::gate.in_set(InputGate).after(InputSystems))
             .add_observer(ui::one_click)

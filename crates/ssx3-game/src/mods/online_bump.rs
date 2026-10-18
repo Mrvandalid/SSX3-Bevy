@@ -41,9 +41,25 @@ pub struct Bumps {
     knocked: bool,
     shoot: Option<f64>,
     shots: u32,
+    /// Our punches another player's machine says crashed its rider: the
+    /// game's knockdown message (and its meter, its count) for our rider
+    /// at the next tick, as for an AI rider knocked down
+    /// (`rivalry_punch_crash`; no rivalry tally for a player).
+    knockdowns: u32,
+    /// The tools' picture of our knockdown's message (`SSX3_ONLINE_SHOTS`:
+    /// `-knockdown.png`), 0.3 s after it.
+    knocked_down_shot: Option<f64>,
 }
 
 impl Bumps {
+    /// Whether our rider's contact meets this player's rider now (both
+    /// with the option on, riding free on one location): its ghost is
+    /// then drawn where the contact takes it (`crate::mods::online`,
+    /// `ghosts`).
+    pub(crate) fn meets(&self, key: PeerKey) -> bool {
+        self.on && self.candidates.iter().any(|(k, ..)| *k == key)
+    }
+
     /// Whether our snapshots carry our body now (`ssx3_online::bump::
     /// Bumping::sends_body`), and immune.
     pub(crate) fn body_of(&self, ride: &crate::ride::Ride) -> Option<(Body, bool)> {
@@ -88,8 +104,19 @@ pub(crate) fn frame(mut commands: Commands, mut online: ResMut<Online>, bumps: O
             Err(why) => info!("online: bump: {name}'s {} not taken: {why}", if k.punch { "punch" } else { "bump" }),
         }
     }
+    // Our punches that crashed another player's rider, as its machine
+    // tells it.
+    for (from, id) in std::mem::take(&mut online.lobby.knocked_down) {
+        let name = online.lobby.peers.get(&from).map_or("?", |p| p.name()).to_string();
+        if bumps.on && bumps.state.knocked_down(from, id) {
+            info!("online: bump: our punch knocked {name} down");
+            bumps.knockdowns += 1;
+            bumps.knocked_down_shot = Some(now + 300.0);
+        }
+    }
     if !bumps.on {
         bumps.incoming.clear();
+        bumps.knockdowns = 0;
     }
     for (k, line) in std::mem::take(&mut bumps.said) {
         let name = online.lobby.peers.get(&k).map_or("?", |p| p.name());
@@ -99,6 +126,14 @@ pub(crate) fn frame(mut commands: Commands, mut online: ResMut<Online>, bumps: O
     // quarter of a second on (the wobble or the crash under way), three.
     if std::mem::take(&mut bumps.knocked) && bumps.shoot.is_none() {
         bumps.shoot = Some(now + 250.0);
+    }
+    if bumps.knocked_down_shot.is_some_and(|t| now >= t) {
+        bumps.knocked_down_shot = None;
+        if let Ok(prefix) = std::env::var("SSX3_ONLINE_SHOTS") {
+            let path = format!("{prefix}-knockdown.png");
+            info!("online: picture {path}");
+            commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(path));
+        }
     }
     if bumps.shoot.is_some_and(|t| now >= t) {
         bumps.shoot = None;
@@ -137,6 +172,14 @@ pub(crate) fn before_step(bumps: Option<&mut Bumps>, ride: &mut crate::ride::Rid
     }
     f.bodies = b.state.bodies(b.candidates.clone());
     f.incoming = std::mem::take(&mut b.incoming);
+    // A punch of ours that knocked a player down: the game's message, as
+    // the race gives the puncher of an AI rider (`Race::step`'s
+    // `rivalry_punch_crash`).
+    if let Some(r) = ride.race.racers.get_mut(ride.you) {
+        for _ in 0..std::mem::take(&mut b.knockdowns) {
+            r.tricks.knockdown();
+        }
+    }
 }
 
 /// After it: the contacts' cooldowns kept, our knocks of theirs to send,

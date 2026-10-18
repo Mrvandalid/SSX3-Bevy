@@ -30,6 +30,12 @@ pub enum Ask {
     DropPick(i32),
     Drop,
     Answer(bool),
+    /// The code for the others copied to the clipboard (the tab's own:
+    /// never reaches the mod).
+    Copy,
+    /// Join a game: the join code typed first (the tab's own: its typing
+    /// kept asks [`Ask::Connect`]).
+    TypeJoin,
 }
 
 /// The asks of this frame, taken by the mod's `control`.
@@ -79,6 +85,23 @@ pub struct OnlineStatus {
     pub drop_targets: Vec<String>,
     pub drop_pick: usize,
     pub invite: Option<String>,
+    /// What the others type to join (`ROOM@192.168.1.20`,
+    /// `ssx3_mods::online::Config::share_code`): hosting on this PC, in
+    /// the room.
+    pub share: Option<String>,
+    /// Our name in the room (the option's, else the save's profile's).
+    pub name: String,
+}
+
+/// The front end's Online item's words with the mod on (`ssx3_hud::
+/// frontend::Frontend::set_online`): "Online", or the room and how many
+/// are in it.
+pub fn menu_words(st: &OnlineStatus) -> String {
+    match &st.link {
+        Link::Connected => format!("Online - {} ({} here)", st.room, st.players.len() + 1),
+        Link::Connecting | Link::Retrying(_) => format!("Online - {}...", st.room),
+        _ => "Online".into(),
+    }
 }
 
 impl OnlineStatus {

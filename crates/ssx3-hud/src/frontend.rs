@@ -28,7 +28,7 @@ use crate::memcard;
 use crate::radio::{self, Radio, RadioOut};
 use crate::rooms;
 use crate::fe_async::AsyncTextures;
-use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
+use crate::ui::{self, Ctx, Data, Owner, Screen, StateEvent, flag};
 use ssx3_formats::lui::name_hash;
 
 /// The menu order of the character select (`0x440B68`): the characters'
@@ -266,6 +266,9 @@ pub enum Request {
     Movie(u8),
     /// A state or mode the port hasn't: nothing is pushed.
     Unported(&'static str),
+    /// The `online` mod's Online item chosen ([`Frontend::set_online`]):
+    /// the port's Online tab opened over the menu.
+    Online,
     /// The video player's setup (`0x1D2428`: the player made, then
     /// `fe_movie_play` `0x1D2630`: the music paused, the movie opened and
     /// started) with its file (`fe_movie_set_file(…, file, 0)`, no separate
@@ -658,6 +661,11 @@ struct Core {
     views: crate::rider_view::Views,
     /// The outfit cache (the FEModule's `+0x1A70`, reset with it).
     outfits: crate::outfit_cache::OutfitCache,
+    /// The `online` mod's seam ([`Frontend::set_online`]): the main menu's
+    /// Online item's words while the mod is on (none: the game's item,
+    /// greyed), and the item's own text key, kept to put back.
+    online: Option<String>,
+    online_key: Option<u32>,
 }
 
 /// The front end: its stack, its residents and the setup.
@@ -720,6 +728,8 @@ impl Frontend {
             screen_pos: (0, 0),
             views: crate::rider_view::Views::default(),
             outfits: crate::outfit_cache::OutfitCache::default(),
+            online: None,
+            online_key: None,
         };
         let mut fe = Frontend { stack: Vec::new(), residents: Vec::new(), core };
         for kind in [Kind::Transition, Kind::Background] {
@@ -922,6 +932,15 @@ impl Frontend {
                 screen.refresh_strings(ctx);
             }
         }
+    }
+
+    /// The `online` mod's seam (`docs/online.md`, *In the front end*):
+    /// with the mod on, the main menu's Online item (which the game greys
+    /// without its network) is live under these words and choosing it asks
+    /// [`Request::Online`] (the port's Online tab); none (the mod off), the
+    /// game's greyed item as it is.
+    pub fn set_online(&mut self, words: Option<String>) {
+        self.core.online = words;
     }
 
     /// What the front end asked since last taken.
@@ -2419,7 +2438,32 @@ impl Frontend {
                 }
             }
             if let Some(k) = screen.find_name("5online") {
-                grey_out(screen, k);
+                match &self.core.online {
+                    // The `online` mod's: live, its words the room's state.
+                    Some(words) => {
+                        let e = &mut screen.elements[k];
+                        if let Data::Text(t) = &e.data
+                            && t.key != 0
+                        {
+                            self.core.online_key = Some(t.key);
+                        }
+                        e.set(flag::SKIP, false);
+                        e.argb[0] = 1.0;
+                        let now: String = match &screen.elements[k].data {
+                            Data::Text(t) => t.lines.iter().map(|l| String::from_utf16_lossy(l)).collect::<Vec<_>>().join("\n"),
+                            _ => String::new(),
+                        };
+                        if now != *words {
+                            screen.set_text_raw(k, words);
+                        }
+                    }
+                    None => {
+                        if let Some(key) = self.core.online_key.take() {
+                            screen.set_text_key(k, key);
+                        }
+                        grey_out(screen, k);
+                    }
+                }
             }
         }
     }
@@ -3496,6 +3540,9 @@ impl Owner for FeOwner<'_> {
                 // Chosen: offline, the mode by the value and committed;
                 // `+0x48` set (always before the Multiplayer popup's test,
                 // so it never shows); the flow's next.
+                // The `online` mod's Online item: its tab asked for, the
+                // menu staying.
+                5 if value == 49 && core.online.is_some() => core.requests.push(Request::Online),
                 5 => {
                     core.setup.online = false;
                     match value {
