@@ -6709,6 +6709,7 @@ name = "ssx3-mods"
 version = "0.1.0"
 dependencies = [
  "bcdec_rs",
+ "glam",
  "png",
  "ssx3-formats",
  "ssx3-rider",

@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 ssx3-formats.workspace = true
 ssx3-rider.workspace = true
+# The checkpoint mod's velocities.
+glam.workspace = true
 # The hd-textures mod: the pack's mapping and its DDS files.
 toml.workspace = true
 bcdec_rs.workspace = true

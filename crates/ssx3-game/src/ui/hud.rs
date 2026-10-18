@@ -2378,6 +2378,7 @@ fn draw(
     mut materials: ResMut<Assets<ColorMaterial>>,
     career: Res<crate::save::Career>,
     screen: Res<crate::render::screen::Screen>,
+    checkpoints: Option<Res<crate::mods::checkpoint::Checkpoints>>,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -2426,6 +2427,10 @@ fn draw(
         // engine's draw, through its own viewport over the whole frame).
         let loading = hud.strings.get(ssx3_formats::lui::name_hash("kT_ovrcmnloading")).unwrap_or_default();
         items.extend(hud.flow.loadtext.draw(&hud.assets.fefont, loading).into_iter().map(Item::Quad));
+        // The `checkpoint` mod's note (none with it off).
+        if let Some(c) = checkpoints.as_deref() {
+            items.extend(c.note(&hud.assets.fefont).into_iter().map(Item::Quad));
+        }
     }
     let mut quads = Vec::new();
     let mut prims = Vec::new();

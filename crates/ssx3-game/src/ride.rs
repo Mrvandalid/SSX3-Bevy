@@ -1579,7 +1579,10 @@ fn read_input(
         let shoulders = [(GamepadButton::LeftTrigger, L1), (GamepadButton::LeftTrigger2, L2), (GamepadButton::RightTrigger, R1), (GamepadButton::RightTrigger2, R2)];
         c.grabs |= shoulders.iter().filter(|(b, _)| pad.pressed(*b)).fold(0, |m, (_, b)| m | b);
         let button = |b: GamepadButton| f32::from(u8::from(pad.pressed(b)));
-        c.dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
+        // Not while the `checkpoint` mod's Select is held (its D-pad).
+        if !crate::mods::checkpoint::hides_dpad(&args, pad) {
+            c.dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
+        }
         c.right += dead_zone(pad.right_stick());
         c.left(dead_zone(pad.left_stick()));
         c.i.jump |= pad.pressed(GamepadButton::South);
@@ -1723,6 +1726,7 @@ pub(crate) fn step(
     mut replay: Option<ResMut<crate::game_replay::GameReplay>>,
     mut pilot_to: Local<Option<Vec<u32>>>,
     net: Option<Res<crate::mods::online_race::NetTick>>,
+    mut checkpoints: Option<ResMut<crate::mods::checkpoint::Checkpoints>>,
 ) {
     let boost_was = boost_was.get(&race_epoch);
     // A trace view steps its replay instead (`crate::trace_view`).
@@ -1811,6 +1815,8 @@ pub(crate) fn step(
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }
     let (pad0, tricks0) = (input.0, input.1);
+    // The `checkpoint` mod's set or return (nothing with it off).
+    crate::mods::checkpoint::before_step(checkpoints.as_deref_mut(), ride, hud.as_ref().map(|h| h.flow.overlays.info.kind), net.is_some(), playing);
     // The controls the players' controllers pack (`player_make_input`): a
     // play-back's words come from its channels instead.
     let reset = std::mem::take(&mut ride.reset_asked);
@@ -1890,6 +1896,9 @@ pub(crate) fn step(
         }
     }
     ride.was_resetting = resetting;
+    // The `checkpoint` mod's return, at the reset's placing and its end
+    // (nothing with it off).
+    crate::mods::checkpoint::after_step(checkpoints.as_deref_mut(), ride, &ev);
     // A player's rider past the line asks for the finish camera on its
     // view (`rider_finish`, `0x125108` → `cam_ctrl_post_race`).
     let riders = ride.race.racers.len();

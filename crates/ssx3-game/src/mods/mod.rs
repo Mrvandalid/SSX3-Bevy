@@ -6,6 +6,7 @@
 //! the log, so its pictures and rides aren't taken for the game's.
 
 pub mod autosave;
+pub mod checkpoint;
 pub mod fast_loads;
 pub mod camera;
 pub mod hd;
@@ -50,7 +51,9 @@ impl Plugin for ModsPlugin {
             // `reflections`: the environment passes' rays and their capture.
             .add_plugins(reflections::ReflectionsPlugin)
             // `snow-spray`'s flakes' pass.
-            .add_plugins(snow_spray::SnowSprayPlugin);
+            .add_plugins(snow_spray::SnowSprayPlugin)
+            // `checkpoint`'s buttons and slots.
+            .add_plugins(checkpoint::CheckpointPlugin);
     }
 }
 
