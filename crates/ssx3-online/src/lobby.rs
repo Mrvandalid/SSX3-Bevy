@@ -211,6 +211,9 @@ pub struct Peer {
     /// unknown) and the heat it rides (0 none), as its status says.
     pub progress: u8,
     pub heat: u8,
+    /// Its game paused in the free ride, as its status says
+    /// ([`crate::pause`]): its rider braking to a stop, not to be bumped.
+    pub paused: bool,
     /// Its invitation to the room, as it came to us (whether shown to us or
     /// not): joinable while its countdown runs ([`Lobby::join_offer`]),
     /// gone once it says it's over.
@@ -424,6 +427,9 @@ pub struct Lobby {
     /// ours, for the game to take ([`crate::bump`]).
     pub bumping: bool,
     pub bumps: Vec<(PeerKey, crate::bump::Knock)>,
+    /// Our game paused in the free ride ([`crate::pause`],
+    /// [`Lobby::set_paused`]).
+    pub paused: bool,
     /// Our punches that crashed another player's rider, as its machine
     /// told us (the punch's id).
     pub knocked_down: Vec<(PeerKey, u32)>,
@@ -535,7 +541,7 @@ impl Lobby {
     }
 
     fn status(&self) -> Message {
-        Message::Status { ready: self.ready, location: self.location, activity: self.activity, open: self.open, host: self.claim, bumping: self.bumping, progress: self.progress, heat: self.heat }
+        Message::Status { ready: self.ready, location: self.location, activity: self.activity, open: self.open, host: self.claim, bumping: self.bumping, progress: self.progress, heat: self.heat, paused: self.paused }
     }
 
     /// Our `bumping` option (`docs/online.md`, *Bumping*), told to the
@@ -545,6 +551,16 @@ impl Lobby {
             return Vec::new();
         }
         self.bumping = bumping;
+        self.status_now(now)
+    }
+
+    /// Our game paused in the free ride ([`crate::pause`]), told to the
+    /// room in our status.
+    pub fn set_paused(&mut self, paused: bool, now: f64) -> Vec<Out> {
+        if self.paused == paused {
+            return Vec::new();
+        }
+        self.paused = paused;
         self.status_now(now)
     }
 
@@ -657,9 +673,9 @@ impl Lobby {
         let mut out = Vec::new();
         match msg {
             Message::Hello(_) => {}
-            Message::Status { ready, location, activity, open, host, bumping, progress, heat } => {
+            Message::Status { ready, location, activity, open, host, bumping, progress, heat, paused } => {
                 if let Some(p) = self.peers.get_mut(&key) {
-                    (p.ready, p.location, p.activity, p.open, p.claim, p.bumping, p.progress, p.heat) = (ready, location, activity, open, Some(host), bumping, progress, heat);
+                    (p.ready, p.location, p.activity, p.open, p.claim, p.bumping, p.progress, p.heat, p.paused) = (ready, location, activity, open, Some(host), bumping, progress, heat, paused);
                 }
                 self.term = self.term.max(host);
             }
@@ -1578,6 +1594,20 @@ mod tests {
         assert!(p.a.peers[&B].accepted() && p.b.peers[&A].accepted());
         assert_eq!((p.a.host(), p.b.host()), (Some(Host::Me), Some(Host::Peer(A))));
         assert_eq!(p.b.peers[&A].name(), "Ann");
+    }
+
+    #[test]
+    fn a_pause_in_the_free_ride_is_told_to_the_room() {
+        let mut p = Pair::new();
+        let ob = p.b.set_paused(true, p.now + p.skew);
+        assert_eq!(ob.len(), 1, "our status, at once");
+        p.deliver(Vec::new(), ob);
+        assert!(p.a.peers[&B].paused);
+        // Said once: the same again sends nothing.
+        assert!(p.b.set_paused(true, p.now + p.skew).is_empty());
+        let ob = p.b.set_paused(false, p.now + p.skew);
+        p.deliver(Vec::new(), ob);
+        assert!(!p.a.peers[&B].paused);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 15;
+pub const PROTOCOL: u16 = 16;
 
 /// The most start groups a [`Message::StartSum`] carries.
 pub const MAX_SUMS: usize = 16;
@@ -226,7 +226,10 @@ pub enum Message {
     /// `progress`: how far down its location's course the player's rider
     /// is, 0–254 (255 unknown); `heat`: a World Circuit race's heat it
     /// rides (0 none): what the online map shows of it.
-    Status { ready: bool, location: u8, activity: Activity, open: u32, host: u32, bumping: bool, progress: u8, heat: u8 },
+    /// `paused`: the player has its game paused in the free ride, its rider
+    /// braking to a stop ([`crate::pause`]): its name tag marked, its rider
+    /// not bumped.
+    Status { ready: bool, location: u8, activity: Activity, open: u32, host: u32, bumping: bool, progress: u8, heat: u8, paused: bool },
     /// The host's event pick (an index in the events table), or none;
     /// `circuit`: as World Circuit's.
     Pick { event: Option<u8>, circuit: bool },
@@ -532,7 +535,7 @@ impl Message {
                 w.u64(h.player);
                 w.u64(h.since);
             }
-            Message::Status { ready, location, activity: a, open, host, bumping, progress, heat } => {
+            Message::Status { ready, location, activity: a, open, host, bumping, progress, heat, paused } => {
                 w.u8(2);
                 w.bool(*ready);
                 w.u8(*location);
@@ -542,6 +545,7 @@ impl Message {
                 w.bool(*bumping);
                 w.u8(*progress);
                 w.u8(*heat);
+                w.bool(*paused);
             }
             Message::Pick { event, circuit } => {
                 w.u8(3);
@@ -773,7 +777,7 @@ impl Message {
                 let worn = if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) };
                 Message::Hello(Hello { data_hash, host, name, rider, worn, sim: r.u64()?, player: r.u64()?, since: r.u64()? })
             }
-            2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()?, bumping: r.bool()?, progress: r.u8()?, heat: r.u8()? },
+            2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()?, bumping: r.bool()?, progress: r.u8()?, heat: r.u8()?, paused: r.bool()? },
             3 => Message::Pick { event: Some(r.u8()?).filter(|&e| e != 0xFF), circuit: r.bool()? },
             4 => Message::Start { event: r.u8()?, round: r.u32()?, at: r.u64()?, circuit: r.bool()?, seats: read_keys(&mut r)? },
             5 => Message::Ping { sent: r.u64()? },
@@ -950,9 +954,9 @@ mod tests {
         let msgs = [
             Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55, player: 0xABCD_0123_4567, since: 1_760_000_000_000 }),
             Message::Hello(Hello { name: "B".into(), rider: "mac".into(), ..Default::default() }),
-            Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3, bumping: false, progress: 128, heat: 2 },
-            Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0, bumping: true, progress: 255, heat: 0 },
-            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1, bumping: false, progress: 0, heat: 1 },
+            Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3, bumping: false, progress: 128, heat: 2, paused: false },
+            Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0, bumping: true, progress: 255, heat: 0, paused: true },
+            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1, bumping: false, progress: 0, heat: 1, paused: false },
             Message::Bump { id: 3, impulse: 250.5, dir: Vec3::X, punch: false, at: Vec3::new(1.0, 2.0, 3.0) },
             Message::StartSum { round: 2, sums: vec![1, u64::MAX, 0x1234_5678_9ABC_DEF0] },
             Message::KnockedDown { id: 0xDEAD_BEEF },

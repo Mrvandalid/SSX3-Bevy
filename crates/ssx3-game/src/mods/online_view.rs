@@ -157,7 +157,14 @@ pub(crate) fn place_tags(
             TagOf::Ghost(_) => online_ui::BLUE,
             TagOf::Slot(_) => online_ui::AMBER,
         };
-        shown_hud.tags.push(Tag { name: tag.name.clone(), at: [p[0], p[1] - TAG_LIFT], scale: size, argb, alpha: tag.shown });
+        // A ghost whose player has its game paused in the free ride
+        // (`super::online_pause`): marked.
+        let paused = match tag.of {
+            TagOf::Ghost(key) => online.lobby.peers.get(&key).is_some_and(|p| p.paused),
+            TagOf::Slot(_) => false,
+        };
+        let name = super::online_pause::tag_name(&tag.name, paused);
+        shown_hud.tags.push(Tag { name, at: [p[0], p[1] - TAG_LIFT], scale: size, argb, alpha: tag.shown });
     }
     let since = |on: bool, s: Option<f64>| if on { s.or(Some(now)) } else { None };
     online.race_tag_since = since(race_shown, online.race_tag_since);

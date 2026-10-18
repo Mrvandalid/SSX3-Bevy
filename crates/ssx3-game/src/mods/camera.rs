@@ -310,7 +310,11 @@ fn photo(
     (ride, replay, overlay, state): Around,
     mut cams: MainCam,
     mut layer: ResMut<crate::ui::select_layer::SelectLayer>,
+    hud: Option<Res<crate::ui::hud::GameHud>>,
 ) {
+    // The `online` mod's free ride together: photo mode doesn't freeze the
+    // game, our rider braking meanwhile (`crate::mods::online_pause`).
+    let through = hud.is_some_and(|h| h.online_free);
     // The tool's presses for this frame (for `replay-camera` too).
     script.frame += 1;
     let frame = script.frame;
@@ -333,7 +337,7 @@ fn photo(
         layer.offer(crate::ui::select_layer::Action::new("photo-mode", GamepadButton::RightThumb, "Photo mode", racing && !replaying && !overlay_open, 20));
         let toggle = input.keys.just_pressed(KeyCode::Backquote) || layer.take("photo-mode") || script.has("photo");
         if toggle && racing && !replaying && !overlay_open {
-            open(&mut commands, &args, &mut photo, &mut inspect, &mut virt, &mut cams, ride.as_deref());
+            open(&mut commands, &args, &mut photo, &mut inspect, &mut virt, &mut cams, ride.as_deref(), through);
         }
         return;
     }
@@ -458,15 +462,20 @@ fn photo(
     }
 }
 
-/// Photo mode opens: the game frozen, the camera taken from whatever drove
-/// it (kept to put back), its angle and the focus on your rider.
-fn open(commands: &mut Commands, args: &Args, photo: &mut Photo, inspect: &mut Inspect, virt: &mut Time<Virtual>, cams: &mut MainCam, ride: Option<&Ride>) {
+/// Photo mode opens: the game frozen (not in the `online` mod's free ride
+/// together, `through`: the riders ride on, ours braking), the camera
+/// taken from whatever drove it (kept to put back), its angle and the
+/// focus on your rider.
+#[allow(clippy::too_many_arguments)]
+fn open(commands: &mut Commands, args: &Args, photo: &mut Photo, inspect: &mut Inspect, virt: &mut Time<Virtual>, cams: &mut MainCam, ride: Option<&Ride>, through: bool) {
     let Some((e, t, projection, fly, inspecting, chase, _)) = cams.iter_mut().next() else { return };
     let o = cm::Photo::of(&args.mod_options);
     let fov = crate::render::projection::planes(&projection).map_or(std::f32::consts::FRAC_PI_4, |p| p.0);
-    let froze = !inspect.frozen;
+    let froze = !inspect.frozen && !through;
     let kept = Kept { transform: *t, projection: projection.clone(), chase, fly: fly.map(|f| (f.yaw, f.pitch, f.speed)), inspect: inspecting.copied(), inspect_on: inspect.camera, froze };
-    inspect.set_frozen(virt, true);
+    if !through {
+        inspect.set_frozen(virt, true);
+    }
     inspect.photo = true;
     inspect.camera = false;
     let (yaw, pitch) = yaw_pitch(&t);

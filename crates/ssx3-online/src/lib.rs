@@ -30,6 +30,7 @@ pub mod msg;
 pub mod netpad;
 pub mod netsim;
 pub mod padlog;
+pub mod pause;
 #[cfg(feature = "server")]
 pub mod serve;
 pub mod session;

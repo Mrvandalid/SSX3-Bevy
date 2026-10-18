@@ -299,7 +299,7 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     replay.taken = keys;
     // The menu reads its presses every tick, the popup open or not.
     view(&replay.replay, &mut hud, &keys);
-    if hud.paused() {
+    if hud.riders_held() {
         return;
     }
     if hud.flow.state == 5 {

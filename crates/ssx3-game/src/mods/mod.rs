@@ -19,6 +19,7 @@ pub mod online_bump;
 pub mod online_invite;
 pub mod online_map;
 pub mod online_menu;
+pub mod online_pause;
 pub mod online_race;
 pub mod online_signal;
 pub mod online_view;

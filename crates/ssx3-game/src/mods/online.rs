@@ -85,9 +85,10 @@ impl Plugin for OnlinePlugin {
             .add_plugins(super::online_race::OnlineRacePlugin)
             .add_systems(
                 Update,
-                (super::online_hud::clock, net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, super::online_bump::frame, super::online_map::online_map, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
+                (super::online_hud::clock, net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, super::online_pause::frame, super::online_bump::frame, super::online_map::online_map, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
             )
             .add_systems(Update, super::online_bump::off.run_if(not(resource_exists::<Online>)).run_if(resource_exists::<super::online_bump::Bumps>))
+            .add_systems(Update, super::online_pause::off.run_if(not(resource_exists::<Online>)))
             .add_systems(
                 Update,
                 (look, capture, ghosts, super::online_view::race_tags, super::online_view::place_tags, super::online_view::net_panel, shots)

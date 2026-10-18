@@ -70,7 +70,7 @@ fn sync_clips(
     // Frozen (`crate::ui::inspect`), the drawn frame is the tick last run's: the
     // clips as it left them, not run on; likewise while the race's flow
     // holds the riders (no step runs, so none is between two).
-    let held = hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused());
+    let held = hud.as_ref().is_some_and(|h| !h.race_runs() || h.riders_held());
     let extra = if inspect.is_some_and(|i| i.frozen) || held { 0.0 } else { blend.since_tick() };
     for (index, mut c, lean, flap) in &mut riders {
         let Some(r) = ride.race.racers.get(index.0) else { continue };
@@ -615,7 +615,7 @@ impl Plugin for RidePlugin {
 /// *The game-state word*). Through the set-up and the intro the word is at
 /// kind 0 and they run, though the race's flow holds the racers' own step.
 pub(crate) fn riders_tick(hud: Option<Res<crate::ui::hud::GameHud>>) -> bool {
-    !hud.is_some_and(|h| h.paused())
+    !hud.is_some_and(|h| h.riders_held())
 }
 
 /// The race's tick: the step, its sounds and the HUD's.
@@ -1757,7 +1757,7 @@ pub(crate) fn step(
     // Before the countdown the race's flow holds the riders (set-up, the
     // screen before the race), and the pause menu up the game-state word
     // does (`crate::ui::hud`).
-    if hud.as_ref().is_some_and(|h| !h.race_runs() || h.paused()) {
+    if hud.as_ref().is_some_and(|h| !h.race_runs() || h.riders_held()) {
         ride.last = RaceEvents::default();
         hold_cameras(ride);
         // The world's step goes on while the flow holds the riders, unless
@@ -1815,13 +1815,21 @@ pub(crate) fn step(
         ride.pilot = Some(Brain::new(&ride.race.course.ai, &ride.race.racers[0].board, 0));
     }
     let (pad0, tricks0) = (input.0, input.1);
+    // The `online` mod's free ride together paused (`ssx3_online::pause`):
+    // the riders tick on, ours braking (never with the mod off).
+    let paused = hud.as_ref().is_some_and(|h| h.rides_paused());
     // The `checkpoint` mod's set or return (nothing with it off).
-    crate::mods::checkpoint::before_step(checkpoints.as_deref_mut(), ride, hud.as_ref().map(|h| h.flow.overlays.info.kind), net.is_some(), playing);
+    crate::mods::checkpoint::before_step(checkpoints.as_deref_mut(), ride, hud.as_ref().map(|h| h.flow.overlays.info.kind), net.is_some(), playing, paused);
     // The controls the players' controllers pack (`player_make_input`): a
-    // play-back's words come from its channels instead.
-    let reset = std::mem::take(&mut ride.reset_asked);
+    // play-back's words come from its channels instead. A reset asked
+    // while paused waits, as it does under the game's pause.
+    let reset = !paused && std::mem::take(&mut ride.reset_asked);
     let first = match ride.pilot.as_mut() {
         _ if playing => None,
+        _ if paused => {
+            let (i, t) = ssx3_online::pause::paused_controls();
+            Some((i, t, false))
+        }
         Some(p) => {
             let mut w = ssx3_race::race::pilot_input(p, &mut ride.pilot_rand, &ride.race, 0);
             w.2 |= reset;

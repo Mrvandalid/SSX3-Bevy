@@ -119,6 +119,14 @@ pub struct GameHud {
     /// The messages added as far as the HUD has seen them
     /// (`ssx3_hud::mail::added`): each add since sends it message 8.
     mail_seen: u32,
+    /// The `online` mod's free ride together (`docs/online.md`, *Pausing
+    /// in the free ride*): a pause doesn't hold the riders, and our rider
+    /// takes the paused controls ([`GameHud::rides_paused`]). Set each frame
+    /// by `crate::mods::online_pause`; always false with the mod off.
+    pub(crate) online_free: bool,
+    /// Photo mode is up (`crate::mods::camera`), which in the free ride
+    /// together pauses as the pause menu does. Set with `online_free`.
+    pub(crate) photo: bool,
 }
 
 /// What a race of the `online` mod keeps of the HUD in each tick's
@@ -185,6 +193,20 @@ impl GameHud {
     /// screen before the race holds it.
     pub fn paused(&self) -> bool {
         self.flow.overlays.paused()
+    }
+
+    /// The pause holds the riders' tick: the game's pause, except in the
+    /// `online` mod's free ride together, where the riders tick on through
+    /// it and ours [`GameHud::rides_paused`].
+    pub fn riders_held(&self) -> bool {
+        self.paused() && !self.online_free
+    }
+
+    /// Our rider is driven by the paused controls (`ssx3_online::pause`):
+    /// paused (the pause menu, a screen over it, photo mode) in the
+    /// `online` mod's free ride together. Never with the mod off.
+    pub fn rides_paused(&self) -> bool {
+        self.online_free && (self.paused() || self.photo)
     }
 
     /// Whether the game-state word lets object group 1 and the world's
@@ -422,6 +444,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         missions,
         mission_hud: None,
         script,
+        online_free: false,
+        photo: false,
         ticks: 0,
         replay_events: Vec::new(),
         mail_seen: ssx3_hud::mail::added(),

@@ -66,12 +66,16 @@ pub const CARRY: f64 = crate::interp::EXTRAPOLATE;
 /// Whether our rider and a peer's may bump: both players have `bumping`
 /// on, both ride free (no event, no round of their own) on the same
 /// location, and the peer's newest snapshot carries a body (sent only
-/// while its rider can be bumped, [`Bumping::sends_body`]).
+/// while its rider can be bumped, [`Bumping::sends_body`]), and the peer
+/// hasn't its game paused (`crate::pause`: a paused rider is immune; ours
+/// paused, the game passes `we_free` false, so we neither test nor send a
+/// body).
 pub fn may_bump(ours: bool, we_free: bool, location: u8, peer: &Peer, now: f64) -> bool {
     ours && we_free
         && peer.accepted()
         && peer.bumping
         && peer.activity == Activity::FreeRide
+        && !peer.paused
         && peer.location == location
         && !peer.timeline.stale(now)
         && peer.timeline.newest().is_some_and(|s| s.location == location && s.shown && s.body.is_some())
@@ -309,6 +313,20 @@ mod tests {
         assert!(!may_bump(true, true, 3, &peer(true, 3, Activity::Running { event: 1, round: 1 }, true), 10.0));
         assert!(!may_bump(true, true, 3, &peer(true, 3, Activity::FreeRide, false), 10.0));
         assert!(!may_bump(true, true, 3, &p, 10_000.0));
+    }
+
+    #[test]
+    fn a_paused_rider_neither_knocks_nor_is_knocked() {
+        // Theirs paused: not tested, its knocks not taken.
+        let mut p = peer(true, 3, Activity::FreeRide, true);
+        p.paused = true;
+        assert!(!may_bump(true, true, 3, &p, 10.0));
+        // Ours paused (riding free, but not for bumping): no test of
+        // theirs, no body sent for them to test.
+        p.paused = false;
+        let paused = true;
+        assert!(!may_bump(true, !paused, 3, &p, 10.0));
+        assert!(!Bumping::default().sends_body(true, !paused, false));
     }
 
     #[test]

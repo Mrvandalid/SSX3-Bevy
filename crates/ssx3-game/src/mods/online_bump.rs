@@ -80,7 +80,9 @@ pub(crate) fn frame(mut commands: Commands, mut online: ResMut<Online>, bumps: O
     let now = online.now();
     let ours = ssx3_mods::online::bumping(&args.mod_options);
     let mut outs = online.lobby.set_bumping(ours, now);
-    let free = online.lobby.free && ride.is_some();
+    // Paused in the free ride (`super::online_pause`) our rider neither
+    // knocks nor is knocked: no test, no body sent.
+    let free = online.lobby.free && ride.is_some() && !online.lobby.paused;
     let location = ride.as_deref().map_or(0, |r| r.location);
     bumps.on = ours && free;
     let may = |p: &ssx3_online::lobby::Peer| ssx3_online::bump::may_bump(ours, free, location, p, now);

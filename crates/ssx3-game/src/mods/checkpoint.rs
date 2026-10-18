@@ -194,11 +194,17 @@ fn buttons(
 /// pads' words): a set kept, a return begun (the game's reset entered, as
 /// its button enters it). `kind` is the event's kind (none without the
 /// HUD's flow), `online` a race together, `playing` a replay's play-back.
-pub(crate) fn before_step(cp: Option<&mut Checkpoints>, ride: &mut Ride, kind: Option<u8>, online: bool, playing: bool) {
+pub(crate) fn before_step(cp: Option<&mut Checkpoints>, ride: &mut Ride, kind: Option<u8>, online: bool, playing: bool, paused: bool) {
     let Some(cp) = cp else { return };
     let Some(s) = cp.settings.filter(|_| cp.on) else { return };
     let Some(ask) = cp.ask.take() else { return };
     if playing {
+        return;
+    }
+    // Paused in the `online` mod's free ride together, the riders tick on
+    // (`ssx3_online::pause`): no checkpoint set or returned to meanwhile.
+    if paused {
+        cp.say("No checkpoints while paused");
         return;
     }
     if online {
