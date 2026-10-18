@@ -447,7 +447,7 @@ pub struct Segment {
 #[derive(Debug, Clone)]
 pub struct Speech {
     pub lib: Library,
-    /// Each loaded bank's `.dat` (its WAVs are `<dat>.<line:03>.asf.wav`).
+    /// Each loaded bank's `.dat` (its lines are its `SCHl` streams, in order).
     pub dats: Vec<PathBuf>,
     entries: [Option<Entry>; ENTRIES],
     /// Channel 0's `+0x900`: set once a resolution has been played or the
@@ -529,10 +529,9 @@ impl Speech {
         self.dats.get(bank).and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("")
     }
 
-    /// The converted WAV of a bank's line.
-    pub fn wav(&self, bank: usize, line: usize) -> Option<PathBuf> {
-        let dat = self.dats.get(bank)?;
-        Some(PathBuf::from(format!("{}.{line:03}.asf.wav", dat.display())))
+    /// The `.dat` holding a bank's lines (line `n` its `n`th stream).
+    pub fn dat(&self, bank: usize) -> Option<&std::path::Path> {
+        self.dats.get(bank).map(PathBuf::as_path)
     }
 
     /// `speech_queue` (`0x2B1180`): a line's entry in the anti-repeat
@@ -1783,7 +1782,7 @@ mod tests {
         assert_eq!(s.name(segs[1].bank), "Post_Object_Collision_psy");
         assert_eq!(s.lib.banks[segs[1].bank].header.lines[segs[1].line].attrs, [0]);
         assert_eq!((segs[1].category, segs[1].speaker, segs[1].falloff), (cat::CHARACTER, 8, LOCAL_FALLOFF));
-        assert!(s.wav(segs[1].bank, segs[1].line).unwrap().exists());
+        assert!(s.dat(segs[1].bank).unwrap().exists());
         // The DJ's welcome at Go: a silence, the big radio intro (attribute
         // 0: argument 3 is 1), a silence; the DJ's category, speaker 10.
         s.dj_go_lines(5, 200);

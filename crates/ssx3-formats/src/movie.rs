@@ -86,7 +86,12 @@ impl<R: Read> Chunks<R> {
 /// audio stream as `docs/formats/ea-audio.md` gives it, or empty when the
 /// movie has none.
 pub fn audio_stream(data: &[u8]) -> Result<Vec<u8>> {
-    let mut chunks = Chunks::new(data);
+    read_audio_stream(data)
+}
+
+/// [`audio_stream`] from a reader (a movie streamed from the disc).
+pub fn read_audio_stream<R: Read>(reader: R) -> Result<Vec<u8>> {
+    let mut chunks = Chunks::new(reader);
     let mut out = Vec::new();
     while let Some(c) = chunks.next_chunk()? {
         if c.kind() == Kind::Audio {

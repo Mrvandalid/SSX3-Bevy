@@ -1,8 +1,8 @@
 //! The movie player (`MoviePlayer`, 0x44 bytes, `0x252D90`;
 //! `docs/code/loading.md`, *Movies*): a `.MPC` file's MPEG-2 video decoded
 //! as it plays (the pure-Rust `na_mpeg2_decoder` in place of EA's RCMP
-//! codec) onto a full-screen picture, its audio track the WAV
-//! `ssx3-extract audio` makes of the movie's `SC*` chunks (`x.MPC.wav`).
+//! codec) onto a full-screen picture, its audio track decoded from the
+//! movie's `SC*` chunks (`ssx3_formats::ea_codec`).
 //!
 //! The pacing is the game's AV stream's: a 40 ms lead (`av_stream_start`),
 //! a frame due when the frames taken + 1 reach (clock + lead) / 1000 × the
@@ -108,10 +108,9 @@ pub struct MovieAudio {
 }
 
 impl MovieAudio {
-    /// The WAV vgmstream writes (16-bit PCM), its channels mixed onto the
-    /// two speakers as the game's stream player places them
-    /// ([`stream_gains`]): each channel one of the EE's software voices,
-    /// stepped alike, so their sum at the gains is taken once here.
+    /// The WAV vgmstream writes (16-bit PCM), as [`MovieAudio::from_samples`]
+    /// (the tests').
+    #[cfg(test)]
     fn from_wav(bytes: &[u8]) -> Option<MovieAudio> {
         if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
             return None;
@@ -131,13 +130,38 @@ impl MovieAudio {
             }
             pos += 8 + len + (len & 1);
         }
-        let data = data?;
+        let data: Vec<i16> = data?.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
+        MovieAudio::from_samples(channels, rate, &data)
+    }
+
+    /// The movie's own audio (its `SC*` chunks, `ssx3_formats::movie`),
+    /// decoded (`ssx3_formats::ea_codec`).
+    fn decode(path: &Path) -> Option<MovieAudio> {
+        let mut file = ssx3_formats::data::open(path).ok()?;
+        let stream = ssx3_formats::movie::read_audio_stream(&mut file).ok()?;
+        if stream.is_empty() {
+            return None;
+        }
+        match ssx3_formats::ea_codec::decode_schl(&stream) {
+            Ok(s) => MovieAudio::from_samples(s.channels, s.rate, &s.samples),
+            Err(e) => {
+                warn!("movie {}: {e}", path.display());
+                None
+            }
+        }
+    }
+
+    /// Interleaved samples, the channels mixed onto the two speakers as the
+    /// game's stream player places them ([`stream_gains`]): each channel one
+    /// of the EE's software voices, stepped alike, so their sum at the gains
+    /// is taken once here.
+    fn from_samples(channels: usize, rate: u32, data: &[i16]) -> Option<MovieAudio> {
         let gains = stream_gains(channels);
         if gains.is_empty() || rate == 0 {
             return None;
         }
-        let frames = data.len() / 2 / channels;
-        let at = |f: usize, c: usize| f32::from(i16::from_le_bytes([data[(f * channels + c) * 2], data[(f * channels + c) * 2 + 1]]));
+        let frames = data.len() / channels;
+        let at = |f: usize, c: usize| f32::from(data[f * channels + c]);
         let mut samples = Vec::with_capacity(frames * 2);
         for f in 0..frames {
             let (mut l, mut r) = (0.0, 0.0);
@@ -294,9 +318,7 @@ impl Movie {
         let (image, _) = crate::ui::canvas::image(images, first.width as u32, first.height as u32, m.rgba.clone());
         m.image = image.clone();
         m.sprite = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 50.0), MovieSprite)).id();
-        let mut wav = path.as_os_str().to_owned();
-        wav.push(".wav");
-        if audible && let Some(audio) = ssx3_formats::data::read(&wav).ok().and_then(|b| MovieAudio::from_wav(&b)) {
+        if audible && let Some(audio) = MovieAudio::decode(path) {
             let audio = Arc::new(audio);
             let stream: crate::audio::library::Stream = Arc::new(Mutex::new(MovieStream { audio: audio.clone(), pos: 0.0 }));
             library.set_stream(crate::audio::library::StreamKind::Movie, Some(stream.clone()));

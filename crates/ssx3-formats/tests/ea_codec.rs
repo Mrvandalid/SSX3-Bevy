@@ -35,6 +35,9 @@ struct Tally {
     files: usize,
     exact: usize,
     missing_wav: usize,
+    /// Time spent decoding, and the audio decoded (seconds).
+    decode_secs: f64,
+    audio_secs: f64,
     errors: Vec<String>,
     mismatched: Vec<String>,
     diff_samples: usize,
@@ -100,7 +103,19 @@ impl Tally {
         }
     }
 
+    /// `decode` run and timed.
+    fn time(&mut self, decode: impl FnOnce() -> ssx3_formats::Result<ea_codec::Sound>) -> ssx3_formats::Result<ea_codec::Sound> {
+        let t = std::time::Instant::now();
+        let got = decode();
+        self.decode_secs += t.elapsed().as_secs_f64();
+        if let Ok(g) = &got {
+            self.audio_secs += g.frames() as f64 / f64::from(g.rate.max(1));
+        }
+        got
+    }
+
     fn report(&self, kind: &str) -> bool {
+        println!("{kind}: {:.0} s of audio decoded in {:.2} s ({:.0}× real time)", self.audio_secs, self.decode_secs, self.audio_secs / self.decode_secs.max(1e-9));
         println!(
             "{kind}: {} files, {} exact, {} mismatched ({} samples differ, max {}), {} errors, {} without a WAV, {} stereo MicroTalk compared by their first channel, {} looped sounds differing only past their loop, {} known differences",
             self.files,
@@ -181,7 +196,7 @@ fn decoders_match_vgmstream() {
                     } else {
                         continue;
                     };
-                    let mut got = ea_codec::decode_bank(&data, &r.stream);
+                    let mut got = t.time(|| ea_codec::decode_bank(&data, &r.stream));
                     let codec = ea_codec::codec(&r.stream.tags, false).ok();
                     let mt = codec == Some(ea_codec::Codec::MicroTalk);
                     let channels = r.stream.channels() as usize;
@@ -221,7 +236,8 @@ fn decoders_match_vgmstream() {
                 continue;
             }
             for (i, r) in ea_audio::split_streams(&data).unwrap().into_iter().enumerate() {
-                t.check(&format!("{} line {i}", f.display()), ea_codec::decode_schl(&data[r]), &suffixed(f, &format!(".{i:03}.asf.wav")));
+                let got = t.time(|| ea_codec::decode_schl(&data[r]));
+                t.check(&format!("{} line {i}", f.display()), got, &suffixed(f, &format!(".{i:03}.asf.wav")));
             }
         }
         ok &= t.report("speech");
@@ -247,7 +263,7 @@ fn decoders_match_vgmstream() {
             }
             for i in track.clone() {
                 let at = u64::from(map.samples[i].offset) * 128;
-                let got = ea_audio::read_stream(&mut file, at).and_then(|s| ea_codec::decode_schl(&s));
+                let got = ea_audio::read_stream(&mut file, at).and_then(|s| t.time(|| ea_codec::decode_schl(&s)));
                 t.check(&format!("{} entry {i}", f.display()), got, &suffixed(f, &format!(".{}.wav", i + 1)));
             }
         }
@@ -261,7 +277,8 @@ fn decoders_match_vgmstream() {
             if audio.is_empty() {
                 continue;
             }
-            t.check(&f.display().to_string(), ea_codec::decode_schl(&audio), &suffixed(f, ".wav"));
+            let got = t.time(|| ea_codec::decode_schl(&audio));
+            t.check(&f.display().to_string(), got, &suffixed(f, ".wav"));
         }
         ok &= t.report("movies");
     }

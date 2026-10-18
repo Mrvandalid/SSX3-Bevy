@@ -274,14 +274,32 @@ impl Deck {
     }
 }
 
-/// Where a song's files are: its map's folder and name, and its loop bank's
-/// samples by slot.
+/// Where a song's files are: its data file (`.mus`, its parts as `SCHl`
+/// streams), each map entry's offset in it (128-byte units: the map's
+/// sample table), its loop bank's samples by slot, and the parts decoded.
 #[derive(Default)]
 struct SongFiles {
-    dir: PathBuf,
-    map: String,
+    mus: Option<PathBuf>,
+    offsets: Vec<u32>,
     loops: Vec<Option<Arc<Pcm>>>,
     cache: HashMap<usize, Arc<Pcm>>,
+}
+
+impl SongFiles {
+    /// Map entry `entry`'s part, read from the data file block by block
+    /// (`ea_audio::read_stream`: only its own bytes) and decoded.
+    fn part(&self, entry: usize) -> Option<Arc<Pcm>> {
+        let at = u64::from(*self.offsets.get(entry)?) * 128;
+        let mut file = ssx3_formats::data::open(self.mus.as_ref()?).ok()?;
+        let sound = ssx3_formats::ea_audio::read_stream(&mut file, at).and_then(|b| ssx3_formats::ea_codec::decode_schl(&b));
+        match sound {
+            Ok(s) => Pcm::from_sound(s, None).map(Arc::new),
+            Err(e) => {
+                warn!("music: entry {entry}: {e}");
+                None
+            }
+        }
+    }
 }
 
 /// The music's half of the sound object, as a resource.
@@ -495,11 +513,6 @@ impl RaceMusic {
     }
 }
 
-/// A converted WAV, if there.
-fn wav(path: &Path) -> Option<Arc<Pcm>> {
-    Pcm::from_wav(&ssx3_formats::data::read(path).ok()?, None).map(Arc::new)
-}
-
 impl Platform for Io<'_> {
     fn time_queued(&self, slot: usize) -> i32 {
         match slot {
@@ -527,7 +540,7 @@ impl Platform for Io<'_> {
                 match self.files.cache.get(&q.sample) {
                     Some(p) => Some(p.clone()),
                     None => {
-                        let p = wav(&self.files.dir.join(format!("{}.{}.wav", self.files.map, q.sample + 1)));
+                        let p = self.files.part(q.sample);
                         if let Some(p) = &p {
                             self.files.cache.insert(q.sample, p.clone());
                         }
@@ -591,7 +604,9 @@ impl Output for Io<'_> {
         let Some((dir, map)) = self.folders.get(&song) else { return };
         let cfg = &self.songs[song];
         let loops = if self.audible { cfg.loop_data.as_ref().map(|l| load_loops(dir, l)).unwrap_or_default() } else { Vec::new() };
-        *self.files = SongFiles { dir: dir.clone(), map: map.clone(), loops, cache: HashMap::new() };
+        let mus = find(dir, &cfg.mus_data);
+        let offsets = ssx3_formats::data::read(dir.join(map)).ok().and_then(|d| path_map::parse(&d).ok()).map(|m| m.samples.iter().map(|s| s.offset).collect()).unwrap_or_default();
+        *self.files = SongFiles { mus, offsets, loops, cache: HashMap::new() };
     }
     fn stop_song(&mut self) {
         self.deck.clear_main();
@@ -612,10 +627,14 @@ impl Output for Io<'_> {
 
 /// A loop bank's samples by slot (`<name>.bnk` and its WAVs).
 fn load_loops(dir: &Path, name: &str) -> Vec<Option<Arc<Pcm>>> {
-    let bnk = find(dir, &format!("{name}.bnk"));
-    let Some(bank) = bnk.as_ref().and_then(|p| ssx3_formats::data::read(p).ok()).and_then(|d| Bank::parse(&d).ok()) else { return Vec::new() };
-    let base = bnk.expect("found").to_string_lossy().into_owned();
-    (0..bank.slots.len()).map(|s| wav(Path::new(&format!("{base}.{}.wav", bank.subsong(s)?)))).collect()
+    let Some(data) = find(dir, name).and_then(|p| ssx3_formats::data::read(p).ok()) else { return Vec::new() };
+    let Ok(bank) = Bank::parse(&data) else { return Vec::new() };
+    // Each slot's sound: its first region's samples, played through once.
+    let first = |s: &Option<ssx3_formats::ea_audio::Patch>| {
+        let r = s.as_ref()?.regions.first()?;
+        Pcm::from_sound(ssx3_formats::ea_codec::decode_bank(&data, &r.stream).ok()?, None).map(Arc::new)
+    };
+    bank.slots.iter().map(first).collect()
 }
 
 /// A file in `dir` by name, whatever its case.
@@ -719,10 +738,10 @@ fn open(args: &Args) -> (Option<Music>, Vec<ssx3_audio::music::SongConfig>, Hash
         folders.insert(i, (path.parent().map(Path::to_path_buf).unwrap_or_default(), name));
         maps.insert(i, map);
     }
-    let audible = args.screenshot.is_none() && folders.values().any(|(d, m)| ssx3_formats::data::is_file(d.join(format!("{m}.1.wav"))));
+    let audible = args.screenshot.is_none() && !folders.is_empty();
     let music = (!songs.is_empty()).then(|| Music::new(&music_inf, &playlist_inf, maps, Setup::default()));
     let songs = music.as_ref().map(|m| m.songs.clone()).unwrap_or_default();
-    info!("music: {} songs, {} maps{}", songs.len(), folders.len(), if audible { "" } else { " (silent: no converted music or no output)" });
+    info!("music: {} songs, {} maps{}", songs.len(), folders.len(), if audible { "" } else { " (silent: no music or no output)" });
     (music, songs, folders, audible)
 }
 
@@ -1320,21 +1339,28 @@ mod tests {
     }
 
     /// A music excerpt through the library's service offline: the map
-    /// select's first six parts (32 kHz) on the main stream, ten seconds of
-    /// the output when the dump has them. With `SSX3_RENDER` set to a folder
-    /// it is written there (`music.wav`).
+    /// select's first six parts (32 kHz, six channels) decoded from its
+    /// `.mus` on the main stream, ten seconds of the output when the dump
+    /// has them; each part the samples of vgmstream's WAV when those are
+    /// there. With `SSX3_RENDER` set to a folder it is written there
+    /// (`music.wav`).
     #[test]
     fn a_music_excerpt_renders() {
         let root = std::env::var_os("SSX3_EXTRACTED").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
         let dir = root.join("DATA/AUDIO/MUSIC.BIG/data/audio");
-        let parts: Vec<Segment> = (1..=6)
-            .filter_map(|k| ssx3_formats::data::read(dir.join(format!("mapsel.mpf.{k}.wav"))).ok())
-            .filter_map(|b| Pcm::from_wav(&b, None))
-            .map(|p| Segment { frames: p.frames(), rate: p.rate, pcm: Some(Arc::new(p)), held: false })
-            .collect();
+        let Some(map) = ssx3_formats::data::read(dir.join("mapsel.mpf")).ok().and_then(|d| path_map::parse(&d).ok()) else { return };
+        let files = SongFiles { mus: Some(dir.join("mapsel.mus")), offsets: map.samples.iter().map(|s| s.offset).collect(), ..SongFiles::default() };
+        let parts: Vec<Arc<Pcm>> = (0..6).filter_map(|k| files.part(k)).collect();
         if parts.len() < 6 {
             return;
         }
+        for (k, p) in parts.iter().enumerate() {
+            if let Some(w) = ssx3_formats::data::read(dir.join(format!("mapsel.mpf.{}.wav", k + 1))).ok().and_then(|b| Pcm::from_wav(&b, None)) {
+                assert_eq!((p.channels(), p.rate, p.frames()), (w.channels(), w.rate, w.frames()), "part {k}");
+                assert!((0..p.frames()).all(|i| (0..p.channels()).all(|c| p.at(i, c) == w.at(i, c))), "part {k}");
+            }
+        }
+        let parts: Vec<Segment> = parts.into_iter().map(|p| Segment { frames: p.frames(), rate: p.rate, pcm: Some(p), held: false }).collect();
         let deck = Deck { gain: 1.0, main: parts.into(), ..Deck::default() };
         let lib = crate::audio::library::Library::default();
         lib.set_fine(std::env::var("SSX3_RENDER_FINE").ok().and_then(|t| t.parse().ok()));

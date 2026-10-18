@@ -4,7 +4,7 @@
 //! stream: a deck of our own that plays the segments the game queues back
 //! to back, each heard as the game's 3D update places its speaker
 //! (`audio::Spatial`) at its mix category's scalar. The segments are the
-//! WAVs `ssx3-extract audio` writes per line (`<bank>.dat.<line>.asf.wav`).
+//! lines decoded from their bank's `.dat` (`<bank>.dat`'s `SCHl` streams, [`line`]).
 //!
 //! Clocks: the library's on the race's 60 Hz tick (the console's timer
 //! interrupt); the game's audio frame, in which the speech ticks and the
@@ -523,7 +523,7 @@ fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::libr
     if let Some(s) = speech.as_mut() {
         s.dj.result = kept.0;
     }
-    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(ssx3_formats::data::is_file)));
+    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| s.dats.iter().any(ssx3_formats::data::is_file));
     match &speech {
         Some(s) => info!("speech: {} events, {} banks{}", s.lib.db.events.len(), s.dats.len(), if audible { "" } else { " (silent: no converted speech or no output)" }),
         None => info!("speech: no event database: silent"),
@@ -582,7 +582,7 @@ fn fe_load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::l
     if let Some(s) = speech.as_mut() {
         s.in_race = false;
     }
-    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(ssx3_formats::data::is_file)));
+    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| s.dats.iter().any(ssx3_formats::data::is_file));
     let deck = Arc::new(Mutex::new(Deck::default()));
     library.set_stream(crate::audio::library::StreamKind::FeSpeech, Some(deck.clone() as crate::audio::library::Stream));
     commands.insert_resource(FrontEndSpeech { speech, deck, audible, language: code });
@@ -619,7 +619,7 @@ fn fe_tick(fe: Option<ResMut<crate::ui::frontend::Fe>>, fs: Option<ResMut<FrontE
         // `voice_start(…, 3)`: with no record free the stream's voice is
         // stopped at once.
         let Some(record) = library.lock().core.voices.records.claim() else { continue };
-        let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
+        let pcm = sp.dat(seg.bank).and_then(|d| line(d, seg.line));
         let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
         let g = mixer.gain_for(seg.category, seg.speaker);
         deck.queue.push_back(Queued { pcm: if fs.audible { pcm } else { None }, frames, rate, left: g * speakers.gain(1, 0), right: g * speakers.gain(0, 0), pitch: 1.0, speaker: seg.speaker, azimuth: None, _record: Some(record), id: 0 });
@@ -679,9 +679,17 @@ fn mood(race: &ssx3_race::race::Race, a: usize, b: usize) -> u8 {
     speech::rivalry_mood(race.racers.len(), a == 0 && b == 0, r.aggression(wa, wb, rival).max(0) as u8, r.aggression(wb, wa, rival).max(0) as u8, r.relation(wa, wb, rival).max(0) as u8)
 }
 
-/// A converted WAV, if there.
-fn wav(path: &Path) -> Option<Arc<Pcm>> {
-    Pcm::from_wav(&ssx3_formats::data::read(path).ok()?, None).map(Arc::new)
+/// Line `n` of a bank: the `n`th stream of its `.dat`, decoded.
+fn line(dat: &Path, n: usize) -> Option<Arc<Pcm>> {
+    let data = ssx3_formats::data::read(dat).ok()?;
+    let range = ssx3_formats::ea_audio::split_streams(&data).ok()?.into_iter().nth(n)?;
+    match ssx3_formats::ea_codec::decode_schl(&data[range]) {
+        Ok(s) => Pcm::from_sound(s, None).map(Arc::new),
+        Err(e) => {
+            warn!("speech: {} line {n}: {e}", dat.display());
+            None
+        }
+    }
 }
 
 /// Each race tick, after the sounds: the race's events to the lines and
@@ -1164,7 +1172,7 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             // `voice_start(…, 3)`: with no record free the stream's voice
             // is stopped at once.
             let Some(record) = audio.claim_record() else { continue };
-            let pcm = sp.wav(seg.bank, seg.line).as_deref().and_then(wav);
+            let pcm = sp.dat(seg.bank).and_then(|d| line(d, seg.line));
             let (frames, rate) = pcm.as_ref().map_or((0, 22050), |p| (p.frames(), p.rate));
             deck.push(Queued { pcm: if rs.audible { pcm } else { None }, frames, rate, left: 0.0, right: 0.0, pitch: 1.0, speaker: seg.speaker, azimuth: None, _record: Some(record), id: 0 });
             rs.heard.push_back(Heard { spatial: Spatial::new(seg.falloff, seg.falloff), seg, azimuth: 0, sent_azimuth: None, view: None, begun: false });

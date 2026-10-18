@@ -16,7 +16,8 @@
 //! (`audio::AudioFrame`, with its time).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use crate::mode::RaceApp;
@@ -147,6 +148,9 @@ pub struct WorldSounds {
     banks_of: [Option<u8>; 2],
     banks: [bool; 2],
     streamed: std::collections::HashSet<u8>,
+    /// The world's location banks (its kind-20 `BNKl` blocks by location
+    /// and rid), read from its `.ssb` the first time one is asked for.
+    location_data: Option<(PathBuf, LocationBanks)>,
     /// The zone loop (`zone_sound_tick` `0x29CFB8`): the first rider's
     /// location last seen (`+0x5FC0`), the loop's on flag (`+0x5FC4`) and
     /// voice (`+0x5FC8`).
@@ -368,8 +372,8 @@ fn load_zone(args: Res<Args>, mut ws: ResMut<WorldSounds>, mut sounds: ResMut<So
 }
 
 /// The location's banks 8 and 9 (`0x2869D0`: its kind-20 blocks, rid r
-/// into bank 8 + r, as `ssx3-extract audio` writes them beside the world:
-/// `<world>.l<location>r<rid>.bnk`), for the first rider's location as it
+/// into bank 8 + r, read from the world's `.ssb`:
+/// [`location_banks`]), for the first rider's location as it
 /// changes; a location without them leaves the last ones. Replacing one
 /// unloads the last (`0x286A40`: the zone loop and the bank's voices
 /// stopped).
@@ -417,19 +421,45 @@ fn load_location_banks(args: Res<Args>, ride: Option<Res<Ride>>, stream: Option<
     ws.location_banks_load(&args, location, &mut sounds);
 }
 
+/// A world's location banks: each kind-20 block holding a `BNKl` in its
+/// `.ssb`, by (location, rid), the first of each.
+/// A world's location banks' bytes by (location, rid).
+type LocationBanks = HashMap<(u8, u8), Arc<[u8]>>;
+
+fn location_banks(world: &Path) -> LocationBanks {
+    use ssx3_formats::world::ssb;
+    let mut out = HashMap::new();
+    let Ok(data) = ssx3_formats::data::read(world) else { return out };
+    for group in ssb::groups(&data).into_iter().flatten() {
+        for b in ssb::blocks(&group).into_iter().flatten() {
+            if b.kind == ssb::kind::AUDIO_BANK
+                && b.data.starts_with(b"BNKl")
+                && let Ok(rid) = u8::try_from(b.rid)
+            {
+                out.entry((b.track, rid)).or_insert_with(|| Arc::from(b.data));
+            }
+        }
+    }
+    out
+}
+
 impl WorldSounds {
     /// `0x2869D0`: a location's kind-20 banks, rid r into bank 8 + r, the
     /// location noted; one it hasn't leaves the last.
     fn location_banks_load(&mut self, args: &Args, location: u8, sounds: &mut Sounds) {
+        let world = PathBuf::from(&args.world);
+        if self.location_data.as_ref().is_none_or(|(w, _)| *w != world) {
+            let t = std::time::Instant::now();
+            let banks = location_banks(&world);
+            info!("world sounds: {} location banks read from {} in {:.0?}", banks.len(), world.display(), t.elapsed());
+            self.location_data = Some((world.clone(), banks));
+        }
         for rid in 0..2u8 {
-            let path = PathBuf::from(format!("{}.l{location:02}r{rid}.bnk", args.world));
-            if !ssx3_formats::data::is_file(&path) {
-                continue;
-            }
+            let Some(data) = self.location_data.as_ref().and_then(|(_, m)| m.get(&(location, rid)).cloned()) else { continue };
             if self.banks[usize::from(rid)] {
                 self.location_bank_go(rid);
             }
-            self.banks[usize::from(rid)] = sounds.load_bank(crate::audio::bank::LOCATION + rid, &path);
+            self.banks[usize::from(rid)] = sounds.load_bank_data(crate::audio::bank::LOCATION + rid, &data);
             self.banks_of[usize::from(rid)] = Some(location);
             if crate::audio::log_on() {
                 info!("world sounds: bank {} is location {location}'s", crate::audio::bank::LOCATION + rid);

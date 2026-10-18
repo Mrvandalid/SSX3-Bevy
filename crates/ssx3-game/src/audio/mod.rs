@@ -20,7 +20,7 @@ pub mod speech;
 pub mod world_sound;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
@@ -120,7 +120,31 @@ impl Pcm {
         self.data.get(i * self.channels + c.min(self.channels - 1)).copied().unwrap_or(0.0)
     }
 
-    /// A 16-bit PCM WAV, as vgmstream writes it.
+    /// Samples decoded from the disc's containers (`ssx3_formats::ea_codec`).
+    pub(crate) fn from_sound(sound: ssx3_formats::ea_codec::Sound, looping: Option<(u32, u32)>) -> Option<Self> {
+        let channels = sound.channels;
+        if channels == 0 || sound.rate == 0 {
+            return None;
+        }
+        let frames = sound.frames();
+        let data = sound.samples.into_iter().map(|s| f32::from(s) / 32768.0).collect();
+        let looping = looping.map(|(a, b)| (a as usize, (b as usize).min(frames))).filter(|(a, b)| a < b);
+        Some(Pcm { data, channels, rate: sound.rate, looping })
+    }
+
+    /// A bank region's samples, decoded from the bank's bytes.
+    pub(crate) fn from_bank(bank: &[u8], region: &Region) -> Option<Self> {
+        match ssx3_formats::ea_codec::decode_bank(bank, &region.stream) {
+            Ok(s) => Pcm::from_sound(s, region.stream.looping()),
+            Err(e) => {
+                warn!("sound bank: {e}");
+                None
+            }
+        }
+    }
+
+    /// A 16-bit PCM WAV, as vgmstream writes it (the tests' sounds).
+    #[cfg(test)]
     pub(crate) fn from_wav(bytes: &[u8], looping: Option<(u32, u32)>) -> Option<Self> {
         if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
             return None;
@@ -845,23 +869,21 @@ impl Slot {
         Some(voice)
     }
 
-    /// Slot `slot` of `bank` from its WAVs, by their names after the bank's
-    /// (`<n>.wav` the first region's samples, `<n>.r<k>.wav` region `k`'s
-    /// own: `ssx3-extract audio`), each looped as its region's stream says.
-    /// A region whose WAV is missing stays silent. (Only those the game's
-    /// template, key 60 at velocity 127, plays need the first region's.)
-    fn load(bank: &Bank, slot: usize, wav: impl Fn(&str) -> Option<PathBuf>) -> Option<Arc<Slot>> {
-        let n = bank.subsong(slot)?;
-        let patch = bank.slots[slot].as_ref()?;
+    /// Slot `slot` of `bank` (parsed from `data`), each region's samples
+    /// decoded from the bank (regions on the first region's stream share
+    /// its samples), each looped as its region's stream says. A region that
+    /// doesn't decode stays silent.
+    fn load(bank: &Bank, data: &[u8], slot: usize) -> Option<Arc<Slot>> {
+        let patch = bank.slots.get(slot)?.as_ref()?;
         let mut first: Option<Arc<Pcm>> = None;
         let mut regions = Vec::new();
         for (k, r) in patch.regions.iter().enumerate() {
-            let read = |name: &str| Some(Arc::new(Pcm::from_wav(&ssx3_formats::data::read(wav(name)?).ok()?, r.stream.looping())?));
+            let read = || Pcm::from_bank(data, r).map(Arc::new);
             let pcm = if patch.own_samples(k) {
-                read(&format!("{n}.r{k}.wav"))
+                read()
             } else {
                 if first.is_none() {
-                    first = read(&format!("{n}.wav"));
+                    first = read();
                 }
                 first.clone()
             };
@@ -909,6 +931,12 @@ fn slot_length(bank: &Bank, slot: usize) -> Length {
     )
 }
 
+/// Every slot of a bank, its sounds decoded (`docs/formats/ea-audio.md`,
+/// *Codecs*).
+fn slots_of(bank: &Bank, data: &[u8]) -> BankSlots {
+    Arc::new((0..bank.slots.len()).map(|slot| Slot::load(bank, data, slot)).collect())
+}
+
 fn lengths_of(bank: &Bank) -> Arc<Vec<Length>> {
     Arc::new((0..bank.slots.len()).map(|slot| slot_length(bank, slot)).collect())
 }
@@ -941,9 +969,9 @@ impl Sounds {
         let mut lengths = HashMap::new();
         for (index, name) in WORLD_BANKS {
             let Some(path) = files.get(name) else { continue };
-            let Some(bank) = ssx3_formats::data::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
-            let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| files.get(&format!("{name}.{wav}")).cloned())).collect();
-            banks.insert(index, Arc::new(slots));
+            let Ok(data) = ssx3_formats::data::read(path) else { continue };
+            let Ok(bank) = Bank::parse(&data) else { continue };
+            banks.insert(index, slots_of(&bank, &data));
             lengths.insert(index, lengths_of(&bank));
         }
         Sounds { banks, lengths, lib: None }
@@ -967,9 +995,13 @@ impl Sounds {
     /// grunt bank, `DATA/AUDIO/GRNT_<x>.BNK`) and the WAVs beside it;
     /// false if the file isn't there.
     pub fn load_bank(&mut self, index: u8, path: &Path) -> bool {
-        let Some(bank) = ssx3_formats::data::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { return false };
-        let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| Some(PathBuf::from(format!("{}.{wav}", path.display()))))).collect();
-        self.banks.insert(index, Arc::new(slots));
+        ssx3_formats::data::read(path).is_ok_and(|d| self.load_bank_data(index, &d))
+    }
+
+    /// A bank from its bytes (a `.bnk`, or a world's kind-20 block).
+    pub fn load_bank_data(&mut self, index: u8, data: &[u8]) -> bool {
+        let Ok(bank) = Bank::parse(data) else { return false };
+        self.banks.insert(index, slots_of(&bank, data));
         self.lengths.insert(index, lengths_of(&bank));
         self.mirror();
         true
@@ -2325,7 +2357,7 @@ pub(crate) mod tests {
     /// repository's root).
     #[test]
     fn the_world_banks_play() {
-        let root = std::env::var_os("SSX3_EXTRACTED").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
         let dir = root.join("DATA/AUDIO/AUDIO.BIG/data/audio");
         let sounds = Sounds::load(&dir);
         if sounds.is_empty() {
@@ -2372,7 +2404,7 @@ pub(crate) mod tests {
     /// With `SSX3_RENDER` set to a folder, each is written there as a WAV.
     #[test]
     fn the_crowd_sequences_render() {
-        let root = std::env::var_os("SSX3_EXTRACTED").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
+        let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
         let dir = root.join("DATA/AUDIO/AUDIO.BIG/data/audio");
         let sounds = Sounds::load(&dir);
         if !sounds.has_bank(bank::CROWD) {
@@ -2382,7 +2414,7 @@ pub(crate) mod tests {
         // category (5), as the 3D update sends it.
         let mix = ssx3_formats::data::read(root.join("DATA/CONFIG/MIX.INF")).map(|b| Mix::race(&ssx3_formats::inf::parse(&String::from_utf8_lossy(&b)))).unwrap_or_default();
         let level = Gain { scalar: mix.scalar(ssx3_audio::mix::cat::EFFECTS), master: 127 }.level(127);
-        let out = std::env::var_os("SSX3_RENDER").map(PathBuf::from);
+        let out = std::env::var_os("SSX3_RENDER").map(std::path::PathBuf::from);
         let mut rendered = 0;
         for name in ["Cheer10", "Cheer20", "Cheer30", "Ahh10", "Ahh20", "Ahh30", "Anticipation10", "Anticipation20", "Anticipation30"] {
             let Ok(data) = ssx3_formats::data::read(dir.join(format!("{name}.eam"))) else { continue };

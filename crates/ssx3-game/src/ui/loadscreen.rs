@@ -378,7 +378,7 @@ fn loading_bank(args: Res<crate::Args>, loading: Option<Res<Loading>>, mut sound
     }
     let path = extracted(&args).join("DATA/AUDIO/AUDIO.BIG/data/audio/LoadingScreen.bnk");
     if !sounds.load_bank(LOADING_BANK, &path) {
-        info!("sound: no LoadingScreen.bnk (run `ssx3-extract audio`)");
+        info!("sound: no LoadingScreen.bnk");
     }
 }
 
