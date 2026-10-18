@@ -24,6 +24,10 @@ pub enum OnlineRow {
     Leave,
     /// The built-in signalling server's addresses.
     Server,
+    /// The free ride together: an invitation to us (Cross yes, Left no),
+    /// and the drop near a player (Left and Right pick, Cross drops).
+    Invite,
+    DropNear,
     Ready,
     Pick,
     Circuit,
@@ -43,14 +47,15 @@ fn option_row(key: &str) -> Row {
 /// The tab's rows: the connection, the lobby, the options.
 pub fn rows() -> Vec<Row> {
     use OnlineRow::*;
-    [Status, HostHere, Host, Join, Leave, Server, Ready, Pick, Circuit, Start, Panel, Players].into_iter().map(Row::Online).chain(FIELDS.iter().map(|k| option_row(k))).collect()
+    [Status, HostHere, Host, Join, Leave, Server, Invite, DropNear, Players, Ready, Pick, Circuit, Start, Panel].into_iter().map(Row::Online).chain(FIELDS.iter().map(|k| option_row(k))).collect()
 }
 
 /// The heading over a row, if a section starts at it.
 pub fn section(row: Row) -> Option<&'static str> {
     match row {
         Row::Online(OnlineRow::Status) => Some("Connection"),
-        Row::Online(OnlineRow::Ready) => Some("Lobby (the host picks and starts)"),
+        Row::Online(OnlineRow::Invite) => Some("Free ride together (ride into an event's start to invite the others)"),
+        Row::Online(OnlineRow::Ready) => Some("Lobby (debug: the host picks and starts for everyone)"),
         r if r == option_row(FIELDS[0]) => Some("Settings (Cross types a text: the keyboard, or the pad's keys on screen)"),
         _ => None,
     }
@@ -119,6 +124,15 @@ pub fn view(row: OnlineRow, st: &OnlineStatus, s: &Settings) -> View {
             if st.round { When::Fixed("a round is under way") } else { host_only(When::Live) },
         ),
         Panel => View { on: Some(st.panel), action: false, ..v("Online panel".into(), String::new(), "The players and their round trips, bottom right (7).".into(), When::Live) },
+        Invite => match &st.invite {
+            Some(what) => v("Invitation".into(), "Cross yes, Left no".into(), format!("{what}: join it?"), When::Live),
+            None => v("Invitation".into(), "none".into(), "When another player enters an event from its free ride, its invitation shows here and on screen.".into(), When::Fixed("no invitation")),
+        },
+        DropNear => {
+            let pick = st.drop_targets.get(st.drop_pick).cloned();
+            let w = if !in_room { When::Fixed("in a room only") } else if pick.is_none() { When::Fixed("no one else here") } else { When::Live };
+            View { action: true, ..v("Drop near".into(), pick.unwrap_or_else(|| "-".into()), "Puts your rider just behind that player (Left and Right pick, Cross drops; 9 outside the overlay): travels to its place first, as the transport would, if your career has it open. Free ride only.".into(), w) }
+        }
         Players => v(
             "Players".into(),
             if in_room { format!("{} here", st.players.len() + 1) } else { "-".into() },
@@ -136,6 +150,12 @@ pub fn press(row: OnlineRow, step: i32, st: &OnlineStatus, s: &mut Settings) -> 
     use OnlineRow::*;
     // An action is Cross's alone (Left and Right only step the values).
     let action = matches!(row, HostHere | Host | Join | Leave | Start);
+    if row == Invite && st.invite.is_some() && st.online() {
+        return (false, Some(Ask::Answer(step == 0)));
+    }
+    if row == DropNear && view(row, st, s).enabled() {
+        return (false, Some(if step == 0 { Ask::Drop } else { Ask::DropPick(step) }));
+    }
     if !view(row, st, s).enabled() || action && step != 0 {
         return (false, None);
     }
@@ -156,7 +176,7 @@ pub fn press(row: OnlineRow, step: i32, st: &OnlineStatus, s: &mut Settings) -> 
         Circuit => (false, Some(Ask::Circuit)),
         Start => (false, Some(Ask::Start)),
         Panel => (false, Some(Ask::Panel)),
-        Status | Server | Players => (false, None),
+        Status | Server | Players | Invite | DropNear => (false, None),
     }
 }
 
@@ -173,11 +193,11 @@ mod tests {
     fn the_tab_s_rows_and_sections() {
         let rows = Row::of(Tab::Online);
         assert_eq!(rows[0], Row::Online(OnlineRow::Status));
-        assert_eq!(rows.len(), 12 + FIELDS.len());
+        assert_eq!(rows.len(), 14 + FIELDS.len());
         // Every option shown is the online mod's, and the texts are typed.
         let texts = rows.iter().filter(|r| model::text_option(**r).is_some()).count();
         assert_eq!(texts, 8);
-        assert_eq!(rows.iter().filter_map(|r| section(*r)).count(), 3);
+        assert_eq!(rows.iter().filter_map(|r| section(*r)).count(), 4);
         assert_eq!(Tab::from_name("online"), Some(Tab::Online));
     }
 
@@ -242,6 +262,22 @@ mod tests {
         let delay = Row::of(Tab::Online).into_iter().find(|r| model::view(*r, &s, Run::default()).label == "Race input delay").unwrap();
         assert!(model::change(delay, &mut s, Run::default(), 1));
         assert_eq!(ssx3_mods::online::Config::of(&s.mod_options).input_delay, 3);
+    }
+
+    #[test]
+    fn the_free_ride_rows_drop_and_answer() {
+        let mut s = Settings::default();
+        s.mod_options.set_text(Mod::Online, "room", "duo").unwrap();
+        let alone = status(Link::Connected, false);
+        assert_eq!(press(OnlineRow::DropNear, 0, &alone, &mut s), (false, None), "no one to drop near");
+        assert_eq!(press(OnlineRow::Invite, 0, &alone, &mut s), (false, None), "no invitation");
+        let st = OnlineStatus { drop_targets: vec!["Bob - Peak 1, Snow Jam".into(), "Cid - Peak 2, Ruthless".into()], drop_pick: 1, invite: Some("Bob is starting Snow Jam (race)".into()), ..alone };
+        assert_eq!(view(OnlineRow::DropNear, &st, &s).value, "Cid - Peak 2, Ruthless");
+        assert_eq!(press(OnlineRow::DropNear, 1, &st, &mut s).1, Some(Ask::DropPick(1)));
+        assert_eq!(press(OnlineRow::DropNear, 0, &st, &mut s).1, Some(Ask::Drop));
+        assert_eq!(press(OnlineRow::Invite, 0, &st, &mut s).1, Some(Ask::Answer(true)));
+        assert_eq!(press(OnlineRow::Invite, -1, &st, &mut s).1, Some(Ask::Answer(false)));
+        assert!(press(OnlineRow::DropNear, 0, &OnlineStatus { link: Link::Off, ..st }, &mut s).1.is_none());
     }
 
     #[test]

@@ -322,7 +322,7 @@ pub(crate) fn net_panel(
             }
             lines.push(format!("{:<12} you", l.my_name()));
             for (_, p) in l.accepted() {
-                let place = if p.location == l.location { "" } else { " (elsewhere)" };
+                let place = if p.location == l.location { String::new() } else { format!(" - {}", super::online_invite::place_name(&online.places, p.location)) };
                 lines.push(format!("{:<12} {}{place}", p.name(), ms(p.rtt)));
             }
         }

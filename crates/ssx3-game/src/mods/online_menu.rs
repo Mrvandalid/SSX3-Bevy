@@ -25,6 +25,11 @@ pub enum Ask {
     Circuit,
     Start,
     Panel,
+    /// The free ride together: the player the drop row picks stepped,
+    /// drop near it, an invitation answered.
+    DropPick(i32),
+    Drop,
+    Answer(bool),
 }
 
 /// The asks of this frame, taken by the mod's `control`.
@@ -69,6 +74,11 @@ pub struct OnlineStatus {
     pub server: Option<Result<Vec<String>, String>>,
     /// The last thing said (the news, or why an ask couldn't be done).
     pub said: String,
+    /// The other players to drop near (name and where), the one picked,
+    /// and an invitation to us open (what).
+    pub drop_targets: Vec<String>,
+    pub drop_pick: usize,
+    pub invite: Option<String>,
 }
 
 impl OnlineStatus {

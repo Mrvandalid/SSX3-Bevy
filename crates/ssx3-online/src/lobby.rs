@@ -54,10 +54,21 @@
 //! has open ([`Lobby::open`]), and only those join (the others watch: the
 //! round goes on without them); a race's heats follow one another
 //! ([`Lobby::start_heat`], [`crate::circuit`]).
+//!
+//! **Invitations** ([`crate::invite`]; `docs/online.md`, *Events from the
+//! free ride*). Outside the host's picks, any player entering an event
+//! from its free ride invites the room ([`Lobby::invite`]); those who say
+//! yes ride it as a round the starter runs ([`Lobby::runs_round`]: its
+//! start, its next heats), sent only to them ([`Round::members`]), the
+//! others riding on free. A round's start is taken from the host, from
+//! the starter of an invitation we said yes to, or from the round's own
+//! runner; its moment is put on our clock by the sender's offset (each
+//! player's pongs measure every other's clock).
 
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::interp::Timeline;
+use crate::invite::{ANSWER_GRACE, Invite, Offer, SHOWN_FOR};
 use crate::msg::{Activity, DecodeError, Hello, MAX_RACERS, Message, PROTOCOL, RaceSpec, SeatInfo, Snapshot};
 
 /// How long a round we watch waits for its riders' scores (ms) before
@@ -191,6 +202,9 @@ pub struct Peer {
     pub claim: Option<u32>,
     /// Its name as the room shows it ([`display_names`]).
     pub display: String,
+    /// Its clock minus ours (ms), and the round trip it was measured on
+    /// (the quickest): a round it starts put on our clock.
+    pub offset: Option<(f64, f64)>,
 }
 
 impl Peer {
@@ -284,6 +298,12 @@ pub struct Round {
     pub begun: f64,
     /// Told to watch it as we joined (or came back) while it was under way.
     pub late: bool,
+    /// Who started it (the room's host, or an invitation's starter): who
+    /// runs it while here ([`Lobby::runs_round`]).
+    pub by: Option<PeerKey>,
+    /// An invitation's round: its players (ours aside), to whom its starts
+    /// go; empty, the whole room's (the host's pick).
+    pub members: Vec<PeerKey>,
 }
 
 impl Round {
@@ -360,6 +380,15 @@ pub struct Lobby {
     pub handovers: Vec<Handover>,
     pub handover_acks: Vec<(PeerKey, u32, u8, bool)>,
     pub handover_gos: Vec<(u32, u8, bool)>,
+    /// Invitations ([`crate::invite`]): ours to the room, and one to us;
+    /// the starter whose invitation we said yes to (and when), whose start
+    /// we take; whether we may be invited now (the game's: riding free,
+    /// no event of our own).
+    pub offer: Option<Offer>,
+    pub invite: Option<Invite>,
+    offers: u32,
+    pub joining: Option<(PeerKey, f64)>,
+    pub free: bool,
 }
 
 impl Lobby {
@@ -390,6 +419,7 @@ impl Lobby {
         if self.round.as_ref().is_some_and(|r| !r.joined) {
             self.round = None;
         }
+        (self.offer, self.invite, self.joining) = (None, None, None);
         self.notice(now, "the connection to the room was lost".into());
     }
 
@@ -513,7 +543,7 @@ impl Lobby {
         if self.hosting() {
             out.push(Out::to(key, Message::Pick { event: self.pick, circuit: self.circuit }));
             // A round under way: the newcomer watches it.
-            if let Some(r) = self.round.as_ref().filter(|r| !self.round_over_at(r, now)) {
+            if let Some(r) = self.round.as_ref().filter(|r| r.members.is_empty() && !self.round_over_at(r, now)) {
                 out.push(Out::to(key, Message::Watch { event: r.event, round: r.number, circuit: r.circuit, race: r.race.clone() }));
             }
         }
@@ -533,6 +563,16 @@ impl Lobby {
         }
         if let Some(r) = &mut self.round {
             r.entrants.retain(|&k| k != key);
+        }
+        if let Some(o) = &mut self.offer {
+            o.left(key);
+        }
+        if self.invite.as_ref().is_some_and(|i| i.from == key) {
+            let name = self.invite.take().map(|i| i.name).unwrap_or_default();
+            self.notice(now, format!("{name} left: the invitation is off"));
+        }
+        if self.joining.is_some_and(|(k, _)| k == key) {
+            self.joining = None;
         }
     }
 
@@ -558,6 +598,9 @@ impl Lobby {
             return Vec::new();
         }
         let from_host = self.host() == Some(Host::Peer(key));
+        // A round's start: the host's, or the starter's whose invitation we
+        // took, or the round's own runner's (its next heat).
+        let starts = from_host || self.joining.is_some_and(|(k, _)| k == key) || self.round.as_ref().is_some_and(|r| r.by == Some(key));
         let mut out = Vec::new();
         match msg {
             Message::Hello(_) => {}
@@ -569,7 +612,7 @@ impl Lobby {
             }
             Message::Watch { event, round, circuit, race } if from_host => {
                 if self.round.as_ref().is_none_or(|r| r.number != round) {
-                    self.begin_round(event, round, now, now, race, circuit, true);
+                    self.begin_round(event, round, now, now, race, circuit, true, Some(key), Vec::new());
                 }
             }
             // A race's server is any player riding it (`docs/online.md`,
@@ -580,7 +623,7 @@ impl Lobby {
                     spec.seats[slot] = me;
                     let circuit = spec.circuit.is_some();
                     if self.round.as_ref().is_none_or(|r| r.number != round) {
-                        self.begin_round(event, round, now, now, Some(spec.clone()), circuit, true);
+                        self.begin_round(event, round, now, now, Some(spec.clone()), circuit, true, None, Vec::new());
                     }
                     if let Some(r) = self.round.as_mut() {
                         // Ours again: we ride it, its seats' players its
@@ -610,16 +653,39 @@ impl Lobby {
                 self.pick = event.filter(|&e| round_event(e));
                 self.circuit = circuit;
             }
-            Message::Start { event, round, at, circuit } if from_host && score_event(event) => {
-                // The host's clock to ours; without a measure yet, the
+            Message::Start { event, round, at, circuit, seats } if starts && score_event(event) => {
+                // The sender's clock to ours; without a measure yet, the
                 // message's own arrival (as if sent with no delay).
-                let local = at as f64 - self.host_offset.map_or(0.0, |o| o.0);
-                self.begin(event, round, local, now, None, circuit);
+                let local = at as f64 - self.offset_of(key, from_host);
+                let members = self.members_of(key, from_host, &seats);
+                let seats = (!seats.is_empty()).then_some(seats);
+                self.begin_round_seated(event, round, local, now, None, circuit, false, Some(key), members, seats);
             }
-            Message::Race { event, round, at, spec } if from_host && race_event(event) => {
-                let local = at as f64 - self.host_offset.map_or(0.0, |o| o.0);
+            Message::Race { event, round, at, spec } if starts && race_event(event) => {
+                let local = at as f64 - self.offset_of(key, from_host);
                 let circuit = spec.circuit.is_some();
-                self.begin(event, round, local, now, Some(spec), circuit);
+                let members = self.members_of(key, from_host, &spec.seats);
+                self.begin_round(event, round, local, now, Some(spec), circuit, false, Some(key), members);
+            }
+            Message::Invite { id, event, circuit, location, ms } => out.extend(self.invited(key, id, event, circuit, location, ms, now)),
+            Message::InviteAnswer { id, yes } => {
+                let name = self.peers.get(&key).map_or("?", Peer::name).to_string();
+                if let Some(o) = self.offer.as_mut()
+                    && o.answer(key, id, yes, now)
+                {
+                    self.notice(now, format!("{name} {}", if yes { "joins" } else { "declined" }));
+                }
+            }
+            Message::InviteOver { id, go } => {
+                if let Some(i) = self.invite.take_if(|i| i.id == id && i.from == key)
+                    && !go
+                    && i.answer == Some(true)
+                {
+                    self.notice(now, format!("{}: not ridden together after all", i.name));
+                }
+                if !go && self.joining.is_some_and(|(k, _)| k == key) {
+                    self.joining = None;
+                }
             }
             // Every player answers (its clock is the host's only from the
             // host).
@@ -632,6 +698,11 @@ impl Lobby {
                 let offset = host as f64 + rtt / 2.0 - now;
                 if from_host && self.host_offset.is_none_or(|(_, best)| rtt <= best) {
                     self.host_offset = Some((offset, rtt));
+                }
+                if let Some(p) = self.peers.get_mut(&key)
+                    && p.offset.is_none_or(|(_, best)| rtt <= best)
+                {
+                    p.offset = Some((offset, rtt));
                 }
             }
             Message::State(s) => {
@@ -704,31 +775,72 @@ impl Lobby {
         event < 32 && self.open >> event & 1 != 0
     }
 
-    /// A round begun: the host's start, or ours.
-    fn begin(&mut self, event: u8, number: u32, at: f64, now: f64, race: Option<RaceSpec>, circuit: bool) {
-        self.begin_round(event, number, at, now, race, circuit, false);
+    /// A sender's clock minus ours: the host's as measured against it,
+    /// another player's by its pongs (none yet: 0, as if sent with no
+    /// delay).
+    fn offset_of(&self, key: PeerKey, from_host: bool) -> f64 {
+        if from_host && let Some((o, _)) = self.host_offset {
+            return o;
+        }
+        self.peers.get(&key).and_then(|p| p.offset).map_or(0.0, |o| o.0)
     }
 
-    /// A round begun; `late`: under way as we joined, watched.
+    /// The players of a round `key` starts (`seats`), ours aside: none for
+    /// the host's own pick (the room's), else the seats (an invitation's)
+    /// and its starter.
+    fn members_of(&self, key: PeerKey, from_host: bool, seats: &[PeerKey]) -> Vec<PeerKey> {
+        let invited = self.joining.is_some_and(|(k, _)| k == key) || self.round.as_ref().is_some_and(|r| r.by == Some(key) && !r.members.is_empty());
+        if from_host && !invited {
+            return Vec::new();
+        }
+        let mut m: Vec<PeerKey> = seats.iter().copied().filter(|&k| Some(k) != self.key).collect();
+        if !m.contains(&key) {
+            m.push(key);
+        }
+        m
+    }
+
+    /// A round begun: the host's start, or ours.
+    fn begin(&mut self, event: u8, number: u32, at: f64, now: f64, race: Option<RaceSpec>, circuit: bool) {
+        let by = self.key;
+        self.begin_round(event, number, at, now, race, circuit, false, by, Vec::new());
+    }
+
+    /// A round begun; `late`: under way as we joined, watched; `by` who
+    /// started it, `members` an invitation's players.
     #[allow(clippy::too_many_arguments)]
-    fn begin_round(&mut self, event: u8, number: u32, at: f64, now: f64, race: Option<RaceSpec>, circuit: bool, late: bool) {
-        if self.round.as_ref().is_some_and(|r| r.number == number && r.event == event) {
+    fn begin_round(&mut self, event: u8, number: u32, at: f64, now: f64, race: Option<RaceSpec>, circuit: bool, late: bool, by: Option<PeerKey>, members: Vec<PeerKey>) {
+        self.begin_round_seated(event, number, at, now, race, circuit, late, by, members, None);
+    }
+
+    /// [`Lobby::begin_round`], a score event's players given (`seats`: an
+    /// invitation's; none, the room's).
+    #[allow(clippy::too_many_arguments)]
+    fn begin_round_seated(&mut self, event: u8, number: u32, at: f64, now: f64, race: Option<RaceSpec>, circuit: bool, late: bool, by: Option<PeerKey>, members: Vec<PeerKey>, seats: Option<Vec<PeerKey>>) {
+        if self.round.as_ref().is_some_and(|r| r.number == number && r.event == event && (r.by == by || by.is_none())) {
             return;
         }
         // A race's entrants are its seated players; a score event's, the
-        // room (in World Circuit those with the event open).
+        // room (in World Circuit those with the event open), or an
+        // invitation's players.
         // (Told to watch as we join, the seated players we haven't met yet
         // count too.)
-        let entrants = match &race {
-            Some(spec) => spec.seats.iter().copied().filter(|&k| Some(k) != self.key && (late || self.peers.get(&k).is_some_and(Peer::accepted))).collect(),
-            None => self.accepted().filter(|(_, p)| !circuit || p.has_open(event)).map(|(k, _)| k).collect(),
+        let entrants = match (&race, &seats) {
+            (Some(spec), _) => spec.seats.iter().copied().filter(|&k| Some(k) != self.key && (late || self.peers.get(&k).is_some_and(Peer::accepted))).collect(),
+            (None, Some(seats)) => seats.iter().copied().filter(|&k| Some(k) != self.key && self.peers.get(&k).is_some_and(Peer::accepted)).collect(),
+            (None, None) => self.accepted().filter(|(_, p)| !circuit || p.has_open(event)).map(|(k, _)| k).collect(),
         };
         let joined = !late
-            && match &race {
-                Some(spec) => self.key.is_some_and(|k| spec.seats.contains(&k)),
-                None => !circuit || self.has_open(event),
+            && match (&race, &seats) {
+                (Some(spec), _) => self.key.is_some_and(|k| spec.seats.contains(&k)),
+                (None, Some(seats)) => self.key.is_some_and(|k| seats.contains(&k)) && (!circuit || self.has_open(event)),
+                (None, None) => !circuit || self.has_open(event),
             };
-        self.round = Some(Round { event, number, at, entrants, scores: BTreeMap::new(), done_at: None, race, circuit, joined, places: BTreeMap::new(), order: None, begun: now, late });
+        // The invitation taken has become its round.
+        if by.is_some() && self.joining.is_some_and(|(k, _)| Some(k) == by) {
+            self.joining = None;
+        }
+        self.round = Some(Round { event, number, at, entrants, scores: BTreeMap::new(), done_at: None, race, circuit, joined, places: BTreeMap::new(), order: None, begun: now, late, by, members });
         self.rounds = self.rounds.max(number);
         self.ready = false;
         self.notice(
@@ -770,6 +882,7 @@ impl Lobby {
                 }
             }
         }
+        out.extend(self.invitations_tick(now));
         self.notices.retain(|(t, _)| now - t < NOTICE_FOR);
         out
     }
@@ -916,7 +1029,7 @@ impl Lobby {
         let at = now + START_DELAY;
         let circuit = self.circuit;
         self.begin(event, number, at, now, None, circuit);
-        Ok(vec![Out::all(Message::Start { event, round: number, at: at.max(0.0) as u64, circuit })])
+        Ok(vec![Out::all(Message::Start { event, round: number, at: at.max(0.0) as u64, circuit, seats: Vec::new() })])
     }
 
     /// The pick, if a round may start now.
@@ -967,7 +1080,7 @@ impl Lobby {
     pub fn start_race(&mut self, now: f64, seed: [u32; 6], input_delay: u8, max_rollback: u8) -> Result<Vec<Out>, String> {
         let seats = self.race_entrants(now)?;
         let event = self.pick.unwrap_or(0);
-        Ok(self.race_round(event, now, RaceSpec { seed, seats, input_delay, max_rollback, circuit: None, looks: Vec::new() }))
+        Ok(self.race_round(event, now, RaceSpec { seed, seats, input_delay, max_rollback, circuit: None, looks: Vec::new() }, Vec::new()))
     }
 
     /// The host starts a World Circuit heat as its own round at `now` +
@@ -976,7 +1089,7 @@ impl Lobby {
     /// (the players through, no ready asked), once the round before is
     /// over. Seated players gone since are left out.
     pub fn start_heat(&mut self, event: u8, now: f64, mut spec: RaceSpec) -> Result<Vec<Out>, String> {
-        if !self.hosting() {
+        if !self.runs_round() {
             return Err("only the host starts the event".into());
         }
         if !race_event(event) || spec.circuit.is_none() {
@@ -989,18 +1102,193 @@ impl Lobby {
         if spec.seats.is_empty() || spec.seats.len() > MAX_RACERS {
             return Err(format!("a heat takes 1 to {MAX_RACERS} players ({} seated)", spec.seats.len()));
         }
-        Ok(self.race_round(event, now, spec))
+        // An invitation's next heat goes to its players alone.
+        let members = self.round.as_ref().filter(|r| r.by == self.key).map(|r| r.members.clone()).unwrap_or_default();
+        Ok(self.race_round(event, now, spec, members))
     }
 
-    fn race_round(&mut self, event: u8, now: f64, mut spec: RaceSpec) -> Vec<Out> {
-        // Each seat's player as we (the host) see it now, sent with the
-        // race: every machine seats the same ([`RaceSpec::looks`]).
+    fn race_round(&mut self, event: u8, now: f64, mut spec: RaceSpec, members: Vec<PeerKey>) -> Vec<Out> {
+        // Each seat's player as we (the host, or the round's starter) see
+        // it now, sent with the race: every machine seats the same
+        // ([`RaceSpec::looks`]).
         spec.looks = spec.seats.iter().map(|&k| self.seat_info(k)).collect();
         let number = self.rounds + 1;
         let at = now + START_DELAY;
         let circuit = spec.circuit.is_some();
-        self.begin(event, number, at, now, Some(spec.clone()), circuit);
-        vec![Out::all(Message::Race { event, round: number, at: at.max(0.0) as u64, spec })]
+        let by = self.key;
+        self.begin_round(event, number, at, now, Some(spec.clone()), circuit, false, by, members.clone());
+        let msg = Message::Race { event, round: number, at: at.max(0.0) as u64, spec };
+        if members.is_empty() { vec![Out::all(msg)] } else { members.iter().map(|&k| Out::to(k, msg.clone())).collect() }
+    }
+
+    /// Whether we run the round (its next heat ours to start): we started
+    /// it (the host's pick, or our invitation); or its starter isn't here
+    /// any more and we host the room (the host's takes it over, *The
+    /// host*); with no round, whether we host.
+    pub fn runs_round(&self) -> bool {
+        match self.round.as_ref().and_then(|r| r.by) {
+            Some(b) if Some(b) == self.key => true,
+            Some(b) if self.peers.get(&b).is_some_and(Peer::accepted) => false,
+            _ => self.hosting(),
+        }
+    }
+
+    /// We enter `event` from our free ride (World Circuit's: `circuit`) at
+    /// `location`: the room invited ([`crate::invite`]). Each player who
+    /// can't join as we see it (the event not open in its career, other
+    /// gameplay mods for a race, in an event of its own) counts as a no
+    /// from the start, but is told. Err (nobody to ask, or busy): the event
+    /// is ours alone.
+    pub fn invite(&mut self, event: u8, circuit: bool, location: u8, now: f64) -> Result<Vec<Out>, String> {
+        if self.key.is_none() {
+            return Err("not connected".into());
+        }
+        if !round_event(event) {
+            return Err(format!("event {event} isn't a race or a score event"));
+        }
+        if self.offer.is_some() || self.invite.as_ref().is_some_and(|i| i.answer == Some(true)) || self.joining.is_some() {
+            return Err("an invitation is open".into());
+        }
+        if self.round.as_ref().is_some_and(|r| !self.round_over_at(r, now)) {
+            return Err("a round is under way".into());
+        }
+        let ours = self.me.hello.sim;
+        let invited: Vec<(PeerKey, bool)> = self
+            .accepted()
+            .map(|(k, p)| {
+                let open = !circuit || p.has_open(event);
+                let mods = !race_event(event) || p.hello.as_ref().is_some_and(|h| h.sim == ours);
+                (k, open && mods && p.activity == Activity::FreeRide)
+            })
+            .collect();
+        if invited.is_empty() {
+            return Err("nobody else is here".into());
+        }
+        self.offers += 1;
+        let id = self.offers;
+        let offer = Offer::new(id, event, circuit, location, invited, now);
+        let ms = (offer.until - now) as u32;
+        let out = offer.answers.keys().map(|&k| Out::to(k, Message::Invite { id, event, circuit, location, ms })).collect();
+        self.offer = Some(offer);
+        self.notice(now, "inviting the room".into());
+        Ok(out)
+    }
+
+    /// An invitation from `key`: shown, ours to answer; one we can't take
+    /// (busy, the event not open in our career, other gameplay mods for a
+    /// race) answered no at once, only shown.
+    #[allow(clippy::too_many_arguments)]
+    fn invited(&mut self, key: PeerKey, id: u32, event: u8, circuit: bool, location: u8, ms: u32, now: f64) -> Vec<Out> {
+        if !round_event(event) {
+            return Vec::new();
+        }
+        let name = self.peers.get(&key).map_or("?", Peer::name).to_string();
+        let sim = self.peers.get(&key).and_then(|p| p.hello.as_ref()).map(|h| h.sim);
+        let busy = self.offer.is_some() || self.joining.is_some() || self.invite.as_ref().is_some_and(|i| i.from != key && i.open(now)) || self.round.as_ref().is_some_and(|r| !self.round_over_at(r, now)) || !self.free;
+        let cannot = if busy {
+            Some("busy".to_string())
+        } else if circuit && !self.has_open(event) {
+            Some("not open in your career".to_string())
+        } else if race_event(event) && sim != Some(self.me.hello.sim) {
+            Some("other gameplay mods".to_string())
+        } else {
+            None
+        };
+        let until = now + f64::from(ms).min(crate::invite::INVITE_FOR);
+        let mut out = Vec::new();
+        if cannot.is_some() {
+            out.push(Out::to(key, Message::InviteAnswer { id, yes: false }));
+            // Busy answering another, ours stays up.
+            if self.invite.as_ref().is_some_and(|i| i.open(now)) || self.offer.is_some() {
+                return out;
+            }
+        }
+        self.invite = Some(Invite { id, from: key, name, event, circuit, location, until: if cannot.is_some() { now + SHOWN_FOR } else { until }, cannot, answer: None });
+        out
+    }
+
+    /// Our answer to the invitation shown (Cross yes, Circle no).
+    pub fn answer_invite(&mut self, yes: bool, now: f64) -> Vec<Out> {
+        let Some(i) = self.invite.as_mut().filter(|i| i.open(now)) else { return Vec::new() };
+        i.answer = Some(yes);
+        let (id, from) = (i.id, i.from);
+        if yes {
+            self.joining = Some((from, now));
+        }
+        vec![Out::to(from, Message::InviteAnswer { id, yes })]
+    }
+
+    /// Our invitation decided ([`Offer::decided`]): every answer in, or
+    /// the countdown over.
+    pub fn offer_decided(&self, now: f64) -> bool {
+        self.offer.as_ref().is_some_and(|o| o.decided(now))
+    }
+
+    /// Our invitation closed (decided, or called off: our event left):
+    /// those `seated` (the round that follows, its start sent before) told
+    /// they ride it, the others that they don't.
+    pub fn close_offer(&mut self, seated: &[PeerKey]) -> Vec<Out> {
+        let Some(o) = self.offer.take() else { return Vec::new() };
+        o.answers.keys().map(|&k| Out::to(k, Message::InviteOver { id: o.id, go: seated.contains(&k) })).collect()
+    }
+
+    /// Our invitation's round, a World Circuit race's first heat (or a
+    /// Quick Play race): its start (`spec`, its seats ours and those who
+    /// said yes) to them alone, run by us ([`Lobby::runs_round`]).
+    pub fn start_invited_race(&mut self, event: u8, now: f64, mut spec: RaceSpec) -> Result<Vec<Out>, String> {
+        if !race_event(event) {
+            return Err("not a race".into());
+        }
+        spec.seats.retain(|&k| Some(k) == self.key || self.peers.get(&k).is_some_and(Peer::accepted));
+        if spec.seats.len() < 2 || spec.seats.len() > MAX_RACERS {
+            return Err(format!("a race together takes 2 to {MAX_RACERS} players ({} seated)", spec.seats.len()));
+        }
+        let members = spec.seats.iter().copied().filter(|&k| Some(k) != self.key).collect();
+        Ok(self.race_round(event, now, spec, members))
+    }
+
+    /// Our invitation's round, a score event: each player's own run (ours
+    /// and those who said yes, `seats`), started together.
+    pub fn start_invited_score(&mut self, event: u8, circuit: bool, now: f64, seats: Vec<PeerKey>) -> Result<Vec<Out>, String> {
+        if !score_event(event) {
+            return Err("not a score event".into());
+        }
+        let seats: Vec<PeerKey> = seats.into_iter().filter(|&k| Some(k) == self.key || self.peers.get(&k).is_some_and(Peer::accepted)).collect();
+        let members: Vec<PeerKey> = seats.iter().copied().filter(|&k| Some(k) != self.key).collect();
+        if members.is_empty() {
+            return Err("nobody joined".into());
+        }
+        let number = self.rounds + 1;
+        let at = now + START_DELAY;
+        let by = self.key;
+        self.begin_round_seated(event, number, at, now, None, circuit, false, by, members.clone(), Some(seats.clone()));
+        let msg = Message::Start { event, round: number, at: at.max(0.0) as u64, circuit, seats };
+        Ok(members.iter().map(|&k| Out::to(k, msg.clone())).collect())
+    }
+
+    /// The invitations' clock: one to us not answered by its end answered
+    /// no; one shown past its end, or taken and not started, let go.
+    fn invitations_tick(&mut self, now: f64) -> Vec<Out> {
+        let mut out = Vec::new();
+        if let Some(i) = self.invite.as_mut()
+            && now >= i.until
+        {
+            if i.cannot.is_none() && i.answer.is_none() {
+                i.answer = Some(false);
+                out.push(Out::to(i.from, Message::InviteAnswer { id: i.id, yes: false }));
+                let name = i.name.clone();
+                self.notice(now, format!("{name}'s invitation: no answer, declined"));
+            }
+            // Its word (`InviteOver`) is waited for a while once answered yes.
+            let i = self.invite.as_ref().map_or(0.0, |i| i.until);
+            if self.joining.is_none() || now >= i + ANSWER_GRACE + 4_000.0 {
+                self.invite = None;
+            }
+        }
+        if self.joining.is_some_and(|(_, at)| now - at >= crate::invite::INVITE_FOR + ANSWER_GRACE + 5_000.0) {
+            self.joining = None;
+        }
+        out
     }
 
     /// Our run's score, sent to all.
@@ -1801,5 +2089,145 @@ mod tests {
         let mut late = room.at(11).clone();
         late.round.as_mut().unwrap().scores.clear();
         assert!(late.round_over(room.now + WATCH_SETTLE));
+    }
+
+    /// Two players riding free, each career with Snow Jam open (bit 0) or
+    /// not; Bob (not the host) is the one who enters an event.
+    fn free_pair(a_open: u32) -> Pair {
+        let mut p = Pair::new();
+        p.tick(3_000.0);
+        (p.a.free, p.b.free) = (true, true);
+        let (oa, ob) = (p.a.set_open(a_open, p.now), p.b.set_open(1, p.now + p.skew));
+        p.deliver(oa, ob);
+        p
+    }
+
+    fn spec(seats: Vec<PeerKey>) -> RaceSpec {
+        let heat = Some(crate::msg::HeatSpec { heat: 1, ai: vec![(1, 0); 4], difficulty: None, ..Default::default() });
+        RaceSpec { seed: [1; 6], seats, input_delay: 2, max_rollback: 8, circuit: heat, looks: Vec::new() }
+    }
+
+    #[test]
+    fn an_invitation_taken_is_a_round_its_starter_runs() {
+        let mut p = free_pair(1);
+        let out = p.b.invite(0, true, 14, p.now + p.skew).unwrap();
+        p.deliver(Vec::new(), out);
+        let i = p.a.invite.clone().expect("Ann is invited");
+        assert_eq!((i.from, i.event, i.location, i.cannot.clone()), (B, 0, 14, None));
+        assert!(i.open(p.now) && (i.left_s(p.now) - 20.0).abs() < 1.0);
+        assert!(!p.b.offer_decided(p.now + p.skew));
+        let out = p.a.answer_invite(true, p.now);
+        assert!(p.a.answer_invite(false, p.now).is_empty(), "answered once");
+        p.deliver(out, Vec::new());
+        assert!(p.b.offer_decided(p.now + p.skew), "every answer in");
+        let yes = p.b.offer.as_ref().unwrap().accepted(5);
+        assert_eq!(yes, vec![A]);
+        // Bob starts the race for those who said yes, and runs it, though
+        // Ann hosts the room.
+        let out = p.b.start_invited_race(0, p.now + p.skew, spec(vec![B, A])).unwrap();
+        assert!(out.iter().all(|o| o.to == To::Peer(A)));
+        let over = p.b.close_offer(&yes);
+        p.deliver(Vec::new(), out.into_iter().chain(over).collect());
+        let (ra, rb) = (p.a.round.clone().unwrap(), p.b.round.clone().unwrap());
+        assert!(ra.joined && rb.joined);
+        assert_eq!((ra.by, rb.by, ra.members.clone(), rb.members.clone()), (Some(B), Some(B), vec![B], vec![A]));
+        // The start on each clock: the same moment (Bob's clock 3 s ahead).
+        assert!((ra.at + p.skew - rb.at).abs() < 50.0, "{} {}", ra.at, rb.at);
+        assert!(p.a.invite.is_none() && p.a.joining.is_none() && p.b.offer.is_none());
+        assert!(p.b.runs_round() && !p.a.runs_round() && p.a.hosting());
+        // The next heat is Bob's to start, sent to Ann alone.
+        let order = vec![1, 0, 2, 3, 4, 5];
+        let out = p.a.submit_heat(-4100, false, Some(1), order.clone(), p.now);
+        p.deliver(out, Vec::new());
+        let out = p.b.submit_heat(-4000, false, Some(0), order, p.now + p.skew);
+        p.deliver(Vec::new(), out);
+        assert!(p.a.start_heat(0, p.now, spec(vec![B, A])).is_err(), "the host doesn't run Bob's round");
+        let mut next = spec(vec![B, A]);
+        next.circuit.as_mut().unwrap().heat = 2;
+        let out = p.b.start_heat(0, p.now + p.skew, next).unwrap();
+        assert!(out.iter().all(|o| o.to == To::Peer(A)));
+        p.deliver(Vec::new(), out);
+        assert_eq!(p.a.round.as_ref().unwrap().race.as_ref().unwrap().circuit.as_ref().unwrap().heat, 2);
+    }
+
+    #[test]
+    fn an_invitation_declined_or_unanswered_leaves_the_event_alone() {
+        let mut p = free_pair(1);
+        let out = p.b.invite(0, true, 14, p.now + p.skew).unwrap();
+        p.deliver(Vec::new(), out);
+        let out = p.a.answer_invite(false, p.now);
+        p.deliver(out, Vec::new());
+        assert!(p.b.offer_decided(p.now + p.skew));
+        assert!(p.b.offer.as_ref().unwrap().accepted(5).is_empty());
+        let out = p.b.close_offer(&[]);
+        p.deliver(Vec::new(), out);
+        assert!(p.a.invite.is_none() && p.a.round.is_none() && p.b.round.is_none());
+        // Unanswered: Ann's own countdown answers no; Bob's ends a little
+        // after (answers on their way).
+        let out = p.b.invite(0, true, 14, p.now + p.skew).unwrap();
+        p.deliver(Vec::new(), out);
+        assert!(p.a.invite.as_ref().unwrap().open(p.now));
+        p.tick(19_000.0);
+        assert!(!p.b.offer_decided(p.now + p.skew) && p.a.invite.is_some());
+        p.tick(1_200.0);
+        assert!(p.a.invite.is_none(), "declined by the countdown");
+        assert!(p.a.notices.iter().any(|n| n.1.contains("no answer, declined")));
+        assert!(p.b.offer_decided(p.now + p.skew), "the answer in");
+        assert!(p.b.offer.as_ref().unwrap().accepted(5).is_empty());
+        // A yes too late isn't taken.
+        let mut o = Offer::new(9, 0, true, 14, [(A, true)], 0.0);
+        assert!(!o.answer(A, 9, true, crate::invite::INVITE_FOR + ANSWER_GRACE + 1.0));
+        assert!(o.decided(crate::invite::INVITE_FOR + ANSWER_GRACE));
+    }
+
+    #[test]
+    fn the_starter_leaving_calls_the_invitation_off() {
+        let mut p = free_pair(1);
+        let out = p.b.invite(0, false, 2, p.now + p.skew).unwrap();
+        p.deliver(Vec::new(), out);
+        let out = p.a.answer_invite(true, p.now);
+        p.deliver(out, Vec::new());
+        assert!(p.a.joining.is_some());
+        p.a.left(B, p.now);
+        assert!(p.a.invite.is_none() && p.a.joining.is_none());
+        assert!(p.a.notices.iter().any(|n| n.1.contains("the invitation is off")));
+        // And an invitee leaving isn't waited for.
+        let mut o = Offer::new(1, 0, true, 14, [(A, true), (B, true)], 0.0);
+        o.answer(A, 1, true, 10.0);
+        assert!(!o.decided(20.0));
+        o.left(B);
+        assert!(o.decided(20.0));
+        assert_eq!(o.accepted(5), vec![A]);
+    }
+
+    #[test]
+    fn an_invitee_who_cant_join_is_told_and_not_waited_for() {
+        // Ann's career hasn't Snow Jam open: the starter counts her out,
+        // and she sees why.
+        let mut p = free_pair(0);
+        let out = p.b.invite(0, true, 14, p.now + p.skew).unwrap();
+        assert!(p.b.offer_decided(p.now + p.skew), "nobody to wait for");
+        p.deliver(Vec::new(), out);
+        let i = p.a.invite.clone().unwrap();
+        assert_eq!(i.cannot.as_deref(), Some("not open in your career"));
+        assert!(!i.open(p.now));
+        assert!(p.a.answer_invite(true, p.now).is_empty());
+        // Busy (in an event of her own): the same.
+        let mut p = free_pair(1);
+        p.a.free = false;
+        let out = p.b.invite(0, true, 14, p.now + p.skew).unwrap();
+        p.deliver(Vec::new(), out);
+        assert_eq!(p.a.invite.as_ref().unwrap().cannot.as_deref(), Some("busy"));
+        assert!(p.b.offer_decided(p.now + p.skew), "her no came at once");
+        // Nobody else here: no invitation, the event ours alone.
+        let mut lone = Lobby::new(hello("Cid", false));
+        lone.key = Some(9);
+        assert!(lone.invite(0, true, 14, 0.0).is_err());
+        // Six players at most in a race: the first to say yes.
+        let mut o = Offer::new(1, 0, true, 14, (10..17).map(|k| (k, true)), 0.0);
+        for k in (10..17u32).rev() {
+            o.answer(PeerKey::from(k), 1, true, f64::from(100 - k));
+        }
+        assert_eq!(o.accepted(5), vec![16, 15, 14, 13, 12]);
     }
 }

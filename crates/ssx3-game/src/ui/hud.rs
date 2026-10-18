@@ -591,7 +591,7 @@ fn feed_rider(you: &ssx3_race::race::Racer) -> ssx3_hud::feed::Rider {
 
 /// The tick's UI buttons: those pressed since the last tick, the
 /// directions held, `SSX3_UI_KEYS`'s for this tick (the tick counted here).
-fn tick_buttons(hud: &mut GameHud, auto: bool) -> ([bool; 4], [bool; 4]) {
+fn tick_buttons(hud: &mut GameHud, auto: bool, zones: bool) -> ([bool; 4], [bool; 4]) {
     hud.ticks += 1;
     // The UI input: the directions repeat while held (the first tick, 24
     // on, then every 12), the buttons on a press.
@@ -616,7 +616,9 @@ fn tick_buttons(hud: &mut GameHud, auto: bool) -> ([bool; 4], [bool; 4]) {
             _ => {}
         }
     }
-    if let Some(mode) = zone {
+    // (Not in a race of the `online` mod, whose flow takes nothing of this
+    // machine's: `zones` false.)
+    if let Some(mode) = zone.filter(|_| zones) {
         hud.flow.zone(mode);
     }
     // The autopilot (a tool, `--auto`) goes on from the screen before the
@@ -682,7 +684,7 @@ pub fn pause(
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
-    let (mut pressed, mut held) = tick_buttons(hud, ride.auto);
+    let (mut pressed, mut held) = tick_buttons(hud, ride.auto, !online_gate.as_ref().is_some_and(|g| g.race));
     // A race of the `online` mod (`crate::mods::online_race`) takes no
     // button of this machine's in its flow: no pause, no skip; the screen
     // before the race's Continue pressed on every machine alike. No gate
@@ -818,7 +820,7 @@ pub fn tick(
         }
     }
     // This tick's buttons, as the pause before the step took them.
-    let (mut pressed, held) = hud.tick_input.take().unwrap_or_else(|| tick_buttons(hud, ride.auto));
+    let (mut pressed, held) = hud.tick_input.take().unwrap_or_else(|| tick_buttons(hud, ride.auto, !online_gate.as_ref().is_some_and(|g| g.race)));
     // The `online` mod's shared start (`crate::mods::online`): the screen
     // before the race's Continue held, then pressed at the moment the
     // host set; no gate with the mod off.

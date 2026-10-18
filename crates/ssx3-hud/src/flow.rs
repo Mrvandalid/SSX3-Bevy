@@ -584,6 +584,23 @@ impl Flow {
         self.events.push(Event::MusicNextEvent(en.event));
     }
 
+    /// The `online` mod's travel to another player's place (`docs/
+    /// online.md`, *Dropping near a player*): the transport map's choice of
+    /// `event` as the pause menu's map makes it (mode 2, [`Self::
+    /// transport_chosen`]), from free ride, the game-state word left alone
+    /// (no pause pushed it): free ride's kind and type, state 14 with
+    /// parameter 1 (the flight there), the music's next event.
+    pub fn transport_to(&mut self, event: u8) {
+        let info = &mut self.overlays.info;
+        if info.kind != 4 {
+            (info.kind, info.event_type) = (4, 12);
+        }
+        self.transport_event = i32::from(event);
+        self.request = Some((14, 1));
+        self.overlays.after = 3;
+        self.events.push(Event::MusicNextEvent(event));
+    }
+
     /// Whether the riders tick: from the countdown on (before it, set-up
     /// places them and the screen before the race holds the game, kind 1).
     pub fn race_runs(&self) -> bool {

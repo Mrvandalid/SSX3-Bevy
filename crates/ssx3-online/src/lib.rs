@@ -23,6 +23,7 @@
 
 pub mod circuit;
 pub mod interp;
+pub mod invite;
 pub mod lobby;
 pub mod msg;
 pub mod netpad;

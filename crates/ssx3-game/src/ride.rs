@@ -2426,7 +2426,7 @@ fn clock(t: f32) -> String {
 
 /// The reset's transition (`state_reset_enter`, `0x12F230`, through
 /// `transition_start`): in over 0.5 s, held 0, out over 0.5 s (s).
-const TRANSITION: (f32, f32, f32) = (0.5, 0.0, 0.5);
+pub(crate) const TRANSITION: (f32, f32, f32) = (0.5, 0.0, 0.5);
 
 /// The screen transition's white quad (`transition_draw`, `0x2E4510`): its
 /// alpha t / in coming in, 1 through the hold, then 1 âˆ’ (t âˆ’ in âˆ’ hold) /

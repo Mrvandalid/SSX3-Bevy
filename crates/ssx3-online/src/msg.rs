@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 10;
+pub const PROTOCOL: u16 = 11;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -209,9 +209,11 @@ pub enum Message {
     /// The host's event pick (an index in the events table), or none;
     /// `circuit`: as World Circuit's.
     Pick { event: Option<u8>, circuit: bool },
-    /// The host starts `event` as round `round`; the runs start at `at`
-    /// (the host's clock, ms); `circuit`: as World Circuit's.
-    Start { event: u8, round: u32, at: u64, circuit: bool },
+    /// The host (or an invitation's starter, `crate::lobby`, *Invitations*)
+    /// starts `event` as round `round`; the runs start at `at` (the
+    /// sender's clock, ms); `circuit`: as World Circuit's; `seats`: the
+    /// players in it (empty: the whole room, the host's own pick).
+    Start { event: u8, round: u32, at: u64, circuit: bool, seats: Vec<u128> },
     /// Clock sync with the host: sent at the sender's `sent`, answered with
     /// the host's clock.
     Ping { sent: u64 },
@@ -237,6 +239,17 @@ pub enum Message {
     /// back ([`Message::Handover`]; `docs/online.md`, *Taking a rider
     /// back*).
     Retake { round: u32, event: u8, slot: u8, spec: RaceSpec, seats: Vec<SeatInfo> },
+    /// A player entering `event` from its free ride (`docs/online.md`,
+    /// *Events from the free ride*) invites the others: invitation `id`,
+    /// World Circuit's or not (`circuit`), where it is (`location`), the
+    /// answers taken for `ms` from now.
+    Invite { id: u32, event: u8, circuit: bool, location: u8, ms: u32 },
+    /// An invitee's answer to invitation `id`.
+    InviteAnswer { id: u32, yes: bool },
+    /// The starter closes invitation `id`: `go`, the receiver rides the
+    /// round that follows (its start sent just before); else it doesn't
+    /// (it declined, wasn't taken, or nobody joined).
+    InviteOver { id: u32, go: bool },
     /// A player told to take its rider back, its race loaded: the race's
     /// state, please (`state`; else the pads from tick 0, to follow the
     /// race from its first tick), for its slot `slot`. Asked again if a
@@ -374,6 +387,24 @@ fn read_seat_info(r: &mut Reader<'_>) -> Result<SeatInfo, WireError> {
     Ok(SeatInfo { name: r.str()?, rider: r.str()?, worn: read_worn(r)? })
 }
 
+/// Peer ids, six at most.
+fn keys(w: &mut Writer, keys: &[u128]) {
+    let n = keys.len().min(MAX_RACERS);
+    w.u8(n as u8);
+    for &k in &keys[..n] {
+        w.u64(k as u64);
+        w.u64((k >> 64) as u64);
+    }
+}
+
+fn read_keys(r: &mut Reader<'_>) -> Result<Vec<u128>, WireError> {
+    let n = usize::from(r.u8()?);
+    if n > MAX_RACERS {
+        return Err(WireError::Bad("seat count"));
+    }
+    (0..n).map(|_| Ok(u128::from(r.u64()?) | u128::from(r.u64()?) << 64)).collect()
+}
+
 fn read_race_spec(r: &mut Reader<'_>) -> Result<RaceSpec, DecodeError> {
     let mut seed = [0; 6];
     for x in &mut seed {
@@ -478,12 +509,13 @@ impl Message {
                 w.u8(event.map_or(0xFF, |e| e));
                 w.bool(*circuit);
             }
-            Message::Start { event, round, at, circuit } => {
+            Message::Start { event, round, at, circuit, seats } => {
                 w.u8(4);
                 w.u8(*event);
                 w.u32(*round);
                 w.u64(*at);
                 w.bool(*circuit);
+                keys(&mut w, seats);
             }
             Message::Ping { sent } => {
                 w.u8(5);
@@ -622,6 +654,24 @@ impl Message {
                 w.bool(*go);
                 seat_slots(&mut w, slots);
             }
+            Message::Invite { id, event, circuit, location, ms } => {
+                w.u8(20);
+                w.u32(*id);
+                w.u8(*event);
+                w.bool(*circuit);
+                w.u8(*location);
+                w.u32(*ms);
+            }
+            Message::InviteAnswer { id, yes } => {
+                w.u8(21);
+                w.u32(*id);
+                w.bool(*yes);
+            }
+            Message::InviteOver { id, go } => {
+                w.u8(22);
+                w.u32(*id);
+                w.bool(*go);
+            }
             Message::Handover { round, at, generation, slots } => {
                 w.u8(15);
                 w.u32(*round);
@@ -652,7 +702,7 @@ impl Message {
             }
             2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()? },
             3 => Message::Pick { event: Some(r.u8()?).filter(|&e| e != 0xFF), circuit: r.bool()? },
-            4 => Message::Start { event: r.u8()?, round: r.u32()?, at: r.u64()?, circuit: r.bool()? },
+            4 => Message::Start { event: r.u8()?, round: r.u32()?, at: r.u64()?, circuit: r.bool()?, seats: read_keys(&mut r)? },
             5 => Message::Ping { sent: r.u64()? },
             6 => Message::Pong { sent: r.u64()?, host: r.u64()? },
             7 => {
@@ -709,6 +759,9 @@ impl Message {
                 let (round, generation, go) = (r.u32()?, r.u8()?, r.bool()?);
                 Message::HandoverGo { round, generation, go, slots: read_seat_slots(&mut r)? }
             }
+            20 => Message::Invite { id: r.u32()?, event: r.u8()?, circuit: r.bool()?, location: r.u8()?, ms: r.u32()? },
+            21 => Message::InviteAnswer { id: r.u32()?, yes: r.bool()? },
+            22 => Message::InviteOver { id: r.u32()?, go: r.bool()? },
             _ => return Err(WireError::Bad("message kind").into()),
         };
         if r.rest() != 0 {
@@ -805,7 +858,11 @@ mod tests {
             Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1 },
             Message::Pick { event: Some(8), circuit: true },
             Message::Pick { event: None, circuit: false },
-            Message::Start { event: 5, round: 1, at: 1_000_000, circuit: true },
+            Message::Start { event: 5, round: 1, at: 1_000_000, circuit: true, seats: Vec::new() },
+            Message::Start { event: 8, round: 2, at: 5, circuit: true, seats: vec![3, u128::MAX - 7] },
+            Message::Invite { id: 7, event: 0, circuit: true, location: 14, ms: 20_000 },
+            Message::InviteAnswer { id: 7, yes: true },
+            Message::InviteOver { id: 7, go: false },
             Message::Ping { sent: 77 },
             Message::Pong { sent: 77, host: 99 },
             Message::Score { round: 3, event: 11, score: -20, dnf: true, place: 0xFF, order: Vec::new() },

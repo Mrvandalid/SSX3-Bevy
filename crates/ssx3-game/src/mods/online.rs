@@ -81,7 +81,10 @@ impl Plugin for OnlinePlugin {
             .init_resource::<super::online_view::NetHidden>()
             .add_systems(Update, control.before(net))
             .add_plugins(super::online_race::OnlineRacePlugin)
-            .add_systems(Update, (net, open_events, keys, flow, panel).chain().run_if(resource_exists::<Online>))
+            .add_systems(
+                Update,
+                (net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
+            )
             .add_systems(
                 Update,
                 (look, capture, ghosts, super::online_view::race_tags, super::online_view::place_tags, super::online_view::net_panel, shots)
@@ -293,6 +296,29 @@ pub struct Online {
     /// The lobby's actions the Online tab asked for ([`control`]), done
     /// with the keys' ([`keys`]).
     asked: Vec<String>,
+    /// The free ride together (`super::online_invite`): the world's
+    /// location names (for where each player is), our last spot riding
+    /// free and the one to go back to after a round, a drop under way, one
+    /// asked (near that player), the player the Online tab's drop row
+    /// picks, an answer to an invitation asked (the tab, the script), the
+    /// drops done and when the last was (back from a round or not).
+    pub(crate) places: Vec<String>,
+    pub(crate) last_free: Option<super::online_invite::Spot>,
+    /// Our spots riding free over the last seconds (when, where), and the
+    /// one a few seconds before we entered an event (the starter goes back
+    /// there, not into the start's volume again).
+    pub(crate) free_trail: std::collections::VecDeque<(f64, super::online_invite::Spot)>,
+    pub(crate) entry_spot: Option<super::online_invite::Spot>,
+    pub(crate) return_to: Option<super::online_invite::Spot>,
+    pub(crate) dropping: Option<super::online_invite::Dropping>,
+    pub(crate) drop_ask: Option<PeerKey>,
+    drop_pick: usize,
+    pub(crate) answer: Option<bool>,
+    pub(crate) dropped: u32,
+    pub(crate) dropped_at: Option<(f64, bool)>,
+    /// Riding free now (as `super::online_invite` last saw): a tool's drop
+    /// waits for it.
+    pub(crate) free_now: bool,
 }
 
 /// Our own results screen after a heat before the final, raced together:
@@ -349,7 +375,23 @@ impl Online {
         self.epoch.elapsed().as_secs_f64() * 1000.0
     }
 
-    fn send(&mut self, outs: Vec<Out>) {
+    /// Riding a round's event (not watching one from the free ride).
+    pub(crate) fn riding_round(&self) -> bool {
+        self.in_round.is_some() && self.lobby.round.as_ref().is_some_and(|r| r.joined)
+    }
+
+    /// The other players by peer id, for the drop row: name and where.
+    fn drop_targets(&self) -> Vec<(PeerKey, String)> {
+        self.lobby
+            .accepted()
+            .map(|(k, p)| {
+                let at = if p.activity == Activity::FreeRide { super::online_invite::place_name(&self.places, p.location) } else { activity(p.activity) };
+                (k, format!("{} - {at}", p.name()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn send(&mut self, outs: Vec<Out>) {
         let Ok(mut socket) = self.socket.lock() else { return };
         for o in outs {
             let channel = if o.reliable { RELIABLE } else { UNRELIABLE };
@@ -457,6 +499,25 @@ fn open_events(mut online: ResMut<Online>, career: Res<crate::save::Career>) {
 fn start_circuit(online: &mut Online, career: &crate::save::Career, now: f64) -> Result<Vec<Out>, String> {
     let seats = online.lobby.race_entrants(now)?;
     let event = online.lobby.pick.unwrap_or(0);
+    let (spec, room) = circuit_spec(online, career, event, seats);
+    let out = online.lobby.start_heat(event, now, spec)?;
+    online.room = Some(room);
+    Ok(out)
+}
+
+/// An invitation's World Circuit race (`super::online_invite`): its first
+/// heat as [`start_circuit`]'s, its seats ours and those who said yes,
+/// sent to them alone; we run it.
+pub(super) fn start_invited_circuit(online: &mut Online, career: &crate::save::Career, event: u8, seats: Vec<PeerKey>, now: f64) -> Result<Vec<Out>, String> {
+    let (spec, room) = circuit_spec(online, career, event, seats);
+    let out = online.lobby.start_invited_race(event, now, spec)?;
+    online.room = Some(room);
+    Ok(out)
+}
+
+/// A World Circuit race's first heat for `seats` (the first player's rider
+/// seating it): its set-up and the room's handler.
+fn circuit_spec(online: &Online, career: &crate::save::Career, event: u8, seats: Vec<PeerKey>) -> (ssx3_online::msg::RaceSpec, ssx3_online::circuit::RoomEvent) {
     let first = if Some(seats[0]) == online.lobby.key { online.lobby.me.hello.rider.clone() } else { online.lobby.peers.get(&seats[0]).and_then(|p| p.hello.as_ref()).map_or_else(|| "zoe".into(), |h| h.rider.clone()) };
     let mut rng = ssx3_rider::rand::Rand::seeded(rand::random_seed());
     let host = ssx3_rider::board::character(crate::rider::base_of(&online.lobby.me.hello.rider)).unwrap_or(4);
@@ -464,9 +525,7 @@ fn start_circuit(online: &mut Online, career: &crate::save::Career, now: f64) ->
     let room = ssx3_online::circuit::RoomEvent::new(event, seats.clone(), circuit_seat(&first, event), &mut rng, difficulty);
     let seed = ssx3_rider::rand::Rand::seeded(rand::random_seed()).x;
     let spec = ssx3_online::msg::RaceSpec { seed, seats, input_delay: online.config.input_delay, max_rollback: online.config.rollback, circuit: Some(room.spec()), looks: Vec::new() };
-    let out = online.lobby.start_heat(event, now, spec)?;
-    online.room = Some(room);
-    Ok(out)
+    (spec, room)
 }
 
 /// The host's next heat of the World Circuit race under way, once its
@@ -581,6 +640,18 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
         podium_since: None,
         mail_seen: (ssx3_hud::mail::added(), None),
         asked: Vec::new(),
+        places: Vec::new(),
+        last_free: None,
+        free_trail: Default::default(),
+        entry_spot: None,
+        return_to: None,
+        dropping: None,
+        drop_ask: None,
+        drop_pick: 0,
+        answer: None,
+        dropped: 0,
+        dropped_at: None,
+        free_now: false,
     });
     Ok(())
 }
@@ -739,6 +810,13 @@ fn control(
                     format!("{}={}", if o.lobby.circuit { "wc" } else { "pick" }, ssx3_hud::eventselect::EVENTS[usize::from(e)].1)
                 }
                 Ask::Circuit => "circuit".into(),
+                Ask::DropPick(step) => {
+                    let n = o.lobby.accepted().count().max(1) as i32;
+                    o.drop_pick = (o.drop_pick as i32 + step).rem_euclid(n) as usize;
+                    continue;
+                }
+                Ask::Drop => "drop".into(),
+                Ask::Answer(yes) => if yes { "accept" } else { "decline" }.into(),
                 _ => "start".into(),
             };
             o.asked.push(action);
@@ -772,6 +850,10 @@ fn control(
             s.pick = l.pick.map(event_name);
             s.players = l.accepted().map(|(_, p)| format!("{} ({})", p.name(), p.rtt.map_or("-".to_string(), |r| format!("{r:.0} ms")))).collect();
             s.said = o.said.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+            let targets = o.drop_targets();
+            s.drop_pick = o.drop_pick.min(targets.len().saturating_sub(1));
+            s.drop_targets = targets.into_iter().map(|(_, n)| n).collect();
+            s.invite = l.invite.as_ref().filter(|i| i.open(now)).map(|i| format!("{} is starting {}", i.name, event_name(i.event)));
         }
         None => {
             // Just started (the resource comes with the frame's commands): connecting.
@@ -1067,9 +1149,10 @@ fn net(mut online: ResMut<Online>, mut together: Option<ResMut<super::online_rac
         }
     }
     race_links(online, together.as_deref_mut(), &mut outs);
-    // The host gone and the room ours now: a World Circuit event under way
-    // taken over from its heat's start (the next heat ours to start).
-    let hosting = online.lobby.hosting();
+    // The host gone and the room ours now (or an invitation's starter gone
+    // and its round ours: `Lobby::runs_round`): a World Circuit event under
+    // way taken over from its heat's start (the next heat ours to start).
+    let hosting = online.lobby.runs_round();
     if hosting && !online.was_hosting && online.room.is_none() && online.lobby.key.is_some()
         && let Some(r) = online.lobby.round.as_ref()
         && let Some(room) = r.race.as_ref().and_then(|spec| ssx3_online::circuit::RoomEvent::of(r.event, spec))
@@ -1376,6 +1459,12 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res
     if keys.just_pressed(KeyCode::Slash) {
         asked.push("start".into());
     }
+    // 9: drop near the next player (outside a replay playing).
+    if keys.just_pressed(KeyCode::Digit9) && !replay_digits(replay.as_deref()) {
+        let n = online.lobby.accepted().count().max(1);
+        online.drop_pick = (online.drop_pick + 1) % n;
+        asked.push("drop".into());
+    }
     // The script's due actions; a start that can't go yet stays, tried
     // again a second on.
     while online.script.first().is_some_and(|(t, _)| *t * 1000.0 <= now) {
@@ -1385,10 +1474,49 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res
             online.script.insert(0, (t + 1.0, a));
             break;
         }
+        // An answer waits for its invitation; a drop for its player's news.
+        let waits = match a.as_str() {
+            // (`accept=<s>`: that long after it shows.)
+            x if x.starts_with("accept") || x.starts_with("decline") => {
+                let after = x.split_once('=').and_then(|(_, s)| s.parse::<f64>().ok()).unwrap_or(0.0) * 1000.0;
+                !online.lobby.invite.as_ref().is_some_and(|i| i.open(now) && ssx3_online::invite::INVITE_FOR - (i.until - now) >= after)
+            }
+            d if d.starts_with("drop=") => !online.free_now || online.dropping.is_some() || !online.lobby.accepted().any(|(_, p)| p.name().eq_ignore_ascii_case(&d[5..]) && p.timeline.newest().is_some_and(|s| s.shown) && p.activity == Activity::FreeRide),
+            _ => false,
+        };
+        if waits && now < (t + 120.0) * 1000.0 {
+            online.script.insert(0, (t + 0.5, a));
+            online.script.sort_by(|x, y| x.0.total_cmp(&y.0));
+            break;
+        }
         asked.push(a);
     }
     for a in asked {
         let result: Result<Vec<Out>, String> = match a.as_str() {
+            x if x.starts_with("accept") || x.starts_with("decline") => {
+                online.answer = Some(x.starts_with("accept"));
+                Ok(Vec::new())
+            }
+            "drop" => {
+                let targets = online.drop_targets();
+                match targets.get(online.drop_pick.min(targets.len().saturating_sub(1))) {
+                    Some(&(k, _)) => {
+                        online.drop_ask = Some(k);
+                        Ok(Vec::new())
+                    }
+                    None => Err("nobody to drop near".into()),
+                }
+            }
+            d if d.starts_with("drop=") => {
+                let key = online.lobby.accepted().find(|(_, p)| p.name().eq_ignore_ascii_case(&d[5..])).map(|(k, _)| k);
+                match key {
+                    Some(k) => {
+                        online.drop_ask = Some(k);
+                        Ok(Vec::new())
+                    }
+                    None => Err(format!("no player {}", &d[5..])),
+                }
+            }
             "ready" => Ok(online.lobby.set_ready(true, now)),
             "unready" => Ok(online.lobby.set_ready(false, now)),
             "circuit" => {
@@ -1466,7 +1594,7 @@ mod rand {
 }
 
 /// An event's name and kind, as the panel shows it.
-fn event_name(event: u8) -> String {
+pub(crate) fn event_name(event: u8) -> String {
     let (name, code, _) = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).copied().unwrap_or(("?", "?", 0));
     let kind = match code.get(1..3) {
         Some("SS") => "slope style",
@@ -1613,6 +1741,12 @@ fn flow(
             online.send(outs);
             return;
         }
+        // From the free ride: back there after the round
+        // (`super::online_invite`, a drop back), not from a heat's next.
+        if online.return_to.is_none() && online.in_round.is_none() {
+            online.return_to = online.entry_spot.take().or(online.last_free);
+        }
+        online.dropping = None;
         info!("online: round {} - {}{} starts in {:.1} s; loading it", r.number, event_name(r.event), if r.circuit { " (World Circuit)" } else { "" }, (r.at - now) / 1000.0);
         match &r.race {
             // A race together: every machine sets up the same race.
@@ -1838,7 +1972,7 @@ fn flow(
                 }
                 // The host's World Circuit race going on keeps its round
                 // for the next heat (below).
-                if !(online.lobby.hosting() && online.room.is_some()) {
+                if !(online.lobby.runs_round() && online.room.is_some()) {
                     online.lobby.end_round();
                 }
                 (online.in_round, online.results_at) = (None, None);
@@ -1863,7 +1997,7 @@ fn flow(
         online.own_heat = Some(own);
         if racing && leaving.is_none() && ((pressed && !own.through) || late) {
             info!("online: {}", if own.through { "no next heat came" } else { "out of the event: to the free ride, watching" });
-            if round_on && !(online.lobby.hosting() && online.room.is_some()) {
+            if round_on && !(online.lobby.runs_round() && online.room.is_some()) {
                 online.lobby.end_round();
             }
             if online.in_round.is_some_and(|(n, _)| n == own.round) {
@@ -1876,7 +2010,7 @@ fn flow(
     // The host's room: the next heat once its results are complete and
     // every player through has pressed Continue (or the wait is over); the
     // event over after the final, or with no player through.
-    if online.lobby.hosting()
+    if online.lobby.runs_round()
         && let Some(r) = online.lobby.round.clone()
         && let Some(heat) = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat)
         && online.room.as_ref().is_some_and(|x| x.heat == heat)
@@ -2180,7 +2314,7 @@ struct ResultsPanel;
 
 /// A panel's ground and edge, as the settings overlay's
 /// (`crate::ui::overlay::style`).
-fn panel_node(node: Node) -> (Node, BackgroundColor, BorderColor, GlobalZIndex) {
+pub(crate) fn panel_node(node: Node) -> (Node, BackgroundColor, BorderColor, GlobalZIndex) {
     (
         Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.4), padding: UiRect::axes(vmin(1.2), vmin(0.8)), border: UiRect::all(px(1.0)), border_radius: BorderRadius::all(vmin(0.8)), ..node },
         BackgroundColor(Color::srgba(0.03, 0.05, 0.09, 0.85)),
@@ -2247,7 +2381,7 @@ fn panel(
             continue;
         }
         let hosts = if l.host() == Some(Host::Peer(*k)) { " (host)" } else { "" };
-        let place = if p.location == l.location { "here" } else { "on another course" };
+        let place = if p.location == l.location { "here".to_string() } else { super::online_invite::place_name(&online.places, p.location) };
         s += &format!("{}{hosts} - {} - {} - {place}
 ", p.name(), ready(p.ready), activity(p.activity));
     }
@@ -2266,7 +2400,8 @@ fn panel(
         None => s += "Event: none picked
 ",
     }
-    keys += if l.hosting() { "5 ready, 6 next event, 8 World Circuit, / start, 7 online panel" } else { "5 ready, 7 online panel" };
+    keys += "Ride into an event's start to invite the others; 9 drops near the next player, 7 online panel";
+    keys += if l.hosting() { "\nLobby (debug): 5 ready, 6 next event, 8 World Circuit, / start for everyone" } else { "\nLobby (debug): 5 ready" };
     if let Some(r) = &l.round
         && now < r.at
     {
@@ -2431,14 +2566,14 @@ fn panel(
 /// (FiraMono), with a little to spare. Everything in `vmin`, the count is
 /// the same at any window size. Collapsed, the panel is 100 `vmin` wide:
 /// the window's width less the mods' label at the top right, even at 4:3.
-fn columns(width: f32, size: f32) -> usize {
+pub(crate) fn columns(width: f32, size: f32) -> usize {
     ((width - 2.4) / (size * 0.62)).floor().max(16.0) as usize
 }
 
 /// `text`'s lines wrapped at `cols` characters, between words where it can
 /// (a word longer than a line cut), the lines after the first of each
 /// indented by two.
-fn wrap(text: &str, cols: usize) -> String {
+pub(crate) fn wrap(text: &str, cols: usize) -> String {
     let mut out = Vec::new();
     for line in text.lines() {
         let mut cur = String::new();
@@ -2562,9 +2697,32 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
             take(name, &mut online);
         }
     }
+    // The free ride together: an invitation's prompt up (ours or to us),
+    // a drop done (2.5 s on), and back where we were after a round (then
+    // the app quits).
+    if online.lobby.invite.as_ref().is_some_and(|i| i.open(now) && i.left_s(now) < 18.0) {
+        take("invite", &mut online);
+    }
+    if online.lobby.offer.as_ref().is_some_and(|o| now - o.at > 1_500.0) {
+        take("inviting", &mut online);
+    }
+    if let Some((t, back)) = online.dropped_at
+        && now - t > 2_500.0
+    {
+        if back {
+            take("free-again", &mut online);
+            if online.exit_at.is_none() && online.lobby.round.is_none() {
+                online.exit_at = Some(now + 3_000.0);
+            }
+        } else {
+            let n = format!("dropped{}", online.dropped);
+            take(&n, &mut online);
+        }
+    }
     // Back in the free ride after a World Circuit final's screens: then the
     // app quits.
-    if !gate.own && online.exit_at.is_none() && online.taken.iter().any(|t| t.ends_with("medal")) && online.lobby.round.is_none() {
+    let going_back = online.return_to.is_some() || online.dropping.is_some();
+    if !gate.own && online.exit_at.is_none() && online.taken.iter().any(|t| t.ends_with("medal")) && online.lobby.round.is_none() && !going_back {
         take("back", &mut online);
         online.exit_at = Some(now + 5_000.0);
     }
@@ -2577,7 +2735,7 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
         if now - t > 10_000.0 {
             take("watch", &mut online);
         }
-        if online.exit_at.is_none() && online.room.is_none() && online.idle_since.is_some_and(|i| now - i > 30_000.0) {
+        if online.exit_at.is_none() && online.room.is_none() && online.idle_since.is_some_and(|i| now - i > 30_000.0) && !going_back {
             take("back", &mut online);
             online.exit_at = Some(now + 5_000.0);
         }
@@ -2661,7 +2819,9 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
             // (Back during a heat we watched: our seat may come back in
             // the next.)
             let back = online.lobby.round.as_ref().is_some_and(|r| r.late && r.circuit);
-            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some() || back) || gate.own || online.left_event.is_some();
+            // (An invitation's round: the drop back to our free ride next.)
+            let invited = online.lobby.round.as_ref().is_some_and(|r| !r.members.is_empty());
+            let more = heat.is_some() && (online.wc.as_ref().is_some_and(|w| w.mine.through()) || online.room.is_some() || back) || gate.own || online.left_event.is_some() || invited;
             if !more {
                 online.exit_at = Some(now + 3_000.0);
             }
