@@ -2379,6 +2379,9 @@ const FINISH_STOPPED: f32 = 277.77777;
 type Sprites<'w, 's> = Query<'w, 's, (&'static mut Sprite, &'static mut Transform, &'static mut Visibility), (With<HudSprite>, Without<Mesh2d>)>;
 type Shapes<'w, 's> = Query<'w, 's, (&'static mut MeshMaterial2d<ColorMaterial>, &'static mut Transform, &'static mut Visibility), (With<HudSprite>, With<Mesh2d>)>;
 
+/// The Select layer's strip's foot in the 640 x 480 space.
+const STRIP_BOTTOM: f32 = 420.0;
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
@@ -2391,7 +2394,7 @@ fn draw(
     mut materials: ResMut<Assets<ColorMaterial>>,
     career: Res<crate::save::Career>,
     screen: Res<crate::render::screen::Screen>,
-    checkpoints: Option<Res<crate::mods::checkpoint::Checkpoints>>,
+    (checkpoints, select): (Option<Res<crate::mods::checkpoint::Checkpoints>>, Res<crate::ui::select_layer::SelectLayer>),
     online: Option<ResMut<crate::mods::online_hud::OnlineHud>>,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
@@ -2454,6 +2457,11 @@ fn draw(
             let mut sounds = Vec::new();
             crate::mods::online_hud::draw(&mut o, &hud.assets, &ctx, hide, &shift, &mut sounds, &mut items);
             hud.flow.overlays.sounds.extend(sounds);
+        }
+        // The mods' Select layer's strip while it's latched (none with
+        // every mod off): the actions that apply, over the bottom middle.
+        if let Some(rows) = select.strip() {
+            items.extend(ssx3_hud::online_ui::tips(&hud.assets, &select.heading(), &rows, 320.0, STRIP_BOTTOM, ssx3_hud::online_ui::LAYER + 4).into_iter().map(Item::Quad));
         }
     }
     let mut quads = Vec::new();

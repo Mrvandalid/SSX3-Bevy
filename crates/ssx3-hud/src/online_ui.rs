@@ -324,6 +324,39 @@ pub fn toast(a: &Assets, t: &Toast, x: f32, top: f32, layer: i32) -> (Vec<Quad>,
     (out, [[yes_at[0], gy, yes_at[0] + yw, gy + gh], [no_at[0], gy, no_at[0] + nw, gy + gh]])
 }
 
+/// The tips' buttons' scale (as the toast's answers).
+const TIPS_GLYPHS: f32 = 0.9;
+
+/// The mods' Select layer's strip (`ssx3-game`'s `ui::select_layer`): in
+/// the song box's look, `heading` (the pad's Select) in `hudfont`, then a
+/// row per action: its button as a glyph text (`@x`, or a word), its label
+/// after them in `fefont`, the first row's in the menus' orange. Centred on
+/// `x` with its foot at `bottom`.
+pub fn tips(a: &Assets, heading: &str, rows: &[(String, String)], x: f32, bottom: f32, layer: i32) -> Vec<Quad> {
+    let head = Line::heading(heading, BLACK);
+    let (hf, hs) = head.font();
+    let head_size = measure(a, hf, heading, hs);
+    let buttons: Vec<[f32; 2]> = rows.iter().map(|(b, _)| glyph_size(a, b, TIPS_GLYPHS)).collect();
+    let column = buttons.iter().map(|s| s[0]).fold(0.0, f32::max);
+    let gap = 12.0;
+    let labels: Vec<[f32; 2]> = rows.iter().map(|(_, l)| measure(a, FontId::Fe, l, FE_SCALE)).collect();
+    let row_h: Vec<f32> = buttons.iter().zip(&labels).map(|(b, l)| b[1].max(l[1])).collect();
+    let width = labels.iter().map(|l| column + gap + l[0]).fold(head_size[0], f32::max) + 40.0;
+    let height = head_size[1] + row_h.iter().sum::<f32>() + 28.004713;
+    let pos = [x - width * 0.5, bottom - height];
+    let mut out = chyron(a, pos, [width, height], 1.0, layer, x);
+    out.extend(text(a, hf, heading, [pos[0] + INSET[0], pos[1] + INSET[1]], hs, BLACK, layer + 2, x));
+    let mut y = pos[1] + INSET[1] + head_size[1];
+    for (k, (b, l)) in rows.iter().enumerate() {
+        let colour = if k == 0 { ORANGE } else { WHITE };
+        let mid = y + row_h[k] * 0.5;
+        out.extend(glyph_text(a, b, [pos[0] + INSET[0] + column, mid], TIPS_GLYPHS, colour, [1, 0], layer + 2, x));
+        out.extend(text(a, FontId::Fe, l, [pos[0] + INSET[0] + column + gap, mid - labels[k][1] * 0.5], FE_SCALE, colour, layer + 2, x));
+        y += row_h[k];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +388,11 @@ mod tests {
         let y1 = q.iter().map(|q| q.pos[1] + q.size[1]).fold(f32::MIN, f32::max);
         assert!(x1 - x0 < 420.0 && y1 < 180.0, "compact: {x0} {x1} {y1}");
         assert!(yes[0] >= x0 && no[2] <= x1 && yes[2] < no[0] && yes[1] > 60.0, "{yes:?} {no:?}");
+        // The Select layer's strip: over its foot, its rows inside it.
+        let rows = [("@x".to_string(), "Join".to_string()), ("DOWN".to_string(), "Set checkpoint".to_string())];
+        let q = tips(&a, "SELECT", &rows, 320.0, 400.0, LAYER);
+        let y0 = q.iter().map(|q| q.pos[1]).fold(f32::MAX, f32::min);
+        let y1 = q.iter().map(|q| q.pos[1] + q.size[1]).fold(f32::MIN, f32::max);
+        assert!(q.len() > 20 && y1 <= 400.5 && y0 > 280.0, "{y0} {y1}");
     }
 }

@@ -10,6 +10,7 @@ use ssx3_mods::{Kind, Member, Mod, ModSet, Pack};
 use super::Intent;
 use crate::ui::debug::Item;
 use crate::display::{Motion, RenderScale, WindowKind};
+use crate::settings::SelectMode;
 use crate::settings::Settings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -69,6 +70,9 @@ pub enum Row {
     Scale,
     AuthenticRate,
     Motion,
+    /// The mods' Select layer (`Settings::input`): its way and its timeout.
+    SelectLayer,
+    SelectTimeout,
     /// The overlay's own colour (`Settings::overlay`): hue, saturation,
     /// lightness, see-through opacity.
     OverlayHue,
@@ -105,6 +109,8 @@ impl Row {
                 Row::Scale,
                 Row::AuthenticRate,
                 Row::Motion,
+                Row::SelectLayer,
+                Row::SelectTimeout,
             ],
             Tab::Mods => packs_column(Pack::members),
             Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
@@ -459,6 +465,9 @@ fn caps(now: Option<u32>) -> Vec<Option<u32>> {
 }
 
 /// The value `step` places from `now` in `list`, wrapping.
+/// The Select tap's timeouts the row steps through (tenths of a second).
+const SELECT_TIMEOUTS: [u8; 6] = [10, 15, 20, 30, 50, 100];
+
 fn stepped<T: Copy + PartialEq>(list: &[T], now: T, step: i32) -> T {
     let k = list.iter().position(|&v| v == now).unwrap_or(0) as i32;
     list[(k + step).rem_euclid(list.len() as i32) as usize]
@@ -542,6 +551,18 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             "Smooth: what moves drawn between its last two 60 Hz ticks. Each tick: every tick's picture as it stands, as the PS2's.",
             When::Live,
         ),
+        Row::SelectLayer => plain(
+            "Mods' Select layer",
+            match s.input.select_layer {
+                SelectMode::Both => "Tap or hold".into(),
+                SelectMode::Latch => "Tap".into(),
+                SelectMode::Hold => "Hold".into(),
+            },
+            None,
+            "The mods' pad actions (a checkpoint, an invitation's answer...): tap Select then the button (the actions shown), or hold Select with it.",
+            When::Live,
+        ),
+        Row::SelectTimeout => plain("Select tap waits", format!("{:.1} s", s.input.timeout()), None, "How long a tap of Select waits for its button before it turns off.", When::Live),
         Row::OverlayHue => plain("Hue", format!("{} deg", s.overlay.hue), None, "This panel's colour, around the colour wheel.", When::Live),
         Row::OverlaySaturation => plain("Saturation", format!("{}%", s.overlay.saturation), None, "How strong the panel's colour is: 0 is grey.", When::Live),
         Row::OverlayLightness => plain("Lightness", format!("{}%", s.overlay.lightness), None, "How light the panel is: low keeps the text readable.", When::Live),
@@ -662,7 +683,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
     }
     let d = s.effective();
     let step_or_on = if step == 0 { 1 } else { step };
-    let before = (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags, s.overlay);
+    let before = (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags, s.overlay, s.input);
     match row {
         Row::Window => {
             s.display.window = stepped(&WindowKind::ALL, d.window, step_or_on);
@@ -692,6 +713,8 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             s.display.motion = stepped(&Motion::ALL, d.motion, step_or_on);
             s.overrides.motion = None;
         }
+        Row::SelectLayer => s.input.select_layer = stepped(&SelectMode::ALL, s.input.select_layer, step_or_on),
+        Row::SelectTimeout => s.input.select_timeout = stepped(&SELECT_TIMEOUTS, s.input.select_timeout, step_or_on),
         // A press (0) steps on, as Right does; the ranges hold at their
         // ends but the hue, which wraps.
         Row::OverlayHue => s.overlay.hue = (i32::from(s.overlay.hue) + 10 * step_or_on).rem_euclid(360) as u16,
@@ -734,7 +757,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             s.debug_flags.set(i, false);
         }
     }
-    (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags, s.overlay) != before
+    (s.display, s.mods.clone(), s.mod_options.clone(), s.overrides.clone(), s.debug, s.debug_flags, s.overlay, s.input) != before
 }
 
 #[cfg(test)]

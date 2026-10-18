@@ -47,6 +47,10 @@ pub struct Gate {
     mouse: Option<ButtonInput<MouseButton>>,
     pads: HashMap<Entity, PadState>,
     swallow: HashSet<Held>,
+    /// The Select layer's presses (`crate::ui::select_layer`), kept from
+    /// the game until let go: read and hidden on the pads as the remap
+    /// leaves them.
+    layer_swallow: HashSet<(Entity, GamepadButton)>,
     was_open: bool,
     /// The input was hidden last frame (the overlay open, or the
     /// `photo-mode` mod's camera flying).
@@ -122,8 +126,12 @@ pub fn gate(
     photo: Option<Res<crate::mods::camera::Photo>>,
     mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    (mut layer, settings): (ResMut<crate::ui::select_layer::SelectLayer>, Option<Res<crate::settings::Settings>>),
 ) {
     let gate = &mut *gate;
+    // The Select layer's frame begins: the mods' offers taken (it runs
+    // below, after the remap, only while riding with an action offered).
+    let latch = crate::ui::select_layer::begin(&mut layer);
     // The keyboard's characters this frame (read every frame, so none
     // waits for a typing to start).
     let typed: Vec<bevy::input::keyboard::KeyboardInput> = typed.read().filter(|k| k.state.is_pressed()).cloned().collect();
@@ -369,7 +377,16 @@ pub fn gate(
     // after the overlay's own keys were read above, from the true state,
     // which goes aside with the rest and back before the next frame.
     let remap = crate::mods::remap::active(&args);
-    if !held && gate.swallow.is_empty() && remap.is_none() {
+    // The Select layer: riding, with a mod's action offered (none with
+    // every mod off, so this frame's input then goes untouched as before).
+    let armed = !held && layer.armed();
+    if !armed {
+        crate::ui::select_layer::unarmed(&layer, gate.frame);
+    }
+    if !armed {
+        gate.layer_swallow.clear();
+    }
+    if !held && gate.swallow.is_empty() && remap.is_none() && !armed {
         return;
     }
 
@@ -396,13 +413,28 @@ pub fn gate(
         Held::Mouse(m) => mouse.pressed(m),
         Held::Pad(e, b) => pad_held.contains(&(e, b)),
     });
-    if let Some(r) = remap {
-        // What closed the overlay stays hidden: let go of before the mapping.
-        swallow(&gate.swallow, &mut keys, &mut mouse, &mut pads);
-        crate::mods::remap::apply(&r, &mut pads);
-        return;
-    }
+    // What closed the overlay stays hidden: let go of before the mapping.
     swallow(&gate.swallow, &mut keys, &mut mouse, &mut pads);
+    if let Some(r) = remap {
+        crate::mods::remap::apply(&r, &mut pads);
+    }
+    if armed {
+        // On the pads as the game reads them (remapped): its presses kept
+        // from the game while held.
+        let input = crate::settings::Settings::default().input;
+        let input = settings.as_deref().map_or(input, |s| s.input);
+        let mut list: Vec<(Entity, &Gamepad)> = if no_pad { Vec::new() } else { pads.iter().collect() };
+        list.sort_by_key(|(e, _)| *e);
+        let new = crate::ui::select_layer::frame(&mut layer, latch, &list, gate.frame, time.delta_secs(), input.select_layer, input.timeout());
+        gate.layer_swallow.retain(|&(e, b)| pads.get(e).is_ok_and(|(_, p)| p.pressed(b)));
+        gate.layer_swallow.extend(new);
+        for &(e, b) in &gate.layer_swallow {
+            if let Ok((_, mut pad)) = pads.get_mut(e) {
+                pad.digital_mut().reset(b);
+                pad.analog_mut().set(GamepadInput::Button(b), 0.0);
+            }
+        }
+    }
 }
 
 /// The directions held, from every device (the arrows, the D-pads, the

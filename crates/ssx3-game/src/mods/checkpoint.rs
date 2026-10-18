@@ -11,9 +11,10 @@
 //! alone; the reset's count and its meter share are put back.
 //!
 //! It acts at two seams of `crate::ride`'s `step`, [`before_step`] and
-//! [`after_step`], which return at once with the mod off; the D-pad held
-//! back from the game while Select is held ([`hides_dpad`], `read_input`);
-//! and the HUD's note ([`Checkpoints::note`], `crate::ui::hud`'s `draw`).
+//! [`after_step`], which return at once with the mod off; its pad buttons
+//! on the Select layer (`crate::ui::select_layer`: a tap of Select then the
+//! D-pad, or Select held with it; the press kept from the riding); and the
+//! HUD's note ([`Checkpoints::note`], `crate::ui::hud`'s `draw`).
 //! Free ride only unless `in_events`; never in an online race (the race
 //! together's `NetTick`); a replay playing back takes none. A replay
 //! recorded with a return in it doesn't record the jump.
@@ -119,15 +120,18 @@ impl Checkpoints {
     }
 }
 
-/// Whether the D-pad is kept from the game this frame: Select held on a
-/// pad, with the mod on (its buttons are Select + the D-pad).
-pub fn hides_dpad(args: &Args, pad: &Gamepad) -> bool {
-    crate::mods::on(args, Mod::Checkpoint) && pad.pressed(GamepadButton::Select)
-}
-
-/// The buttons (from the input as the overlay's gate leaves it: hidden
-/// while the overlay or photo mode has it, remapped by `input-remap`).
-fn buttons(args: Res<Args>, mut cp: ResMut<Checkpoints>, keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, time: Res<Time<Real>>) {
+/// The buttons: the keys (from the input as the overlay's gate leaves it),
+/// and the pad's through the Select layer (`crate::ui::select_layer`; its
+/// actions offered here, read on the pads as `input-remap` leaves them).
+#[allow(clippy::type_complexity)]
+fn buttons(
+    args: Res<Args>,
+    mut cp: ResMut<Checkpoints>,
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time<Real>>,
+    mut layer: ResMut<crate::ui::select_layer::SelectLayer>,
+    (hud, together): (Option<Res<crate::ui::hud::GameHud>>, Option<Res<crate::mods::online_race::OnlineRace>>),
+) {
     let cp = &mut *cp;
     cp.on = crate::mods::on(&args, Mod::Checkpoint);
     if !cp.on {
@@ -156,12 +160,24 @@ fn buttons(args: Res<Args>, mut cp: ResMut<Checkpoints>, keys: Res<ButtonInput<K
     });
     let now: Vec<String> = script.iter().filter(|(f, _)| *f == cp.frame).map(|(_, a)| a.clone()).collect();
     let has = |a: &str| now.iter().any(|x| x == a);
-    let pads: Vec<&Gamepad> = pads.iter().filter(|_| !args.no_pad).collect();
-    let combo = |b| pads.iter().any(|p| p.pressed(GamepadButton::Select) && p.just_pressed(b));
-    let set = keys.just_pressed(KeyCode::Semicolon) || combo(GamepadButton::DPadDown) || has("set");
-    let back = keys.just_pressed(KeyCode::Quote) || combo(GamepadButton::DPadUp) || has("return");
-    let next = keys.just_pressed(KeyCode::Backslash) || combo(GamepadButton::DPadRight) || has("slot");
-    let previous = combo(GamepadButton::DPadLeft);
+    // The Select layer's actions: Select + D-pad Down, Up, Right, Left
+    // (where a checkpoint may be: free ride, or any event with
+    // `in_events`; never in an online race).
+    {
+        use crate::ui::select_layer::Action;
+        let kind = hud.as_deref().map(|h| h.flow.overlays.info.kind);
+        let here = together.is_none() && (s.in_events || kind.is_none_or(|k| k == ssx3_race::event::kind::FREE_RIDE));
+        let kept = cp.slots[cp.slot].is_some();
+        let name = cp.slot_name();
+        layer.offer(Action::new("checkpoint-set", GamepadButton::DPadDown, format!("Set checkpoint{name}"), here, 10));
+        layer.offer(Action::new("checkpoint-back", GamepadButton::DPadUp, format!("Back to checkpoint{name}"), here && kept, 11));
+        layer.offer(Action::new("checkpoint-next", GamepadButton::DPadRight, "Next checkpoint slot", here && s.slots > 1, 12));
+        layer.offer(Action::new("checkpoint-previous", GamepadButton::DPadLeft, "Checkpoint slot before", here && s.slots > 1, 13));
+    }
+    let set = keys.just_pressed(KeyCode::Semicolon) || layer.take("checkpoint-set") || has("set");
+    let back = keys.just_pressed(KeyCode::Quote) || layer.take("checkpoint-back") || has("return");
+    let next = keys.just_pressed(KeyCode::Backslash) || layer.take("checkpoint-next") || has("slot");
+    let previous = layer.take("checkpoint-previous");
     if (next || previous) && s.slots > 1 {
         cp.slot = if next { (cp.slot + 1) % s.slots } else { (cp.slot + s.slots - 1) % s.slots };
         let state = if cp.slots[cp.slot].is_some() { "set" } else { "empty" };

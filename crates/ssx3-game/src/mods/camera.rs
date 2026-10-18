@@ -309,6 +309,7 @@ fn photo(
     (mut inspect, mut virt): (ResMut<Inspect>, ResMut<Time<Virtual>>),
     (ride, replay, overlay, state): Around,
     mut cams: MainCam,
+    mut layer: ResMut<crate::ui::select_layer::SelectLayer>,
 ) {
     // The tool's presses for this frame (for `replay-camera` too).
     script.frame += 1;
@@ -322,17 +323,23 @@ fn photo(
     }
     let no_pad = args.no_pad;
     let select = input.pad_held(no_pad, GamepadButton::Select) > 0.0;
-    let combo = select && input.pad_pressed(no_pad, GamepadButton::RightThumb);
-    let toggle = input.keys.just_pressed(KeyCode::Backquote) || combo || script.has("photo");
     let racing = state.is_some_and(|s| *s.get() == crate::mode::AppState::Race) && ride.is_some();
     let replaying = replay.is_some_and(|r| r.replay.playing());
     let overlay_open = overlay.is_some_and(|o| o.open);
     if !photo.on {
+        // Opened by the Select layer's R3 (a tap of Select then R3, or
+        // Select held with it: the press kept from the ollie), read the
+        // frame after the gate ran it.
+        layer.offer(crate::ui::select_layer::Action::new("photo-mode", GamepadButton::RightThumb, "Photo mode", racing && !replaying && !overlay_open, 20));
+        let toggle = input.keys.just_pressed(KeyCode::Backquote) || layer.take("photo-mode") || script.has("photo");
         if toggle && racing && !replaying && !overlay_open {
             open(&mut commands, &args, &mut photo, &mut inspect, &mut virt, &mut cams, ride.as_deref());
         }
         return;
     }
+    // Flying, the gate hides everything from the game (the layer too):
+    // Select + R3 leaves, read here.
+    let toggle = input.keys.just_pressed(KeyCode::Backquote) || select && input.pad_pressed(no_pad, GamepadButton::RightThumb) || script.has("photo");
     let leave = toggle || input.keys.just_pressed(KeyCode::Escape) || input.pad_pressed(no_pad, GamepadButton::Start) && !select;
     if leave || !racing {
         close(&mut commands, &mut photo, &mut inspect, &mut virt, &mut cams);

@@ -154,8 +154,8 @@ pub(crate) fn invitations(
     state: Res<State<crate::mode::AppState>>,
     mut gate: ResMut<StartGate>,
     keys: Res<ButtonInput<KeyCode>>,
-    pads: Query<&Gamepad>,
-    (args, career, together, leaving): (Res<crate::Args>, Res<crate::save::Career>, Option<Res<super::online_race::OnlineRace>>, Option<Res<crate::mode::RaceLeave>>),
+    mut layer: ResMut<crate::ui::select_layer::SelectLayer>,
+    (career, together, leaving): (Res<crate::save::Career>, Option<Res<super::online_race::OnlineRace>>, Option<Res<crate::mode::RaceLeave>>),
     mut shown: Option<ResMut<super::online_hud::OnlineHud>>,
     mut was_free: Local<bool>,
 ) {
@@ -245,8 +245,9 @@ pub(crate) fn invitations(
             }
         }
     }
-    // An invitation to us: our answer, while its toast is up (Select held
-    // with Cross or Circle on a pad, which keeps those from the rider, or
+    // An invitation to us: our answer, while its toast is up (Select and
+    // Cross or Circle on a pad through the Select layer, which keeps those
+    // from the rider, or
     // Enter and Backspace, a click on its Yes or No), or the tools' and
     // the Online tab's.
     let clicked = shown.as_deref_mut().and_then(|s| s.clicked.take());
@@ -255,10 +256,12 @@ pub(crate) fn invitations(
         if shown.as_deref().is_some_and(super::online_hud::OnlineHud::popup_up) {
             yes = keys.just_pressed(KeyCode::Enter);
             no = keys.just_pressed(KeyCode::Backspace);
-            for p in pads.iter().filter(|p| !args.no_pad && p.pressed(GamepadButton::Select)) {
-                yes |= p.just_pressed(GamepadButton::South);
-                no |= p.just_pressed(GamepadButton::East);
-            }
+            // The pad's answers on the Select layer, first on its strip.
+            use crate::ui::select_layer::Action;
+            layer.offer(Action::new("online-join", GamepadButton::South, "Join", true, 0));
+            layer.offer(Action::new("online-decline", GamepadButton::East, "No", true, 1));
+            yes |= layer.take("online-join");
+            no |= layer.take("online-decline");
             if let Some(c) = clicked {
                 (yes, no) = (c, !c);
             }
@@ -427,7 +430,7 @@ pub(crate) fn drops(
 /// An invitation to us as a compact toast at the top (`super::online_hud`):
 /// the starter's event and where, the countdown (its seconds and a bar),
 /// Yes and No (Select + Cross or Enter, Select + Circle or Backspace, a
-/// click on either; [`hides_answers`]). Up while we ride with no
+/// click on either; the pad's through `crate::ui::select_layer`). Up while we ride with no
 /// game screen over the HUD; under a game screen (the pause, the map,
 /// which marks the event joinable) it waits, said in a note and in the
 /// line over the screen. Our own invitation and an answer under way are
@@ -466,13 +469,6 @@ pub(crate) fn toast_lines(online: &Online, now: f64) -> Option<(Vec<String>, f32
     let i = online.lobby.invite.as_ref().filter(|i| i.open(now) && i.cannot.is_none() && i.answer.is_none())?;
     let lines = vec![format!("{} is starting {}", i.name, super::online::event_name(i.event)), format!("{} - join? {:.0} s", place_name(&online.places, i.location), i.left_s(now)), "Keys: Enter yes, Backspace no".into()];
     Some((lines, (i.left_s(now) * 1000.0 / ssx3_online::invite::INVITE_FOR) as f32))
-}
-
-/// Whether a pad's Cross and Circle are kept from the rider this frame:
-/// Select held, with the mod on (the invitation's answers are Select +
-/// Cross and Select + Circle; Select alone rides nothing).
-pub fn hides_answers(args: &crate::Args, pad: &Gamepad) -> bool {
-    super::on(args, super::Mod::Online) && pad.pressed(GamepadButton::Select)
 }
 
 /// The invitation to us still to answer, in words (none: no question).

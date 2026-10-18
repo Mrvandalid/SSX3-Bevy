@@ -1579,17 +1579,13 @@ fn read_input(
         let shoulders = [(GamepadButton::LeftTrigger, L1), (GamepadButton::LeftTrigger2, L2), (GamepadButton::RightTrigger, R1), (GamepadButton::RightTrigger2, R2)];
         c.grabs |= shoulders.iter().filter(|(b, _)| pad.pressed(*b)).fold(0, |m, (_, b)| m | b);
         let button = |b: GamepadButton| f32::from(u8::from(pad.pressed(b)));
-        // Not while the `checkpoint` mod's Select is held (its D-pad).
-        if !crate::mods::checkpoint::hides_dpad(&args, pad) {
-            c.dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
-        }
+        // (The mods' Select layer's presses are kept from here by the
+        // overlay's gate, `crate::ui::select_layer`.)
+        c.dpad += Vec2::new(button(GamepadButton::DPadRight) - button(GamepadButton::DPadLeft), button(GamepadButton::DPadUp) - button(GamepadButton::DPadDown));
         c.right += dead_zone(pad.right_stick());
         c.left(dead_zone(pad.left_stick()));
-        // Not while the `online` mod's Select is held (an invitation's
-        // answers are Select + Cross and Select + Circle).
-        let answers = crate::mods::online_invite::hides_answers(&args, pad);
-        c.i.jump |= pad.pressed(GamepadButton::South) && !answers;
-        c.i.plant |= pad.pressed(GamepadButton::East) && !answers;
+        c.i.jump |= pad.pressed(GamepadButton::South);
+        c.i.plant |= pad.pressed(GamepadButton::East);
         c.i.boost |= pad.pressed(GamepadButton::West);
         c.ollie |= pad.pressed(GamepadButton::RightThumb);
     }

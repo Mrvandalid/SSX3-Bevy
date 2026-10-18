@@ -217,6 +217,7 @@ pub(crate) fn online_map(
     (keys, mouse, pads, args): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>, Query<&Gamepad>, Res<crate::Args>),
     (windows, cameras): (Query<&Window, With<PrimaryWindow>>, Query<(&Camera, &GlobalTransform), With<crate::ui::hud::HudCamera>>),
     mut steps: Local<MapSteps>,
+    mut layer: ResMut<crate::ui::select_layer::SelectLayer>,
 ) {
     let online = &mut *online;
     let now = online.now();
@@ -270,10 +271,12 @@ pub(crate) fn online_map(
         online.say(s);
     }
     let open = om.open;
-    // Its keys: M, or Select + Triangle; L1 and R1 (Q, E, the shoulders)
-    // and the mouse while it's up.
+    // Its keys: M, or Select + Triangle (the Select layer's, in free ride);
+    // L1 and R1 (Q, E, the shoulders) and the mouse while it's up.
+    let free = hud.flow.overlays.info.kind == ssx3_race::event::kind::FREE_RIDE && hud.flow.state == 4;
+    layer.offer(crate::ui::select_layer::Action::new("online-map", GamepadButton::North, "Online map", free && !open, 2));
+    let combo = layer.take("online-map");
     let pads: Vec<&Gamepad> = pads.iter().filter(|_| !args.no_pad).collect();
-    let combo = pads.iter().any(|p| p.pressed(GamepadButton::Select) && p.just_pressed(GamepadButton::North));
     let mut want_open = (keys.just_pressed(KeyCode::KeyM) || combo) && !open;
     let mut cross = false;
     let mut focus = None;

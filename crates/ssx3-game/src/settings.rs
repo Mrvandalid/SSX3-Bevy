@@ -69,6 +69,58 @@ pub struct Settings {
     pub debug_flags: DebugView,
     /// The settings overlay's own colour (`[overlay]`).
     pub overlay: OverlayColour,
+    /// The pads' own settings (`[input]`): the mods' Select layer.
+    pub input: InputSettings,
+}
+
+/// How the Select layer (`crate::ui::select_layer`) takes a mod's action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectMode {
+    /// A tap of Select, then the button; or Select held with the button.
+    #[default]
+    Both,
+    /// Only a tap of Select, then the button.
+    Latch,
+    /// Only Select held with the button.
+    Hold,
+}
+
+impl SelectMode {
+    pub const ALL: [SelectMode; 3] = [SelectMode::Both, SelectMode::Latch, SelectMode::Hold];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SelectMode::Both => "both",
+            SelectMode::Latch => "latch",
+            SelectMode::Hold => "hold",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<SelectMode> {
+        SelectMode::ALL.into_iter().find(|m| m.name().eq_ignore_ascii_case(s))
+    }
+}
+
+/// `[input]`: the Select layer's way and how long a tap of Select waits for
+/// its button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputSettings {
+    pub select_layer: SelectMode,
+    /// Tenths of a second, 5-100.
+    pub select_timeout: u8,
+}
+
+impl Default for InputSettings {
+    fn default() -> Self {
+        InputSettings { select_layer: SelectMode::Both, select_timeout: 20 }
+    }
+}
+
+impl InputSettings {
+    /// The timeout in seconds.
+    pub fn timeout(self) -> f32 {
+        f32::from(self.select_timeout) / 10.0
+    }
 }
 
 /// The settings overlay's panel colour, as HSL, and how opaque it is (the
@@ -199,6 +251,10 @@ impl Settings {
                     Some(t) => parse_overlay(t, &mut s.overlay, &mut warn),
                     None => warn.push("overlay: expected a table ([overlay])".into()),
                 },
+                "input" => match value.as_table() {
+                    Some(t) => parse_input(t, &mut s.input, &mut warn),
+                    None => warn.push("input: expected a table ([input])".into()),
+                },
                 "debug" => match value.as_table() {
                     Some(t) => parse_debug(t, &mut s.debug, &mut warn),
                     None => warn.push("debug: expected a table ([debug])".into()),
@@ -283,6 +339,12 @@ impl Settings {
              lightness = {}\n\
              opacity = {}\n\
              \n\
+             # The mods' Select layer (docs/mods.md): \"both\" (a tap of Select then the button, or Select held with it), \"latch\" or \"hold\";\n\
+             # how long a tap waits for its button (s, 0.5-10).\n\
+             [input]\n\
+             select_layer = {}\n\
+             select_timeout = {}\n\
+             \n\
              # The port's debug drawings and readouts, none of them the game's: all off by default.\n\
              [debug]\n\
              {}",
@@ -300,6 +362,8 @@ impl Settings {
             self.overlay.saturation,
             self.overlay.lightness,
             self.overlay.opacity,
+            quote(self.input.select_layer.name()),
+            self.input.timeout(),
             Item::ALL.map(|i| format!("{} = {}\n", i.key(), self.debug.get(i))).concat(),
         )
     }
@@ -456,6 +520,25 @@ fn parse_overlay(t: &toml::Table, o: &mut OverlayColour, warn: &mut Vec<String>)
     }
 }
 
+fn parse_input(t: &toml::Table, i: &mut InputSettings, warn: &mut Vec<String>) {
+    for (key, v) in t {
+        let r: Result<(), String> = match key.as_str() {
+            "select_layer" => v.as_str().and_then(SelectMode::from_name).map(|m| i.select_layer = m).ok_or_else(|| format!("{v}: \"both\", \"latch\" or \"hold\"")),
+            "select_timeout" => match v.as_float().or_else(|| v.as_integer().map(|n| n as f64)) {
+                Some(s) if (0.5..=10.0).contains(&s) => {
+                    i.select_timeout = (s * 10.0).round() as u8;
+                    Ok(())
+                }
+                _ => Err(format!("{v}: 0.5-10 (s)")),
+            },
+            _ => Err("unknown key".into()),
+        };
+        if let Err(e) = r {
+            warn.push(format!("input.{key}: {e}; left at its default"));
+        }
+    }
+}
+
 fn parse_debug(t: &toml::Table, d: &mut DebugView, warn: &mut Vec<String>) {
     for (key, v) in t {
         match (Item::ALL.into_iter().find(|i| i.key() == key), v.as_bool()) {
@@ -574,6 +657,24 @@ fade = 1000
     }
 
     #[test]
+    fn the_select_layer() {
+        let (s, w) = Settings::parse("[input]
+select_layer = \"hold\"
+select_timeout = 3.5
+");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.input, InputSettings { select_layer: SelectMode::Hold, select_timeout: 35 });
+        let (s, w) = Settings::parse("[input]
+select_layer = \"tap\"
+select_timeout = 30
+shiny = 1
+");
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert_eq!(s.input, InputSettings::default());
+        assert_eq!(s.input.timeout(), 2.0);
+    }
+
+    #[test]
     fn flags_override_the_file() {
         let (mut s, _) = Settings::parse("[display]\nvsync = false\nfps_cap = 30\n");
         s.overrides.flag("--fps-cap", "120").unwrap();
@@ -607,6 +708,7 @@ fade = 1000
             debug: DebugView { race_line: true, fps: true, ..DebugView::default() },
             debug_flags: DebugView::default(),
             overlay: OverlayColour { hue: 30, saturation: 60, lightness: 12, opacity: 55 },
+            input: InputSettings { select_layer: SelectMode::Latch, select_timeout: 15 },
         };
         let (back, w) = Settings::parse(&s.to_toml());
         assert!(w.is_empty(), "{w:?}");

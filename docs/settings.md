@@ -61,6 +61,10 @@ saturation = 45
 lightness = 6
 opacity = 85
 
+[input]                  # the mods' Select layer (docs/mods.md, The Select layer)
+select_layer = "both"    # "both": tap Select then the button, or hold Select with it; "latch" or "hold"
+select_timeout = 2       # s a tap waits for its button, 0.5-10
+
 [debug]                  # the port's own drawings and readouts: all off by default
 race_line = false        # the race line, red
 ai_lines = false         # the AI's lines, yellow
@@ -83,6 +87,8 @@ frame_graph = false      # the last 240 frames' times
 | `display.authentic_rate` | `true`, `false` | `false` | `--authentic-rate on\|off` | live |
 | `display.motion` | `"smooth"`, `"tick"` ([below](#motion-between-ticks)) | `"smooth"` (`"tick"` in a `--trace`, `--screenshot` or `--frames` run) | `--motion smooth\|tick` | live |
 | `overlay.hue`, `.saturation`, `.lightness`, `.opacity` | 0–359°; 0–100%; 0–50%; 30–100% (the Overlay tab's rows step 10°, 5%, 1%, 5%) | 220, 45, 6, 85 (the panel's dark blue) | none | live: the panel is its own preview |
+| `input.select_layer` | `"both"`, `"latch"` (a tap of Select, then the button), `"hold"` (Select held with the button) | `"both"` | none | live |
+| `input.select_timeout` | 0.5–10 (s; the Display tab steps 1, 1.5, 2, 3, 5, 10) | 2 | none | live |
 | `debug.*` | `true`, `false` | `false` (all) | `--debug race-line,splines,…\|all` (joins the file's; `--bones` is `bones`) | live |
 
 - **Bad entries:** an unknown key, a value of the wrong type or out of range, or an unknown mod name is warned about on stderr (`warning: settings <path>: …`) and left at its default; a file that isn't TOML is warned about and read as the defaults. Nothing in the file stops the game from starting.
@@ -119,7 +125,7 @@ The mouse works too: a click on a tab, a row (as Cross; on the Mods tab it picks
 
 **While it's open** the keyboard, the mouse and the pads are its alone: the game sees nothing pressed (the keyboard's and the mouse's `ButtonInput`, every `Gamepad`'s buttons and sticks), and a key or button still held as it closes stays hidden until let go, so the press that closes it never reaches the game. A race underneath takes the game's own pause, as Start would (`ui/hud.rs`, `pause`: the pause menu opens and the sound pauses), wherever the game allows a pause; where it doesn't (the countdown, a cinematic that can't be paused, the results) and in the front end, the game runs on without input, and its pause comes as soon as it may. Closing the overlay ends the pause it took the way the player would, by the pause menu's Back (Triangle; `ui/hud.rs`, `pause`, presses it each tick until the menu, done with its transition in, takes it), so the menu, the game-state word and the sound end as the game's do; a pause the player took before opening the overlay stays. A `--trace` replay isn't paused (the replay is the trace's), only its keys held; nor is a race under `--overlay`'s overlay, open from the start for pictures of it over the game.
 
-**Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate, motion (Smooth, Each tick). All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
+**Display tab:** window mode, window size (the common sizes and the present one), vsync, frame cap (Off, 30, 50, 60, 120, 144, 240, and a present value not among them), render scale (authentic, 0.5, 0.75, 1.0, 1.5, 2.0, and a present value not among them), the authentic 50 Hz rate, motion (Smooth, Each tick), and the mods' Select layer (`[input]`: *Mods' Select layer* Tap or hold, Tap, Hold; *Select tap waits*, the timeout; [mods.md](mods.md#the-select-layer)), which only matters with a mod that has pad actions on. All apply at once; the size is used when windowed. A value set clears its command-line flag for the run.
 
 **The Overlay tab** (`[overlay]`, `settings::OverlayColour`): the panel's colour as hue, saturation and lightness, and its opacity (30–100%, 85 by default; the strip takes 10% more), applied each frame so the panel shows a change as it's made; below 100% the picture shows through, so there is no separate see-through look (and no dimming). Rows rather than bevy_immediate's colour picker (Bevy's feathers widgets: a colour plane and sliders), which is mouse-only and needs features the port doesn't build.
 

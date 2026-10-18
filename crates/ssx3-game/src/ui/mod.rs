@@ -14,3 +14,4 @@ pub mod loadscreen;
 pub mod movie;
 pub mod overlay;
 pub mod rider_view;
+pub mod select_layer;
