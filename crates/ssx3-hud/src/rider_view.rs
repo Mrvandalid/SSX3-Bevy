@@ -921,23 +921,23 @@ const INDICES: u32 = 0x206;
 
 impl AnimTable {
     pub fn read(exe: &ssx3_formats::elf::Image) -> Option<AnimTable> {
-        let f32_at = |a: u32| exe.u32(a).map(f32::from_bits);
+        let f32_at = |a: u32| exe.fixed_u32(a).map(f32::from_bits);
         let mut records = Vec::new();
         for id in 0..IDS {
             let r = 0x446590 + id * 28;
-            records.push(AnimRecord { update: exe.u32(r + 4)?, end: exe.u32(r + 8)?, blend: f32_at(r + 0x10)?, fade_in: exe.u32(r + 0x14)? != 0 });
+            records.push(AnimRecord { update: exe.fixed_u32(r + 4)?, end: exe.fixed_u32(r + 8)?, blend: f32_at(r + 0x10)?, fade_in: exe.fixed_u32(r + 0x14)? != 0 });
         }
         let mut variants = vec![Vec::new(); IDS as usize];
         for k in 0..VARIANTS {
-            let id = exe.u32(0x4896D0 + 4 * k)?;
+            let id = exe.fixed_u32(0x4896D0 + 4 * k)?;
             let r = 0x449560 + 12 * k;
             if let Some(v) = variants.get_mut(id as usize) {
-                v.push((exe.u32(r)?, exe.u32(r + 4)?, exe.u32(r + 8)?));
+                v.push((exe.fixed_u32(r)?, exe.fixed_u32(r + 4)?, exe.fixed_u32(r + 8)?));
             }
         }
         let mut names = Vec::new();
         for i in 0..INDICES {
-            let mut a = exe.u32(0x48C930 + 4 * i)?;
+            let mut a = exe.fixed_u32(0x48C930 + 4 * i)?;
             let mut s = Vec::new();
             while let Some(&[c]) = exe.read(a, 1) {
                 if c == 0 || s.len() > 64 {

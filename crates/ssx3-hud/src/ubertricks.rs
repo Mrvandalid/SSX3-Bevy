@@ -54,14 +54,14 @@ impl Tables {
         };
         let mut slots = Vec::new();
         for k in 0..15u32 {
-            let rec = exe.read(0x45AAE4 + 0x14 * k, 8)?;
+            let rec = exe.fixed(0x45AAE4 + 0x14 * k, 8)?;
             let count = u16::from_le_bytes([rec[0], rec[1]]);
             let list = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
             let mut v = Vec::new();
             for t in 0..u32::from(count) {
                 let e = exe.read(list + 8 * t, 8)?;
                 let name_ix = u16::from_le_bytes([e[4], e[5]]);
-                let name = exe.u32(0x43CD60 + 4 * u32::from(name_ix)).map(cstr).unwrap_or_default();
+                let name = exe.fixed_u32(0x43CD60 + 4 * u32::from(name_ix)).map(cstr).unwrap_or_default();
                 v.push(Trick { anim: u16::from_le_bytes([e[0], e[1]]), name, price: u16::from_le_bytes([e[6], e[7]]) });
             }
             slots.push(v);

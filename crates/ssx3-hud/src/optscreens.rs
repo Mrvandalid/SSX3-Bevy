@@ -63,10 +63,16 @@ fn drawn(s: &mut Screen, name: &str, on: bool) {
 /// `0x14F4F8` (the game options' defaults): the screen mode and language
 /// from the console's settings (here 4:3 and American English), bits 25–29
 /// cleared, then bits 19 (km/h), 25 and 28 set; the screen position's bytes
-/// (`+5`, `+6`, not kept here) cleared.
+/// (`+5`, `+6`, not kept here) cleared. NTSC-U's (`docs/releases.md`) takes
+/// no language from the console (bits 22–24 cleared) and clears bit 19:
+/// miles an hour.
 pub fn game_defaults(word: u32) -> u32 {
+    game_defaults_of(word, ssx3_formats::release::current())
+}
+
+pub fn game_defaults_of(word: u32, release: ssx3_formats::release::Release) -> u32 {
     let w = word & !0x30_0000 & !0x1C0_0000;
-    (w & 0xC1FF_FFFF) | 0x1208_0000
+    if release.is_ntsc() { (w & 0xC1F7_FFFF) | 0x1200_0000 } else { (w & 0xC1FF_FFFF) | 0x1208_0000 }
 }
 
 /// `0x14F670` (the HUD's default): bits 30–31 cleared, the full HUD.
@@ -88,9 +94,19 @@ const GAME_ROWS: [(&str, &str, &str, &str, &str); 3] = [
 /// French, German, Spanish (values 0–3) and set by bits 22–24's value; the
 /// speed box MPH and KPH (both value 0) on bit 19; the widescreen box Off,
 /// 16:9, anamorphic (all 0) on bits 20–21; each row's label and help.
+///
+/// NTSC-U's (`0x188F28` there; `docs/releases.md`): no language row (the
+/// screen's `+0x48` is −1, so the table's row 0 isn't filled), item `2`
+/// hidden and passed over (its vtable `+0x4C` with 0, `+0x44` with 1), and
+/// `Menu` on its second item.
 pub fn game_setup(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn crate::ui::Owner, word: u32) {
+    let ntsc = ssx3_formats::release::current().is_ntsc();
+    if ntsc && let Some(k) = find(screen, "2") {
+        screen.set_drawn(k, false);
+        screen.elements[k].set(crate::ui::flag::SKIP, true);
+    }
     if let Some(m) = find(screen, "Menu") {
-        screen.menu_select(ctx, owner, m, 0);
+        screen.menu_select(ctx, owner, m, u8::from(ntsc));
     }
     let lists: [&[(&str, i32)]; 3] = [
         &[("kT_LANGAmerican", 0), ("kT_LANGFrench", 1), ("kT_LANGGerman", 2), ("kT_LANGSpanish", 3)],
@@ -98,6 +114,9 @@ pub fn game_setup(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn crate::ui::Own
         &[("kT_CMNOff", 0), ("kT_19Widescreen169", 0), ("kT_19WidescreenAnimorphic", 0)],
     ];
     for (row, &(lb, label, help, label_key, help_key)) in GAME_ROWS.iter().enumerate() {
+        if ntsc && row == 0 {
+            continue;
+        }
         if let Some(k) = find(screen, lb) {
             for &(key, v) in lists[row] {
                 screen.list_add_key(ctx, k, name_hash(key), v);
@@ -474,7 +493,9 @@ mod tests {
         // A French 16:9 word in miles back to the console's: American,
         // 4:3, km/h.
         let w = 0x0040_0000 | 0x0010_0000 | 0x7_0AAA;
-        assert_eq!(game_defaults(w), 0x1208_0000 | 0x7_0AAA);
+        assert_eq!(game_defaults_of(w, ssx3_formats::release::Release::PalV1), 0x1208_0000 | 0x7_0AAA);
+        // NTSC-U: miles an hour.
+        assert_eq!(game_defaults_of(w | 0x8_0000, ssx3_formats::release::Release::NtscU), 0x1200_0000 | 0x7_0AAA);
         assert_eq!(hud_defaults(0xC000_0000 | 5), 5);
     }
 }

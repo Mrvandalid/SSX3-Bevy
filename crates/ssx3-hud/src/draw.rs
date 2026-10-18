@@ -405,6 +405,12 @@ impl Options {
 /// language, here 4:3 and American English (0).
 pub const OPTIONS_START: u32 = 0x1208_0000;
 
+/// [`OPTIONS_START`] of the release played: NTSC-U's `0x14F4F8` clears bit
+/// 19 (miles an hour) and takes no language (`docs/releases.md`).
+pub fn options_start() -> u32 {
+    crate::optscreens::game_defaults(OPTIONS_START)
+}
+
 /// The screen mode's bits (20–21) `0x14F4F8` takes from the console's
 /// screen setting (its system configuration's `+0x24`: 0 4:3, 1 full, 2
 /// 16:9): full gives 2 (anamorphic), 16:9 gives 1, any other 0 (4:3).

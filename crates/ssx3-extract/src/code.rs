@@ -22,24 +22,24 @@ const JR_RA: u32 = 0x03E0_0008;
 /// The global pointer (`entry` at `0x100008`).
 pub const GP: u32 = 0x004A_2A70;
 
-fn op(w: u32) -> u32 {
+pub(crate) fn op(w: u32) -> u32 {
     w >> 26
 }
 
-fn rs(w: u32) -> u32 {
+pub(crate) fn rs(w: u32) -> u32 {
     (w >> 21) & 31
 }
 
-fn rt(w: u32) -> u32 {
+pub(crate) fn rt(w: u32) -> u32 {
     (w >> 16) & 31
 }
 
-fn imm(w: u32) -> i32 {
+pub(crate) fn imm(w: u32) -> i32 {
     i32::from((w & 0xFFFF) as u16 as i16)
 }
 
 /// A `jal` or `j` target from the instruction at `pc`.
-fn jump_target(pc: u32, w: u32) -> u32 {
+pub(crate) fn jump_target(pc: u32, w: u32) -> u32 {
     ((pc + 4) & 0xF000_0000) | ((w & 0x03FF_FFFF) << 2)
 }
 
@@ -50,7 +50,7 @@ fn is_prologue(w: u32) -> bool {
 
 /// Whether instruction `w` (an I-type load, store or ALU op) reads its base
 /// or source register `rs` as an address or value to add to.
-fn uses_base(w: u32) -> bool {
+pub(crate) fn uses_base(w: u32) -> bool {
     matches!(op(w), 0x08 | 0x09 | 0x0D | 0x18 | 0x19 | 0x1A..=0x1F | 0x20..=0x2F | 0x31 | 0x36 | 0x37 | 0x39 | 0x3E | 0x3F)
 }
 
@@ -70,7 +70,7 @@ pub struct Code {
     pub entry: u32,
     /// The named C++ sections (`.gnu.linkonce.t.*`): one function each.
     pub named: Vec<(u32, String)>,
-    data: Vec<(u32, Vec<u32>)>,
+    pub(crate) data: Vec<(u32, Vec<u32>)>,
 }
 
 impl Code {
@@ -429,7 +429,7 @@ fn cited(dir: &Path, out: &mut BTreeSet<u32>) {
 /// The status a function has in the map, its subsystem in `docs/code/`
 /// and its name there. A function nothing catalogues is a library's when
 /// its area is (`library…`).
-fn status(cat: &Catalogue, a: u32) -> (&str, &str, Option<&str>) {
+pub(crate) fn status(cat: &Catalogue, a: u32) -> (&str, &str, Option<&str>) {
     if let Some(e) = cat.rows.get(&a) {
         let s = if e.status.starts_with("read") { "read" } else { e.status.as_str() };
         (s, e.subsystem.as_str(), e.name.as_deref())

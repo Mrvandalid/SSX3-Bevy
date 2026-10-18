@@ -52,7 +52,7 @@ impl Record {
 
 /// The whole table from the executable, or `None` if it isn't there.
 pub fn records(exe: &Image) -> Option<Vec<Record>> {
-    let bytes = exe.read(TABLE, COUNT * SIZE)?;
+    let bytes = exe.fixed(TABLE, COUNT * SIZE)?;
     bytes.chunks_exact(SIZE).map(Record::parse).collect()
 }
 

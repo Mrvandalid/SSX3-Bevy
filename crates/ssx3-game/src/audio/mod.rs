@@ -1477,7 +1477,7 @@ pub enum PauseChange {
 
 /// The game's audio frame (`audio_tick`, `0x285920`), at the game's rate
 /// counted off the game's ticks (`ssx3_audio::frame::Pacing`: 50 a second,
-/// after 5 of every 6 ticks): how many have come and the last one's time
+/// after 5 of every 6 ticks, on PAL; 60, after each, on NTSC): how many have come and the last one's time
 /// (its ticks × 1/60), and the sound object's pause. Each system does its
 /// part of the frame once for each frame that comes ([`AudioFrame::take`]);
 /// the voices' callbacks and 3D updates only in a frame of the voice
@@ -1901,6 +1901,9 @@ pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<c
     // machine's: one view.)
     let players = if ride.online { 1 } else { ride.race.racers.iter().filter(|r| matches!(r.control, ssx3_race::race::Control::Player)).count() };
     frame.pacing.policy = if players >= 2 { ssx3_audio::frame::Policy::Pairs } else { ssx3_audio::frame::Policy::Every };
+    // The display's rate: the main loop's passes follow it (50 on PAL, 60
+    // on NTSC: `docs/releases.md`).
+    frame.pacing.frames_hz = ssx3_formats::release::current().display_hz();
 
     // `mode_base_tick` (`0x231D08`), early in every GameModule tick.
     frame.fade.tick();

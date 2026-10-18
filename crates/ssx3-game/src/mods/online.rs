@@ -623,7 +623,11 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
     log_ice(&config);
     let (socket, failed, signal) = open_socket(&config).map_err(|e| format!("the socket's thread: {e}"))?;
     let extracted = crate::audio::extracted(args);
-    let data_hash = ssx3_online::data_hash(extracted, &ssx3_online::KEY_FILES);
+    // The release's own executable among the key files (`docs/releases.md`:
+    // players of different releases don't share a room's races).
+    let mut key_files = ssx3_online::KEY_FILES;
+    key_files[0] = ssx3_formats::release::detect(extracted).unwrap_or_default().exe();
+    let data_hash = ssx3_online::data_hash(extracted, &key_files);
     let rider = args.rider.clone().unwrap_or_else(|| "zoe".into());
     let worn = career.worn(crate::rider::base_of(&rider));
     // Our id (the settings', `main.rs`), and when we first joined the room:

@@ -75,9 +75,9 @@ pub struct CareerTables {
 
 impl CareerTables {
     pub fn read(exe: &ssx3_formats::elf::Image) -> Option<CareerTables> {
-        let s = exe.read(0x440B00, 70)?;
-        let c = exe.read(0x43EA10, 88 * 36)?;
-        let t = exe.read(0x45AAE4, 15 * 0x14)?;
+        let s = exe.fixed(0x440B00, 70)?;
+        let c = exe.fixed(0x43EA10, 88 * 36)?;
+        let t = exe.fixed(0x45AAE4, 15 * 0x14)?;
         Some(CareerTables {
             stats: std::array::from_fn(|k| std::array::from_fn(|i| s[7 * k + i].wrapping_add(5))),
             challenges: std::array::from_fn(|i| (c[36 * i + 0x1A], c[36 * i + 0x1B])),
@@ -208,10 +208,10 @@ pub struct Economy {
 
 impl Economy {
     pub fn read(exe: &ssx3_formats::elf::Image) -> Option<Economy> {
-        let p = exe.read(0x4401A0, 17 * 20)?;
+        let p = exe.fixed(0x4401A0, 17 * 20)?;
         let i = |d: &[u8], o: usize| i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
         let prizes = p.chunks_exact(20).map(|r| (i(r, 0), std::array::from_fn(|k| i(r, 4 + 4 * k)))).collect();
-        let t = exe.read(0x440A80, 0x60)?;
+        let t = exe.fixed(0x440A80, 0x60)?;
         let targets = t.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
         Some(Economy { prizes, targets })
     }

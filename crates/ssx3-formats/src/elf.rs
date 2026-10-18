@@ -2,6 +2,7 @@
 //! image by address (the program headers' file-backed segments).
 
 use crate::bytes::Reader;
+use crate::release::{Release, elf_crc};
 use crate::{Result, bad};
 
 const FORMAT: &str = "elf";
@@ -16,6 +17,9 @@ pub struct Image {
     /// The section headers, where the file has them (`SLES_516.97` does:
     /// `.text`, `.vutext`, `.data`, `.rodata`, `.sdata`; no symbols).
     pub sections: Vec<Section>,
+    /// The release of SSX 3 it is, by its CRC (`None`: another
+    /// executable): what [`Image::fixed`] finds PAL 1.00 addresses through.
+    pub release: Option<Release>,
 }
 
 /// A section header: its name, address, size and flags (`SHF_*`: 2
@@ -69,7 +73,8 @@ impl Image {
             executable.push(flags & 1 != 0);
         }
         let sections = parse_sections(data).unwrap_or_default();
-        Ok(Image { segments, executable, entry, sections })
+        let release = Release::from_crc(elf_crc(data));
+        Ok(Image { segments, executable, entry, sections, release })
     }
 
     /// The bytes at `addr`, if a segment holds all `len` of them.
@@ -82,6 +87,34 @@ impl Image {
 
     pub fn u32(&self, addr: u32) -> Option<u32> {
         self.read(addr, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    /// A PAL 1.00 address (as `docs/code/` names them) in this executable:
+    /// itself in PAL 1.00's or an executable the port doesn't know, else
+    /// through the release's address map ([`Release::at`]).
+    pub fn at(&self, pal: u32) -> Option<u32> {
+        match self.release {
+            Some(r) => r.at(pal),
+            None => Some(pal),
+        }
+    }
+
+    /// [`Image::read`] at a PAL 1.00 address ([`Image::at`]): a table or
+    /// constant the port names by its address. `None` when the bytes don't
+    /// all lie in one range of the map (code or data that changed). A
+    /// pointer read from the image is this executable's own: follow it
+    /// with [`Image::read`].
+    pub fn fixed(&self, pal: u32, len: usize) -> Option<&[u8]> {
+        let at = match self.release {
+            Some(r) => r.at_range(pal, len)?,
+            None => pal,
+        };
+        self.read(at, len)
+    }
+
+    /// [`Image::u32`] at a PAL 1.00 address.
+    pub fn fixed_u32(&self, pal: u32) -> Option<u32> {
+        self.fixed(pal, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     /// Each segment's address and bytes.

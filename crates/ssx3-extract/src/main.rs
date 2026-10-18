@@ -51,6 +51,12 @@ usage:
                                     the strings each function in a range refers to
   ssx3-extract elf-words <SLES_516.97> <address> [count]
                                     words in the executable's image (hex, signed, float)
+  ssx3-extract release-files <iso a> <iso b>
+                                    two releases' files compared by size and hash, by folder
+  ssx3-extract release-map <exe a> <exe b> [<out.rs> <NAME>]
+                                    two releases' executables matched (functions, code changes,
+                                    data); with <out.rs>, the address map from a to b as a table
+                                    (docs/releases.md; run from the repository's root)
   ssx3-extract crisp-ui <extracted> [<preview dir>]
                                     the crisp-ui mod's survey: the UI's pictures flat or not, traced or not
   ssx3-extract hd-match <pack dir> <extracted> <out.toml> [--pairs <dir>]
@@ -65,6 +71,7 @@ mod code;
 mod convert;
 mod crisp_ui;
 mod extract;
+mod release;
 mod hd_match;
 mod rider_survey;
 mod vu;
@@ -119,6 +126,9 @@ fn main() -> ExitCode {
         ["code-field", exe, off, kind] => code::field(Path::new(exe), off, Some(kind)),
         ["code-strings", exe, from, to] => code::strings(Path::new(exe), from, to, None),
         ["code-strings", exe, from, to, n] => code::strings(Path::new(exe), from, to, Some(n)),
+        ["release-files", a, b] => release::files(Path::new(a), Path::new(b)),
+        ["release-map", a, b] => release::exes(Path::new(a), Path::new(b), None),
+        ["release-map", a, b, out, name] => release::exes(Path::new(a), Path::new(b), Some((Path::new(out), name))),
         ["elf-words", exe, at] => code::words(Path::new(exe), at, None),
         ["elf-words", exe, at, n] => code::words(Path::new(exe), at, Some(n)),
         ["world-dump", ssb, kind, count, dir] => (|| world::dump(Path::new(ssb), kind.parse()?, count.parse()?, Path::new(dir)))(),

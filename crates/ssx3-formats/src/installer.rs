@@ -3,9 +3,11 @@
 //! resumably, then verified.
 //!
 //! - [`check_image`]: an ISO 9660 image whose `SYSTEM.CNF` boots
-//!   `SLES_516.97` and whose executable has PCSX2's CRC of the PAL 1.0
-//!   release (`CE942B2A`, the one `tools/pcsx2`'s cheat file is for); any
-//!   other release, console or file is named and refused.
+//!   `SLES_516.97` or `SLUS_207.72` and whose executable has PCSX2's CRC
+//!   of a release the port reads ([`Release`]: PAL 1.00 `CE942B2A`, the
+//!   one `tools/pcsx2`'s cheat file is for, PAL 2.00 `2326C5C8`, NTSC-U
+//!   `08FFF00D`); any other version, release, console or file is named and
+//!   refused.
 //! - [`install`]: [`GameData::files`] written under the folder, each one
 //!   hashed as it is written and noted in the folder's manifest
 //!   ([`MANIFEST`]) once complete, so an interrupted install skips what's
@@ -24,25 +26,24 @@ use std::time::Instant;
 
 use crate::data::{DiscFile, GameData};
 use crate::iso::Iso;
+pub use crate::release::{PAL_EXE, Release, elf_crc};
 
-/// The executable the port reads, and PCSX2's CRC of it (`elf_crc`).
-pub const PAL_EXE: &str = "SLES_516.97";
+/// PCSX2's CRC of the PAL 1.00 executable (`elf_crc`).
 pub const PAL_CRC: u32 = 0xCE94_2B2A;
-/// What the PAL 1.0 disc's install writes ([`GameData::files`]): its files
-/// and their bytes (`tests/data_retail.rs` checks both).
+/// What the PAL 1.00 disc's install writes ([`GameData::files`]): its files
+/// and their bytes (`tests/data_retail.rs` checks both; the others',
+/// [`Release::install_size`]).
 pub const PAL_FILES: usize = 10120;
 pub const PAL_BYTES: u64 = 3_491_837_295;
 /// The manifest's name in an install's folder.
 pub const MANIFEST: &str = "ssx3-port-install.txt";
 const MANIFEST_HEAD: &str = "# The SSX 3 port's install (docs/install-plan.md): size, hash and path of each file written; `done` when verified.";
 
-/// PCSX2's CRC of a PS2 executable: the XOR of its little-endian words.
-pub fn elf_crc(bytes: &[u8]) -> u32 {
-    bytes.chunks_exact(4).fold(0, |c, w| c ^ u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-}
-
-/// Other releases of SSX 3 by the executable their `SYSTEM.CNF` boots.
-const OTHER_RELEASES: [(&str, &str); 1] = [("SLUS_207.72", "the North American (NTSC-U) release, SLUS-20772")];
+/// Releases of SSX 3 the port doesn't read, by the executable their
+/// `SYSTEM.CNF` boots (`docs/releases.md`; the Japanese one is
+/// `SLPM_652.88`, the Korean `SLKA_250.79` on some lists: named only by the
+/// volume's name, below).
+const OTHER_RELEASES: [(&str, &str); 0] = [];
 
 /// Why an image can't be played.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,8 +58,9 @@ pub enum ImageError {
     NotSsx3(Option<String>),
     /// SSX 3, another release (which).
     OtherRelease(String),
-    /// The PAL release's executable, another version of it (its CRC).
-    OtherVersion(u32),
+    /// A release's executable the port reads, another version of it (the
+    /// executable and its CRC).
+    OtherVersion(String, u32),
 }
 
 impl fmt::Display for ImageError {
@@ -66,17 +68,22 @@ impl fmt::Display for ImageError {
         match self {
             ImageError::Unreadable(e) => write!(f, "The file can't be read: {e}"),
             ImageError::NotAnImage => write!(f, "That isn't a disc image (an ISO 9660 .iso of the PS2 disc)."),
-            ImageError::OtherConsole(what) => write!(f, "That is {what}. The port plays the PS2 disc (PAL, SLES-51697)."),
+            ImageError::OtherConsole(what) => write!(f, "That is {what}. The port plays the PS2 disc (PAL SLES-51697 or NTSC-U SLUS-20772)."),
             ImageError::NotSsx3(Some(exe)) => write!(f, "That is a PS2 disc, but not SSX 3 (it boots {exe})."),
             ImageError::NotSsx3(None) => write!(f, "That is a disc image, but not of a PS2 game."),
-            ImageError::OtherRelease(what) => write!(f, "That is SSX 3, {what}. The port reads the PAL release (SLES-51697) only, for now."),
-            ImageError::OtherVersion(crc) => write!(f, "That is SSX 3 PAL, but another version of its executable (CRC {crc:08X}; the port reads version 1.0, CRC {PAL_CRC:08X})."),
+            ImageError::OtherRelease(what) => write!(f, "That is SSX 3, {what}. The port reads the PAL (SLES-51697, versions 1.00 and 2.00) and NTSC-U (SLUS-20772) releases only, for now."),
+            ImageError::OtherVersion(exe, crc) => write!(
+                f,
+                "That is SSX 3 ({exe}), but a version of its executable the port doesn't know (CRC {crc:08X}; it reads {}).",
+                Release::ALL.iter().map(|r| format!("{} {:08X}", r.name(), r.crc())).collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 }
 
-/// The image at `path` checked: `Ok` for the PAL 1.0 disc.
-pub fn check_image(path: &Path) -> Result<(), ImageError> {
+/// The image at `path` checked: `Ok` with its release for a disc the port
+/// reads.
+pub fn check_image(path: &Path) -> Result<Release, ImageError> {
     let unreadable = |e: io::Error| ImageError::Unreadable(e.to_string());
     let mut file = File::open(path).map_err(unreadable)?;
     let len = file.metadata().map_err(unreadable)?.len();
@@ -87,8 +94,9 @@ pub fn check_image(path: &Path) -> Result<(), ImageError> {
     let cnf = iso.find("SYSTEM.CNF").ok().flatten().and_then(|e| iso.read(&e).ok());
     let Some(cnf) = cnf else { return Err(ImageError::NotSsx3(None)) };
     let exe = boot_exe(&String::from_utf8_lossy(&cnf)).ok_or(ImageError::NotSsx3(None))?;
-    if !exe.eq_ignore_ascii_case(PAL_EXE) {
-        if let Some((_, what)) = OTHER_RELEASES.iter().find(|(e, _)| e.eq_ignore_ascii_case(&exe)) {
+    let known = Release::ALL.iter().any(|r| r.exe().eq_ignore_ascii_case(&exe));
+    if !known {
+        if let Some((_, what)) = OTHER_RELEASES.iter().find(|(e, _): &&(&str, &str)| e.eq_ignore_ascii_case(&exe)) {
             return Err(ImageError::OtherRelease((*what).into()));
         }
         if iso.volume_id.to_ascii_uppercase().contains("SSX") {
@@ -96,11 +104,12 @@ pub fn check_image(path: &Path) -> Result<(), ImageError> {
         }
         return Err(ImageError::NotSsx3(Some(exe)));
     }
-    let entry = iso.find(PAL_EXE).ok().flatten().ok_or(ImageError::NotSsx3(Some(exe)))?;
+    let entry = iso.find(&exe).ok().flatten().ok_or_else(|| ImageError::NotSsx3(Some(exe.clone())))?;
     let bytes = iso.read(&entry).map_err(|e| ImageError::Unreadable(e.to_string()))?;
-    match elf_crc(&bytes) {
-        PAL_CRC => Ok(()),
-        crc => Err(ImageError::OtherVersion(crc)),
+    let crc = elf_crc(&bytes);
+    match Release::from_crc(crc) {
+        Some(r) if r.exe().eq_ignore_ascii_case(&exe) => Ok(r),
+        _ => Err(ImageError::OtherVersion(exe, crc)),
     }
 }
 
@@ -276,7 +285,7 @@ impl FolderState {
 }
 
 pub fn folder_state(dir: &Path) -> FolderState {
-    let game = dir.join(PAL_EXE).is_file() && dir.join("DATA").is_dir();
+    let game = Release::ALL.iter().any(|r| dir.join(r.exe()).is_file()) && dir.join("DATA").is_dir();
     if dir.join(MANIFEST).is_file() {
         if Manifest::load(dir).done && game { FolderState::Installed } else { FolderState::Partial }
     } else if game {
@@ -554,10 +563,11 @@ pub fn default_dir() -> Option<PathBuf> {
     base.map(|b| b.join("ssx3-port").join("data"))
 }
 
-/// What an install of `files` needs on the disk: the PAL 1.0 disc's
-/// written bytes (known), with 1% to spare for the file system.
-pub fn space_needed() -> u64 {
-    PAL_BYTES + PAL_BYTES / 100
+/// What an install of a release's disc needs on the disk: its written
+/// bytes (known), with 1% to spare for the file system.
+pub fn space_needed(release: Release) -> u64 {
+    let bytes = release.install_size().1;
+    bytes + bytes / 100
 }
 
 #[cfg(test)]
@@ -616,15 +626,20 @@ mod tests {
     }
 
     #[test]
-    fn the_pal_disc_passes_and_other_releases_are_named() {
+    fn the_three_releases_pass_and_others_are_named() {
         let cnf = |exe: &str| format!("BOOT2 = cdrom0:\\{exe};1\nVER = 1.00\nVMODE = PAL\n");
-        let pal = iso_of(&[("SYSTEM.CNF", cnf("SLES_516.97").as_bytes()), ("SLES_516.97", &exe_with_crc(PAL_CRC))], "SSX3");
-        assert_eq!(check_image(&write("pal", &pal)), Ok(()));
-        let v2 = iso_of(&[("SYSTEM.CNF", cnf("SLES_516.97").as_bytes()), ("SLES_516.97", &exe_with_crc(0x1234_5678))], "SSX3");
-        assert_eq!(check_image(&write("v2", &v2)), Err(ImageError::OtherVersion(0x1234_5678)));
+        for r in Release::ALL {
+            let img = iso_of(&[("SYSTEM.CNF", cnf(r.exe()).as_bytes()), (r.exe(), &exe_with_crc(r.crc()))], "SSX3");
+            assert_eq!(check_image(&write(r.id(), &img)), Ok(r));
+        }
+        let pal = iso_of(&[("SYSTEM.CNF", cnf("SLES_516.97").as_bytes()), ("SLES_516.97", &exe_with_crc(0x1234_5678))], "SSX3");
+        assert_eq!(check_image(&write("v3", &pal)), Err(ImageError::OtherVersion("SLES_516.97".into(), 0x1234_5678)));
+        // The NTSC executable's CRC under the PAL name: not a release.
+        let odd = iso_of(&[("SYSTEM.CNF", cnf("SLES_516.97").as_bytes()), ("SLES_516.97", &exe_with_crc(Release::NtscU.crc()))], "SSX3");
+        assert!(matches!(check_image(&write("odd", &odd)), Err(ImageError::OtherVersion(..))));
         let us = iso_of(&[("SYSTEM.CNF", cnf("SLUS_207.72").as_bytes()), ("SLUS_207.72", &exe_with_crc(1))], "SSX3");
         let e = check_image(&write("us", &us)).unwrap_err();
-        assert!(matches!(&e, ImageError::OtherRelease(w) if w.contains("North American")), "{e}");
+        assert!(matches!(&e, ImageError::OtherVersion(x, 1) if x == "SLUS_207.72"), "{e}");
         let jp = iso_of(&[("SYSTEM.CNF", cnf("SLPM_999.99").as_bytes())], "SSX_3");
         assert_eq!(check_image(&write("jp", &jp)), Err(ImageError::OtherRelease("another release (SLPM_999.99)".into())));
         let other = iso_of(&[("SYSTEM.CNF", cnf("SLES_500.00").as_bytes())], "GAME");
@@ -739,6 +754,17 @@ mod tests {
     #[test]
     fn the_retail_image_passes() {
         let Some(path) = crate::test_data::iso_path() else { return };
-        assert_eq!(check_image(&path), Ok(()));
+        assert_eq!(check_image(&path), Ok(Release::PalV1));
+    }
+
+    /// The other releases' images, where `SSX3_ISO_PAL_V2` and
+    /// `SSX3_ISO_NTSC_U` name them.
+    #[test]
+    fn the_other_retail_images_pass() {
+        for (var, r) in [("SSX3_ISO_PAL_V2", Release::PalV2), ("SSX3_ISO_NTSC_U", Release::NtscU)] {
+            if let Some(path) = crate::test_data::iso_path_of(var) {
+                assert_eq!(check_image(&path), Ok(r));
+            }
+        }
     }
 }

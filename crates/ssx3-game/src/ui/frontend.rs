@@ -206,7 +206,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         names: read("DATA/BE/RWRDPS2.DAT").ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d)).unwrap_or_default(),
     });
     // The uber tricks' slots, from the executable.
-    if let Some(t) = read("SLES_516.97").ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok()).and_then(|exe| ssx3_hud::ubertricks::Tables::read(&exe)) {
+    if let Some(t) = ssx3_formats::release::load_exe(extracted).and_then(|exe| ssx3_hud::ubertricks::Tables::read(&exe)) {
         fe.set_uber_tables(t);
     }
     // The songs the radio offers.

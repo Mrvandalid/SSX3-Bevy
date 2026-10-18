@@ -51,7 +51,7 @@ pub const HEAT_RECORDS: usize = 30;
 
 /// The table read from the executable.
 pub fn heat_records(exe: &ssx3_formats::elf::Image) -> Option<Vec<HeatRecord>> {
-    let d = exe.read(HEAT_TABLE, HEAT_RECORDS * 16)?;
+    let d = exe.fixed(HEAT_TABLE, HEAT_RECORDS * 16)?;
     let h = |r: &[u8], i: usize| i16::from_le_bytes([r[2 * i], r[2 * i + 1]]);
     Some(d.chunks_exact(16).map(|r| HeatRecord { event: h(r, 0), heat: h(r, 1), scores: std::array::from_fn(|k| h(r, 2 + k)), seconds: h(r, 7) }).collect())
 }
@@ -1056,7 +1056,7 @@ pub const CHALLENGE_TABLE: u32 = 0x440918;
 
 /// The peak challenges' table from the executable.
 pub fn challenge_records(exe: &ssx3_formats::elf::Image) -> Option<Vec<ChallengeRecord>> {
-    let d = exe.read(CHALLENGE_TABLE, 18 * 20)?;
+    let d = exe.fixed(CHALLENGE_TABLE, 18 * 20)?;
     let h = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
     Some((0..18).map(|k| {
         let o = 20 * k;

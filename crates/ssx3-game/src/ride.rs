@@ -208,7 +208,7 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
         return None;
     }
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let exe = ssx3_formats::data::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok())?;
+    let exe = ssx3_formats::release::load_exe(extracted)?;
     let table = ssx3_race::event::heat_records(&exe)?;
     let character = ssx3_rider::board::character(crate::rider::base_of(you)).unwrap_or(4);
     let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);

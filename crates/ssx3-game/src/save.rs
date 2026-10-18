@@ -160,7 +160,7 @@ impl FromWorld for Career {
         let path = args.save.as_ref().map(std::path::PathBuf::from);
         let card = path.as_deref().map(load_card).unwrap_or_default();
         let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-        let exe = ssx3_formats::data::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+        let exe = ssx3_formats::release::load_exe(extracted);
         // The rewards' picks read the rewards file's counts and the outfit
         // items (`rewards_table`, the bolt manager).
         let bolt = ssx3_formats::data::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok());
@@ -199,7 +199,7 @@ impl FromWorld for Career {
             // The console's screen setting: 4:3, or for a look at the
             // widescreen modes `SSX3_CONSOLE_SCREEN=1` (full: anamorphic) or
             // `2` (16:9), as `0x14F4F8` takes them (`crate::render::screen`).
-            options: (ssx3_hud::draw::OPTIONS_START & 0xFFFF_0000)
+            options: (ssx3_hud::draw::options_start() & 0xFFFF_0000)
                 | ssx3_hud::draw::console_screen_bits(std::env::var("SSX3_CONSOLE_SCREEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
                 | ssx3_audio::mix::OPTIONS_AUDIO_DEFAULTS,
             controls: Default::default(),

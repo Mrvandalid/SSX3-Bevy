@@ -104,6 +104,10 @@ pub mod id {
     pub const POPUP: u32 = 0x102;
     pub const EVENT_SELECT: u32 = 19;
     pub const RULES: u32 = 20;
+    /// The bragging rights in PAL 2.00 (`fe_brag_new` `0x192D60` there
+    /// sets 21, PAL 1.00 and NTSC-U 20; `docs/releases.md`): the flow
+    /// treats 21 as 20, but for its menu memory, pads and `+0x44`.
+    pub const BRAG_V2: u32 = 21;
     /// The residents (their ids aren't the flow's).
     pub const BACKGROUND: u32 = 0x100;
     pub const TRANSITION: u32 = 0x101;
@@ -501,7 +505,14 @@ impl Kind {
             Kind::Credits(_) => id::CREDITS,
             Kind::ScreenPos { .. } => name_hash("24screen_position"),
             Kind::Thx { .. } => id::THX,
-            Kind::Rules { .. } | Kind::Brag(_) => id::RULES,
+            Kind::Rules { .. } => id::RULES,
+            Kind::Brag(_) => {
+                if ssx3_formats::release::current() == ssx3_formats::release::Release::PalV2 {
+                    id::BRAG_V2
+                } else {
+                    id::RULES
+                }
+            }
             Kind::EventSelect { .. } => id::EVENT_SELECT,
         }
     }
@@ -2268,7 +2279,8 @@ impl Frontend {
         // keeps the offsets (sound 6), Triangle drops them (sound 3), either
         // closes it; left and right move x by one, up y up by one, down
         // down, each playing its `hl …` thread; pushed past ±20 (x) or ±30
-        // (y) sound 4, held there; the offsets given the graphics manager.
+        // (y; ±20 in NTSC-U's, `0x1DF050` there, `docs/releases.md`) sound
+        // 4, held there; the offsets given the graphics manager.
         if let Kind::ScreenPos { x, y, kept } = &mut s.kind {
             let mut thread = None;
             if input.next || input.previous {
@@ -2294,11 +2306,12 @@ impl Frontend {
             {
                 screen.play(f, true);
             }
-            if !(-20..=20).contains(x) || !(-30..=30).contains(y) {
+            let high = if ssx3_formats::release::current().is_ntsc() { 20 } else { 30 };
+            if !(-20..=20).contains(x) || !(-high..=high).contains(y) {
                 self.core.sounds.push(4);
             }
             *x = (*x).clamp(-20, 20);
-            *y = (*y).clamp(-30, 30);
+            *y = (*y).clamp(-high, high);
             if thread.is_some() {
                 self.core.requests.push(Request::ScreenPosition { x: *x as i8, y: *y as i8, kept: false });
             }

@@ -171,11 +171,12 @@ fn free_space_at(_: &Path) -> Option<u64> {
     None
 }
 
-/// What an install into `dir` still needs on the disk: the whole, less
-/// what an earlier, unfinished run there already wrote.
-pub fn space_still_needed(dir: &Path) -> u64 {
+/// What an install of a release's disc into `dir` still needs on the
+/// disk: the whole, less what an earlier, unfinished run there already
+/// wrote.
+pub fn space_still_needed(dir: &Path, release: installer::Release) -> u64 {
     let done: u64 = installer::Manifest::load(dir).files.values().map(|n| n.size).sum();
-    installer::space_needed().saturating_sub(done)
+    installer::space_needed(release).saturating_sub(done)
 }
 
 /// "3.49 GB".

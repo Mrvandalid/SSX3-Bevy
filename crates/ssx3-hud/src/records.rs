@@ -104,8 +104,8 @@ impl Records {
     /// `0x149860`: the defaults copied to `0x535618`), with `result_slot`'s
     /// table.
     pub fn defaults(exe: &ssx3_formats::elf::Image) -> Option<Records> {
-        let rows = parse_rows(exe.read(DEFAULTS, BYTES)?);
-        let t = exe.read(SLOTS, 17 * 16)?;
+        let rows = parse_rows(exe.fixed(DEFAULTS, BYTES)?);
+        let t = exe.fixed(SLOTS, 17 * 16)?;
         let word = |o: usize| u32::from_le_bytes([t[o], t[o + 1], t[o + 2], t[o + 3]]);
         let slots = (0..17).map(|e| [(word(16 * e) as i32, word(16 * e + 4)), (word(16 * e + 8) as i32, word(16 * e + 12))]).collect();
         Some(Records { rows, slots, rank: [-1; 2] })

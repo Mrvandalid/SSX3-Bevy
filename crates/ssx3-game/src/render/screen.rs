@@ -154,7 +154,7 @@ pub struct Screen {
 
 impl Default for Screen {
     fn default() -> Screen {
-        let display = Display::of_options(ssx3_hud::draw::OPTIONS_START);
+        let display = Display::of_options(ssx3_hud::draw::options_start());
         Screen { display, window: ScreenWindow::of_mode(display.mode) }
     }
 }
@@ -229,7 +229,7 @@ fn update_screen(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut screen: ResMut<Screen>,
 ) {
-    let options = career.map_or(ssx3_hud::draw::OPTIONS_START, |c| c.options);
+    let options = career.map_or_else(ssx3_hud::draw::options_start, |c| c.options);
     let mut display = Display::of_options(options);
     if crate::mods::on(&args, crate::mods::Mod::FillWindow)
         && let Ok(w) = windows.single()

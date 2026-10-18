@@ -42,7 +42,8 @@ use bevy::window::{PrimaryWindow, WindowRef};
 use crate::display::RenderScale;
 
 /// The PS2's frame buffer: the game's 4:3 picture on 512 × 512
-/// (`docs/code/camera.md`, `docs/code/render.md`).
+/// (`docs/code/camera.md`, `docs/code/render.md`); 512 × 448 on NTSC
+/// (`ssx3_formats::release::Release::frame_height`).
 pub const AUTHENTIC: u32 = 512;
 /// The longest side drawn (wgpu's guaranteed limit); a larger picture is
 /// drawn smaller, its shape kept.
@@ -101,7 +102,11 @@ impl Frame {
 pub fn picture_size(scale: RenderScale, shown: UVec2, height: f32) -> Option<UVec2> {
     match scale {
         s if s.is_native() => None,
-        RenderScale::Authentic => Some(UVec2::new(AUTHENTIC, ((AUTHENTIC as f32 * height).round() as u32).clamp(1, AUTHENTIC))),
+        RenderScale::Authentic => {
+            // 512 × 512 on PAL, 512 × 448 on NTSC (`renderer_video_modes_init`'s table).
+            let high = ssx3_formats::release::current().frame_height();
+            Some(UVec2::new(AUTHENTIC, ((high as f32 * height).round() as u32).clamp(1, high)))
+        }
         RenderScale::Scale(k) => {
             let (w, h) = (shown.x.max(1) as f32 * k, shown.y.max(1) as f32 * k);
             let over = (w.max(h) / MAX_SIDE as f32).max(1.0);

@@ -24,6 +24,7 @@ pub mod lui;
 pub mod path_map;
 pub mod qsort;
 pub mod refpack;
+pub mod release;
 pub mod rider;
 pub mod sfn;
 pub mod speech;
@@ -56,11 +57,17 @@ pub(crate) mod test_data {
 
     /// The retail ISO named by `SSX3_ISO`, or `None` so the test can skip.
     pub fn iso_path() -> Option<PathBuf> {
-        let path = PathBuf::from(std::env::var_os("SSX3_ISO")?);
+        iso_path_of("SSX3_ISO")
+    }
+
+    /// The image an environment variable names (`SSX3_ISO_PAL_V2`,
+    /// `SSX3_ISO_NTSC_U` for the other releases), or `None`.
+    pub fn iso_path_of(var: &str) -> Option<PathBuf> {
+        let path = PathBuf::from(std::env::var_os(var)?);
         if path.is_file() {
             Some(path)
         } else {
-            eprintln!("SSX3_ISO is set but {} is not a file; skipping", path.display());
+            eprintln!("{var} is set but {} is not a file; skipping", path.display());
             None
         }
     }

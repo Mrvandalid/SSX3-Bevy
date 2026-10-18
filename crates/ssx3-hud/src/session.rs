@@ -62,7 +62,7 @@ pub struct Area {
 pub fn areas(exe: &ssx3_formats::elf::Image) -> Vec<Area> {
     (0..AREA_COUNT)
         .filter_map(|i| {
-            let r = exe.read(AREAS + i * AREA_SIZE, AREA_SIZE as usize)?;
+            let r = exe.fixed(AREAS + i * AREA_SIZE, AREA_SIZE as usize)?;
             let word = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
             let name = &r[4..0x18];
             let picture = String::from_utf8_lossy(name.split(|&c| c == 0).next().unwrap_or(&[])).into_owned();

@@ -184,8 +184,8 @@ pub struct Display {
     /// At most this many pictures a second; `None`, as many as vsync allows.
     pub fps_cap: Option<u32>,
     pub render_scale: RenderScale,
-    /// The game's picture rate: one picture per 50 Hz frame (a 50 fps cap,
-    /// over `fps_cap`). Off by default.
+    /// The game's picture rate: one picture per display frame, 50 Hz on PAL,
+    /// 60 on NTSC (a cap over `fps_cap`). Off by default.
     pub authentic_rate: bool,
     /// What moves drawn between ticks, or each tick as it is.
     pub motion: Motion,
@@ -197,8 +197,6 @@ impl Default for Display {
     }
 }
 
-/// The game's picture rate (PAL: a picture each 50 Hz field pair).
-pub const AUTHENTIC_RATE: u32 = 50;
 /// The window sizes and caps a file or flag may ask for.
 pub const SIZE_RANGE: std::ops::RangeInclusive<u32> = 320..=16384;
 pub const FPS_RANGE: std::ops::RangeInclusive<u32> = 10..=1000;
@@ -214,9 +212,10 @@ impl Display {
         if self.vsync { PresentMode::Fifo } else { PresentMode::AutoNoVsync }
     }
 
-    /// The cap in force: the game's 50 a second with the authentic rate on.
+    /// The cap in force: the game's rate with the authentic rate on (50 a
+    /// second on PAL, 60 on NTSC).
     pub fn frame_cap(&self) -> Option<u32> {
-        if self.authentic_rate { Some(AUTHENTIC_RATE) } else { self.fps_cap }
+        if self.authentic_rate { Some(ssx3_formats::release::current().display_hz()) } else { self.fps_cap }
     }
 }
 

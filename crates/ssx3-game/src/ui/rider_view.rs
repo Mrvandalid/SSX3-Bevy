@@ -151,7 +151,7 @@ fn setup(commands: &mut Commands, root: &std::path::Path) -> RiderViews {
     let slots = (0..2)
         .map(|_| Slot { built: 0, dressed: 0, root: None, board: None, board_materials: Vec::new(), clips: empty_clips(), playing: None, ended: false, emitters: Emitters::new(), sync: false, slot_joints: None })
         .collect();
-    let exe = ssx3_formats::data::read(root.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+    let exe = ssx3_formats::release::load_exe(root);
     let table = exe.as_ref().and_then(rv::AnimTable::read).unwrap_or_default();
     let bank = ssx3_formats::data::read(root.join("DATA/CHAR/ANM.BIG/data/char/fe.afl")).map(|d| d.to_vec()).unwrap_or_default();
     // The light sets (`femodule_load`'s `irradiance_load(0x5041F8)`).

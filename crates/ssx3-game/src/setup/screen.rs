@@ -94,12 +94,14 @@ struct Job {
 struct Screen {
     stage: Stage,
     image: Option<PathBuf>,
+    /// The checked image's release.
+    release: installer::Release,
     dir: PathBuf,
     error: Option<String>,
     note: Option<String>,
     focus: usize,
     dialog: Option<(Browse, Task<Option<PathBuf>>)>,
-    check: Option<(PathBuf, JoinHandle<Result<(), ImageError>>)>,
+    check: Option<(PathBuf, JoinHandle<Result<installer::Release, ImageError>>)>,
     job: Option<Job>,
     /// What the install still needs on the disk (the Install button says).
     needed: u64,
@@ -127,7 +129,7 @@ impl Screen {
 
     fn set_stage(&mut self, stage: Stage) {
         self.stage = stage;
-        self.needed = space_still_needed(&self.dir);
+        self.needed = space_still_needed(&self.dir, self.release);
         self.focus = 0;
         self.stage_frames = 0;
     }
@@ -154,7 +156,7 @@ fn enter(mut commands: Commands, args: Res<crate::Args>) {
     let Setup { error, dir } = setup;
     commands.spawn((SetupUi, Camera2d, Camera { order: 1500, clear_color: ClearColorConfig::Custom(BG), ..default() }));
     let note = install_note(&dir);
-    commands.insert_resource(Screen { stage: Stage::Choose, image: None, dir, error, note, focus: 0, dialog: None, check: None, job: None, needed: 0, drawn: None, frames: 0, stage_frames: 0 });
+    commands.insert_resource(Screen { stage: Stage::Choose, image: None, release: installer::Release::default(), dir, error, note, focus: 0, dialog: None, check: None, job: None, needed: 0, drawn: None, frames: 0, stage_frames: 0 });
 }
 
 /// What the install folder already holds, said.
@@ -202,7 +204,7 @@ fn poll(mut commands: Commands, mut screen: ResMut<Screen>, mut settings: ResMut
                 let empty = std::fs::read_dir(&p).is_ok_and(|mut d| d.next().is_none());
                 screen.dir = if empty || p.join(installer::MANIFEST).is_file() { p } else { p.join("SSX 3 data") };
                 screen.note = install_note(&screen.dir);
-                screen.needed = space_still_needed(&screen.dir);
+                screen.needed = space_still_needed(&screen.dir, screen.release);
             }
             (_, None) => {}
         }
@@ -210,8 +212,9 @@ fn poll(mut commands: Commands, mut screen: ResMut<Screen>, mut settings: ResMut
     if screen.check.as_ref().is_some_and(|(_, h)| h.is_finished()) {
         let (path, handle) = screen.check.take().unwrap();
         match handle.join().unwrap_or_else(|_| Err(ImageError::Unreadable("the check failed".into()))) {
-            Ok(()) => {
+            Ok(release) => {
                 screen.image = Some(path);
+                screen.release = release;
                 screen.set_stage(Stage::Ready);
             }
             Err(e) => {
@@ -322,7 +325,7 @@ fn act(action: Action, screen: &mut Screen, settings: &mut Settings, commands: &
         Action::Install => {
             let Some(image) = screen.image.clone() else { return };
             let dir = screen.dir.clone();
-            let needed = space_still_needed(&dir);
+            let needed = space_still_needed(&dir, screen.release);
             if let Some(free) = free_space(&dir)
                 && free < needed
             {
@@ -533,10 +536,10 @@ fn build(mut commands: Commands, mut screen: ResMut<Screen>, old: Query<Entity, 
                     p.spawn((Text::new(text), font(size), TextColor(colour)));
                 };
                 match s.stage {
-                    Stage::Choose => line(p, "Drop the disc image (.iso) on this window, or Browse for it. The port reads your own copy of the game; it needs SSX 3's PAL release (SLES-51697).".into(), DIM, 2.4),
+                    Stage::Choose => line(p, "Drop the disc image (.iso) on this window, or Browse for it. The port reads your own copy of the game; it needs SSX 3 for the PS2: the PAL release (SLES-51697, version 1.00 or 2.00) or the North American one (SLUS-20772).".into(), DIM, 2.4),
                     Stage::Checking => line(p, format!("Checking {}...", s.check.as_ref().map_or(String::new(), |(p, _)| p.display().to_string())), DIM, 2.4),
                     Stage::Ready | Stage::Installing => {
-                        line(p, format!("SSX 3 (PAL, SLES-51697): {}", s.image.as_ref().map_or(String::new(), |p| p.display().to_string())), ACCENT, 2.4);
+                        line(p, format!("SSX 3, {}: {}", s.release, s.image.as_ref().map_or(String::new(), |p| p.display().to_string())), ACCENT, 2.4);
                         let free = free_space(&s.dir).map_or(String::new(), |f| format!(" ({} free)", gb(f)));
                         line(p, format!("Install folder: {}{free}", s.dir.display()), DIM, 2.2);
                     }

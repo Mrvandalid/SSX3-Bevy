@@ -81,7 +81,7 @@ impl Assets {
     /// `DATA/UI/OV.LUI` and the fonts in `DATA/FONTS`.
     pub fn load(extracted: &std::path::Path) -> Result<Assets, String> {
         let read = |p: &str| ssx3_formats::data::read(extracted.join(p)).map_err(|e| format!("{p}: {e}"));
-        let exe = ssx3_formats::elf::Image::parse(&read("SLES_516.97")?).map_err(|e| e.to_string())?;
+        let exe = ssx3_formats::elf::Image::parse(&ssx3_formats::data::read(ssx3_formats::release::exe_path(extracted)).map_err(|e| format!("the executable: {e}"))?).map_err(|e| e.to_string())?;
         let layout = ssx3_formats::hud_layout::records(&exe).ok_or("the HUD's layout records aren't in the executable")?;
         let textures = ssx3_formats::lui::parse(&read("DATA/UI/OV.LUI")?).map_err(|e| e.to_string())?;
         let font = |name: &str| -> Result<Metrics, String> { Ok(Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{name}.SFN"))?).map_err(|e| e.to_string())?)) };

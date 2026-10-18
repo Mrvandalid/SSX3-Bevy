@@ -338,7 +338,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     // table, by the course's code), the riders' names, the characters'; the
     // records as a new game has them (the disc's).
     let mut info = ssx3_hud::overlay::RaceInfo::default();
-    let exe = ssx3_formats::data::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+    let exe = ssx3_formats::release::load_exe(extracted);
     let mut records = exe.as_ref().and_then(ssx3_hud::records::Records::defaults).unwrap_or_default();
     // Then the career's in memory (`--save`'s card loaded,
     // `save_global_load`, or as the last race left them).
@@ -385,7 +385,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     let mut flow = ssx3_hud::flow::Flow::default();
     flow.overlays.info = info;
     // The big challenges' table: their overlays' name and description keys.
-    let missions = exe.as_ref().and_then(|e| e.read(0x43EA10, 88 * 36)).map(ssx3_script::world::mission::ChallengeInfo::table).unwrap_or_default();
+    let missions = exe.as_ref().and_then(|e| e.fixed(0x43EA10, 88 * 36)).map(ssx3_script::world::mission::ChallengeInfo::table).unwrap_or_default();
     flow.overlays.challenge_keys = missions.iter().map(|c| (c.id, c.name, c.description)).collect();
     flow.overlays.records = records;
     // The session overlay's areas (`0x440370`) and the world's kind-2

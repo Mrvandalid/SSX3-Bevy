@@ -48,20 +48,20 @@ pub struct RewardTables {
 impl RewardTables {
     pub fn read(exe: &ssx3_formats::elf::Image) -> Option<RewardTables> {
         let i = |d: &[u8], o: usize| i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
-        let p = exe.read(0x45A6F8, 3 * 0x28)?;
+        let p = exe.fixed(0x45A6F8, 3 * 0x28)?;
         let paths = std::array::from_fn(|peak| std::array::from_fn(|path| std::array::from_fn(|k| {
             let o = peak * 0x28 + path * 10 + 2 * k;
             (p[o] as i8, p[o + 1])
         })));
-        let e = exe.read(0x45AC68, 12)?;
+        let e = exe.fixed(0x45AC68, 12)?;
         let earnings = std::array::from_fn(|k| i(e, 4 * k) as u32);
         let tiers = |at: u32| -> Option<[[i32; 4]; 3]> {
-            let d = exe.read(at, 0x30)?;
+            let d = exe.fixed(at, 0x30)?;
             Some(std::array::from_fn(|peak| std::array::from_fn(|k| i(d, 0x10 * peak + 4 * k))))
         };
-        let event_peaks = (0..23).map(|e| exe.read(0x43D5A4 + 100 * e, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
-        let challenge_events = (0..88).map(|k| exe.read(0x43EA20 + 36 * k, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
-        let collectible_totals = exe.read(0x43F670, 22)?.iter().map(|&b| i32::from(b as i8)).collect();
+        let event_peaks = (0..23).map(|e| exe.fixed(0x43D5A4 + 100 * e, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
+        let challenge_events = (0..88).map(|k| exe.fixed(0x43EA20 + 36 * k, 4).map(|d| i(d, 0))).collect::<Option<Vec<_>>>()?;
+        let collectible_totals = exe.fixed(0x43F670, 22)?.iter().map(|&b| i32::from(b as i8)).collect();
         Some(RewardTables { paths, earnings, collectible_tiers: tiers(0x45AC08)?, challenge_tiers: tiers(0x45AC38)?, event_peaks, challenge_events, collectible_totals, item_counts: [0; 5], bolts: Vec::new() })
     }
 

@@ -548,7 +548,7 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
             not_yet: None,
             action: false,
         },
-        Row::AuthenticRate => plain("Authentic 50 Hz rate", on_off(d.authentic_rate), Some(d.authentic_rate), "One picture per 50 Hz frame, as the PAL game draws.", When::Live),
+        Row::AuthenticRate => plain("Authentic rate", on_off(d.authentic_rate), Some(d.authentic_rate), "One picture per display frame, as the game draws: 50 a second on PAL, 60 on NTSC.", When::Live),
         Row::Motion => plain(
             "Motion",
             match d.motion {

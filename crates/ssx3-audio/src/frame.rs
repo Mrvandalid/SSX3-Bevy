@@ -35,7 +35,9 @@
 //! the draw stops too, before the audio frame and before `+0xAC` is
 //! cleared: the ticks counted wait for the next frame drawn.
 
-/// Drawn frames a second on a PAL console that keeps up.
+/// Drawn frames a second on a PAL console that keeps up (an NTSC one's
+/// display runs at 60: `ssx3_formats::release::Release::display_hz`, a
+/// pass after every tick).
 pub const FRAMES_HZ: u32 = 50;
 
 /// Logic ticks a second.
@@ -65,7 +67,7 @@ pub enum Policy {
 /// draw them against the 60 Hz ticks: a pass after each tick that brings
 /// the display's frames due past a whole one (5 of every 6 ticks; the
 /// sixth tick's pass comes with the next), drawing by the [`Policy`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Pacing {
     /// The display's frames owed (×60).
     owed: u32,
@@ -75,6 +77,14 @@ pub struct Pacing {
     /// frame.
     ticks: u32,
     pub policy: Policy,
+    /// The display's frames a second: [`FRAMES_HZ`] (PAL), 60 on NTSC.
+    pub frames_hz: u32,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Pacing { owed: 0, since_draw: 0, ticks: 0, policy: Policy::Every, frames_hz: FRAMES_HZ }
+    }
 }
 
 impl Pacing {
@@ -89,7 +99,7 @@ impl Pacing {
             self.ticks += 1;
         }
         self.since_draw += 1;
-        self.owed += FRAMES_HZ;
+        self.owed += self.frames_hz;
         if self.owed < TICKS_HZ {
             return None;
         }
@@ -147,6 +157,17 @@ mod tests {
         assert_eq!(p.tick(true, true), None);
         assert!((0..6).all(|_| p.tick(false, false).is_none()));
         assert_eq!(p.tick(true, true), Some(2.0 * t));
+    }
+
+    /// NTSC: a pass, and a frame, after every tick; policy 1 every two.
+    #[test]
+    fn ntsc_draws_every_tick() {
+        let t = tick_time();
+        let mut p = Pacing { frames_hz: 60, ..Pacing::default() };
+        assert!((0..12).all(|_| p.tick(true, true) == Some(t)));
+        let mut p = Pacing { frames_hz: 60, policy: Policy::Pairs, ..Pacing::default() };
+        let frames: Vec<Option<f32>> = (0..4).map(|_| p.tick(true, true)).collect();
+        assert_eq!(frames, [None, Some(2.0 * t), None, Some(2.0 * t)]);
     }
 
     /// The fade's full black: no frames, but the ticks counted wait for

@@ -205,9 +205,8 @@ fn enter(mut commands: Commands, args: Res<crate::Args>, loading: Option<ResMut<
         ))
         .id();
     loading.camera = Some(camera);
-    let exe = ssx3_formats::data::read(extracted(&args).join("SLES_516.97")).ok();
-    let image = exe.as_deref().and_then(|d| ssx3_formats::elf::Image::parse(d).ok()).and_then(|elf| {
-        let shape = elf.read(0x47A748, 0x7E0)?.to_vec();
+    let image = ssx3_formats::release::load_exe(&extracted(&args)).and_then(|elf| {
+        let shape = elf.fixed(0x47A748, 0x7E0)?.to_vec();
         let images = ssx3_formats::ssh::decode(&shape).ok()?;
         let i = images.iter().find(|i| i.short_name == "load").or(images.first())?;
         Some((i.width, i.height, i.rgba.clone()))

@@ -2599,7 +2599,9 @@ impl Overlays {
     /// `kT_HELPBeatPostedTimePass`; a points challenge "%s %d" of
     /// `kT_OVRCMNScoreToBeatColon` and the target (`+0x7C`),
     /// `kT_HELPMakeWayDnSlope`, and `kT_HELPBeatPostedScore` or
-    /// `…ScorePass` the same way.
+    /// `…ScorePass` the same way. PAL 2.00's (`0x1FD3E8` there,
+    /// `docs/releases.md`) gives peaks 2 and 3 (types 10, 11)
+    /// `kT_HELPMakeWayDnMtn` instead.
     fn rival_pre_texts(&mut self, ctx: &Ctx, s: &mut State) {
         if s.screens.is_empty() {
             return;
@@ -2658,7 +2660,8 @@ impl Overlays {
             }
             9..=11 => {
                 wrap(s, "timescoretobeat", &format!("{} {}", get("kT_OVRCMNScoreToBeatColon"), info.target));
-                set_key(s, "obj1", "kT_HELPMakeWayDnSlope");
+                let v2 = ssx3_formats::release::current() == ssx3_formats::release::Release::PalV2;
+                set_key(s, "obj1", if v2 && ty != 9 { "kT_HELPMakeWayDnMtn" } else { "kT_HELPMakeWayDnSlope" });
                 let plain = ty == 11 || (ty == 10 && !pass_pending(2)) || (ty == 9 && !pass_pending(1));
                 set_key(s, "obj2", if plain { "kT_HELPBeatPostedScore" } else { "kT_HELPBeatPostedScorePass" });
             }
@@ -3940,7 +3943,7 @@ pub fn kind_of_event_type(event_type: u32) -> u8 {
 pub fn event_by_code(exe: &ssx3_formats::elf::Image, code: &str) -> Option<(usize, String)> {
     let text = |b: &[u8]| String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into_owned();
     (0..23).find_map(|i| {
-        let r = exe.read(0x43D550 + 100 * i as u32, 100)?;
+        let r = exe.fixed(0x43D550 + 100 * i as u32, 100)?;
         (text(&r[0x34..0x44]) == code).then(|| (i, text(&r[0x04..0x24])))
     })
 }
