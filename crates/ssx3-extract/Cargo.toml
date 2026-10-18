@@ -3,6 +3,7 @@ name = "ssx3-extract"
 version = "0.1.0"
 description = "Extracts SSX 3 data from your own disc image."
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

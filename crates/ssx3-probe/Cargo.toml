@@ -3,6 +3,7 @@ name = "ssx3-probe"
 version = "0.1.0"
 description = "Reads the original game's memory from PCSX2 over PINE, for tuning."
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

@@ -9,6 +9,7 @@ default-members = ["crates/ssx3-formats", "crates/ssx3-extract", "crates/ssx3-ri
 edition = "2024"
 rust-version = "1.96"
 publish = false
+license = "MIT"
 
 [workspace.dependencies]
 ssx3-formats = { path = "crates/ssx3-formats" }

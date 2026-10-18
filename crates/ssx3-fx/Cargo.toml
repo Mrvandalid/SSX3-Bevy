@@ -3,6 +3,7 @@ name = "ssx3-fx"
 version = "0.1.0"
 description = "SSX 3 screen and world effects (the sky, the depth fog, the board trails, the sparkles) as plain Rust. No Bevy dependency."
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

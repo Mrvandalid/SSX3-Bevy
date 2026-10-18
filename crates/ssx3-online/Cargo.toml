@@ -3,6 +3,7 @@ name = "ssx3-online"
 version = "0.1.0"
 description = "The online mod's protocol (docs/online.md): messages and their encoding, the remote riders' interpolation, the lobby's state machine, the races' pads and rollback session (GGRS). No network and no Bevy."
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

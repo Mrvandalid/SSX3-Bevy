@@ -3,6 +3,7 @@ name = "ssx3-audio"
 version = "0.1.0"
 description = "SSX 3's sound logic as plain Rust: the mix, EA's PATH interactive music engine and the game's music."
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

@@ -3,6 +3,7 @@ name = "ssx3-rider"
 version = "0.1.0"
 description = "SSX 3's rider: collision queries, board physics, tricks, the pose and animation. No Bevy dependency."
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
