@@ -533,9 +533,23 @@ The images are gone (35–80 dB less), the music's top octave comes back by abou
 
 **Off.** No resource is used, `Crisp::draw` takes nothing and spawns nothing, and `Assets::port_glyphs` stays false, so the draws are the game's as before.
 
-**Costs** (2026-10-18, RTX 5080, release): making it all from the disc 0.7–1.3 s on its own thread at first use (the fonts' fields 0.2 s), about 45 ms from the cache (≈ 20 MB, 590 files). GPU memory: the fields, one byte a texel, 6.9 MB (FEFONT, 4096 × 1768) + 1.6 MB (HUDFONT); the shapes ~7 MB of CPU memory for all five UI files. Frame time: Snow Jam `--ride 8 --auto --vsync off`, 2560 × 1440, `SSX3_FPS`, the median of 78 seconds: off 8.81 ms (worst a second 11.31), on 8.84 (11.22), within the noise. A run's mesh is rebuilt only when its items change.
+**Costs** (2026-10-18, RTX 5080, release): making it all from the disc 0.7–1.3 s on its own thread at first use (the fonts' fields 0.2 s), about 45 ms from the cache (≈ 20 MB, 590 files). GPU memory: the fields, one byte a texel, 6.9 MB (FEFONT, 4096 × 1768) + 1.6 MB (HUDFONT); the shapes ~7 MB of CPU memory for all five UI files, and a piece's mesh (a few hundred to ~25,000 vertices) made the first time an item shows it (at most 1,024 kept). The fonts' outlines and fields 0.16 s (`FEFONT`) and 0.07 s (`HUDFONT`).
 
-**Checks.** Off, `--motion tick` screenshots identical to master's byte for byte (`--ride 8 --auto --frames 900` and the front end's main menu, 1280 × 720); `tools/repro-check.sh` identical with the mod off and on; `--ride 8 --auto --frames 14000 --mod crisp-ui` ran to the end. At 2560 × 1440 (renders 3840 × 2160), off then on: the main menu (the text, the help's △ □ × as the glyphs), the race HUD (the place's "4TH /6" traced, the clock, speed and score in the sharp font), the online map and its popup ("Start Snow Jam?", × Yes / No).
+**Frame time** (2026-10-18, RTX 5080, Ryzen 9 9950X3D, release, `--vsync off --fps-cap none --no-settings`, a `--screenshot` run's frames, `SSX3_FPS`: the median of each second's mean frame by the wall clock; Bevy's own frame time is a tick in such a run). The first version's measurement, the race alone (8.81 ms off, 8.84 on), missed the menus. The first version cut every traced picture through its items again whenever a run's items changed, which on the menus is every frame (their pictures animate): ~500,000 vertices made and uploaded a frame (`ui::frontend::draw` 25 ms, Bevy's mesh allocator 5 ms). The cut is now made once per picture and item and drawn placed and tinted by its material, and nothing is made or uploaded while the items only move or fade; the text runs are rebuilt as before when their text changes (a few hundred vertices). In ms, mod off / the first version / now, at 1707 × 960 at 150 % (2560 × 1440) and 2560 × 1440 at 150 % (3840 × 2160):
+
+| Scene | 2560 × 1440 | 3840 × 2160 |
+|---|---|---|
+| Title (`--frontend`, 5,000 frames) | 2.25 / 31.5 / 2.09 | 2.10 / 31.5 / 2.10 |
+| Main menu (`SSX3_UI_KEYS=300:start,600:next`) | 1.44 / 31.5 / 1.58 | 1.56 / 32.7 / 1.74 |
+| Options screen (`…,700:square`) | 1.23 / 33.4 / 1.32 | 1.30 / 33.1 / 1.53 |
+| Race HUD, Snow Jam (`--ride 8 --auto`, 3,000 frames: the clock, score, speed, place, trick names) | 8.67 / 10.4 / 8.82 | 8.59 / 9.54 / 9.20 |
+| Pause menu (`…,1500:start`) | 8.37 / 37.3 / 8.66 | 8.76 / 36.4 / 8.59 |
+| Free ride's pause (`--circuit --event ABC1`) | 5.33 / 34.1 / 5.85 | 5.81 / 34.3 / 5.92 |
+| The online map (`--online-host`, `SSX3_ONLINE_KEYS=6:map`) | 4.33 / 4.67 / 4.53 | 4.43 / 6.38 / 4.35 |
+
+What's left is within the runs' noise (the race's ±0.5 ms from run to run): in a `trace_chrome` profile of the race at 3840 × 2160 the HUD's draw takes 0.07 ms, the mod's material and mesh systems a few hundredths each. The resolution costs nothing measurable: the fields' shader is a sample and a smoothstep, the pieces' overdraw that of the pictures they replace.
+
+**Checks.** Off, `--motion tick` screenshots identical to master's byte for byte (`--ride 8 --auto --frames 900` and the front end's main menu, 1280 × 720); `tools/repro-check.sh` identical with the mod off and on; `--ride 8 --auto --frames 14000 --mod crisp-ui` ran to the end. At 2560 × 1440 (renders 3840 × 2160), off then on: the main menu (the text, the help's △ □ × as the glyphs), the race HUD (the place's "4TH /6" traced, the clock, speed and score in the sharp font), the online map and its popup ("Start Snow Jam?", × Yes / No). After the pieces and the outlines (2026-10-18): with the mod off, every scene of the table above identical byte for byte to the first version's at both sizes; with it on, the title identical to the first version's but for the text (the same triangles), the race's and the pause menu's pictures within a few dozen pixels (the colour's product now in the shader); `tools/repro-check.sh` identical off and on; `--ride 8 --auto --frames 14000 --mod crisp-ui` ran to the end; the workspace's tests (release, with the disc) and the game's, the HUD's and the mods' crates' tests pass.
 
 ## autosave
 
