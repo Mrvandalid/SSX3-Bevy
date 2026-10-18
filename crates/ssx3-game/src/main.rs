@@ -7,7 +7,7 @@
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
 //!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad] [--background-input]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
-//!           [--mod <name,…>] [--mod list] [--save <card file> [--watch <replay 0-3>]] [--frontend [--ride <location>]]
+//!           [--mod <name,…>] [--mod list] [--save <card file> [--watch <replay 0-3>] | --no-save] [--frontend [--ride <location>]]
 //!           [--rules super-ai,unlimited-boost,head-start=5,…] [--players 2 [--rider2 mac]]
 //!           [--settings <file> | --no-settings] [--window windowed|borderless|fullscreen]
 //!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
@@ -51,9 +51,11 @@
 //! `--screenshot` saves frame `--frames` and exits. `--mod` switches on
 //! mods, changes that knowingly differ from the game (`docs/mods.md`,
 //! `mods.rs`; `--mod list` lists them): none by default, and none that
-//! changes what a tick does with `--trace`. `--save` keeps the saves in a
-//! file in place of the memory card (`save.rs`): your rivalries and the
-//! records, carried from run to run. `--rules` sets the race's rules for
+//! changes what a tick does with `--trace`. The memory card is a file
+//! (`save.rs`), always inserted: the player's card in the config folder
+//! (`%APPDATA%\ssx3-port\memcard.ssx3card`) unless `--save` names another;
+//! `--no-save` runs without one, and so do `--trace`, `--screenshot` and
+//! `--frames` runs unless `--save` is given. `--rules` sets the race's rules for
 //! `--ride` as the front end's rules screen does (`ssx3_rider::rules`).
 //! `--event ABA1` races that event (Quick Play), on its course unless
 //! `--ride` names a location: a trick event (slope style `ASS1`, big air
@@ -178,7 +180,9 @@ pub struct Args {
     pub mod_options: ssx3_mods::Options,
     /// `--mod list`: print the mods there are and exit.
     pub list_mods: bool,
-    /// `--save <file>`: the memory card's stand-in (`save.rs`).
+    /// The memory card's file (`save.rs`, `card_path`): `--save <file>`,
+    /// else the player's card in the config folder; `None` with
+    /// `--no-save` and in a reproducible run without `--save`.
     pub save: Option<String>,
     /// `--watch <n>`: watch the card's replay file `n` (0–3), as the
     /// options' load replay does (`game_replay.rs`).
@@ -238,6 +242,8 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     let (mut named_settings, mut no_settings, mut frames_given) = (None, false, false);
     let (mut iso, mut world_given) = (None, false);
     let (mut data_flag, mut data_dir) = (None, None);
+    // `--no-save`: a run without a memory card (`save.rs`, `card_path`).
+    let mut no_save = false;
     let mut overrides = display::Overrides::default();
     // `--debug`'s and `--bones`'s drawings, on for the run (`debug.rs`).
     let mut debug_flags = ui::debug::DebugView::default();
@@ -248,6 +254,10 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
         match flag.as_str() {
             "--no-settings" => {
                 no_settings = true;
+                continue;
+            }
+            "--no-save" => {
+                no_save = true;
                 continue;
             }
             "--plain" => {
@@ -380,6 +390,11 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     let reproducible = args.trace.is_some() || args.screenshot.is_some() || frames_given;
     let named = named_settings.is_some();
     let mut settings = settings::Settings::choose(settings::Choice::of(named_settings, no_settings, reproducible, settings::default_path())?);
+    // The memory card, always inserted: `--save`'s file, else the player's
+    // card in the config folder; none with `--no-save`, and none in a
+    // reproducible run unless `--save` names one (`save.rs`).
+    args.save = save::card_path(args.save.take().map(std::path::PathBuf::from), no_save, reproducible, save::default_card_path())?.map(|p| p.to_string_lossy().into_owned());
+    save::set_run_card(args.save.as_ref().map(std::path::PathBuf::from));
     // The game's data (`setup.rs`): the flags', `SSX3_ISO`, the settings',
     // a dev's dump, or the first-run screen. A player's starts at the
     // front end unless a flag asks for another start.

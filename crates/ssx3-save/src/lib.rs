@@ -1168,14 +1168,31 @@ impl Card {
 
     /// The card written to `path`, whole or not at all: into a file beside
     /// it, then renamed over it, so a write cut short leaves the card as it
-    /// was.
+    /// was. The file it replaces is kept first as [`Card::backup_path`]
+    /// (one generation), copied in the same way, so `path` is never absent.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let mut name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?.to_os_string();
-        name.push(".tmp");
-        let temp = path.with_file_name(name);
+        let with = |suffix: &str| -> std::io::Result<std::path::PathBuf> {
+            let mut name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?.to_os_string();
+            name.push(suffix);
+            Ok(path.with_file_name(name))
+        };
+        let temp = with(".tmp")?;
+        if path.is_file() {
+            let bak_temp = with(".bak.tmp")?;
+            std::fs::copy(path, &bak_temp).and_then(|_| std::fs::rename(&bak_temp, Card::backup_path(path))).inspect_err(|_| {
+                let _ = std::fs::remove_file(&bak_temp);
+            })?;
+        }
         std::fs::write(&temp, self.to_bytes()).and_then(|()| std::fs::rename(&temp, path)).inspect_err(|_| {
             let _ = std::fs::remove_file(&temp);
         })
+    }
+
+    /// Where [`Card::save`] keeps the card it replaces: `<file>.bak`.
+    pub fn backup_path(path: &Path) -> std::path::PathBuf {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".bak");
+        path.with_file_name(name)
     }
 }
 
@@ -1195,6 +1212,15 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), card.to_bytes());
         assert!(!dir.join("card.bin.tmp").exists());
         assert!(Card::load(&path).is_ok());
+        // The file replaced is kept as the backup, one generation.
+        assert_eq!(std::fs::read(dir.join("card.bin.bak")).unwrap(), b"old");
+        let mut newer = Card::default();
+        newer.replays[0] = Some(vec![1, 2, 3]);
+        newer.save(&path).unwrap();
+        assert_ne!(newer.to_bytes(), card.to_bytes());
+        assert_eq!(std::fs::read(dir.join("card.bin.bak")).unwrap(), card.to_bytes());
+        assert_eq!(std::fs::read(&path).unwrap(), newer.to_bytes());
+        assert!(!dir.join("card.bin.bak.tmp").exists());
         // A write that can't be made leaves an error, not a panic.
         assert!(card.save(&dir.join("missing").join("card.bin")).is_err());
         let _ = std::fs::remove_dir_all(&dir);

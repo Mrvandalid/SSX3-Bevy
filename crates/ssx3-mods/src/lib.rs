@@ -256,7 +256,7 @@ impl Mod {
             Mod::SharpShadows => "the riders' shadows drawn into a texture 2x or 4x the game's, their shape and softness the game's, without the stairs",
             Mod::LogicRate => "the riders' motion sampled at 90-240 Hz instead of the 60 Hz tick: the flight and the ground's probe finer, the rest of the tick the game's",
             Mod::Carve => "the turn grips more straight down the fall line and for small leans: easier to line up with rails",
-            Mod::Autosave => "the memory card (--save) written by itself when the career changes, back in the front end, after the results or in free ride",
+            Mod::Autosave => "the memory card written by itself when the career changes, back in the front end, after the results or in free ride",
             Mod::FastLoads => "the fixed waits around loads and the memory card cut or skipped; a loading screen (its tip, its music) only for a load that takes a while",
             Mod::Unlocks => "every rider, board, outfit, peak and event open (a switch each), granted as the game grants them and kept out of the save unless asked",
             Mod::Cheats => "the game's cheat codes as switches: the front end's 26 (five whose texts are unknown) and the riding's button code",

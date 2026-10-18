@@ -27,15 +27,20 @@ Keyboard, while riding: A and D steer, W tucks, S brakes, Space jumps, Shift boo
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Settings | `%APPDATA%\ssx3-port\settings.toml` | `~/.config/ssx3-port/settings.toml` | `~/Library/Application Support/ssx3-port/settings.toml` |
+| Your saves (the memory card) | `%APPDATA%\ssx3-port\memcard.ssx3card` | `~/.config/ssx3-port/memcard.ssx3card` | `~/Library/Application Support/ssx3-port/memcard.ssx3card` |
 | The install (the game's files) | `%LOCALAPPDATA%\ssx3-port\data` (or the folder you chose) | `~/.local/share/ssx3-port/data` | `~/Library/Application Support/ssx3-port/data` |
 
 On Linux `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` move these if set.
 
-**Saves:** the career is kept in a memory-card file only when the game is started with `--save <file>` (a shortcut to `ssx3-game.exe --save "%APPDATA%\ssx3-port\career.sav"`, say). Without it, progress lasts until you quit. A save file kept by default is still to come.
+**Saves:** the port has a memory card that is always inserted: the file `memcard.ssx3card` above (F1 → Game → *Memory card* shows where, and opens the folder). Save as the game does, from its save and load menu (Save Game), when World Circuit asks before you quit, or turn on the `autosave` mod; at the next start the game loads your newest profile, as it does from a PS2 card. Each save keeps the one before beside it as `memcard.ssx3card.bak`.
+
+- **Back up** your saves by copying `memcard.ssx3card` somewhere safe (with the game closed). To go back to the previous save, close the game and rename `memcard.ssx3card.bak` to `memcard.ssx3card`.
+- **Move** them to another PC by copying the file into the same folder there (with the game closed).
+- **Another card**: start the game with `--save <file>` (a shortcut to `ssx3-game.exe --save "D:\saves\other.ssx3card"`, say) to use that file instead; `--no-save` plays without a card (nothing is saved).
 
 ## Uninstalling
 
-Delete the unzipped folder, then the two `ssx3-port` folders above (and your `--save` file if you made one). Nothing else is written: no registry entries, no installer.
+Delete the unzipped folder, then the two `ssx3-port` folders above (the settings one holds your saves: copy `memcard.ssx3card` out first to keep them; and any `--save` file you made). Nothing else is written: no registry entries, no installer.
 
 ## Troubleshooting
 

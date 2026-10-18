@@ -68,7 +68,7 @@ pub fn autosave(
         }
         Ok(None) => {
             if !state.told {
-                info!("autosave: no card file (--save <file>), so nothing is written");
+                info!("autosave: this run has no memory card (--no-save, or a reproducible run without --save), so nothing is written");
                 state.told = true;
             }
             // Nothing to write to: the change counts as kept.

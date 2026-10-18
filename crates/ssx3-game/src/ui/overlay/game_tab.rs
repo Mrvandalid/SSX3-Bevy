@@ -21,10 +21,13 @@ pub enum GameRow {
     Verify,
     /// `[game]` cleared: the first-run screen at the next start.
     ChooseAgain,
+    /// The memory card's file (`crate::save::run_card`); Cross opens its
+    /// folder.
+    Card,
 }
 
 pub fn rows() -> Vec<Row> {
-    [GameRow::Source, GameRow::Verify, GameRow::ChooseAgain].into_iter().map(Row::Game).collect()
+    [GameRow::Source, GameRow::Verify, GameRow::ChooseAgain, GameRow::Card].into_iter().map(Row::Game).collect()
 }
 
 /// A verification's state, shared with its thread.
@@ -78,6 +81,10 @@ pub fn view(row: GameRow, _s: &Settings) -> View {
             let value = if CHOSEN.load(std::sync::atomic::Ordering::Relaxed) { "at the next start".into() } else { String::new() };
             plain("Choose another disc image (install again)", value, "The first-run screen comes up at the next start: install again (what's there and sound is kept), or play from an image.".into(), When::Live, true)
         }
+        GameRow::Card => match crate::save::run_card() {
+            Some(path) => plain("Memory card (open folder)", path.display().to_string(), format!("Your saves: {} (the previous one kept beside it as .bak). Copy it to back them up. Cross opens the folder.", path.display()), When::Live, true),
+            None => plain("Memory card", "none".into(), "This run has no memory card (--no-save, or a reproducible run without --save): nothing is saved.".into(), When::Fixed("no memory card this run"), false),
+        },
     }
 }
 
@@ -106,6 +113,22 @@ pub fn press(row: GameRow, step: i32, s: &mut Settings) -> bool {
                     Err(e) => Err(e.to_string()),
                 });
             });
+            false
+        }
+        GameRow::Card => {
+            if let Some(dir) = crate::save::run_card().and_then(std::path::Path::parent) {
+                let _ = std::fs::create_dir_all(dir);
+                let opener = if cfg!(windows) {
+                    "explorer"
+                } else if cfg!(target_os = "macos") {
+                    "open"
+                } else {
+                    "xdg-open"
+                };
+                if let Err(e) = std::process::Command::new(opener).arg(dir).spawn() {
+                    eprintln!("warning: couldn't open {}: {e}", dir.display());
+                }
+            }
             false
         }
         GameRow::ChooseAgain => {

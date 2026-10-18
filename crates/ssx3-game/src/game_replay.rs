@@ -88,7 +88,7 @@ pub(crate) struct Watch(pub(crate) Option<ReplayFile>);
 pub(crate) fn watch_from_args(args: &crate::Args, commands: &mut Commands) -> bool {
     let Some(n) = args.watch else { return false };
     let Some(path) = &args.save else {
-        warn!("--watch: needs --save's card file");
+        warn!("--watch: this run has no memory card (--no-save, or a reproducible run without --save)");
         return false;
     };
     let card = match ssx3_save::Card::load(std::path::Path::new(path)) {

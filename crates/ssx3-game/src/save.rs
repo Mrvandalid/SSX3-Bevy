@@ -1,5 +1,15 @@
 //! The career kept in memory ([`Career`]) and the memory card's stand-in
-//! (`--save <file>`, `ssx3_save::Card`).
+//! (a file, `ssx3_save::Card`).
+//!
+//! The card is always inserted, as a PS2's would be: the player's card in
+//! the config folder ([`default_card_path`],
+//! `%APPDATA%\ssx3-port\memcard.ssx3card`) unless `--save <file>` names
+//! another. `--no-save` runs without one (a game with no card), and so do
+//! the reproducible runs (`--trace`, `--screenshot`, `--frames`) unless
+//! `--save` is given, so the tools never read or write the player's card
+//! ([`card_path`]). Each write keeps the file it replaces as
+//! `<card>.bak` (`ssx3_save::Card::save`); a card that can't be read is
+//! read from that backup.
 //!
 //! The game keeps its career in memory from race to race whether a card is
 //! loaded or not: the character save banks (`docs/code/backend.md`, *The
@@ -148,7 +158,7 @@ impl FromWorld for Career {
     fn from_world(world: &mut World) -> Career {
         let args = world.resource::<crate::Args>();
         let path = args.save.as_ref().map(std::path::PathBuf::from);
-        let card = path.as_ref().and_then(|p| ssx3_save::Card::load(p).map_err(|e| warn!("--save {}: {e}", p.display())).ok()).unwrap_or_default();
+        let card = path.as_deref().map(load_card).unwrap_or_default();
         let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
         let exe = ssx3_formats::data::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
         // The rewards' picks read the rewards file's counts and the outfit
@@ -280,6 +290,9 @@ impl Career {
     /// its name the slot's.
     fn load_profile(&mut self, slot: usize) {
         let Some(p) = self.card.files.get(slot).cloned().flatten() else { return };
+        if let Some(path) = &self.path {
+            info!("the memory card {}: profile file {slot} ({}) loaded", path.display(), p.name);
+        }
         self.slot_name = Some(p.name.clone());
         self.card.profile = Some(p);
         self.grants_gone();
@@ -1066,9 +1079,9 @@ impl Career {
     pub fn write_card(&mut self) {
         self.commit();
         if let Some(path) = &self.path {
-            match self.card.save(path) {
-                Ok(()) => info!("--save {}: the profile saved", path.display()),
-                Err(e) => warn!("--save {}: {e}", path.display()),
+            match save_card(&self.card, path) {
+                Ok(()) => info!("the memory card {}: the profile saved", path.display()),
+                Err(e) => warn!("the memory card {}: {e}", path.display()),
             }
         }
     }
@@ -1121,9 +1134,9 @@ impl Career {
                 }
                 let card = self.card.clone();
                 if let Some(path) = &self.path
-                    && let Err(e) = card.save(path)
+                    && let Err(e) = save_card(&card, path)
                 {
-                    warn!("--save {}: {e}", path.display());
+                    warn!("the memory card {}: {e}", path.display());
                 }
                 return;
             }
@@ -1214,7 +1227,7 @@ impl Career {
         }
         self.card.global = Some(self.settings_global());
         let path = self.path.as_deref().expect("checked above");
-        self.card.save(path).map(|()| Some(path))
+        save_card(&self.card, path).map(|()| Some(path))
     }
 
     /// A new game (`newplayer_slot_reset`, `0x149A88`): slot 0's name back
@@ -1350,6 +1363,69 @@ fn cheat_items(b: &ssx3_formats::rider::bolt::Bolt) -> Vec<(u8, i16, i8, bool)> 
         .collect()
 }
 
+/// The memory card's file for a run: `--save`'s (`named`), else the
+/// player's card (`usual`); none with `--no-save` (`none`) or in a
+/// reproducible run (`--trace`, `--screenshot`, `--frames`) without
+/// `--save`, as the settings file's rule (`settings::Choice::of`).
+pub fn card_path(named: Option<std::path::PathBuf>, none: bool, reproducible: bool, usual: Option<std::path::PathBuf>) -> Result<Option<std::path::PathBuf>, String> {
+    match (named, none) {
+        (Some(_), true) => Err("--save and --no-save together".into()),
+        (Some(p), false) => Ok(Some(p)),
+        (None, true) => Ok(None),
+        (None, false) if reproducible => Ok(None),
+        (None, false) => Ok(usual),
+    }
+}
+
+/// The player's memory card: [`CARD_NAME`] in the config folder, beside
+/// the settings file (`%APPDATA%\ssx3-port`, `~/.config/ssx3-port`,
+/// `~/Library/Application Support/ssx3-port`).
+pub fn default_card_path() -> Option<std::path::PathBuf> {
+    crate::settings::default_path().and_then(|p| Some(p.parent()?.join(CARD_NAME)))
+}
+
+/// The player's card's file name.
+pub const CARD_NAME: &str = "memcard.ssx3card";
+
+static RUN_CARD: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// The run's card file, kept for the overlay's Game tab.
+pub fn set_run_card(path: Option<std::path::PathBuf>) {
+    let _ = RUN_CARD.set(path.map(|p| std::path::absolute(&p).unwrap_or(p)));
+}
+
+/// The run's card file (`None`: no card).
+pub fn run_card() -> Option<&'static std::path::Path> {
+    RUN_CARD.get().and_then(|p| p.as_deref())
+}
+
+/// The card in `path` (an empty card when there's none yet); one that can't
+/// be read is read from its backup, else an empty card.
+fn load_card(path: &std::path::Path) -> ssx3_save::Card {
+    ssx3_save::Card::load(path).unwrap_or_else(|e| {
+        let bak = ssx3_save::Card::backup_path(path);
+        match ssx3_save::Card::load(&bak) {
+            Ok(card) if bak.is_file() => {
+                warn!("the memory card {}: {e}; read its backup {}", path.display(), bak.display());
+                card
+            }
+            _ => {
+                warn!("the memory card {}: {e}", path.display());
+                ssx3_save::Card::default()
+            }
+        }
+    })
+}
+
+/// The card written to `path`, its folder made first (the player's card's
+/// may not be there yet).
+fn save_card(card: &ssx3_save::Card, path: &std::path::Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    card.save(path)
+}
+
 /// A career as the game makes it for `world` (its tables from the dump
 /// six folders up), with no card: for tests.
 #[cfg(test)]
@@ -1369,6 +1445,48 @@ pub(crate) fn test_args(world: &str) -> crate::Args {
 #[cfg(test)]
 mod tests {
     use ssx3_formats::rider::bolt::{Bolt, Item};
+
+    /// The card for a run: `--save`'s, else the player's; none with
+    /// `--no-save`, and none for the tools' runs (`--trace`,
+    /// `--screenshot`, `--frames`) unless `--save` names one.
+    #[test]
+    fn the_runs_card() {
+        use super::card_path;
+        use std::path::PathBuf;
+        let (named, usual) = (PathBuf::from("mine.ssx3card"), Some(PathBuf::from("cfg/memcard.ssx3card")));
+        assert_eq!(card_path(None, false, false, usual.clone()), Ok(usual.clone()));
+        assert_eq!(card_path(Some(named.clone()), false, false, usual.clone()), Ok(Some(named.clone())));
+        assert_eq!(card_path(Some(named.clone()), false, true, usual.clone()), Ok(Some(named.clone())));
+        assert_eq!(card_path(None, true, false, usual.clone()), Ok(None));
+        assert_eq!(card_path(None, false, true, usual.clone()), Ok(None));
+        assert!(card_path(Some(named), true, false, usual).is_err());
+        // No usual place (no config folder): no card.
+        assert_eq!(card_path(None, false, false, None), Ok(None));
+        // The player's card sits beside the settings file.
+        if let (Some(card), Some(settings)) = (super::default_card_path(), crate::settings::default_path()) {
+            assert_eq!(card.parent(), settings.parent());
+            assert_eq!(card.file_name().unwrap(), super::CARD_NAME);
+        }
+    }
+
+    /// A card file written into a folder not there yet (the player's first
+    /// save), its backup kept from the second write, and a card that
+    /// can't be read read from the backup.
+    #[test]
+    fn card_written_kept_and_restored() {
+        let dir = std::env::temp_dir().join(format!("ssx3-game-card-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("cfg").join(super::CARD_NAME);
+        let mut card = ssx3_save::Card::default();
+        card.files[2] = Some(ssx3_save::Profile { name: "A".into(), slot_byte: 0, bank: vec![0; ssx3_save::BANK] });
+        super::save_card(&card, &path).unwrap();
+        assert!(!ssx3_save::Card::backup_path(&path).exists());
+        super::save_card(&ssx3_save::Card::default(), &path).unwrap();
+        assert_eq!(std::fs::read(ssx3_save::Card::backup_path(&path)).unwrap(), card.to_bytes());
+        std::fs::write(&path, b"damaged").unwrap();
+        assert_eq!(super::load_card(&path).files[2].as_ref().map(|p| p.name.as_str()), Some("A"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A career with no tables (nothing on disc) and a blank profile.
     fn blank_career() -> super::Career {

@@ -78,7 +78,7 @@ Goal (the user, 2026-10-18): a player needs nothing but their own PS2 image of S
 ### Left
 
 - **A licence for the port** (PLAN.md, *Licensing*): the repository has none, so the zip carries none; decide before publishing anything.
-- **Saves:** the career is written to a card file only with `--save <file>`; a default save file in the settings folder (`career.sav` beside `settings.toml`) would let players keep progress without a command line.
+- ~~**Saves:**~~ done 2026-10-18: the memory card is always inserted, `memcard.ssx3card` beside `settings.toml` (`--save` names another, `--no-save` none; the reproducible runs have none unless `--save`), its previous version kept as `.bak` ([settings.md](settings.md#where-it-is)).
 - Other regions and versions (NTSC-U `SLUS_207.72`, other PAL executables): the check names them; their offsets and tables differ.
 - Signing (Windows Authenticode, macOS notarisation; unsigned downloads warn), a macOS `.app` bundle, Linux packaging beyond the zip (AppImage, Flatpak), the window's title-bar icon, auto-update (nothing contacts the internet today: an update check would need the player's consent), the CI workflow's first run.
 
