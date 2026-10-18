@@ -40,6 +40,7 @@ pub mod flow;
 pub mod gallery;
 pub mod frontend;
 pub mod font;
+pub mod online_map;
 pub mod overlay;
 pub mod place;
 pub mod popup;

@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 12;
+pub const PROTOCOL: u16 = 13;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -124,6 +124,8 @@ pub enum Activity {
     /// A World Circuit heat's results screen left with its Continue (Next
     /// Heat): waiting for the next heat (`crate::lobby::Lobby::heat_go`).
     Continued { event: u8, round: u32 },
+    /// Out of the mountain: in the front end (the lodge, its menus).
+    Lodge,
 }
 
 /// Who a player is: sent once to each peer as it is met.
@@ -218,7 +220,10 @@ pub enum Message {
     /// `crate::lobby`, *The host*).
     /// `bumping`: the player's option of that name (`docs/online.md`,
     /// *Bumping*).
-    Status { ready: bool, location: u8, activity: Activity, open: u32, host: u32, bumping: bool },
+    /// `progress`: how far down its location's course the player's rider
+    /// is, 0–254 (255 unknown); `heat`: a World Circuit race's heat it
+    /// rides (0 none): what the online map shows of it.
+    Status { ready: bool, location: u8, activity: Activity, open: u32, host: u32, bumping: bool, progress: u8, heat: u8 },
     /// The host's event pick (an index in the events table), or none;
     /// `circuit`: as World Circuit's.
     Pick { event: Option<u8>, circuit: bool },
@@ -469,6 +474,7 @@ fn activity(w: &mut Writer, a: Activity) {
         Activity::Running { event, round } => (2, event, round),
         Activity::Done { event, round } => (3, event, round),
         Activity::Continued { event, round } => (4, event, round),
+        Activity::Lodge => (5, 0, 0),
     };
     w.u8(k);
     w.u8(event);
@@ -483,6 +489,7 @@ fn read_activity(r: &mut Reader) -> Result<Activity, WireError> {
         2 => Activity::Running { event, round },
         3 => Activity::Done { event, round },
         4 => Activity::Continued { event, round },
+        5 => Activity::Lodge,
         _ => return Err(WireError::Bad("activity")),
     })
 }
@@ -514,7 +521,7 @@ impl Message {
                 w.u64(h.player);
                 w.u64(h.since);
             }
-            Message::Status { ready, location, activity: a, open, host, bumping } => {
+            Message::Status { ready, location, activity: a, open, host, bumping, progress, heat } => {
                 w.u8(2);
                 w.bool(*ready);
                 w.u8(*location);
@@ -522,6 +529,8 @@ impl Message {
                 w.u32(*open);
                 w.u32(*host);
                 w.bool(*bumping);
+                w.u8(*progress);
+                w.u8(*heat);
             }
             Message::Pick { event, circuit } => {
                 w.u8(3);
@@ -741,7 +750,7 @@ impl Message {
                 let worn = if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) };
                 Message::Hello(Hello { data_hash, host, name, rider, worn, sim: r.u64()?, player: r.u64()?, since: r.u64()? })
             }
-            2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()?, bumping: r.bool()? },
+            2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()?, bumping: r.bool()?, progress: r.u8()?, heat: r.u8()? },
             3 => Message::Pick { event: Some(r.u8()?).filter(|&e| e != 0xFF), circuit: r.bool()? },
             4 => Message::Start { event: r.u8()?, round: r.u32()?, at: r.u64()?, circuit: r.bool()?, seats: read_keys(&mut r)? },
             5 => Message::Ping { sent: r.u64()? },
@@ -909,9 +918,9 @@ mod tests {
         let msgs = [
             Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55, player: 0xABCD_0123_4567, since: 1_760_000_000_000 }),
             Message::Hello(Hello { name: "B".into(), rider: "mac".into(), ..Default::default() }),
-            Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3, bumping: false },
-            Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0, bumping: true },
-            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1, bumping: false },
+            Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3, bumping: false, progress: 128, heat: 2 },
+            Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0, bumping: true, progress: 255, heat: 0 },
+            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1, bumping: false, progress: 0, heat: 1 },
             Message::Bump { id: 3, impulse: 250.5, dir: Vec3::X, punch: false, at: Vec3::new(1.0, 2.0, 3.0) },
             Message::Pick { event: Some(8), circuit: true },
             Message::Pick { event: None, circuit: false },

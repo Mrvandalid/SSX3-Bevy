@@ -87,6 +87,10 @@ pub struct GameHud {
     pressed: [bool; 4],
     held: [bool; 4],
     repeat: [u32; 4],
+    /// The `online` mod's Online Map's L1, R1 and Cross pressed since the
+    /// last tick (`crate::mods::online_map`; never set with the mod off):
+    /// the overlays' input's `l1`, `r1` and `next` too.
+    pub(crate) map_keys: [bool; 3],
     /// `SSX3_UI_KEYS`: (game tick, key) to press.
     pub(crate) script: Vec<(u32, String)>,
     pub(crate) ticks: u32,
@@ -405,6 +409,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         materials: Vec::new(),
         pressed: [false; 4],
         held: [false; 4],
+        map_keys: [false; 3],
         repeat: [0; 4],
         tick_input: None,
         started: false,
@@ -833,7 +838,8 @@ pub fn tick(
         let n = hud.repeat[i];
         dirs[i] = n == 1 || (n >= 25 && (n - 25) % 12 == 0);
     }
-    let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1], previous: pressed[2], option: pressed[3], misc: false, r1: false, l1: false, cam: ui::Cam::default(), key: None };
+    let [l1, r1, map_next] = std::mem::take(&mut hud.map_keys);
+    let input = ui::Input { dirs, select: false, next: pressed[0] || pressed[1] || map_next, previous: pressed[2], option: pressed[3], misc: false, r1, l1, cam: ui::Cam::default(), key: None };
     let you = ride.race.racers.get(ride.you).map_or(4, |r| r.board.character);
     let player_name = hud.flow.overlays.info.slot_name(&hud.strings, 0);
     // `NISSkip`, which the script engine's tick reads ([`engine`]).

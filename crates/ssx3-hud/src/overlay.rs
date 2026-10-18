@@ -155,7 +155,9 @@ impl RaceInfo {
 /// Return, 2 Restart Event, 3 Options, 4 Audio, 5 Quit to Main, 6 Give Up,
 /// 7 Restart Challenge, 8 Quit Challenge, 9 Quit Competition, 10 Session,
 /// 11 Transport, 12 Messages, 13 Quit to Main.
-const LABELS: [&str; 14] = [
+/// The `online` mod adds a 14th ([`crate::online_map::OPTION`]), its words
+/// its own.
+const LABELS: [&str; 15] = [
     "Debug",
     "kT_OVRCMNReturn",
     "kT_OVRCMNRestartEvent",
@@ -170,9 +172,10 @@ const LABELS: [&str; 14] = [
     "kT_TITLETransport",
     "kT_TITLEMessages",
     "kT_OVRCMNQuitToMain",
+    crate::online_map::LABEL,
 ];
 /// Their help lines (14 entries on, `0x4417F8`).
-const HELP: [&str; 14] = [
+const HELP: [&str; 15] = [
     "Debug",
     "kT_OVRHELPGetBoarding",
     "kT_OVRHELPRestartComp",
@@ -187,9 +190,12 @@ const HELP: [&str; 14] = [
     "kT_MAPHELPTransport",
     "kT_OVRHELPMessages",
     "kT_CMNQuitToOnline",
+    crate::online_map::HELP,
 ];
 /// Their icons (`0x441830`).
-const ICONS: [&str; 14] = ["transporticon", "conticon", "rstarticon", "opticon", "radioicon", "hexicon", "hexicon", "rstarticon", "hexicon", "hexicon", "sessionicon", "mapicon", "messicon", "hexicon"];
+/// (The `online` mod's option takes the debug option's, which no menu
+/// lists.)
+const ICONS: [&str; 15] = ["transporticon", "conticon", "rstarticon", "opticon", "radioicon", "hexicon", "hexicon", "rstarticon", "hexicon", "hexicon", "sessionicon", "mapicon", "messicon", "hexicon", "transporticon"];
 /// Each menu's options (`ov_pause1_setup` â€¦ `ov_pause5_setup`, `+0x9C`
 /// from these tables, their count `+0xBC`): 1 a World Circuit event
 /// (`0x477DA0`), 2 a challenge (`0x477DB8`), 3 free ride (`0x477D80`), 4
@@ -573,6 +579,12 @@ pub struct Overlays {
     /// alone; the mod takes its choice. False, the game's, unless the
     /// game's side sets it for the mod.
     pub one_item_standings: bool,
+    /// The `online` mod's lobby on the transport's map
+    /// (`crate::online_map`): none, the game's (free ride's pause menu
+    /// without its Online Map, the map without markers). Not a race's
+    /// state: never saved with it.
+    #[serde(skip)]
+    pub online_map: Option<crate::online_map::OnlineMap>,
     /// gpâˆ’0x9F4: what the game's flow does next tick (`0x20D018`): 1 after
     /// an overlay's choice (`ov_after_close`), 2 the state's screen done, 3
     /// every overlay closed, 4 on to the transport.
@@ -725,12 +737,34 @@ impl Overlays {
         self.game_states.push(2);
     }
 
+    /// The `online` mod's Online Map opened by its key (`crate::online_map`)
+    /// in free ride (state 4): the transport's map (mode 2) as the pause
+    /// menu's would open it, without the menu, the game-state kind 2 pushed
+    /// as a pause pushes it (popped as the map closes). False when it can't
+    /// open (the mod off, not riding free, a menu up).
+    pub fn open_online_map(&mut self, state: u8) -> bool {
+        if self.online_map.is_none() || self.info.kind != 4 || state != 4 || self.paused() || !self.can_pause() {
+            return false;
+        }
+        if !self.open(0x21) {
+            return false;
+        }
+        self.map.mode = 2;
+        if let Some(m) = self.online_map.as_mut() {
+            (m.open, m.by_key) = (true, true);
+        }
+        self.game_states.push(2);
+        true
+    }
+
     /// `ov_open` (`0x20AB98`): the overlay of an id made (phase 1) and
     /// pushed (`uistack_push`, `0x39EE70`): with nothing active it starts
     /// (phase 2); else a running top closes (phase 7, kept) and this waits.
     /// False for an overlay the port hasn't (nothing pushed).
     pub(crate) fn open(&mut self, id: u32) -> bool {
         let kind = match id {
+            // Free ride's menu with the `online` mod's Online Map last.
+            3 if self.online_map.is_some() => Kind::Pause(Pause { options: [menu_options(id), &[crate::online_map::OPTION]].concat(), allowed: [true; 14], leaving: false, fresh: true, highlight: None, streaming: false, menu: id, pulse: 0.0, step: MAIL_PULSE_STEP }),
             1..=5 => Kind::Pause(Pause { options: menu_options(id).to_vec(), allowed: [true; 14], leaving: false, fresh: true, highlight: None, streaming: false, menu: id, pulse: 0.0, step: MAIL_PULSE_STEP }),
             8 => Kind::PreRace,
             9 => Kind::PreTrick,
@@ -908,6 +942,16 @@ impl Overlays {
                         self.textures = std::mem::take(&mut m.textures);
                         if matches!(self.map.mode, 1 | 3 | 4) {
                             self.remove_pda();
+                        }
+                        // The `online` mod's Online Map put away; opened by
+                        // its key, the game resumed (its pause popped).
+                        if let Some(om) = self.online_map.as_mut()
+                            && om.open
+                        {
+                            if om.by_key {
+                                self.game_states.pop();
+                            }
+                            om.closed();
                         }
                     }
                     // The audio options' end (`fe_state_end_save_menu`,
@@ -1918,6 +1962,53 @@ impl Overlays {
         self.residents.push(pda);
     }
 
+    /// The `online` mod's Online Map's input before the map's menus take
+    /// it (`crate::online_map::OnlineMap::input`): a marker asked about
+    /// brings the map's confirm popup up with its question, refused the
+    /// refusal's sound; a click elsewhere chooses a menu's item under it
+    /// (its focus, then Cross). What's left goes on to the menus.
+    fn online_map_input(&mut self, ctx: &Ctx, s: &mut State, input: &ui::Input) -> ui::Input {
+        let mut input = *input;
+        let popup = matches!(&s.kind, Kind::Map(Some(m)) if m.popup);
+        let Some(om) = self.online_map.as_mut() else { return input };
+        let act = om.input(&mut input, popup);
+        let click = om.click.take();
+        match act {
+            Some(crate::online_map::Act::Popup(q)) => {
+                self.sounds.push(6);
+                self.map_screen(ctx, s, |m, ctx, sc, g| {
+                    m.popup_ask(ctx, sc, g, &q);
+                    0
+                });
+            }
+            Some(crate::online_map::Act::Refused(_)) => self.sounds.push(4),
+            None => {
+                if let Some(p) = click
+                    && !s.screens.is_empty()
+                {
+                    let mut screen = std::mem::take(&mut s.screens[s.main]);
+                    if let Some((menu, i)) = crate::online_map::menu_item_at(ctx, &mut screen, p) {
+                        screen.menu_select(ctx, &mut StateOwner { o: self, kind: &mut s.kind, newest: None }, menu, i);
+                        input.next = true;
+                    }
+                    s.screens[s.main] = screen;
+                }
+            }
+        }
+        input
+    }
+
+    /// The `online` mod's Online Map done with (a drop or a join asked):
+    /// every overlay closed and the game resumed, as the transport's choice
+    /// closes them (gp−0x9F4 = 3); the pause menu's game state popped here,
+    /// the key's as the map closes.
+    fn online_done(&mut self) {
+        if self.online_map.as_ref().is_some_and(|om| !om.by_key) {
+            self.game_states.pop();
+        }
+        self.after = 3;
+    }
+
     /// The map's setup (`0x2084E0`): `Map` with its thread 0 as the state's
     /// screen, the HUD hidden (`ov_enter_hide_hud`), and the map object's
     /// setup (`map_setup`, `0x200748`: in modes 1, 3 and 4 the PDA resident
@@ -2070,7 +2161,7 @@ impl Overlays {
         {
             for (i, &id) in p.options.iter().enumerate().take(8) {
                 let Some(k) = screen.find_name(&i.to_string()) else { continue };
-                let on = p.allowed[id as usize];
+                let on = p.allowed.get(id as usize).copied().unwrap_or(!self.return_only);
                 screen.elements[k].argb = match (i as u8 == self.remembered, on) {
                     (true, true) => SELECTED,
                     (true, false) => SELECTED_OFF,
@@ -2241,6 +2332,9 @@ impl Overlays {
                 screen.set_colour(k, [pulse, r, g, b]);
             }
         }
+        // The `online` mod's Online Map takes its markers' input first.
+        let online = matches!(s.kind, Kind::Map(_)) && self.online_map.as_ref().is_some_and(|m| m.open);
+        let input = &if online { self.online_map_input(ctx, s, input) } else { *input };
         self.update_input(ctx, s, input);
         // The map's: after any button its `0x2027B8` (`0x2086A0`, which asks
         // the input for Up and Down); then `ov_update` and `map_update`
@@ -2257,6 +2351,12 @@ impl Overlays {
                 m.update(sc, g);
                 0
             });
+            if online && let Some(mut om) = self.online_map.take() {
+                if let Some(screen) = s.screens.get_mut(s.main) {
+                    om.sync(ctx, screen, &self.map);
+                }
+                self.online_map = Some(om);
+            }
         }
         // The message center's views opened or closed by its events.
         if let Kind::Messages(_) = s.kind {
@@ -3121,8 +3221,36 @@ impl StateOwner<'_> {
         {
             self.o.requests.push(Request::NextEvent(c));
         }
+        // The `online` mod's Online Map: an event chosen joins a player's
+        // open invitation to it (no transport), else is the transport's and
+        // entered after it; the map's popup in the room's words.
+        let online = self.o.online_map.as_ref().is_some_and(|om| om.open);
         if let Some(en) = m.transport.take() {
-            self.o.requests.push(Request::Transport(en));
+            if online && self.o.online_map.as_mut().is_some_and(|om| om.entry_chosen(en)) {
+                self.o.online_done();
+            } else {
+                // (The transport's flow pops the pause's game state.)
+                if let Some(om) = self.o.online_map.as_mut() {
+                    om.by_key = false;
+                }
+                self.o.requests.push(Request::Transport(en));
+            }
+        }
+        if online && let Some(om) = self.o.online_map.as_mut() {
+            if !m.popup {
+                (om.worded, om.popup, om.shown) = (None, None, None);
+            } else if om.popup.is_none()
+                && let Some(en) = m.entry
+            {
+                om.worded = om.entry_question(&en);
+            }
+            if m.popup
+                && om.worded != om.shown
+                && let Some(w) = &om.worded
+            {
+                m.popup_text(screen, w);
+                om.shown = om.worded.clone();
+            }
         }
         if std::mem::take(&mut m.stay) {
             self.o.requests.push(Request::Stay);
@@ -3193,6 +3321,22 @@ impl Owner for StateOwner<'_> {
         // `0x208600`: every event to the map (`map_event`); when it says
         // done the state closes at once (`uistack_close_top`, phase 7).
         if let Kind::Map(_) = self.kind {
+            // The `online` mod's popup about a marker: Yes asks of the mod
+            // and the map is done with (every overlay closed); No and Back
+            // put it away as the map's own.
+            if matches!(event, 5 | 6) && self.o.online_map.as_ref().is_some_and(|om| om.open && om.popup.is_some()) {
+                let yes = event == 5 && screen.elements[element].value == 0;
+                self.o.sounds.push(6);
+                let done = self.o.online_map.as_mut().is_some_and(|om| om.answer(yes));
+                self.map_do(ctx, screen, |m, ctx, sc, g| {
+                    m.popup_close(ctx, sc, g);
+                    0
+                });
+                if done {
+                    self.o.online_done();
+                }
+                return;
+            }
             if self.map_do(ctx, screen, |m, ctx, sc, g| m.event(ctx, sc, g, element, event)) == 1 {
                 self.o.ops.push(Op::CloseTopNow);
             }
@@ -3523,8 +3667,8 @@ fn options_event(o: &mut Overlays, screen: &mut Screen, element: usize, event: u
 /// `ov_pause_event` (`0x1F8990`): the element's colour on its own screen;
 /// the objects and threads it finds on the state's newest screen.
 fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Option<&mut Screen>, element: usize, event: u32) {
-    let id = (screen.elements[element].value as usize).min(13);
-    let allowed = p.allowed.get(id).copied().unwrap_or(false);
+    let id = (screen.elements[element].value as usize).min(14);
+    let allowed = p.allowed.get(id).copied().unwrap_or(id == crate::online_map::OPTION as usize && !o.return_only);
     match event {
         // Focus: the selected colour, the icon's highlight thread
         // (`0x1F8E40`: "%s_S" alongside, once), the help line.
@@ -3540,7 +3684,11 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Opt
                 p.highlight = Some(top.play_id(fr, true));
             }
             if let Some(k) = top.find_name("help0") {
-                top.set_text_key(k, name_hash(HELP[id]));
+                if id == crate::online_map::OPTION as usize {
+                    top.set_text_raw(k, HELP[id]);
+                } else {
+                    top.set_text_key(k, name_hash(HELP[id]));
+                }
             }
         }
         // Focus lost: the plain colour, the highlight thread sent to "%s_R".
@@ -3595,6 +3743,16 @@ fn pause_event(o: &mut Overlays, p: &mut Pause, screen: &mut Screen, newest: Opt
                     o.map.mode = 2;
                     o.ops.push(Op::Open(0x21));
                 }
+                // The `online` mod's Online Map: the transport's map, as
+                // the room's (`crate::online_map`).
+                14 => match o.online_map.as_mut() {
+                    Some(m) => {
+                        (m.open, m.by_key) = (true, false);
+                        o.map.mode = 2;
+                        o.ops.push(Op::Open(0x21));
+                    }
+                    None => p.leaving = false,
+                },
                 // Options: overlay 7 over the menu.
                 3 => o.ops.push(Op::Open(7)),
                 // Session: overlay 32 over the menu.
@@ -4279,6 +4437,48 @@ mod tests {
         }
         assert!(!o.paused());
         assert_eq!((o.hide, o.stack.len(), o.residents.len()), (0, 0, 0));
+    }
+
+    /// The `online` mod's Online Map: free ride's pause menu with it last,
+    /// chosen, the transport's map up as the room's; Back at the peaks
+    /// closes it back to the menu. Without the mod, the game's menu.
+    #[test]
+    fn retail_free_ride_pause_with_the_online_map() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let mut o = Overlays::default();
+        o.info.kind = 4;
+        o.pause(4);
+        assert!(matches!(&o.stack[0].kind, Kind::Pause(p) if p.options == MENU3), "the game's menu without the mod");
+        o.close_all();
+        o.stack.clear();
+        o.game_states.clear();
+        o.online_map = Some(crate::online_map::OnlineMap::default());
+        o.pause(4);
+        assert!(matches!(&o.stack[0].kind, Kind::Pause(p) if p.options.last() == Some(&crate::online_map::OPTION)));
+        let idle = Input::default();
+        for _ in 0..120 {
+            o.tick(&ctx, &idle);
+        }
+        for _ in 0..7 {
+            o.tick(&ctx, &Input { dirs: [false, true, false, false], ..Input::default() });
+            o.tick(&ctx, &idle);
+        }
+        o.tick(&ctx, &Input { next: true, ..Input::default() });
+        for _ in 0..120 {
+            o.tick(&ctx, &idle);
+        }
+        assert!(o.showing(0x21) && o.online_map.as_ref().is_some_and(|m| m.open && !m.by_key));
+        assert_eq!(o.map.mode, 2);
+        o.tick(&ctx, &Input { previous: true, ..Input::default() });
+        for _ in 0..60 {
+            o.tick(&ctx, &idle);
+        }
+        assert!(!o.showing(0x21) && o.online_map.as_ref().is_some_and(|m| !m.open));
+        assert!(o.paused(), "back to the pause menu");
     }
 
     #[test]

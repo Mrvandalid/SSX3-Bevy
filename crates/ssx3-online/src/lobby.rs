@@ -207,6 +207,32 @@ pub struct Peer {
     pub offset: Option<(f64, f64)>,
     /// Its `bumping` option, as its status said.
     pub bumping: bool,
+    /// How far down its location's course its rider is (0–254, 255
+    /// unknown) and the heat it rides (0 none), as its status says.
+    pub progress: u8,
+    pub heat: u8,
+    /// Its invitation to the room, as it came to us (whether shown to us or
+    /// not): joinable while its countdown runs ([`Lobby::join_offer`]),
+    /// gone once it says it's over.
+    pub offering: Option<Offering>,
+}
+
+/// A player's invitation to the room as we heard of it: its id, the event,
+/// whether World Circuit's, where, and its countdown's end (our clock).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Offering {
+    pub id: u32,
+    pub event: u8,
+    pub circuit: bool,
+    pub location: u8,
+    pub until: f64,
+}
+
+impl Offering {
+    /// Its countdown still running at `now`.
+    pub fn open(&self, now: f64) -> bool {
+        now < self.until
+    }
 }
 
 impl Peer {
@@ -395,13 +421,18 @@ pub struct Lobby {
     /// ours, for the game to take ([`crate::bump`]).
     pub bumping: bool,
     pub bumps: Vec<(PeerKey, crate::bump::Knock)>,
+    /// Our rider's progress down its location's course (0–254, 255
+    /// unknown) and the heat we ride (0 none), told in our status every
+    /// few seconds.
+    pub progress: u8,
+    pub heat: u8,
 }
 
 impl Lobby {
     pub fn new(hello: Hello) -> Lobby {
         let claim = u32::from(hello.host);
         let display = hello.name.clone();
-        Lobby { me: Me { hello, display }, last_ping: f64::NEG_INFINITY, last_ping_peers: f64::NEG_INFINITY, last_status: f64::NEG_INFINITY, claim, term: claim, ..Default::default() }
+        Lobby { me: Me { hello, display }, last_ping: f64::NEG_INFINITY, last_ping_peers: f64::NEG_INFINITY, last_status: f64::NEG_INFINITY, claim, term: claim, progress: 255, ..Default::default() }
     }
 
     /// Our peer id from the signalling server (a connection made, or made
@@ -498,7 +529,7 @@ impl Lobby {
     }
 
     fn status(&self) -> Message {
-        Message::Status { ready: self.ready, location: self.location, activity: self.activity, open: self.open, host: self.claim, bumping: self.bumping }
+        Message::Status { ready: self.ready, location: self.location, activity: self.activity, open: self.open, host: self.claim, bumping: self.bumping, progress: self.progress, heat: self.heat }
     }
 
     /// Our `bumping` option (`docs/online.md`, *Bumping*), told to the
@@ -620,9 +651,9 @@ impl Lobby {
         let mut out = Vec::new();
         match msg {
             Message::Hello(_) => {}
-            Message::Status { ready, location, activity, open, host, bumping } => {
+            Message::Status { ready, location, activity, open, host, bumping, progress, heat } => {
                 if let Some(p) = self.peers.get_mut(&key) {
-                    (p.ready, p.location, p.activity, p.open, p.claim, p.bumping) = (ready, location, activity, open, Some(host), bumping);
+                    (p.ready, p.location, p.activity, p.open, p.claim, p.bumping, p.progress, p.heat) = (ready, location, activity, open, Some(host), bumping, progress, heat);
                 }
                 self.term = self.term.max(host);
             }
@@ -684,7 +715,12 @@ impl Lobby {
                 let members = self.members_of(key, from_host, &spec.seats);
                 self.begin_round(event, round, local, now, Some(spec), circuit, false, Some(key), members);
             }
-            Message::Invite { id, event, circuit, location, ms } => out.extend(self.invited(key, id, event, circuit, location, ms, now)),
+            Message::Invite { id, event, circuit, location, ms } => {
+                if let Some(p) = self.peers.get_mut(&key) {
+                    p.offering = Some(Offering { id, event, circuit, location, until: now + f64::from(ms).min(crate::invite::INVITE_FOR) });
+                }
+                out.extend(self.invited(key, id, event, circuit, location, ms, now));
+            }
             Message::InviteAnswer { id, yes } => {
                 let name = self.peers.get(&key).map_or("?", Peer::name).to_string();
                 if let Some(o) = self.offer.as_mut()
@@ -694,6 +730,11 @@ impl Lobby {
                 }
             }
             Message::InviteOver { id, go } => {
+                if let Some(p) = self.peers.get_mut(&key)
+                    && p.offering.is_some_and(|o| o.id == id)
+                {
+                    p.offering = None;
+                }
                 if let Some(i) = self.invite.take_if(|i| i.id == id && i.from == key)
                     && !go
                     && i.answer == Some(true)
@@ -1233,6 +1274,39 @@ impl Lobby {
             self.joining = Some((from, now));
         }
         vec![Out::to(from, Message::InviteAnswer { id, yes })]
+    }
+
+    /// We join `key`'s invitation (the online map's joinable mark, `docs/
+    /// online.md`, *The online map*): its yes, as the prompt's, whether it
+    /// is the invitation shown to us or one we only heard of. Refused (why)
+    /// once its countdown is over, already answered, or when we can't (as
+    /// [`Self::invited`] sees it: busy, the event not open in our career,
+    /// other gameplay mods for a race).
+    pub fn join_offer(&mut self, key: PeerKey, now: f64) -> Result<Vec<Out>, String> {
+        let p = self.peers.get(&key).filter(|p| p.accepted()).ok_or("that player isn't here")?;
+        let name = p.name().to_string();
+        let o = p.offering.filter(|o| o.open(now)).ok_or_else(|| format!("{name}'s event is under way"))?;
+        if let Some(i) = self.invite.as_ref().filter(|i| i.from == key && i.id == o.id) {
+            if let Some(c) = &i.cannot {
+                return Err(format!("can't join: {c}"));
+            }
+            if i.answer.is_some() {
+                return Err("already answered".into());
+            }
+            return Ok(self.answer_invite(true, now));
+        }
+        let busy = self.offer.is_some() || self.joining.is_some() || self.invite.as_ref().is_some_and(|i| i.open(now)) || self.round.as_ref().is_some_and(|r| !self.round_over_at(r, now)) || !self.free;
+        if busy {
+            return Err("can't join: busy".into());
+        }
+        if o.circuit && !self.has_open(o.event) {
+            return Err("can't join: not open in your career".into());
+        }
+        if race_event(o.event) && p.hello.as_ref().map(|h| h.sim) != Some(self.me.hello.sim) {
+            return Err("can't join: other gameplay mods".into());
+        }
+        self.invite = Some(Invite { id: o.id, from: key, name, event: o.event, circuit: o.circuit, location: o.location, until: o.until, cannot: None, answer: None });
+        Ok(self.answer_invite(true, now))
     }
 
     /// Our invitation decided ([`Offer::decided`]): every answer in, or
@@ -2215,6 +2289,42 @@ mod tests {
         o.left(B);
         assert!(o.decided(20.0));
         assert_eq!(o.accepted(5), vec![A]);
+    }
+
+    #[test]
+    fn an_offering_is_joinable_from_the_map_while_its_countdown_runs() {
+        let mut p = free_pair(1);
+        let out = p.b.invite(0, true, 14, p.now + p.skew).unwrap();
+        p.deliver(Vec::new(), out);
+        let o = p.a.peers[&B].offering.unwrap();
+        assert_eq!((o.event, o.location, o.circuit), (0, 14, true));
+        assert!(o.open(p.now));
+        // Joined from the map: the yes the prompt would send.
+        let out = p.a.join_offer(B, p.now).unwrap();
+        assert!(matches!(out[..], [Out { msg: Message::InviteAnswer { yes: true, .. }, .. }]));
+        p.deliver(out, Vec::new());
+        assert_eq!(p.b.offer.as_ref().unwrap().accepted(5), vec![A]);
+        assert!(p.a.join_offer(B, p.now).is_err(), "answered already");
+        // Over: the mark gone.
+        let out = p.b.close_offer(&[A]);
+        p.deliver(Vec::new(), out);
+        assert!(p.a.peers[&B].offering.is_none());
+        assert_eq!(p.a.join_offer(B, p.now), Err("Bob's event is under way".into()));
+        // One we only heard of (another shown to us) is joined too; past its
+        // countdown it's under way.
+        let out = p.b.invite(0, true, 14, p.now + p.skew).unwrap();
+        p.deliver(Vec::new(), out);
+        p.a.invite = None;
+        p.a.joining = None;
+        assert!(p.a.join_offer(B, p.now).is_ok());
+        assert_eq!(p.a.invite.as_ref().map(|i| (i.event, i.answer)), Some((0, Some(true))));
+        let out = p.b.close_offer(&[]);
+        p.deliver(Vec::new(), out);
+        let out = p.b.invite(0, true, 14, p.now + p.skew).unwrap();
+        p.deliver(Vec::new(), out);
+        p.a.invite = None;
+        p.a.joining = None;
+        assert!(p.a.join_offer(B, p.now + crate::invite::INVITE_FOR + 1.0).is_err());
     }
 
     #[test]

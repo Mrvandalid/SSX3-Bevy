@@ -120,7 +120,7 @@ fn player_at(online: &Online, key: PeerKey, now: f64) -> Option<(u8, Vec3, Vec3,
 }
 
 /// Why we can't drop near `key` now, if we can't.
-fn drop_refused(online: &Online, key: PeerKey, free: bool) -> Option<String> {
+pub(crate) fn drop_refused(online: &Online, key: PeerKey, free: bool) -> Option<String> {
     let name = online.lobby.peers.get(&key).map_or("?", |p| p.name());
     if !free {
         return Some("not during events: drop from the free ride".into());

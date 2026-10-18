@@ -80,10 +80,11 @@ impl Plugin for OnlinePlugin {
             .init_resource::<Control>()
             .init_resource::<super::online_view::NetHidden>()
             .add_systems(Update, control.before(net))
+            .add_systems(Update, super::online_map::off)
             .add_plugins(super::online_race::OnlineRacePlugin)
             .add_systems(
                 Update,
-                (net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, super::online_bump::frame, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
+                (net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, super::online_bump::frame, super::online_map::online_map, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
             )
             .add_systems(Update, super::online_bump::off.run_if(not(resource_exists::<Online>)).run_if(resource_exists::<super::online_bump::Bumps>))
             .add_systems(
@@ -320,6 +321,10 @@ pub struct Online {
     /// Riding free now (as `super::online_invite` last saw): a tool's drop
     /// waits for it.
     pub(crate) free_now: bool,
+    /// The online map's (`super::online_map`): the tools' map actions due,
+    /// and an event chosen on it to enter once the transport has us there.
+    pub(crate) map_script: Vec<String>,
+    pub(crate) enter: Option<super::online_map::Enter>,
 }
 
 /// Our own results screen after a heat before the final, raced together:
@@ -653,6 +658,8 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
         dropped: 0,
         dropped_at: None,
         free_now: false,
+        map_script: Vec::new(),
+        enter: None,
     });
     Ok(())
 }
@@ -1483,6 +1490,8 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res
                 !online.lobby.invite.as_ref().is_some_and(|i| i.open(now) && ssx3_online::invite::INVITE_FOR - (i.until - now) >= after)
             }
             d if d.starts_with("drop=") => !online.free_now || online.dropping.is_some() || !online.lobby.accepted().any(|(_, p)| p.name().eq_ignore_ascii_case(&d[5..]) && p.timeline.newest().is_some_and(|s| s.shown) && p.activity == Activity::FreeRide),
+            // The online map's: each waits for what it is about.
+            m if m.starts_with("map") => super::online_map::script_waits(&online, m, now),
             _ => false,
         };
         if waits && now < (t + 120.0) * 1000.0 {
@@ -1543,6 +1552,10 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res
                     Some(k) => online.lobby.pick_circuit(Some(k as u8), circuit),
                     None => Err(format!("no event {code}")),
                 }
+            }
+            m if m.starts_with("map") => {
+                online.map_script.push(m.to_string());
+                Ok(Vec::new())
             }
             other => Err(format!("unknown action {other:?}")),
         };
@@ -2659,6 +2672,7 @@ fn activity(a: Activity) -> String {
         Activity::Running { event, .. } => format!("riding {}", event_name(event)),
         Activity::Done { event, .. } => format!("done with {}", event_name(event)),
         Activity::Continued { event, .. } => format!("ready for {}'s next heat", event_name(event)),
+        Activity::Lodge => "in the lodge".into(),
     }
 }
 

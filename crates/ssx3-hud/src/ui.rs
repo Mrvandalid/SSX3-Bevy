@@ -1507,6 +1507,43 @@ impl Screen {
         k
     }
 
+    /// The `online` mod's (`crate::online_map`, not the game's): a copy of
+    /// element `k` and its children, pushed last onto the root (hashless,
+    /// so a name still finds the original). Its index.
+    pub fn clone_tree(&mut self, k: usize) -> usize {
+        let at = self.copy_tree(k, Some(0));
+        self.elements[0].children.push(at);
+        at
+    }
+
+    fn copy_tree(&mut self, k: usize, parent: Option<usize>) -> usize {
+        let mut e = self.elements[k].clone();
+        e.hash = 0;
+        e.parent = parent;
+        e.children = Vec::new();
+        e.anim = None;
+        let at = self.elements.len();
+        self.elements.push(e);
+        for c in self.elements[k].children.clone() {
+            let n = self.copy_tree(c, Some(at));
+            self.elements[at].children.push(n);
+        }
+        at
+    }
+
+    /// The `online` mod's: an element's box on screen (left, top, right,
+    /// bottom), from its place and its parents' by its alignment; a text's
+    /// by its string.
+    pub fn bounds(&mut self, ctx: &Ctx, k: usize) -> [f32; 4] {
+        let size = match self.elements[k].data {
+            Data::Text(_) => self.text_size(ctx, k),
+            _ => self.size_of(k, self.elements[k].size),
+        };
+        let w = self.world_pos(k);
+        let p = align(&self.elements[k], [w[0], w[1]], size);
+        [p[0], p[1], p[0] + size[0], p[1] + size[1]]
+    }
+
     /// A slider's steps and value (`+0x78`, `+0x74`), as a state's setup
     /// writes them.
     pub fn slider_set(&mut self, k: usize, max: i32, value: i32) {

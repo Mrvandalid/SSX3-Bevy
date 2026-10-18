@@ -1582,6 +1582,32 @@ impl Map {
         }
     }
 
+    /// The `online` mod's lobby on the map (`crate::online_map`): the
+    /// confirm popup up as the map's own comes up, about no entry, asking
+    /// `text`.
+    pub fn popup_ask(&mut self, ctx: &Ctx, s: &mut Screen, g: &mut Globals, text: &str) {
+        self.popup = true;
+        self.entry = None;
+        self.set_info(s, false);
+        let level = g.level;
+        self.show_level(ctx, s, g, level);
+        self.titles(ctx, s, g);
+        self.popup_show(ctx, s, g);
+        self.popup_text(s, text);
+    }
+
+    /// The `online` mod's: the confirm popup's question in words of its own.
+    pub fn popup_text(&self, s: &mut Screen, text: &str) {
+        if let Some(k) = find(s, "P2_TransportNow") {
+            s.set_text_raw(k, text);
+        }
+    }
+
+    /// The `online` mod's: the confirm popup put away as its No does.
+    pub fn popup_close(&mut self, ctx: &Ctx, s: &mut Screen, g: &mut Globals) {
+        self.popup_down(ctx, s, g);
+    }
+
     /// The popup put away (`+0x2CC` 0), the level shown again with its
     /// title.
     fn popup_down(&mut self, ctx: &Ctx, s: &mut Screen, g: &mut Globals) {
