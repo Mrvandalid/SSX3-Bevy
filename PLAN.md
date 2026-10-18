@@ -45,7 +45,7 @@ So the strategy has four parts: classify every function, read all the game code 
 
 ## 3. What we have (2026-10-06)
 
-**The disc.** The target is the retail European PAL release, `PS2_ISO_Release/extracted/SSX 3.iso` (3.3 GB): boot file `SLES_516.97` (3.9 MB, entry `0x00100008`), copied to `ghidra/` for Ghidra. Community RAM addresses refer to the US `SLUS_207.72` and don't line up with it. Time is measured in seconds or in the game's logic ticks, never in display frames (PAL shows 50 a second). The logic ticks at exactly 60 Hz on PAL too: a hardware timer drives it, not the display (`docs/code/main.md`). The *Review Only Alpha 2* (`PS2_ISO_Alpha/`, 8 Sep 2003) is kept for comparison.
+**The disc.** The target is the retail European PAL release, `PS2_ISO_PAL_V1.00/extracted/SSX 3.iso` (3.3 GB): boot file `SLES_516.97` (3.9 MB, entry `0x00100008`), copied to `ghidra/` for Ghidra. Community RAM addresses refer to the US `SLUS_207.72` and don't line up with it. Time is measured in seconds or in the game's logic ticks, never in display frames (PAL shows 50 a second). The logic ticks at exactly 60 Hz on PAL too: a hardware timer drives it, not the display (`docs/code/main.md`). The *Review Only Alpha 2* (`PS2_ISO_Alpha/`, 8 Sep 2003) is kept for comparison.
 
 **Assets under `DATA/`** (full listing in `docs/formats/retail-listing.txt`, status per format in `docs/formats/_known.md`):
 
@@ -222,7 +222,7 @@ Reading and cataloguing suit unattended runs, because the exit can be checked: c
 ```
 SSX3/
   PLAN.md  AGENTS.md  CLAUDE.md
-  PS2_ISO_Alpha/  PS2_ISO_Release/   # gitignored, never committed
+  PS2_ISO_Alpha/  PS2_ISO_PAL_V1.00/   # gitignored, never committed
   ghidra/                            # Ghidra project, gitignored
   extracted/                         # ssx3-extract output and the coverage map, gitignored
   reference/                         # PCSX2 videos, RAM logs and traces, gitignored

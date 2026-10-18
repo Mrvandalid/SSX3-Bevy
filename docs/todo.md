@@ -8,7 +8,7 @@ Work agreed in principle but not started, and loose ends. Each item says what's 
 - **PAL v2.0** (the user has found one; whole-image CRC32 `fb5a941e`, to confirm). Ours is PAL v1.00: `SYSTEM.CNF` `VER=1.00`, the executable's PCSX2 CRC `CE942B2A`, the image's CRC32 `69f9ab76`.
 - **NTSC-U** (`SLUS-20772`; being downloaded).
 - **The work:** the data formats are likely shared; the port reads constants and tables from the PAL 1.0 executable at fixed addresses, so each release needs an address map (functions matched between the executables) and a check for code changes, ideally a few PCSX2 traces each. The first-run screen's image check then accepts them, and the literals test and the code map gain a per-release mode.
-- **Needs:** the images placed beside the current one in `PS2_ISO_Release/`.
+- **Needs:** the images placed beside the current one in `PS2_ISO_PAL_V1.00/`.
 
 ## Automatic updates and the release pipeline
 
