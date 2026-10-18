@@ -542,14 +542,17 @@ fn main() -> AppExit {
     app.run()
 }
 
-/// With `SSX3_FPS`: the longest frame of each second (real time), for
+/// With `SSX3_FPS`: each second's longest and mean frame (the wall clock's,
+/// also in a `--screenshot` run, whose `Time<Real>` is a tick a frame), for
 /// hitches the per-second averages hide.
-fn log_worst_frame(time: Res<Time<Real>>, mut worst: Local<(f32, f32)>) {
-    let dt = time.delta_secs();
+fn log_worst_frame(mut last: Local<Option<std::time::Instant>>, mut worst: Local<(f32, f32, u32)>) {
+    let now = std::time::Instant::now();
+    let dt = last.replace(now).map_or(0.0, |t| (now - t).as_secs_f32());
     worst.0 = worst.0.max(dt);
     worst.1 += dt;
+    worst.2 += 1;
     if worst.1 >= 1.0 {
-        info!("worst frame: {:.2} ms", worst.0 * 1000.0);
-        *worst = (0.0, 0.0);
+        info!("worst frame: {:.2} ms (mean {:.3} ms)", worst.0 * 1000.0, worst.1 * 1000.0 / worst.2 as f32);
+        *worst = (0.0, 0.0, 0);
     }
 }

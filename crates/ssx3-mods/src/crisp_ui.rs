@@ -2,9 +2,12 @@
 //! resolution, made from the player's own data at first use and cached.
 //!
 //! - **Fonts** ([`font_sdf`]): each glyph of a font's atlas (4-bit coverage)
-//!   upsampled [`SDF_SCALE`] × by a Catmull-Rom spline, cut at half
-//!   coverage (the bitmap's own edge, to an eighth of a pixel) and turned
-//!   into a signed distance field; the game side draws the same quads
+//!   traced into a smooth outline ([`outline`]: its staircases straight,
+//!   its rounded corners curves, its corners sharp; checked against the
+//!   bitmap) and turned into a signed distance field [`SDF_SCALE`] × its
+//!   size, the exact distance to the outline (a glyph whose outline fails
+//!   the check: its coverage upsampled by a Catmull-Rom spline and cut at
+//!   one half); the game side draws the same quads
 //!   (advances, offsets, shadows, colours: the game's) through a distance
 //!   shader.
 //! - **Flat pictures** ([`vectorize`]): a texture record's rectangle of a
@@ -24,6 +27,7 @@ use std::path::{Path, PathBuf};
 use crate::{Mod, ModOption, OptionKind, Options};
 
 pub mod svg;
+pub mod outline;
 mod trace;
 
 pub use trace::{Class, Out, Outcome, Shape, Vert, classify, error, map_through, rasterize, trace, vectorize};
@@ -68,7 +72,7 @@ pub const SDF_SCALE: u32 = 8;
 pub const SDF_SPREAD: f32 = 2.0;
 /// The generation's version, part of every cache key: a change to it makes
 /// everything again.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// The folder the mod's generated files go in: `$SSX3_CACHE_DIR/crisp-ui`,
 /// else the port's cache folder (`%LOCALAPPDATA%\ssx3-port\cache` on
@@ -138,10 +142,22 @@ fn coverage(c: u8) -> f32 {
 /// glyph's from its own rectangle (outside it nothing: the quads sample
 /// only within it).
 pub fn font_sdf(font: &ssx3_formats::sfn::Font) -> Sdf {
+    font_sdf_with(font, true).0
+}
+
+/// A glyph's outline check ([`outline::check`]): its code, the fit
+/// and whether the outline was taken.
+pub type GlyphCheck = (u16, outline::Fit, bool);
+
+/// [`font_sdf`], each glyph's field from its smooth outline
+/// ([`outline`]) when `smooth` and the outline passes its check (else
+/// from the upsampled bitmap, cut at one half), with the checks.
+pub fn font_sdf_with(font: &ssx3_formats::sfn::Font, smooth: bool) -> (Sdf, Vec<GlyphCheck>) {
     let k = SDF_SCALE as usize;
     let (aw, ah) = (font.atlas_width as usize, font.atlas_height as usize);
     let (w, h) = (aw * k, ah * k);
     let mut data = vec![0u8; w * h];
+    let mut checks = Vec::new();
     for g in &font.glyphs {
         let (gx, gy, gw, gh) = (usize::from(g.x), usize::from(g.y), usize::from(g.width), usize::from(g.height));
         if gw == 0 || gh == 0 || gx + gw > aw || gy + gh > ah {
@@ -154,13 +170,24 @@ pub fn font_sdf(font: &ssx3_formats::sfn::Font) -> Sdf {
                 coverage(font.coverage[(gy + y as usize) * aw + gx + x as usize])
             }
         };
-        let field = glyph_field(gw, gh, k, cov);
+        let mut field = None;
+        if smooth {
+            let c: Vec<f32> = (0..gw * gh).map(|i| cov((i % gw) as i32, (i / gw) as i32)).collect();
+            let o = outline::outline(&c, gw, gh);
+            let fit = outline::check(&o, &c, gw, gh);
+            let ok = fit.passes();
+            checks.push((g.code, fit, ok));
+            if ok {
+                field = Some(outline::field(&o, gw, gh, k, SDF_SPREAD));
+            }
+        }
+        let field = field.unwrap_or_else(|| glyph_field(gw, gh, k, cov));
         for y in 0..gh * k {
             let row = (gy * k + y) * w + gx * k;
             data[row..row + gw * k].copy_from_slice(&field[y * gw * k..(y + 1) * gw * k]);
         }
     }
-    Sdf { width: w as u32, height: h as u32, data }
+    (Sdf { width: w as u32, height: h as u32, data }, checks)
 }
 
 /// [`font_sdf`] through the cache (`dir`, [`cache_dir`]): read when made

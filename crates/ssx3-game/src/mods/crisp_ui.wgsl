@@ -5,6 +5,7 @@
 // across a pixel, so it is as sharp at any size.
 
 #import bevy_sprite::{
+    mesh2d_functions as mesh_functions,
     mesh2d_vertex_output::VertexOutput,
     mesh2d_view_bindings::view,
 }
@@ -22,6 +23,42 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> params: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var field: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var field_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var<uniform> tint: vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(4) var<uniform> place_x: vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(5) var<uniform> place_y: vec4<f32>;
+
+// The runs' meshes (places, the field's coordinates, colours).
+struct Vertex {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(4) color: vec4<f32>,
+};
+
+// A piece's mesh is placed by its material (an affine map: a picture that
+// moves, turns or fades keeps its mesh); a run's is in place (the identity).
+@vertex
+fn vertex(v: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let p = vec3<f32>(v.position.xy, 1.0);
+    let local = vec4<f32>(dot(place_x.xyz, p), dot(place_y.xyz, p), v.position.z, 1.0);
+    let world_from_local = mesh_functions::get_world_from_local(v.instance_index);
+    out.world_position = mesh_functions::mesh2d_position_local_to_world(world_from_local, local);
+    out.position = mesh_functions::mesh2d_position_world_to_clip(out.world_position);
+    out.world_normal = vec3<f32>(0.0, 0.0, 1.0);
+    out.uv = v.uv;
+#ifdef VERTEX_COLORS
+    out.color = v.color;
+#endif
+    return out;
+}
+
+// sRGB to linear (as Bevy's `Color::to_linear`).
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
 
 @fragment
 fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
@@ -29,6 +66,10 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
 #ifdef VERTEX_COLORS
     c = mesh.color;
 #endif
+    // The colours are the GS's (straight sRGB): × the tint there, then
+    // linear, as the sprites' sRGB colours are.
+    c = c * tint;
+    c = vec4<f32>(srgb_to_linear(c.rgb), c.a);
     // Sampled outside the branch (uniform control flow for the derivative).
     let d = textureSample(field, field_sampler, mesh.uv).r;
     let w = max(fwidth(d), 1e-4) * max(params.x, 0.05);

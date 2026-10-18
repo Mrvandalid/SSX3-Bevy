@@ -59,10 +59,72 @@ pub fn run(extracted: &Path, previews: Option<&Path>) -> Result {
     for f in ["FEFONT", "HUDFONT"] {
         let font = sfn::parse(&std::fs::read(extracted.join(format!("DATA/FONTS/{f}.SFN")))?)?;
         let t = Instant::now();
-        let sdf = crisp_ui::font_sdf(&font);
+        let (sdf, checks) = crisp_ui::font_sdf_with(&font, true);
         println!("{f}: {} glyphs, atlas {}x{}, field {}x{} ({} KB), {:.0} ms", font.glyphs.len(), font.atlas_width, font.atlas_height, sdf.width, sdf.height, sdf.data.len() / 1024, t.elapsed().as_secs_f32() * 1000.0);
+        let taken: Vec<_> = checks.iter().filter(|c| c.2).collect();
+        let worst = taken.iter().map(|c| c.1.worst).fold(0.0f32, f32::max);
+        let mean = taken.iter().map(|c| c.1.mean).sum::<f32>() / taken.len().max(1) as f32;
+        let over: usize = taken.iter().map(|c| c.1.over).sum();
+        println!("  outlines: {} of {} glyphs (largest pixel difference {worst:.2}, {over} pixels past {}, mean {mean:.3})", taken.len(), checks.len(), crisp_ui::outline::MAX_PIXEL);
+        for (code, fit, _) in checks.iter().filter(|c| !c.2) {
+            println!("  kept the bitmap's edge: {:?} (U+{code:04X}): {fit:?}", char::from_u32(u32::from(*code)).unwrap_or('?'));
+        }
+        if let Some(dir) = previews {
+            let (old, _) = crisp_ui::font_sdf_with(&font, false);
+            font_preview(dir, f, &font, &old, &sdf)?;
+        }
     }
     Ok(())
+}
+
+/// A font's glyphs (the digits and some letters) at 12 × their size, in
+/// three rows: the bitmap (nearest), the field from the upsampled bitmap,
+/// the field from the smooth outline (drawn as the shader draws it, its
+/// edge a screen pixel wide), white over dark grey.
+fn font_preview(dir: &Path, name: &str, font: &sfn::Font, old: &crisp_ui::Sdf, new: &crisp_ui::Sdf) -> Result {
+    const Z: usize = 12;
+    let k = crisp_ui::SDF_SCALE as usize;
+    let glyphs: Vec<&sfn::Glyph> = "0123456789SOXWVw/\\%&@sxgae".chars().filter_map(|c| font.glyphs.iter().find(|g| g.code == c as u16)).collect();
+    let gap = 4;
+    let width: usize = glyphs.iter().map(|g| usize::from(g.width) * Z + gap).sum::<usize>() + gap;
+    let gh = glyphs.iter().map(|g| usize::from(g.height)).max().unwrap_or(1) * Z;
+    let height = 3 * (gh + gap) + gap;
+    let mut out = vec![40u8; width * height * 4];
+    let aw = font.atlas_width as usize;
+    let mut x0 = gap;
+    for g in glyphs {
+        let (w, h) = (usize::from(g.width), usize::from(g.height));
+        for (row, field) in [None, Some(old), Some(new)].into_iter().enumerate() {
+            let y0 = gap + row * (gh + gap);
+            for py in 0..h * Z {
+                for px in 0..w * Z {
+                    let a = match field {
+                        None => f32::from(font.coverage[(usize::from(g.y) + py / Z) * aw + usize::from(g.x) + px / Z] / 17) / 15.0,
+                        Some(f) => {
+                            // Bilinear, within the glyph's own texels.
+                            let fx = ((px as f32 + 0.5) / Z as f32 * k as f32 - 0.5).clamp(0.0, (w * k - 1) as f32);
+                            let fy = ((py as f32 + 0.5) / Z as f32 * k as f32 - 0.5).clamp(0.0, (h * k - 1) as f32);
+                            let (ix, iy) = (fx as usize, fy as usize);
+                            let (tx, ty) = (fx - ix as f32, fy - iy as f32);
+                            let s = |x: usize, y: usize| f32::from(f.data[(usize::from(g.y) * k + y.min(h * k - 1)) * f.width as usize + usize::from(g.x) * k + x.min(w * k - 1)]) / 255.0;
+                            let d = (s(ix, iy) * (1.0 - tx) + s(ix + 1, iy) * tx) * (1.0 - ty) + (s(ix, iy + 1) * (1.0 - tx) + s(ix + 1, iy + 1) * tx) * ty;
+                            let wdt = 1.0 / (2.0 * crisp_ui::SDF_SPREAD * Z as f32);
+                            ((d - 0.5) / wdt + 0.5).clamp(0.0, 1.0)
+                        }
+                    };
+                    let o = &mut out[((y0 + py) * width + x0 + px) * 4..][..4];
+                    let v = (40.0 + a * 215.0).round() as u8;
+                    o.copy_from_slice(&[v, v, v, 255]);
+                }
+            }
+        }
+        x0 += w * Z + gap;
+    }
+    for p in out.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    std::fs::create_dir_all(dir)?;
+    crate::convert::write_png(&dir.join(format!("font-{name}.png")), width as u32, height as u32, &out)
 }
 
 /// A flat picture beside its tracing, 8 × its size, over grey: the image

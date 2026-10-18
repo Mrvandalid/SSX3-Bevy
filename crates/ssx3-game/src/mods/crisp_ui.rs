@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::ecs::system::SystemParam;
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::PrimitiveTopology;
@@ -33,22 +33,44 @@ pub struct CrispUiPlugin;
 impl Plugin for CrispUiPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "crisp_ui.wgsl");
-        app.add_plugins(Material2dPlugin::<SdfMaterial>::default()).init_resource::<CrispStore>().add_systems(PreUpdate, prepare);
+        app.add_plugins(Material2dPlugin::<SdfMaterial>::default()).init_resource::<CrispStore>().init_resource::<CrispMeshes>().add_systems(PreUpdate, prepare);
     }
 }
 
-/// The text's distance fields, or plain vertex colours (`params.y` 0).
+/// The text's distance fields, or plain vertex colours (`params.y` 0),
+/// either × `tint` (a piece's colour).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct SdfMaterial {
     /// x: the edge's softness in screen pixels; y: 1 to read the field.
     #[uniform(0)]
     pub params: Vec4,
+    /// The vertex colours' multiplier (straight sRGB, as they are).
+    #[uniform(3)]
+    pub tint: Vec4,
+    /// The mesh's x and y to the sprites' space: x' = a·x + b·y + c (the
+    /// first's x, y, z), y' the second's (a piece's place; else
+    /// [`IDENTITY`]).
+    #[uniform(4)]
+    pub place_x: Vec4,
+    #[uniform(5)]
+    pub place_y: Vec4,
     #[texture(1)]
     #[sampler(2)]
     pub field: Option<Handle<Image>>,
 }
 
+impl SdfMaterial {
+    /// Vertex colours, in place.
+    fn solid() -> SdfMaterial {
+        SdfMaterial { params: Vec4::ZERO, tint: Vec4::ONE, place_x: IDENTITY[0], place_y: IDENTITY[1], field: None }
+    }
+}
+
 impl Material2d for SdfMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://ssx3_game/mods/crisp_ui.wgsl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://ssx3_game/mods/crisp_ui.wgsl".into()
     }
@@ -74,7 +96,7 @@ pub struct Pictures {
 type Button = (u8, [u32; 4], [f32; 4], Arc<Shape>);
 
 /// The runs' entities as the draws reach them.
-type RunItems<'w, 's> = Query<'w, 's, (&'static mut MeshMaterial2d<SdfMaterial>, &'static mut Transform, &'static mut Visibility), (With<CrispItem>, With<Mesh2d>, Without<MeshMaterial2d<ColorMaterial>>)>;
+type RunItems<'w, 's> = Query<'w, 's, (&'static mut Mesh2d, &'static mut MeshMaterial2d<SdfMaterial>, &'static mut Transform, &'static mut Visibility), (With<CrispItem>, Without<MeshMaterial2d<ColorMaterial>>)>;
 
 /// What the thread makes.
 struct Made {
@@ -161,10 +183,10 @@ fn prepare(args: Res<crate::Args>, mut store: ResMut<CrispStore>, mut images: Re
                 store.fonts[k] = f.map(|sdf| {
                     let mut image = Image::new(Extent3d { width: sdf.width, height: sdf.height, depth_or_array_layers: 1 }, TextureDimension::D2, sdf.data, TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
                     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
-                    materials.add(SdfMaterial { params: Vec4::new(soft, 1.0, 0.0, 0.0), field: Some(images.add(image)) })
+                    materials.add(SdfMaterial { params: Vec4::new(soft, 1.0, 0.0, 0.0), field: Some(images.add(image)), ..SdfMaterial::solid() })
                 });
             }
-            store.solid = Some(materials.add(SdfMaterial { params: Vec4::ZERO, field: None }));
+            store.solid = Some(materials.add(SdfMaterial::solid()));
             store.pictures = made.pictures;
             store.port = ssx3_hud::draw::PORT_BUTTONS.iter().map(|(_, g, _)| crisp_ui::GLYPHS.iter().position(|(n, _)| n == g).and_then(|i| made.glyphs[i].clone())).collect();
             store.build = Build::Ready;
@@ -235,14 +257,31 @@ fn fit(mut shape: Shape, aspect: f32, to: f32) -> Shape {
     shape
 }
 
-/// A run's entity.
+/// A run's or a piece's entity.
 #[derive(Component)]
 pub struct CrispItem;
+
+/// The traced pictures' and the glyphs' meshes as items show them, each
+/// made once: by the shape, its rectangle and the item's texture
+/// coordinates. A quad's is over the quad as a unit square, a textured
+/// primitive's over its texture coordinates; the entity's material places
+/// it (an affine map, [`Place`]) and tints it, so a picture that moves,
+/// turns or fades changes no mesh.
+#[derive(Resource, Default)]
+pub struct CrispMeshes {
+    pieces: HashMap<(usize, [u32; 4], u64), Handle<Mesh>>,
+}
+
+/// The most piece meshes kept (more are forgotten, all at once: those in
+/// use keep theirs).
+const MAX_PIECES: usize = 1024;
 
 /// What the draws need.
 #[derive(SystemParam)]
 pub struct CrispDraw<'w, 's> {
     store: Res<'w, CrispStore>,
+    cache: ResMut<'w, CrispMeshes>,
+    materials: ResMut<'w, Assets<SdfMaterial>>,
     items: RunItems<'w, 's>,
 }
 
@@ -252,14 +291,27 @@ impl CrispDraw<'_, '_> {
     }
 }
 
-/// How a run is drawn.
+/// How an item is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Look {
-    /// A font's field.
+    /// A font's field, in runs.
     Font(usize),
-    /// Vertex colours.
-    Solid,
+    /// A traced picture or a glyph through a quad.
+    Piece,
+    /// A traced picture through a textured primitive's triangles.
+    Prim,
 }
+
+/// A piece's mesh, its place (the mesh's x and y to the sprites' space:
+/// x' = a·x + b·y + c, y' = d·x + e·y + f) and its tint.
+struct Placed {
+    mesh: Handle<Mesh>,
+    place: [Vec4; 2],
+    tint: [f32; 4],
+}
+
+/// The place that leaves a run's mesh where it is.
+const IDENTITY: [Vec4; 2] = [Vec4::new(1.0, 0.0, 0.0, 0.0), Vec4::new(0.0, 1.0, 0.0, 0.0)];
 
 /// A canvas's or the HUD's runs: which UI file's pictures it draws, its
 /// entities and what each drew last.
@@ -272,11 +324,17 @@ pub struct Crisp {
 
 struct Slot {
     entity: Entity,
+    /// Its own mesh (a run of text's, or a primitive's that [`placed`]
+    /// can't take).
     mesh: Handle<Mesh>,
+    /// Its own material (a piece's place and tint) and what it holds.
+    own: Handle<SdfMaterial>,
+    held: ([Vec4; 2], [f32; 4]),
+    /// What its own mesh holds.
     drawn: Option<(Look, Vec<Item>)>,
 }
 
-/// A run being gathered.
+/// A run being gathered (a piece or a primitive is one alone).
 struct Run {
     look: Look,
     layer: i32,
@@ -306,7 +364,7 @@ impl Crisp {
     pub fn draw(&mut self, d: &mut CrispDraw, commands: &mut Commands, meshes: &mut Assets<Mesh>, items: &[Item], images: &[(Handle<Image>, UVec2)], layers: Option<&RenderLayers>) -> Vec<bool> {
         if !d.store.active() {
             for s in &mut self.slots {
-                if let Ok((_, _, mut v)) = d.items.get_mut(s.entity) {
+                if let Ok((_, _, _, mut v)) = d.items.get_mut(s.entity) {
                     *v = Visibility::Hidden;
                 }
                 s.drawn = None;
@@ -325,48 +383,182 @@ impl Crisp {
             };
             taken[k] = true;
             match runs.last_mut() {
-                Some(r) if r.look == look && r.layer == layer && r.last + 1 == k => r.last = k,
+                Some(r) if matches!(look, Look::Font(_)) && r.look == look && r.layer == layer && r.last + 1 == k => r.last = k,
                 _ => runs.push(Run { look, layer, first: k, last: k }),
             }
         }
         while self.slots.len() < runs.len() {
             let mesh = meshes.add(empty_mesh());
-            let mut e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(Handle::<SdfMaterial>::default()), Transform::default(), Visibility::Hidden, CrispItem, crate::render::mesh_changes::DynamicMesh));
+            let own = d.materials.add(SdfMaterial::solid());
+            // Not culled: a piece's mesh is placed by its material.
+            let mut e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(own.clone()), Transform::default(), Visibility::Hidden, NoFrustumCulling, CrispItem, crate::render::mesh_changes::DynamicMesh));
             if let Some(l) = layers {
                 e.insert(l.clone());
             }
-            self.slots.push(Slot { entity: e.id(), mesh, drawn: None });
+            self.slots.push(Slot { entity: e.id(), mesh, own, held: (IDENTITY, [1.0; 4]), drawn: None });
+        }
+        if d.cache.pieces.len() > MAX_PIECES {
+            d.cache.pieces.clear();
         }
         for (i, slot) in self.slots.iter_mut().enumerate() {
-            let Ok((mut material, mut transform, mut visibility)) = d.items.get_mut(slot.entity) else { continue };
+            let Ok((mut mesh2d, mut material, mut transform, mut visibility)) = d.items.get_mut(slot.entity) else { continue };
             let Some(run) = runs.get(i) else {
-                *visibility = Visibility::Hidden;
-                slot.drawn = None;
+                if *visibility != Visibility::Hidden {
+                    *visibility = Visibility::Hidden;
+                }
                 continue;
             };
-            let handle = match run.look {
-                Look::Font(f) => store.fonts[f].clone(),
-                Look::Solid => store.solid.clone(),
-            };
-            let Some(handle) = handle else { continue };
-            if material.0 != handle {
-                material.0 = handle;
-            }
-            let run_items = &items[run.first..=run.last];
-            if slot.drawn.as_ref().is_none_or(|(l, it)| *l != run.look || it.as_slice() != run_items) {
-                let mut verts: Vec<(Out, [f32; 2])> = Vec::new();
-                for item in run_items {
-                    geometry(store, pictures, item, &mut verts);
-                }
-                let _ = meshes.insert(&slot.mesh, run_mesh(&verts));
-                slot.drawn = Some((run.look, run_items.to_vec()));
-            }
             // Where its first item would be among the sprites.
-            transform.translation = Vec3::new(0.0, 0.0, run.layer as f32 + run.first as f32 * 1e-5);
-            *visibility = Visibility::Visible;
+            let t = Transform::from_xyz(0.0, 0.0, run.layer as f32 + run.first as f32 * 1e-5);
+            if *transform != t {
+                *transform = t;
+            }
+            let placed = match (run.look, &items[run.first]) {
+                (Look::Piece, Item::Quad(q)) => quad_piece(store, pictures, &mut d.cache, meshes, q),
+                (Look::Prim, Item::Prim(p)) => prim_piece(store, pictures, &mut d.cache, meshes, p),
+                _ => None,
+            };
+            if let Some(p) = placed {
+                if mesh2d.0 != p.mesh {
+                    mesh2d.0 = p.mesh;
+                }
+                if material.0 != slot.own {
+                    material.0 = slot.own.clone();
+                }
+                if slot.held != (p.place, p.tint)
+                    && let Some(mut m) = d.materials.get_mut(&slot.own)
+                {
+                    [m.place_x, m.place_y] = p.place;
+                    m.tint = Vec4::from_array(p.tint);
+                    slot.held = (p.place, p.tint);
+                }
+                slot.drawn = None;
+            } else {
+                // Text, or a primitive whose texture coordinates don't map
+                // to its places by one affine map (or not in one colour):
+                // its own mesh, made again when its items change.
+                let handle = match run.look {
+                    Look::Font(f) => store.fonts[f].clone(),
+                    _ => store.solid.clone(),
+                };
+                let Some(handle) = handle else { continue };
+                if material.0 != handle {
+                    material.0 = handle;
+                }
+                if mesh2d.0 != slot.mesh {
+                    mesh2d.0 = slot.mesh.clone();
+                }
+                let run_items = &items[run.first..=run.last];
+                if slot.drawn.as_ref().is_none_or(|(l, it)| *l != run.look || it.as_slice() != run_items) {
+                    let mut verts: Vec<(Out, [f32; 2])> = Vec::new();
+                    for item in run_items {
+                        geometry(store, pictures, item, &mut verts);
+                    }
+                    let _ = meshes.insert(&slot.mesh, run_mesh(&verts));
+                    slot.drawn = Some((run.look, run_items.to_vec()));
+                }
+            }
+            if *visibility != Visibility::Visible {
+                *visibility = Visibility::Visible;
+            }
         }
         taken
     }
+}
+
+/// FNV-1a over floats' bits: a piece's texture coordinates in its key.
+fn hash_floats(v: impl Iterator<Item = f32>) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for f in v {
+        for b in f.to_bits().to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// A colour as drawn: its RGB at most 1, its alpha at least 0 (past 1
+/// kept, as the sprites').
+fn colour(c: [f32; 4]) -> [f32; 4] {
+    [c[0].min(1.0), c[1].min(1.0), c[2].min(1.0), c[3].max(0.0)]
+}
+
+/// A quad's traced picture or glyph: its mesh over the quad as a unit
+/// square (made at its first use, [`CrispMeshes`]), the quad's place and
+/// its colour.
+fn quad_piece(store: &CrispStore, pictures: Option<&Pictures>, cache: &mut CrispMeshes, meshes: &mut Assets<Mesh>, q: &ssx3_hud::draw::Quad) -> Option<Placed> {
+    const UNIT: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let (shape, rect, uv) = match q.source {
+        Source::Glyph(k) => (store.port.get(usize::from(k))?.as_ref()?, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0]),
+        Source::Overlay(k) => {
+            let [u0, v0, u1, v1] = q.uv;
+            let (rect, shape) = find(store.settings, pictures?, k, bbox(u0, v0, u1, v1), store.settings.images)?;
+            (shape, rect, q.uv)
+        }
+        _ => return None,
+    };
+    let key = (Arc::as_ptr(shape) as usize, rect.map(f32::to_bits), hash_floats(uv.into_iter()));
+    let mesh = cache
+        .pieces
+        .entry(key)
+        .or_insert_with(|| {
+            let [u0, v0, u1, v1] = uv;
+            let mut out = Vec::new();
+            quad_through(shape, rect, [[u0, v0], [u1, v0], [u0, v1], [u1, v1]], UNIT, [1.0; 4], &mut out);
+            meshes.add(mesh_of(&out.into_iter().map(|o| (o, [0.0, 0.0])).collect::<Vec<_>>(), |p| [p[0], p[1], 0.0]))
+        })
+        .clone();
+    let ([x, y], [w, h]) = (q.pos, q.size);
+    Some(Placed { mesh, place: [Vec4::new(w, 0.0, x - 320.0, 0.0), Vec4::new(0.0, -h, 240.0 - y, 0.0)], tint: colour(q.rgba) })
+}
+
+/// A textured primitive's traced picture: its mesh over the texture
+/// coordinates (made at its first use), and the affine map from them to
+/// its places, when one map takes every vertex there (to a thousandth of
+/// a pixel) and its vertices are of one colour; else none.
+fn prim_piece(store: &CrispStore, pictures: Option<&Pictures>, cache: &mut CrispMeshes, meshes: &mut Assets<Mesh>, p: &ssx3_hud::draw::Prim) -> Option<Placed> {
+    let Source::Overlay(k) = p.source else { return None };
+    let first = p.verts.first()?;
+    if p.verts.iter().any(|v| v.rgba != first.rgba) {
+        return None;
+    }
+    // The map, from the first triangle that isn't flat in texture space.
+    let m = p.verts.chunks_exact(3).find_map(|t| {
+        let (du1, du2) = (Vec2::from(t[1].uv) - Vec2::from(t[0].uv), Vec2::from(t[2].uv) - Vec2::from(t[0].uv));
+        let det = du1.perp_dot(du2);
+        if det.abs() < 1e-9 {
+            return None;
+        }
+        let (dp1, dp2) = (Vec2::from(t[1].pos) - Vec2::from(t[0].pos), Vec2::from(t[2].pos) - Vec2::from(t[0].pos));
+        let a = Mat2::from_cols(dp1, dp2) * Mat2::from_cols(du1, du2).inverse();
+        Some((a, Vec2::from(t[0].pos) - a * Vec2::from(t[0].uv)))
+    })?;
+    if p.verts.iter().any(|v| (m.0 * Vec2::from(v.uv) + m.1 - Vec2::from(v.pos)).abs().max_element() > 1e-3) {
+        return None;
+    }
+    let (mut b0, mut b1) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for v in &p.verts {
+        b0 = [b0[0].min(v.uv[0]), b0[1].min(v.uv[1])];
+        b1 = [b1[0].max(v.uv[0]), b1[1].max(v.uv[1])];
+    }
+    let (rect, shape) = find(store.settings, pictures?, k, [b0[0], b0[1], b1[0], b1[1]], store.settings.images)?;
+    let key = (Arc::as_ptr(shape) as usize, rect.map(f32::to_bits), hash_floats(p.verts.iter().flat_map(|v| v.uv)));
+    let mesh = cache
+        .pieces
+        .entry(key)
+        .or_insert_with(|| {
+            let mut out = Vec::new();
+            for t in p.verts.chunks_exact(3) {
+                let uv = [t[0].uv, t[1].uv, t[2].uv];
+                crisp_ui::map_through(shape, rect, uv, uv, [[1.0; 4]; 3], &mut out);
+            }
+            meshes.add(mesh_of(&out.into_iter().map(|o| (o, [0.0, 0.0])).collect::<Vec<_>>(), |p| [p[0], p[1], 0.0]))
+        })
+        .clone();
+    let (a, c) = m;
+    // The sprites' space: x less 320, y up from 240.
+    Some(Placed { mesh, place: [Vec4::new(a.x_axis.x, a.y_axis.x, c.x - 320.0, 0.0), Vec4::new(-a.x_axis.y, -a.y_axis.y, 240.0 - c.y, 0.0)], tint: colour(first.rgba) })
 }
 
 /// How an item is drawn by the mod, none when it isn't.
@@ -375,8 +567,8 @@ fn look_of(store: &CrispStore, pictures: Option<&Pictures>, images: &[(Handle<Im
     match item {
         Item::Quad(q) => match q.source {
             Source::Font(f) if s.fonts => store.fonts[f as usize].as_ref().map(|_| Look::Font(f as usize)),
-            Source::Glyph(k) if s.glyphs => store.port.get(usize::from(k))?.as_ref().map(|_| Look::Solid),
-            Source::Overlay(k) => picture(store, pictures?, images, k, bbox(q.uv[0], q.uv[1], q.uv[2], q.uv[3])).map(|_| Look::Solid),
+            Source::Glyph(k) if s.glyphs => store.port.get(usize::from(k))?.as_ref().map(|_| Look::Piece),
+            Source::Overlay(k) => picture(store, pictures?, images, k, bbox(q.uv[0], q.uv[1], q.uv[2], q.uv[3])).map(|_| Look::Piece),
             _ => None,
         },
         Item::Prim(p) => match p.source {
@@ -386,7 +578,7 @@ fn look_of(store: &CrispStore, pictures: Option<&Pictures>, images: &[(Handle<Im
                     b0 = [b0[0].min(v.uv[0]), b0[1].min(v.uv[1])];
                     b1 = [b1[0].max(v.uv[0]), b1[1].max(v.uv[1])];
                 }
-                picture(store, pictures?, images, k, [b0[0], b0[1], b1[0], b1[1]]).map(|_| Look::Solid)
+                picture(store, pictures?, images, k, [b0[0], b0[1], b1[0], b1[1]]).map(|_| Look::Prim)
             }
             _ => None,
         },
@@ -427,39 +619,22 @@ fn area(r: &[f32; 4]) -> f32 {
     (r[2] - r[0]) * (r[3] - r[1])
 }
 
-/// An item's triangles: places in the 640 × 480 space, colours and (for
-/// the text) the field's coordinates.
+/// A run's triangles (text, or a primitive's traced picture): places in
+/// the 640 × 480 space, colours and (for the text) the field's
+/// coordinates.
 fn geometry(store: &CrispStore, pictures: Option<&Pictures>, item: &Item, out: &mut Vec<(Out, [f32; 2])>) {
-    let colour = |c: [f32; 4]| [c[0].min(1.0), c[1].min(1.0), c[2].min(1.0), c[3].max(0.0)];
-    let mut shaped = Vec::new();
     match item {
         Item::Quad(q) => {
-            let [x, y] = q.pos;
-            let [w, h] = q.size;
-            let pos = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
-            let [u0, v0, u1, v1] = q.uv;
-            let uv = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
-            let c = colour(q.rgba);
-            match q.source {
-                Source::Font(_) => {
-                    for i in [0, 1, 2, 1, 3, 2] {
-                        out.push((Out { pos: pos[i], rgba: c }, uv[i]));
-                    }
-                    return;
+            if let Source::Font(_) = q.source {
+                let [x, y] = q.pos;
+                let [w, h] = q.size;
+                let pos = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+                let [u0, v0, u1, v1] = q.uv;
+                let uv = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+                let c = colour(q.rgba);
+                for i in [0, 1, 2, 1, 3, 2] {
+                    out.push((Out { pos: pos[i], rgba: c }, uv[i]));
                 }
-                Source::Glyph(k) => {
-                    if let Some(Some(shape)) = store.port.get(usize::from(k)) {
-                        quad_through(shape, [0.0, 0.0, 1.0, 1.0], [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], pos, c, &mut shaped);
-                    }
-                }
-                Source::Overlay(k) => {
-                    if let Some(p) = pictures
-                        && let Some((rect, shape)) = find(store.settings, p, k, bbox(u0, v0, u1, v1), store.settings.images)
-                    {
-                        quad_through(shape, rect, uv, pos, c, &mut shaped);
-                    }
-                }
-                _ => {}
             }
         }
         Item::Prim(p) => {
@@ -472,13 +647,14 @@ fn geometry(store: &CrispStore, pictures: Option<&Pictures>, item: &Item, out: &
                 && let Some(pics) = pictures
                 && let Some((rect, shape)) = find(store.settings, pics, k, [b0[0], b0[1], b1[0], b1[1]], store.settings.images)
             {
+                let mut shaped = Vec::new();
                 for t in p.verts.chunks_exact(3) {
                     crisp_ui::map_through(shape, rect, [t[0].uv, t[1].uv, t[2].uv], [t[0].pos, t[1].pos, t[2].pos], [colour(t[0].rgba), colour(t[1].rgba), colour(t[2].rgba)], &mut shaped);
                 }
+                out.extend(shaped.into_iter().map(|o| (o, [0.0, 0.0])));
             }
         }
     }
-    out.extend(shaped.into_iter().map(|o| (o, [0.0, 0.0])));
 }
 
 /// A shape through a quad (its corners' texture coordinates and places:
@@ -493,13 +669,19 @@ fn empty_mesh() -> Mesh {
     run_mesh(&[])
 }
 
-/// A run's mesh: the 640 × 480 space centred as the sprites', colours
-/// linear (the GS's in its gamma space, as the sprites' sRGB colours; an
-/// alpha past 1 kept, as theirs).
+/// A run's mesh: the 640 × 480 space centred as the sprites'.
 fn run_mesh(verts: &[(Out, [f32; 2])]) -> Mesh {
-    let mut pos: Vec<[f32; 3]> = verts.iter().map(|(o, _)| [o.pos[0] - 320.0, 240.0 - o.pos[1], 0.0]).collect();
+    mesh_of(verts, |p| [p[0] - 320.0, 240.0 - p[1], 0.0])
+}
+
+/// A mesh of triangles, each vertex's place through `place`, its colour as
+/// given (straight sRGB, the GS's in its gamma space as the sprites'
+/// colours; an alpha past 1 kept, as theirs): the shader makes it linear
+/// after the material's tint.
+fn mesh_of(verts: &[(Out, [f32; 2])], place: impl Fn([f32; 2]) -> [f32; 3]) -> Mesh {
+    let mut pos: Vec<[f32; 3]> = verts.iter().map(|(o, _)| place(o.pos)).collect();
     let mut uv: Vec<[f32; 2]> = verts.iter().map(|(_, t)| *t).collect();
-    let mut rgba: Vec<[f32; 4]> = verts.iter().map(|(o, _)| Color::srgba(o.rgba[0], o.rgba[1], o.rgba[2], o.rgba[3]).to_linear().to_f32_array()).collect();
+    let mut rgba: Vec<[f32; 4]> = verts.iter().map(|(o, _)| o.rgba).collect();
     // An empty mesh upsets the render world's allocator.
     if pos.is_empty() {
         (pos, uv, rgba) = (vec![[0.0; 3]; 3], vec![[0.0; 2]; 3], vec![[0.0; 4]; 3]);
@@ -509,3 +691,4 @@ fn run_mesh(verts: &[(Out, [f32; 2])]) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, rgba)
 }
+
