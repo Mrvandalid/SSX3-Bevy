@@ -40,6 +40,10 @@ toml.workspace = true
 # The first-run screen's Browse (`setup/screen.rs`): the system's file dialog.
 rfd = "=0.17.2"
 
+[build-dependencies]
+# The exe's icon and version information on Windows (`build.rs`).
+winresource = "=0.1.34"
+
 [target.'cfg(unix)'.dependencies]
 # The free space before an install (`setup/mod.rs`): statvfs.
 libc = "0.2.190"

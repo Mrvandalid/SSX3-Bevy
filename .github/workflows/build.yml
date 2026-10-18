@@ -1,0 +1,68 @@
+# The players' downloads (docs/install-plan.md, step 5): the dist build of
+# ssx3-game packaged by tools/package.py on each platform, kept as the run's
+# artifacts. Runs on a version tag (v0.1.0) or by hand; it publishes nothing
+# (no release is created: that stays the maintainer's call).
+#
+# UNTESTED: prepared 2026-10-18 and never run. Only the Windows package has
+# been built (locally, by the same script). Expect to fix the Linux packages
+# and the macOS builds on a first run.
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, target: x86_64-pc-windows-msvc }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: macos-13, target: x86_64-apple-darwin }
+          - { os: macos-14, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust (the workspace's rust-version)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96"
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Bevy's system packages: ALSA (sound), udev (gamepads; hidapi's
+      # hidraw too), X11 and Wayland (the window), xkbcommon (the keyboard).
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libudev-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libwayland-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}-dist
+
+      - name: Package
+        shell: bash
+        run: python tools/package.py --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssx3-port-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error

@@ -62,6 +62,26 @@ Goal (the user, 2026-10-18): a player needs nothing but their own PS2 image of S
 - Nothing the game reads at run time comes from the repo or the working directory: every WGSL shader was already an embedded asset (`embedded_asset!`), the overlay's and the screen's text use Bevy's built-in font, and the tables are the disc's. Only the HD texture pack (a mod, optional) is read from a folder of the player's. Checked: the exe alone in an empty folder plays from `--data <install>` and `--iso <image>` (`--ride 8 --auto`).
 - `[profile.dist]` (LTO fat, one codegen unit, stripped, unwinding as `release`): `cargo build --profile dist -p ssx3-game`; `release` unchanged.
 
+### Step 5: done (2026-10-18)
+
+- **`tools/package.py`** (Python 3, no packages; Git Bash, PowerShell, Linux and macOS shells alike): `cargo build --profile dist -p ssx3-game --locked` (`--target` for another triple, `--skip-build` to package what's built), then a folder `ssx3-port-<version>-<git hash>/` with `ssx3-game[.exe]`, `README-player.txt` (`INSTALL.md` as text), the repository's `LICENSE*`/`COPYING*` (none yet: the script warns) and `THIRD-PARTY-NOTICES.txt`, zipped to `dist/ssx3-port-<version>-<os>-<arch>.zip` with a `.sha256` (`dist/` is ignored). The version is `ssx3-game`'s (0.1.0); a tree with uncommitted changes is refused unless `--allow-dirty` (then `-dirty` in the folder's name).
+- **No game data:** every staged file and every entry of the finished zip is checked: only the package's own names; no disc-like name (`SLES_…`, `SYSTEM.CNF`) or extension (`.iso`, `.big`, `.ssb`, `.bnk`, `.mus`, `.dat`, `.wav`, `.mpg`, `.png`, …); no ISO 9660, ELF, BIG, RefPack, EA stream or texture, RIFF or MPEG magic; a text file over 4 MB or an exe over 400 MB refused. Any hit fails the run and deletes the zip.
+- **Third-party notices:** `cargo-about` 0.9.2 (installed by the script into `<target dir>/tools` on first use; nothing system-wide), `tools/about/about.toml` (the accepted licences, the four platforms' targets, dev-dependencies left out, our unpublished crates left out; `webpki` 0.22.4's licence clarified: ISC and BSD-3-Clause) and `about.hbs` (a plain-text template): each licence, the crates under it, its text.
+- **The exe's icon and version information** (Windows): `crates/ssx3-game/build.rs` with `winresource` =0.1.34 (needs the Windows SDK's `rc.exe`; without it the build warns and goes on without them): `icon/ssx3-port.ico`, our own drawing (a mountain and a board on a blue tile, no EA or SSX mark; `python -I tools/make_icon.py` draws it, `ssx3-port.svg` the same shapes), product name, description, the package's version. The window's own title-bar icon is still Bevy's default (not set at run time).
+- **CI:** `.github/workflows/build.yml`, prepared and **never run**: on a `v*` tag or by hand, Windows x64, Linux x64 (Ubuntu 22.04 with ALSA, udev, X11, Wayland, xkbcommon), macOS x64 (`macos-13`) and arm64 (`macos-14`), Rust 1.96, `tools/package.py --target <triple>`, the zips kept as the run's artifacts. It publishes nothing.
+- RESULTS_PLACEHOLDER
+
+### Step 6: done (2026-10-18)
+
+[`INSTALL.md`](../INSTALL.md) for players (what you need, install and play, where things are kept per platform, uninstalling, troubleshooting, online play and mods pointers), shipped in the zip as `README-player.txt`; [`README.md`](../README.md) (new) starts with *Play it*, linking it, then the developers' pointers.
+
+### Left
+
+- **A licence for the port** (PLAN.md, *Licensing*): the repository has none, so the zip carries none; decide before publishing anything.
+- **Saves:** the career is written to a card file only with `--save <file>`; a default save file in the settings folder (`career.sav` beside `settings.toml`) would let players keep progress without a command line.
+- Other regions and versions (NTSC-U `SLUS_207.72`, other PAL executables): the check names them; their offsets and tables differ.
+- Signing (Windows Authenticode, macOS notarisation; unsigned downloads warn), a macOS `.app` bundle, Linux packaging beyond the zip (AppImage, Flatpak), the window's title-bar icon, auto-update (nothing contacts the internet today: an update check would need the player's consent), the CI workflow's first run.
+
 Order: 1 and 2 in parallel (separate crates), then 3 and 4 (they use 1 and 2), then 5 and 6.
 
 ## Rules kept

@@ -1,0 +1,21 @@
+THIRD-PARTY NOTICES
+
+The SSX 3 port is built from these open-source crates (Rust libraries). Each
+licence below is followed by the crates it covers and its text.
+
+Overview:
+{{#each overview}}
+  {{{name}}} ({{count}} crates)
+{{/each}}
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{id}})
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+{{{text}}}
+
+{{/each}}

@@ -24,3 +24,7 @@ target-*/
 ssx3-hd-textures/
 # The player's own textures for the hd-textures mod (docs/mods.md, Overrides)
 textures-override/
+
+# The players' downloads (tools/package.py)
+dist/
+__pycache__/
