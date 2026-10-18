@@ -14,6 +14,7 @@ pub mod gs;
 pub mod huff;
 pub mod hud_layout;
 pub mod inf;
+pub mod installer;
 pub mod irradiance;
 pub mod iso;
 pub mod loc;

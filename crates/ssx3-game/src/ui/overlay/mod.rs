@@ -30,6 +30,7 @@
 //! from the true state, before the remap) and binds it.
 
 mod gate;
+pub mod game_tab;
 pub mod hint;
 pub mod model;
 pub mod online_tab;
@@ -107,7 +108,7 @@ pub struct Overlay {
     pub tab: Tab,
     pub look: Shown,
     /// The row picked on each tab (the mods tab's are in `mods`).
-    pub row: [usize; 5],
+    pub row: [usize; 6],
     /// The mods tab's focused column and picks.
     pub mods: model::ModsNav,
     /// The last save's outcome.

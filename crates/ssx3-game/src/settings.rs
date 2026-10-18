@@ -71,6 +71,18 @@ pub struct Settings {
     pub overlay: OverlayColour,
     /// The pads' own settings (`[input]`): the mods' Select layer.
     pub input: InputSettings,
+    /// Where the game's data is (`[game]`): the first-run screen's choice
+    /// (`crate::setup`).
+    pub game: GameSettings,
+}
+
+/// `[game]`: the folder the game was installed in (`data`), or the disc
+/// image it plays from (`iso`); the first-run screen writes one of them
+/// (`docs/install-plan.md`). An install folder wins when both are given.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameSettings {
+    pub data: Option<PathBuf>,
+    pub iso: Option<PathBuf>,
 }
 
 /// How the Select layer (`crate::ui::select_layer`) takes a mod's action.
@@ -259,6 +271,10 @@ impl Settings {
                     Some(t) => parse_debug(t, &mut s.debug, &mut warn),
                     None => warn.push("debug: expected a table ([debug])".into()),
                 },
+                "game" => match value.as_table() {
+                    Some(t) => parse_game(t, &mut s.game, &mut warn),
+                    None => warn.push("game: expected a table ([game])".into()),
+                },
                 _ => warn.push(format!("unknown key {key:?}, ignored")),
             }
         }
@@ -310,8 +326,15 @@ impl Settings {
             RenderScale::Authentic => quote("authentic"),
             RenderScale::Scale(v) => format!("{v:?}"),
         };
+        // Where the game's data is: the first-run screen's choice.
+        let line = |k: &str, p: &Option<PathBuf>| p.as_ref().map_or(String::new(), |p| format!("{k} = {}\n", quote(&p.to_string_lossy())));
+        let game = match (&self.game.data, &self.game.iso) {
+            (None, None) => String::new(),
+            (data, iso) => format!("# Where the game's data is: the folder it was installed in, or the PS2 disc image it plays from.\n[game]\n{}{}\n", line("data", data), line("iso", iso)),
+        };
         format!(
             "# The SSX 3 port's settings (docs/settings.md).\n\
+             {}\
              [mods]\n\
              # Mods and packs to switch on (docs/mods.md; `ssx3-game --mod list`).\n\
              on = [{}]\n\
@@ -348,6 +371,7 @@ impl Settings {
              # The port's debug drawings and readouts, none of them the game's: all off by default.\n\
              [debug]\n\
              {}",
+            game,
             mods.join(", "),
             options,
             quote(d.window.name()),
@@ -539,6 +563,18 @@ fn parse_input(t: &toml::Table, i: &mut InputSettings, warn: &mut Vec<String>) {
     }
 }
 
+fn parse_game(t: &toml::Table, g: &mut GameSettings, warn: &mut Vec<String>) {
+    for (key, v) in t {
+        let path = v.as_str().filter(|p| !p.is_empty()).map(PathBuf::from);
+        match (key.as_str(), path) {
+            ("data", p @ Some(_)) => g.data = p,
+            ("iso", p @ Some(_)) => g.iso = p,
+            ("data" | "iso", None) => warn.push(format!("game.{key}: expected a path; ignored")),
+            _ => warn.push(format!("game.{key}: unknown key, ignored")),
+        }
+    }
+}
+
 fn parse_debug(t: &toml::Table, d: &mut DebugView, warn: &mut Vec<String>) {
     for (key, v) in t {
         match (Item::ALL.into_iter().find(|i| i.key() == key), v.as_bool()) {
@@ -709,6 +745,7 @@ shiny = 1
             debug_flags: DebugView::default(),
             overlay: OverlayColour { hue: 30, saturation: 60, lightness: 12, opacity: 55 },
             input: InputSettings { select_layer: SelectMode::Latch, select_timeout: 15 },
+            game: GameSettings { data: Some(PathBuf::from(r"C:\Users\x\AppData\Local\ssx3-port\data")), iso: Some(PathBuf::from("D:/isos/SSX 3.iso")) },
         };
         let (back, w) = Settings::parse(&s.to_toml());
         assert!(w.is_empty(), "{w:?}");

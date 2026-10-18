@@ -67,3 +67,14 @@ opt-level = 1
 # game's frame time (2026-10-13, ssx3-game --ride 8 with vsync off).
 [profile.release]
 incremental = true
+
+# The players' build (`docs/install-plan.md`, step 4): `cargo build --profile
+# dist -p ssx3-game`. Whole-program optimised and stripped, one exe with
+# everything that isn't on the disc in it; slow to build, so not `release`.
+# Panics unwind as in `release`.
+[profile.dist]
+inherits = "release"
+incremental = false
+lto = "fat"
+codegen-units = 1
+strip = true

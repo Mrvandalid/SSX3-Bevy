@@ -48,6 +48,9 @@ pub enum AppState {
     /// The loading modes between them (`crate::ui::loadscreen`: PreGameLoad and
     /// cGameLoadScreen, PreFELoad and FELoad).
     Loading,
+    /// The port's first-run screen (`crate::setup`), before any of the
+    /// game's data is there: the game's first mode once it's done.
+    Setup,
 }
 
 /// The next mode entered (loaded) while the loading screen before it is
@@ -361,7 +364,11 @@ impl Plugin for ModePlugin {
 /// check (`crate::ui::loadscreen`, `Loading::boot`) then the front end (straight
 /// to it, the card loaded at once, with `SSX3_MOVIES=0`, a tool's start:
 /// `docs/deviations.md`, *Tools only*), else the race.
-fn first_mode(args: Res<crate::Args>, mut commands: Commands, mut next: ResMut<NextState<AppState>>, mut career: ResMut<crate::save::Career>) {
+pub(crate) fn first_mode(args: Res<crate::Args>, mut commands: Commands, mut next: ResMut<NextState<AppState>>, mut career: ResMut<crate::save::Career>) {
+    if args.setup.is_some() {
+        next.set(AppState::Setup);
+        return;
+    }
     if args.frontend && std::env::var("SSX3_MOVIES").ok().is_none_or(|v| v != "0") {
         commands.insert_resource(RaceSetup::from_args(&args));
         commands.insert_resource(crate::ui::loadscreen::Loading::boot());

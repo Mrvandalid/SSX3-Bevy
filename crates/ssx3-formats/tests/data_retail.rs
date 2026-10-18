@@ -87,4 +87,6 @@ fn every_extracted_file_reads_the_same_from_the_disc() {
     assert!(missing.is_empty(), "{} extracted files not on the disc, e.g. {:?}", missing.len(), &missing[..missing.len().min(10)]);
     assert!(extra.is_empty(), "{} disc files not extracted, e.g. {:?}", extra.len(), &extra[..extra.len().min(10)]);
     assert!(differ.is_empty(), "{} files differ, e.g. {:?}", differ.len(), &differ[..differ.len().min(10)]);
+    // What the installer says the PAL 1.0 disc's install writes.
+    assert_eq!((same, bytes), (ssx3_formats::installer::PAL_FILES, ssx3_formats::installer::PAL_BYTES), "the install's files and bytes");
 }

@@ -348,6 +348,9 @@ fn row_press(overlay: &mut Overlay, settings: &mut Settings, run: Run, row: Row,
         start_edit(overlay, settings, m, key);
         return false;
     }
+    if let Row::Game(r) = row {
+        return super::game_tab::press(r, step, settings);
+    }
     if let Row::Online(r) = row {
         let entropy = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) ^ u64::from(std::process::id()) << 32;
         let (changed, ask) = super::online_tab::press(r, step, status, settings, entropy);

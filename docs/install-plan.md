@@ -35,7 +35,7 @@ Goal (the user, 2026-10-18): a player needs nothing but their own PS2 image of S
 - Checked: `tests/data_retail.rs`: all 10120 files of the disc (3.49 GB) read byte-identical to `extracted/`, in both directions (every archive indexed in 1.4 s, all read in 4.7 s). Screenshots byte-identical from the image and the dump (`--motion tick`): `--ride 8 --auto --frames 14000`, `--frontend --frames 1500` and `6000` (the boot movies streamed from the image), `--circuit --event ABC1 --auto --frames 6000`.
 - Load times: start-up to the front end 1.35 s both; BAM loaded in 2.0 s both (before listing stopped decompressing every nested archive, 2.3 s from the image).
 - Silent from the image until step 2 (done: below): what the dump's audio conversion made (the `.wav`s, `x.mus.bnk`, `x.ssb.l<loc>r<rid>.bnk`): music, speech, sounds, the movies' audio, the world's sounds. Their readers already go through `data` (the `.bnk`/`.hdr`/`.evt` headers and `WATRIG.ADL` load from the image), so native decoders only need to read the disc's files by their data paths (`data::read`/`data::open`).
-- Left: the `[game] iso`/`[game] data` settings keys and `--data` (step 3); the tests that read `extracted/` directly still do.
+- Left: ~~the `[game] iso`/`[game] data` settings keys and `--data`~~ (step 3, done); the tests that read `extracted/` directly still do.
 
 ### Step 2: done (2026-10-18)
 
@@ -46,6 +46,21 @@ Goal (the user, 2026-10-18): a player needs nothing but their own PS2 image of S
 - Cost: 4,655 s of bank audio decodes in 0.86 s, 24,173 s of music in 3.4 s, 58,743 s of speech in 4.3 s (release; 5,000–14,000× real time): a 1.9 s music part is ~0.3 ms, a speech line ~0.3 ms. Memory as before (the same samples held, as floats; the music's parts cached per song as they play, as the WAVs were). A world's location banks: its `.ssb` read and its groups unpacked once, 0.29 s for BAM from the image.
 - Checked: the crowd sequences and a music excerpt rendered offline (`SSX3_RENDER`) byte-identical before and after; `--iso` runs (`SSX3_SOUND_LOG`): a race with music, speech, the world's and the riders' sounds; the front end's boot movies with their audio.
 - Left: `ssx3-extract audio` stays for tools and listening (the WAVs, the `.mpg`s); the step-1 note above about silence from the image no longer holds.
+
+### Step 3: done (2026-10-18)
+
+- **The choice at start-up** (`crates/ssx3-game/src/setup/mod.rs`, `choose`, tested): `--iso`, `--data <folder>`, `--world` in a dump; `SSX3_ISO` unless an `extracted/` is here; the settings file's `[game] data` (a verified install, or a dump) or `[game] iso` (if still there); an `extracted/` here; else the first-run screen. A player's source starts at the front end, a dev's at the viewer (`docs/settings.md`, *Where the game's data is*).
+- **The check** (`ssx3_formats::installer::check_image`, tested on synthetic images and the retail one): an ISO 9660 whose `SYSTEM.CNF` boots `SLES_516.97` with PCSX2's CRC `CE942B2A` (the XOR of the executable's words, as the cheat file's name). Refused and named: another version of the PAL executable (its CRC), the NTSC-U release (`SLUS_207.72`), another SSX release (by the volume name), another PS2 game (its executable), a non-PS2 ISO, GameCube, Wii and Xbox images, and anything else ("isn't a disc image").
+- **The screen** (`setup/screen.rs`, `AppState::Setup` before the boot's): `bevy_ui` with Bevy's font in the overlay's colours; drop the image on the window or Browse (`rfd` 0.17.2's dialog), the last error shown; then *Install (needs 3.53 GB; …)* [default], *Play from the image*, *Change the install folder…* (default `%LOCALAPPDATA%\ssx3-port\data`; `--data-dir`/`SSX3_DATA_DIR`), *Choose another image*. Mouse, keyboard, pads. Free space checked first (what an unfinished install there already wrote counted off). Done: `[game]` written, the data installed as the process's, the career's tables read again, `first_mode` run: the boot movies, in the same app.
+- **The install** (`installer::install`, on a thread; tested: cancel, resume, a file cut short rewritten, damage found, repaired): `GameData::files` written with a 64-bit hash each, a line per finished file appended to `ssx3-port-install.txt` in the folder; a resumed run skips the files noted whose sizes match. Then verified: every size, and the hashes of the files of 1 MB or more and one small file in sixteen (reading back all 10120 took 45 s, nearly all opening small files a virus scanner had just seen; sampled, 4 s); only then `done`. A folder whose manifest lacks `done` is never played. Progress: files, GB, MB/s, time left; Cancel keeps what's done.
+- **Numbers** (this PC, NVMe, image and install on different drives): 10120 files, 3.49 GB (`installer::PAL_BYTES`, checked by `tests/data_retail.rs`); the install ~9 s (about 1.8 GB/s) plus 4 s verifying; the resumed second half 6 s.
+- **Game tab** in the overlay: the source, *Verify the install* (all files hashed), *Choose another disc image* (clears `[game]`; the screen at the next start).
+- Evidence (scratch, the release exe copied alone into a folder): the screen, mid-install, verifying, then the front end in one run; an install cancelled at 40% and resumed; play from the image to the front end; restart straight to the front end; `--data` and `--iso` runs.
+
+### Step 4: done (2026-10-18)
+
+- Nothing the game reads at run time comes from the repo or the working directory: every WGSL shader was already an embedded asset (`embedded_asset!`), the overlay's and the screen's text use Bevy's built-in font, and the tables are the disc's. Only the HD texture pack (a mod, optional) is read from a folder of the player's. Checked: the exe alone in an empty folder plays from `--data <install>` and `--iso <image>` (`--ride 8 --auto`).
+- `[profile.dist]` (LTO fat, one codegen unit, stripped, unwinding as `release`): `cargo build --profile dist -p ssx3-game`; `release` unchanged.
 
 Order: 1 and 2 in parallel (separate crates), then 3 and 4 (they use 1 and 2), then 5 and 6.
 

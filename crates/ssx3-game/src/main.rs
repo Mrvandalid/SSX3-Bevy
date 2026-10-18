@@ -12,7 +12,8 @@
 //!           [--settings <file> | --no-settings] [--window windowed|borderless|fullscreen]
 //!           [--window-size 1600x900] [--vsync on|off] [--fps-cap N|none]
 //!           [--render-scale 1.0|authentic] [--authentic-rate on|off] [--motion smooth|tick]
-//!           [--overlay display|mods|online|debug|overlay] [--debug race-line,splines,…|all]
+//!           [--overlay display|mods|online|game|debug|overlay] [--debug race-line,splines,…|all]
+//!           [--data <install folder>] [--data-dir <folder the first-run screen installs in>]
 //!           [--online <room> | --online-host <room>] [--online-server ws://…] [--online-name <name>] [--online-id <hex>]
 //!           [--online-stun stun:…[,…]|none] [--online-turn turn:…[,…]] [--online-turn-user <user>] [--online-turn-password <pw>]
 //!           [--online-serve <port>|<address:port>] [--online-bumping on|off]
@@ -107,6 +108,7 @@ mod ride;
 mod rider;
 mod save;
 mod settings;
+mod setup;
 mod smooth;
 mod trace_view;
 mod ui;
@@ -210,6 +212,8 @@ pub struct Args {
     /// `--screenshot` or `--frames` run unless `--overlay` or
     /// `SSX3_OVERLAY_KEYS` asks for it.
     pub overlay_keys: bool,
+    /// No game data yet: the first-run screen comes first (`setup.rs`).
+    pub setup: Option<setup::Setup>,
 }
 
 /// A rider named as its file names it: one of the ten characters by its
@@ -223,7 +227,7 @@ pub fn rider_file_name(name: &str) -> String {
 }
 
 fn parse_args() -> Result<(Args, settings::Settings), String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true, setup: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -233,6 +237,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     };
     let (mut named_settings, mut no_settings, mut frames_given) = (None, false, false);
     let (mut iso, mut world_given) = (None, false);
+    let (mut data_flag, mut data_dir) = (None, None);
     let mut overrides = display::Overrides::default();
     // `--debug`'s and `--bones`'s drawings, on for the run (`debug.rs`).
     let mut debug_flags = ui::debug::DebugView::default();
@@ -294,6 +299,8 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
                 world_given = true;
             }
             "--iso" => iso = Some(std::path::PathBuf::from(value)),
+            "--data" => data_flag = Some(std::path::PathBuf::from(value)),
+            "--data-dir" => data_dir = Some(std::path::PathBuf::from(value)),
             "--tracks" => {
                 args.tracks = Some(value.split(',').map(|t| t.trim().parse()).collect::<Result<_, _>>().map_err(|e| format!("--tracks: {e}"))?)
             }
@@ -370,10 +377,26 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     }
     // The settings file's mods join `--mod`'s; a reproducible run ignores
     // the file unless `--settings` names it (`settings.rs`).
-    args.world = game_data(&args.world, iso, world_given)?;
     let reproducible = args.trace.is_some() || args.screenshot.is_some() || frames_given;
     let named = named_settings.is_some();
     let mut settings = settings::Settings::choose(settings::Choice::of(named_settings, no_settings, reproducible, settings::default_path())?);
+    // The game's data (`setup.rs`): the flags', `SSX3_ISO`, the settings',
+    // a dev's dump, or the first-run screen. A player's starts at the
+    // front end unless a flag asks for another start.
+    let comps: Vec<_> = std::path::Path::new(&args.world).components().collect();
+    let at = comps.iter().position(|c| c.as_os_str().eq_ignore_ascii_case("DATA"));
+    let dump = (world_given && matches!(at, Some(i) if i > 0)).then(|| comps[..at.unwrap_or(0)].iter().collect());
+    let wanted = setup::Wanted { iso, data: data_flag, dump, env_iso: std::env::var_os("SSX3_ISO").map(std::path::PathBuf::from), game: settings.game.clone(), dev: "extracted".into() };
+    let (pick, origin) = setup::choose(&wanted);
+    args.world = setup::use_data(&pick, &args.world)?;
+    let start_flags = args.ride.is_some() || args.follow.is_some() || args.anim.is_some() || args.at.is_some() || args.tracks.is_some() || args.trace.is_some() || args.watch.is_some() || args.event.is_some() || args.circuit || world_given;
+    if origin.player() && !start_flags {
+        args.frontend = true;
+    }
+    if let setup::Pick::Screen { error, dir } = pick {
+        let dir = dir.or(data_dir).or_else(ssx3_formats::installer::default_dir).unwrap_or_else(|| "ssx3-port-data".into());
+        args.setup = Some(setup::Setup { error, dir });
+    }
     // A reproducible run draws each tick as it stands unless `--motion` or
     // a named file says otherwise: a blend by the overstep would make its
     // pictures depend on the machine's frame times.
@@ -424,39 +447,6 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
         return Err(format!("--trace replays the game's ride; the gameplay mods ({}) would part the port from it", gameplay.join(", ")));
     }
     Ok((args, settings))
-}
-
-/// Installs where the game's data comes from (`ssx3_formats::data`) and
-/// returns `--world` as a path in it: the disc image `--iso` names; else
-/// the extracted folder `--world` is in (six levels up), when given so or
-/// when it's there; else the image `SSX3_ISO` names (a dev's shell sets it
-/// for the tests, and a dump holds the converted audio, so a dump comes
-/// first). `--world` may be a path in the data (`DATA/WORLDS/…`) or in a
-/// dump (`extracted/DATA/WORLDS/…`).
-fn game_data(world: &str, iso: Option<std::path::PathBuf>, world_given: bool) -> Result<String, String> {
-    use ssx3_formats::data::{self, GameData};
-    use std::path::{Path, PathBuf};
-    let comps: Vec<_> = Path::new(world).components().collect();
-    let at = comps.iter().position(|c| c.as_os_str().eq_ignore_ascii_case("DATA"));
-    // The world's path within the data: from its `DATA` folder on.
-    let rel: PathBuf = comps[at.unwrap_or(0)..].iter().collect();
-    let disc = |iso: &Path| -> Result<String, String> {
-        let d = data::install(GameData::iso(iso).map_err(|e| format!("{}: {e}", iso.display()))?);
-        Ok(d.root().join(&rel).to_string_lossy().into_owned())
-    };
-    if let Some(iso) = iso {
-        return disc(&iso);
-    }
-    let dump_form = matches!(at, Some(i) if i > 0);
-    let root: PathBuf = if dump_form { comps[..at.unwrap_or(0)].iter().collect() } else { PathBuf::from("extracted") };
-    let env_iso = std::env::var_os("SSX3_ISO").map(PathBuf::from).filter(|p| p.is_file());
-    match env_iso {
-        Some(iso) if !(root.is_dir() || world_given && dump_form) => disc(&iso),
-        _ => {
-            data::install(GameData::dir(&root));
-            Ok(if dump_form { world.to_string() } else { root.join(&rel).to_string_lossy().into_owned() })
-        }
-    }
 }
 
 /// The window's title; a modded run says so in it too.
@@ -517,6 +507,7 @@ fn main() -> AppExit {
         .add_plugins((render::sky::SkyPlugin, render::fog::FogPlugin, render::glow::GlowPlugin, render::tint::TintPlugin, fx::lightning::LightningPlugin, fx::trail::TrailPlugin, fx::sparkle::SparklePlugin, fx::snow::SnowPlugin, fx::spray::SprayPlugin, fx::sparks::SparksPlugin, fx::punch::PunchPlugin, fx::ribbon::RibbonPlugin, render::rider_light::RiderLightPlugin, render::shadow::ShadowPlugin, render::lens::LensPlugin))
         .add_plugins(fx::points::PointsPlugin)
         .add_plugins(fx::beam::BeamPlugin)
+        .add_plugins(setup::screen::SetupScreenPlugin)
         .add_plugins((fx::anger::AngerPlugin, fx::splash::SplashPlugin, render::passes::PassesPlugin, render::projection::FarCullPlugin, render::in_view::InViewPlugin, render::cull::CullPlugin, render::tess::TessPlugin, ui::inspect::InspectPlugin, mods::ModsPlugin, mods::post::PostPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
         .add_plugins((ui::overlay::OverlayPlugin, ui::select_layer::SelectLayerPlugin, ui::debug::DebugPlugin, render::encoding::EncodingPlugin, mods::hd::HdPlugin, mods::soft_seams::SoftSeamsPlugin, smooth::SmoothPlugin))
         .add_plugins((render::dynamic::DynamicPlugin::<render::gs::ModelMaterial>::default(), render::dynamic::DynamicPlugin::<render::gs::RiderMaterial>::default(), render::pass_buffers::PassBuffersPlugin));

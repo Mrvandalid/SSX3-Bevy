@@ -175,10 +175,19 @@ fn spent() {
 }
 
 fn setup(args: Res<crate::Args>) {
-    let _ = ROOT.set(crate::audio::extracted(&args).to_path_buf());
-    let _ = WORLD.set(PathBuf::from(&args.world));
+    // Before the first-run screen has the data, its paths aren't known:
+    // `crate::setup` sets them once it has.
+    if args.setup.is_none() {
+        set_paths(&args);
+    }
     // On from the start, so the first loads are noted.
     ON.store(crate::mods::on(&args, Mod::HdTextures), Ordering::Relaxed);
+}
+
+/// The data's root and the world's file, for the keys.
+pub fn set_paths(args: &crate::Args) {
+    let _ = ROOT.set(crate::audio::extracted(args).to_path_buf());
+    let _ = WORLD.set(PathBuf::from(&args.world));
 }
 
 /// The mod on, or slots still to put back.

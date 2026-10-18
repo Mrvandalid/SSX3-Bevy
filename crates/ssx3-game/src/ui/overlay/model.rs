@@ -24,10 +24,13 @@ pub enum Tab {
     /// The `online` mod: host, join, leave, the lobby, its options
     /// (`super::online_tab`).
     Online,
+    /// Where the game's data is: the install verified, another image
+    /// chosen (`super::game_tab`).
+    Game,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Display, Tab::Mods, Tab::Online, Tab::Debug, Tab::Overlay];
+    pub const ALL: [Tab; 6] = [Tab::Display, Tab::Mods, Tab::Online, Tab::Game, Tab::Debug, Tab::Overlay];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -36,6 +39,7 @@ impl Tab {
             Tab::Debug => "debug",
             Tab::Overlay => "overlay",
             Tab::Online => "online",
+            Tab::Game => "game",
         }
     }
 
@@ -46,6 +50,7 @@ impl Tab {
             Tab::Debug => "Debug",
             Tab::Overlay => "Overlay",
             Tab::Online => "Online",
+            Tab::Game => "Game",
         }
     }
 
@@ -94,6 +99,8 @@ pub enum Row {
     Debug(Item),
     /// The Online tab's actions and news (its options are `ModOption`s).
     Online(super::online_tab::OnlineRow),
+    /// The Game tab's rows.
+    Game(super::game_tab::GameRow),
 }
 
 impl Row {
@@ -116,6 +123,7 @@ impl Row {
             Tab::Debug => std::iter::once(Row::NoDebug).chain(Item::ALL.map(Row::Debug)).collect(),
             Tab::Overlay => vec![Row::OverlayHue, Row::OverlaySaturation, Row::OverlayLightness, Row::OverlayOpacity],
             Tab::Online => super::online_tab::rows(),
+            Tab::Game => super::game_tab::rows(),
         }
     }
 
@@ -650,6 +658,7 @@ pub fn view(row: Row, s: &Settings, run: Run) -> View {
         // As shown without a connection's news (the build gives it its
         // status: `online_tab::view`).
         Row::Online(r) => super::online_tab::view(r, &Default::default(), s),
+        Row::Game(r) => super::game_tab::view(r, s),
     }
 }
 
@@ -678,7 +687,7 @@ pub fn canonical(set: &BTreeSet<Mod>) -> Vec<String> {
 /// override, so it shows at once.
 pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
     // The Online tab's actions ask the connection (`online_tab::press`).
-    if !view(row, s, run).enabled() || text_option(row).is_some() || matches!(row, Row::Online(_)) {
+    if !view(row, s, run).enabled() || text_option(row).is_some() || matches!(row, Row::Online(_) | Row::Game(_)) {
         return false;
     }
     let d = s.effective();
@@ -750,7 +759,7 @@ pub fn change(row: Row, s: &mut Settings, run: Run, step: i32) -> bool {
             s.debug = Default::default();
             s.debug_flags = Default::default();
         }
-        Row::Online(_) => {}
+        Row::Online(_) | Row::Game(_) => {}
         Row::Debug(i) => {
             let on = s.debug_view().get(i);
             s.debug.set(i, !on);
@@ -894,7 +903,8 @@ mod tests {
         assert!(!s.debug_view().any());
         assert_eq!(Row::of(Tab::Debug).len(), 1 + Item::ALL.len());
         assert_eq!(Tab::from_name("debug"), Some(Tab::Debug));
-        assert_eq!(Tab::Mods.step(2), Tab::Debug);
+        assert_eq!(Tab::Mods.step(2), Tab::Game);
+        assert_eq!(Tab::Mods.step(3), Tab::Debug);
     }
 
     #[test]
