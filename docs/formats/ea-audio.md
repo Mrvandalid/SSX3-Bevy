@@ -1,6 +1,6 @@
 # EA audio streams and music (`SCHl`, `BNKl`, `xDFP`)
 
-We parse only the containers (`ssx3_formats::ea_audio` splits joined streams and reads banks), and vgmstream decodes the samples. Checked on the retail disc by converting every file and opening every resulting WAV.
+`ssx3_formats::ea_audio` reads the containers (splits joined streams, reads banks) and `ssx3_formats::ea_codec` decodes the samples (*Codecs*, below), checked sample for sample against vgmstream's WAVs of the whole disc. `ssx3-extract audio` still converts everything with vgmstream for tools and listening.
 
 ## Block streams (`SCHl`)
 
@@ -69,7 +69,34 @@ The library reads a patch as **regions**: the tags up to each `0xFE` (or the `0x
 
 **Regions on samples of their own.** vgmstream's subsong is a sound's first region only (it reads the patch up to the first `0xFE`: `Mtn.bnk` slot 1's WAV holds the first region's 17,584 samples, not the others' 16,800 and 23,856). In `AUDIO.BIG`, 53 later regions (in 42 sounds) have a stream other than the first region's (`Patch::own_samples`; no region shares the first one's `0x88` with other stream tags). `ssx3-extract audio` decodes each from a copy of its bank cut to that region alone (`Bank::region_bank`: the slot count 1, the one slot's patch at 0x18 = the patch's four bytes, the region's tags as they are, `0xFF`; the header's sizes and the samples untouched) into `x.bnk.<n>.r<k>.wav` (`n` the sound's subsong, `k` the region's place in the patch; the cut bank is written beside it as `x.bnk.<n>.r<k>.tmp.bnk` and deleted). Checked (2026-10-08): cut to its second region (on slot 0's samples), `Mtn.bnk` slot 2 decodes byte for byte as slot 0's WAV, and slot 5's third region as slot 5's own; all 53 WAVs hold their stream's sample count, and the 35 whose stream is another sound's first are byte for byte that sound's WAV.
 
-**Codecs** (by bank): EA MicroTalk 117, EA-XA 17, PS-ADPCM 7, PCM8 1. vgmstream's WAVs (`-i`) are one pass without the loop; the port loops from the header's 0x86 to 0x87 + 1. All 202 non-looping sounds match their WAV's length.
+**Codecs** (by bank): EA MicroTalk 117, EA-XA 17, PS-ADPCM 7, PCM8 1 (the whole disc's: *Codecs*, below). vgmstream's WAVs (`-i`) are one pass without the loop; the port loops from the header's 0x86 to 0x87 + 1. All 202 non-looping sounds match their WAV's length.
+
+## Codecs
+
+Surveyed over every patch and stream header on the disc (2026-10-18; counts are headers: a bank's regions, a file's streams). The codec is the stream tag `0xA0` (`0x80` the header's version); all `PT` headers are platform 5 (PS2).
+
+| Where | Header | Codec | Channels, rate | Count |
+|---|---|---|---|---|
+| Speech lines (`.dat`, 410 files) | `PT`, version 2, `0xA0` = 10 | EA-XA v1 | mono (8,399) and stereo (4,625, the DJ), 22,050 | 13,024 |
+| Music parts (`.mus`) | `PT` v2, 10 | EA-XA v1 | stereo and 6 channels, 32,000 / 44,100 | 11,588 |
+| Music parts (`screwup.mus`) | `PT` v2, `0xA0` = 4 | EA MicroTalk (block stream) | stereo, 32,000 | 261 |
+| Bank sounds | `PT` v2, 10 | EA-XA v1 | mono, stereo; the loop banks too | 1,714 + 1,704 |
+| Bank sounds | `PT` v3, 4 | EA MicroTalk (revision 3) | mono (32 stereo), 16,000–32,000 | 817 |
+| Bank sounds | `PT` v3, no `0xA0` | PS-ADPCM (VAG) | mono (20 stereo), 8,000–44,100 | 229 |
+| Bank sounds (`zboard.bnk`) | `PT` v3, 9 | signed 8-bit PCM | mono, 16,000 / 22,050 | 27 |
+| Movies (`SC*` chunks in 8 `.MPC`) | `GSTR`, no `0xA0` | EA-XA v2 | stereo (6), 6 channels (2: `INTRO`, `INTRO_DJ`), 44,000 | 8 |
+
+How each is laid out and decoded (`ea_codec`; the reference is vgmstream's output, which these match sample for sample, with the exceptions listed below):
+
+- **EA-XA**: 15-byte frames of 28 samples, the frame byte's high nibble picking a coefficient pair (0, 0), (240, 0), (460, −208), (392, −220) /256, the low nibble the shift (+ 8); the high nibble of each data byte first. v1 rounds (+ 0x80 before the >> 8); v2 doesn't, and has raw frames: `0xEE`, two big-endian history samples, 28 big-endian samples (61 bytes). In a bank, each channel's run starts at its data tag (`0x88`, `0x89` …). In a `PT` stream's `SCDl` block: u32 the samples per channel, a u32 offset per channel (from after these words), and each channel's run after 4 bytes (zeros in the first block); the predictor carries over from block to block. A `GSTR` block's words are big-endian and its runs have no such 4 bytes.
+- **PS-ADPCM**: 16-byte frames (a shift/filter byte, a flag byte, 14 bytes, low nibble first), the five SPU filters (/64). vgmstream keeps the unclamped sample as the predictor's history (`land.bnk` slots 25 and 29 clip and need it).
+- **PCM8**: the data's first 16 bytes are a header of its own (`00 09`, the loop, the length); signed bytes << 8 after it.
+- **EA MicroTalk** (the game's decoder: `0x3CD9B8` the frames, `0x3CD3C8` a frame, `0x3CCE00` the excitation, `0x3CD240` the header and state, tables at `0x44E4E8` the 64 reflection coefficients, `0x44E5E8` the two pulse-code tables, `0x44E7E8` the 29 commands): a least-significant-bit-first stream; a header (1 bit, 4 bits the multipulse threshold as 32 − n, 4 bits the first fixed gain 8 (n + 1), 6 bits the gains' ratio 1.04 + n/1000); 432-sample frames of 12 reflection coefficients (interpolated over four 108-sample subframes) and four subframes (pitch lag 8 bits, pitch gain 4 bits × 1/15, fixed gain 6 bits, the excitation: multipulse by the two-model prefix code, or ±2/0 per position), then the 12th-order lattice synthesis. Every sound on the disc is decoded at half bandwidth whatever the header's first bit (32 sounds clear it; only the half-band reading finds their raw samples, below).
+  - **In a bank** (revision 3) each frame follows a byte: `0xEE` means raw samples follow the frame (big-endian u16 offset, u16 count, the samples, replacing the frame's from that offset); frames are byte-aligned. A **looped** sound restarts at its loop: the frame holding sample loop − 1 is patched with raw samples up to it, and a new run follows (the header read again, the state reset), its first sample the loop's. A stereo sound's second channel is a run of its own at `0x89`.
+  - **In a block stream** (`screwup.mus`) a channel's data in each block is one bit stream after a byte; the header is in the first block only and the state carries on.
+  - vgmstream's float arithmetic is matched op for op (read off `vgmstream-cli.exe`'s code): the pitch gain × 0.06666667, the half-band interpolation summed as ((e₋₅ + e₅) c₃ − (e₋₃ c₂ + e₃ c₂)) + (e₋₁ c₁ + e₁ c₁), rounding half away from zero, a value beyond an int's range taken as `i32::MIN` (the x86 cast).
+
+**Where we don't follow vgmstream** (`tests/ea_codec.rs` lists these as known): vgmstream gives a stereo MicroTalk sound (32 in banks, e.g. `MineShaft.bnk`) as its first channel on both sides; we decode both channels. Seven sounds whose loop starts in their first frame (`CaveWind`, `GoGo1`, `GoGo2`, `Gravelpit`, `Heavy winds` ×2, `Port`) differ from vgmstream in their intro (≤ 432 samples before the loop, played once); with a loop in the first frame its raw samples are left out, as vgmstream does (which makes the worlds' location sounds exact). 63 looped sounds differ past their loop's end (never played: the loop takes over).
 
 ## Interactive music (`xDFP` maps)
 

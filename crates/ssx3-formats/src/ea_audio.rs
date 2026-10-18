@@ -2,8 +2,7 @@
 //! `docs/formats/ea-audio.md`.
 //!
 //! Only the containers: where each stream starts and ends, and what a bank
-//! holds in each slot. Decoding the samples (EA-XA, MicroTalk, PS ADPCM) is
-//! left to vgmstream.
+//! holds in each slot. The samples are decoded by [`crate::ea_codec`].
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -44,6 +43,35 @@ pub fn split_streams(data: &[u8]) -> Result<Vec<Range<usize>>> {
         }
         streams.push(start..pos);
     }
+}
+
+/// The stream starting at `at` in `r` (an `SCHl` block), read block by
+/// block up to the end of its `SCEl` (or the data's end): a music part from
+/// its `.mus` without reading the whole file.
+pub fn read_stream<R: std::io::Read + std::io::Seek>(r: &mut R, at: u64) -> Result<Vec<u8>> {
+    r.seek(std::io::SeekFrom::Start(at))?;
+    let mut out = Vec::new();
+    loop {
+        let mut head = [0u8; 8];
+        if r.read_exact(&mut head).is_err() {
+            break;
+        }
+        let size = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
+        if size < 8 || !head.starts_with(b"SC") {
+            return Err(bad(FORMAT, format!("block {:?} of size {size} at {:#x}", String::from_utf8_lossy(&head[..4]), at + out.len() as u64)));
+        }
+        let start = out.len();
+        out.extend_from_slice(&head);
+        out.resize(start + size, 0);
+        r.read_exact(&mut out[start + 8..])?;
+        if &head[..4] == b"SCEl" {
+            break;
+        }
+    }
+    if !out.starts_with(b"SCHl") {
+        return Err(bad(FORMAT, format!("no SCHl at {at:#x}")));
+    }
+    Ok(out)
 }
 
 /// A sound bank (`BNKl`): sounds by slot, the slot being what the game asks
