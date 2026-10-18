@@ -10,7 +10,7 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 9;
+pub const PROTOCOL: u16 = 10;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -166,6 +166,12 @@ pub struct RaceSpec {
     /// A World Circuit event's heat (`docs/online.md`, *World Circuit
     /// together*); none for Quick Play's race.
     pub circuit: Option<HeatSpec>,
+    /// Each seat's player as the host set the race up (its name, rider and
+    /// outfit), by slot: every machine seats these, never its own view of
+    /// the players' hellos (a hello told again as a player's ride changes,
+    /// `Lobby::set_look`, can reach one machine before the race and another
+    /// after it). Empty only from a test.
+    pub looks: Vec<SeatInfo>,
 }
 
 /// A World Circuit heat raced together: which heat (1 the qualifier, 2
@@ -351,6 +357,21 @@ fn race_spec(w: &mut Writer, spec: &RaceSpec) {
             w.u8(*x as u8);
         }
     }
+    let n = spec.looks.len().min(MAX_RACERS);
+    w.u8(n as u8);
+    for s in &spec.looks[..n] {
+        seat_info(w, s);
+    }
+}
+
+fn seat_info(w: &mut Writer, s: &SeatInfo) {
+    w.str(&s.name);
+    w.str(&s.rider);
+    worn(w, s.worn.as_deref());
+}
+
+fn read_seat_info(r: &mut Reader<'_>) -> Result<SeatInfo, WireError> {
+    Ok(SeatInfo { name: r.str()?, rider: r.str()?, worn: read_worn(r)? })
 }
 
 fn read_race_spec(r: &mut Reader<'_>) -> Result<RaceSpec, DecodeError> {
@@ -384,7 +405,12 @@ fn read_race_spec(r: &mut Reader<'_>) -> Result<RaceSpec, DecodeError> {
     } else {
         None
     };
-    Ok(RaceSpec { seed, seats, input_delay, max_rollback, circuit })
+    let looks = usize::from(r.u8()?);
+    if looks != 0 && looks != n {
+        return Err(WireError::Bad("seats' players").into());
+    }
+    let looks = (0..looks).map(|_| read_seat_info(r)).collect::<Result<_, WireError>>()?;
+    Ok(RaceSpec { seed, seats, input_delay, max_rollback, circuit, looks })
 }
 
 fn activity(w: &mut Writer, a: Activity) {
@@ -555,9 +581,7 @@ impl Message {
                 let n = seats.len().min(MAX_RACERS);
                 w.u8(n as u8);
                 for s in &seats[..n] {
-                    w.str(&s.name);
-                    w.str(&s.rider);
-                    worn(&mut w, s.worn.as_deref());
+                    seat_info(&mut w, s);
                 }
             }
             Message::Pads { round, from, data } => {
@@ -669,7 +693,7 @@ impl Message {
                 if n > MAX_RACERS {
                     return Err(WireError::Bad("seats").into());
                 }
-                let seats = (0..n).map(|_| Ok(SeatInfo { name: r.str()?, rider: r.str()?, worn: read_worn(&mut r)? })).collect::<Result<_, WireError>>()?;
+                let seats = (0..n).map(|_| read_seat_info(&mut r)).collect::<Result<_, WireError>>()?;
                 Message::Retake { round, event, slot, spec, seats }
             }
             13 => Message::Pads { round: r.u32()?, from: r.u32()?, data: r.bytes()? },
@@ -787,11 +811,11 @@ mod tests {
             Message::Score { round: 3, event: 11, score: -20, dnf: true, place: 0xFF, order: Vec::new() },
             Message::Score { round: 3, event: 0, score: -4000, dnf: false, place: 1, order: vec![2, 0, 1, 5, 4, 3] },
             Message::Bye,
-            Message::Race { event: 0, round: 4, at: 9_000, spec: RaceSpec { seed: [1, 2, 3, 4, 5, 6], seats: vec![u128::MAX - 3, 17], input_delay: 2, max_rollback: 8, circuit: None } },
-            Message::Race { event: 2, round: 5, at: 9_000, spec: RaceSpec { seed: [1; 6], seats: vec![17], input_delay: 2, max_rollback: 8, circuit: Some(HeatSpec { heat: 3, ai: vec![(3, 0), (4, 12), (-1, 0)], difficulty: Some(2), deal: [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12], [13, 14, 15, -1, 0, 3]], seat: [4, 12, 3] }) } },
-            Message::Watch { event: 2, round: 6, circuit: true, race: Some(RaceSpec { seed: [3; 6], seats: vec![17, 99], input_delay: 1, max_rollback: 6, circuit: Some(HeatSpec { heat: 2, ai: vec![(1, 0)], difficulty: None, ..Default::default() }) }) },
+            Message::Race { event: 0, round: 4, at: 9_000, spec: RaceSpec { seed: [1, 2, 3, 4, 5, 6], seats: vec![u128::MAX - 3, 17], input_delay: 2, max_rollback: 8, circuit: None, looks: vec![SeatInfo { name: "Ann".into(), rider: "zoe".into(), worn: None }, SeatInfo { name: "Bob 2".into(), rider: "arielle".into(), worn: Some(vec![7, 41]) }] } },
+            Message::Race { event: 2, round: 5, at: 9_000, spec: RaceSpec { seed: [1; 6], seats: vec![17], input_delay: 2, max_rollback: 8, circuit: Some(HeatSpec { heat: 3, ai: vec![(3, 0), (4, 12), (-1, 0)], difficulty: Some(2), deal: [[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12], [13, 14, 15, -1, 0, 3]], seat: [4, 12, 3] }), looks: Vec::new() } },
+            Message::Watch { event: 2, round: 6, circuit: true, race: Some(RaceSpec { seed: [3; 6], seats: vec![17, 99], input_delay: 1, max_rollback: 6, circuit: Some(HeatSpec { heat: 2, ai: vec![(1, 0)], difficulty: None, ..Default::default() }), ..Default::default() }) },
             Message::Watch { event: 9, round: 1, circuit: false, race: None },
-            Message::Retake { round: 3, event: 0, slot: 1, spec: RaceSpec { seed: [9; 6], seats: vec![1, 2], input_delay: 2, max_rollback: 8, circuit: None }, seats: vec![SeatInfo { name: "Ann".into(), rider: "zoe".into(), worn: None }, SeatInfo { name: "Bob".into(), rider: "mac".into(), worn: Some(vec![1, 2]) }] },
+            Message::Retake { round: 3, event: 0, slot: 1, spec: RaceSpec { seed: [9; 6], seats: vec![1, 2], input_delay: 2, max_rollback: 8, circuit: None, looks: Vec::new() }, seats: vec![SeatInfo { name: "Ann".into(), rider: "zoe".into(), worn: None }, SeatInfo { name: "Bob".into(), rider: "mac".into(), worn: Some(vec![1, 2]) }] },
             Message::Pads { round: 3, from: 600, data: vec![1, 2, 3, 0, 255] },
             Message::CaughtUp { round: 3, tick: 4_000 },
             Message::Handover { round: 3, at: 4_120, generation: 1, slots: vec![(0, 5), (1, u128::MAX - 1)] },

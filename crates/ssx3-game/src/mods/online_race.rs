@@ -394,6 +394,9 @@ pub struct OnlineRace {
     /// The race count as the race was asked for: the race loaded is a
     /// later one.
     asked_in: Option<u32>,
+    /// The first tick this machine's session stepped, and when (ms since
+    /// 1970 on this machine's clock, logged): the same tick everywhere.
+    first_tick: Option<(Frame, u128)>,
     /// The streaming's state before the start, and for how many ticks it
     /// has stood ([`settled`]).
     settle: (u64, u32),
@@ -504,6 +507,7 @@ impl OnlineRace {
             final_stats: None,
             set_aside: None,
             asked_in: None,
+            first_tick: None,
             settle: (0, 0),
             pilot: None,
             pilot_rand: ssx3_rider::rand::Rand::default(),
@@ -792,6 +796,15 @@ impl OnlineRace {
     /// The session's statistics so far.
     pub fn stats(&self) -> Option<Stats> {
         self.session.as_ref().map(|s| s.stats).or(self.final_stats)
+    }
+
+    /// Waiting for every player: the race loaded here, its first tick not
+    /// stepped yet (the shared start's moment not reached, or some
+    /// player's machine still loading, settling or not in the session).
+    /// No tick of the race runs meanwhile ([`NetGate`]): every machine
+    /// steps the race from the same first tick. The panel says so.
+    pub fn waiting(&self) -> bool {
+        self.outcome == Outcome::Racing && self.follow.is_none() && self.first_tick.is_none()
     }
 
     /// The session under way.
@@ -1324,7 +1337,15 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
     // The pads final: those confirmed and stepped (a peer ahead of us
     // confirms ticks we haven't stepped yet).
     match step {
-        Ok(Step::Stepped(_)) => race.final_upto = race.final_upto.max(session.confirmed().min(session.current() - 1)),
+        Ok(Step::Stepped(_)) => {
+            race.final_upto = race.final_upto.max(session.confirmed().min(session.current() - 1));
+            if race.first_tick.is_none() {
+                let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                let first = session.base();
+                info!("online race: round {}: the race's first tick {first} stepped at {wall} ms (this machine's clock), every player's session running", race.round);
+                race.first_tick = Some((first, wall));
+            }
+        }
         Ok(Step::Wait) => {}
         Err(e) => {
             race.session = Some(session);
@@ -1801,7 +1822,17 @@ pub(crate) fn online_decay(ride: &mut Ride, career: &crate::save::Career) -> Vec
 
 /// A race set up: its resources in, the career set aside, the load asked
 /// for. With the mod off nothing calls this.
+///
+/// **Every race together comes in here** (the lobby's pick, a World
+/// Circuit heat, taking a rider back; any new entry, such as an
+/// invitation's, too): the race loaded with [`NetGate`] up, so none of its
+/// ticks runs until the session steps it, from the same first tick on
+/// every machine. Its seats are the host's (`RaceSpec::looks`, seated by
+/// `online::race_seats`), its set-up `online::race_setup`'s. A race round
+/// loaded any other way is held, never raced alone (`online::flow`).
 pub fn enter(commands: &mut Commands, race: OnlineRace, setup: crate::mode::RaceSetup) {
+    debug_assert!(race.spec.looks.is_empty() || race.spec.looks.len() == race.seats.riders.len(), "a race together's seats are the host's");
+    debug_assert_eq!(setup.rand.as_ref().map(|r| r.x), Some(race.spec.seed), "a race together's set-up is online::race_setup's");
     commands.insert_resource(race.seats.clone());
     commands.insert_resource(NetGate::default());
     commands.insert_resource(race);

@@ -398,6 +398,19 @@ impl Lobby {
         &self.me.display
     }
 
+    /// A player's seat in a race as this machine sees it now: its name
+    /// shown, its hello's rider and outfit (ours, or a peer's; default for
+    /// one not heard from).
+    pub fn seat_info(&self, key: PeerKey) -> SeatInfo {
+        if Some(key) == self.key {
+            let h = &self.me.hello;
+            return SeatInfo { name: self.my_name().to_string(), rider: h.rider.clone(), worn: h.worn.clone() };
+        }
+        let Some(p) = self.peers.get(&key) else { return SeatInfo::default() };
+        let h = p.hello.clone().unwrap_or_default();
+        SeatInfo { name: p.name().to_string(), rider: h.rider, worn: h.worn }
+    }
+
     /// The names shown, worked out again ([`display_names`]): ours, the
     /// players here and those gone (who keep their place).
     fn rename(&mut self) {
@@ -954,7 +967,7 @@ impl Lobby {
     pub fn start_race(&mut self, now: f64, seed: [u32; 6], input_delay: u8, max_rollback: u8) -> Result<Vec<Out>, String> {
         let seats = self.race_entrants(now)?;
         let event = self.pick.unwrap_or(0);
-        Ok(self.race_round(event, now, RaceSpec { seed, seats, input_delay, max_rollback, circuit: None }))
+        Ok(self.race_round(event, now, RaceSpec { seed, seats, input_delay, max_rollback, circuit: None, looks: Vec::new() }))
     }
 
     /// The host starts a World Circuit heat as its own round at `now` +
@@ -979,7 +992,10 @@ impl Lobby {
         Ok(self.race_round(event, now, spec))
     }
 
-    fn race_round(&mut self, event: u8, now: f64, spec: RaceSpec) -> Vec<Out> {
+    fn race_round(&mut self, event: u8, now: f64, mut spec: RaceSpec) -> Vec<Out> {
+        // Each seat's player as we (the host) see it now, sent with the
+        // race: every machine seats the same ([`RaceSpec::looks`]).
+        spec.looks = spec.seats.iter().map(|&k| self.seat_info(k)).collect();
         let number = self.rounds + 1;
         let at = now + START_DELAY;
         let circuit = spec.circuit.is_some();
@@ -1305,6 +1321,15 @@ mod tests {
         assert_eq!(ra.race.as_ref().unwrap().seats, vec![A, B]);
         assert_eq!((ra.slot(p.a.key), rb.slot(p.b.key)), (Some(0), Some(1)));
         assert_eq!((ra.entrants.clone(), rb.entrants.clone()), (vec![B], vec![A]));
+        // The seats' players go with the race, as the host saw them: Bob's
+        // look told again after the start (his ride changed on his machine
+        // first) changes nothing of the race either machine sets up.
+        let looks = &ra.race.as_ref().unwrap().looks;
+        assert_eq!(looks.iter().map(|s| (s.name.as_str(), s.rider.as_str())).collect::<Vec<_>>(), [("Ann", p.a.me.hello.rider.as_str()), ("Bob", p.b.me.hello.rider.as_str())]);
+        let out = p.b.set_look("arielle", Some(vec![7, 41]));
+        p.deliver(Vec::new(), out);
+        assert_eq!(p.b.round.as_ref().unwrap().race.as_ref().unwrap().looks, *looks);
+        assert_eq!(p.a.round.as_ref().unwrap().race.as_ref().unwrap().looks, *looks);
         // Other gameplay mods: refused, naming who.
         let mut q = Pair::new();
         q.b.me.hello.sim = 9;
@@ -1379,7 +1404,7 @@ mod tests {
         p.deliver(Vec::new(), out);
         let heat = |n| Some(crate::msg::HeatSpec { heat: n, ai: vec![(1, 0); 4], difficulty: None, ..Default::default() });
         let seats = p.a.race_entrants(p.now).unwrap();
-        let out = p.a.start_heat(0, p.now, RaceSpec { seed: [1; 6], seats, input_delay: 2, max_rollback: 8, circuit: heat(1) }).unwrap();
+        let out = p.a.start_heat(0, p.now, RaceSpec { seed: [1; 6], seats, input_delay: 2, max_rollback: 8, circuit: heat(1), looks: Vec::new() }).unwrap();
         p.deliver(out, Vec::new());
         assert_eq!(p.b.round.as_ref().unwrap().race.as_ref().unwrap().circuit, heat(1));
         assert!(p.a.start_heat(0, p.now, RaceSpec { seats: vec![A, B], circuit: heat(2), ..Default::default() }).is_err(), "under way");
@@ -1391,7 +1416,7 @@ mod tests {
         assert_eq!((r.places.get(&Some(B)), r.order.as_deref()), (Some(&1), Some(&[0u8, 1, 2, 3, 4, 5][..])));
         assert!(p.a.round_over(p.now));
         // The semi-final: Bob alone (Ann out), no ready asked; Ann watches.
-        let out = p.a.start_heat(0, p.now, RaceSpec { seed: [2; 6], seats: vec![B], input_delay: 2, max_rollback: 8, circuit: heat(2) }).unwrap();
+        let out = p.a.start_heat(0, p.now, RaceSpec { seed: [2; 6], seats: vec![B], input_delay: 2, max_rollback: 8, circuit: heat(2), looks: Vec::new() }).unwrap();
         p.deliver(out, Vec::new());
         let (ra, rb) = (p.a.round.clone().unwrap(), p.b.round.clone().unwrap());
         assert_eq!((ra.number, ra.joined, rb.joined), (2, false, true));
@@ -1417,7 +1442,7 @@ mod tests {
         p.deliver(Vec::new(), out);
         let heat = Some(crate::msg::HeatSpec { heat: 1, ai: vec![(1, 0); 4], difficulty: None, ..Default::default() });
         let seats = p.a.race_entrants(p.now).unwrap();
-        let out = p.a.start_heat(0, p.now, RaceSpec { seed: [1; 6], seats, input_delay: 2, max_rollback: 8, circuit: heat }).unwrap();
+        let out = p.a.start_heat(0, p.now, RaceSpec { seed: [1; 6], seats, input_delay: 2, max_rollback: 8, circuit: heat, looks: Vec::new() }).unwrap();
         p.deliver(out, Vec::new());
         // Bob first, Ann second: both through.
         let order = vec![1, 0, 2, 3, 4, 5];

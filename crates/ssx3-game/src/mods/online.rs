@@ -286,6 +286,9 @@ pub struct Online {
     /// race we left (out of it, or no next heat), and since when no round
     /// has been under way (`SSX3_ONLINE_SHOTS`).
     left_event: Option<f64>,
+    /// A race together's round loaded here without its session (never
+    /// raced alone: its start held until the round is over).
+    unsessioned: Option<u32>,
     idle_since: Option<f64>,
     /// The lobby's actions the Online tab asked for ([`control`]), done
     /// with the keys' ([`keys`]).
@@ -460,7 +463,7 @@ fn start_circuit(online: &mut Online, career: &crate::save::Career, now: f64) ->
     let difficulty = career.race_difficulty(host).and_then(|d| u8::try_from(d).ok());
     let room = ssx3_online::circuit::RoomEvent::new(event, seats.clone(), circuit_seat(&first, event), &mut rng, difficulty);
     let seed = ssx3_rider::rand::Rand::seeded(rand::random_seed()).x;
-    let spec = ssx3_online::msg::RaceSpec { seed, seats, input_delay: online.config.input_delay, max_rollback: online.config.rollback, circuit: Some(room.spec()) };
+    let spec = ssx3_online::msg::RaceSpec { seed, seats, input_delay: online.config.input_delay, max_rollback: online.config.rollback, circuit: Some(room.spec()), looks: Vec::new() };
     let out = online.lobby.start_heat(event, now, spec)?;
     online.room = Some(room);
     Ok(out)
@@ -477,7 +480,7 @@ fn next_heat(online: &mut Online, heat: u8, order: Option<&[u8]>, now: f64) -> b
         return false;
     }
     let event = room.event;
-    let spec = ssx3_online::msg::RaceSpec { seed: ssx3_rider::rand::Rand::seeded(rand::random_seed()).x, seats: room.players.clone(), input_delay: online.config.input_delay, max_rollback: online.config.rollback, circuit: Some(room.spec()) };
+    let spec = ssx3_online::msg::RaceSpec { seed: ssx3_rider::rand::Rand::seeded(rand::random_seed()).x, seats: room.players.clone(), input_delay: online.config.input_delay, max_rollback: online.config.rollback, circuit: Some(room.spec()), looks: Vec::new() };
     match online.lobby.start_heat(event, now, spec) {
         Ok(outs) => {
             online.say(format!("heat {} of {} for those through", heat + 1, event_name(event)));
@@ -573,6 +576,7 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
         own_heat: None,
         heat_over: None,
         left_event: None,
+        unsessioned: None,
         idle_since: None,
         podium_since: None,
         mail_seen: (ssx3_hud::mail::added(), None),
@@ -1493,6 +1497,9 @@ fn race_setup(args: &Args, event: u8, spec: &ssx3_online::msg::RaceSpec, host_ri
     (a.event, a.event_type, a.ride, a.circuit, a.players) = (Some(event), None, None, spec.circuit.is_some(), 1);
     a.rider = Some(host_rider.to_string());
     a.rules = ssx3_rider::rules::Rules::default();
+    // Nothing of this machine's own command line that the set-up reads
+    // (player 2's rider, a trace's players): the race is the host's alone.
+    (a.rider2, a.trace) = (None, None);
     let mut setup = crate::mode::RaceSetup::from_args(&a);
     setup.rand = Some(ssx3_rider::rand::Rand { x: spec.seed });
     setup
@@ -1507,17 +1514,19 @@ fn race_seats(online: &Online, spec: &ssx3_online::msg::RaceSpec) -> Option<(sup
     let mut peers = Vec::new();
     let mut mine = None;
     for (k, &key) in spec.seats.iter().enumerate() {
-        let hello = if key == me {
+        if key == me {
             mine = Some(k);
             peers.push(None);
-            online.lobby.me.hello.clone()
         } else {
             peers.push(Some(*online.ids.get(&key)?));
-            online.lobby.peers.get(&key)?.hello.clone()?
-        };
-        let rider = rider_name(&hello.rider).unwrap_or_else(|| "zoe".into());
-        let name = if key == me { online.lobby.my_name().to_string() } else { online.lobby.peers.get(&key).map_or(hello.name.clone(), |p| p.name().to_string()) };
-        riders.push(super::online_race::Seat { name, rider, worn: hello.worn });
+            online.lobby.peers.get(&key)?.hello.as_ref()?;
+        }
+        // The seat's player as the host set the race up (the same on every
+        // machine, whatever hello reached this one since); our own view only
+        // from a host that sent none.
+        let look = spec.looks.get(k).cloned().unwrap_or_else(|| online.lobby.seat_info(key));
+        let rider = rider_name(&look.rider).unwrap_or_else(|| "zoe".into());
+        riders.push(super::online_race::Seat { name: look.name, rider, worn: look.worn });
     }
     // A World Circuit heat: the room's AI riders after the players.
     let circuit = spec.circuit.as_ref().map(|c| super::online_race::HeatSeats { heat: c.heat, ai: c.ai.iter().map(|&(ch, o)| crate::ride::seat_name(i32::from(ch), i32::from(o))).collect() });
@@ -1735,6 +1744,20 @@ fn flow(
                 }
                 _ => {}
             }
+        } else if in_event && r.joined && r.race.is_some() && (online.unsessioned == Some(r.number) || matches!(online.lobby.activity, Activity::Loading { round, .. } | Activity::Running { round, .. } if round == r.number)) {
+            // A race together loaded with no session here (an entry that
+            // didn't come through `online_race::enter`): never run as our
+            // own race on our own clock. Its start screen stays held, and
+            // we're out of the round (a DNF).
+            *gate = StartGate { hold: true, go: false, ..default() };
+            if online.unsessioned != Some(r.number) {
+                debug_assert!(false, "a race together loaded without its session: enter it through online_race::enter");
+                online.unsessioned = Some(r.number);
+                error!("online: round {} is a race together but this machine has no session for it: held, not raced alone", r.number);
+                online.say("this race together has no session here: it isn't raced alone".to_string());
+                outs.extend(online.lobby.submit(i32::MIN + 1, true, now));
+                outs.extend(online.lobby.set_activity(Activity::Done { event: r.event, round: r.number }, now));
+            }
         } else if in_event && r.joined {
             let go = now >= r.at;
             *gate = StartGate { hold: !go, go, ..default() };
@@ -1901,6 +1924,7 @@ fn back_to_free_ride(online: &mut Online, commands: &mut Commands, gate: &mut St
     }
     online.wc = None;
     online.own_heat = None;
+    online.unsessioned = None;
     (online.final_at, online.final_screen, online.podium_since) = (None, None, None);
     *gate = StartGate::default();
     super::online_race::leave(commands);
@@ -2260,6 +2284,9 @@ fn panel(
         }
         s += "
 ";
+        if race.waiting() {
+            s += "Waiting for players: the race starts on every machine at once\n";
+        }
         if let Some(line) = race.catch_up_line() {
             s += &format!("{line}
 ");
@@ -2347,7 +2374,7 @@ fn panel(
         // Who is ready for the next heat; else the round's results in a
         // line; else the latest news.
         let results = compact.lines().next().map(str::to_string);
-        let catching = together.as_deref().and_then(super::online_race::OnlineRace::catch_up_line);
+        let catching = together.as_deref().and_then(|r| r.catch_up_line().or_else(|| r.waiting().then(|| "Waiting for players: the race starts on every machine at once".to_string())));
         let what = if l.key.is_none() || online.lost.is_some() { None } else { catching.or(next).or(results).or(news) };
         let mut line = match what {
             Some(w) => format!("{} - {w}", title.trim_end()),
@@ -2592,6 +2619,23 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
         // (the game's own results), then the shared results.
         if together.as_deref().is_some_and(super::online_race::OnlineRace::running) && ride.as_ref().is_some_and(|x| x.race.clock > 30.0) {
             take("race", &mut online);
+        }
+        // Waiting for every player (`-waiting.png`, 3 s before the shared
+        // start, the race loaded).
+        if together.as_deref().is_some_and(super::online_race::OnlineRace::waiting) && ride.is_some() && online.lobby.round.as_ref().is_some_and(|r| now > r.at - 3_000.0) {
+            take("waiting", &mut online);
+        }
+        // `SSX3_ONLINE_SHOT_TICKS=<tick>,…`: the race as drawn once the
+        // session reaches each tick (`-tick<N>.png`), so two machines'
+        // pictures show the same tick of the same race.
+        if let Some(race) = together.as_deref().filter(|r| r.running()) {
+            let drawn = race.tick_now() - 1;
+            for n in std::env::var("SSX3_ONLINE_SHOT_TICKS").unwrap_or_default().split(',').filter_map(|t| t.trim().parse::<i32>().ok()) {
+                if drawn >= n && !online.taken.iter().any(|t| t.ends_with(&format!("tick{n}"))) {
+                    info!("online: the picture of tick {n}: the race drawn at tick {drawn}, its clock {:.2} s", ride.as_ref().map_or(0.0, |x| x.race.clock));
+                    take(&format!("tick{n}"), &mut online);
+                }
+            }
         }
         // Another player's tag over its rider, and one the world hides
         // (the rider in the picture, behind the terrain), once each.
