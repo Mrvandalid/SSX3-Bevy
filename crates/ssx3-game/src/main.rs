@@ -115,6 +115,7 @@ mod smooth;
 mod trace_view;
 mod ui;
 mod views;
+mod window_icon;
 mod world;
 
 use bevy::image::{ImageAddressMode, ImageSamplerDescriptor};
@@ -524,7 +525,7 @@ fn main() -> AppExit {
         .add_plugins(fx::beam::BeamPlugin)
         .add_plugins(setup::screen::SetupScreenPlugin)
         .add_plugins((fx::anger::AngerPlugin, fx::splash::SplashPlugin, render::passes::PassesPlugin, render::projection::FarCullPlugin, render::in_view::InViewPlugin, render::cull::CullPlugin, render::tess::TessPlugin, ui::inspect::InspectPlugin, mods::ModsPlugin, mods::post::PostPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
-        .add_plugins((ui::overlay::OverlayPlugin, ui::select_layer::SelectLayerPlugin, ui::debug::DebugPlugin, render::encoding::EncodingPlugin, mods::hd::HdPlugin, mods::soft_seams::SoftSeamsPlugin, smooth::SmoothPlugin))
+        .add_plugins((ui::overlay::OverlayPlugin, ui::select_layer::SelectLayerPlugin, ui::debug::DebugPlugin, render::encoding::EncodingPlugin, mods::hd::HdPlugin, mods::soft_seams::SoftSeamsPlugin, smooth::SmoothPlugin, window_icon::WindowIconPlugin))
         .add_plugins((render::dynamic::DynamicPlugin::<render::gs::ModelMaterial>::default(), render::dynamic::DynamicPlugin::<render::gs::RiderMaterial>::default(), render::pass_buffers::PassBuffersPlugin));
 
     // A `--screenshot` run's frames are each one tick (1/60 s) of time,

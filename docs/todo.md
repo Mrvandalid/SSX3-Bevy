@@ -37,7 +37,7 @@ Work agreed in principle but not started, and loose ends. Each item says what's 
 ## Loose ends
 
 - **Licence:** MIT, added 2026-10-18; the copyright line reads "Mrvandalid and the SSX 3 port contributors": the user may want their real name.
-- **Install** (`install-plan.md`): *Choose another image* applies at the next start; the pad, mouse and real file dialog not tried by hand; the file dialog runs off the main thread (untested on macOS); no icon in the window's title bar.
+- **Install** (`install-plan.md`): *Choose another image* applies at the next start; the pad, mouse and real file dialog not tried by hand; the file dialog runs off the main thread (untested on macOS).
 - **Audio:** 3 stereo MicroTalk bank sounds, where vgmstream doubles the left channel and the port decodes both: which the game plays is unchecked.
 - **Online** (`online.md`): a punch's knockdown message checked only by a unit test; the two riders overlap at the shared finish spot; a server dying while confirming a rider's handover can reach some players and not others; the online map may only be offered in the Select layer's strip when in a room (unconfirmed).
 - **The upper sky:** the port matches the game's code there; a PCSX2 screenshot from the same spot would confirm the look.

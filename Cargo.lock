@@ -6801,6 +6801,7 @@ dependencies = [
  "ssx3-save",
  "ssx3-script",
  "toml",
+ "winit",
  "winresource",
 ]
 
