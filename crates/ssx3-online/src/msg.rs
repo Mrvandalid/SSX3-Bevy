@@ -10,7 +10,10 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 13;
+pub const PROTOCOL: u16 = 14;
+
+/// The most start groups a [`Message::StartSum`] carries.
+pub const MAX_SUMS: usize = 16;
 
 const MAGIC: [u8; 2] = *b"S3";
 
@@ -301,6 +304,10 @@ pub enum Message {
     /// takes, `impulse` (cm/s) along `dir`, and where we saw its rider
     /// (`at`, cm, the game's axes). `id` counts up per sender.
     Bump { id: u32, impulse: f32, dir: Vec3, punch: bool, at: Vec3 },
+    /// A race player's race as it stands before its first tick, to every
+    /// other seated player: each start group's hash (the checksum's groups,
+    /// then the start's own), compared before the session begins.
+    StartSum { round: u32, sums: Vec<u64> },
 }
 
 /// Why a packet wasn't taken.
@@ -615,6 +622,14 @@ impl Message {
                     w.bool(s.immune);
                 }
             }
+            Message::StartSum { round, sums } => {
+                w.u8(24);
+                w.u32(*round);
+                w.u8(sums.len().min(MAX_SUMS) as u8);
+                for &x in sums.iter().take(MAX_SUMS) {
+                    w.u64(x);
+                }
+            }
             Message::Bump { id, impulse, dir, punch, at } => {
                 w.u8(23);
                 w.u32(*id);
@@ -814,6 +829,14 @@ impl Message {
             21 => Message::InviteAnswer { id: r.u32()?, yes: r.bool()? },
             22 => Message::InviteOver { id: r.u32()?, go: r.bool()? },
             23 => Message::Bump { id: r.u32()?, impulse: r.f32()?, dir: r.vec3()?, punch: r.bool()?, at: r.vec3()? },
+            24 => {
+                let round = r.u32()?;
+                let n = usize::from(r.u8()?);
+                if n > MAX_SUMS {
+                    return Err(WireError::Bad("start sums").into());
+                }
+                Message::StartSum { round, sums: (0..n).map(|_| r.u64()).collect::<Result<_, _>>()? }
+            }
             _ => return Err(WireError::Bad("message kind").into()),
         };
         if r.rest() != 0 {
@@ -922,6 +945,7 @@ mod tests {
             Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0, bumping: true, progress: 255, heat: 0 },
             Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1, bumping: false, progress: 0, heat: 1 },
             Message::Bump { id: 3, impulse: 250.5, dir: Vec3::X, punch: false, at: Vec3::new(1.0, 2.0, 3.0) },
+            Message::StartSum { round: 2, sums: vec![1, u64::MAX, 0x1234_5678_9ABC_DEF0] },
             Message::Pick { event: Some(8), circuit: true },
             Message::Pick { event: None, circuit: false },
             Message::Start { event: 5, round: 1, at: 1_000_000, circuit: true, seats: Vec::new() },

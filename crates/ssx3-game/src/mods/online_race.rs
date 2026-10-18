@@ -423,7 +423,8 @@ pub struct OnlineRace {
     /// Things to say on the lobby's panel.
     pub notes: Vec<String>,
     /// `SSX3_ONLINE_CHECKLOG=<file>` (a tool's): each confirmed tick's
-    /// checksum groups and pads, for finding where two machines part.
+    /// checksum groups and pads, for finding where two machines part (a
+    /// round after the first to `<file>.<round>`).
     diag: Option<Diag>,
     prof: Option<Prof>,
     /// The race's pads as stepped, tick by tick, and the last tick whose
@@ -443,6 +444,14 @@ pub struct OnlineRace {
     /// The race set up for the session (the streaming settled, the AI's
     /// skills).
     prepared: bool,
+    /// The start's check ([`START_GROUPS`]): our race's start sums once it
+    /// is set up, for `crate::mods::online` to send to every other seated
+    /// player; ours kept until checked, each slot's heard, and since when
+    /// we wait for them.
+    pub start_out: Option<Vec<u64>>,
+    start_ours: Option<Vec<u64>>,
+    start_sums: Vec<Option<Vec<u64>>>,
+    start_since: Option<Instant>,
     /// Caught up with the race we follow (the tick): for its server to
     /// hear.
     pub caught_up: Option<Frame>,
@@ -523,7 +532,7 @@ impl OnlineRace {
             worst: (0, Duration::ZERO),
             notes: Vec::new(),
             prof: std::env::var("SSX3_ONLINE_PROFILE").ok().map(|v| Prof(Default::default(), Default::default(), v == "compare", None)),
-            diag: std::env::var_os("SSX3_ONLINE_CHECKLOG").and_then(|p| std::fs::File::create(p).ok()).map(|f| Diag { out: std::io::BufWriter::new(f), ticks: Default::default() }),
+            diag: std::env::var("SSX3_ONLINE_CHECKLOG").ok().and_then(|p| std::fs::File::create(if round > 1 { format!("{p}.{round}") } else { p }).ok()).map(|f| Diag { out: std::io::BufWriter::new(f), ticks: Default::default() }),
             log: PadLog::new(n),
             final_upto: -1,
             feeds: Vec::new(),
@@ -532,6 +541,10 @@ impl OnlineRace {
             generation: 0,
             back: (0, Vec::new()),
             prepared: false,
+            start_out: None,
+            start_ours: None,
+            start_sums: Vec::new(),
+            start_since: None,
             caught_up: None,
             server: None,
             state_ask: None,
@@ -839,6 +852,41 @@ impl OnlineRace {
         self.notes.push(s);
     }
 
+    /// Slot `k`'s player's start sums heard (`Message::StartSum`).
+    pub fn start_in(&mut self, k: usize, sums: Vec<u64>) {
+        if self.start_sums.len() <= k {
+            self.start_sums.resize(k + 1, None);
+        }
+        self.start_sums[k] = Some(sums);
+    }
+
+    /// The start's check before the session begins: true once every other
+    /// seated player's start sums are heard and equal to ours (or none came
+    /// in [`START_WAIT`]); a start that differs is refused, the group named,
+    /// and the race not raced (the round ends as on a desync).
+    fn start_checked(&mut self) -> bool {
+        let Some(ours) = self.start_ours.clone() else { return true };
+        for (k, theirs) in self.start_sums.iter().enumerate() {
+            let Some(theirs) = theirs.as_ref().filter(|t| **t != ours) else { continue };
+            let group = ours.iter().zip(theirs).position(|(a, b)| a != b).map_or("the groups' count", start_group);
+            let who = self.seats.riders.get(k).map_or_else(|| format!("slot {}", k + 1), |s| s.name.clone());
+            error!("online race: our race's start differs from {who}'s in the {group} group (ours {ours:016x?}, theirs {theirs:016x?})");
+            self.fail(format!("the race's start differs from {who}'s ({group}): not raced"));
+            return false;
+        }
+        let missing: Vec<usize> = (0..self.peers.len()).filter(|&k| self.peers[k].is_some() && self.start_sums.get(k).is_none_or(Option::is_none)).collect();
+        if !missing.is_empty() {
+            if self.start_since.is_some_and(|t| t.elapsed() < START_WAIT) {
+                return false;
+            }
+            warn!("online race: no start sums from slots {missing:?} in {} s: begun without their check", START_WAIT.as_secs());
+        } else {
+            info!("online race: round {}: the race's start is every player's (its {} groups alike)", self.round, ours.len());
+        }
+        self.start_ours = None;
+        true
+    }
+
     fn fail(&mut self, why: String) {
         if self.outcome == Outcome::Racing {
             self.say(why.clone());
@@ -922,6 +970,55 @@ impl OnlineRace {
     }
 }
 
+/// The checksum's groups of the race as it stands
+/// ([`ssx3_race::checksum`]), the game's lane the flow's states, whether
+/// the race has begun, and the cinematics' engine playing and its
+/// counters (which pick the cinematics).
+fn race_groups(w: &World) -> Option<Checksum> {
+    let ride = w.get_resource::<Ride>()?;
+    let scripts = w.get_resource::<crate::world::WorldScripts>();
+    let mut c = Checksum::of(&ride.race, scripts.map(|s| &s.scripts));
+    let mut g = Fnv::default();
+    if let Some(h) = w.get_resource::<GameHud>() {
+        g.debug(&h.flow.states());
+    }
+    g.u32(u32::from(ride.begun));
+    g.debug(&ride.cine.nis.playing());
+    g.debug(&ride.cine.nis.plays);
+    c.0[GAME] = g.0;
+    Some(c)
+}
+
+/// The start's groups: the checksum's ([`ssx3_race::checksum::GROUPS`]),
+/// then the cinematics' engine whole (its queues, counters and polls; the
+/// movie's cut, an option of the player's, left out) and the racers it
+/// drives.
+pub const START_GROUPS: [&str; 10] = ["race", "boards", "anims", "tricks", "ai", "places", "scripts", "game", "cinematics", "actors"];
+
+/// The start group `k`'s name.
+fn start_group(k: usize) -> &'static str {
+    START_GROUPS.get(k).copied().unwrap_or("?")
+}
+
+/// The race's start sums ([`START_GROUPS`]): what every machine of a race
+/// together compares before its session begins.
+fn start_sums(w: &World) -> Vec<u64> {
+    let Some(c) = race_groups(w) else { return Vec::new() };
+    let mut sums = c.0.to_vec();
+    let (mut nis, mut acting) = (Fnv::default(), Fnv::default());
+    if let Some(ride) = w.get_resource::<Ride>() {
+        let mut engine = ride.cine.nis.clone();
+        engine.anamorphic = false;
+        nis.debug(&engine);
+        acting.debug(&ride.cine.acting);
+    }
+    sums.extend([nis.0, acting.0]);
+    sums
+}
+
+/// How long a race's start waits for the other players' start sums.
+const START_WAIT: Duration = Duration::from_secs(10);
+
 /// The game, as the session asks things of it.
 struct WorldHost<'a> {
     world: &'a mut World,
@@ -944,18 +1041,7 @@ struct WorldHost<'a> {
 
 impl WorldHost<'_> {
     fn checksum(&self) -> u128 {
-        let w = &*self.world;
-        let Some(ride) = w.get_resource::<Ride>() else { return 0 };
-        let scripts = w.get_resource::<crate::world::WorldScripts>();
-        let mut c = Checksum::of(&ride.race, scripts.map(|s| &s.scripts));
-        let mut g = Fnv::default();
-        if let Some(h) = w.get_resource::<GameHud>() {
-            g.debug(&h.flow.states());
-        }
-        g.u32(u32::from(ride.begun));
-        g.debug(&ride.cine.nis.playing());
-        c.0[GAME] = g.0;
-        c.packed()
+        race_groups(self.world).map_or(0, |c| c.packed())
     }
 
     /// A tick's state for the check log: each group's hash, each racer's
@@ -1257,12 +1343,24 @@ fn race_tick(race: &mut OnlineRace, world: &mut World) {
         }
         prepare(race, world);
         race.prepared = true;
+        // The start's check: our race as it stands before its first tick,
+        // for every other player to compare (not a race we follow, whose
+        // state is the server's, nor GGRS's sync test alone).
+        if race.follow.is_none() && race.synctest.is_none() {
+            let sums = start_sums(world);
+            race.start_out = Some(sums.clone());
+            race.start_ours = Some(sums);
+            race.start_since = Some(Instant::now());
+        }
     }
     if race.follow.is_some() {
         follow_tick(race, world);
         return;
     }
     if race.session.is_none() {
+        if !race.start_checked() {
+            return;
+        }
         match race.begin() {
             Ok(s) => race.session = Some(s),
             Err(e) => {

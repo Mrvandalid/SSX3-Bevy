@@ -405,6 +405,9 @@ pub struct Lobby {
     pub state_asks: Vec<(PeerKey, u32, u8, bool)>,
     pub state_chunks: Vec<(u32, u32, u32, u32, Vec<u8>)>,
     pub caught_up: Vec<(PeerKey, u32, u32)>,
+    /// The race starts' sums heard (`Message::StartSum`): the sender, the
+    /// round, the sums; the game compares them before its session begins.
+    pub start_sums: Vec<(PeerKey, u32, Vec<u64>)>,
     pub handovers: Vec<Handover>,
     pub handover_acks: Vec<(PeerKey, u32, u8, bool)>,
     pub handover_gos: Vec<(u32, u8, bool)>,
@@ -687,6 +690,13 @@ impl Lobby {
             Message::StateAsk { round, slot, state } => self.state_asks.push((key, round, slot, state)),
             Message::StateChunk { round, tick, total, offset, data } => self.state_chunks.push((round, tick, total, offset, data)),
             Message::CaughtUp { round, tick } => self.caught_up.push((key, round, tick)),
+            Message::StartSum { round, sums } => {
+                self.start_sums.retain(|(k, r, _)| *k != key || *r != round);
+                self.start_sums.push((key, round, sums));
+                if self.start_sums.len() > 32 {
+                    self.start_sums.remove(0);
+                }
+            }
             Message::Handover { round, at, generation, slots } => self.handovers.push(Handover { from: key, round, at, generation, slots }),
             Message::HandoverAck { round, generation, ok } => self.handover_acks.push((key, round, generation, ok)),
             // The handover holds: the round's seats with it, on every
@@ -2065,6 +2075,9 @@ mod tests {
         assert_eq!(room.at(11).handovers.len(), 1);
         room.deliver(11, vec![Out::to(5, Message::CaughtUp { round: 1, tick: 880 })]);
         assert_eq!(room.at(5).caught_up, vec![(11, 1, 880)]);
+        // A race's start sums: kept by sender and round, the newest.
+        room.deliver(11, vec![Out::to(5, Message::StartSum { round: 1, sums: vec![1, 2] }), Out::to(5, Message::StartSum { round: 1, sums: vec![1, 3] })]);
+        assert_eq!(room.at(5).start_sums, vec![(11, 1, vec![1, 3])]);
         // Its answer to the handover, then the server's word: the seats
         // change with the word (`HandoverGo`), on every machine.
         room.deliver(11, vec![Out::to(5, Message::HandoverAck { round: 1, generation: 1, ok: true })]);

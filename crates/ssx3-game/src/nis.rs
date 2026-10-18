@@ -819,10 +819,15 @@ pub fn subject(ride: &crate::ride::Ride, k: usize) -> Option<ssx3_race::nis::Sub
 #[derive(Resource, Default)]
 pub struct NisPlays(Option<Vec<u32>>);
 
-/// A race just loaded takes the counters' raises kept.
+/// A race just loaded takes the counters' raises kept. Not a race of the
+/// `online` mod: its counters start as a new boot's on every machine (the
+/// counters pick World Circuit's intros, `Library::choose`, and each
+/// machine's free ride raised its own), and its raises aren't kept, the
+/// free ride's counters as they were after it.
 pub fn restore_plays(ride: Option<ResMut<crate::ride::Ride>>, kept: Res<NisPlays>) {
     let Some(mut ride) = ride else { return };
     if ride.is_added()
+        && !ride.online
         && let Some(p) = &kept.0
     {
         ride.cine.nis.plays.clone_from(p);
@@ -832,6 +837,7 @@ pub fn restore_plays(ride: Option<ResMut<crate::ride::Ride>>, kept: Res<NisPlays
 /// The counters' raises as this tick left them.
 pub fn keep_plays(ride: Option<Res<crate::ride::Ride>>, mut kept: ResMut<NisPlays>) {
     if let Some(ride) = ride
+        && !ride.online
         && kept.0.as_ref() != Some(&ride.cine.nis.plays)
     {
         kept.0 = Some(ride.cine.nis.plays.clone());

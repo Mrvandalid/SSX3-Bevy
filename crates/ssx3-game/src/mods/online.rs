@@ -81,6 +81,7 @@ impl Plugin for OnlinePlugin {
             .init_resource::<super::online_view::NetHidden>()
             .add_systems(Update, control.before(net))
             .add_systems(Update, super::online_map::off)
+            .add_systems(PreUpdate, press.after(crate::ui::overlay::InputGate).run_if(resource_exists::<Online>))
             .add_plugins(super::online_race::OnlineRacePlugin)
             .add_systems(
                 Update,
@@ -317,6 +318,10 @@ pub struct Online {
     pub(crate) drop_ask: Option<PeerKey>,
     drop_pick: usize,
     pub(crate) answer: Option<bool>,
+    /// A tool's key for the invitation's popup (`popup=yes|no[=<s>]`): Enter or
+    /// Backspace pressed as the keyboard would, read by everything that
+    /// reads the key this frame ([`press`]); then released.
+    pub(crate) press: Option<(KeyCode, bool)>,
     pub(crate) dropped: u32,
     pub(crate) dropped_at: Option<(f64, bool)>,
     /// Riding free now (as `super::online_invite` last saw): a tool's drop
@@ -657,6 +662,7 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
         drop_ask: None,
         drop_pick: 0,
         answer: None,
+        press: None,
         dropped: 0,
         dropped_at: None,
         free_now: false,
@@ -1043,6 +1049,22 @@ fn sim_hash(args: &Args) -> u64 {
     h.0
 }
 
+/// A tool's popup key ([`Online::press`]): pressed after the input gate
+/// (so an unfocused window's game sees it too), released the next frame.
+fn press(mut online: ResMut<Online>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    match online.press {
+        Some((k, false)) => {
+            keys.press(k);
+            online.press = Some((k, true));
+        }
+        Some((k, true)) => {
+            keys.release(k);
+            online.press = None;
+        }
+        None => {}
+    }
+}
+
 /// `SSX3_ONLINE_KEYS` (a tool's, as `SSX3_UI_KEYS` is): `seconds:action`,
 /// comma-separated; the actions `ready`, `unready`, `pick=<code>` (an
 /// event's code, `ABA1`), `start` (tried each second till it goes).
@@ -1205,6 +1227,22 @@ fn race_links(online: &mut Online, mut together: Option<&mut super::online_race:
         online.lobby.pads.retain(|p| Some(p.0) == round);
         return;
     };
+    // The start's check (`online_race`, *Starting together*): our race's
+    // start sums to every other seated player, theirs to our race (those
+    // of a round still to come kept).
+    if let Some(sums) = race.start_out.take() {
+        for &key in race.spec.seats.iter().filter(|&&k| Some(k) != online.lobby.key) {
+            outs.push(Out::to(key, Message::StartSum { round: race.round, sums: sums.clone() }));
+        }
+    }
+    online.lobby.start_sums.retain(|s| s.1 >= race.round);
+    let round = race.round;
+    let heard: Vec<_> = online.lobby.start_sums.extract_if(.., |s| s.1 == round).collect();
+    for (key, _, sums) in heard {
+        if let Some(slot) = race.spec.seats.iter().position(|&k| k == key) {
+            race.start_in(slot, sums);
+        }
+    }
     // The race's server: a player back told to follow once its rider is
     // the AI's (GGRS's timeout may come after it is back).
     let serving = serves(online, race);
@@ -1454,7 +1492,8 @@ pub(crate) fn replay_digits(replay: Option<&crate::game_replay::GameReplay>) -> 
 /// The lobby's keys (5 ready, 6 the host's next event, 8 World Circuit's
 /// pick outside a replay, / the host's start; the online panel's 7,
 /// `super::online_view`) and `SSX3_ONLINE_KEYS`'s script.
-fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res<crate::save::Career>, replay: Option<Res<crate::game_replay::GameReplay>>) {
+fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res<crate::save::Career>, replay: Option<Res<crate::game_replay::GameReplay>>, shown: Option<Res<super::online_hud::OnlineHud>>) {
+    let popup_up = shown.as_deref().is_some_and(super::online_hud::OnlineHud::popup_up);
     let now = online.now();
     // The Online tab's (`control`), then the keys'.
     let mut asked = std::mem::take(&mut online.asked);
@@ -1494,6 +1533,12 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res
                 !online.lobby.invite.as_ref().is_some_and(|i| i.open(now) && ssx3_online::invite::INVITE_FOR - (i.until - now) >= after)
             }
             d if d.starts_with("drop=") => !online.free_now || online.dropping.is_some() || !online.lobby.accepted().any(|(_, p)| p.name().eq_ignore_ascii_case(&d[5..]) && p.timeline.newest().is_some_and(|s| s.shown) && p.activity == Activity::FreeRide),
+            // (`popup=yes|no[=<s>]`: the key pressed once the popup is up,
+            // that long after the invitation shows.)
+            x if x.starts_with("popup=") => {
+                let after = x[6..].split_once('=').and_then(|(_, s)| s.parse::<f64>().ok()).unwrap_or(0.0) * 1000.0;
+                !popup_up || !online.lobby.invite.as_ref().is_some_and(|i| i.open(now) && ssx3_online::invite::INVITE_FOR - (i.until - now) >= after)
+            }
             // The online map's: each waits for what it is about.
             m if m.starts_with("map") => super::online_map::script_waits(&online, m, now),
             _ => false,
@@ -1509,6 +1554,10 @@ fn keys(mut online: ResMut<Online>, keys: Res<ButtonInput<KeyCode>>, career: Res
         let result: Result<Vec<Out>, String> = match a.as_str() {
             x if x.starts_with("accept") || x.starts_with("decline") => {
                 online.answer = Some(x.starts_with("accept"));
+                Ok(Vec::new())
+            }
+            x if x.starts_with("popup=") => {
+                online.press = Some((if x.starts_with("popup=yes") { KeyCode::Enter } else { KeyCode::Backspace }, false));
                 Ok(Vec::new())
             }
             "drop" => {
