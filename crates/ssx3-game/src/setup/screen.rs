@@ -302,7 +302,7 @@ fn act(action: Action, screen: &mut Screen, settings: &mut Settings, commands: &
     match action {
         Action::Browse | Action::OtherImage => {
             let task = IoTaskPool::get().spawn(async {
-                rfd::AsyncFileDialog::new().set_title("Choose your SSX 3 disc image (PS2, PAL)").add_filter("PS2 disc image", &["iso", "ISO"]).add_filter("All files", &["*"]).pick_file().await.map(|f| f.path().to_path_buf())
+                rfd::AsyncFileDialog::new().set_title("Choose your SSX 3 disc image (PS2)").add_filter("PS2 disc image", &["iso", "ISO"]).add_filter("All files", &["*"]).pick_file().await.map(|f| f.path().to_path_buf())
             });
             screen.dialog = Some((Browse::Image, task));
         }
@@ -531,7 +531,7 @@ fn build(mut commands: Commands, mut screen: ResMut<Screen>, old: Query<Entity, 
             ))
             .with_children(|p| {
                 p.spawn((Text::new("SSX 3"), font(7.0), TextColor(ACCENT)));
-                p.spawn((Text::new("Choose your SSX 3 disc image (PS2, PAL)"), font(3.4), TextColor(TEXT)));
+                p.spawn((Text::new("Choose your SSX 3 disc image (PS2)"), font(3.4), TextColor(TEXT)));
                 let line = |p: &mut ChildSpawnerCommands, text: String, colour: Color, size: f32| {
                     p.spawn((Text::new(text), font(size), TextColor(colour)));
                 };
