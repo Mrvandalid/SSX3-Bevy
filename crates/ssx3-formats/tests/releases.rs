@@ -67,7 +67,7 @@ fn the_tables_agree() {
     let Some(pal) = image("SSX3_ISO") else { return };
     let pal = exe(&pal);
     assert_eq!(pal.release, Some(Release::PalV1));
-    let in_image = |e: &Image, w: u32| w >= 0x10_0000 && w < 0x60_0000 && e.read(w, 1).is_some();
+    let in_image = |e: &Image, w: u32| (0x10_0000..0x60_0000).contains(&w) && e.read(w, 1).is_some();
     for (var, release) in [("SSX3_ISO_PAL_V2", Release::PalV2), ("SSX3_ISO_NTSC_U", Release::NtscU)] {
         let Some(disc) = image(var) else { continue };
         let other = exe(&disc);

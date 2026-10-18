@@ -13,7 +13,7 @@ Goal (the user, 2026-10-18): a player needs nothing but their own PS2 image of S
 
 1. Download the port (one archive per platform: the executable and its licence notes; no game data, ever).
 2. Run it. With no game data installed, the first screen asks for the disc image: drop the ISO on the window, or Browse (a native file dialog).
-3. The port checks the image (the PAL 1.0 executable's CRC, `SLES_516.97`; any other release is named and refused with a clear message until it's supported), shows the space needed, and **installs**: the game's files extracted once into the port's data folder, with a progress bar, then verified (decided 2026-10-18: extraction by default; the ISO can be deleted afterwards, loads are plain files, modding is easy). An interrupted install resumes. Nothing is converted: the audio is decoded as the game plays.
+3. The port checks the image (the executable's CRC: PAL 1.00 or 2.00 `SLES_516.97`, NTSC-U `SLUS_207.72`, [releases.md](releases.md); any other release is named and refused with a clear message until it's supported), shows the space needed, and **installs**: the game's files extracted once into the port's data folder, with a progress bar, then verified (decided 2026-10-18: extraction by default; the ISO can be deleted afterwards, loads are plain files, modding is easy). An interrupted install resumes. Nothing is converted: the audio is decoded as the game plays.
 4. An option on that screen (and `--iso`) plays straight from the image instead, for players short on disk space; then the ISO must stay where it is (if it moves, the screen comes back). Settings and saves stay in the user's config folder.
 
 ## How

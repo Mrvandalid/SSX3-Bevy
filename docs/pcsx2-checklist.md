@@ -60,6 +60,19 @@ Each from the same camera in PCSX2 and the port (`--at`/`--look`, or the race ca
 | A race song's first seconds, recorded from PCSX2's output and the port's | *Music*: the software voices mixed at 36 kHz and raised to 48 kHz by the IOP driver, against the port's mix at the output's rate |
 | The crowd's cheer at a big trick near the crowd, against the tick it was asked for | *Sound effects* (the sequencer's notes up to a tick late) |
 
+## 5. The other releases ([releases.md](releases.md))
+
+Sessions with the PAL 2.00 and NTSC-U discs (PCSX2's cheat and patch files go by the executable's CRC: `2326C5C8`, `08FFF00D`). The probe's addresses are PAL 1.00's: map them through `ssx3_formats::release::Release::at` (`.bss` included) before reading.
+
+| What | Settles |
+|---|---|
+| NTSC-U: the passes' counter `0x50A4A8` against the ticks `0x4509CC` (mapped) over 30 s of a race | *Releases*: the main loop draws once a tick at 60 Hz (the port's `Pacing::frames_hz` 60) |
+| NTSC-U: the screen position popup moved to its corners, pictures of the TV output against the port's | *Releases*: `gfx_frame_swap`'s NTSC DISPLAY1 (the port keeps PAL's shift formula) |
+| NTSC-U: boot holding Triangle + Cross, and not | *Releases*: when the progressive-scan prompt shows (`cFEStateProgressiveVerifyPS2`, not ported) |
+| NTSC-U: a foggy stretch (Peak 3), a picture against the port's | *Releases*: the fog's one-pass depth copy on the 448-line frame |
+| PAL 2.00: Multiplayer's bragging rights, back to the event select and in again | *Releases*: state id 21's menu memory and the `+0x44` the back leaves |
+| Either: a trace (`ssx3-probe trace`, the columns mapped) of a Quick Play race on BAM 8 replayed by `ride-trace` | *Releases*: the simulation's code is the same (matched identical); a trace would confirm it |
+
 ## The audit (2026-10-14)
 
 Each row's clauses sorted: (a) settled by the game's code and portable, (b) needing PCSX2 (above), (c) a deliberate aid or something no session can match, (d) already done (the wording fixed). The riding rows (*Random numbers*' riding part, the AI's path heading and hold flag, stalls and rails, anims, the rider's states, tricks, the button code, the crouch's entry, the near sets, the rail searches, the posed board root, float rounding) are the riding agent's; their (b) items are above.

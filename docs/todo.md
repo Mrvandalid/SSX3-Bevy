@@ -4,11 +4,9 @@ Work agreed in principle but not started, and loose ends. Each item says what's 
 
 ## Releases of the game (PS2 only for now)
 
-- **Decided:** PS2 releases only; GameCube, Xbox and GBA out of scope for now. Other PS2 releases than these two skipped.
-- **PAL v2.0** (the user has found one; whole-image CRC32 `fb5a941e`, to confirm). Ours is PAL v1.00: `SYSTEM.CNF` `VER=1.00`, the executable's PCSX2 CRC `CE942B2A`, the image's CRC32 `69f9ab76`.
-- **NTSC-U** (`SLUS-20772`; being downloaded).
-- **The work:** the data formats are likely shared; the port reads constants and tables from the PAL 1.0 executable at fixed addresses, so each release needs an address map (functions matched between the executables) and a check for code changes, ideally a few PCSX2 traces each. The first-run screen's image check then accepts them, and the literals test and the code map gain a per-release mode.
-- **Needs:** the images placed beside the current one in `PS2_ISO_PAL_V1.00/`.
+- **Decided:** PS2 releases only; GameCube, Xbox and GBA out of scope for now. Other PS2 releases than these three skipped.
+- **Done (2026-10-18):** PAL 1.00, PAL 2.00 and NTSC-U are read ([releases.md](releases.md)): told apart by the executable's CRC, the executables matched function by function (`ssx3-extract release-map`), an address map for each checked into `ssx3_formats::release`, the first-run check takes all three, the changed code handled by release where the port has it (NTSC-U's 60 Hz passes, 448-line frame, mph default, options screen, screen position range; PAL 2.00's bragging rights id and peak jam text). The simulation's code is identical in all three.
+- **Left:** NTSC-U's display set-up (`gfx_frame_swap`'s NTSC branch: the screen position's shift), its progressive-scan prompt, the fog's one-pass copy, PAL 2.00's rebuilt options screens' constructors: read them, then the PCSX2 items ([pcsx2-checklist.md](pcsx2-checklist.md) §5), ideally a trace of each release. The code map and `code-*` tools are PAL 1.00's (map an address with `Release::at`).
 
 ## Automatic updates and the release pipeline
 
