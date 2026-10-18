@@ -27,6 +27,16 @@ Goal (the user, 2026-10-18): a player needs nothing but their own PS2 image of S
 | 5. Packaging | A `tools/package` script producing `ssx3-port-<version>-windows-x64.zip` (the exe, README for players, licence notes, third-party notices); a CI workflow file for Windows, Linux and macOS builds, prepared but not run (publishing is the user's call). | One download. |
 | 6. Player docs | `INSTALL.md` for players (three steps), troubleshooting (wrong region, a damaged image, where settings and saves are). | |
 
+### Step 1: done (2026-10-18)
+
+`ssx3_formats::data` (in `ssx3-formats`, not a new crate: its own loaders and every crate already depend on it, and it needs its ISO, BIG and RefPack readers). A `GameData` is an extracted folder or the image: ISO 9660 directories indexed at open (well under a millisecond), each `.BIG` (and the archives nested in them, compressed or not: the speech headers, the cinematics' `SCDAT.BIG/data/scripts/*.big`) indexed the first time a path goes into it, members read in place by positional reads (thread-safe, no shared cursor) and decompressed when read, a 384 MB LRU cache of decompressed files up to 64 MB. `install()` makes one the process's; the free functions (`read`, `read_to_string`, `exists`, `is_file`, `is_dir`, `read_dir`, `open` for ranged reads, `len`) replace `std::fs`'s for every reader of game data: a path under the source's root (the dump, or the virtual `<disc>`) comes from it, any other (settings, saves, traces) from the disk; with nothing installed they are `std::fs`'s. For the installer: `GameData::files()` lists every file of the disc's data in `extract`'s layout with its stored size, and `extract_to(dir, progress)` writes them.
+
+- The game: `--iso <image>` (else `--world`'s dump, else `extracted/` when there, else `SSX3_ISO`); `--world` takes a data path (`DATA/WORLDS/…`) or a dump's. `ride-sim`/`ride-trace --iso`; `SSX3_TRACES_FROM_ISO=1` runs `tests/traces.rs` from the image (same score).
+- Checked: `tests/data_retail.rs`: all 10120 files of the disc (3.49 GB) read byte-identical to `extracted/`, in both directions (every archive indexed in 1.4 s, all read in 4.7 s). Screenshots byte-identical from the image and the dump (`--motion tick`): `--ride 8 --auto --frames 14000`, `--frontend --frames 1500` and `6000` (the boot movies streamed from the image), `--circuit --event ABC1 --auto --frames 6000`.
+- Load times: start-up to the front end 1.35 s both; BAM loaded in 2.0 s both (before listing stopped decompressing every nested archive, 2.3 s from the image).
+- Silent from the image until step 2: what the dump's audio conversion made (the `.wav`s, `x.mus.bnk`, `x.ssb.l<loc>r<rid>.bnk`): music, speech, sounds, the movies' audio, the world's sounds. Their readers already go through `data` (the `.bnk`/`.hdr`/`.evt` headers and `WATRIG.ADL` load from the image), so native decoders only need to read the disc's files by their data paths (`data::read`/`data::open`).
+- Left: the `[game] iso`/`[game] data` settings keys and `--data` (step 3); the tests that read `extracted/` directly still do.
+
 Order: 1 and 2 in parallel (separate crates), then 3 and 4 (they use 1 and 2), then 5 and 6.
 
 ## Rules kept
