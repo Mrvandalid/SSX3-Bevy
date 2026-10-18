@@ -932,7 +932,7 @@ mod tests {
         assert_eq!(all, Mod::ALL.into_iter().collect());
         nav.pick = [3, 0, 0];
         let [_, mods, options] = columns(&mut nav);
-        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None), Row::Mod(Mod::HdTextures, None), Row::Mod(Mod::SharpTextures, None), Row::Mod(Mod::SmoothLightmaps, None), Row::Mod(Mod::FarDetail, None), Row::Mod(Mod::CleanEdges, None), Row::Mod(Mod::SharpShadows, None)]);
+        assert_eq!(mods, [Row::Mod(Mod::FineTerrain, None), Row::Mod(Mod::HdTextures, None), Row::Mod(Mod::SharpTextures, None), Row::Mod(Mod::SmoothLightmaps, None), Row::Mod(Mod::FarDetail, None), Row::Mod(Mod::CleanEdges, None), Row::Mod(Mod::SharpShadows, None), Row::Mod(Mod::CrispUi, None)]);
         assert_eq!(options, [Row::ModOption(Mod::FineTerrain, 0), Row::ModOption(Mod::FineTerrain, 1)]);
     }
 
@@ -1050,7 +1050,7 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::ReplayCamera, Mod::Online, Mod::LogicRate, Mod::RailMagnet, Mod::CoyoteTime, Mod::Checkpoint]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::ReplayCamera, Mod::Online, Mod::LogicRate, Mod::RailMagnet, Mod::CoyoteTime, Mod::Checkpoint, Mod::CrispUi]);
     }
 
     #[test]

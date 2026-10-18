@@ -182,7 +182,7 @@ pub fn classify(rgba: &[u8], w: usize, h: usize) -> Class {
             None => colours.push((mean, count)),
         }
     }
-    colours.sort_by(|a, b| b.1.cmp(&a.1));
+    colours.sort_by_key(|c| std::cmp::Reverse(c.1));
     let least = (coloured / 100).max(2);
     let palette: Vec<[f32; 4]> = colours.iter().filter(|c| c.1 >= least).take(MAX_COLOURS + 1).map(|c| c.0).collect();
     // Premultiplied, clear first.
@@ -204,8 +204,8 @@ pub fn classify(rgba: &[u8], w: usize, h: usize) -> Class {
         }))
     };
     let (mut flat, mut mixed) = (0u32, 0u32);
-    for i in 0..n {
-        if pure[i].is_some() {
+    for (i, pure_i) in pure.iter().enumerate() {
+        if pure_i.is_some() {
             flat += 1;
             mixed += 1;
             continue;

@@ -66,8 +66,15 @@ pub struct Pictures {
     vectors: Vec<Vec<([f32; 4], Arc<Shape>)>>,
     /// The game's pictures of the pad's buttons: image, rectangle, the
     /// port's glyph fitted to it.
-    buttons: Vec<(u8, [u32; 4], [f32; 4], Arc<Shape>)>,
+    buttons: Vec<Button>,
 }
+
+/// A button's picture: its image, its pixels, its rectangle (fractions of
+/// the image) and the glyph fitted to it.
+type Button = (u8, [u32; 4], [f32; 4], Arc<Shape>);
+
+/// The runs' entities as the draws reach them.
+type RunItems<'w, 's> = Query<'w, 's, (&'static mut MeshMaterial2d<SdfMaterial>, &'static mut Transform, &'static mut Visibility), (With<CrispItem>, With<Mesh2d>, Without<MeshMaterial2d<ColorMaterial>>)>;
 
 /// What the thread makes.
 struct Made {
@@ -236,7 +243,7 @@ pub struct CrispItem;
 #[derive(SystemParam)]
 pub struct CrispDraw<'w, 's> {
     store: Res<'w, CrispStore>,
-    items: Query<'w, 's, (&'static mut MeshMaterial2d<SdfMaterial>, &'static mut Transform, &'static mut Visibility), (With<CrispItem>, With<Mesh2d>, Without<MeshMaterial2d<ColorMaterial>>)>,
+    items: RunItems<'w, 's>,
 }
 
 impl CrispDraw<'_, '_> {
@@ -394,7 +401,7 @@ fn bbox(u0: f32, v0: f32, u1: f32, v1: f32) -> [f32; 4] {
 /// bottom) and the rectangle it covers: the button's glyph (with the glyphs
 /// on) when it is within a button's picture, else (when `vectors`) the
 /// smallest traced picture holding it.
-fn find<'a>(s: Settings, pictures: &'a Pictures, k: u8, uv: [f32; 4], vectors: bool) -> Option<([f32; 4], &'a Arc<Shape>)> {
+fn find(s: Settings, pictures: &Pictures, k: u8, uv: [f32; 4], vectors: bool) -> Option<([f32; 4], &Arc<Shape>)> {
     const E: f32 = 1e-4;
     let within = |r: &[f32; 4]| uv[0] >= r[0] - E && uv[1] >= r[1] - E && uv[2] <= r[2] + E && uv[3] <= r[3] + E;
     if s.glyphs
