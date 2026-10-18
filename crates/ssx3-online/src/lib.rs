@@ -63,11 +63,11 @@ pub fn data_hash(root: &Path, files: &[&str]) -> u64 {
     let mut h = fnv(0xCBF2_9CE4_8422_2325, &msg::PROTOCOL.to_le_bytes());
     for name in files {
         h = fnv(h, name.to_lowercase().replace('\\', "/").as_bytes());
-        let Ok(mut f) = std::fs::File::open(root.join(name)) else {
+        let Ok(mut f) = ssx3_formats::data::open(root.join(name)) else {
             h = fnv(h, b"missing");
             continue;
         };
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let len = f.len();
         h = fnv(h, &len.to_le_bytes());
         let mut buf = Vec::new();
         if len <= WHOLE {

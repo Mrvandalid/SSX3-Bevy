@@ -375,7 +375,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
         if selected.is_none() {
             // Without the flow (the viewers), the same course-code lookup
             // as the HUD's setup, then the record's first word.
-            rs.event_id = std::fs::read(crate::audio::extracted(&args).join("SLES_516.97")).ok()
+            rs.event_id = ssx3_formats::data::read(crate::audio::extracted(&args).join("SLES_516.97")).ok()
                 .and_then(|data| ssx3_formats::elf::Image::parse(&data).ok())
                 .and_then(|exe| {
                     let code = ssx3_rider::rivals::course_code(&ride.world, ride.location)?;

@@ -85,7 +85,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
     }
     commands.insert_race_resource(Points::default());
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
+    let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let Some((k, img)) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().enumerate().find(|(_, i)| i.short_name == "fog0") else { return };
     let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
     commands.insert_race_resource(PointsArt(crate::mods::hd::add_effect(&mut images, image, || crate::mods::hd::texture_key("PARTICLE.SSH", k))));

@@ -523,7 +523,7 @@ fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::libr
     if let Some(s) = speech.as_mut() {
         s.dj.result = kept.0;
     }
-    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(|p| p.is_file())));
+    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(ssx3_formats::data::is_file)));
     match &speech {
         Some(s) => info!("speech: {} events, {} banks{}", s.lib.db.events.len(), s.dats.len(), if audible { "" } else { " (silent: no converted speech or no output)" }),
         None => info!("speech: no event database: silent"),
@@ -582,7 +582,7 @@ fn fe_load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::l
     if let Some(s) = speech.as_mut() {
         s.in_race = false;
     }
-    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(|p| p.is_file())));
+    let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| (0..s.dats.len()).any(|b| s.wav(b, 0).is_some_and(ssx3_formats::data::is_file)));
     let deck = Arc::new(Mutex::new(Deck::default()));
     library.set_stream(crate::audio::library::StreamKind::FeSpeech, Some(deck.clone() as crate::audio::library::Stream));
     commands.insert_resource(FrontEndSpeech { speech, deck, audible, language: code });
@@ -681,7 +681,7 @@ fn mood(race: &ssx3_race::race::Race, a: usize, b: usize) -> u8 {
 
 /// A converted WAV, if there.
 fn wav(path: &Path) -> Option<Arc<Pcm>> {
-    Pcm::from_wav(&std::fs::read(path).ok()?, None).map(Arc::new)
+    Pcm::from_wav(&ssx3_formats::data::read(path).ok()?, None).map(Arc::new)
 }
 
 /// Each race tick, after the sounds: the race's events to the lines and

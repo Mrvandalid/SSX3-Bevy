@@ -6727,6 +6727,7 @@ dependencies = [
  "matchbox_signaling",
  "miniz_oxide 0.8.9",
  "serde",
+ "ssx3-formats",
  "ssx3-race",
  "ssx3-rider",
  "tokio",

@@ -497,7 +497,7 @@ impl RaceMusic {
 
 /// A converted WAV, if there.
 fn wav(path: &Path) -> Option<Arc<Pcm>> {
-    Pcm::from_wav(&std::fs::read(path).ok()?, None).map(Arc::new)
+    Pcm::from_wav(&ssx3_formats::data::read(path).ok()?, None).map(Arc::new)
 }
 
 impl Platform for Io<'_> {
@@ -613,14 +613,14 @@ impl Output for Io<'_> {
 /// A loop bank's samples by slot (`<name>.bnk` and its WAVs).
 fn load_loops(dir: &Path, name: &str) -> Vec<Option<Arc<Pcm>>> {
     let bnk = find(dir, &format!("{name}.bnk"));
-    let Some(bank) = bnk.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| Bank::parse(&d).ok()) else { return Vec::new() };
+    let Some(bank) = bnk.as_ref().and_then(|p| ssx3_formats::data::read(p).ok()).and_then(|d| Bank::parse(&d).ok()) else { return Vec::new() };
     let base = bnk.expect("found").to_string_lossy().into_owned();
     (0..bank.slots.len()).map(|s| wav(Path::new(&format!("{base}.{}.wav", bank.subsong(s)?)))).collect()
 }
 
 /// A file in `dir` by name, whatever its case.
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
-    std::fs::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
+    ssx3_formats::data::read_dir(dir).ok()?.flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|e| e.path())
 }
 
 /// The sound object's music (`Music`), which the game makes at boot and
@@ -714,12 +714,12 @@ fn open(args: &Args) -> (Option<Music>, Vec<ssx3_audio::music::SongConfig>, Hash
     let mut folders = HashMap::new();
     for (i, s) in songs.iter().enumerate() {
         let Some(path) = dirs.iter().find_map(|d| find(d, &s.path_data)) else { continue };
-        let Some(map) = std::fs::read(&path).ok().and_then(|d| path_map::parse(&d).ok()) else { continue };
+        let Some(map) = ssx3_formats::data::read(&path).ok().and_then(|d| path_map::parse(&d).ok()) else { continue };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         folders.insert(i, (path.parent().map(Path::to_path_buf).unwrap_or_default(), name));
         maps.insert(i, map);
     }
-    let audible = args.screenshot.is_none() && folders.values().any(|(d, m)| d.join(format!("{m}.1.wav")).is_file());
+    let audible = args.screenshot.is_none() && folders.values().any(|(d, m)| ssx3_formats::data::is_file(d.join(format!("{m}.1.wav"))));
     let music = (!songs.is_empty()).then(|| Music::new(&music_inf, &playlist_inf, maps, Setup::default()));
     let songs = music.as_ref().map(|m| m.songs.clone()).unwrap_or_default();
     info!("music: {} songs, {} maps{}", songs.len(), folders.len(), if audible { "" } else { " (silent: no converted music or no output)" });
@@ -1328,7 +1328,7 @@ mod tests {
         let root = std::env::var_os("SSX3_EXTRACTED").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
         let dir = root.join("DATA/AUDIO/MUSIC.BIG/data/audio");
         let parts: Vec<Segment> = (1..=6)
-            .filter_map(|k| std::fs::read(dir.join(format!("mapsel.mpf.{k}.wav"))).ok())
+            .filter_map(|k| ssx3_formats::data::read(dir.join(format!("mapsel.mpf.{k}.wav"))).ok())
             .filter_map(|b| Pcm::from_wav(&b, None))
             .map(|p| Segment { frames: p.frames(), rate: p.rate, pcm: Some(Arc::new(p)), held: false })
             .collect();

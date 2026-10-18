@@ -97,7 +97,7 @@ struct Parsed {
 
 /// Reads and parses the world (`bam.ssb`) and its stream index.
 fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool) -> Result<Parsed, String> {
-    let bytes = std::fs::read(&world_path).map_err(|e| format!("{world_path}: {e} (run ssx3-extract first, or pass --world)"))?;
+    let bytes = ssx3_formats::data::read(&world_path).map_err(|e| format!("{world_path}: {e} (run ssx3-extract first, or pass --world)"))?;
     let w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).map_err(|e| format!("bam.ssb parses: {e:?}"))?;
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
     // What the draw test streams by (`crate::world::stream`): a race's event's
@@ -108,7 +108,7 @@ fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, play
     }
     let collision = location.filter(|_| collide).and_then(|_| {
         let ssb = std::path::Path::new(&world_path);
-        let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
+        let read = |ext: &str| ssx3_formats::data::read(ssb.with_extension(ext)).ok();
         let names = ssx3_formats::world::names::Names::parse(&read("psm")?, &read("phm")?).ok()?;
         // Only the locations the race's load left loaded are in memory: the
         // event's (`section_load_event`); those the stream brings in or lets
@@ -323,8 +323,8 @@ fn stage_terrain(l: &mut Loader, s: &mut Staged) {
     // the world's lights.
     {
         let ssb = std::path::Path::new(&args.world);
-        let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
-        let locations = std::fs::read(ssb.with_extension("sdb")).ok().and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
+        let irr = ssb.ancestors().nth(4).and_then(|worlds| ssx3_formats::data::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
+        let locations = ssx3_formats::data::read(ssb.with_extension("sdb")).ok().and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
         let at = usize::from(setup.location.or(args.follow).unwrap_or(8));
         let event = locations.get(at).and_then(|n| ssx3_fx::sky::section(n)).and_then(ssx3_fx::sky::event_of).unwrap_or(0);
         if let Some(irr) = irr {
@@ -369,9 +369,9 @@ fn stage_models(l: &mut Loader, s: &mut Staged) -> bool {
         return true;
     }
     let ssb = std::path::Path::new(&args.world);
-    let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).ok();
+    let read = |ext: &str| ssx3_formats::data::read(ssb.with_extension(ext)).ok();
     let _names = read("psm").zip(read("phm")).and_then(|(psm, phm)| Names::parse(&psm, &phm).ok());
-    let irr = ssb.ancestors().nth(4).and_then(|worlds| std::fs::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
+    let irr = ssb.ancestors().nth(4).and_then(|worlds| ssx3_formats::data::read(worlds.join("IRR.DAT")).ok()).and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
     // The skies' instances are drawn only as the sky (`crate::render::sky`).
     let locations = read("sdb").and_then(|d| world::sdb::location_names(&d).ok()).unwrap_or_default();
     let skies = ssx3_fx::sky::sky_locations(&locations);
@@ -1648,7 +1648,7 @@ pub(crate) struct ParticleCloud;
 fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let mut art = ParticleArt::default();
-    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return art };
+    let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return art };
     for (k, img) in ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().enumerate() {
         let image = Image::new(
             Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
@@ -1995,7 +1995,7 @@ fn draw_crowd_flashes(
 fn ssh_images(args: &Args, file: &str, raw: bool, images: &mut Assets<Image>) -> std::collections::HashMap<String, Handle<Image>> {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let path = extracted.join("DATA/TEXTURES").join(file);
-    let Ok(data) = std::fs::read(&path) else { return Default::default() };
+    let Ok(data) = ssx3_formats::data::read(&path) else { return Default::default() };
     let decoded = if raw { ssx3_formats::ssh::decode_raw(&data) } else { ssx3_formats::ssh::decode(&data) };
     decoded
         .unwrap_or_default()

@@ -82,7 +82,7 @@ impl WorldStream {
 /// is in; a view for each of the race's `players` (a camera each,
 /// `crate::views`). `None` without the index.
 pub fn load(world: &std::path::Path, ssb_bytes: &[u8], race: Option<u8>, players: usize) -> Option<WorldStream> {
-    let index = std::fs::read(world.with_extension("sdb")).ok().and_then(|d| sdb::parse(&d).map_err(|e| error!("stream index: {e}")).ok())?;
+    let index = ssx3_formats::data::read(world.with_extension("sdb")).ok().and_then(|d| sdb::parse(&d).map_err(|e| error!("stream index: {e}")).ok())?;
     let chunks = index.pages.iter().map(|p| ssb::group_chunks(ssb_bytes, p.offset as usize).unwrap_or(1)).collect();
     let names: Vec<String> = index.locations.iter().map(|l| l.name.clone()).collect();
     let mut streaming = Streaming::new(Cache::new(index, chunks), players);

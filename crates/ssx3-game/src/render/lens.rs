@@ -123,7 +123,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
     static RACES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     commands.insert_race_resource(Lens { generation: RACES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, ..default() });
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
+    let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     let mut handles = Vec::new();
     for name in TEXTURES {

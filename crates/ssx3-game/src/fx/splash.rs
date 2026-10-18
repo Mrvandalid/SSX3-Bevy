@@ -76,7 +76,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
         return;
     }
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
+    let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     let mut art = HashMap::new();
     for (index, name) in TEXTURES {

@@ -116,7 +116,7 @@ struct RibbonArt(HashMap<u8, Handle<Image>>);
 
 fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Assets<Image>>) {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
+    let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/EFFECTS.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     let mut art = HashMap::new();
     // The marker beam's (`crate::fx::beam`) comes from the same file.
@@ -131,7 +131,7 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
         }
         art.insert(index, crate::mods::hd::add_effect(&mut images, image, || crate::mods::hd::texture_key("EFFECTS.SSH", k)));
     }
-    let particle = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")).ok().and_then(|d| ssx3_formats::ssh::decode_raw(&d).ok()).unwrap_or_default();
+    let particle = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")).ok().and_then(|d| ssx3_formats::ssh::decode_raw(&d).ok()).unwrap_or_default();
     let (index, name) = ssx3_fx::anger::TEXTURE;
     if let Some(k) = particle.iter().position(|i| i.short_name == name) {
         let img = &particle[k];

@@ -160,7 +160,7 @@ fn load_strings(extracted: &std::path::Path, language: u32) -> ui::Strings {
 /// options word's bits 22–24, [`load_strings`]).
 pub(crate) fn locale_strings(extracted: &std::path::Path, tables: &[&str], language: u32) -> ui::Strings {
     let lang = ["AMER", "FREN", "GRMN", "SPAN"].get(language as usize).copied().unwrap_or("AMER");
-    ui::Strings(tables.iter().filter_map(|t| std::fs::read(extracted.join(format!("DATA/LOCALE/{t}{lang}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect())
+    ui::Strings(tables.iter().filter_map(|t| ssx3_formats::data::read(extracted.join(format!("DATA/LOCALE/{t}{lang}.LOC"))).ok().and_then(|d| ssx3_formats::loc::parse(&d).ok())).collect())
 }
 
 /// The FEModule's load (`femodule_load`, `0x1A1EF8`): `FE.LUI` and
@@ -171,7 +171,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
         return;
     }
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let read = |p: &str| std::fs::read(extracted.join(p)).map_err(|e| format!("{p}: {e}"));
+    let read = |p: &str| ssx3_formats::data::read(extracted.join(p)).map_err(|e| format!("{p}: {e}"));
     let lui = match read("DATA/UI/FE.LUI").and_then(|d| ssx3_formats::lui::parse(&d).map_err(|e| e.to_string())) {
         Ok(l) => l,
         Err(e) => {
@@ -331,11 +331,11 @@ fn enter(mut commands: Commands, fe: Option<ResMut<Fe>>, race: Option<Res<crate:
 /// (`data/char/mdlps2.big|moby_topa.mpf`): what the outfit cache counts.
 fn outfit_sizes(extracted: &std::path::Path) -> std::collections::HashMap<String, u32> {
     let mut sizes = std::collections::HashMap::new();
-    let Ok(dirs) = std::fs::read_dir(extracted.join("DATA/CHAR")) else { return sizes };
-    for dir in dirs.flatten().filter(|d| d.path().is_dir()) {
+    let Ok(dirs) = ssx3_formats::data::read_dir(extracted.join("DATA/CHAR")) else { return sizes };
+    for dir in dirs.flatten().filter(|d| ssx3_formats::data::is_dir(d.path())) {
         let big = dir.file_name().to_string_lossy().to_ascii_lowercase();
-        for file in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
-            let size = file.metadata().map_or(0, |m| u32::try_from(m.len()).unwrap_or(u32::MAX));
+        for file in ssx3_formats::data::read_dir(dir.path()).into_iter().flatten().flatten() {
+            let size = ssx3_formats::data::len(file.path()).map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
             sizes.insert(format!("data/char/{big}|{}", file.file_name().to_string_lossy().to_ascii_lowercase()), size);
         }
     }
@@ -903,7 +903,7 @@ fn upload(fe: &mut Fe, images: &mut Assets<Image>) {
     for p in fe.fe.take_pictures() {
         let file = fe.root.join(p.file.replace('|', "/"));
         if fe.icons.as_ref().is_none_or(|(f, _)| *f != p.file) {
-            let decoded = std::fs::read(&file).ok().and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
+            let decoded = ssx3_formats::data::read(&file).ok().and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
             fe.icons = Some((p.file.clone(), decoded));
         }
         let found = fe.icons.as_ref().and_then(|(_, list)| match &p.image {
@@ -969,7 +969,7 @@ pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crat
         None => base.to_string(),
     };
     let sdb = std::path::Path::new(&args.world).with_extension("sdb");
-    let locations = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok()).unwrap_or_default();
+    let locations = ssx3_formats::data::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok()).unwrap_or_default();
     let location = match locations.iter().position(|n| n.eq_ignore_ascii_case(setup.course())) {
         Some(k) => k as u8,
         None => {

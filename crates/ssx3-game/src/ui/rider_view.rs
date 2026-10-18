@@ -151,12 +151,12 @@ fn setup(commands: &mut Commands, root: &std::path::Path) -> RiderViews {
     let slots = (0..2)
         .map(|_| Slot { built: 0, dressed: 0, root: None, board: None, board_materials: Vec::new(), clips: empty_clips(), playing: None, ended: false, emitters: Emitters::new(), sync: false, slot_joints: None })
         .collect();
-    let exe = std::fs::read(root.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+    let exe = ssx3_formats::data::read(root.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
     let table = exe.as_ref().and_then(rv::AnimTable::read).unwrap_or_default();
-    let bank = std::fs::read(root.join("DATA/CHAR/ANM.BIG/data/char/fe.afl")).unwrap_or_default();
+    let bank = ssx3_formats::data::read(root.join("DATA/CHAR/ANM.BIG/data/char/fe.afl")).map(|d| d.to_vec()).unwrap_or_default();
     // The light sets (`femodule_load`'s `irradiance_load(0x5041F8)`).
-    let irr = std::fs::read(root.join("DATA/WORLDS/IRR.DAT")).ok().and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
-    let bolt = std::fs::read(root.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok());
+    let irr = ssx3_formats::data::read(root.join("DATA/WORLDS/IRR.DAT")).ok().and_then(|d| ssx3_formats::irradiance::Irradiance::parse(&d).ok());
+    let bolt = ssx3_formats::data::read(root.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok());
     if table.names.is_empty() || bank.is_empty() || irr.is_none() {
         warn!("the rider views: the anim tables, fe.afl or irr.dat missing");
     }

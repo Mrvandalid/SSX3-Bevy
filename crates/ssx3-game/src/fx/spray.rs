@@ -165,10 +165,10 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
         return;
     }
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
+    let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
     // The outfits' emitters, by character (0 Moby … 9 Viggo).
-    if let Some(b) = std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
+    if let Some(b) = ssx3_formats::data::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
         commands.insert_race_resource(OutfitEmitters((0..10).map(|c| b.default_outfit(c).iter().map(|i| (i.emitter, i.emitter_bones)).collect()).collect()));
     }
     let mut art = Vec::new();

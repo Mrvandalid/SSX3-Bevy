@@ -856,7 +856,7 @@ impl Slot {
         let mut first: Option<Arc<Pcm>> = None;
         let mut regions = Vec::new();
         for (k, r) in patch.regions.iter().enumerate() {
-            let read = |name: &str| Some(Arc::new(Pcm::from_wav(&std::fs::read(wav(name)?).ok()?, r.stream.looping())?));
+            let read = |name: &str| Some(Arc::new(Pcm::from_wav(&ssx3_formats::data::read(wav(name)?).ok()?, r.stream.looping())?));
             let pcm = if patch.own_samples(k) {
                 read(&format!("{n}.r{k}.wav"))
             } else {
@@ -931,7 +931,7 @@ impl Sounds {
     /// The world's banks from `dir` (`…/AUDIO.BIG/data/audio`): each bank's
     /// header and its slots' WAVs. Missing files leave slots silent.
     pub fn load(dir: &Path) -> Self {
-        let files: HashMap<String, std::path::PathBuf> = std::fs::read_dir(dir)
+        let files: HashMap<String, std::path::PathBuf> = ssx3_formats::data::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -941,7 +941,7 @@ impl Sounds {
         let mut lengths = HashMap::new();
         for (index, name) in WORLD_BANKS {
             let Some(path) = files.get(name) else { continue };
-            let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
+            let Some(bank) = ssx3_formats::data::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
             let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| files.get(&format!("{name}.{wav}")).cloned())).collect();
             banks.insert(index, Arc::new(slots));
             lengths.insert(index, lengths_of(&bank));
@@ -967,7 +967,7 @@ impl Sounds {
     /// grunt bank, `DATA/AUDIO/GRNT_<x>.BNK`) and the WAVs beside it;
     /// false if the file isn't there.
     pub fn load_bank(&mut self, index: u8, path: &Path) -> bool {
-        let Some(bank) = std::fs::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { return false };
+        let Some(bank) = ssx3_formats::data::read(path).ok().and_then(|d| Bank::parse(&d).ok()) else { return false };
         let slots = (0..bank.slots.len()).map(|slot| Slot::load(&bank, slot, |wav| Some(PathBuf::from(format!("{}.{wav}", path.display()))))).collect();
         self.banks.insert(index, Arc::new(slots));
         self.lengths.insert(index, lengths_of(&bank));
@@ -2011,7 +2011,7 @@ pub fn extracted(args: &Args) -> &Path {
 
 /// A config file of `DATA/CONFIG` as `.inf` sections (none if missing).
 pub fn config(args: &Args, name: &str) -> Vec<ssx3_formats::inf::Section> {
-    std::fs::read(extracted(args).join("DATA/CONFIG").join(name)).map(|b| ssx3_formats::inf::parse(&String::from_utf8_lossy(&b))).unwrap_or_default()
+    ssx3_formats::data::read(extracted(args).join("DATA/CONFIG").join(name)).map(|b| ssx3_formats::inf::parse(&String::from_utf8_lossy(&b))).unwrap_or_default()
 }
 
 fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mixer>, career: Res<crate::save::Career>) {
@@ -2334,7 +2334,7 @@ pub(crate) mod tests {
         let mut rand = snd::Rand::default();
         let (mut played, mut regions, mut own) = (0, 0, 0);
         for (index, name) in WORLD_BANKS {
-            let Some(bank) = std::fs::read(dir.join(name)).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
+            let Some(bank) = ssx3_formats::data::read(dir.join(name)).ok().and_then(|d| Bank::parse(&d).ok()) else { continue };
             for (k, patch) in bank.slots.iter().enumerate() {
                 let Some(patch) = patch else { continue };
                 let slot = sounds.get(index, k).unwrap_or_else(|| panic!("{name} slot {k}"));
@@ -2380,12 +2380,12 @@ pub(crate) mod tests {
         }
         // A CROWD volume's full weight (127) at the race's mix of its
         // category (5), as the 3D update sends it.
-        let mix = std::fs::read(root.join("DATA/CONFIG/MIX.INF")).map(|b| Mix::race(&ssx3_formats::inf::parse(&String::from_utf8_lossy(&b)))).unwrap_or_default();
+        let mix = ssx3_formats::data::read(root.join("DATA/CONFIG/MIX.INF")).map(|b| Mix::race(&ssx3_formats::inf::parse(&String::from_utf8_lossy(&b)))).unwrap_or_default();
         let level = Gain { scalar: mix.scalar(ssx3_audio::mix::cat::EFFECTS), master: 127 }.level(127);
         let out = std::env::var_os("SSX3_RENDER").map(PathBuf::from);
         let mut rendered = 0;
         for name in ["Cheer10", "Cheer20", "Cheer30", "Ahh10", "Ahh20", "Ahh30", "Anticipation10", "Anticipation20", "Anticipation30"] {
-            let Ok(data) = std::fs::read(dir.join(format!("{name}.eam"))) else { continue };
+            let Ok(data) = ssx3_formats::data::read(dir.join(format!("{name}.eam"))) else { continue };
             let eam = Arc::new(ssx3_formats::eam::parse(&data).unwrap());
             let lib = crate::audio::library::Library::default();
             lib.set_fine(std::env::var("SSX3_RENDER_FINE").ok().and_then(|t| t.parse().ok()));

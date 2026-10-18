@@ -59,7 +59,7 @@ impl WorldTriggers {
             })
             .collect();
         let path = crate::audio::extracted(args).join("DATA/CONFIG/WATRIG.ADL");
-        let infos = std::fs::read(&path).ok().and_then(|d| ssx3_formats::watrig::parse(&d).ok());
+        let infos = ssx3_formats::data::read(&path).ok().and_then(|d| ssx3_formats::watrig::parse(&d).ok());
         if infos.is_none() {
             info!("world sounds: no {} (silent)", path.display());
         }
@@ -69,7 +69,7 @@ impl WorldTriggers {
         let audio = crate::audio::extracted(args).join("DATA/AUDIO/AUDIO.BIG");
         let levels = Levels::load(&crate::audio::config(args, "CROWD.INF"), None, |path| {
             let file = audio.join(path.rsplit('|').next()?.replace('\\', "/"));
-            std::fs::read(&file).ok().and_then(|d| ssx3_formats::eam::parse(&d).ok())
+            ssx3_formats::data::read(&file).ok().and_then(|d| ssx3_formats::eam::parse(&d).ok())
         });
         WorldTriggers { triggers: Triggers::new(entries), infos, levels }
     }
@@ -360,7 +360,7 @@ fn load_zone(args: Res<Args>, mut ws: ResMut<WorldSounds>, mut sounds: ResMut<So
     }
     let dir = crate::audio::extracted(&args).join("DATA/AUDIO/AUDIO.BIG/data/audio");
     let file = format!("{}.bnk", z.name).to_ascii_lowercase();
-    let path = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase() == file)).unwrap_or_else(|| PathBuf::from(&file));
+    let path = ssx3_formats::data::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase() == file)).unwrap_or_else(|| PathBuf::from(&file));
     if !sounds.load_bank(crate::audio::bank::ZONE, &path) {
         info!("world sounds: no ambience bank {}", path.display());
     }
@@ -423,7 +423,7 @@ impl WorldSounds {
     fn location_banks_load(&mut self, args: &Args, location: u8, sounds: &mut Sounds) {
         for rid in 0..2u8 {
             let path = PathBuf::from(format!("{}.l{location:02}r{rid}.bnk", args.world));
-            if !path.is_file() {
+            if !ssx3_formats::data::is_file(&path) {
                 continue;
             }
             if self.banks[usize::from(rid)] {

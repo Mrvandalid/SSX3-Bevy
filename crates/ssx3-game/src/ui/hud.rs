@@ -272,7 +272,7 @@ fn font_atlas(images: &mut Assets<Image>, font: &ssx3_formats::sfn::Font) -> (Ha
 }
 
 fn ssh(images: &mut Assets<Image>, path: &std::path::Path) -> Vec<(String, (Handle<Image>, UVec2))> {
-    let Ok(data) = std::fs::read(path) else { return Vec::new() };
+    let Ok(data) = ssx3_formats::data::read(path) else { return Vec::new() };
     let decoded = ssx3_formats::ssh::decode(&data).unwrap_or_default();
     let names: Vec<String> = decoded.iter().map(|i| i.short_name.clone()).collect();
     names.into_iter().zip(crate::ui::canvas::ssh_images(images, path, decoded)).collect()
@@ -295,7 +295,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
             return;
         }
     };
-    let font = |name: &str| std::fs::read(extracted.join(format!("DATA/FONTS/{name}.SFN"))).ok().and_then(|d| ssx3_formats::sfn::parse(&d).ok());
+    let font = |name: &str| ssx3_formats::data::read(extracted.join(format!("DATA/FONTS/{name}.SFN"))).ok().and_then(|d| ssx3_formats::sfn::parse(&d).ok());
     let (Some(fe), Some(hudfont)) = (font("FEFONT"), font("HUDFONT")) else { return };
     let overlay = ssh(&mut images, &extracted.join("DATA/UI/OV_1.SSH")).into_iter().map(|(_, i)| i).collect();
     // The renderer's texture table's entries the 2D draws, by their names
@@ -336,7 +336,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     // table, by the course's code), the riders' names, the characters'; the
     // records as a new game has them (the disc's).
     let mut info = ssx3_hud::overlay::RaceInfo::default();
-    let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+    let exe = ssx3_formats::data::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
     let mut records = exe.as_ref().and_then(ssx3_hud::records::Records::defaults).unwrap_or_default();
     // Then the career's in memory (`--save`'s card loaded,
     // `save_global_load`, or as the last race left them).
@@ -347,7 +347,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
             info.event_id = k as i32;
             info.event = name;
         }
-        info.characters = std::fs::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
+        info.characters = ssx3_formats::data::read(extracted.join("DATA/BE/CHARDB.DBL")).map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
         seated_info(&mut info, ride);
         // A race of the `online` mod: its players' names on the race's
         // screens, as Multiplayer's ("Ann (Zoe)").
@@ -390,7 +390,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
     // starts (`pathman_find_start` falls back to the first record).
     flow.overlays.session_areas = exe.as_ref().map(ssx3_hud::session::areas).unwrap_or_default();
     // The rewards file's names, for the rewards' list.
-    flow.overlays.reward_names = std::fs::read(extracted.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d)).unwrap_or_default();
+    flow.overlays.reward_names = ssx3_formats::data::read(extracted.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d)).unwrap_or_default();
     if let Some(r) = ride.as_ref() {
         let c = &r.race.course;
         let w = &mut flow.overlays.world;

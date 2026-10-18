@@ -205,7 +205,7 @@ fn enter(mut commands: Commands, args: Res<crate::Args>, loading: Option<ResMut<
         ))
         .id();
     loading.camera = Some(camera);
-    let exe = std::fs::read(extracted(&args).join("SLES_516.97")).ok();
+    let exe = ssx3_formats::data::read(extracted(&args).join("SLES_516.97")).ok();
     let image = exe.as_deref().and_then(|d| ssx3_formats::elf::Image::parse(d).ok()).and_then(|elf| {
         let shape = elf.read(0x47A748, 0x7E0)?.to_vec();
         let images = ssx3_formats::ssh::decode(&shape).ok()?;
@@ -222,7 +222,7 @@ fn enter(mut commands: Commands, args: Res<crate::Args>, loading: Option<ResMut<
 /// A loading screen's files (`gameloadscreen_load` `0x232CF8`, `feload_load`
 /// `0x233310`): its `.LUI` and shape file, the fonts, the strings.
 fn load_ui(root: &std::path::Path, images: &mut Assets<Image>, name: &str, canvas: &mut Canvas, language: u32) -> Option<Ui> {
-    let read = |p: &str| std::fs::read(root.join(p)).ok();
+    let read = |p: &str| ssx3_formats::data::read(root.join(p)).ok();
     let lui = ssx3_formats::lui::parse(&read(&format!("DATA/UI/{name}.LUI"))?).ok()?;
     let sfn = |n: &str| read(&format!("DATA/FONTS/{n}.SFN")).and_then(|d| ssx3_formats::sfn::parse(&d).ok());
     let (fefont, hudfont) = (sfn("FEFONT")?, sfn("HUDFONT")?);
@@ -294,7 +294,7 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
         LoadScreen::mp_match(&ctx, fe.kind, fe.peak(), fe.event_name(), &players, pics)
     } else if loading.to_race {
         let pic = picture(root.join(format!("DATA/UI/COURSPIC.BIG/{}.ssh", loading::course_picture(fe.event))));
-        let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
+        let names = ssx3_formats::data::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
         let stats = career.stats(character);
         // The level 1 with the player's rules word's bit 1 (the bragging
         // rights' base character).
@@ -343,7 +343,7 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
         // `feload_load`: with the `GameModeMan`'s event done (`+0x9C`)
         // outside World Circuit, `100QPStat` and no picture; the run's
         // statistics as the player's finish submitted them.
-        let names = std::fs::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
+        let names = ssx3_formats::data::read(root.join("DATA/BE/CHARDB.DBL")).map(|d| loading::full_names(&d)).unwrap_or_default();
         let run = career.run_stats.map(|(r, _)| r).unwrap_or_default();
         let stat = loading::QpStat {
             rider: names.get(character).cloned().unwrap_or_default(),

@@ -208,7 +208,7 @@ pub(crate) fn trick_event(args: &Args, setup: &crate::mode::RaceSetup, you: &str
         return None;
     }
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok())?;
+    let exe = ssx3_formats::data::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok())?;
     let table = ssx3_race::event::heat_records(&exe)?;
     let character = ssx3_rider::board::character(crate::rider::base_of(you)).unwrap_or(4);
     let code = ssx3_hud::eventselect::EVENTS.get(usize::from(event)).map_or("", |e| e.1);
@@ -866,7 +866,7 @@ pub fn setup(
     roots: ssx3_fx::octree::Roots,
 ) -> Result<Vec<(Vec3, Vec3)>, String> {
     let ssb = std::path::Path::new(&args.world);
-    let read = |ext: &str| std::fs::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
+    let read = |ext: &str| ssx3_formats::data::read(ssb.with_extension(ext)).map_err(|e| format!("bam.{ext}: {e}"));
     let mut names = Names::parse(&read("psm")?, &read("phm")?).map_err(|e| e.to_string())?;
     // The locations' names, which give each its section (`Ground::section`).
     names.locations = ssx3_formats::world::sdb::location_names(&read("sdb")?).map_err(|e| e.to_string())?;
@@ -2595,7 +2595,7 @@ mod tests {
         assert_eq!(racing_players(2, true, true, true, false, 6), 1);
         let root = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extracted"));
         let dir = root.join("DATA/WORLDS/BAM.BIG/data/worlds/bam");
-        let (Ok(ssb), Ok(psm), Ok(phm)) = (std::fs::read(dir.with_extension("ssb")), std::fs::read(dir.with_extension("psm")), std::fs::read(dir.with_extension("phm"))) else {
+        let (Ok(ssb), Ok(psm), Ok(phm)) = (ssx3_formats::data::read(dir.with_extension("ssb")), ssx3_formats::data::read(dir.with_extension("psm")), ssx3_formats::data::read(dir.with_extension("phm"))) else {
             eprintln!("skipped: no dump at {}", root.display());
             return;
         };

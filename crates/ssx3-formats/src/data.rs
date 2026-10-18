@@ -114,16 +114,15 @@ impl GameData {
 
     /// A folder's entries: on the disk in the order the system gives them, on
     /// the disc in the order NTFS lists an extracted folder's (by uppercased name).
-    pub fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        match self.on_disc(path) {
+    pub fn read_dir(&self, path: &Path) -> io::Result<ReadDir> {
+        let entries: Vec<io::Result<DirEntry>> = match self.on_disc(path) {
             Some((iso, parts)) => {
                 let names = iso.list(&parts).ok_or_else(|| not_found(path))?;
-                Ok(names.into_iter().map(|name| DirEntry { path: path.join(&name), name }).collect())
+                names.into_iter().map(|name| Ok(DirEntry { path: path.join(&name), name })).collect()
             }
-            None => std::fs::read_dir(path)?
-                .map(|e| e.map(|e| DirEntry { path: e.path(), name: e.file_name().to_string_lossy().into_owned() }))
-                .collect(),
-        }
+            None => std::fs::read_dir(path)?.map(|e| e.map(|e| DirEntry { path: e.path(), name: e.file_name().to_string_lossy().into_owned() })).collect(),
+        };
+        Ok(ReadDir(entries.into_iter()))
     }
 
     /// A file to read in pieces (music, movies): on the disc, a stored
@@ -154,6 +153,65 @@ impl GameData {
             }
         }
         Some((iso, parts))
+    }
+}
+
+/// A folder's entries, as `std::fs::ReadDir` gives them.
+pub struct ReadDir(std::vec::IntoIter<io::Result<DirEntry>>);
+
+impl Iterator for ReadDir {
+    type Item = io::Result<DirEntry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+
+/// One file of the disc's data, as [`GameData::files`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscFile {
+    /// Its path in the data, `/`-separated (`DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb`):
+    /// where `ssx3-extract extract` writes it under its folder.
+    pub path: String,
+    /// The bytes it takes in the image (compressed, for a compressed
+    /// member): the work of reading it, for a progress bar.
+    pub stored: u64,
+}
+
+impl GameData {
+    /// Every file of the disc's data, as `extract` lays it out (the
+    /// converted audio and movies aren't among them), in listing order;
+    /// empty for an extracted folder. Indexes every archive (about a
+    /// second and a half for the retail disc).
+    pub fn files(&self) -> Vec<DiscFile> {
+        let mut out = Vec::new();
+        if let Source::Iso(iso) = &self.source {
+            iso.walk(0, "", &mut out);
+        }
+        out
+    }
+
+    /// Writes every file of the disc's data under `out`, as
+    /// `ssx3-extract extract` does (without its conversions): an install's
+    /// one-time extraction. `progress(done, total)` counts stored bytes
+    /// ([`DiscFile::stored`]) after each file; returning `false` stops.
+    pub fn extract_to(&self, out: &Path, mut progress: impl FnMut(u64, u64) -> bool) -> io::Result<()> {
+        let files = self.files();
+        let total = files.iter().map(|f| f.stored).sum();
+        let mut done = 0;
+        for f in &files {
+            let dest = out.join(&f.path);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut from = self.open(&self.root.join(&f.path))?;
+            io::copy(&mut from, &mut io::BufWriter::new(File::create(&dest)?))?;
+            done += f.stored;
+            if !progress(done, total) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -238,8 +296,8 @@ pub fn is_dir(path: impl AsRef<Path>) -> bool {
     }
 }
 
-/// `std::fs::read_dir`, through the installed source (all entries at once).
-pub fn read_dir(path: impl AsRef<Path>) -> io::Result<Vec<DirEntry>> {
+/// `std::fs::read_dir`, through the installed source.
+pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     match current() {
         Some(d) => d.read_dir(path.as_ref()),
         None => GameData::dir(PathBuf::new()).read_dir(path.as_ref()),
@@ -260,6 +318,21 @@ pub fn len(path: impl AsRef<Path>) -> io::Result<u64> {
         Some(d) => d.len(path.as_ref()),
         None => std::fs::metadata(path).map(|m| m.len()),
     }
+}
+
+/// A path given in a dump (`extracted/DATA/WORLDS/…`) as a path in the data:
+/// from its `DATA` folder on (a path without one as it is).
+pub fn data_path(path: &Path) -> PathBuf {
+    let comps: Vec<Component> = path.components().collect();
+    let at = comps.iter().position(|c| c.as_os_str().eq_ignore_ascii_case("DATA")).unwrap_or(0);
+    comps[at..].iter().collect()
+}
+
+/// Installs the disc image `iso` and returns `world` (a path in the data or
+/// in a dump) as a path in it: the tools' `--iso`.
+pub fn install_iso(iso: &Path, world: &Path) -> io::Result<PathBuf> {
+    let d = install(GameData::iso(iso)?);
+    Ok(d.root().join(data_path(world)))
 }
 
 /// A relative path with only normal components, as `extract` writes a
@@ -584,17 +657,46 @@ impl IsoSource {
     fn open(&self, parts: &[String]) -> io::Result<DataReader> {
         let (id, loc) = self.file_loc(parts)?;
         if let Src::Disc { offset, len } = loc.src {
-            let mut first = [0u8; 2];
-            if len >= 2 {
+            let mut first = [0u8; 5];
+            if len >= 5 {
                 read_at(&self.file, &mut first, offset)?;
             }
             // Stored as it is (a file on the disc, or a member that isn't compressed): read in place.
-            if !loc.member || !(first[1] == 0xFB && first[0] & 0x7E == 0x10) {
+            if !(loc.member && refpack::is_refpack(&first)) {
                 return Ok(DataReader { inner: Inner::Range { file: self.file.clone(), start: offset, pos: 0 }, len });
             }
         }
         let data = self.data(id, loc)?;
         Ok(DataReader { len: data.len() as u64, inner: Inner::Mem(io::Cursor::new(data)) })
+    }
+
+    /// Every file under `id` (settling every archive), depth first in listing order.
+    fn walk(&self, id: usize, prefix: &str, out: &mut Vec<DiscFile>) {
+        self.settle(id);
+        let children: Vec<(String, usize)> = {
+            let tree = self.tree.read().unwrap_or_else(|e| e.into_inner());
+            let State::Dir(children) = &tree.nodes[id].state else { return };
+            let mut c: Vec<(String, usize)> = children.values().map(|&c| (tree.nodes[c].name.clone(), c)).collect();
+            c.sort_by_key(|(n, _)| n.to_ascii_uppercase());
+            c
+        };
+        for (name, c) in children {
+            let path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            self.settle(c);
+            let (state_is_dir, loc) = {
+                let tree = self.tree.read().unwrap_or_else(|e| e.into_inner());
+                (matches!(tree.nodes[c].state, State::Dir(_)), (matches!(tree.nodes[c].state, State::File)).then_some(tree.nodes[c].loc).flatten())
+            };
+            if state_is_dir {
+                self.walk(c, &path, out);
+            } else if let Some(loc) = loc {
+                let stored = match loc.src {
+                    Src::Disc { len, .. } => len,
+                    Src::In { len, .. } => len.into(),
+                };
+                out.push(DiscFile { path, stored });
+            }
+        }
     }
 
     fn list(&self, parts: &[String]) -> Option<Vec<String>> {
@@ -605,10 +707,10 @@ impl IsoSource {
             let State::Dir(children) = &tree.nodes[id].state else { return None };
             children.values().copied().collect()
         };
-        // A member that doesn't decompress isn't listed, as `extract` didn't write it.
-        for &c in &child_ids {
-            self.settle(c);
-        }
+        // The entries aren't settled here (listing a folder of nested
+        // archives would decompress them all): a member found not to
+        // decompress (`extract` didn't write it; none on the retail disc,
+        // `tests/data_retail.rs`) is left out once something has tried it.
         let tree = self.tree.read().unwrap_or_else(|e| e.into_inner());
         let mut names: Vec<String> = child_ids.iter().filter(|&&c| !matches!(tree.nodes[c].state, State::Gone)).map(|&c| tree.nodes[c].name.clone()).collect();
         names.sort_by_key(|n| n.to_ascii_uppercase());
@@ -680,13 +782,20 @@ mod tests {
         assert_eq!(&*d.read(&root.join("DATA/X.BIN/data/n.big/data/inner.txt")).unwrap(), b"inside");
         assert!(d.is_dir(&root.join("DATA/X.BIN/data/n.big")) && d.is_file(&root.join("DATA/X.BIN/data/a.txt")));
         assert!(!d.exists(&root.join("DATA/X.BIN/_.mpf")) && !d.exists(&root.join("DATA/NOPE")));
-        let names: Vec<_> = d.read_dir(&root.join("DATA/X.BIN/data")).unwrap().iter().map(|e| e.name.clone()).collect();
+        let names: Vec<_> = d.read_dir(&root.join("DATA/X.BIN/data")).unwrap().flatten().map(|e| e.name).collect();
         assert_eq!(names, ["a.txt", "b.bin", "n.big"]);
         let mut r = d.open(&root.join("DATA/X.BIN/data/a.txt")).unwrap();
         r.seek(SeekFrom::Start(1)).unwrap();
         let mut s = String::new();
         r.read_to_string(&mut s).unwrap();
         assert_eq!((s.as_str(), r.len()), ("ello", 5));
+        let files: Vec<_> = d.files().into_iter().map(|f| (f.path, f.stored)).collect();
+        let want = [("DATA/X.BIN/data/a.txt", 5), ("DATA/X.BIN/data/b.bin", 12), ("DATA/X.BIN/data/n.big/data/inner.txt", 6), ("README.TXT", 5)];
+        assert_eq!(files, want.map(|(p, n)| (p.to_string(), n)));
+        let out = std::env::temp_dir().join(format!("ssx3-data-test-{}", std::process::id()));
+        d.extract_to(&out, |_, _| true).unwrap();
+        assert_eq!(std::fs::read(out.join("DATA/X.BIN/data/b.bin")).unwrap(), b"abcde");
+        let _ = std::fs::remove_dir_all(out);
         // A path outside the root is the disk's.
         assert!(d.exists(&path));
         drop(d);

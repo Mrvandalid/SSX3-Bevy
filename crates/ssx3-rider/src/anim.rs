@@ -1593,9 +1593,9 @@ impl Library {
     /// From the extracted `DATA/CHAR` folder: the bank, the board's
     /// bindings, and the skeleton (any rider's top; Zoe's).
     pub fn load(char_dir: &Path) -> Option<Self> {
-        let afl_data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).ok()?;
-        let bindings = std::fs::read(char_dir.join("MDLPS2.BIG/board_BindingsA.mpf")).ok();
-        let skeleton = std::fs::read(char_dir.join("MDLPS2.BIG/zoe_TopA.mpf")).ok();
+        let afl_data = ssx3_formats::data::read(char_dir.join("ANM.BIG/data/char/basic.afl")).ok()?.to_vec();
+        let bindings = ssx3_formats::data::read(char_dir.join("MDLPS2.BIG/board_BindingsA.mpf")).ok();
+        let skeleton = ssx3_formats::data::read(char_dir.join("MDLPS2.BIG/zoe_TopA.mpf")).ok();
         Self::new(afl_data, bindings.as_deref(), skeleton.as_deref())
     }
 

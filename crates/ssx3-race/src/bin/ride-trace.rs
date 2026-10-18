@@ -54,9 +54,9 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--every] [--ulps K] [--free K@TICK] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO] [--also LOCATION]...";
+    let usage = "usage: ride-trace <bam.ssb> <location> <trace.csv> [--from TICK] [--ticks N] [--rider zoe] [--csv out.csv] [--left STEP] [--resync] [--every] [--ulps K] [--free K@TICK] [--alone] [--chop] [--size K=SIZE]... [--stats S0,...,S6] [--difficulty D] [--world-circuit KIND,TYPE,EVENT] [--state FILE] [--show FROM-TO] [--also LOCATION]... [--iso <SSX 3.iso>]";
     let mut args = std::env::args().skip(1);
-    let ssb = PathBuf::from(args.next().ok_or(usage)?);
+    let mut ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let trace = PathBuf::from(args.next().ok_or(usage)?);
     let (mut opts, mut ticks, mut csv) = (Options::default(), usize::MAX, None);
@@ -78,6 +78,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         match flag.as_str() {
             "--from" => opts.from = Some(value.parse::<u32>()?),
             "--ulps" => opts.ulps = Some(value.parse::<usize>()?),
+            "--iso" => ssb = ssx3_formats::data::install_iso(std::path::Path::new(&value), &ssb)?,
             "--free" => {
                 let (k, t) = value.split_once('@').ok_or(usage)?;
                 (opts.resync, opts.free) = (true, Some((k.parse()?, t.parse()?)));
@@ -129,15 +130,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ),
         None => println!("no save state beside the trace: a new career's Quick Play race"),
     }
-    let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
+    let w = World::load(&ssx3_formats::data::read(&ssb)?, |_| true)?;
     // The race's collision holds only its event's locations (and with
     // `--also`, another event's too, streamed in as the trace rode on).
     opts.locations = replay::race_locations(std::path::Path::new(&ssb), location);
     opts.streamed = replay::streamed_locations(std::path::Path::new(&ssb), &also);
-    let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
-    names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;
+    let mut names = Names::parse(&ssx3_formats::data::read(ssb.with_extension("psm"))?, &ssx3_formats::data::read(ssb.with_extension("phm"))?)?;
+    names.locations = ssx3_formats::world::sdb::location_names(&ssx3_formats::data::read(ssb.with_extension("sdb"))?)?;
     let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");
-    let map = pad::InputMap::parse(&std::fs::read_to_string(&map_path)?);
+    let map = pad::InputMap::parse(&ssx3_formats::data::read_to_string(&map_path)?);
     let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_rider::anim::Library::load(&x.join("DATA/CHAR"))).map(Arc::new);
     let (mut replay, mut race, mut world) = Replay::new(&w, &names, location, Arc::clone(&rows), map, anims, &opts)?;
     let (start, others, resync) = (replay.start, replay.others, replay.resync);

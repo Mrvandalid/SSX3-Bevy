@@ -289,7 +289,7 @@ fn folder(option: &str, marker: Option<&str>) -> PathBuf {
 /// The name of image `k` of the shape file at `rel` (a key's path, lower
 /// case) under the extracted dump, for the overrides named by it.
 fn ssh_name(rel: &str, k: usize) -> Option<String> {
-    let data = std::fs::read(ROOT.get()?.join(rel)).ok()?;
+    let data = ssx3_formats::data::read(ROOT.get()?.join(rel)).ok()?;
     let images = ssx3_formats::ssh::decode_raw(&data).ok()?;
     Some(images.get(k)?.name().to_string())
 }

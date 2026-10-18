@@ -56,7 +56,7 @@ pub fn font_atlas(images: &mut Assets<Image>, font: &ssx3_formats::sfn::Font) ->
 
 /// The first image of a `.ssh` file, uploaded; none when it can't be read.
 pub fn ssh_image(images: &mut Assets<Image>, path: &std::path::Path) -> Option<(Handle<Image>, UVec2)> {
-    let data = std::fs::read(path).ok()?;
+    let data = ssx3_formats::data::read(path).ok()?;
     let i = ssx3_formats::ssh::decode(&data).ok()?.into_iter().next()?;
     Some(image_keyed(images, i.width, i.height, i.rgba, || crate::mods::hd::key(path, 0)))
 }

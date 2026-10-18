@@ -88,7 +88,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, setup: Option<Res<crate
     let players = setup.as_deref().map_or(1, |s| crate::views::players(&args, s));
     commands.insert_race_resource(Snow { query: [WeatherQuery::default(); 2], fall: Snowfall::new(players, || clock.draw()), flakes: [Vec::new(), Vec::new()], frames: [[0.0; 4]; 2] });
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let Ok(data) = std::fs::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
+    let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let Some((k, img)) = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().enumerate().find(|(_, i)| i.short_name == "sfal") else { return };
     let image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
     commands.insert_race_resource(SnowArt(crate::mods::hd::add_effect(&mut images, image, || crate::mods::hd::texture_key("PARTICLE.SSH", k))));

@@ -508,13 +508,13 @@ impl Speech {
     pub fn load(audio: &Path, language: u32, seed: u32) -> Option<Self> {
         let speech = audio.join("SPEECH.BIG/data/speech/char");
         let lang = audio.join(format!("{}.BIG/data/speech/char", language_bank(language)));
-        let db = EventDb::parse(&std::fs::read(speech.join("headers.big/data/speech/char/eventdat/Events.evt")).ok()?).ok()?;
+        let db = EventDb::parse(&ssx3_formats::data::read(speech.join("headers.big/data/speech/char/eventdat/Events.evt")).ok()?).ok()?;
         let mut banks = Vec::new();
         for (dir, sub) in [(&speech, "headers.big"), (&lang, "langhead.big")] {
-            let mut names: Vec<PathBuf> = std::fs::read_dir(dir.join(sub).join("data/speech/char")).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hdr"))).collect();
+            let mut names: Vec<PathBuf> = ssx3_formats::data::read_dir(dir.join(sub).join("data/speech/char")).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hdr"))).collect();
             names.sort();
             for h in names {
-                let header = Header::parse(&std::fs::read(&h).ok()?).ok()?;
+                let header = Header::parse(&ssx3_formats::data::read(&h).ok()?).ok()?;
                 let stem = h.file_stem()?.to_string_lossy().into_owned();
                 banks.push((dir.join(format!("{stem}.dat")), header));
             }

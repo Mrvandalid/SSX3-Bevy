@@ -2,7 +2,7 @@
 //! lines, riders) and, with `--ride`, a board to ride down a course.
 //!
 //! ```text
-//! ssx3-game [--world <bam.ssb>] [--tracks 6,8]
+//! ssx3-game [--iso <SSX 3.iso>] [--world <bam.ssb>] [--tracks 6,8]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
 //!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad] [--background-input]
@@ -232,6 +232,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
         }
     };
     let (mut named_settings, mut no_settings, mut frames_given) = (None, false, false);
+    let (mut iso, mut world_given) = (None, false);
     let mut overrides = display::Overrides::default();
     // `--debug`'s and `--bones`'s drawings, on for the run (`debug.rs`).
     let mut debug_flags = ui::debug::DebugView::default();
@@ -288,7 +289,11 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
         }
         let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
-            "--world" => args.world = value,
+            "--world" => {
+                args.world = value;
+                world_given = true;
+            }
+            "--iso" => iso = Some(std::path::PathBuf::from(value)),
             "--tracks" => {
                 args.tracks = Some(value.split(',').map(|t| t.trim().parse()).collect::<Result<_, _>>().map_err(|e| format!("--tracks: {e}"))?)
             }
@@ -365,6 +370,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     }
     // The settings file's mods join `--mod`'s; a reproducible run ignores
     // the file unless `--settings` names it (`settings.rs`).
+    args.world = game_data(&args.world, iso, world_given)?;
     let reproducible = args.trace.is_some() || args.screenshot.is_some() || frames_given;
     let named = named_settings.is_some();
     let mut settings = settings::Settings::choose(settings::Choice::of(named_settings, no_settings, reproducible, settings::default_path())?);
@@ -418,6 +424,39 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
         return Err(format!("--trace replays the game's ride; the gameplay mods ({}) would part the port from it", gameplay.join(", ")));
     }
     Ok((args, settings))
+}
+
+/// Installs where the game's data comes from (`ssx3_formats::data`) and
+/// returns `--world` as a path in it: the disc image `--iso` names; else
+/// the extracted folder `--world` is in (six levels up), when given so or
+/// when it's there; else the image `SSX3_ISO` names (a dev's shell sets it
+/// for the tests, and a dump holds the converted audio, so a dump comes
+/// first). `--world` may be a path in the data (`DATA/WORLDS/…`) or in a
+/// dump (`extracted/DATA/WORLDS/…`).
+fn game_data(world: &str, iso: Option<std::path::PathBuf>, world_given: bool) -> Result<String, String> {
+    use ssx3_formats::data::{self, GameData};
+    use std::path::{Path, PathBuf};
+    let comps: Vec<_> = Path::new(world).components().collect();
+    let at = comps.iter().position(|c| c.as_os_str().eq_ignore_ascii_case("DATA"));
+    // The world's path within the data: from its `DATA` folder on.
+    let rel: PathBuf = comps[at.unwrap_or(0)..].iter().collect();
+    let disc = |iso: &Path| -> Result<String, String> {
+        let d = data::install(GameData::iso(iso).map_err(|e| format!("{}: {e}", iso.display()))?);
+        Ok(d.root().join(&rel).to_string_lossy().into_owned())
+    };
+    if let Some(iso) = iso {
+        return disc(&iso);
+    }
+    let dump_form = matches!(at, Some(i) if i > 0);
+    let root: PathBuf = if dump_form { comps[..at.unwrap_or(0)].iter().collect() } else { PathBuf::from("extracted") };
+    let env_iso = std::env::var_os("SSX3_ISO").map(PathBuf::from).filter(|p| p.is_file());
+    match env_iso {
+        Some(iso) if !(root.is_dir() || world_given && dump_form) => disc(&iso),
+        _ => {
+            data::install(GameData::dir(&root));
+            Ok(if dump_form { world.to_string() } else { root.join(&rel).to_string_lossy().into_owned() })
+        }
+    }
 }
 
 /// The window's title; a modded run says so in it too.

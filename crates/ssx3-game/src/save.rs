@@ -150,11 +150,11 @@ impl FromWorld for Career {
         let path = args.save.as_ref().map(std::path::PathBuf::from);
         let card = path.as_ref().and_then(|p| ssx3_save::Card::load(p).map_err(|e| warn!("--save {}: {e}", p.display())).ok()).unwrap_or_default();
         let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-        let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
+        let exe = ssx3_formats::data::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok());
         // The rewards' picks read the rewards file's counts and the outfit
         // items (`rewards_table`, the bolt manager).
-        let bolt = std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok());
-        let names = std::fs::read(extracted.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d));
+        let bolt = ssx3_formats::data::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok());
+        let names = ssx3_formats::data::read(extracted.join("DATA/BE/RWRDPS2.DAT")).ok().and_then(|d| ssx3_hud::reward_list::RewardNames::parse(&d));
         // The extra characters the rewards file lists (type 8, the id in the
         // fourth word's top byte), which the `unlocks` mod gives.
         let extra_ids = names.as_ref().map(|n| n.records[8].iter().map(|r| r.2 >> 24).filter(|id| (10..30).contains(id)).collect()).unwrap_or_default();
@@ -170,7 +170,7 @@ impl FromWorld for Career {
         Career {
             card,
             // With each character's new-career outfit from the outfit data.
-            tables: exe.as_ref().and_then(ssx3_save::CareerTables::read).map(|t| match std::fs::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
+            tables: exe.as_ref().and_then(ssx3_save::CareerTables::read).map(|t| match ssx3_formats::data::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
                 Some(bolt) => t.with_outfits(&bolt),
                 None => t,
             }),

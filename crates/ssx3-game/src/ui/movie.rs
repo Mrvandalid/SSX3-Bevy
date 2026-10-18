@@ -20,7 +20,6 @@
 //! videos (`fe_gallery_view` → `cFEStateVideoPlayer`).
 
 use std::collections::VecDeque;
-use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -219,7 +218,7 @@ struct MovieSprite;
 
 /// A movie playing.
 pub struct Movie {
-    chunks: Chunks<BufReader<File>>,
+    chunks: Chunks<BufReader<ssx3_formats::data::DataReader>>,
     decoder: Decoder,
     /// Frames decoded and not yet shown, in display order.
     ready: VecDeque<Arc<Frame>>,
@@ -259,7 +258,7 @@ impl Movie {
     /// screen (the screen's size over the frame's: the whole of
     /// the 640 × 480 space, `crate::render::screen`). `now_ms` starts the clock.
     pub fn open(path: &Path, now_ms: i64, audible: bool, commands: &mut Commands, images: &mut Assets<Image>, library: &crate::audio::library::Library) -> Option<Movie> {
-        let file = match File::open(path) {
+        let file = match ssx3_formats::data::open(path) {
             Ok(f) => f,
             Err(e) => {
                 warn!("movie {}: {e}", path.display());
@@ -297,7 +296,7 @@ impl Movie {
         m.sprite = commands.spawn((Sprite { image, custom_size: Some(Vec2::new(640.0, 480.0)), ..default() }, Transform::from_xyz(0.0, 0.0, 50.0), MovieSprite)).id();
         let mut wav = path.as_os_str().to_owned();
         wav.push(".wav");
-        if audible && let Some(audio) = std::fs::read(&wav).ok().and_then(|b| MovieAudio::from_wav(&b)) {
+        if audible && let Some(audio) = ssx3_formats::data::read(&wav).ok().and_then(|b| MovieAudio::from_wav(&b)) {
             let audio = Arc::new(audio);
             let stream: crate::audio::library::Stream = Arc::new(Mutex::new(MovieStream { audio: audio.clone(), pos: 0.0 }));
             library.set_stream(crate::audio::library::StreamKind::Movie, Some(stream.clone()));
@@ -535,7 +534,7 @@ impl Boot {
 /// The disc's file `name` in `dir`, whatever its case (the dump keeps the
 /// disc's upper case).
 pub fn find(dir: &Path, name: &str) -> PathBuf {
-    std::fs::read_dir(dir)
+    ssx3_formats::data::read_dir(dir)
         .ok()
         .and_then(|list| list.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name))))
         .unwrap_or_else(|| dir.join(name))

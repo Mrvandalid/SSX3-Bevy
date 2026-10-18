@@ -100,7 +100,7 @@ pub(crate) fn challenge_event(args: &crate::Args, setup: &crate::mode::RaceSetup
     }
     let mut ev = ChallengeEvent::new(event_type)?;
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let exe = std::fs::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok())?;
+    let exe = ssx3_formats::data::read(extracted.join("SLES_516.97")).ok().and_then(|d| ssx3_formats::elf::Image::parse(&d).ok())?;
     let table = ssx3_race::event::challenge_records(&exe)?;
     let heats = ssx3_race::event::heat_records(&exe)?;
     let character = ssx3_rider::board::character(crate::rider::base_of(you)).unwrap_or(4);

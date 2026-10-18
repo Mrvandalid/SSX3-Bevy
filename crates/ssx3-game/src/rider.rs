@@ -439,7 +439,7 @@ pub fn spawn_model(
     let mut lower = Vec::new();
     let mut skeleton = None;
     // Part files by lower-case name: the outfit data spells them in lower case.
-    let files: std::collections::HashMap<String, PathBuf> = std::fs::read_dir(char_dir.join("MDLPS2.BIG"))
+    let files: std::collections::HashMap<String, PathBuf> = ssx3_formats::data::read_dir(char_dir.join("MDLPS2.BIG"))
         .map(|dir| dir.filter_map(|e| e.ok().map(|e| e.path())).map(|p| (p.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase(), p)).collect())
         .unwrap_or_default();
     for (model, levels) in fixed_parts(&files, &look)? {
@@ -459,7 +459,7 @@ pub fn spawn_model(
     let yaw = (-facing.x).atan2(-facing.z);
     // An animated rider's hips carry their own height (about 90 cm above the feet),
     // so the root sits on the ground; in the bind pose the hips are at the origin.
-    let animated = char_dir.join("ANM.BIG/data/char/basic.afl").is_file();
+    let animated = ssx3_formats::data::is_file(char_dir.join("ANM.BIG/data/char/basic.afl"));
     let lift = if animated { 0.0 } else { -lowest };
     let place = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet) * axes * Mat4::from_translation(Vec3::new(0.0, 0.0, lift));
     let root = commands.spawn((Transform::from_matrix(place), Visibility::default())).id();
@@ -669,7 +669,7 @@ pub fn spawn_model(
         .board
         .first()
         .and_then(|f| part_path(&char_dir, f))
-        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|p| ssx3_formats::data::read(p).ok())
         .and_then(|b| mpf::parse(&b).ok())
         .and_then(|m| m.into_iter().next())
         .filter(|m| m.bones.len() >= 2);
@@ -687,7 +687,7 @@ pub fn spawn_model(
     let flap_bones = [named("head"), named("middlespine"), named("hips")];
     let mut flap_rest = [[Quat::IDENTITY; 3]; 2];
     if animated {
-        let data = std::fs::read(char_dir.join("ANM.BIG/data/char/basic.afl")).map_err(|e| e.to_string())?;
+        let data = ssx3_formats::data::read(char_dir.join("ANM.BIG/data/char/basic.afl")).map_err(|e| e.to_string())?.to_vec();
         // As the game's setup does: pose the riding clip's first frame and
         // record each foot in board_childg's frame.
         if let (Ok(bank), Some((left, right))) = (afl::parse(&data), feet)
@@ -1510,7 +1510,7 @@ fn board_levels(char_dir: &Path, look: &Outfit) -> Result<Vec<(u8, mpf::Model)>,
     let mut out = Vec::new();
     for file in &look.board {
         let path = part_path(char_dir, file).ok_or(format!("{file} not on disc"))?;
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = ssx3_formats::data::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let models = mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let names: Vec<&[String; 4]> = look.slots.iter().filter(|(f, _)| f == file).map(|(_, n)| n).collect();
         let at = |level: usize| names.iter().find_map(|n| models.iter().find(|m| !n[level].is_empty() && m.name == n[level])).cloned();
@@ -1622,7 +1622,7 @@ fn fixed_parts(files: &std::collections::HashMap<String, PathBuf>, look: &Outfit
         if cache.contains_key(name.as_str()) {
             continue;
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = ssx3_formats::data::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         cache.insert(name, mpf::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     let named = |models: &[mpf::Model], n: &str| models.iter().find(|m| !n.is_empty() && m.name == n).cloned();
@@ -1795,7 +1795,7 @@ impl Outfit {
 const PDA_ITEM: i16 = 4;
 
 fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit, String), String> {
-    let data = std::fs::read(char_dir.join("BOLTPS2.DAT")).map_err(|e| format!("BOLTPS2.DAT: {e}"))?;
+    let data = ssx3_formats::data::read(char_dir.join("BOLTPS2.DAT")).map_err(|e| format!("BOLTPS2.DAT: {e}"))?;
     let b = bolt::parse(&data).map_err(|e| e.to_string())?;
     let drawn = rider.split_once('@').map_or(rider, |(o, _)| o);
     let character = b.character(drawn).ok_or(format!("unknown rider {drawn}"))?;
@@ -1850,7 +1850,7 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
     for t in textures {
         let Some((archive, file)) = t.rsplit_once('|') else { continue };
         let dir = char_dir.join(archive.rsplit('/').next().unwrap_or(archive).to_ascii_uppercase());
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = ssx3_formats::data::read_dir(&dir) else { continue };
         match entries.filter_map(|e| e.ok().map(|e| e.path())).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(file))) {
             Some(path) if !files.iter().any(|(_, p)| *p == path) => files.push((t.clone(), path)),
             Some(_) => {}
@@ -1866,7 +1866,7 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
 
 /// A part file in `MDLPS2.BIG` by its lower-case name, whatever its case on disc.
 fn part_path(char_dir: &Path, name: &str) -> Option<PathBuf> {
-    std::fs::read_dir(char_dir.join("MDLPS2.BIG")).ok()?.filter_map(|e| e.ok().map(|e| e.path())).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
+    ssx3_formats::data::read_dir(char_dir.join("MDLPS2.BIG")).ok()?.filter_map(|e| e.ok().map(|e| e.path())).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
 }
 
 /// The texture files' images, decoded once each (`ssh::decode_raw`), with
@@ -1875,7 +1875,7 @@ struct TextureFiles(Vec<(PathBuf, Vec<ssh::Image>)>);
 
 impl TextureFiles {
     fn load(files: &[PathBuf]) -> Self {
-        Self(files.iter().map(|p| (p.clone(), std::fs::read(p).ok().and_then(|d| ssh::decode_raw(&d).ok()).unwrap_or_default())).collect())
+        Self(files.iter().map(|p| (p.clone(), ssx3_formats::data::read(p).ok().and_then(|d| ssh::decode_raw(&d).ok()).unwrap_or_default())).collect())
     }
 
     /// [`TextureFiles::slot`]'s image uploaded (the hd-textures mod's seam,
@@ -1928,7 +1928,7 @@ mod tests {
         let Some(dir) = char_dir() else { return };
         let (look, _) = outfit(&dir, "mac", None).unwrap();
         assert_eq!(look.board, ["board_bindingsa.mpf", "board_boardflexa.mpf"]);
-        let b = bolt::parse(&std::fs::read(dir.join("BOLTPS2.DAT")).unwrap()).unwrap();
+        let b = bolt::parse(&ssx3_formats::data::read(dir.join("BOLTPS2.DAT")).unwrap()).unwrap();
         let mut worn: Vec<i16> = ssx3_save::new_career_outfit(&b, 3).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect();
         b.equip(3, 219, true, &mut worn);
         let (look, _) = outfit(&dir, "mac", Some(&worn)).unwrap();
@@ -1995,7 +1995,7 @@ mod tests {
             let fixed = fixed_parts(&files, &look).unwrap();
             assert_eq!(fixed.len(), look.parts.iter().filter(|p| files.contains_key(*p)).count());
             for (name, (model, _)) in look.parts.iter().filter(|p| files.contains_key(*p)).zip(&fixed) {
-                let raw = look.pick(mpf::parse(&std::fs::read(&files[name]).unwrap()).unwrap()).unwrap();
+                let raw = look.pick(mpf::parse(&ssx3_formats::data::read(&files[name]).unwrap()).unwrap()).unwrap();
                 for (a, b) in model.meshes.iter().flat_map(|m| &m.influences).zip(raw.meshes.iter().flat_map(|m| &m.influences)) {
                     lists += 1;
                     assert_eq!(a.iter().map(|i| (i.file_id, i.bone)).collect::<Vec<_>>(), b.iter().map(|i| (i.file_id, i.bone)).collect::<Vec<_>>());

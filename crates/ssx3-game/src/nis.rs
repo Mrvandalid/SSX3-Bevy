@@ -306,7 +306,7 @@ impl Cine {
     pub fn load(extracted: &Path, code: Option<&str>, w: &World, location: u8, transp: Option<u8>, (characters, cast): (&[usize], ssx3_race::nis::Cast), mode: usize) -> Cine {
         let dir = extracted.join("DATA/SCRIPTS/SCDAT.BIG/data/scripts");
         let mut lib = Library::default();
-        if let Ok(m) = std::fs::read(dir.join("scmaster.dat")).map_err(|e| e.to_string()).and_then(|d| files::parse_master(&d).map_err(|e| e.to_string())) {
+        if let Ok(m) = ssx3_formats::data::read(dir.join("scmaster.dat")).map_err(|e| e.to_string()).and_then(|d| files::parse_master(&d).map_err(|e| e.to_string())) {
             lib.counts = m.iter().map(|e| e.count).collect();
             lib.scripts = vec![None; m.len()];
         }
@@ -334,7 +334,7 @@ impl Cine {
     /// already in stay (the one playing among them: a transport's flight).
     pub fn load_event_files(&mut self, extracted: &Path, code: &str) {
         let dir = extracted.join("DATA/SCRIPTS/SCDAT.BIG/data/scripts");
-        match std::fs::read(dir.join(format!("scfilter{code}.dat"))).map_err(|e| e.to_string()).and_then(|d| files::parse_filter(&d).map_err(|e| e.to_string())) {
+        match ssx3_formats::data::read(dir.join(format!("scfilter{code}.dat"))).map_err(|e| e.to_string()).and_then(|d| files::parse_filter(&d).map_err(|e| e.to_string())) {
             Ok(f) => self.lib.filter = f,
             Err(e) => warn!("the cinematics' filter for {code}: {e}"),
         }
@@ -372,14 +372,14 @@ impl Cine {
     /// `scriptsound_bank_add` `0x2832A8`, into one of the library's banks
     /// 0x11–0x1A; the port's `bank`). The scripts registered, by index.
     fn load_big(&mut self, big: &Path, bank: u8) -> Vec<usize> {
-        let Ok(entries) = std::fs::read_dir(big) else { return Vec::new() };
+        let Ok(entries) = ssx3_formats::data::read_dir(big) else { return Vec::new() };
         let mut names: Vec<(String, std::path::PathBuf)> = entries.flatten().map(|e| (e.file_name().to_string_lossy().to_ascii_lowercase(), e.path())).collect();
         names.sort();
-        let anim = names.iter().find(|(n, _)| n.starts_with("anm") && n.ends_with(".afl")).and_then(|(_, p)| std::fs::read(p).ok());
+        let anim = names.iter().find(|(n, _)| n.starts_with("anm") && n.ends_with(".afl")).and_then(|(_, p)| ssx3_formats::data::read(p).ok().map(|d| d.to_vec()));
         let sound = names.iter().find(|(n, _)| n.starts_with("snd") && n.ends_with(".bnk")).map(|(_, p)| p.clone());
         let mut scripts = Vec::new();
         for (n, p) in names.iter().filter(|(n, _)| n.starts_with("scr") && n.ends_with(".isb")) {
-            match std::fs::read(p).map_err(|e| e.to_string()).and_then(|d| files::parse_script(&d).map_err(|e| e.to_string())) {
+            match ssx3_formats::data::read(p).map_err(|e| e.to_string()).and_then(|d| files::parse_script(&d).map_err(|e| e.to_string())) {
                 Ok(s) => {
                     let Some(k) = s.header.map(|h| h.id as usize).filter(|&k| k < self.lib.scripts.len()) else { continue };
                     self.lib.scripts[k] = Some(std::sync::Arc::new(s));

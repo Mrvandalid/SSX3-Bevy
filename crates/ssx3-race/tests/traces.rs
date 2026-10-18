@@ -105,17 +105,24 @@ fn reference_traces_keep_their_score() {
     // The checkout holding `extracted/` and `reference/` (`SSX3_ROOT`, for a
     // worktree without them), else this one.
     let root = std::env::var_os("SSX3_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
-    let ssb = root.join("extracted/DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb");
+    // The game's data: the dump, or with `SSX3_TRACES_FROM_ISO` set, the
+    // disc image `SSX3_ISO` names, read in place (`ssx3_formats::data`).
+    let data = match (std::env::var_os("SSX3_TRACES_FROM_ISO"), std::env::var_os("SSX3_ISO")) {
+        (Some(_), Some(iso)) => ssx3_formats::data::install(ssx3_formats::data::GameData::iso(iso).unwrap()).root().to_path_buf(),
+        _ => root.join("extracted"),
+    };
+    let ssb = data.join("DATA/WORLDS/BAM.BIG/data/worlds/bam.ssb");
     let traces = root.join("reference/traces");
-    if !ssb.is_file() || !traces.is_dir() {
+    if !ssx3_formats::data::is_file(&ssb) || !traces.is_dir() {
         eprintln!("no extraction or no traces; skipping");
         return;
     }
-    let w = World::load(&std::fs::read(&ssb).unwrap(), |_| true).unwrap();
-    let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm")).unwrap(), &std::fs::read(ssb.with_extension("phm")).unwrap()).unwrap();
-    names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb")).unwrap()).unwrap();
-    let map = pad::InputMap::parse(&std::fs::read_to_string(root.join("extracted/DATA/CONFIG/INPUT.MAP")).unwrap());
-    let anims = ssx3_rider::anim::Library::load(&root.join("extracted/DATA/CHAR")).map(Arc::new);
+    let read = |p: &Path| ssx3_formats::data::read(p).unwrap();
+    let w = World::load(&read(&ssb), |_| true).unwrap();
+    let mut names = Names::parse(&read(&ssb.with_extension("psm")), &read(&ssb.with_extension("phm"))).unwrap();
+    names.locations = ssx3_formats::world::sdb::location_names(&read(&ssb.with_extension("sdb"))).unwrap();
+    let map = pad::InputMap::parse(&ssx3_formats::data::read_to_string(data.join("DATA/CONFIG/INPUT.MAP")).unwrap());
+    let anims = ssx3_rider::anim::Library::load(&data.join("DATA/CHAR")).map(Arc::new);
     let mut now = String::new();
     let mut present = BTreeSet::new();
     for Trace { file: name, location, rider, sizes, also } in TRACES {

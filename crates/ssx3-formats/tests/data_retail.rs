@@ -30,7 +30,7 @@ fn walk_disk(dir: &Path, rel: &str, out: &mut BTreeMap<String, PathBuf>) {
 }
 
 fn walk_disc(data: &GameData, dir: &Path, rel: &str, out: &mut BTreeMap<String, PathBuf>) {
-    for e in data.read_dir(dir).unwrap() {
+    for e in data.read_dir(dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
         if data.is_dir(&e.path()) {
@@ -54,10 +54,15 @@ fn every_extracted_file_reads_the_same_from_the_disc() {
     let mut disc = BTreeMap::new();
     walk_disc(&data, Path::new(DISC_ROOT), "", &mut disc);
     let indexed = start.elapsed();
+    // The installer's list (`GameData::files`) is the same set.
+    let files = data.files();
+    let listed: Vec<String> = files.iter().map(|f| f.path.to_ascii_lowercase()).collect();
+    assert_eq!(listed.iter().collect::<std::collections::BTreeSet<_>>(), disc.keys().collect(), "files() and the folder walk differ");
+    eprintln!("files(): {} files, {:.2} GB stored", files.len(), files.iter().map(|f| f.stored).sum::<u64>() as f64 / 1e9);
     let mut disk = BTreeMap::new();
     walk_disk(&extracted, "", &mut disk);
     // The disc's top level: anything else beside the dump (the code map, surveys) is the tools'.
-    let top: Vec<String> = data.read_dir(Path::new(DISC_ROOT)).unwrap().iter().map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect();
+    let top: Vec<String> = data.read_dir(Path::new(DISC_ROOT)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect();
     let from_disc = |rel: &str| top.iter().any(|t| rel.split('/').next() == Some(t.as_str()));
     let missing: Vec<&String> = disk.keys().filter(|r| !disc.contains_key(*r) && from_disc(r) && !derived(r)).collect();
     let extra: Vec<&String> = disc.keys().filter(|r| !disk.contains_key(*r)).collect();

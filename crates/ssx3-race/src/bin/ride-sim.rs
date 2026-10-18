@@ -33,8 +33,8 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race [--player] [--rules <rule,…>]]";
-    let ssb = PathBuf::from(args.next().ok_or(usage)?);
+    let usage = "usage: ride-sim <bam.ssb> <location> [--time 400] [--csv out.csv] [--race [--player] [--rules <rule,…>]] [--iso <SSX 3.iso>]";
+    let mut ssb = PathBuf::from(args.next().ok_or(usage)?);
     let location: u8 = args.next().ok_or(usage)?.parse()?;
     let (mut max_time, mut csv, mut race, mut player, mut rules) = (400.0, None, false, false, ssx3_rider::rules::Rules::default());
     while let Some(flag) = args.next() {
@@ -47,13 +47,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--time" => max_time = value.parse()?,
             "--csv" => csv = Some(PathBuf::from(value)),
             "--rules" => rules = ssx3_rider::rules::Rules::parse(&value)?,
+            "--iso" => ssb = ssx3_formats::data::install_iso(std::path::Path::new(&value), &ssb)?,
             _ => return Err(usage.into()),
         }
     }
     let started = std::time::Instant::now();
-    let w = World::load(&std::fs::read(&ssb)?, |_| true)?;
-    let mut names = Names::parse(&std::fs::read(ssb.with_extension("psm"))?, &std::fs::read(ssb.with_extension("phm"))?)?;
-    names.locations = ssx3_formats::world::sdb::location_names(&std::fs::read(ssb.with_extension("sdb"))?)?;
+    let w = World::load(&ssx3_formats::data::read(&ssb)?, |_| true)?;
+    let mut names = Names::parse(&ssx3_formats::data::read(ssb.with_extension("psm"))?, &ssx3_formats::data::read(ssb.with_extension("phm"))?)?;
+    names.locations = ssx3_formats::world::sdb::location_names(&ssx3_formats::data::read(ssb.with_extension("sdb"))?)?;
     // The race's collision: its event's locations, as the race's load
     // leaves them loaded (every one when the location is no event's).
     let loaded = ssx3_race::replay::race_locations(&ssb, location);

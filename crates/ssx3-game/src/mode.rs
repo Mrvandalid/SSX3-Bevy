@@ -188,7 +188,7 @@ impl RaceSetup {
         let location = args.ride.or_else(|| {
             let code = ssx3_hud::eventselect::EVENTS.get(usize::from(args.event?))?.1;
             let sdb = std::path::Path::new(&args.world).with_extension("sdb");
-            let names = std::fs::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok())?;
+            let names = ssx3_formats::data::read(&sdb).ok().and_then(|d| ssx3_formats::world::sdb::location_names(&d).ok())?;
             names.iter().position(|n| n.eq_ignore_ascii_case(code)).map(|k| k as u8)
         });
         let character = |r: Option<&str>| r.and_then(|r| crate::ui::frontend::RIDERS.iter().position(|&x| x == r)).map(|k| k as u8);

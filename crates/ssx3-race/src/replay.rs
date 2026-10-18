@@ -826,7 +826,7 @@ pub struct Options {
 /// beside the world `ssb` (its `.sdb`); `None` without it, or when the
 /// location is no event's.
 pub fn race_locations(ssb: &std::path::Path, location: u8) -> Option<Vec<bool>> {
-    let index = ssx3_formats::world::sdb::parse(&std::fs::read(ssb.with_extension("sdb")).ok()?).ok()?;
+    let index = ssx3_formats::world::sdb::parse(&ssx3_formats::data::read(ssb.with_extension("sdb")).ok()?).ok()?;
     ssx3_fx::stream::Streaming::race_locations(index, location)
 }
 
