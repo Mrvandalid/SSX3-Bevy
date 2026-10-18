@@ -693,14 +693,20 @@ const BODY_RADIUS: f32 = 35.0;
 /// A rider's body for the bumps: its sphere tree's spheres (all ten, the
 /// masks ignored) and its bound, or the port's one sphere without a pose.
 fn body(b: &Board) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
-    match b.tree_now() {
-        Some(tree) => {
+    spheres_of(b.tree_now().as_ref().map(|t| &t[..]), b.pos, b.normal, b.size())
+}
+
+/// [`body`] from the tree's centres (none: the one sphere at `pos` along
+/// `normal`) and the model's size.
+fn spheres_of(tree: Option<&[Vec3]>, pos: Vec3, normal: Vec3, size: f32) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
+    match tree {
+        Some(tree) if !tree.is_empty() => {
             let spheres: Vec<_> = tree.iter().zip(crate::pose::SPHERES).map(|(c, (_, r))| (*c, r)).collect();
-            let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, b.size()));
+            let bound = (spheres[0].0, crate::fpu::mul(crate::pose::BOUND, size));
             (spheres, bound)
         }
-        None => {
-            let c = b.pos + b.normal * BODY_HEIGHT;
+        _ => {
+            let c = pos + normal * BODY_HEIGHT;
             (vec![(c, BODY_RADIUS)], (c, BODY_RADIUS))
         }
     }
@@ -712,6 +718,12 @@ fn body(b: &Board) -> (Vec<(Vec3, f32)>, (Vec3, f32)) {
 /// the deepest, gives the push u × (r_i + r_j − d), u the unit direction
 /// from sphere i to j.
 fn bodies_touch(a: &Board, b: &Board) -> Option<Vec3> {
+    let ((sa, ba), (sb, bb)) = (body(a), body(b));
+    trees_touch(&sa, ba, &sb, bb)
+}
+
+/// [`bodies_touch`] on the bodies' spheres and bounds.
+fn trees_touch(sa: &[(Vec3, f32)], ba: (Vec3, f32), sb: &[(Vec3, f32)], bb: (Vec3, f32)) -> Option<Vec3> {
     // In the game's arithmetic: two spheres apart when (r_i + r_j)² < d · d
     // (`add.s`, `mul.s`, the VU0's dot); touching, u = d × `vrsqrt`(d · d)
     // and the push u × ((r_i + r_j) − `sqrt.s`(d · d)).
@@ -722,15 +734,14 @@ fn bodies_touch(a: &Board, b: &Board) -> Option<Vec3> {
         let dd = dot3(d, d);
         (mul(r, r) < dd, d, r, dd)
     };
-    let ((sa, ba), (sb, bb)) = (body(a), body(b));
     if apart(ba.0, ba.1, bb.0, bb.1).0 {
         return None;
     }
-    for &(ci, ri) in &sa {
+    for &(ci, ri) in sa {
         if apart(ci, ri, bb.0, bb.1).0 {
             continue;
         }
-        for &(cj, rj) in &sb {
+        for &(cj, rj) in sb {
             let (far, d, r, dd) = apart(ci, ri, cj, rj);
             if !far && 1e-6 < dd {
                 let u = scale3(d, vrsqrt(dd));
@@ -796,7 +807,16 @@ fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, dis
     if *cool > 0 || victim.fight.is_some_and(|f| f.on_layer() && f.blocking()) {
         return None;
     }
-    let to = victim.pos - attacker.pos;
+    let (impulse, along) = punch_aim(attacker, &f, victim.pos)?;
+    let took = knock_took(victim, impulse, along, Some(i_att), distance, rand);
+    *cool = COOLDOWN;
+    took
+}
+
+/// A punch's knock on a rider at `victim` (its impulse and direction), if
+/// that one is in reach on the punch's side.
+fn punch_aim(attacker: &Board, f: &Fight, victim: Vec3) -> Option<(f32, Vec3)> {
+    let to = victim - attacker.pos;
     let len = to.length();
     if !(0.001..=150.0).contains(&len) {
         return None;
@@ -810,9 +830,96 @@ fn punch(attacker: &Board, victim: &mut Board, i_att: usize, cool: &mut u32, dis
         along = along * 0.5 + attacker.vel / speed * 0.5;
     }
     let impulse = (3.0001144 * attacker.stats.toughness() + 1.0) * (f.power + 0.5) * 599.974;
-    let took = knock_took(victim, impulse, along, Some(i_att), distance, rand);
+    Some((impulse, along))
+}
+
+/// Another machine's rider as this machine's rider meets it: the `online`
+/// mod's bumping (`docs/online.md`, *Bumping*), never the game's. What
+/// [`contact`] and [`punch`] read of the other rider, sent with its
+/// snapshots: its place, its sphere tree's centres (none: the one sphere),
+/// its size, ground normal, velocity (cm/s) and mass ([`mass`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Body {
+    pub pos: Vec3,
+    pub tree: Vec<Vec3>,
+    pub size: f32,
+    pub normal: Vec3,
+    pub vel: Vec3,
+    pub mass: f32,
+}
+
+impl Body {
+    /// `b`'s body as the contact reads it.
+    pub fn of(b: &Board) -> Body {
+        Body { pos: b.pos, tree: b.tree_now().map(Vec::from).unwrap_or_default(), size: b.size(), normal: b.normal, vel: b.vel, mass: mass(b) }
+    }
+
+    /// The body carried along `d` (a snapshot's age, extrapolated).
+    pub fn carried(&self, d: Vec3) -> Body {
+        Body { pos: self.pos + d, tree: self.tree.iter().map(|c| *c + d).collect(), ..self.clone() }
+    }
+}
+
+/// A contact with a [`Body`]: what it did to our rider (a knock that took:
+/// whether it crashed) and the knock the other rider takes on its own
+/// machine, its impulse along a direction ([`take_knock`]); neither while
+/// the pair's cooldown runs (the bodies only pushed apart).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ForeignHit {
+    pub ours: Option<bool>,
+    pub theirs: Option<(f32, Vec3)>,
+    pub punch: bool,
+}
+
+/// [`contact`] of our rider `a` with another machine's rider: our rider
+/// pushed out by its share only (the other machine moves its own), and,
+/// once `cool` allows, our knock and the other's, each as [`contact`]
+/// works them out (the other's to send, not applied here). None without a
+/// touch.
+pub fn contact_body(a: &mut Board, other: &Body, cool: &mut u32, rand: &mut Rand) -> Option<ForeignHit> {
+    use crate::fpu::{dot3, fadd, fdiv, fsub, mul, scale3, sub3, vrsqrt};
+    *cool = cool.saturating_sub(1);
+    let (sa, ba) = body(a);
+    let (sb, bb) = spheres_of(Some(&other.tree), other.pos, other.normal, other.size);
+    let push = trees_touch(&sa, ba, &sb, bb)?;
+    let pa = scale3(push, -0.55);
+    let pa = if a.on_ground() { sub3(pa, scale3(a.normal, dot3(pa, a.normal))) } else { pa };
+    a.rider_move(pa);
+    if *cool > 0 {
+        return Some(ForeignHit { ours: None, theirs: None, punch: false });
+    }
+    let len2 = dot3(push, push);
+    let n = if len2 == 0.0 { Vec3::ZERO } else { scale3(push, vrsqrt(len2)) };
+    let (ma, mb) = (mass(a), other.mass);
+    let k = fdiv(fsub(dot3(other.vel, n), dot3(a.vel, n)), fadd(ma, mb));
+    let distance = (other.pos - a.pos).length();
+    let ours = knock_took(a, mul(mb, k), n, None, distance, rand);
     *cool = COOLDOWN;
-    took
+    Some(ForeignHit { ours, theirs: Some((mul(-ma, k), n)), punch: false })
+}
+
+/// [`punch`] of our rider on another machine's: the knock it gives, for
+/// the other machine to take ([`take_knock`], which tells whether that
+/// rider blocks). `cool` counts our last punch on it.
+pub fn punch_body(attacker: &Board, victim: &Body, cool: &mut u32) -> Option<ForeignHit> {
+    *cool = cool.saturating_sub(1);
+    let f = attacker.fight.filter(|f| f.on_layer() && f.hitting())?;
+    if *cool > 0 {
+        return None;
+    }
+    let theirs = punch_aim(attacker, &f, victim.pos)?;
+    *cool = COOLDOWN;
+    Some(ForeignHit { ours: None, theirs: Some(theirs), punch: true })
+}
+
+/// A knock another machine's rider gave ours ([`contact_body`]'s or
+/// [`punch_body`]'s), taken as [`knock`] takes one; a punch not while ours
+/// blocks. Whether it took, and crashed.
+pub fn take_knock(board: &mut Board, impulse: f32, dir: Vec3, punch: bool, rand: &mut Rand) -> Option<bool> {
+    if punch && board.fight.is_some_and(|f| f.on_layer() && f.blocking()) {
+        return None;
+    }
+    knock_took(board, impulse, dir, None, 0.0, rand)
 }
 
 #[cfg(test)]
@@ -1035,5 +1142,40 @@ mod tests {
         let p = b.outbox.puffs[0];
         assert_eq!((p.strength, p.normal), (555.55554, Vec3::Y));
         assert!((p.place - (at + Vec3::Y * 80.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn a_body_from_another_machine_bumps_as_a_rider_here_would() {
+        let w = {
+            let h = 100_000.0;
+            let mut b = crate::collide::Builder::default();
+            b.add_mesh(&[Vec3::new(-h, -h, 0.0), Vec3::new(h, -h, 0.0), Vec3::new(h, h, 0.0), Vec3::new(-h, h, 0.0)], None, [[0, 1, 2], [0, 2, 3]], 0, 0, 0);
+            b.build(2000.0)
+        };
+        let pair = || {
+            let mut a = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+            let mut b = Board::spawn(&w, Vec3::new(0.0, 50.0, 0.0), Vec3::X);
+            (a.vel, b.vel) = (Vec3::X * 1000.0, Vec3::new(1000.0, -600.0, 0.0));
+            (a, b)
+        };
+        // The game's contact between two riders here.
+        let (mut a, mut b) = pair();
+        let mut cool = 0;
+        let knocks = contact(Pair { a: &mut a, b: &mut b, ia: 0, ib: 1, cool: &mut cool, distance: 50.0 }, &mut Rand::default());
+        assert!(!knocks.is_empty());
+        let (a_vel, b_vel) = (a.vel, b.vel);
+        // The same with `b` on another machine: our rider gets the same
+        // knock, and the knock sent makes `b`'s the same over there.
+        let (mut a, mut b) = pair();
+        let mut cool = 0;
+        let hit = contact_body(&mut a, &Body::of(&b), &mut cool, &mut Rand::default()).unwrap();
+        assert_eq!((hit.ours, a.vel), (Some(false), a_vel));
+        let (impulse, dir) = hit.theirs.unwrap();
+        assert_eq!(take_knock(&mut b, impulse, dir, false, &mut Rand::default()), Some(false));
+        assert_eq!(b.vel, b_vel);
+        // Then the cooldown: pushed apart only.
+        assert_eq!(contact_body(&mut a, &Body::of(&b).carried(-Vec3::Y * 30.0), &mut cool, &mut Rand::default()).map(|h| h.theirs), Some(None));
+        // Far apart: nothing.
+        assert!(contact_body(&mut a, &Body::of(&b).carried(Vec3::Y * 1000.0), &mut 0, &mut Rand::default()).is_none());
     }
 }

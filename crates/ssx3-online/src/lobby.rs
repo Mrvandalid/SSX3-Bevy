@@ -205,6 +205,8 @@ pub struct Peer {
     /// Its clock minus ours (ms), and the round trip it was measured on
     /// (the quickest): a round it starts put on our clock.
     pub offset: Option<(f64, f64)>,
+    /// Its `bumping` option, as its status said.
+    pub bumping: bool,
 }
 
 impl Peer {
@@ -389,6 +391,10 @@ pub struct Lobby {
     offers: u32,
     pub joining: Option<(PeerKey, f64)>,
     pub free: bool,
+    /// Our `bumping` option, and the knocks other players' riders gave
+    /// ours, for the game to take ([`crate::bump`]).
+    pub bumping: bool,
+    pub bumps: Vec<(PeerKey, crate::bump::Knock)>,
 }
 
 impl Lobby {
@@ -492,7 +498,17 @@ impl Lobby {
     }
 
     fn status(&self) -> Message {
-        Message::Status { ready: self.ready, location: self.location, activity: self.activity, open: self.open, host: self.claim }
+        Message::Status { ready: self.ready, location: self.location, activity: self.activity, open: self.open, host: self.claim, bumping: self.bumping }
+    }
+
+    /// Our `bumping` option (`docs/online.md`, *Bumping*), told to the
+    /// room in our status.
+    pub fn set_bumping(&mut self, bumping: bool, now: f64) -> Vec<Out> {
+        if self.bumping == bumping {
+            return Vec::new();
+        }
+        self.bumping = bumping;
+        self.status_now(now)
     }
 
     /// The best claim to host among the peers here: (term, peer id).
@@ -604,9 +620,9 @@ impl Lobby {
         let mut out = Vec::new();
         match msg {
             Message::Hello(_) => {}
-            Message::Status { ready, location, activity, open, host } => {
+            Message::Status { ready, location, activity, open, host, bumping } => {
                 if let Some(p) = self.peers.get_mut(&key) {
-                    (p.ready, p.location, p.activity, p.open, p.claim) = (ready, location, activity, open, Some(host));
+                    (p.ready, p.location, p.activity, p.open, p.claim, p.bumping) = (ready, location, activity, open, Some(host), bumping);
                 }
                 self.term = self.term.max(host);
             }
@@ -636,6 +652,7 @@ impl Lobby {
                 }
             }
             Message::Pads { round, from, data } => self.pads.push((round, from, data)),
+            Message::Bump { id, impulse, dir, punch, at } => self.bumps.push((key, crate::bump::Knock { id, impulse, dir, punch, at })),
             Message::StateAsk { round, slot, state } => self.state_asks.push((key, round, slot, state)),
             Message::StateChunk { round, tick, total, offset, data } => self.state_chunks.push((round, tick, total, offset, data)),
             Message::CaughtUp { round, tick } => self.caught_up.push((key, round, tick)),

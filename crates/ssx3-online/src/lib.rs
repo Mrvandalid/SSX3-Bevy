@@ -21,6 +21,7 @@
 //! The game's side (Matchbox's WebRTC socket, the ghosts, the panel) is in
 //! `ssx3-game`'s `mods/online.rs`, acting only with the mod on.
 
+pub mod bump;
 pub mod circuit;
 pub mod interp;
 pub mod invite;

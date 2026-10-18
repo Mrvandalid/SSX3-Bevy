@@ -298,6 +298,34 @@ pub struct Race {
     /// with it); on, they are the last [`Race::actors_on`] racers.
     pub actors: Vec<Racer>,
     pub actors_on: usize,
+    /// Riders of other machines one racer meets: the `online` mod's
+    /// bumping (`docs/online.md`, *Bumping*), never the game's. Empty, as
+    /// in every run without that mod, it does nothing.
+    #[serde(skip)]
+    pub foreign: Foreign,
+}
+
+/// The seam for the `online` mod's bumping ([`Race::foreign`]): the
+/// other machines' riders racer `rider` contacts in its post-step, after
+/// the race's own pairs (`ssx3_rider::rivals::contact_body`, `punch_body`),
+/// and the knocks they sent it, taken there (`take_knock`). What happened
+/// is left in [`RaceEvents::foreign`] for the mod to send.
+#[derive(Clone, Debug, Default)]
+pub struct Foreign {
+    pub rider: usize,
+    /// Each body with its key (the mod's), its bump's and our punch's
+    /// cooldowns (kept by the mod between steps).
+    pub bodies: Vec<(u128, ssx3_rider::rivals::Body, [u32; 2])>,
+    /// Knocks to take: from whom, the impulse, its direction, a punch.
+    pub incoming: Vec<(u128, f32, Vec3, bool)>,
+}
+
+/// What a step's [`Foreign`] contacts did: with whom, and the hit (our
+/// knock, or a received one's: `theirs` none; the other's to send).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ForeignKnock {
+    pub with: u128,
+    pub hit: ssx3_rider::rivals::ForeignHit,
 }
 
 /// What `rider_restart` (`0x11D390`) reads of the game mode to choose a
@@ -390,6 +418,10 @@ pub struct RaceEvents {
     pub steps: Vec<(usize, ssx3_rider::board::Events)>,
     /// Knocks between riders that took (bumps and punches).
     pub knocks: Vec<ssx3_rider::rivals::Knocked>,
+    /// [`Race::foreign`]'s contacts this step (the `online` mod's; none
+    /// without it).
+    #[serde(skip)]
+    pub foreign: Vec<ForeignKnock>,
     /// `aggression_tally`'s calls of `msg_aggression` (`0x1E2A50`): racer
     /// 0's record about a knocked rider risen a level, its character and
     /// points (sent in World Circuit, the caller's).
@@ -644,7 +676,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = ssx3_rider::rivals::Relations::default();
-        Race { course: std::sync::Arc::new(course), tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: ssx3_rider::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new(), actors: Vec::new(), actors_on: 0 }
+        Race { course: std::sync::Arc::new(course), tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: ssx3_rider::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new(), actors: Vec::new(), actors_on: 0, foreign: Foreign::default() }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,
@@ -1150,6 +1182,32 @@ impl Race {
         {
             r.board.reset_to_path(4);
             r.tricks.wrong_way();
+        }
+    }
+
+    /// [`Foreign`]'s contacts for racer `k`: each body's bump and our punch
+    /// on it, then the knocks sent to us; a knock's crash is the crash's
+    /// as the race's own knocks make one (its trick side, the scripts').
+    fn foreign_contacts(&mut self, k: usize, ev: &mut RaceEvents, crashed: &mut bool) {
+        let mut bodies = std::mem::take(&mut self.foreign.bodies);
+        let r = &mut self.racers[k];
+        for (with, body, cool) in &mut bodies {
+            let [bump, punch] = cool;
+            if let Some(hit) = ssx3_rider::rivals::contact_body(&mut r.board, body, bump, &mut self.rand) {
+                ev.foreign.push(ForeignKnock { with: *with, hit });
+            }
+            if let Some(hit) = ssx3_rider::rivals::punch_body(&r.board, body, punch) {
+                ev.foreign.push(ForeignKnock { with: *with, hit });
+            }
+        }
+        self.foreign.bodies = bodies;
+        for (with, impulse, dir, punch) in std::mem::take(&mut self.foreign.incoming) {
+            let ours = ssx3_rider::rivals::take_knock(&mut r.board, impulse, dir, punch, &mut self.rand);
+            ev.foreign.push(ForeignKnock { with, hit: ssx3_rider::rivals::ForeignHit { ours, theirs: None, punch } });
+        }
+        if ev.foreign.iter().any(|f| f.hit.ours == Some(true)) {
+            r.tricks.knocked_crash();
+            post_crash(ev, k, r, crashed);
         }
     }
 
@@ -1890,6 +1948,12 @@ impl Race {
                         post_crash(&mut ev, kn.rider, &self.racers[kn.rider], &mut crashed[kn.rider]);
                     }
                 }
+            }
+            // The `online` mod's bumping (nothing without it): the other
+            // machines' riders after the race's own, as `rider_contact`
+            // meets another rider, then the knocks they sent.
+            if k == self.foreign.rider && !(self.foreign.bodies.is_empty() && self.foreign.incoming.is_empty()) {
+                self.foreign_contacts(k, &mut ev, &mut crashed[k]);
             }
             self.racers[k].board.post_step();
             crash_move(&mut self.racers[k], self.anims.as_deref());

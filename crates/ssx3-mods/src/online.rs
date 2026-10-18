@@ -26,8 +26,9 @@ pub const SECRETS: [&str; 1] = ["turn_password"];
 /// the flags `--online <room>`, `--online-host <room>`, `--online-server
 /// <url>`, `--online-name <name>`, `--online-id <hex>`, `--online-stun`,
 /// `--online-turn`, `--online-turn-user`, `--online-turn-password`,
-/// `--online-serve` and `--online-serve-port` set them for a run.
-pub const OPTIONS: [ModOption; 13] = [
+/// `--online-serve` and `--online-serve-port` set them for a run;
+/// `bumping` is read as the game runs (`docs/online.md`, *Bumping*).
+pub const OPTIONS: [ModOption; 14] = [
     ModOption { key: "room", label: "Room", about: "The lobby's name: players giving the same room (and server) meet. Empty: not online.", unit: "", kind: OptionKind::Text { default: "" }, default: 0.0 },
     ModOption { key: "server", label: "Signalling server", about: "The Matchbox signalling server's URL (ws://host:port), which introduces the players; the game itself goes between them.", unit: "", kind: OptionKind::Text { default: DEFAULT_SERVER }, default: 0.0 },
     ModOption { key: "host", label: "Host", about: "Host the room: pick the events and start them. One player hosts.", unit: "", kind: OptionKind::Switch, default: 0.0 },
@@ -97,7 +98,20 @@ pub const OPTIONS: [ModOption; 13] = [
         kind: OptionKind::Text { default: "3536" },
         default: 0.0,
     },
+    ModOption {
+        key: "bumping",
+        label: "Bumping",
+        about: "In the free ride, your rider and another player's knock into each other as the game's riders do (the bump's push, the wobble or the crash, a punch), if both of you have this on. Never in events.",
+        unit: "",
+        kind: OptionKind::Switch,
+        default: 0.0,
+    },
 ];
+
+/// Whether the `bumping` option is on.
+pub fn bumping(options: &Options) -> bool {
+    options.get(Mod::Online, "bumping") != 0.0
+}
 
 /// What a run takes from the options.
 #[derive(Clone, PartialEq, Eq, Default)]

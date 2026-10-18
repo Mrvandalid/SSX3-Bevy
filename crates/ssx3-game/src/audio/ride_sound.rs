@@ -647,6 +647,19 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
             knock_sound(&mut rs.knocks, &mut queue, &mut audio, sound::bump((v.board.vel + h.board.vel).length()), kn.rider, qcat::BUMP, passes);
         }
     }
+    // The `online` mod's bumping (none without it): our rider's knocks
+    // with another machine's rider, as a knock between racers sounds (the
+    // other's velocity taken as ours: riding together, near enough).
+    for f in ride.last.foreign.iter().filter(|f| f.hit.ours.is_some() || (f.hit.punch && f.hit.theirs.is_some())) {
+        let Some(v) = racers.get(ride.you) else { continue };
+        if f.hit.punch {
+            if !queue.playing(qcat::PUNCH, 0) {
+                knock_sound(&mut rs.knocks, &mut queue, &mut audio, sound::punch_hit(), ride.you, qcat::PUNCH, passes);
+            }
+        } else if !queue.playing(qcat::BUMP, 0) {
+            knock_sound(&mut rs.knocks, &mut queue, &mut audio, sound::bump((v.board.vel * 2.0).length()), ride.you, qcat::BUMP, passes);
+        }
+    }
     // `audio_rider_finish` (`0x286BC8`), after this tick's rider calls:
     // the focused rider's tumble loops stop over 0.75 s. Rider 0 is the
     // race's one local focus; other riders' finishes do not stop theirs.

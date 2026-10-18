@@ -10,12 +10,15 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 11;
+pub const PROTOCOL: u16 = 12;
 
 const MAGIC: [u8; 2] = *b"S3";
 
 /// The most joints a snapshot carries (a rider has about 60).
 pub const MAX_JOINTS: usize = 128;
+
+/// The sphere tree's centres a body carries (`ssx3_rider::pose::SPHERES`).
+pub const MAX_TREE: usize = 10;
 
 /// A rider as drawn, at one moment: what a ghost of it needs. Positions and
 /// rotations are the drawn model's, in the game's Bevy space (metres, Y up):
@@ -47,11 +50,19 @@ pub struct Snapshot {
     /// spray), for drawing the ghost's as the game draws an AI rider's;
     /// none while it isn't riding.
     pub fx: Option<Box<BoardFx>>,
+    /// The rider's body for bumping (`docs/online.md`, *Bumping*): sent
+    /// only while its player has `bumping` on and its rider can be bumped
+    /// (riding free, not just dropped or reset). In the game's axes and
+    /// units (cm, Z up), as the sender's last tick left it.
+    pub body: Option<Box<ssx3_rider::rivals::Body>>,
+    /// With a body: its rider just placed and not to be knocked yet
+    /// (`crate::bump`, *immunity*).
+    pub immune: bool,
 }
 
 impl Default for Snapshot {
     fn default() -> Self {
-        Snapshot { seq: 0, time: 0, location: 0, shown: true, pos: Vec3::ZERO, rot: Quat::IDENTITY, scale: 1.0, vel: Vec3::ZERO, hips: Vec3::ZERO, joints: Vec::new(), board_pos: Vec3::ZERO, board_rot: Quat::IDENTITY, board_scale: 1.0, fx: None }
+        Snapshot { seq: 0, time: 0, location: 0, shown: true, pos: Vec3::ZERO, rot: Quat::IDENTITY, scale: 1.0, vel: Vec3::ZERO, hips: Vec3::ZERO, joints: Vec::new(), board_pos: Vec3::ZERO, board_rot: Quat::IDENTITY, board_scale: 1.0, fx: None, body: None, immune: false }
     }
 }
 
@@ -205,7 +216,9 @@ pub enum Message {
     /// has open in World Circuit.
     /// `host`: the player's claim to host the room, its term (0: none;
     /// `crate::lobby`, *The host*).
-    Status { ready: bool, location: u8, activity: Activity, open: u32, host: u32 },
+    /// `bumping`: the player's option of that name (`docs/online.md`,
+    /// *Bumping*).
+    Status { ready: bool, location: u8, activity: Activity, open: u32, host: u32, bumping: bool },
     /// The host's event pick (an index in the events table), or none;
     /// `circuit`: as World Circuit's.
     Pick { event: Option<u8>, circuit: bool },
@@ -278,6 +291,11 @@ pub enum Message {
     /// The server to the room: the handover proposed holds (`go`; every
     /// player said yes) with its slots, or is off.
     HandoverGo { round: u32, generation: u8, go: bool, slots: Vec<(u8, u128)> },
+    /// Bumping in the free ride (`docs/online.md`, *Bumping*): our rider
+    /// met the receiver's (a bump, or our punch); the knock its rider
+    /// takes, `impulse` (cm/s) along `dir`, and where we saw its rider
+    /// (`at`, cm, the game's axes). `id` counts up per sender.
+    Bump { id: u32, impulse: f32, dir: Vec3, punch: bool, at: Vec3 },
 }
 
 /// Why a packet wasn't taken.
@@ -496,13 +514,14 @@ impl Message {
                 w.u64(h.player);
                 w.u64(h.since);
             }
-            Message::Status { ready, location, activity: a, open, host } => {
+            Message::Status { ready, location, activity: a, open, host, bumping } => {
                 w.u8(2);
                 w.bool(*ready);
                 w.u8(*location);
                 activity(&mut w, *a);
                 w.u32(*open);
                 w.u32(*host);
+                w.bool(*bumping);
             }
             Message::Pick { event, circuit } => {
                 w.u8(3);
@@ -572,6 +591,28 @@ impl Message {
                         w.vec3(normal);
                     }
                 }
+                w.bool(s.body.is_some());
+                if let Some(b) = &s.body {
+                    w.vec3(b.pos);
+                    let n = b.tree.len().min(MAX_TREE);
+                    w.u8(n as u8);
+                    for &c in &b.tree[..n] {
+                        w.vec3(c);
+                    }
+                    w.f32(b.size);
+                    w.vec3(b.normal);
+                    w.vec3(b.vel);
+                    w.f32(b.mass);
+                    w.bool(s.immune);
+                }
+            }
+            Message::Bump { id, impulse, dir, punch, at } => {
+                w.u8(23);
+                w.u32(*id);
+                w.f32(*impulse);
+                w.vec3(*dir);
+                w.bool(*punch);
+                w.vec3(*at);
             }
             Message::Score { round, event, score, dnf, place, order } => {
                 w.u8(8);
@@ -700,7 +741,7 @@ impl Message {
                 let worn = if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) };
                 Message::Hello(Hello { data_hash, host, name, rider, worn, sim: r.u64()?, player: r.u64()?, since: r.u64()? })
             }
-            2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()? },
+            2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()?, bumping: r.bool()? },
             3 => Message::Pick { event: Some(r.u8()?).filter(|&e| e != 0xFF), circuit: r.bool()? },
             4 => Message::Start { event: r.u8()?, round: r.u32()?, at: r.u64()?, circuit: r.bool()?, seats: read_keys(&mut r)? },
             5 => Message::Ping { sent: r.u64()? },
@@ -715,7 +756,8 @@ impl Message {
                 let joints = (0..n).map(|_| r.quat()).collect::<Result<_, _>>()?;
                 let (board_pos, board_rot, board_scale) = (r.vec3()?, r.quat()?, r.f32()?);
                 let fx = if r.bool()? { Some(Box::new(read_fx(&mut r)?)) } else { None };
-                Message::State(Snapshot { seq, time, location, shown, pos, rot, scale, vel, hips, joints, board_pos, board_rot, board_scale, fx })
+                let (body, immune) = if r.bool()? { (Some(Box::new(read_body(&mut r)?)), r.bool()?) } else { (None, false) };
+                Message::State(Snapshot { seq, time, location, shown, pos, rot, scale, vel, hips, joints, board_pos, board_rot, board_scale, fx, body, immune })
             }
             8 => {
                 let (round, event, score, dnf, place) = (r.u32()?, r.u8()?, r.i32()?, r.bool()?, r.u8()?);
@@ -762,6 +804,7 @@ impl Message {
             20 => Message::Invite { id: r.u32()?, event: r.u8()?, circuit: r.bool()?, location: r.u8()?, ms: r.u32()? },
             21 => Message::InviteAnswer { id: r.u32()?, yes: r.bool()? },
             22 => Message::InviteOver { id: r.u32()?, go: r.bool()? },
+            23 => Message::Bump { id: r.u32()?, impulse: r.f32()?, dir: r.vec3()?, punch: r.bool()?, at: r.vec3()? },
             _ => return Err(WireError::Bad("message kind").into()),
         };
         if r.rest() != 0 {
@@ -769,6 +812,17 @@ impl Message {
         }
         Ok(m)
     }
+}
+
+/// A snapshot's body for bumping.
+fn read_body(r: &mut Reader) -> Result<ssx3_rider::rivals::Body, WireError> {
+    let pos = r.vec3()?;
+    let n = usize::from(r.u8()?);
+    if n > MAX_TREE {
+        return Err(WireError::Bad("tree count"));
+    }
+    let tree = (0..n).map(|_| r.vec3()).collect::<Result<_, _>>()?;
+    Ok(ssx3_rider::rivals::Body { pos, tree, size: r.f32()?, normal: r.vec3()?, vel: r.vec3()?, mass: r.f32()? })
 }
 
 /// A snapshot's [`BoardFx`].
@@ -845,6 +899,8 @@ mod tests {
                 puffs: vec![(2.0, Vec3::ONE, Vec3::Z); MAX_PUFFS],
                 ..Default::default()
             })),
+            body: None,
+            immune: false,
         }
     }
 
@@ -853,9 +909,10 @@ mod tests {
         let msgs = [
             Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55, player: 0xABCD_0123_4567, since: 1_760_000_000_000 }),
             Message::Hello(Hello { name: "B".into(), rider: "mac".into(), ..Default::default() }),
-            Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3 },
-            Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0 },
-            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1 },
+            Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3, bumping: false },
+            Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0, bumping: true },
+            Message::Status { ready: false, location: 3, activity: Activity::Continued { event: 2, round: 7 }, open: 1, host: 1, bumping: false },
+            Message::Bump { id: 3, impulse: 250.5, dir: Vec3::X, punch: false, at: Vec3::new(1.0, 2.0, 3.0) },
             Message::Pick { event: Some(8), circuit: true },
             Message::Pick { event: None, circuit: false },
             Message::Start { event: 5, round: 1, at: 1_000_000, circuit: true, seats: Vec::new() },

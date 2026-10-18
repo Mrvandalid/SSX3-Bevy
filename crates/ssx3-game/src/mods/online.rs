@@ -83,8 +83,9 @@ impl Plugin for OnlinePlugin {
             .add_plugins(super::online_race::OnlineRacePlugin)
             .add_systems(
                 Update,
-                (net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
+                (net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, super::online_bump::frame, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
             )
+            .add_systems(Update, super::online_bump::off.run_if(not(resource_exists::<Online>)).run_if(resource_exists::<super::online_bump::Bumps>))
             .add_systems(
                 Update,
                 (look, capture, ghosts, super::online_view::race_tags, super::online_view::place_tags, super::online_view::net_panel, shots)
@@ -2107,6 +2108,7 @@ fn capture(
     boards: Query<(&crate::ride::BoardVisual, &Transform)>,
     joints: Query<&Transform>,
     (trails, ribbons, holds, mut puffs): (Res<crate::fx::trail::Trails>, Option<Res<crate::fx::ribbon::Ribbons>>, Res<crate::fx::ribbon::PressHolds>, ResMut<super::online_fx::PuffsToSend>),
+    bumps: Option<Res<super::online_bump::Bumps>>,
 ) {
     let Some(ride) = ride else { return };
     // Racing together, the others racing see our rider in their own race;
@@ -2127,7 +2129,11 @@ fn capture(
     let local = Transform::from_matrix(root.to_matrix().inverse() * board.to_matrix());
     let hips = rider.joints.first().and_then(|&j| joints.get(j).ok()).map_or(Vec3::ZERO, |t| t.translation);
     online.seq = online.seq.wrapping_add(1);
+    // Our body for bumping (`online_bump`), while it may be bumped.
+    let (body, immune) = bumps.as_deref().and_then(|b| b.body_of(&ride)).map_or((None, false), |(b, i)| (Some(Box::new(b)), i));
     let s = Snapshot {
+        body,
+        immune,
         seq: online.seq,
         time: now as u32,
         location: ride.location,

@@ -1727,6 +1727,7 @@ pub(crate) fn step(
     mut pilot_to: Local<Option<Vec<u32>>>,
     net: Option<Res<crate::mods::online_race::NetTick>>,
     mut checkpoints: Option<ResMut<crate::mods::checkpoint::Checkpoints>>,
+    mut bumps: Option<ResMut<crate::mods::online_bump::Bumps>>,
 ) {
     let boost_was = boost_was.get(&race_epoch);
     // A trace view steps its replay instead (`crate::trace_view`).
@@ -1860,6 +1861,9 @@ pub(crate) fn step(
     let you = ride.you;
     let on_rail = ride.race.racers[you].board.rail.is_some();
     let mut yours = (0, [0, 0]);
+    // The `online` mod's bumping: the other machines' riders our rider's
+    // contact meets this tick (nothing without it).
+    crate::mods::online_bump::before_step(bumps.as_deref_mut(), ride, race_epoch.0);
     let ev = ride.race.step_words(&ride.world, &mut |k, state| {
         let controls = match net.as_deref() {
             Some(n) => n.pads.get(k).filter(|p| p.present()).map(ssx3_online::netpad::NetPad::controls),
@@ -1899,6 +1903,7 @@ pub(crate) fn step(
     // The `checkpoint` mod's return, at the reset's placing and its end
     // (nothing with it off).
     crate::mods::checkpoint::after_step(checkpoints.as_deref_mut(), ride, &ev);
+    crate::mods::online_bump::after_step(bumps.as_deref_mut(), ride, &ev);
     // A player's rider past the line asks for the finish camera on its
     // view (`rider_finish`, `0x125108` → `cam_ctrl_post_race`).
     let riders = ride.race.racers.len();

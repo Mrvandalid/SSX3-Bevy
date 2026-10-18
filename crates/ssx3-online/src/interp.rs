@@ -65,6 +65,12 @@ impl Timeline {
         self.snaps.back()
     }
 
+    /// How old the newest snapshot is at our clock's `now` (ms, its
+    /// sender's moment on our clock).
+    pub fn newest_age(&self, now: f64) -> Option<f64> {
+        Some(now - self.offset? - f64::from(self.snaps.back()?.time))
+    }
+
     /// Nothing heard for [`STALE`] ms.
     pub fn stale(&self, now: f64) -> bool {
         self.snaps.is_empty() || now - self.last_arrival > STALE
@@ -122,6 +128,10 @@ pub fn blend(a: &Snapshot, b: &Snapshot, w: f32) -> Snapshot {
         board_rot: slerp(a.board_rot, b.board_rot),
         board_scale: a.board_scale + (b.board_scale - a.board_scale) * w,
         fx: blend_fx(a.fx.as_deref(), b.fx.as_deref(), w).map(Box::new),
+        // Bumping reads the newest body, carried on to now
+        // (`crate::bump::body_now`), never a drawn one.
+        body: None,
+        immune: false,
     }
 }
 

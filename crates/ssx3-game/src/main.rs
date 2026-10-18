@@ -15,7 +15,7 @@
 //!           [--overlay display|mods|online|debug|overlay] [--debug race-line,splines,…|all]
 //!           [--online <room> | --online-host <room>] [--online-server ws://…] [--online-name <name>] [--online-id <hex>]
 //!           [--online-stun stun:…[,…]|none] [--online-turn turn:…[,…]] [--online-turn-user <user>] [--online-turn-password <pw>]
-//!           [--online-serve <port>|<address:port>]
+//!           [--online-serve <port>|<address:port>] [--online-bumping on|off]
 //! ```
 //! Coordinates for `--at`/`--look` are Bevy metres (Y up). Controls: hold the
 //! right mouse button to look, WASD to move, Q/E down/up, Shift ×10, Ctrl ×0.1,
@@ -356,6 +356,8 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
                 online.push(("serve", "1".into()));
                 online.push(("serve_port", value));
             }
+            // Bumping in the free ride (`docs/online.md`, *Bumping*).
+            "--online-bumping" => online.push(("bumping", value)),
             "--mod" if value == "list" => args.list_mods = true,
             "--mod" => args.mods.extend(mods::ModSet::parse(&value).map_err(|e| format!("--mod: {e}"))?),
             _ => return Err(format!("unknown option {flag}")),
@@ -387,6 +389,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             for options in [&mut args.mod_options, &mut settings.mod_options] {
                 match key {
                     "host" | "serve" => options.set(mods::Mod::Online, key, 1.0)?,
+                    "bumping" => options.set(mods::Mod::Online, key, if matches!(value.as_str(), "on" | "1" | "true") { 1.0 } else { 0.0 })?,
                     _ => options.set_text(mods::Mod::Online, key, &value)?,
                 }
             }

@@ -47,7 +47,10 @@ fn option_row(key: &str) -> Row {
 /// The tab's rows: the connection, the lobby, the options.
 pub fn rows() -> Vec<Row> {
     use OnlineRow::*;
-    [Status, HostHere, Host, Join, Leave, Server, Invite, DropNear, Players, Ready, Pick, Circuit, Start, Panel].into_iter().map(Row::Online).chain(FIELDS.iter().map(|k| option_row(k))).collect()
+    let first = [Status, HostHere, Host, Join, Leave, Server, Invite, DropNear].into_iter().map(Row::Online);
+    // Bumping, a switch of the free ride's (`docs/online.md`, *Bumping*).
+    let lobby = [Players, Ready, Pick, Circuit, Start, Panel].into_iter().map(Row::Online);
+    first.chain([option_row("bumping")]).chain(lobby).chain(FIELDS.iter().map(|k| option_row(k))).collect()
 }
 
 /// The heading over a row, if a section starts at it.
@@ -193,7 +196,11 @@ mod tests {
     fn the_tab_s_rows_and_sections() {
         let rows = Row::of(Tab::Online);
         assert_eq!(rows[0], Row::Online(OnlineRow::Status));
-        assert_eq!(rows.len(), 14 + FIELDS.len());
+        assert_eq!(rows.len(), 15 + FIELDS.len());
+        // Bumping, a switch in the free ride's section.
+        let bump = rows.iter().position(|r| *r == option_row("bumping")).unwrap();
+        assert_eq!(rows[bump - 1], Row::Online(OnlineRow::DropNear));
+        assert!(model::text_option(rows[bump]).is_none());
         // Every option shown is the online mod's, and the texts are typed.
         let texts = rows.iter().filter(|r| model::text_option(**r).is_some()).count();
         assert_eq!(texts, 8);

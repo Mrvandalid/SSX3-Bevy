@@ -320,10 +320,12 @@ pub(crate) fn net_panel(
                     None => format!("ONLINE - room {} - not connected", online.room()),
                 };
             }
-            lines.push(format!("{:<12} you", l.my_name()));
+            // Who has bumping on (`docs/online.md`, *Bumping*).
+            let bumping = |on: bool| if on { " - bumping" } else { "" };
+            lines.push(format!("{:<12} you{}", l.my_name(), bumping(l.bumping)));
             for (_, p) in l.accepted() {
                 let place = if p.location == l.location { String::new() } else { format!(" - {}", super::online_invite::place_name(&online.places, p.location)) };
-                lines.push(format!("{:<12} {}{place}", p.name(), ms(p.rtt)));
+                lines.push(format!("{:<12} {}{place}{}", p.name(), ms(p.rtt), bumping(p.bumping)));
             }
         }
     }
