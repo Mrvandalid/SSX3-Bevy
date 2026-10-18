@@ -44,13 +44,6 @@ use ssx3_mods::input_remap::{Capture, Captured};
 
 pub use model::Tab;
 
-/// The overlay's look, for the port's other panels (the `online` mod's:
-/// `crate::mods::online_view`): its colours and text sizes (hundredths of
-/// the window's smaller side).
-pub mod style {
-    pub(crate) use super::ui::{ACCENT, BIG, EDGE, LATER, MUTED, NORMAL, SMALL, TEXT};
-}
-
 /// The overlay's camera's layer: nothing else is drawn on it.
 const LAYER: usize = 30;
 /// After every other camera (the screen's mask is 1000).

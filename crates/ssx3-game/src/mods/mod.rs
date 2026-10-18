@@ -14,6 +14,7 @@ pub mod looks;
 pub mod post;
 pub mod online;
 pub mod online_fx;
+pub mod online_hud;
 pub mod online_bump;
 pub mod online_invite;
 pub mod online_map;

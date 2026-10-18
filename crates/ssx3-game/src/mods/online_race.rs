@@ -812,12 +812,6 @@ impl OnlineRace {
         self.session.as_ref().is_some_and(RaceSession::running) && self.outcome == Outcome::Racing
     }
 
-    /// Our round trip to the others (ms), the worst.
-    pub fn ping(&self) -> Option<u128> {
-        let s = self.session.as_ref()?;
-        (0..self.peers.len()).filter(|&k| self.peers[k].is_some()).filter_map(|k| s.ping(k).map(|p| p.0)).max()
-    }
-
     /// Our round trip to slot `k`'s player (ms; none for ours, an AI's,
     /// or before the session), for the online panel.
     pub fn slot_ping(&self, k: usize) -> Option<u128> {

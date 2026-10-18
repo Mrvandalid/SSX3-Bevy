@@ -2142,11 +2142,24 @@ impl Overlays {
                     screen.elements[k].set(flag::VISIBLE, false);
                 }
             }
+            // The `online` mod's eighth item (`crate::online_map`): the
+            // items closer, as many in the game's art as its seven are.
+            let gap = if p.options.len() > 7 { crate::online_map::PAUSE_GAP } else { 40.0 };
             for (i, &id) in p.options.iter().enumerate().take(8) {
                 if let Some(k) = screen.find_name(&format!("{} group", ICONS[id as usize])) {
                     let e = &mut screen.elements[k];
                     e.set(flag::VISIBLE, true);
-                    e.pos = [0.0, i as f32 * 40.0, 0.0];
+                    e.pos = [0.0, i as f32 * gap, 0.0];
+                }
+            }
+            if p.options.len() > 7
+                && let Some(first) = screen.find_name("0")
+            {
+                let y0 = screen.elements[first].pos[1];
+                for i in 1..8 {
+                    if let Some(k) = screen.find_name(&i.to_string()) {
+                        screen.elements[k].pos[1] = y0 + i as f32 * gap;
+                    }
                 }
             }
         }

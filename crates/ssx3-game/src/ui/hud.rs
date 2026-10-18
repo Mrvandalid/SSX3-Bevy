@@ -36,7 +36,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (load, read_ui, fit, draw).chain().after(crate::rider::animate).in_set(crate::mode::RaceSystems));
+        app.add_systems(Update, (load, read_ui, fit, draw.in_set(HudDraw)).chain().after(crate::rider::animate).in_set(crate::mode::RaceSystems));
     }
 }
 
@@ -48,6 +48,11 @@ pub(crate) fn game_state(hud: Option<Res<GameHud>>, ride: Option<ResMut<crate::r
         ride.race.game_racing = Some(hud.flow.state == 4);
     }
 }
+
+/// The HUD's draw (what is drawn over the picture goes before it: the
+/// `online` mod's name tags, `crate::mods::online_view`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct HudDraw;
 
 /// The HUD's camera (put out by `photo-mode`, `crate::mods::camera`).
 #[derive(Component)]
@@ -2387,6 +2392,7 @@ fn draw(
     career: Res<crate::save::Career>,
     screen: Res<crate::render::screen::Screen>,
     checkpoints: Option<Res<crate::mods::checkpoint::Checkpoints>>,
+    online: Option<ResMut<crate::mods::online_hud::OnlineHud>>,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -2438,6 +2444,16 @@ fn draw(
         // The `checkpoint` mod's note (none with it off).
         if let Some(c) = checkpoints.as_deref() {
             items.extend(c.note(&hud.assets.fefont).into_iter().map(Item::Quad));
+        }
+        // The `online` mod's panel, notes, popup and name tags (none with
+        // it off), at the HUD's sides as its elements.
+        if let Some(mut o) = online {
+            let margin = ssx3_mods::ultrawide_hud::margin(crate::mods::on(&args, crate::mods::Mod::UltrawideHud), &args.mod_options, screen.display.space().x, screen.display.margin());
+            let shift = |anchor: f32| crate::render::screen::edge_shift(anchor, false, margin);
+            let hide = hud.flow.overlays.hide > 0;
+            let mut sounds = Vec::new();
+            crate::mods::online_hud::draw(&mut o, &hud.assets, &ctx, hide, &shift, &mut sounds, &mut items);
+            hud.flow.overlays.sounds.extend(sounds);
         }
     }
     let mut quads = Vec::new();

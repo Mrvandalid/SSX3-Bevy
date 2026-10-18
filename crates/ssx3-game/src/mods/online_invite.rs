@@ -156,6 +156,7 @@ pub(crate) fn invitations(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     (args, career, together, leaving): (Res<crate::Args>, Res<crate::save::Career>, Option<Res<super::online_race::OnlineRace>>, Option<Res<crate::mode::RaceLeave>>),
+    mut shown: Option<ResMut<super::online_hud::OnlineHud>>,
     mut was_free: Local<bool>,
 ) {
     let online = &mut *online;
@@ -244,13 +245,22 @@ pub(crate) fn invitations(
             }
         }
     }
-    // An invitation to us: our answer.
+    // An invitation to us: our answer, while its popup is up (Cross or
+    // Enter, Circle or Backspace, a click on its Yes or No), or the
+    // tools' and the Online tab's.
+    let clicked = shown.as_deref_mut().and_then(|s| s.clicked.take());
     if online.lobby.invite.as_ref().is_some_and(|i| i.open(now)) {
-        let pads = pads.iter().filter(|_| !args.no_pad);
-        let (mut yes, mut no) = (keys.just_pressed(KeyCode::Enter), keys.just_pressed(KeyCode::Backspace));
-        for p in pads {
-            yes |= p.just_pressed(GamepadButton::South);
-            no |= p.just_pressed(GamepadButton::East);
+        let (mut yes, mut no) = (false, false);
+        if shown.as_deref().is_some_and(super::online_hud::OnlineHud::popup_up) {
+            yes = keys.just_pressed(KeyCode::Enter);
+            no = keys.just_pressed(KeyCode::Backspace);
+            for p in pads.iter().filter(|_| !args.no_pad) {
+                yes |= p.just_pressed(GamepadButton::South);
+                no |= p.just_pressed(GamepadButton::East);
+            }
+            if let Some(c) = clicked {
+                (yes, no) = (c, !c);
+            }
         }
         if let Some(a) = online.answer.take() {
             (yes, no) = (a, !a);
@@ -259,6 +269,9 @@ pub(crate) fn invitations(
             let i = online.lobby.invite.clone().unwrap_or_else(|| unreachable!());
             info!("online: {} {}'s {}", if yes { "joining" } else { "declining" }, i.name, super::online::event_name(i.event));
             outs.extend(online.lobby.answer_invite(yes, now));
+            if let Some(s) = shown.as_deref_mut() {
+                s.answered(yes);
+            }
         }
     }
     online.send(outs);
@@ -410,81 +423,82 @@ pub(crate) fn drops(
     online.dropping = None;
 }
 
-/// The invitation's prompt (top middle, in the overlay's look): to us, the
-/// starter's event and where, our keys and the countdown; ours, who has
-/// answered.
-#[derive(Component)]
-pub(crate) struct InvitePrompt;
-
-/// The prompt's row (its whole width, the panel in its middle).
-#[derive(Component)]
-pub(crate) struct InviteRow;
-
-/// The prompt's width at most (`vmin`): its lines wrapped to it.
-const PROMPT_WIDTH: f32 = 90.0;
-
-pub(crate) fn prompt(mut commands: Commands, online: Res<Online>, mut q: Query<&mut Text, With<InvitePrompt>>, mut row: Query<&mut Node, With<InviteRow>>) {
-    use crate::ui::overlay::style;
-    use bevy::text::FontSize;
-    let (Ok(mut text), Ok(mut node)) = (q.single_mut(), row.single_mut()) else {
-        // Bottom middle, above the HUD's corners: clear of the lobby's
-        // panel and the screens' frames. Wrapped here (`bevy_ui`'s own
-        // wrapping measures a wrapped line's height short).
-        commands
-            .spawn((InviteRow, Node { position_type: PositionType::Absolute, left: px(0.0), right: px(0.0), bottom: vmin(16.0), justify_content: JustifyContent::Center, display: Display::None, ..default() }))
-            .with_children(|c| {
-                c.spawn(super::online::panel_node(Node::default())).with_children(|c| {
-                    c.spawn((InvitePrompt, Text::new(""), TextFont { font_size: FontSize::VMin(style::NORMAL), ..default() }, TextLayout::no_wrap(), TextColor(style::TEXT)));
-                });
-            });
-        return;
-    };
-    let t = super::online::wrap(&prompt_text(&online, online.now()), super::online::columns(PROMPT_WIDTH, style::NORMAL));
-    let d = if t.is_empty() { Display::None } else { Display::Flex };
-    if node.display != d {
-        node.display = d;
+/// An invitation to us as the game's confirm popup (`super::online_hud`,
+/// the `popup` screen as the game's message popups open it): the
+/// starter's event and where, the countdown, Yes and No (Cross or Enter,
+/// Circle or Backspace, a click on either). Up while we ride with no
+/// game screen over the HUD; under a game screen (the pause, the map,
+/// which marks the event joinable) it waits, said in a note and in the
+/// line over the screen. Our own invitation and an answer under way are
+/// notes ([`status`]). A click on the popup is taken here.
+#[allow(clippy::type_complexity)]
+pub(crate) fn prompt(
+    online: Res<Online>,
+    shown: Option<ResMut<super::online_hud::OnlineHud>>,
+    hud: Option<Res<crate::ui::hud::GameHud>>,
+    state: Res<State<crate::mode::AppState>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<crate::ui::hud::HudCamera>>,
+) {
+    let Some(mut shown) = shown else { return };
+    let now = online.now();
+    let riding = *state.get() == crate::mode::AppState::Race && hud.as_deref().is_some_and(|h| h.flow.overlays.first_active().is_none() && h.flow.overlays.hide == 0 && !h.paused() && h.flow.state == 4);
+    let q = question(&online, now);
+    shown.ask = q.as_ref().filter(|_| riding).map(|q| ssx3_hud::popup::Desc { message: q.clone(), labels: vec!["kT_CMNYes", "kT_CMNNo"] });
+    if let Some(q) = q.filter(|_| !riding) {
+        shown.status.push(format!("{q} (answer it riding, or on the Online Map)"));
     }
-    if text.0 != t {
-        text.0 = t;
+    if shown.popup_up()
+        && mouse.just_pressed(MouseButton::Left)
+        && let Some(at) = windows.single().ok().and_then(Window::cursor_position)
+        && let Some((cam, gt)) = cameras.iter().next()
+        && let Ok(p) = cam.viewport_to_world_2d(gt, at)
+    {
+        shown.click = Some([p.x + 320.0, 240.0 - p.y]);
     }
 }
 
-/// The prompt's text (empty: none).
-pub(crate) fn prompt_text(online: &Online, now: f64) -> String {
+/// The invitation to us still to answer, in words (none: no question).
+pub(crate) fn question(online: &Online, now: f64) -> Option<String> {
+    let i = online.lobby.invite.as_ref().filter(|i| i.open(now) && i.cannot.is_none() && i.answer.is_none())?;
+    Some(format!("{} is starting {} ({}). Join? {:.0} s", i.name, super::online::event_name(i.event), place_name(&online.places, i.location), i.left_s(now)))
+}
+
+/// What an invitation says while it applies, other than the question (a
+/// status note): why we can't join, our yes waiting for the start, our
+/// own invitation's answers.
+pub(crate) fn status(online: &Online, now: f64) -> Option<String> {
     let l = &online.lobby;
-    let place = |loc: u8| place_name(&online.places, loc);
     if let Some(i) = &l.invite {
-        let what = format!("{} is starting {} ({})", i.name, super::online::event_name(i.event), place(i.location));
-        return match (&i.cannot, i.answer) {
-            (Some(why), _) => format!("{what}\nYou can't join: {why}."),
-            (None, Some(true)) => format!("{what}\nJoining: waiting for the start..."),
-            (None, Some(false)) => String::new(),
-            (None, None) => format!("{what} - join?\n[Cross / Enter] Yes    [Circle / Backspace] No    {:.0} s", i.left_s(now)),
-        };
+        let what = format!("{} is starting {} ({})", i.name, super::online::event_name(i.event), place_name(&online.places, i.location));
+        match (&i.cannot, i.answer) {
+            (Some(why), _) if i.open(now) => return Some(format!("{what}: you can't join ({why})")),
+            (None, Some(true)) => return Some(format!("{what}: joining, waiting for the start...")),
+            _ => {}
+        }
     }
     if l.joining.is_some() {
-        return "Joining: waiting for the start...".into();
+        return Some("Joining: waiting for the start...".into());
     }
-    if let Some(o) = &l.offer {
-        use ssx3_online::invite::Answer;
-        let who: Vec<String> = o
-            .answers
-            .iter()
-            .map(|(k, a)| {
-                let n = l.peers.get(k).map_or("?", |p| p.name());
-                let s = match a {
-                    Answer::Waiting => "...",
-                    Answer::Yes(_) => "joins",
-                    Answer::No => "declined",
-                    Answer::Cannot => "can't join",
-                    Answer::Gone => "left",
-                };
-                format!("{n} {s}")
-            })
-            .collect();
-        return format!("Inviting the room to {}: {}\nThe start waits {:.0} s at most", super::online::event_name(o.event), who.join(", "), o.left_s(now));
-    }
-    String::new()
+    let o = l.offer.as_ref()?;
+    use ssx3_online::invite::Answer;
+    let who: Vec<String> = o
+        .answers
+        .iter()
+        .map(|(k, a)| {
+            let n = l.peers.get(k).map_or("?", |p| p.name());
+            let s = match a {
+                Answer::Waiting => "...",
+                Answer::Yes(_) => "joins",
+                Answer::No => "declined",
+                Answer::Cannot => "can't join",
+                Answer::Gone => "left",
+            };
+            format!("{n} {s}")
+        })
+        .collect();
+    Some(format!("Inviting the room to {}: {} (the start waits {:.0} s at most)", super::online::event_name(o.event), who.join(", "), o.left_s(now)))
 }
 
 #[cfg(test)]

@@ -412,7 +412,7 @@ pub fn console_screen_bits(setting: u32) -> u32 {
     }
 }
 
-struct Painter<'a> {
+pub(crate) struct Painter<'a> {
     a: &'a Assets,
     /// The layout table's first record ([`Painter::rec`]): 0, or
     /// `hud_layout::SPLIT` with two views.
@@ -421,15 +421,15 @@ struct Painter<'a> {
     /// bit 0 mirrors the place across the screen): 0, or 1 for the second
     /// view's elements.
     view: u32,
-    out: Vec<Quad>,
+    pub(crate) out: Vec<Quad>,
     /// The render state's layer as last set.
-    layer: i32,
+    pub(crate) layer: i32,
     /// The anchor of the element last placed ([`Painter::at`]), which its
     /// quads take ([`Quad::anchor`]).
-    anchor: f32,
+    pub(crate) anchor: f32,
     /// The fonts' shadow offset (`+0x28`) and colour (`+0x50`), ARGB.
-    shadow: [[f32; 2]; 2],
-    shadow_colour: [[f32; 4]; 2],
+    pub(crate) shadow: [[f32; 2]; 2],
+    pub(crate) shadow_colour: [[f32; 4]; 2],
     /// The clock's metrics (`hud+0x16C`…, `hud_setup`): the separator's,
     /// a digit pair's and the sign's widths, a narrow 1's shift.
     clock: [f32; 4],
@@ -460,7 +460,17 @@ struct Messages {
 /// overlay atlas): the name after an '@', the texture, its size (px);
 /// "skip" is the cross's picture at the cross's size (`0x21BF48`). (Of the
 /// others, cross, circle, tri, l2, r2 and offup, no race text names any.)
-const BUTTONS: [(&str, &str, [f32; 2]); 4] = [("square", "square NML", [21.0, 20.0]), ("l1", "bsl1", [28.0, 16.0]), ("r1", "bsr1", [28.0, 16.0]), ("skip", "x NML", [21.0, 20.0])];
+const BUTTONS: [(&str, &str, [f32; 2]); 7] = [
+    ("square", "square NML", [21.0, 20.0]),
+    ("l1", "bsl1", [28.0, 16.0]),
+    ("r1", "bsr1", [28.0, 16.0]),
+    ("skip", "x NML", [21.0, 20.0]),
+    // The others the table holds (no race text names them; the `online`
+    // mod's prompts do, `crate::online_ui`).
+    ("x", "x NML", [21.0, 20.0]),
+    ("circle", "circle NML", [20.0, 20.0]),
+    ("tri", "triangle NML", [21.0, 20.0]),
+];
 
 /// The song box's pieces (texture records 20–22, `hud+0x4E4`…), the end
 /// pieces' widths and what the middle leaves of the width; its text's top
@@ -485,7 +495,7 @@ const UBER_HINTS: [&str; 2] = ["UBER TRICK = @l1 + @square", "UBER TRICK = @r1 +
 const RECOVER_HINT: &str = "RECOVER = @square";
 
 /// A glyph text's piece: a run of text and its width, or a button.
-enum Run<'t> {
+pub(crate) enum Run<'t> {
     Text(&'t str, f32),
     Button(&'static str, [f32; 2]),
 }
@@ -525,7 +535,7 @@ fn rec(a: &Assets, i: usize) -> &Record {
 }
 
 impl<'a> Painter<'a> {
-    fn new(a: &'a Assets) -> Painter<'a> {
+    pub(crate) fn new(a: &'a Assets) -> Painter<'a> {
         // `hud_setup`: measured at scale 1 with the font as loaded (no shadow).
         let m = |s: &[u8]| a.hudfont.measure(s, [1.0, 1.0], [0.0, 0.0], false)[2];
         let pair = m(b"00");
@@ -540,7 +550,7 @@ impl<'a> Painter<'a> {
         if i < ssx3_formats::hud_layout::SPLIT { &a.layout[self.base + i] } else { &a.layout[i] }
     }
 
-    fn font(&self, f: FontId) -> &'a Metrics {
+    pub(crate) fn font(&self, f: FontId) -> &'a Metrics {
         match f {
             FontId::Fe => &self.a.fefont,
             FontId::Hud => &self.a.hudfont,
@@ -560,7 +570,7 @@ impl<'a> Painter<'a> {
         self.anchor = if view & place::MIRROR != 0 { 640.0 - x } else { x };
     }
 
-    fn set_layer(&mut self, layer: i32) {
+    pub(crate) fn set_layer(&mut self, layer: i32) {
         self.layer = layer & 0x1F;
     }
 
@@ -573,19 +583,19 @@ impl<'a> Painter<'a> {
 
     /// An overlay texture by name over a box, its texture rectangle given by
     /// `uv` from the texture's, at the layer set.
-    fn sprite(&mut self, name: &str, pos: [f32; 2], size: [f32; 2], uv: impl FnOnce([f32; 4]) -> [f32; 4], rgba: [f32; 4]) {
+    pub(crate) fn sprite(&mut self, name: &str, pos: [f32; 2], size: [f32; 2], uv: impl FnOnce([f32; 4]) -> [f32; 4], rgba: [f32; 4]) {
         let Some(t) = self.a.textures.texture(name) else { return };
         self.out.push(Quad { source: Source::Overlay(t.image), uv: uv(t.uv), pos, size, rgba, layer: self.layer, anchor: self.anchor });
     }
 
     /// An untextured box.
-    fn solid(&mut self, pos: [f32; 2], size: [f32; 2], rgba: [f32; 4]) {
+    pub(crate) fn solid(&mut self, pos: [f32; 2], size: [f32; 2], rgba: [f32; 4]) {
         self.out.push(Quad { source: Source::Solid, uv: [0.0, 0.0, 1.0, 1.0], pos, size, rgba, layer: self.layer, anchor: self.anchor });
     }
 
     /// `0x391800`: a string with its pen at (x, y): the shadow first, a
     /// layer down, then the text.
-    fn string(&mut self, f: FontId, x: f32, y: f32, text: &[u8], scale: [f32; 2], argb: [f32; 4]) {
+    pub(crate) fn string(&mut self, f: FontId, x: f32, y: f32, text: &[u8], scale: [f32; 2], argb: [f32; 4]) {
         let m = self.font(f);
         let (x, y) = (x + f32::from(m.origin[0]) * scale[0], y + f32::from(m.origin[1]) * scale[1]);
         let k = f as usize;
@@ -731,7 +741,7 @@ impl<'a> Painter<'a> {
     /// advance before a button: `0x391D40`'s flag), the buttons at their
     /// own size; the width their sum, the height the larger of the font's
     /// line and the tallest button, the runs a half of the difference down.
-    fn glyph_layout<'t>(&self, text: &'t str) -> (Vec<Run<'t>>, [f32; 2], f32) {
+    pub(crate) fn glyph_layout<'t>(&self, text: &'t str) -> (Vec<Run<'t>>, [f32; 2], f32) {
         let s = [GLYPH_SCALE, GLYPH_SCALE];
         let sh = self.shadow[FontId::Fe as usize];
         let fe = self.font(FontId::Fe);
@@ -771,7 +781,7 @@ impl<'a> Painter<'a> {
 
     /// `0x1E95E8` with its arguments: the place, the scale, the colour and
     /// the alignment given.
-    fn glyph_text_at(&mut self, text: &str, pos: [f32; 2], scale: [f32; 2], argb: [f32; 4], align: [i8; 2]) {
+    pub(crate) fn glyph_text_at(&mut self, text: &str, pos: [f32; 2], scale: [f32; 2], argb: [f32; 4], align: [i8; 2]) {
         self.anchor_on(pos[0], 0);
         let (runs, [w, h], down) = self.glyph_layout(text);
         let [sx, sy] = scale;

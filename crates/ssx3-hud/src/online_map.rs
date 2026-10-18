@@ -28,7 +28,10 @@ use crate::ui::{self, Ctx, Data, Screen};
 pub const OPTION: u32 = 14;
 /// Its words and help line (not the game's strings: none says this).
 pub const LABEL: &str = "Online Map";
-pub const HELP: &str = "Who's where on the mountain: join their events, drop near them";
+pub const HELP: &str = "Who's where: join them, drop near them";
+/// Free ride's pause menu with the item added has eight items in the
+/// game's art for seven: they go this far apart (px) rather than 40.
+pub const PAUSE_GAP: f32 = 34.5;
 
 /// The game's mark on the map the markers are copies of.
 const TEMPLATE: &str = "P1you are here";
@@ -369,6 +372,8 @@ impl OnlineMap {
             _ => None,
         });
         let mark = mark.flatten();
+        let area = map_area(ctx, s);
+        let text_scale = s.elements[t].children.iter().find(|&&k| matches!(s.elements[k].data, Data::Text(_))).map_or([1.0; 3], |&k| s.elements[k].scale);
         let mut used: Vec<[f32; 2]> = Vec::new();
         for (i, &c) in self.clones.iter().enumerate() {
             let Some(m) = self.markers.get(i) else {
@@ -381,21 +386,35 @@ impl OnlineMap {
             };
             let n = used.iter().filter(|u| (u[0] - a[0]).abs() < 6.0 && (u[1] - a[1]).abs() < 6.0).count();
             used.push(a);
+            // Stacked down, or up when that would leave the map.
             a[1] += n as f32 * STACK;
+            if a[1] + 9.0 > area[3] {
+                a[1] -= 2.0 * n as f32 * STACK;
+            }
+            a = [a[0].clamp(area[0] + 9.0, area[2] - 9.0), a[1].clamp(area[1] + 9.0, area[3] - 9.0)];
             let focused = self.focus == Some(m.id());
             s.elements[c].pos = [a[0], a[1], 0.0];
             s.set_drawn(c, true);
             let kids = s.elements[c].children.clone();
+            // The words at the template's scale; narrowed to the room the
+            // map leaves beside the dot when they don't fit either side.
+            let room = (area[2] - a[0] - 9.0).max(a[0] - 9.0 - area[0]);
             let mut width = 0.0;
             for &k in &kids {
                 if let Data::Text(_) = s.elements[k].data {
+                    s.elements[k].scale = text_scale;
                     s.set_text_raw(k, &m.label);
                     width = s.text_size(ctx, k)[0] + 2.0 * MARGIN;
+                    if width > room {
+                        let f = ((room - 2.0 * MARGIN) / (width - 2.0 * MARGIN)).max(0.3);
+                        s.elements[k].scale = [text_scale[0] * f, text_scale[1] * f, text_scale[2]];
+                        width = s.text_size(ctx, k)[0] + 2.0 * MARGIN;
+                    }
                 }
             }
-            // Flipped to the left near the screen's right edge.
-            let left = a[0] + 9.0 + width > 632.0;
-            let x0 = if left { -9.0 - width } else { 9.0 };
+            // Its plate right of the dot, or left of it near the map's
+            // right edge.
+            let x0 = if a[0] + 9.0 + width <= area[2] { 9.0 } else { -9.0 - width };
             for &k in &kids {
                 s.set_drawn(k, true);
                 match &mut s.elements[k].data {
@@ -429,6 +448,18 @@ impl OnlineMap {
         }
     }
 }
+
+/// Where the markers may go: the map's picture (`MapPic`, its box), less
+/// a margin; its usual place before it has one.
+fn map_area(ctx: &Ctx, s: &mut Screen) -> [f32; 4] {
+    const MARGIN: f32 = 4.0;
+    let b = s.find_name("MapPic").map(|k| s.bounds(ctx, k)).filter(|b| b[2] - b[0] > 100.0 && b[3] - b[1] > 100.0);
+    let b = b.unwrap_or(AREA);
+    [b[0] + MARGIN, b[1] + MARGIN, b[2] - MARGIN, b[3] - MARGIN]
+}
+
+/// The map's picture as the transport's screen places it (`MapPic`).
+const AREA: [f32; 4] = [262.0, 97.0, 607.0, 346.0];
 
 /// A click (the 640 × 480 space) on a menu's item: the active menus'
 /// items drawn, by their boxes; the menu and the item's place in it.
@@ -547,7 +578,10 @@ mod tests {
         m.sync(&ctx, &mut s, &g);
         let p1 = s.world_pos(s.find_name("P1you are here").unwrap());
         let b = m.boxes[0].unwrap();
-        assert!((b[0] + 9.0 - p1[0]).abs() < 1.0 && (b[1] + 9.0 - p1[1]).abs() < 1.0, "{b:?} {p1:?}");
+        // At the mark (its dot there, its plate beside it), within the map.
+        assert!(b[0] <= p1[0] - 9.0 && b[2] >= p1[0] + 9.0 && (b[1] + 9.0 - p1[1]).abs() < 1.0, "{b:?} {p1:?}");
+        let area = map_area(&ctx, &mut s);
+        assert!(m.boxes.iter().flatten().all(|b| b[0] >= area[0] && b[2] <= area[2] && b[1] >= area[1] && b[3] <= area[3]), "{:?} within {area:?}", m.boxes);
         assert!(m.boxes[1].is_some(), "Cid on peak 3's mark");
         // Peak 1's picture: Bob at Snow Jam's start, Cid (peak 3) not shown.
         (g.level, g.peak) = (1, 0);

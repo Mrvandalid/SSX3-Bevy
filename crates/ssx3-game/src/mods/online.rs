@@ -84,7 +84,7 @@ impl Plugin for OnlinePlugin {
             .add_plugins(super::online_race::OnlineRacePlugin)
             .add_systems(
                 Update,
-                (net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, super::online_bump::frame, super::online_map::online_map, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
+                (super::online_hud::clock, net, open_events, keys, flow, super::online_invite::invitations, super::online_invite::drops, super::online_bump::frame, super::online_map::online_map, panel, super::online_invite::prompt).chain().run_if(resource_exists::<Online>),
             )
             .add_systems(Update, super::online_bump::off.run_if(not(resource_exists::<Online>)).run_if(resource_exists::<super::online_bump::Bumps>))
             .add_systems(
@@ -93,6 +93,7 @@ impl Plugin for OnlinePlugin {
                     .chain()
                     .after(crate::ride::RideFrame)
                     .after(net)
+                    .before(crate::ui::hud::HudDraw)
                     .in_set(crate::mode::RaceSystems)
                     .run_if(resource_exists::<Online>),
             )
@@ -219,7 +220,7 @@ pub struct Online {
     /// The connection lost (or never made): why, and when the next try
     /// is (our clock); the wait before the one after (ms, doubling to
     /// [`RETRY_MOST`]) and the tries so far.
-    lost: Option<(String, f64)>,
+    pub(crate) lost: Option<(String, f64)>,
     /// Connected at least once.
     ever: bool,
     backoff: f64,
@@ -597,6 +598,7 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
     commands.insert_resource(StartGate::default());
     commands.init_resource::<super::online_fx::GhostFx>();
     commands.init_resource::<super::online_fx::PuffsToSend>();
+    commands.init_resource::<super::online_hud::OnlineHud>();
     commands.insert_resource(Online {
         config,
         socket,
@@ -665,8 +667,9 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
 }
 
 /// What the session drew that [`leave`] takes down besides the ghosts:
-/// the panels and the name tags.
-type Leftovers<'w, 's> = Query<'w, 's, Entity, Or<(With<Panel>, With<ResultsPanel>, With<super::online_view::NetPanel>, With<super::online_view::NameTag>)>>;
+/// the name tags (the rest is `super::online_hud::OnlineHud`'s, taken
+/// down with it).
+type Leftovers<'w, 's> = Query<'w, 's, Entity, With<super::online_view::NameTag>>;
 
 /// What [`control`] does about the connection this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -913,6 +916,7 @@ fn leave(
         s.0.remove("online ghosts");
     }
     commands.remove_resource::<Online>();
+    commands.remove_resource::<super::online_hud::OnlineHud>();
     commands.remove_resource::<StartGate>();
     commands.remove_resource::<super::online_fx::GhostFx>();
     commands.remove_resource::<super::online_fx::PuffsToSend>();
@@ -2311,166 +2315,97 @@ fn spawn_ghost_board(commands: &mut Commands, meshes: &mut Assets<Mesh>, materia
         .id()
 }
 
-/// The lobby's panel: its parts, each in its colour.
-#[derive(Component)]
-struct Panel;
-
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum PanelPart {
-    /// The room and who we are (the accent).
-    Title,
-    /// The players, the event, the race (the text).
-    Body,
-    /// What happened lately (the amber).
-    Notes,
-    /// The keys (muted).
-    Keys,
-}
-
-/// The shared results' panel.
-#[derive(Component)]
-struct ResultsPanel;
-
-/// A panel's ground and edge, as the settings overlay's
-/// (`crate::ui::overlay::style`).
-pub(crate) fn panel_node(node: Node) -> (Node, BackgroundColor, BorderColor, GlobalZIndex) {
-    (
-        Node { flex_direction: FlexDirection::Column, row_gap: vmin(0.4), padding: UiRect::axes(vmin(1.2), vmin(0.8)), border: UiRect::all(px(1.0)), border_radius: BorderRadius::all(vmin(0.8)), ..node },
-        BackgroundColor(Color::srgba(0.03, 0.05, 0.09, 0.85)),
-        BorderColor::all(crate::ui::overlay::style::EDGE),
-        GlobalZIndex(i32::MAX - 3),
-    )
-}
-
-/// The lobby's panel at the left and, once our run is over, the round's
-/// results in the middle.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+/// The lobby's part of what the mod shows (`super::online_hud`): what it
+/// says under the online panel (a pick, a round starting, a race
+/// together's state), the statuses (waiting for players, catching up), the
+/// news as notes as it comes, the shared results in the middle once our
+/// own score is in, and over a game screen the one line at the top left.
+#[allow(clippy::too_many_arguments)]
 fn panel(
-    mut commands: Commands,
-    online: Res<Online>,
-    mut parts: Query<(&PanelPart, &mut Text, &mut Node, &mut TextFont), Without<ResultsPanel>>,
-    mut results: Query<(&mut Text, &mut Node), (With<ResultsPanel>, Without<PanelPart>)>,
-    mut panels: Query<&mut Node, (With<Panel>, Without<PanelPart>, Without<ResultsPanel>)>,
+    mut online: ResMut<Online>,
+    shown: Option<ResMut<super::online_hud::OnlineHud>>,
     together: Option<Res<super::online_race::OnlineRace>>,
     gate: Res<StartGate>,
     (state, hud): (Res<State<crate::mode::AppState>>, Option<Res<crate::ui::hud::GameHud>>),
+    mut taken: Local<(f64, f64, usize)>,
 ) {
-    use crate::ui::overlay::style;
-    use bevy::text::FontSize;
+    use ssx3_hud::online_ui::{GREY, Line, ORANGE, WHITE};
+    let Some(mut shown) = shown else { return };
+    let online = &mut *online;
     let screen = game_screen(&state, hud.as_deref());
-    if panels.is_empty() {
-        commands.spawn((Panel, panel_node(Node { position_type: PositionType::Absolute, left: vmin(1.5), top: vmin(14.0), ..default() }))).with_children(|c| {
-            for (part, size, colour) in [(PanelPart::Title, style::NORMAL, style::ACCENT), (PanelPart::Body, style::SMALL, style::TEXT), (PanelPart::Notes, style::SMALL, style::LATER), (PanelPart::Keys, style::SMALL, style::MUTED)] {
-                // Wrapped here, by the panel's columns ([`wrap`]): `bevy_ui`
-                // measured a wrapped line's height short at small windows.
-                c.spawn((part, Text::new(""), TextFont { font_size: FontSize::VMin(size), ..default() }, TextLayout::no_wrap(), TextColor(colour), Node::default()));
-            }
-        });
-        commands.spawn((
-            ResultsPanel,
-            panel_node(Node { position_type: PositionType::Absolute, left: percent(32.0), top: percent(22.0), padding: UiRect::all(vmin(2.0)), display: Display::None, ..default() }),
-            Text::new(""),
-            TextFont { font_size: FontSize::VMin(style::BIG), ..default() },
-            TextColor(style::TEXT),
-        ));
-        return;
-    }
     let now = online.now();
     let l = &online.lobby;
-    let (mut title, mut s, mut notes, mut keys) = (String::new(), String::new(), String::new(), String::new());
-    let host = match l.host() {
-        Some(Host::Me) => " (host)",
-        _ => "",
-    };
-    title += &connection_line(&online, now);
+    let mut lines = Vec::new();
     let ready = |r: bool| if r { "ready" } else { "not ready" };
-    s += &format!("{} (you){host} - {} - {}
-", l.my_name(), ready(l.ready), activity(l.activity));
-    for (k, p) in &l.peers {
-        let Some(_) = &p.hello else {
-            if let Some(why) = &p.refused {
-                s += &format!("x {why}
-");
-            }
-            continue;
-        };
+    // A pick of the lobby's (its debug rounds): the event, who is ready.
+    if let Some(e) = l.pick {
+        let mut who = vec![format!("{} {}", l.my_name(), ready(l.ready))];
+        who.extend(l.accepted().map(|(_, p)| format!("{} {}", p.name(), ready(p.ready))));
+        lines.push(Line::new(format!("{}{}: {}", event_name(e), if l.circuit { " (World Circuit)" } else { "" }, who.join(", ")), GREY));
+        let out = l.left_out();
+        if l.circuit && !out.is_empty() {
+            lines.push(Line::new(format!("Not open in their careers (watching): {}", out.join(", ")), GREY));
+        }
+    }
+    for p in l.peers.values() {
         if let Some(why) = &p.refused {
-            s += &format!("x {why}
-");
-            continue;
+            lines.push(Line::new(format!("x {why}"), GREY));
         }
-        let hosts = if l.host() == Some(Host::Peer(*k)) { " (host)" } else { "" };
-        let place = if p.location == l.location { "here".to_string() } else { super::online_invite::place_name(&online.places, p.location) };
-        s += &format!("{}{hosts} - {} - {} - {place}
-", p.name(), ready(p.ready), activity(p.activity));
     }
-    match l.pick {
-        Some(e) if l.circuit => {
-            s += &format!("Event: {} in World Circuit
-", event_name(e));
-            let out = l.left_out();
-            if !out.is_empty() {
-                s += &format!("Not open in their careers (watching): {}
-", out.join(", "));
-            }
-        }
-        Some(e) => s += &format!("Event: {}
-", event_name(e)),
-        None => s += "Event: none picked
-",
-    }
-    keys += "Ride into an event's start to invite the others; 9 drops near the next player, 7 online panel";
-    keys += if l.hosting() { "\nLobby (debug): 5 ready, 6 next event, 8 World Circuit, / start for everyone" } else { "\nLobby (debug): 5 ready" };
     if let Some(r) = &l.round
         && now < r.at
     {
-        s += &format!("{} starts in {:.0} s
-", event_name(r.event), ((r.at - now) / 1000.0).ceil());
+        lines.push(Line::new(format!("{} starts in {:.0} s", event_name(r.event), ((r.at - now) / 1000.0).ceil()), ORANGE));
     }
-    // A race together: our slot, the network, what the rollbacks cost.
+    // A race together: what it waits for (a status note).
+    let mut status = Vec::new();
     if let Some(race) = together.as_deref() {
-        s += &format!("Racing together: slot {} of {}", race.seats.me + 1, race.seats.riders.len());
-        if let Some(p) = race.ping() {
-            s += &format!(", ping {p} ms");
-        }
-        if let Some(st) = race.stats() {
-            s += &format!(", {} rollbacks (deepest {})", st.rollbacks, st.deepest);
-        }
-        s += "
-";
         if race.waiting() {
-            s += "Waiting for players: the race starts on every machine at once\n";
+            status.push("Waiting for players: the race starts on every machine at once".to_string());
         }
-        if let Some(line) = race.catch_up_line() {
-            s += &format!("{line}
-");
-        }
-        for n in race.notes.iter().rev().take(3).rev() {
-            notes += &format!("* {n}
-");
+        status.extend(race.catch_up_line());
+    }
+    // The news as it comes: the lobby's, ours, the race's.
+    let (mut at, mut said_at, mut race_seen) = *taken;
+    let mut news = Vec::new();
+    for (t, n) in &l.notices {
+        if *t > at {
+            news.push(n.clone());
+            at = *t;
         }
     }
-    for (_, n) in &l.notices {
-        notes += &format!("* {n}
-");
-    }
-    if let Some((t, said)) = &online.said
-        && now - t < ssx3_online::lobby::NOTICE_FOR
+    if let Some((t, s)) = &online.said
+        && *t > said_at
     {
-        notes += &format!("* {said}
-");
+        news.push(s.clone());
+        said_at = *t;
+    }
+    match together.as_deref() {
+        Some(race) => {
+            if race.notes.len() < race_seen {
+                race_seen = 0;
+            }
+            news.extend(race.notes[race_seen..].iter().cloned());
+            race_seen = race.notes.len();
+        }
+        None => race_seen = 0,
+    }
+    *taken = (at, said_at, race_seen);
+    for n in &news {
+        shown.note(n.clone());
     }
     // The shared results, once our own score is in: in the middle, or
     // while the game's own results screen is up (after a heat or the
-    // final, `StartGate::own`) in the lobby's panel, under it.
+    // final, `StartGate::own`) in the one line.
     let show = l.round.as_ref().is_some_and(|r| r.scores.contains_key(&None));
-    let (mut summary, mut compact) = (String::new(), String::new());
+    let (mut results, mut compact) = (Vec::new(), String::new());
     if let Some(r) = l.round.as_ref().filter(|_| show) {
         let heat = r.race.as_ref().and_then(|s| s.circuit.as_ref()).map(|c| c.heat);
-        let mut t = match heat {
-            Some(h) => format!("{} - {}\n", event_name(r.event), ["qualifier", "semi-final", "final"][usize::from(h.clamp(1, 3) - 1)]),
-            None => format!("{} - round {}\n", event_name(r.event), r.number),
+        let title = match heat {
+            Some(h) => format!("{} - {}", event_name(r.event), ["qualifier", "semi-final", "final"][usize::from(h.clamp(1, 3) - 1)]),
+            None => format!("{} - round {}", event_name(r.event), r.number),
         };
+        results.push(Line::heading(title.to_uppercase(), ssx3_hud::online_ui::BLACK));
         let race = r.race.is_some();
         let mut rows = Vec::new();
         for (i, row) in l.results().iter().enumerate() {
@@ -2482,13 +2417,11 @@ fn panel(
                 Some((s, true)) => format!("{s} DNF"),
                 None => "riding...".into(),
             };
-            rows.push(format!("{}. {}{}  {score}", i + 1, row.name, if row.me { " (you)" } else { "" }));
+            let text = format!("{}. {}{}  {score}", i + 1, row.name, if row.me { " (you)" } else { "" });
+            results.push(Line::new(text.clone(), if row.me { ORANGE } else { WHITE }));
+            rows.push(text);
         }
-        // Under the game's own results screen: the same, in fewer lines.
-        compact = format!("{}: {}\n", t.trim_end(), rows.join(", "));
-        for row in &rows {
-            t += &format!("{row}\n");
-        }
+        compact = format!("{title}: {}", rows.join(", "));
         let mut tail = String::new();
         // A heat: where we stand in it (the six riders), and what next.
         let wc = online.wc.as_ref().filter(|w| heat.is_some() && w.event == r.event).map(|w| &w.mine.handler);
@@ -2502,143 +2435,56 @@ fn panel(
             Some(_) => "Out of the event: Continue for the free ride.",
             None => "All in. Back to the free ride shortly.",
         };
+        results.push(Line::new(tail.clone(), GREY));
         // Who is through, and who has pressed Continue (the host goes on
         // without the others once its wait is over).
         let through = l.heat_through();
         if l.round_over(now) && !through.is_empty() {
-            tail += &format!("\nNext heat: {}", through.iter().map(|&k| ready_name(&online, k)).collect::<Vec<_>>().join(", "));
+            let mut next = format!("Next heat: {}", through.iter().map(|&k| ready_name(online, k)).collect::<Vec<_>>().join(", "));
             if let Some(at) = online.results_at {
                 let left = ((at + ssx3_online::lobby::CONTINUE_WAIT - now) / 1000.0).ceil().max(0.0);
-                tail += &format!(" (the host goes on in {left:.0} s at most)");
+                next += &format!(" (the host goes on in {left:.0} s at most)");
             }
+            results.push(Line::new(next.clone(), GREY));
+            compact = next;
         }
-        compact += &tail;
-        summary = t + &tail;
     }
     // While a game screen is up (the results, the standings, the medal,
     // the podium, the pause, the screen before the race, the front end):
-    // the panel is one line at the top left, clear of the screen, with
-    // what matters now (the connection, who is ready for the next heat,
-    // the latest news).
-    // (The shared results in the middle, too: the panel kept out of them.)
-    let collapsed = screen || (!summary.is_empty() && !gate.own);
-    if collapsed {
-        let next = compact.lines().skip(1).find(|x| x.starts_with("Next heat")).map(str::to_string);
-        let news = notes.lines().last().map(|x| x.trim_start_matches("* ").to_string());
-        // Who is ready for the next heat; else the round's results in a
-        // line; else the latest news.
-        let results = compact.lines().next().map(str::to_string);
-        let catching = together.as_deref().and_then(|r| r.catch_up_line().or_else(|| r.waiting().then(|| "Waiting for players: the race starts on every machine at once".to_string())));
-        let what = if l.key.is_none() || online.lost.is_some() { None } else { catching.or(next).or(results).or(news) };
-        let mut line = match what {
-            Some(w) => format!("{} - {w}", title.trim_end()),
-            None => title.trim_end().to_string(),
-        };
-        let most = columns(100.0, style::SMALL);
-        if line.chars().count() > most {
-            line = line.chars().take(most - 3).collect::<String>() + "...";
+    // one line at the top left, clear of the screen, with what matters
+    // now (the connection, who is ready for the next heat, the latest
+    // news). (The shared results in the middle, too: the panel kept out
+    // of them.)
+    let collapsed = screen || (!results.is_empty() && !gate.own);
+    shown.line = collapsed.then(|| {
+        let title = connection_line(online, now);
+        let news = l.notices.back().filter(|(t, _)| now - t < ssx3_online::lobby::NOTICE_FOR).map(|(_, n)| n.clone());
+        let what = if l.key.is_none() || online.lost.is_some() { None } else { status.first().cloned().or((!compact.is_empty()).then_some(compact)).or(news) };
+        match what {
+            Some(w) => format!("{title} - {w}"),
+            None => title,
         }
-        title = line;
-        (s, notes, keys) = (String::new(), String::new(), String::new());
-    }
-    if let Ok(mut n) = panels.single_mut() {
-        let top = if collapsed { vmin(1.0) } else { vmin(14.0) };
-        if n.top != top {
-            n.top = top;
-        }
-    }
-    if let Ok((mut text, mut node)) = results.single_mut() {
-        let middle = !summary.is_empty() && !gate.own && !screen;
-        node.display = if middle { Display::Flex } else { Display::None };
-        if middle {
-            text.0 = summary;
-        }
-    }
-    for (part, mut text, mut node, mut font) in &mut parts {
-        if *part == PanelPart::Title {
-            let size = FontSize::VMin(if collapsed { style::SMALL } else { style::NORMAL });
-            if font.font_size != size {
-                font.font_size = size;
-            }
-        }
-        let t = match part {
-            PanelPart::Title => &title,
-            PanelPart::Body => &s,
-            PanelPart::Notes => &notes,
-            PanelPart::Keys => &keys,
-        };
-        let size = if *part == PanelPart::Title && !collapsed { style::NORMAL } else { style::SMALL };
-        let t = wrap(t.trim_end(), columns(if collapsed { 100.0 } else { 75.0 }, size));
-        let d = if t.is_empty() { Display::None } else { Display::Flex };
-        if text.0 != t {
-            text.0 = t;
-        }
-        if node.display != d {
-            node.display = d;
-        }
-    }
-}
-
-/// The characters a line of the lobby's panel takes at most, the panel
-/// `width` wide (in `vmin`, its padding in it) in a font `size` `vmin`
-/// high: Bevy's font is monospaced, each character 0.6 of its size
-/// (FiraMono), with a little to spare. Everything in `vmin`, the count is
-/// the same at any window size. Collapsed, the panel is 100 `vmin` wide:
-/// the window's width less the mods' label at the top right, even at 4:3.
-pub(crate) fn columns(width: f32, size: f32) -> usize {
-    ((width - 2.4) / (size * 0.62)).floor().max(16.0) as usize
-}
-
-/// `text`'s lines wrapped at `cols` characters, between words where it can
-/// (a word longer than a line cut), the lines after the first of each
-/// indented by two.
-pub(crate) fn wrap(text: &str, cols: usize) -> String {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let mut cur = String::new();
-        // No word on the line yet (its indent aside).
-        let mut fresh = true;
-        for word in line.split(' ') {
-            let mut word: Vec<char> = word.chars().collect();
-            loop {
-                let n = cur.chars().count();
-                if n + usize::from(!fresh) + word.len() <= cols {
-                    if !fresh {
-                        cur.push(' ');
-                    }
-                    cur.extend(&word);
-                    fresh = false;
-                    break;
-                }
-                if !fresh {
-                    out.push(std::mem::replace(&mut cur, "  ".into()));
-                    fresh = true;
-                    continue;
-                }
-                // A word longer than a line: cut.
-                let room = cols.saturating_sub(n).max(1);
-                cur.extend(word.drain(..room));
-                out.push(std::mem::replace(&mut cur, "  ".into()));
-            }
-        }
-        out.push(cur);
-    }
-    out.join("
-")
+    });
+    shown.results = if !results.is_empty() && !gate.own && !screen { results } else { Vec::new() };
+    shown.lobby = lines.into_iter().map(|l| l.scaled(0.8)).collect();
+    // The statuses: ours (the race's), and the invitation's (`online_invite`).
+    let invite = super::online_invite::status(online, now);
+    shown.status = status.into_iter().chain(invite).collect();
 }
 
 /// A game screen is up, which the online panels keep clear of
 /// (`docs/online.md`, *On screen*): not riding (the front end, a loading
 /// screen), or an overlay of the race's flow on top (the screen before the
 /// race, the pause, the finish, the top times, the rewards, the standings,
-/// the medal), or the podium (the flow's state 12).
+/// the medal), or the flow not riding (its state other than 4: the intro,
+/// the countdown's set-up, the podium's 12).
 pub(crate) fn game_screen(state: &State<crate::mode::AppState>, hud: Option<&crate::ui::hud::GameHud>) -> bool {
-    *state.get() != crate::mode::AppState::Race || hud.is_some_and(|h| h.flow.overlays.first_active().is_some() || h.flow.state == 12 || h.paused())
+    *state.get() != crate::mode::AppState::Race || hud.is_some_and(|h| h.flow.overlays.first_active().is_some() || h.flow.state != 4 || h.paused())
 }
 
 /// The panel's first line: the room, or the connection's state (reaching
 /// the signalling server, lost and tried again, with when).
-fn connection_line(online: &Online, now: f64) -> String {
+pub(crate) fn connection_line(online: &Online, now: f64) -> String {
     let server = &online.config.server_url();
     match (&online.lost, online.lobby.key) {
         (Some((_, at)), _) => {
@@ -2677,9 +2523,20 @@ fn activity(a: Activity) -> String {
 }
 
 /// `SSX3_ONLINE_SHOTS=<prefix>` (a tool's): pictures for the evidence: a
-/// ghost's name tag on screen for 3 s, the ghost within 40 m (`<prefix>-ghost.png`), the round's run under way
+/// ghost's name tag on screen for 3 s, the ghost within 40 m (`<prefix>-ghost.png`), an invitation's
+/// popup up (`-popup.png`), the round's run under way
 /// (`-run.png`), the results complete (`-results.png`, then the app quits).
-fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWriter<AppExit>, together: Option<Res<super::online_race::OnlineRace>>, ride: Option<Res<crate::ride::Ride>>, fx: Option<Res<super::online_fx::GhostFx>>, gate: Res<StartGate>) {
+#[allow(clippy::too_many_arguments)]
+fn shots(
+    mut commands: Commands,
+    mut online: ResMut<Online>,
+    mut exit: MessageWriter<AppExit>,
+    together: Option<Res<super::online_race::OnlineRace>>,
+    ride: Option<Res<crate::ride::Ride>>,
+    fx: Option<Res<super::online_fx::GhostFx>>,
+    gate: Res<StartGate>,
+    shown: Option<Res<super::online_hud::OnlineHud>>,
+) {
     let Some(prefix) = online.shots.clone() else { return };
     let now = online.now();
     if let Some(t) = online.exit_at
@@ -2722,6 +2579,10 @@ fn shots(mut commands: Commands, mut online: ResMut<Online>, mut exit: MessageWr
     // the app quits).
     if online.lobby.invite.as_ref().is_some_and(|i| i.open(now) && i.left_s(now) < 18.0) {
         take("invite", &mut online);
+    }
+    // The invitation's popup up a while (`super::online_hud`).
+    if shown.as_deref().is_some_and(super::online_hud::OnlineHud::popup_up) && online.lobby.invite.as_ref().is_some_and(|i| i.open(now) && i.left_s(now) < 17.0) {
+        take("popup", &mut online);
     }
     if online.lobby.offer.as_ref().is_some_and(|o| now - o.at > 1_500.0) {
         take("inviting", &mut online);
@@ -2887,22 +2748,6 @@ mod tests {
         assert!(ghost_stale("zoe", None, &now, h.worn.as_deref()));
         assert!(ghost_stale("arielle", None, &now, h.worn.as_deref()));
         assert!(!ghost_stale("arielle", Some(&[7, 41]), &now, h.worn.as_deref()));
-    }
-
-    /// The lobby's panel wraps its lines itself, within its columns, word
-    /// by word, the same at any window size.
-    #[test]
-    fn the_panels_lines_wrap_within_its_columns() {
-        let text = "Bob (you) - not ready - done with Snow Jam (race)\nNext heat: Ann (you) ready, Bob on the results (the host goes on in 41 s at most)\nhttps://averyveryveryverylongwordthatdoesntfit";
-        let cols = 24;
-        let w = wrap(text, cols);
-        assert!(w.lines().all(|l| l.chars().count() <= cols), "{w}");
-        let words = |t: &str| t.split_whitespace().collect::<String>();
-        assert_eq!(words(&w), words(text), "nothing lost");
-        assert!(w.lines().nth(1).is_some_and(|l| l.starts_with("  ")), "{w}");
-        assert_eq!(wrap("short line", 40), "short line");
-        // In `vmin`: the same columns whatever the window.
-        assert!((60..=72).contains(&columns(75.0, 1.75)), "{}", columns(75.0, 1.75));
     }
 
     #[test]
