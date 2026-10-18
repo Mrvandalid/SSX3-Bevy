@@ -229,6 +229,7 @@ fn load_ui(root: &std::path::Path, images: &mut Assets<Image>, name: &str, canva
     let shapes = read(&format!("DATA/UI/{name}_1.SSH")).and_then(|d| ssx3_formats::ssh::decode(&d).ok()).unwrap_or_default();
     canvas.images = crate::ui::canvas::ssh_images(images, &root.join(format!("DATA/UI/{name}_1.SSH")), shapes);
     canvas.atlases = vec![crate::ui::canvas::font_atlas(images, &fefont), crate::ui::canvas::font_atlas(images, &hudfont)];
+    canvas.crisp.ui = name.to_string();
     // In the options' language (bits 22–24).
     let strings = crate::ui::frontend::locale_strings(root, &["CMN", "FE", "OV"], language);
     let fonts = [ssx3_hud::Metrics::new(&fefont), ssx3_hud::Metrics::new(&hudfont)];
@@ -409,7 +410,7 @@ fn run(
     mut images: ResMut<Assets<Image>>,
     (frame, screen, mut fade): (Res<crate::render::present::Frame>, Res<crate::render::screen::Screen>, ResMut<crate::mode::ModeFade>),
     mut projections: Query<(&mut Camera, &mut Projection)>,
-    (mut sprites, mut shapes, mut meshes, mut materials): (Sprites, Shapes, ResMut<Assets<Mesh>>, ResMut<Assets<ColorMaterial>>),
+    (mut sprites, mut shapes, mut meshes, mut materials, mut crisp): (Sprites, Shapes, ResMut<Assets<Mesh>>, ResMut<Assets<ColorMaterial>>, crate::mods::crisp_ui::CrispDraw),
 ) {
     let loading = loading.into_inner();
     let target = if loading.to_race { AppState::Race } else { AppState::FrontEnd };
@@ -648,7 +649,7 @@ fn run(
         let ctx = ui::Ctx { lui: &ui.lui, strings: &ui.strings, fonts: [&ui.fonts[0], &ui.fonts[1]] };
         screen.draw(&ctx, &mut out);
     }
-    loading.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials);
+    loading.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials, &mut crisp);
     if let Some(e) = loading.sprite
         && let Ok((mut sprite, mut transform, mut visibility)) = sprites.get_mut(e)
     {

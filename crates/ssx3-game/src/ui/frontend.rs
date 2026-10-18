@@ -188,6 +188,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     let canvas = Canvas {
         images: crate::ui::canvas::ssh_images(&mut images, &extracted.join("DATA/UI/FE_1.SSH"), fe_images),
         atlases: vec![crate::ui::canvas::font_atlas(&mut images, &fefont), crate::ui::canvas::font_atlas(&mut images, &hudfont)],
+        crisp: crate::mods::crisp_ui::Crisp::of("FE"),
         ..Canvas::default()
     };
     let strings = load_strings(extracted, career.options >> 22 & 7);
@@ -986,7 +987,8 @@ pub fn race_setup(args: &crate::Args, setup: &ssx3_hud::frontend::Setup) -> crat
 /// The screens drawn (`femodule_draw`'s `ui_engine_draw`, `crate::ui::canvas`)
 /// under the mode's fade (`mode_fade_draw`, `crate::mode::ModeFade`);
 /// nothing but black at its full black.
-fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mut shapes: Shapes, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<ColorMaterial>>, mut fade: ResMut<crate::mode::ModeFade>) {
+#[allow(clippy::too_many_arguments)]
+fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mut shapes: Shapes, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<ColorMaterial>>, mut fade: ResMut<crate::mode::ModeFade>, mut crisp: crate::mods::crisp_ui::CrispDraw) {
     let Some(mut fe) = fe else { return };
     let fe = &mut *fe;
     // `mode_fade_draw` first, on layer 31: under a movie's picture (drawn
@@ -1010,7 +1012,7 @@ fn draw(mut commands: Commands, fe: Option<ResMut<Fe>>, mut sprites: Sprites, mu
     for m in fe.boot.playing.iter_mut().chain(fe.video.iter_mut()) {
         m.drawn();
     }
-    fe.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials);
+    fe.canvas.draw(&out, &mut commands, &mut sprites, &mut shapes, &mut meshes, &mut materials, &mut crisp);
 }
 
 #[cfg(test)]

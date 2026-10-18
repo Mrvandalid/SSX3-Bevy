@@ -161,6 +161,33 @@ pub enum Glyphs {
 
 /// A button as the strip writes it (a glyph text, `ssx3_hud::online_ui::glyph_text`).
 pub fn button_text(b: GamepadButton, g: Glyphs) -> String {
+    button_text_with(b, g, false)
+}
+
+/// [`button_text`], with `port` (the `crisp-ui` mod's glyphs,
+/// `ssx3_hud::draw::PORT_BUTTONS`) the PlayStation pad's other buttons as
+/// glyphs too, L1 and R1 as named.
+pub fn button_text_with(b: GamepadButton, g: Glyphs, port: bool) -> String {
+    if port && g == Glyphs::PlayStation {
+        let name = match b {
+            GamepadButton::LeftTrigger => "@pl1",
+            GamepadButton::RightTrigger => "@pr1",
+            GamepadButton::LeftTrigger2 => "@pl2",
+            GamepadButton::RightTrigger2 => "@pr2",
+            GamepadButton::LeftThumb => "@pl3",
+            GamepadButton::RightThumb => "@pr3",
+            GamepadButton::Select => "@select",
+            GamepadButton::Start => "@start",
+            GamepadButton::DPadUp => "@up",
+            GamepadButton::DPadDown => "@down",
+            GamepadButton::DPadLeft => "@left",
+            GamepadButton::DPadRight => "@right",
+            _ => "",
+        };
+        if !name.is_empty() {
+            return name.into();
+        }
+    }
     if let Glyphs::Labelled(v) = g
         && let Some(labels) = ssx3_mods::input_remap::labels(v)
         && let Some(k) = crate::mods::remap::BUTTONS.iter().position(|&x| x == b)
@@ -222,13 +249,13 @@ impl SelectLayer {
 
     /// The strip's rows while latched: each action that applies, its
     /// button's text and its label, in their order.
-    pub fn strip(&self) -> Option<Vec<(String, String)>> {
+    pub fn strip(&self, port: bool) -> Option<Vec<(String, String)>> {
         if !self.latch.latched() {
             return None;
         }
         let mut a: Vec<&Action> = self.actions.iter().filter(|a| a.applies).collect();
         a.sort_by_key(|a| a.order);
-        let rows: Vec<(String, String)> = a.into_iter().map(|a| (button_text(a.button, self.glyphs), a.label.clone())).collect();
+        let rows: Vec<(String, String)> = a.into_iter().map(|a| (button_text_with(a.button, self.glyphs, port), a.label.clone())).collect();
         (!rows.is_empty()).then_some(rows)
     }
 
@@ -498,15 +525,17 @@ mod tests {
     #[test]
     fn the_strip_lists_what_applies_in_order() {
         let mut layer = SelectLayer { actions: acts(), latch: Latch::Latched { left: 1.0 }, ..Default::default() };
-        assert_eq!(layer.strip(), Some(vec![("@x".into(), "Join".into()), ("DOWN".into(), "Set checkpoint".into())]));
+        assert_eq!(layer.strip(false), Some(vec![("@x".into(), "Join".into()), ("DOWN".into(), "Set checkpoint".into())]));
+        // The `crisp-ui` mod's glyphs: the D-pad's too.
+        assert_eq!(layer.strip(true).unwrap()[1].0, "@down");
         layer.glyphs = Glyphs::Labelled(0x057e);
-        assert_eq!(layer.strip().unwrap()[0].0, "B");
+        assert_eq!(layer.strip(false).unwrap()[0].0, "B");
         assert_eq!(layer.heading(), "MINUS");
         layer.latch = Latch::Idle;
-        assert_eq!(layer.strip(), None);
+        assert_eq!(layer.strip(false), None);
         layer.actions.iter_mut().for_each(|a| a.applies = false);
         layer.latch = Latch::Latched { left: 1.0 };
-        assert_eq!(layer.strip(), None);
+        assert_eq!(layer.strip(false), None);
     }
 
     #[test]

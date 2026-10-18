@@ -7,6 +7,7 @@
 
 pub mod autosave;
 pub mod checkpoint;
+pub mod crisp_ui;
 pub mod fast_loads;
 pub mod camera;
 pub mod hd;
@@ -58,7 +59,9 @@ impl Plugin for ModsPlugin {
             // `snow-spray`'s flakes' pass.
             .add_plugins(snow_spray::SnowSprayPlugin)
             // `checkpoint`'s buttons and slots.
-            .add_plugins(checkpoint::CheckpointPlugin);
+            .add_plugins(checkpoint::CheckpointPlugin)
+            // `crisp-ui`'s fields, tracings and glyphs, and its material.
+            .add_plugins(crisp_ui::CrispUiPlugin);
     }
 }
 

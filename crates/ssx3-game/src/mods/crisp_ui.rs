@@ -1,0 +1,504 @@
+//! The `crisp-ui` mod's drawing (`docs/mods.md`; the generation is
+//! `ssx3_mods::crisp_ui`'s): the 2D's text, flat pictures and buttons as
+//! geometry at the window's resolution.
+//!
+//! [`CrispStore`] makes, once the mod is first on, the fonts' distance
+//! fields, the UI files' traced pictures and the port's glyphs, on a thread
+//! of its own (from the cache when made before); until it is ready nothing
+//! changes. Each canvas and the HUD then hand their items to their
+//! [`Crisp`] first ([`Crisp::draw`]): the runs of text, traced pictures and
+//! buttons it can draw become meshes (one per run of items at one layer, in
+//! the order drawn), the rest are drawn as before. With the mod off
+//! [`Crisp::draw`] takes nothing and spawns nothing.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+
+use bevy::asset::{RenderAssetUsages, embedded_asset};
+use bevy::camera::visibility::RenderLayers;
+use bevy::ecs::system::SystemParam;
+use bevy::image::{ImageSampler, ImageSamplerDescriptor};
+use bevy::mesh::PrimitiveTopology;
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
+use bevy::shader::ShaderRef;
+use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
+use ssx3_hud::ui::Item;
+use ssx3_hud::Source;
+use ssx3_mods::crisp_ui::{self, Out, Region, Settings, Shape};
+
+pub struct CrispUiPlugin;
+
+impl Plugin for CrispUiPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "crisp_ui.wgsl");
+        app.add_plugins(Material2dPlugin::<SdfMaterial>::default()).init_resource::<CrispStore>().add_systems(PreUpdate, prepare);
+    }
+}
+
+/// The text's distance fields, or plain vertex colours (`params.y` 0).
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct SdfMaterial {
+    /// x: the edge's softness in screen pixels; y: 1 to read the field.
+    #[uniform(0)]
+    pub params: Vec4,
+    #[texture(1)]
+    #[sampler(2)]
+    pub field: Option<Handle<Image>>,
+}
+
+impl Material2d for SdfMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://ssx3_game/mods/crisp_ui.wgsl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+}
+
+/// A UI file's traced pictures and its buttons' glyphs, by image.
+#[derive(Default)]
+pub struct Pictures {
+    /// Each image's traced rectangles: the rectangle (fractions of the
+    /// image) and its shape.
+    vectors: Vec<Vec<([f32; 4], Arc<Shape>)>>,
+    /// The game's pictures of the pad's buttons: image, rectangle, the
+    /// port's glyph fitted to it.
+    buttons: Vec<(u8, [u32; 4], [f32; 4], Arc<Shape>)>,
+}
+
+/// What the thread makes.
+struct Made {
+    fonts: [Option<crisp_ui::Sdf>; 2],
+    pictures: HashMap<String, Pictures>,
+    glyphs: Vec<Option<Arc<Shape>>>,
+    took: std::time::Duration,
+}
+
+enum Build {
+    Idle,
+    Running(std::sync::Mutex<mpsc::Receiver<Made>>),
+    Ready,
+}
+
+/// The mod's made things and this frame's settings.
+#[derive(Resource)]
+pub struct CrispStore {
+    pub settings: Settings,
+    build: Build,
+    fonts: [Option<Handle<SdfMaterial>>; 2],
+    solid: Option<Handle<SdfMaterial>>,
+    pictures: HashMap<String, Pictures>,
+    /// [`ssx3_hud::draw::PORT_BUTTONS`]' glyphs, by index.
+    port: Vec<Option<Arc<Shape>>>,
+}
+
+impl Default for CrispStore {
+    fn default() -> Self {
+        CrispStore { settings: Settings::OFF, build: Build::Idle, fonts: [None, None], solid: None, pictures: HashMap::new(), port: Vec::new() }
+    }
+}
+
+impl CrispStore {
+    /// Made and wanted: the draws may take items.
+    pub fn active(&self) -> bool {
+        self.settings.any() && matches!(self.build, Build::Ready)
+    }
+
+    /// The port's own buttons in the glyph texts (`ssx3_hud::Assets::port_glyphs`).
+    pub fn port_glyphs(&self) -> bool {
+        self.active() && self.settings.glyphs
+    }
+}
+
+/// The folder the game's data is under (`--world`'s six levels up), as
+/// the loaders find it.
+fn data_root(args: &crate::Args) -> PathBuf {
+    Path::new(&args.world).ancestors().nth(6).unwrap_or(Path::new("extracted")).to_path_buf()
+}
+
+/// The mod's settings each frame; the making started the first time it is
+/// on, and its results put in place when the thread is done; the text's
+/// softness followed.
+fn prepare(args: Res<crate::Args>, mut store: ResMut<CrispStore>, mut images: ResMut<Assets<Image>>, mut materials: ResMut<Assets<SdfMaterial>>) {
+    let settings = Settings::of(crate::mods::on(&args, crate::mods::Mod::CrispUi), &args.mod_options);
+    if store.settings != settings {
+        store.settings = settings;
+        let soft = settings.softness;
+        for h in store.fonts.iter().flatten() {
+            if let Some(mut m) = materials.get_mut(h) {
+                m.params.x = soft;
+            }
+        }
+    }
+    if !settings.any() {
+        return;
+    }
+    match &store.build {
+        Build::Idle => {
+            let (tx, rx) = mpsc::channel();
+            let root = data_root(&args);
+            let cache = crisp_ui::cache_dir();
+            std::thread::spawn(move || {
+                let _ = tx.send(make(&root, cache.as_deref()));
+            });
+            store.build = Build::Running(std::sync::Mutex::new(rx));
+        }
+        Build::Running(rx) => {
+            let Some(made) = rx.lock().ok().and_then(|r| r.try_recv().ok()) else { return };
+            info!("crisp-ui: made in {:.0} ms (cache {:?})", made.took.as_secs_f32() * 1000.0, crisp_ui::cache_dir());
+            let soft = store.settings.softness;
+            for (k, f) in made.fonts.into_iter().enumerate() {
+                store.fonts[k] = f.map(|sdf| {
+                    let mut image = Image::new(Extent3d { width: sdf.width, height: sdf.height, depth_or_array_layers: 1 }, TextureDimension::D2, sdf.data, TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
+                    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+                    materials.add(SdfMaterial { params: Vec4::new(soft, 1.0, 0.0, 0.0), field: Some(images.add(image)) })
+                });
+            }
+            store.solid = Some(materials.add(SdfMaterial { params: Vec4::ZERO, field: None }));
+            store.pictures = made.pictures;
+            store.port = ssx3_hud::draw::PORT_BUTTONS.iter().map(|(_, g, _)| crisp_ui::GLYPHS.iter().position(|(n, _)| n == g).and_then(|i| made.glyphs[i].clone())).collect();
+            store.build = Build::Ready;
+        }
+        Build::Ready => {}
+    }
+}
+
+/// The game's pictures of the pad's buttons in the UI files' shape files
+/// (the image `helpbutton_ps2` in each): the glyph each shows and its
+/// pixels (the screens' records `triangle NML`, `square NML`, `x NML`,
+/// `circle NML`, `bsl2`, `bsl1`, `bsr1`, `bsr2`; the rest by place).
+const BUTTON_PICTURES: [(&str, [u32; 4]); 11] = [
+    ("tri", [12, 123, 33, 143]),
+    ("square", [34, 123, 55, 143]),
+    ("x", [56, 123, 77, 143]),
+    ("circle", [78, 123, 98, 143]),
+    ("l1", [151, 157, 179, 173]),
+    ("l2", [151, 174, 179, 190]),
+    ("r1", [121, 157, 149, 173]),
+    ("r2", [121, 174, 149, 190]),
+    ("select", [103, 128, 122, 139]),
+    ("start", [125, 127, 145, 141]),
+    ("dpad", [48, 155, 90, 197]),
+];
+
+/// Everything made from the data (the thread's work): the fonts' fields,
+/// each UI file's traced pictures, the glyphs.
+fn make(root: &Path, cache: Option<&Path>) -> Made {
+    let t = std::time::Instant::now();
+    let read = |p: &str| ssx3_formats::data::read(root.join(p)).ok();
+    let font = |n: &str| read(&format!("DATA/FONTS/{n}.SFN")).and_then(|d| ssx3_formats::sfn::parse(&d).ok()).map(|f| crisp_ui::font_sdf_cached(&f, cache));
+    let fonts = [font("FEFONT"), font("HUDFONT")];
+    let glyphs: Vec<Option<Arc<Shape>>> = crisp_ui::GLYPHS.iter().map(|(n, _)| crisp_ui::glyph(n).map(|(s, _)| Arc::new(s))).collect();
+    let glyph = |name: &str| crisp_ui::GLYPHS.iter().position(|(n, _)| *n == name).and_then(|i| crisp_ui::glyph(crisp_ui::GLYPHS[i].0));
+    let mut pictures = HashMap::new();
+    for ui in ["FE", "FL", "GL", "SU", "OV"] {
+        let (Some(lui), Some(ssh)) = (read(&format!("DATA/UI/{ui}.LUI")).and_then(|d| ssx3_formats::lui::parse(&d).ok()), read(&format!("DATA/UI/{ui}_1.SSH")).and_then(|d| ssx3_formats::ssh::decode(&d).ok())) else { continue };
+        let sizes: Vec<(u32, u32)> = ssh.iter().map(|i| (i.width, i.height)).collect();
+        let mut p = Pictures { vectors: vec![Vec::new(); ssh.len()], buttons: Vec::new() };
+        for r in crisp_ui::regions(&lui, &sizes) {
+            let img = &ssh[usize::from(r.image)];
+            let (w, h) = r.size();
+            if let Some(shape) = crisp_ui::vectorize_cached(&r.crop(&img.rgba, img.width), w, h, cache).shape() {
+                p.vectors[usize::from(r.image)].push((r.uv(img.width, img.height), Arc::new(shape.clone())));
+            }
+        }
+        for (k, img) in ssh.iter().enumerate().filter(|(_, i)| i.name() == "helpbutton_ps2") {
+            for (name, px) in BUTTON_PICTURES {
+                let Some((shape, aspect)) = glyph(name) else { continue };
+                let r = Region { image: k as u8, px };
+                let (w, h) = r.size();
+                p.buttons.push((k as u8, px, r.uv(img.width, img.height), Arc::new(fit(shape, aspect, w as f32 / h as f32))));
+            }
+        }
+        pictures.insert(ui.to_string(), p);
+    }
+    Made { fonts, pictures, glyphs, took: t.elapsed() }
+}
+
+/// A glyph's shape (over its own box, `aspect` wide for 1 high) fitted
+/// within a box `to` wide for 1 high, centred.
+fn fit(mut shape: Shape, aspect: f32, to: f32) -> Shape {
+    let (sx, sy) = if aspect > to { (1.0, to / aspect) } else { (aspect / to, 1.0) };
+    for v in &mut shape.verts {
+        v.pos = [(1.0 - sx) * 0.5 + v.pos[0] * sx, (1.0 - sy) * 0.5 + v.pos[1] * sy];
+    }
+    shape
+}
+
+/// A run's entity.
+#[derive(Component)]
+pub struct CrispItem;
+
+/// What the draws need.
+#[derive(SystemParam)]
+pub struct CrispDraw<'w, 's> {
+    store: Res<'w, CrispStore>,
+    items: Query<'w, 's, (&'static mut MeshMaterial2d<SdfMaterial>, &'static mut Transform, &'static mut Visibility), (With<CrispItem>, With<Mesh2d>, Without<MeshMaterial2d<ColorMaterial>>)>,
+}
+
+impl CrispDraw<'_, '_> {
+    pub fn store(&self) -> &CrispStore {
+        &self.store
+    }
+}
+
+/// How a run is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// A font's field.
+    Font(usize),
+    /// Vertex colours.
+    Solid,
+}
+
+/// A canvas's or the HUD's runs: which UI file's pictures it draws, its
+/// entities and what each drew last.
+#[derive(Default)]
+pub struct Crisp {
+    /// The UI file (`FE`, `OV`, a loading screen's): its pictures.
+    pub ui: String,
+    slots: Vec<Slot>,
+}
+
+struct Slot {
+    entity: Entity,
+    mesh: Handle<Mesh>,
+    drawn: Option<(Look, Vec<Item>)>,
+}
+
+/// A run being gathered.
+struct Run {
+    look: Look,
+    layer: i32,
+    first: usize,
+    last: usize,
+}
+
+impl Crisp {
+    /// For the UI file `ui`'s pictures.
+    pub fn of(ui: &str) -> Crisp {
+        Crisp { ui: ui.to_string(), slots: Vec::new() }
+    }
+
+    /// The entities it spawned.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.slots.iter().map(|s| s.entity)
+    }
+
+    /// Its entities forgotten (despawned by the caller, or with the mode).
+    pub fn clear(&mut self) {
+        self.slots.clear();
+    }
+
+    /// The items it draws, drawn; which of `items` it took (none with the
+    /// mod off: an empty list). `images`: the source images by index (an
+    /// image the `hd-textures` mod has replaced stays an image).
+    pub fn draw(&mut self, d: &mut CrispDraw, commands: &mut Commands, meshes: &mut Assets<Mesh>, items: &[Item], images: &[(Handle<Image>, UVec2)], layers: Option<&RenderLayers>) -> Vec<bool> {
+        if !d.store.active() {
+            for s in &mut self.slots {
+                if let Ok((_, _, mut v)) = d.items.get_mut(s.entity) {
+                    *v = Visibility::Hidden;
+                }
+                s.drawn = None;
+            }
+            return Vec::new();
+        }
+        let store = &*d.store;
+        let pictures = store.pictures.get(&self.ui);
+        let mut taken = vec![false; items.len()];
+        let mut runs: Vec<Run> = Vec::new();
+        for (k, item) in items.iter().enumerate() {
+            let Some(look) = look_of(store, pictures, images, item) else { continue };
+            let layer = match item {
+                Item::Quad(q) => q.layer,
+                Item::Prim(p) => p.layer,
+            };
+            taken[k] = true;
+            match runs.last_mut() {
+                Some(r) if r.look == look && r.layer == layer && r.last + 1 == k => r.last = k,
+                _ => runs.push(Run { look, layer, first: k, last: k }),
+            }
+        }
+        while self.slots.len() < runs.len() {
+            let mesh = meshes.add(empty_mesh());
+            let mut e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(Handle::<SdfMaterial>::default()), Transform::default(), Visibility::Hidden, CrispItem, crate::render::mesh_changes::DynamicMesh));
+            if let Some(l) = layers {
+                e.insert(l.clone());
+            }
+            self.slots.push(Slot { entity: e.id(), mesh, drawn: None });
+        }
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let Ok((mut material, mut transform, mut visibility)) = d.items.get_mut(slot.entity) else { continue };
+            let Some(run) = runs.get(i) else {
+                *visibility = Visibility::Hidden;
+                slot.drawn = None;
+                continue;
+            };
+            let handle = match run.look {
+                Look::Font(f) => store.fonts[f].clone(),
+                Look::Solid => store.solid.clone(),
+            };
+            let Some(handle) = handle else { continue };
+            if material.0 != handle {
+                material.0 = handle;
+            }
+            let run_items = &items[run.first..=run.last];
+            if slot.drawn.as_ref().is_none_or(|(l, it)| *l != run.look || it.as_slice() != run_items) {
+                let mut verts: Vec<(Out, [f32; 2])> = Vec::new();
+                for item in run_items {
+                    geometry(store, pictures, item, &mut verts);
+                }
+                let _ = meshes.insert(&slot.mesh, run_mesh(&verts));
+                slot.drawn = Some((run.look, run_items.to_vec()));
+            }
+            // Where its first item would be among the sprites.
+            transform.translation = Vec3::new(0.0, 0.0, run.layer as f32 + run.first as f32 * 1e-5);
+            *visibility = Visibility::Visible;
+        }
+        taken
+    }
+}
+
+/// How an item is drawn by the mod, none when it isn't.
+fn look_of(store: &CrispStore, pictures: Option<&Pictures>, images: &[(Handle<Image>, UVec2)], item: &Item) -> Option<Look> {
+    let s = store.settings;
+    match item {
+        Item::Quad(q) => match q.source {
+            Source::Font(f) if s.fonts => store.fonts[f as usize].as_ref().map(|_| Look::Font(f as usize)),
+            Source::Glyph(k) if s.glyphs => store.port.get(usize::from(k))?.as_ref().map(|_| Look::Solid),
+            Source::Overlay(k) => picture(store, pictures?, images, k, bbox(q.uv[0], q.uv[1], q.uv[2], q.uv[3])).map(|_| Look::Solid),
+            _ => None,
+        },
+        Item::Prim(p) => match p.source {
+            Source::Overlay(k) if !p.verts.is_empty() => {
+                let (mut b0, mut b1) = ([f32::MAX; 2], [f32::MIN; 2]);
+                for v in &p.verts {
+                    b0 = [b0[0].min(v.uv[0]), b0[1].min(v.uv[1])];
+                    b1 = [b1[0].max(v.uv[0]), b1[1].max(v.uv[1])];
+                }
+                picture(store, pictures?, images, k, [b0[0], b0[1], b1[0], b1[1]]).map(|_| Look::Solid)
+            }
+            _ => None,
+        },
+    }
+}
+
+fn bbox(u0: f32, v0: f32, u1: f32, v1: f32) -> [f32; 4] {
+    [u0.min(u1), v0.min(v1), u0.max(u1), v0.max(v1)]
+}
+
+/// The shape drawn for image `k`'s rectangle `uv` (left, top, right,
+/// bottom) and the rectangle it covers: the button's glyph (with the glyphs
+/// on) when it is within a button's picture, else (when `vectors`) the
+/// smallest traced picture holding it.
+fn find<'a>(s: Settings, pictures: &'a Pictures, k: u8, uv: [f32; 4], vectors: bool) -> Option<([f32; 4], &'a Arc<Shape>)> {
+    const E: f32 = 1e-4;
+    let within = |r: &[f32; 4]| uv[0] >= r[0] - E && uv[1] >= r[1] - E && uv[2] <= r[2] + E && uv[3] <= r[3] + E;
+    if s.glyphs
+        && let Some((_, _, rect, shape)) = pictures.buttons.iter().filter(|b| b.0 == k && within(&b.2)).min_by(|a, b| area(&a.2).total_cmp(&area(&b.2)))
+    {
+        return Some((*rect, shape));
+    }
+    if !vectors {
+        return None;
+    }
+    pictures.vectors.get(usize::from(k))?.iter().filter(|(r, _)| within(r)).min_by(|a, b| area(&a.0).total_cmp(&area(&b.0))).map(|(r, s)| (*r, s))
+}
+
+/// [`find`] for an item of image `k`: the traced pictures only with the
+/// pictures on and the image not replaced by `hd-textures`.
+fn picture<'a>(store: &CrispStore, pictures: &'a Pictures, images: &[(Handle<Image>, UVec2)], k: u8, uv: [f32; 4]) -> Option<([f32; 4], &'a Arc<Shape>)> {
+    let (handle, _) = images.get(usize::from(k))?;
+    let vectors = store.settings.images && crate::mods::hd::texel_scale(handle.id()) == Vec2::ONE;
+    find(store.settings, pictures, k, uv, vectors)
+}
+
+fn area(r: &[f32; 4]) -> f32 {
+    (r[2] - r[0]) * (r[3] - r[1])
+}
+
+/// An item's triangles: places in the 640 × 480 space, colours and (for
+/// the text) the field's coordinates.
+fn geometry(store: &CrispStore, pictures: Option<&Pictures>, item: &Item, out: &mut Vec<(Out, [f32; 2])>) {
+    let colour = |c: [f32; 4]| [c[0].min(1.0), c[1].min(1.0), c[2].min(1.0), c[3].max(0.0)];
+    let mut shaped = Vec::new();
+    match item {
+        Item::Quad(q) => {
+            let [x, y] = q.pos;
+            let [w, h] = q.size;
+            let pos = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+            let [u0, v0, u1, v1] = q.uv;
+            let uv = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+            let c = colour(q.rgba);
+            match q.source {
+                Source::Font(_) => {
+                    for i in [0, 1, 2, 1, 3, 2] {
+                        out.push((Out { pos: pos[i], rgba: c }, uv[i]));
+                    }
+                    return;
+                }
+                Source::Glyph(k) => {
+                    if let Some(Some(shape)) = store.port.get(usize::from(k)) {
+                        quad_through(shape, [0.0, 0.0, 1.0, 1.0], [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], pos, c, &mut shaped);
+                    }
+                }
+                Source::Overlay(k) => {
+                    if let Some(p) = pictures
+                        && let Some((rect, shape)) = find(store.settings, p, k, bbox(u0, v0, u1, v1), store.settings.images)
+                    {
+                        quad_through(shape, rect, uv, pos, c, &mut shaped);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Item::Prim(p) => {
+            let (mut b0, mut b1) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for v in &p.verts {
+                b0 = [b0[0].min(v.uv[0]), b0[1].min(v.uv[1])];
+                b1 = [b1[0].max(v.uv[0]), b1[1].max(v.uv[1])];
+            }
+            if let Source::Overlay(k) = p.source
+                && let Some(pics) = pictures
+                && let Some((rect, shape)) = find(store.settings, pics, k, [b0[0], b0[1], b1[0], b1[1]], store.settings.images)
+            {
+                for t in p.verts.chunks_exact(3) {
+                    crisp_ui::map_through(shape, rect, [t[0].uv, t[1].uv, t[2].uv], [t[0].pos, t[1].pos, t[2].pos], [colour(t[0].rgba), colour(t[1].rgba), colour(t[2].rgba)], &mut shaped);
+                }
+            }
+        }
+    }
+    out.extend(shaped.into_iter().map(|o| (o, [0.0, 0.0])));
+}
+
+/// A shape through a quad (its corners' texture coordinates and places:
+/// top left, top right, bottom left, bottom right), as two triangles.
+fn quad_through(shape: &Shape, rect: [f32; 4], uv: [[f32; 2]; 4], pos: [[f32; 2]; 4], c: [f32; 4], out: &mut Vec<Out>) {
+    for t in [[0, 1, 2], [1, 3, 2]] {
+        crisp_ui::map_through(shape, rect, t.map(|i| uv[i]), t.map(|i| pos[i]), [c; 3], out);
+    }
+}
+
+fn empty_mesh() -> Mesh {
+    run_mesh(&[])
+}
+
+/// A run's mesh: the 640 × 480 space centred as the sprites', colours
+/// linear (the GS's in its gamma space, as the sprites' sRGB colours; an
+/// alpha past 1 kept, as theirs).
+fn run_mesh(verts: &[(Out, [f32; 2])]) -> Mesh {
+    let mut pos: Vec<[f32; 3]> = verts.iter().map(|(o, _)| [o.pos[0] - 320.0, 240.0 - o.pos[1], 0.0]).collect();
+    let mut uv: Vec<[f32; 2]> = verts.iter().map(|(_, t)| *t).collect();
+    let mut rgba: Vec<[f32; 4]> = verts.iter().map(|(o, _)| Color::srgba(o.rgba[0], o.rgba[1], o.rgba[2], o.rgba[3]).to_linear().to_f32_array()).collect();
+    // An empty mesh upsets the render world's allocator.
+    if pos.is_empty() {
+        (pos, uv, rgba) = (vec![[0.0; 3]; 3], vec![[0.0; 2]; 3], vec![[0.0; 4]; 3]);
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, rgba)
+}

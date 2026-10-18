@@ -84,6 +84,8 @@ pub struct GameHud {
     loaded: Vec<(u16, (Handle<Image>, UVec2))>,
     bigfile: std::path::PathBuf,
     sprites: Vec<Entity>,
+    /// The `crisp-ui` mod's runs (none with it off).
+    crisp: crate::mods::crisp_ui::Crisp,
     meshes: Vec<(Entity, Handle<Mesh>, Option<ssx3_hud::Prim>)>,
     materials: Vec<(Source, Handle<ColorMaterial>)>,
     /// The UI's buttons pressed since the last tick (Start, Cross, Triangle,
@@ -432,6 +434,7 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         loaded: Vec::new(),
         bigfile: extracted.join("DATA/UI/MAPGFX.BIG"),
         sprites: Vec::new(),
+        crisp: crate::mods::crisp_ui::Crisp::of("OV"),
         meshes: Vec::new(),
         materials: Vec::new(),
         pressed: [false; 4],
@@ -2420,9 +2423,13 @@ fn draw(
     screen: Res<crate::render::screen::Screen>,
     (checkpoints, select): (Option<Res<crate::mods::checkpoint::Checkpoints>>, Res<crate::ui::select_layer::SelectLayer>),
     online: Option<ResMut<crate::mods::online_hud::OnlineHud>>,
+    mut crisp: crate::mods::crisp_ui::CrispDraw,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
+    // The `crisp-ui` mod's own buttons in the glyph texts (false with it off).
+    let port_glyphs = crisp.store().port_glyphs();
+    hud.assets.port_glyphs = port_glyphs;
     let points = points_now(&ride, &hud.flow.overlays.info.characters);
     let (mut r, p) = race_now(&ride.race, ride.you, hud.flow.overlays.info.event_type, points, challenge_goal(&ride));
     r.challenge.clone_from(&hud.mission_hud);
@@ -2484,13 +2491,18 @@ fn draw(
         }
         // The mods' Select layer's strip while it's latched (none with
         // every mod off): the actions that apply, over the bottom middle.
-        if let Some(rows) = select.strip() {
+        if let Some(rows) = select.strip(port_glyphs) {
             items.extend(ssx3_hud::online_ui::tips(&hud.assets, &select.heading(), &rows, 320.0, STRIP_BOTTOM, ssx3_hud::online_ui::LAYER + 4).into_iter().map(Item::Quad));
         }
     }
+    // What the `crisp-ui` mod draws first (nothing with it off).
+    let taken = hud.crisp.draw(&mut crisp, &mut commands, &mut meshes, &items, &hud.overlay, None);
     let mut quads = Vec::new();
     let mut prims = Vec::new();
     for (k, item) in items.iter().enumerate() {
+        if taken.get(k) == Some(&true) {
+            continue;
+        }
         match item {
             Item::Quad(q) => quads.push((k, q)),
             Item::Prim(p) => prims.push((k, p)),
@@ -2603,7 +2615,7 @@ fn texture(hud: &GameHud, source: Source) -> Option<&(Handle<Image>, UVec2)> {
         Source::Font(FontId::Hud) => Some(&hud.fonts[1]),
         Source::Particle(k) => hud.particle.iter().find(|(n, _)| *n == k).map(|(_, t)| t),
         Source::Loaded(id) => hud.loaded.iter().find(|(k, _)| *k == id).map(|(_, t)| t),
-        Source::Solid => None,
+        Source::Solid | Source::Glyph(_) => None,
     }
 }
 

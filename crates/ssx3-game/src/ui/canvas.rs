@@ -78,6 +78,9 @@ pub struct Canvas {
     pub sprites: Vec<Entity>,
     pub meshes: Vec<(Entity, Handle<Mesh>, Option<ssx3_hud::Prim>)>,
     pub materials: Vec<(Source, Handle<ColorMaterial>)>,
+    /// The `crisp-ui` mod's runs (nothing with it off); its `ui` the
+    /// `.LUI`'s name.
+    pub crisp: crate::mods::crisp_ui::Crisp,
 }
 
 pub type Sprites<'w, 's> = Query<'w, 's, (&'static mut Sprite, &'static mut Transform, &'static mut Visibility), (With<CanvasItem>, Without<Mesh2d>)>;
@@ -89,11 +92,12 @@ impl Canvas {
     pub fn clear(&mut self) {
         self.sprites.clear();
         self.meshes.clear();
+        self.crisp.clear();
     }
 
     /// The entities it spawned.
     pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.sprites.iter().copied().chain(self.meshes.iter().map(|m| m.0))
+        self.sprites.iter().copied().chain(self.meshes.iter().map(|m| m.0)).chain(self.crisp.entities())
     }
 
     /// A texture uploaded under an id dropped.
@@ -103,11 +107,16 @@ impl Canvas {
     }
 
     /// The output drawn: a sprite per quad, a mesh per primitive, the rest
-    /// hidden.
-    pub fn draw(&mut self, out: &ui::Output, commands: &mut Commands, sprites: &mut Sprites, shapes: &mut Shapes, meshes: &mut Assets<Mesh>, materials: &mut Assets<ColorMaterial>) {
+    /// hidden; first what the `crisp-ui` mod draws (nothing with it off).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, out: &ui::Output, commands: &mut Commands, sprites: &mut Sprites, shapes: &mut Shapes, meshes: &mut Assets<Mesh>, materials: &mut Assets<ColorMaterial>, crisp: &mut crate::mods::crisp_ui::CrispDraw) {
+        let taken = self.crisp.draw(crisp, commands, meshes, &out.items, &self.images, Some(&self.layers));
         let mut quads = Vec::new();
         let mut prims = Vec::new();
         for (k, item) in out.items.iter().enumerate() {
+            if taken.get(k) == Some(&true) {
+                continue;
+            }
             match item {
                 Item::Quad(q) => quads.push((k, q)),
                 Item::Prim(p) => prims.push((k, p)),
@@ -166,7 +175,7 @@ impl Canvas {
             Source::Font(FontId::Fe) => self.atlases.first(),
             Source::Font(FontId::Hud) => self.atlases.get(1),
             Source::Loaded(id) => self.loaded.iter().find(|(k, _)| *k == id).map(|(_, t)| t),
-            Source::Particle(_) | Source::Solid => None,
+            Source::Particle(_) | Source::Solid | Source::Glyph(_) => None,
         }
     }
 

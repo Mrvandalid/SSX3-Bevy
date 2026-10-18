@@ -21,6 +21,7 @@ pub mod bloom;
 pub mod carve;
 pub mod cheats;
 pub mod clean_edges;
+pub mod crisp_ui;
 pub mod far_detail;
 pub mod fast_loads;
 pub mod fine_terrain;
@@ -191,11 +192,15 @@ pub enum Mod {
     /// the rider's state kept and put back behind the reset's fade; free
     /// ride only unless asked.
     Checkpoint,
+    /// The 2D UI sharp at any resolution: the fonts drawn from distance
+    /// fields made from their glyphs, the flat pictures traced into shapes,
+    /// the pad's buttons from the port's own vector glyphs.
+    CrispUi,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 34] =[Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate, Mod::PositionalAudio, Mod::RailMagnet, Mod::CoyoteTime, Mod::Checkpoint];
+    pub const ALL: [Mod; 35] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate, Mod::PositionalAudio, Mod::RailMagnet, Mod::CoyoteTime, Mod::Checkpoint, Mod::CrispUi];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -234,6 +239,7 @@ impl Mod {
             Mod::RailMagnet => "rail-magnet",
             Mod::CoyoteTime => "coyote-time",
             Mod::Checkpoint => "checkpoint",
+            Mod::CrispUi => "crisp-ui",
         }
     }
 
@@ -273,6 +279,7 @@ impl Mod {
             Mod::RailMagnet => "rails easier to catch: a larger reach, every rail in range tried (no nearer rail masking it), spheres at the rails' starts, low rails from the snow; the player's only unless asked",
             Mod::CoyoteTime => "a jump let go just after riding off a lip still gives the ollie, as if let go on the snow (and, with its buffer, one let go just before landing kicks off the landing); the player's only unless asked",
             Mod::Checkpoint => "a respawn point to retry a line: Select + Down (;) sets it where you ride, Select + Up (') takes you back behind the reset's fade, Select + Left/Right (\\) picks the slot; free ride only unless asked",
+            Mod::CrispUi => "the 2D UI sharp at any resolution: the text drawn from distance fields of the game's own glyphs, the flat-coloured pictures traced into shapes, the pad's buttons as the port's vector glyphs; made from your disc at first use and cached",
             Mod::PositionalAudio => "the sounds the game places (boards, impacts, voices, the world's emitters and crowds) heard from their direction: binaural (a head model) for headphones, or across 5.1/7.1 speakers; the game's listener, levels and mix",
         }
     }
@@ -329,6 +336,7 @@ impl Mod {
             Mod::RailMagnet => Kind::Gameplay,
             Mod::CoyoteTime => Kind::Gameplay,
             Mod::Checkpoint => Kind::Gameplay,
+            Mod::CrispUi => Kind::Presentation,
         }
     }
 
@@ -365,6 +373,7 @@ impl Mod {
             Mod::RailMagnet => &rail_magnet::OPTIONS,
             Mod::CoyoteTime => &coyote_time::OPTIONS,
             Mod::Checkpoint => &checkpoint::OPTIONS,
+            Mod::CrispUi => &crisp_ui::OPTIONS,
             _ => &[],
         }
     }
@@ -450,7 +459,7 @@ impl Pack {
         match self {
             Pack::Qol => &[Member::Mod(Mod::SkipMovies), Member::Mod(Mod::InputRemap), Member::Mod(Mod::Autosave), Member::Mod(Mod::FastLoads)],
             Pack::Res => &[Member::Mod(Mod::FillWindow), Member::Mod(Mod::UltrawideHud)],
-            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows)],
+            Pack::Visual => &[Member::Mod(Mod::FineTerrain), Member::Mod(Mod::HdTextures), Member::Mod(Mod::SharpTextures), Member::Mod(Mod::SmoothLightmaps), Member::Mod(Mod::FarDetail), Member::Mod(Mod::CleanEdges), Member::Mod(Mod::SharpShadows), Member::Mod(Mod::CrispUi)],
             Pack::Sound => &[Member::Mod(Mod::HiFiAudio), Member::Mod(Mod::PositionalAudio)],
             Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::RailMagnet), Member::Mod(Mod::CoyoteTime), Member::Mod(Mod::LogicRate), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online), Member::Mod(Mod::Checkpoint)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],

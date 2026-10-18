@@ -39,6 +39,10 @@ pub enum Source {
     Loaded(u16),
     /// No texture (page 0xFFFF): the colour alone.
     Solid,
+    /// One of the port's own button glyphs, [`PORT_BUTTONS`]' entry: made
+    /// only with the `crisp-ui` mod's glyphs on ([`crate::Assets::port_glyphs`]),
+    /// which draws them; nothing draws it otherwise.
+    Glyph(u8),
 }
 
 /// The 2D through the renderer's screen window (`gfx+0x6B98` the top,
@@ -472,6 +476,27 @@ const BUTTONS: [(&str, &str, [f32; 2]); 7] = [
     ("tri", "triangle NML", [21.0, 20.0]),
 ];
 
+/// The buttons the glyph texts know beyond the game's ([`BUTTONS`]), the
+/// port's own drawings, read only while [`crate::Assets::port_glyphs`] is
+/// set (the `crisp-ui` mod): the name after an '@', the glyph's name in
+/// `ssx3_mods::crisp_ui::GLYPHS`, its size (px; the game's shoulder
+/// buttons' and face buttons' sizes). `pl1` and `pr1` are L1 and R1 as
+/// their names say (the game's `l1` shows the L2 picture).
+pub const PORT_BUTTONS: [(&str, &str, [f32; 2]); 12] = [
+    ("pl1", "l1", [28.0, 16.0]),
+    ("pr1", "r1", [28.0, 16.0]),
+    ("pl2", "l2", [28.0, 16.0]),
+    ("pr2", "r2", [28.0, 16.0]),
+    ("pl3", "l3", [28.0, 16.0]),
+    ("pr3", "r3", [28.0, 16.0]),
+    ("start", "start", [28.0, 16.0]),
+    ("select", "select", [28.0, 16.0]),
+    ("up", "up", [20.0, 20.0]),
+    ("down", "down", [20.0, 20.0]),
+    ("left", "left", [20.0, 20.0]),
+    ("right", "right", [20.0, 20.0]),
+];
+
 /// The song box's pieces (texture records 20–22, `hud+0x4E4`…), the end
 /// pieces' widths and what the middle leaves of the width; its text's top
 /// (`0x49D768`); its colours (ARGB): the radio's, artist's and album's, and
@@ -498,6 +523,8 @@ const RECOVER_HINT: &str = "RECOVER = @square";
 pub(crate) enum Run<'t> {
     Text(&'t str, f32),
     Button(&'static str, [f32; 2]),
+    /// A [`PORT_BUTTONS`] entry by index, and its size.
+    Glyph(u8, [f32; 2]),
 }
 
 /// 1 + sin(4πx) × `amp` × (1 − x²), the sine from the game's table.
@@ -756,15 +783,19 @@ impl<'a> Painter<'a> {
             let name = &rest[at + 1..name_end];
             if let Some(&(_, texture, size)) = BUTTONS.iter().find(|(n, ..)| *n == name) {
                 runs.push(Run::Button(texture, size));
+            } else if self.a.port_glyphs
+                && let Some(k) = PORT_BUTTONS.iter().position(|(n, ..)| *n == name)
+            {
+                runs.push(Run::Glyph(k as u8, PORT_BUTTONS[k].2));
             }
             rest = &rest[name_end..];
         }
         if !rest.is_empty() {
             runs.push(Run::Text(rest, fe.measure(rest.as_bytes(), s, sh, false)[2]));
         }
-        let width = runs.iter().map(|r| match r { Run::Text(_, w) => *w, Run::Button(_, size) => size[0] }).sum();
+        let width = runs.iter().map(|r| match r { Run::Text(_, w) => *w, Run::Button(_, size) | Run::Glyph(_, size) => size[0] }).sum();
         let line = fe.line as f32 * GLYPH_SCALE;
-        let tallest = runs.iter().map(|r| if let Run::Button(_, size) = r { size[1] } else { 0.0 }).fold(0.0, f32::max);
+        let tallest = runs.iter().map(|r| if let Run::Button(_, size) | Run::Glyph(_, size) = r { size[1] } else { 0.0 }).fold(0.0, f32::max);
         let height = tallest.max(line);
         (runs, [width, height], (height - line) * 0.5)
     }
@@ -802,6 +833,11 @@ impl<'a> Painter<'a> {
                 Run::Button(texture, size) => {
                     self.sprite(texture, [x, middle - size[1] * sy * 0.5], [size[0] * sx, size[1] * sy], |uv| uv, rgba(argb));
                     x += size[0] * sx;
+                }
+                Run::Glyph(k, size) => {
+                    let (pos, size) = ([x, middle - size[1] * sy * 0.5], [size[0] * sx, size[1] * sy]);
+                    self.out.push(Quad { source: Source::Glyph(k), uv: [0.0, 0.0, 1.0, 1.0], pos, size, rgba: rgba(argb), layer: self.layer, anchor: self.anchor });
+                    x += size[0];
                 }
                 Run::Text(t, width) => {
                     self.string(FontId::Fe, x, y + down * sy, t.as_bytes(), [GLYPH_SCALE * sx, GLYPH_SCALE * sy], argb);

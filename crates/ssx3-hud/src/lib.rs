@@ -70,6 +70,10 @@ pub struct Assets {
     pub textures: Lui,
     pub fefont: Metrics,
     pub hudfont: Metrics,
+    /// The glyph texts may name the port's own buttons
+    /// ([`draw::PORT_BUTTONS`]): set by the `crisp-ui` mod with its glyphs
+    /// on, which draws them; false otherwise (the game's buttons only).
+    pub port_glyphs: bool,
 }
 
 impl Assets {
@@ -81,7 +85,7 @@ impl Assets {
         let layout = ssx3_formats::hud_layout::records(&exe).ok_or("the HUD's layout records aren't in the executable")?;
         let textures = ssx3_formats::lui::parse(&read("DATA/UI/OV.LUI")?).map_err(|e| e.to_string())?;
         let font = |name: &str| -> Result<Metrics, String> { Ok(Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{name}.SFN"))?).map_err(|e| e.to_string())?)) };
-        Ok(Assets { layout, textures, fefont: font("FEFONT")?, hudfont: font("HUDFONT")? })
+        Ok(Assets { layout, textures, fefont: font("FEFONT")?, hudfont: font("HUDFONT")?, port_glyphs: false })
     }
 }
 

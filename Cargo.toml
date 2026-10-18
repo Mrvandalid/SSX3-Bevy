@@ -41,6 +41,10 @@ glam = { version = "0.32.1", features = ["serde"] }
 # `ssx3-extract hd-match`: decoding HD texture packs (BC7 DDS) and matching them in parallel.
 bcdec_rs = "0.2.0"
 rayon = "1.12.0"
+# The crisp-ui mod (`ssx3-mods`): tracing the UI's flat pictures (vtracer's engine) and
+# tessellating the outlines.
+visioncortex = "=0.8.8"
+lyon_tessellation = "=1.0.22"
 
 [profile.dev.package."*"]
 opt-level = 2
