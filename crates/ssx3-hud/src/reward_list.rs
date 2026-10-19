@@ -131,6 +131,15 @@ const HEADERS: [&str; 32] = [
 ];
 
 /// The kinds' labels (`0x4418E8`; kind 2, the passes, has none).
+/// A label's one string placeholder filled: the texts write it as `%s` or
+/// `%S` (the game's formatter takes either; `kT_REWAccessory` is "Accessory [%S]").
+fn sub(label: &str, name: &str) -> String {
+    match label.find("%s").into_iter().chain(label.find("%S")).min() {
+        Some(i) => format!("{}{name}{}", &label[..i], &label[i + 2..]),
+        None => label.to_string(),
+    }
+}
+
 const KIND_LABELS: [&str; 9] = ["kT_REWTrophy", "kT_REWMedal", "", "kT_REWPoster", "kT_REWTradeCard", "kT_REWArt", "kT_REWVideo", "kT_REWToy", "kT_REWCheatChar"];
 
 /// The list's indent (`0x470058`).
@@ -188,7 +197,7 @@ pub fn lines(ctx: &Ctx, log: &RewardLog, names: &RewardNames) -> Vec<String> {
                 if bits[k].contains(&v) {
                     left -= 1;
                     let name = names.name(k as u32, i64::from(v));
-                    out.push(if k == 2 { format!("{INDENT}{}", st(name)) } else { format!("{INDENT}{}", st(KIND_LABELS[k]).replacen("%s", name, 1)) });
+                    out.push(if k == 2 { format!("{INDENT}{}", st(name)) } else { format!("{INDENT}{}", sub(&st(KIND_LABELS[k]), name)) });
                 }
                 cursor[k] = v + 1;
                 if cursor[k] > 0x400 {
@@ -198,12 +207,12 @@ pub fn lines(ctx: &Ctx, log: &RewardLog, names: &RewardNames) -> Vec<String> {
         }
         if character[m] > 9 {
             let name = names.name(8, i64::from(character[m]) - 10);
-            out.push(format!("{INDENT}{}", st(KIND_LABELS[8]).replacen("%s", name, 1)));
+            out.push(format!("{INDENT}{}", sub(&st(KIND_LABELS[8]), name)));
         }
         if outfit[m]
             && let Some((name, board)) = &log.outfit
         {
-            out.push(format!("{INDENT}{}", st(if *board { "kT_REWBoardGraphic" } else { "kT_REWAccessory" }).replacen("%s", name, 1)));
+            out.push(format!("{INDENT}{}", sub(&st(if *board { "kT_REWBoardGraphic" } else { "kT_REWAccessory" }), name)));
         }
         if out.len() == header + 1 {
             out.pop();
@@ -317,5 +326,15 @@ impl RewardList {
             7..=9 => 0,
             _ => 0x101,
         }
+    }
+}
+
+#[cfg(test)]
+mod sub_tests {
+    #[test]
+    fn a_label_takes_either_placeholder() {
+        assert_eq!(super::sub("Accessory [%S]", "Beanie"), "Accessory [Beanie]");
+        assert_eq!(super::sub("Poster: %s", "Zoe"), "Poster: Zoe");
+        assert_eq!(super::sub("Plain", "x"), "Plain");
     }
 }
