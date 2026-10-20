@@ -19,7 +19,7 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 
 | Area | [code] | [pcsx2] | [accepted] | [big] |
 |---|---|---|---|---|
-| Anims & rider states | 6 | 2 | 2 | 0 |
+| Anims & rider states | 5 | 2 | 2 | 0 |
 | Tricks & rails | 1 | 0 | 1 | 0 |
 | Rendering & effects | 4 | 10 | 15 | 0 |
 | Sound, music & speech | 0 | 6 | 11 | 0 |
@@ -28,7 +28,7 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 | HUD | 1 | 0 | 1 | 0 |
 | Multiplayer split screen | 0 | 1 | 2 | 1 |
 | Releases | 0 | 0 | 1 | 0 |
-| **Total** | **13** | **25** | **43** | **4** |
+| **Total** | **12** | **25** | **43** | **4** |
 
 The four [big]: game-format replay snapshots (*Replays*), Multiplayer's circuit and the game's own online (*The front end*), a second player's profile (*Multiplayer*).
 
@@ -40,7 +40,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 
 | Item | Row | Size |
 |---|---|---|
-| The anims the physics step starts, picked before the pose (the rest of the riding states' starts) | Anims | M |
 | The anims' choices where the traces part (the reactions' end weights) | The rider's pose | M |
 | The remaining random-state partings (a bump from the bodies' contact, a head check's bearing, a touchdown, a wall turn, glance draws) | Random numbers | M |
 | The rest of the arithmetic op by op where a trace shows it (next: the sphere tree's queries) | Float rounding | M |
@@ -81,7 +80,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | Random numbers | `rand` (`0x317538`) is ported (`ssx3_script::rand`), one generator through the scripts and the race, and the variant picks, the lost board's bounces and the AI's draws are the game's; on det-h, the replayable race, the random state is the game's through the whole race (traces.md, *What det-h's columns settle*). But: **[pcsx2]** a race starts from the boot state where the game's has advanced by every draw since power-on (the front end's included); **[code]** on the older traces the state parts by draws made at other ticks (not in another order), each down to the riders' state within the resync's 1 cm: a bump a tick early from the bodies' contact (Metro City at 893, trace 12 at 731), its direction past the wobble's 0.707 (trace 13 at 304), a head check's bearing at 80 cm crossing 120° a tick apart (trace 7 at 303), a touchdown a tick early (trace 8 at 1205), a wall turn the game's drawn rider doesn't make (trace 11 at 636), a glance's draws on one side (5 at 922, 6 at 1279, 9 at 1555, 10 at 812, 14 at 1730) | One generator, drawn in the game's order from the state the boot and the front end left | The six words at `0x4FEA30` read at the load; each older trace's parting read off the riding's code |
 | The riders' AI path heading | Each rider's path is tracked by `ai::Brain` with the game's projection and choices: from the game's own state the choices come out as the game's at 442 of 445 path changes on four traces. **[pcsx2]** The three left take the revenge target's path, which no recorded race holds (det-h has the column, but no revenge happened). **[code]** (riding) The replayed riders drift from the game's places and so choose at other ticks | `rider_ai_path_update`, `ai_choose_path` ([ai.md](code/ai.md)) | A trace with a revenge on; the riders' physics and anims as the game's |
 | Stalls and rails | **[code]** The drawn model turns across a rail by the grind stance kept (`Board::rail_model_heading`), at once as the stance goes (it waits on the anim controller's root rotation, `anim_turn_roots` from `rail_face` and `rail_off_stance`, which the anims' owners port: note of 2026-10-20) | The anims' roots hold the turn (`rail_face`, `rail_off_stance`), what plays keeping it as it fades ([rails.md](code/rails.md), [stalls.md](code/stalls.md)) | Draw the model from the anims' roots |
-| Anims | **[code]** An anim the riding states start in the port's physics step is picked before this tick's pose only where the race asks again (the skate, a crash's phase or end, the rail catch, the fall's idle, the crouch, a takeoff, the turn round, the push off's end); any other starts a tick late, where the game's state step starts each before the anim update ([audit](code/air-revival-audit.md)) | `anim_start_clip`'s revival gives the new instance the old one's sub-clip times; each sub-clip its own blender instance (`anim_track_instances`) ([anim.md](code/anim.md)) | Reconcile the selection and update phases |
 | The rider's states | **[accepted]** The check decays (`rider_tick_checks`' last wall, wall count and object count) precede the state step, where the game's follow it: nothing in a state step reads them, and each state's path makes its check after them and before its physics, as the game's ([audit](code/frozen-reset-smoothing-audit.md)) | `rider_tick_checks` after the state step ([rider.md](code/rider.md)) | — |
 | Course scripts | The terrain's and the models' draw lists and the lit instances' asks walk their trees' lists in the order the pages' blocks arrived (`render/tess.rs`, `render/cull.rs`, `world/instance_light.rs`); the scripts' reach, the collision's splines and the camera triggers grow their roots by the loaded locations' blocks and what the scripts file at run time. **[accepted]** The draw's trees (the terrain's, the models', the lights' and light points') are made at the load with every location's roots, where the game's are those the loaded locations have grown: a root grows only above its nodes, a root's cell is kilometres wide (never wholly in a view nor behind an occluder, so never taken whole), and a walk takes two cells in the same order whatever lies above their common ancestor, so neither what is drawn nor its order differs; **[code]** the 2D crowds' manager is each location's scripts' own (`ssx3_script::crowd::Crowds`: its flipbook's clock from when that location's scripts were made, its timers and flashes from a generator of its own, seeded alike in every location), where the game has one for the race (`crowd_new` `0x229170` at the load, `[gp−0x6F0]`; one flipbook frame for every crowd, `0x536090`) drawing `rand_clock` | `octree_insert`'s twelve callers ([scripts.md](code/scripts.md)) | One crowd manager for the race, drawing `rand_clock` |
 | The save | The career is the game's save on a card file (`ssx3_save::Card`, `memcard.ssx3card` by default, [settings.md](settings.md)), written only from the game's save screens. **[accepted]** the card file is the port's own layout (the save's files and checksums inside are the game's; a PC has no PS2 card to write) | — | — |

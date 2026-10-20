@@ -173,7 +173,7 @@ snowjam-zoe-14.csv	player: within 10 cm, in state 8	2	2
 snowjam-zoe-14.csv	random state	147	17
 snowjam-zoe-14.csv	value: air normal	3	3
 snowjam-zoe-14.csv	value: board root	20	4
-snowjam-zoe-14.csv	value: body	290	15
+snowjam-zoe-14.csv	value: body	289	15
 snowjam-zoe-14.csv	value: crouch	6	1
 snowjam-zoe-14.csv	value: lean	12	2
 snowjam-zoe-14.csv	value: meter	543	1
@@ -196,7 +196,7 @@ metrocity-allegra-2-race.csv	random state	88	47
 metrocity-allegra-2-race.csv	value: air normal	19	8
 metrocity-allegra-2-race.csv	value: align	27	2
 metrocity-allegra-2-race.csv	value: board root	133	21
-metrocity-allegra-2-race.csv	value: body	192	30
+metrocity-allegra-2-race.csv	value: body	189	28
 metrocity-allegra-2-race.csv	value: crouch	1	1
 metrocity-allegra-2-race.csv	value: height	9	2
 metrocity-allegra-2-race.csv	value: lean	15	2
@@ -217,10 +217,10 @@ peak1-race-a.csv	value: body	47	15
 peak1-race-a.csv	value: crouch	7	1
 peak1-race-a.csv	value: meter	150	1
 intimidator-zoe-race.csv	others: in another physics mode	588	63
-intimidator-zoe-race.csv	others: over 10 cm	744	38
-intimidator-zoe-race.csv	others: value: board root	9914	265
-intimidator-zoe-race.csv	others: value: body	9079	371
-intimidator-zoe-race.csv	others: within 10 cm	6189	1396
+intimidator-zoe-race.csv	others: over 10 cm	315	37
+intimidator-zoe-race.csv	others: value: board root	9903	265
+intimidator-zoe-race.csv	others: value: body	9078	371
+intimidator-zoe-race.csv	others: within 10 cm	6275	1395
 intimidator-zoe-race.csv	player: game mode 0, port 2, in state 0	2	2
 intimidator-zoe-race.csv	player: game mode 1, port 4, in state 4	3	1
 intimidator-zoe-race.csv	player: game mode 2, port 1, in state 8	1	1
@@ -241,7 +241,7 @@ intimidator-zoe-race.csv	random state	821	76
 intimidator-zoe-race.csv	value: air normal	8	6
 intimidator-zoe-race.csv	value: align	121	5
 intimidator-zoe-race.csv	value: board root	255	21
-intimidator-zoe-race.csv	value: body	344	28
+intimidator-zoe-race.csv	value: body	340	25
 intimidator-zoe-race.csv	value: crouch	38	3
 intimidator-zoe-race.csv	value: height	61	8
 intimidator-zoe-race.csv	value: lean	11	2
@@ -303,7 +303,7 @@ fr2ev-a-event.csv	random state	14	5
 fr2ev-a-event.csv	value: air normal	76	7
 fr2ev-a-event.csv	value: align	38	1
 fr2ev-a-event.csv	value: board root	326	22
-fr2ev-a-event.csv	value: body	378	15
+fr2ev-a-event.csv	value: body	377	14
 fr2ev-a-event.csv	value: crouch	41	3
 fr2ev-a-event.csv	value: height	47	6
 fr2ev-a-event.csv	value: lean	98	2

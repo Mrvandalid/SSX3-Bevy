@@ -1752,6 +1752,9 @@ impl Race {
                 r.board.gate_hold(sticks[k], dt);
             }
             let crash_anim = r.board.crash.map(|c| c.anim);
+            let stall_anim = r.board.stall.map(|s| s.anim(&r.board)).map(|(id, clip, _)| (id, clip));
+            let finish_of = |b: &Board| b.finish.map(|f| (f.phase, f.braking, f.turning.is_some()));
+            let finish_was = finish_of(&r.board);
             let turning = r.board.anim.turning.is_some();
             r.board.boosts.trick_level = r.tricks.level;
             r.board.smooth.in_press = r.tricks.in_press_state();
@@ -1806,7 +1809,16 @@ impl Race {
             physics.push((events, phase));
             // A stall's start (`state_stall_enter`) stops layers 1 and 0
             // over 0.33 s (gp−0x7568).
-            if !stalled && r.board.stall.is_some() {
+            // A stall entered, or its phase moved on to another anim (the
+            // stall's state step, `state_stall_enter` and `stall_play_anim`
+            // `0x132FB8`, in the port's physics step): this tick's pose
+            // plays it.
+            let stall_entered = !stalled && r.board.stall.is_some();
+            // So too the finish state's entry and its phases' anims
+            // (`rider_check_finished`, `state_finish`: the brake, anim 4).
+            let finish_moved = finish_of(&r.board).is_some() && finish_of(&r.board) != finish_was;
+            let stall_moved = stall_entered || r.board.stall.map(|s| s.anim(&r.board)).is_some_and(|(id, clip, _)| stall_anim != Some((id, clip)));
+            if stall_entered {
                 r.layer1(ssx3_rider::anim::Layer1::Stop(ssx3_rider::trick::AIR_EXIT_STOP));
             }
             // The skate starts in the riding state's step (`state_ride_input`,
@@ -1849,11 +1861,18 @@ impl Race {
             if got_up_riding {
                 let (ride, blend) = ssx3_rider::anim::clips::RIDE;
                 r.anim.clips.start(ride, blend);
-            } else if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || turned || took_off || r.board.anim.gate_out {
+            } else if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || turned || took_off || r.board.anim.gate_out || stall_moved || finish_moved {
                 ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
                 ssx3_rider::anim::adopt_revival(&mut r.anim, &mut r.board, &mut r.tricks);
             }
             crash_move(r, self.anims.as_deref());
+            // A crash the state step or the physics started (`rider_crash`:
+            // the move first, then its anim played, `0x10F178`): this tick's
+            // pose plays it.
+            if !down && r.board.crash.is_some() {
+                ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+                ssx3_rider::anim::adopt_revival(&mut r.anim, &mut r.board, &mut r.tricks);
+            }
             // Out of the riding state in the physics (a crash, a rail, the
             // ground left for the fall, which keeps it).
             let riding = r.board.riding(&input);
