@@ -2313,9 +2313,9 @@ fn in_place(
     match *e {
         // State 14's phase 2: the relocation and the event's sections
         // streamed (`section_stream_event(…, 7)`). A race's riders (its AI,
-        // its heats, a trick event's handler) are put away now, under the
-        // flight, where the game's free ride start sequence deletes them
-        // once the event is ready (`crate::ride::put_away_event`).
+        // its heats, a trick event's handler) are put away later, as the
+        // game's free ride start sequence deletes them once the event is
+        // ready (its phase 2, `Event::SidePlace`: `crate::ride::put_away_event`).
         Event::StreamEvent(event) => {
             ride.transported = true;
             info!("transport: streaming event {event} in");
