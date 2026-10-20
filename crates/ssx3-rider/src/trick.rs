@@ -463,23 +463,20 @@ const RAIL_MILESTONES: [(f32, u32); 11] = [
     (28000.0, 40000), (30000.0, 50000),
 ];
 
-/// The milestones `value` has passed since `next`, as bonus points; each
-/// one's message (`trick_milestone`, `0x119210`: those showing taken off,
-/// this one's `id` for 1.5 s with its bonus × the points scale, rounded,
-/// and threshold).
+/// The next milestone from `next`, if `value` has passed it, as bonus
+/// points, with its message (`trick_milestone`, `0x119210`: one a call;
+/// those showing taken off, this one's `id` for 1.5 s with its bonus × the
+/// points scale, rounded, and threshold).
 fn milestones(value: f32, table: &[(f32, u32)], next: &mut usize, posts: &mut Vec<Post>, id: u8, scale: f32) -> u32 {
-    let mut bonus = 0;
-    while let Some(&(at, points)) = table.get(*next) {
-        if value < at {
-            break;
-        }
-        let points = (points as f32 * scale + 0.5) as u32;
-        bonus += points;
-        *next += 1;
-        posts.extend((msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
-        posts.push(Post::Show { id, duration: 1.5, points: points as i32, value: at as i32 });
+    let Some(&(at, points)) = table.get(*next) else { return 0 };
+    if value < at {
+        return 0;
     }
-    bonus
+    let points = (points as f32 * scale + 0.5) as u32;
+    *next += 1;
+    posts.extend((msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
+    posts.push(Post::Show { id, duration: 1.5, points: points as i32, value: at as i32 });
+    points
 }
 
 /// The points scale a rider's rules give ([`Tricks::scale`]).
@@ -818,6 +815,10 @@ pub struct RailPiece {
     /// rail pays the sequence, and the rail goes on with its distance
     /// (`trick_uber_grind_end` restores `+0x24`) but the accumulator from 0.
     paid: f32,
+    /// The sequence the rail was in ended with a press's takeoff
+    /// (`trick_takeoff_end` with the press on the rail): leaving the rail
+    /// then pays nothing more.
+    taken_off: bool,
 }
 
 impl RailPiece {
@@ -1276,12 +1277,14 @@ impl Tricks {
             if let Some(off) = &mut board.rails.off {
                 off.1 = piece.anim;
             }
-            let named = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched);
-            // `trick_takeoff_end`'s sequence has the rail kind (`+0x20`, a
-            // grind stance 1–4): the combo's timer waits.
-            let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist, named, [piece.spin, 0.0], true);
             self.rail_to = true;
-            landing = Some(Landing::Clean(points, named.name()));
+            if !piece.taken_off {
+                let named = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched);
+                // `trick_takeoff_end`'s sequence has the rail kind (`+0x20`,
+                // a grind stance 1–4): the combo's timer waits.
+                let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist, named, [piece.spin, 0.0], true);
+                landing = Some(Landing::Clean(points, named.name()));
+            }
         }
         // The combo's timer runs down on the ground, not on a rail or in the
         // air, nor in the press state (`trick_tick` `0x117C28`: physics
@@ -2448,6 +2451,9 @@ impl Tricks {
                 bonus += std::mem::take(&mut piece.bonus);
                 piece.paid = piece.dist;
                 piece.spin = 0.0;
+                // The reset clears the milestones' index (`+0x98`); the
+                // restored distance passes them again.
+                piece.next = 0;
             }
             let named = Descriptor::uber_grind(u.from, u.which as u8 + 1);
             // `trick_uber_grind_end` ends the sequence with no takeoff flag,
@@ -2811,7 +2817,21 @@ impl Tricks {
         let piece = self.press_piece.take()?;
         let named = Descriptor::press(piece.kind, piece.spin, piece.time, piece.on_rail);
         let held = takeoff || self.rail.is_some() || self.press.is_some_and(|p| p.phase == press::Phase::Air);
-        let (points, _) = self.pay_piece(piece.acc(), piece.bonus, self.rail.map_or(-1.0, |p| p.dist), named, [piece.spin, 0.0], held);
+        // One accumulator (`trick+0x14`): on a rail the sequence holds the
+        // rail's share so far too, its spins (`+0x34`) and its milestones
+        // (`+0x84`), all paid here. `0x119A38` then restores the rail's
+        // distance (`+0x24`) and kind but not its spins nor its milestones'
+        // index (`+0x98`, which `trick_sequence_reset` clears: `trick_tick`
+        // pays them again from the first, one a tick, the distance being
+        // past them); a takeoff ends the rail's sequence with it.
+        let (mut acc, mut bonus) = (piece.acc(), piece.bonus);
+        let rail = self.rail.map_or(-1.0, |p| p.dist);
+        if let Some(r) = self.rail.as_mut() {
+            acc += r.acc();
+            bonus += std::mem::take(&mut r.bonus);
+            (r.paid, r.spin, r.next, r.taken_off) = (r.dist, 0.0, 0, takeoff);
+        }
+        let (points, _) = self.pay_piece(acc, bonus, rail, named, [piece.spin, 0.0], held);
         if takeoff {
             self.press_to = piece.kind;
         }
@@ -3403,6 +3423,24 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_a_rail_pays_the_rails_share_with_it() {
+        use super::*;
+        let world = crate::collide::Builder::default().build(2000.0);
+        let board = Board::spawn(&world, glam::Vec3::ZERO, glam::Vec3::X);
+        // `0x119A38`: one accumulator, the rail's 120 m and its milestones
+        // with the press's 4 s; the rail goes on from its distance with its
+        // milestones' index cleared.
+        let rail = RailPiece { kind: 1, dist: 12000.0, next: 2, bonus: 4000, ..RailPiece::default() };
+        let mut tricks = Tricks { rail: Some(rail), press_piece: Some(PressPiece { kind: 1, time: 4.0, on_rail: true, ..PressPiece::default() }), ..Tricks::default() };
+        assert!(matches!(tricks.press_end(&board, false), Some(Landing::Clean(10400, _))));
+        let r = tricks.rail.unwrap();
+        assert_eq!((r.paid, r.next, r.bonus, r.acc()), (12000.0, 0, 0, 0.0));
+        let mut posts = Vec::new();
+        let mut next = r.next;
+        assert_eq!(milestones(r.dist, &RAIL_MILESTONES, &mut next, &mut posts, msg::LONG_RAIL, 1.0), 1000);
+    }
+
+    #[test]
     fn a_crash_counts_its_sequence_points_as_lost() {
         use super::*;
         // `trick_crash` (`0x119B08`): `+0x1A0` += `trick_sequence_bank`'s
@@ -3896,7 +3934,7 @@ mod tests {
         assert_eq!(t.scale(), 0.5);
         // Milestones and awards × 0.5, rounded; the points so far too.
         let (mut next, mut posts) = (0, Vec::new());
-        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, t.scale()), 5_000);
+        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, t.scale()), 2_500);
         assert_eq!(t.points_so_far(0.1234), 620);
         t.add_points(301.0);
         assert_eq!(t.score, 151);
@@ -3912,7 +3950,9 @@ mod tests {
         let (mut next, mut posts) = (0, Vec::new());
         assert_eq!(milestones(5.9, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, 1.0), 0);
         assert!(posts.is_empty());
-        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, 1.0), 10_000);
+        // One a call (`trick_milestone`), even past two.
+        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, 1.0), 5_000);
+        assert_eq!(milestones(8.1, &AIR_MILESTONES, &mut next, &mut posts, msg::BIG_AIR, 1.0), 5_000);
         // Each crossing's message: those showing off, then "BIG AIR" with its
         // bonus and threshold.
         let shown: Vec<_> = posts.iter().filter_map(|p| match p { Post::Show { id, points, value, .. } => Some((*id, *points, *value)), _ => None }).collect();
