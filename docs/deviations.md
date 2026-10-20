@@ -15,12 +15,12 @@ Each clause carries a tag:
 
 Rewritten against the code at `20f20b42`. Removed as settled since their rows were written: the converted WAVs and vgmstream (the game decodes the disc's audio itself, `ssx3_formats::ea_codec`, 2026-10-18), the kind-20 banks from `ssx3-extract audio` (read from the `.ssb`), the R key's respawn (it is the game's `ResetPath`, bit 12 of the pad word, recorded), the PDA's slot by the clip's markers, the trick events', challenges' and Big Challenges' overlays, the bragging rights, the gondola and the standings over Next Heat, the start gates closed again for each heat, the speech's and cue voices' answers (now off the ticks, `ssx3_race::sound_clock`), every clause the disc can't exercise (the 0x10 mark, the algorithmic camera, kind-7 transitions, the actors' changing angle curves, `CROWD.INF`'s empty track sections, the events outside the missions), the dated parentheticals that recorded what had become the game's, and two rows whole: *Effects, open points* (only the display setting's render scales differ) and *The terrain's lists* (only the empty nodes the walk visits differ). The command line's own ways into a race (`--ride` alone, `--circuit`) moved to *Tools only*.
 
-Clauses by tag and by area (the rows of each area: anims and rider states, *Random numbers* to *Float rounding* but the tricks' and rails'; tricks and rails, *Stalls and rails*, *The rider's rail and stall searches*, *The save*; rendering and effects, *Course scripts* and *Model lighting* to *Streaming*; sound, *Sound effects*, *Music*, *Speech*, *Movies*, *The load screens*; the race's flow, *The race's flow* to *The world before the countdown*, *Replays*, *The front end*):
+Clauses by tag and by area (the rows of each area: anims and rider states, *Random numbers* to *Float rounding* but the tricks' and rails'; tricks and rails, *Stalls and rails*, *The save*; rendering and effects, *Course scripts* and *Model lighting* to *Streaming*; sound, *Sound effects*, *Music*, *Speech*, *Movies*, *The load screens*; the race's flow, *The race's flow* to *The world before the countdown*, *Replays*, *The front end*):
 
 | Area | [code] | [pcsx2] | [accepted] | [big] |
 |---|---|---|---|---|
 | Anims & rider states | 9 | 2 | 1 | 0 |
-| Tricks & rails | 2 | 0 | 1 | 0 |
+| Tricks & rails | 1 | 0 | 1 | 0 |
 | Rendering & effects | 20 | 11 | 13 | 0 |
 | Sound, music & speech | 5 | 4 | 10 | 0 |
 | Race flow, back end & front end | 7 | 5 | 7 | 3 |
@@ -28,7 +28,7 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 | HUD | 4 | 0 | 1 | 0 |
 | Multiplayer split screen | 5 | 1 | 2 | 1 |
 | Releases | 5 | 0 | 0 | 0 |
-| **Total** | **60** | **24** | **38** | **4** |
+| **Total** | **59** | **24** | **38** | **4** |
 
 The four [big]: game-format replay snapshots (*Replays*), Multiplayer's circuit and the game's own online (*The front end*), a second player's profile (*Multiplayer*).
 
@@ -55,7 +55,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | Item | Row | Size |
 |---|---|---|
 | The drawn model turned across a rail by the anims' roots, not the grind stance | Stalls and rails | M |
-| The moving rails' cubics searched as the static ones (`railmod_nearest` `0x35C160`) and filed in the octree | The rider's rail and stall searches | M |
 
 **Rendering & effects**
 
@@ -154,7 +153,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | Course scripts | **[code]** The draw's trees (the terrain's, the models', the lights' and light points') hold every location's objects, so their roots are every location's, where the game's are those the loaded locations have grown (a root's cell is kilometres wide, so it is never wholly in a view nor behind an occluder: no picture shown differs); **[code]** what the scripts' RailModifiers, MultiSplineModifiers and FlexRails file at run time doesn't grow the roots (the scripts' reach, the collision's splines and the camera triggers grow by the loaded locations' blocks, as the game's) | `octree_insert`'s twelve callers ([scripts.md](code/scripts.md)) | The draw's trees filed by location as the blocks arrive; the scripts' own filings grow the roots |
 | The save | The career is the game's save on a card file (`ssx3_save::Card`, `memcard.ssx3card` by default, [settings.md](settings.md)), written only from the game's save screens. **[accepted]** the card file is the port's own layout (the save's files and checksums inside are the game's; a PC has no PS2 card to write) | — | — |
 | The riders' near sets | **[code]** The near set holds its patches by index and its instances by id, where the game's hold the octree walk's order (which decides only which patch's triangle a cache names after a query meets two patches, and which hits a query holding 64 keeps); an instance moved by a modifier is gathered by its moving bounds, not the cell its entry was last moved to; it is never gathered again for being stale (`CollisionWorld::removals` counts only a location let go) | The walk's order from the loader's inserts (newest first in a node) | Port the octree's patch and instance lists with the streaming's loads and unloads |
-| The rider's rail and stall searches | **[code]** The rails a script moves are searched as polylines sampled every 25 cm, carried by the object's motion, and only within the radius (the static splines' cubics are searched as the game's, `rail::Cubic::nearest`) | `railmod_nearest` (`0x35C160`) searches each moved cubic; `world_spline_nearest` (`0x334148`) meets a RailModifier's or flex rail's entries only where the octree filed them ([stalls.md](code/stalls.md)) | The moving rails' cubics searched as the static ones, their entries filed as their objects place them |
 | The rider's pose | Posed as the game poses it, op by op (`ssx3_rider::model`; the bones the game's to the bit from the game's own anims, [traces.md](traces.md) *Bit by bit*). **[code]** But from the port's anims, which part from the game's where their choices do (the air's tilt and lean blends a tick apart, the push-off's, an instance fading the port no longer keeps) | The anims' choices as the game's | Each choice from the game's code as `ride-trace` (`TREEX`, `INSTS`) shows it apart |
 | Float rounding | **[accepted]** The port's arithmetic rounds to nearest where no outcome hangs on the last bits (the EE's round-toward-zero changes nothing a player sees there); where the traces showed a drift it runs op by op in PCSX2's arithmetic (`fpu`: the ground step whole, the speed cap, `rider_rotate`, `rider_ollie`, the AI's paths, the pose and anims' clocks, the splines' searches, the lost board; [traces.md](traces.md) *Bit by bit*). **[code]** The rest op by op as a trace shows it apart (next: the sphere tree's queries against the world's and instances' triangles) | The EE and VU0 as PCSX2 runs them ([system.md](code/system.md)) | Each drift as a trace shows it |
 | Model lighting | Lit instances and their copies take their light sets from `rtl_instance_lights` as ported, asked in the draw's order; riders are lit as `rider_lighting` lights them. **[code]** the additive pass isn't drawn; **[accepted]** an instance the port draws that neither draw test passes asks after them, in load order (it matters only past 32 drawn at once: at most 8 lit instances ask a frame on tracks 8 and 16) | The renderer's draw test and order (`0x229FB8`, `0x37DD78`); every rider re-picked after an object leaves the octree (`+0xA0`, `rider_tick_begin`) ([render.md](code/render.md), *Light sets*) | The additive pass |

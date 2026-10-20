@@ -99,6 +99,9 @@ pub struct NearSet {
     splines: Option<Vec<SplineSegment>>,
 }
 
+/// The segment index a near set holds a RailModifier's entry (kind 2) by.
+pub const RAILMOD: u16 = u16::MAX;
+
 /// A spline's segment as the octree's third list holds it (an entry of
 /// kind 1, `world_spline_nearest`'s `spline_segment_nearest`): its spline
 /// (location, id) and its index in it.
@@ -126,6 +129,12 @@ impl NearSet {
     /// any gathering, every one.
     pub fn has_spline(&self, spline: (u8, u32), segment: u16) -> bool {
         self.splines.as_ref().is_none_or(|s| s.binary_search(&SplineSegment { spline, segment }).is_ok())
+    }
+
+    /// Whether its third list holds the RailModifier entry (kind 2) of a
+    /// spline a script moves (held as segment [`RAILMOD`]).
+    pub fn has_railmod(&self, spline: (u8, u32)) -> bool {
+        self.has_spline(spline, RAILMOD)
     }
 
     /// The spline segments on its third list, once gathered.
@@ -241,6 +250,8 @@ impl CollisionWorld {
         // What a location let go filed has left the octree with its blocks
         // (`chunkresolve_block_unloaded` `0x3AAFE8`; [`Self::set_location`]).
         let mut splines: Vec<SplineSegment> = self.spline_tree.near(lo, hi).into_iter().filter(|s| !self.gone(s.spline.0)).copied().collect();
+        // The RailModifiers' entries (kind 2) where their boxes file them.
+        splines.extend(self.rails.railmods_near(lo, hi).chain(self.stalls.railmods_near(lo, hi)).map(|spline| SplineSegment { spline, segment: RAILMOD }));
         splines.sort_unstable();
         splines.dedup();
         near.splines = Some(splines);

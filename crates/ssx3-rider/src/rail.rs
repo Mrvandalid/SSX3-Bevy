@@ -109,6 +109,22 @@ impl Cubic {
         if self.lo.cmpgt(hi).any() || lo.cmpgt(self.hi).any() {
             return None;
         }
+        Some(self.nearest_in(p))
+    }
+
+    /// The segment's rows through a motion matrix (`railmod_nearest`
+    /// `0x35C160`: A, B, C as directions, D as the place, each by the
+    /// VU0's matrix product); its box and place along the rail kept.
+    pub fn moved(&self, m: Mat4) -> Cubic {
+        use crate::fpu::{add3, scale3};
+        let by = |v: Vec3, w: f32| add3(add3(add3(scale3(m.x_axis.truncate(), v.x), scale3(m.y_axis.truncate(), v.y)), scale3(m.z_axis.truncate(), v.z)), scale3(m.w_axis.truncate(), w));
+        let [a, b, c, d] = self.coeffs;
+        Cubic { coeffs: [by(a, 0.0), by(b, 0.0), by(c, 0.0), by(d, 1.0)], ..*self }
+    }
+
+    /// [`Cubic::nearest`]'s search with no box to cross (as
+    /// `railmod_nearest`, `0x35C160`, searches a moved rail's segments).
+    pub fn nearest_in(&self, p: Vec3) -> (Vec3, f32, f32) {
         // In the game's arithmetic: the distances by the VU0 (`vsub`, its
         // dot, `vsqrt`), the chord's share by `div.s`, the steps by
         // `mul.s`/`add.s`/`sub.s`.
@@ -149,7 +165,7 @@ impl Cubic {
                 (b, d, fd, c, fc, t) = (d, c, fc, x, dist, x);
             }
         }
-        Some((point, dist, t))
+        (point, dist, t)
     }
 }
 
@@ -210,8 +226,9 @@ pub struct Rails {
     /// The rails' cubics by their boxes, likewise.
     cubic_grid: Arc<Bins>,
     /// Rails a script moves (a RailModifier): left out of the grid, with
-    /// their points where the spline put them.
-    moving: HashMap<usize, Vec<Vec3>>,
+    /// their points where the spline put them, the motion carrying them
+    /// to where they are, and the box their entry is filed by.
+    moving: HashMap<usize, Moving>,
     /// Each RailModifier's rail's instance and the model object it names
     /// (its parameter 2, −1 none): the hit's `+0x50` and `+0x5C`
     /// (`railmod_nearest`, `0x35C160`); static rails have none.
@@ -226,6 +243,19 @@ pub struct Rails {
     absent: u64,
 }
 
+/// A RailModifier's rail (`railmod_new`, `0x35B1D0`): its points as the
+/// spline put them, its motion matrix now (`railmod_motion_matrix`
+/// `0x35C068`: the rest matrix's inverse, then the model object's matrix
+/// now) and its entry's box (`+0x10`/`+0x20`, kind 2 in the octree: the
+/// instance's box ± 100 cm at the start, then the object's moving bounds ±
+/// 100 cm each tick it has them, `railmod_bounds` `0x35BB08`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Moving {
+    built: Vec<Vec3>,
+    motion: Mat4,
+    item: (Vec3, Vec3),
+}
+
 /// What a race changes of the rails ([`Rails::saved_into`]): the ones a
 /// script moves or attached (shared until one moves again), how many there
 /// are, and which are off or owned.
@@ -234,7 +264,7 @@ pub struct RailsSaved {
     len: usize,
     moved: Vec<(usize, Arc<Rail>)>,
     #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
-    moving: HashMap<usize, Vec<Vec3>>,
+    moving: HashMap<usize, Moving>,
     #[serde(serialize_with = "ssx3_formats::wire::sorted_map")]
     owners: HashMap<usize, (ObjectId, i32)>,
     #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
@@ -336,16 +366,30 @@ impl Rails {
                 self.rails.len() - 1
             }
         };
-        self.moving.entry(k).or_insert_with(|| self.rails[k].points.clone());
+        let points = &self.rails[k].points;
+        let (lo, hi) = points.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        self.moving.entry(k).or_insert_with(|| Moving { built: points.clone(), motion: Mat4::IDENTITY, item: (lo, hi) });
         k
     }
 
     /// Moves an attached rail (a tick's move): `to_now` from where its
-    /// spline put it.
-    pub fn move_rail(&mut self, k: usize, to_now: Mat4) {
-        if let Some(built) = self.moving.get(&k) {
-            Arc::make_mut(&mut self.rails[k]).points = built.iter().map(|p| to_now.transform_point3(*p)).collect();
+    /// spline put it, and its entry's box in the octree `item`
+    /// (`railmod_update` `0x35BFA8`).
+    pub fn move_rail(&mut self, k: usize, to_now: Mat4, item: (Vec3, Vec3)) {
+        if let Some(m) = self.moving.get_mut(&k) {
+            (m.motion, m.item) = (to_now, item);
+            Arc::make_mut(&mut self.rails[k]).points = m.built.iter().map(|p| to_now.transform_point3(*p)).collect();
         }
+    }
+
+    /// The splines of the rails a script moves whose entries (kind 2) a
+    /// near set's walk of the box `lo`–`hi` takes: filed by their box's
+    /// cell ([`ssx3_fx::octree::key`]), taken where the cell test of it
+    /// isn't outside (`octree_move` `0x328CA8` files them as the segments
+    /// are filed, and the walk tests only cells).
+    pub fn railmods_near(&self, lo: Vec3, hi: Vec3) -> impl Iterator<Item = (u8, u32)> + '_ {
+        use ssx3_fx::octree::{Cell, cell_test, key};
+        self.moving.iter().filter(move |(k, m)| !self.gone(**k) && cell_test(key(m.item.0, m.item.1), lo, hi) != Cell::Outside).filter_map(|(k, _)| self.rails[*k].spline)
     }
 
     /// Names an attached rail's instance and model object (the hit's
@@ -403,8 +447,11 @@ impl Rails {
     /// asks no more of the distance): with a near set, a spline's rail
     /// only along the segments on its third list ([`NearSet::has_spline`]),
     /// each searched on its cubic ([`Cubic::nearest`]), the first or a
-    /// nearer one kept. A rail a script moves, or one without a spline,
-    /// wherever it is, on its points within `radius`.
+    /// nearer one kept. A rail a script moves (a RailModifier's entry,
+    /// `railmod_nearest` `0x35C160`) where the near set holds its entry,
+    /// each segment's cubic carried by its motion ([`Cubic::moved`]) and
+    /// searched whatever its distance; a rail without a spline on its
+    /// points within `radius`.
     pub fn nearest(&self, p: Vec3, radius: f32, near: Option<&NearSet>) -> Option<RailHit> {
         let mut best: Option<RailHit> = None;
         self.visit(p, radius, near, |h| {
@@ -472,9 +519,31 @@ impl Rails {
                 }
             }
         }
-        for &r in self.moving.keys().filter(|r| !self.off.contains(r) && !self.gone(**r)) {
-            for i in 0..self.rails[r].points.len().saturating_sub(1) {
-                self.segment_hit(r, i, p, radius, &mut keep);
+        // A RailModifier's entry (kind 2, `railmod_nearest` `0x35C160`):
+        // met where the near set holds it (without one, where its box
+        // crosses the query's), each of its spline's segments searched on
+        // its cubic carried by the motion, its own box untested.
+        let mut moving: Vec<usize> = self.moving.keys().copied().filter(|r| !self.off.contains(r) && !self.gone(*r)).collect();
+        moving.sort_unstable();
+        for r in moving {
+            let (m, rail) = (&self.moving[&r], &self.rails[r]);
+            let held = match (near, rail.spline) {
+                (Some(near), Some(spline)) => near.has_railmod(spline),
+                _ => !(m.item.0.cmpgt(bhi).any() || blo.cmpgt(m.item.1).any()),
+            };
+            if !held {
+                continue;
+            }
+            if rail.cubics.is_empty() {
+                for i in 0..rail.points.len().saturating_sub(1) {
+                    self.segment_hit(r, i, p, radius, &mut keep);
+                }
+                continue;
+            }
+            for c in &rail.cubics {
+                let c = c.moved(m.motion);
+                let (point, d, t) = c.nearest_in(p);
+                keep(RailHit { rail: r, s: c.start + c.length * t, point, dist: d, tangent: c.tangent(t) });
             }
         }
     }
@@ -592,7 +661,7 @@ mod tests {
         world.rails = Rails::new(vec![Rail::new("still".into(), 0, vec![Vec3::ZERO, Vec3::X * 500.0])]);
         let rails = &mut world.rails;
         let k = rails.attach((8, 3), "moving", vec![Vec3::new(0.0, 100.0, 0.0), Vec3::new(500.0, 100.0, 0.0)], SplineFlags { flags: RAIL, surface: 0 });
-        rails.move_rail(k, Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)));
+        rails.move_rail(k, Mat4::from_translation(Vec3::new(0.0, 0.0, 10.0)), (Vec3::new(0.0, 0.0, -90.0), Vec3::new(500.0, 200.0, 110.0)));
         let hit = rails.nearest(Vec3::new(250.0, 100.0, 15.0), 50.0, None).unwrap();
         assert_eq!(hit.rail, k);
         let id = (8, 40);
@@ -608,6 +677,26 @@ mod tests {
         assert_eq!(world.rail_motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::X * 10.0);
         world.set_motion(id, None);
         assert_eq!(world.rail_motion(k, Vec3::new(250.0, 100.0, 10.0)), Vec3::ZERO);
+    }
+
+    /// A RailModifier's rail is searched on its cubics carried by the
+    /// motion (`railmod_nearest`), wherever the point is, where its entry's
+    /// box is met; not elsewhere.
+    #[test]
+    fn a_moved_rail_is_searched_on_its_moved_cubics() {
+        let mut r = Rail::new("moving".into(), 8, vec![Vec3::new(0.0, 100.0, 0.0), Vec3::new(500.0, 100.0, 0.0)]);
+        r.spline = Some((8, 3));
+        r.cubics = vec![Cubic { coeffs: [Vec3::ZERO, Vec3::ZERO, Vec3::X * 500.0, Vec3::Y * 100.0], lo: Vec3::new(0.0, 100.0, 0.0), hi: Vec3::new(500.0, 100.0, 0.0), start: 0.0, length: 500.0 }];
+        let mut rails = Rails::new(vec![r]);
+        let k = rails.attach((8, 3), "moving", Vec::new(), SplineFlags { flags: RAIL, surface: 0 });
+        assert_eq!(k, 0);
+        let up = Mat4::from_translation(Vec3::Z * 10.0);
+        rails.move_rail(k, up, (Vec3::new(-100.0, 0.0, -90.0), Vec3::new(600.0, 200.0, 110.0)));
+        let hit = rails.nearest(Vec3::new(250.0, 100.0, 50.0), 1.0, None).unwrap();
+        assert!(hit.point.distance(Vec3::new(250.0, 100.0, 10.0)) < 0.5 && (hit.dist - 40.0).abs() < 0.5, "{hit:?}");
+        assert!(hit.tangent.distance(Vec3::X) < 1e-6);
+        rails.move_rail(k, up, (Vec3::splat(5000.0), Vec3::splat(6000.0)));
+        assert!(rails.nearest(Vec3::new(250.0, 100.0, 50.0), 1.0, None).is_none());
     }
 
     /// A segment's nearest point by its golden-section search: on a

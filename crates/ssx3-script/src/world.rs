@@ -2281,6 +2281,18 @@ impl Runtime {
         Some(boxes)
     }
 
+    /// A RailModifier's entry box on instance `id` (`railmod_new`
+    /// `0x35B1D0`, `railmod_bounds` `0x35BB08`): its object's moving bounds
+    /// when it has them ([`Runtime::moving_bounds`]), else the instance's box
+    /// as placed (`+0x60`–`+0x74`), each way 100 cm wider.
+    pub fn railmod_box(&self, id: u32) -> Option<(Vec3, Vec3)> {
+        let (lo, hi) = match self.moving_bounds(id) {
+            Some(b) => *b.first()?,
+            None => self.instances[*self.index.get(&id)?].bounds,
+        };
+        Some((lo - Vec3::splat(100.0), hi + Vec3::splat(100.0)))
+    }
+
     /// The objects of an instance's copies k ≥ 1 on its
     /// MultiSplineModifier, each set at its copy's matrix, its objects as
     /// placed: the copies are pool instances, each colliding at its own

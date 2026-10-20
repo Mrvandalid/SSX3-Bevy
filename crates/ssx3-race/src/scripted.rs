@@ -808,7 +808,11 @@ impl Scripts {
                                 rails.attach((*l, rid), &format!("spline {l}:{rid}"), points, f)
                             }
                         };
-                        rails.move_rail(k, to_now);
+                        let item = rt.railmod_box(*id).unwrap_or_else(|| {
+                            let p = &rails.rails[k].points;
+                            p.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), q| (lo.min(*q), hi.max(*q)))
+                        });
+                        rails.move_rail(k, to_now, item);
                         if mask == ssx3_rider::rail::RAIL {
                             rails.set_owner(k, (*l, *id), named);
                             in_motion.insert((*l, *id));
