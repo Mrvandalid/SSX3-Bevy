@@ -5,7 +5,7 @@
 //! ssx3-game [--iso <SSX 3.iso>] [--world <bam.ssb>] [--tracks 6,8]
 //!           [--follow <track>] [--at x,y,z] [--look x,y,z] [--screenshot out.png] [--frames 60]
 //!           [--plain] [--no-models] [--rider arielle] [--clip 0] [--bones] [--off env,fog] [--far 300]
-//!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad] [--background-input]
+//!           [--ride <location>] [--event <code>] [--auto] [--ride-log out.csv] [--no-pad] [--background-input] [--background]
 //!           [--anim <rider>] [--ride <location> --trace <trace.csv> [--trace-at <tick>] [--trace-free] [--size K=SIZE]]
 //!           [--mod <name,…>] [--mod list] [--save <card file> [--watch <replay 0-3>] | --no-save] [--frontend [--ride <location>]]
 //!           [--rules super-ai,unlimited-boost,head-start=5,…] [--players 2 [--rider2 mac]]
@@ -42,6 +42,8 @@
 //! `--no-pad` ignores gamepads. The keyboard, mouse and pads are ignored
 //! while the window isn't focused (two games on one machine each take only
 //! their own window's input); `--background-input` reads them anyway.
+//! `--background` (or `SSX3_BACKGROUND=1`, and every `--screenshot` run)
+//! opens the window without taking the focus.
 //! Scripted inputs (`SSX3_UI_KEYS`, `SSX3_ONLINE_KEYS`, `--auto`) aren't
 //! affected. `--anim <rider>` opens the animation viewer
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
@@ -158,6 +160,8 @@ pub struct Args {
     pub ride_log: Option<String>,
     /// Ignore gamepads when riding.
     pub no_pad: bool,
+    /// Open the window without taking the focus (`--background`).
+    pub background: bool,
     /// Read the keyboard, mouse and pads while the window isn't focused
     /// (otherwise hidden then, `ui::overlay::gate`).
     pub background_input: bool,
@@ -233,7 +237,7 @@ pub fn rider_file_name(name: &str) -> String {
 }
 
 fn parse_args() -> Result<(Args, settings::Settings), String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true, setup: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, background: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true, setup: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -288,6 +292,10 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             }
             "--background-input" => {
                 args.background_input = true;
+                continue;
+            }
+            "--background" => {
+                args.background = true;
                 continue;
             }
             "--trace-free" => {
@@ -498,7 +506,14 @@ fn main() -> AppExit {
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
-                    primary_window: Some(settings.effective().window(title)),
+                    primary_window: Some(Window {
+                        // A `--screenshot` run, `--background` or
+                        // `SSX3_BACKGROUND=1` opens without taking the
+                        // focus (tools' and agents' runs don't steal it);
+                        // scripted inputs play unfocused.
+                        focused: !(screenshot || args.background || std::env::var_os("SSX3_BACKGROUND").is_some_and(|v| v != "0")),
+                        ..settings.effective().window(title)
+                    }),
                     ..default()
                 })
                 // Patch UVs run past 0..1: the terrain textures tile.
