@@ -188,7 +188,7 @@ pub fn update_frame(
     let ((shown_at, shown), height) = if on_display { (screen.display.rect(size), screen.display.height) } else { ((UVec2::ZERO, size), 1.0) };
     let scale = settings.map(|s| s.effective().render_scale).unwrap_or_default();
     let undrawn = on_display && stream.is_some_and(|s| s.undrawn);
-    let shift = if on_display { position.shift(&screen.display) } else { Vec2::ZERO };
+    let shift = if on_display { position.shift(&screen.display, ssx3_formats::release::current().frame_height()) } else { Vec2::ZERO };
     let mut next = match (&*hold, undrawn) {
         // Held: the kept frame shown, the cameras on the spare.
         (Hold::Kept(kept, spare), true) => {

@@ -169,10 +169,14 @@ impl Screen {
 /// The graphics manager's screen position (`+0x64`, `0x393B08`: its first
 /// two words, x and y, as floats), which the frame swap (`gfx_frame_swap`,
 /// `0x382630`) puts in the GS's DISPLAY1: DX = 8x + 666 of the display's
-/// 2560 clocks, DY = 75 − 2y of its 512 lines (the PAL branch; the 480p
-/// one, `+0x5A4C`, isn't the port's). So the TV shows the picture moved by
-/// x/320 of its width to the right and y/256 of its height up, the edges
-/// it leaves black and what passes them cut off.
+/// 2560 clocks, DY = 75 − 2y of its 512 lines; NTSC-U's (`0x382AF0` there)
+/// DX = 8x + 641, DY = 50 − 2y of its 448 (the 480p branch, `+0x5A4C`,
+/// which only NTSC-U's progressive-scan prompt turns on, isn't the port's:
+/// a display mode). So the TV shows the picture moved by x/320 of its
+/// width to the right and 2y lines of the frame's up (y/256 of PAL's
+/// height, y/224 of NTSC's), the edges it leaves black and what passes
+/// them cut off. (The constant offsets place the picture on the set; the
+/// port centres it.)
 ///
 /// Set from the options block's bytes 6 and 5 by `game_screen_apply`
 /// (`0x228C50`: the boot, the settings' load, the game options' refill:
@@ -187,10 +191,11 @@ pub struct Position {
 
 impl Position {
     /// The picture's shift on a display, as shares of its width (right)
-    /// and height (up): the frame's 512 lines over the part the display
-    /// shows (mode 1's band zoomed as the set zooms the signal).
-    pub fn shift(&self, display: &Display) -> Vec2 {
-        Vec2::new(f32::from(self.x) * 8.0 / 2560.0, f32::from(self.y) * 2.0 / 512.0 / display.height)
+    /// and height (up): the frame's `lines` (the release's, 512 or 448)
+    /// over the part the display shows (mode 1's band zoomed as the set
+    /// zooms the signal).
+    pub fn shift(&self, display: &Display, lines: u32) -> Vec2 {
+        Vec2::new(f32::from(self.x) * 8.0 / 2560.0, f32::from(self.y) * 2.0 / lines as f32 / display.height)
     }
 }
 

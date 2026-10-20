@@ -27,8 +27,8 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 | Cinematics | 1 | 1 | 3 | 0 |
 | HUD | 3 | 0 | 1 | 0 |
 | Multiplayer split screen | 0 | 1 | 2 | 1 |
-| Releases | 5 | 0 | 0 | 0 |
-| **Total** | **26** | **25** | **41** | **4** |
+| Releases | 0 | 0 | 1 | 0 |
+| **Total** | **21** | **25** | **42** | **4** |
 
 The four [big]: game-format replay snapshots (*Replays*), Multiplayer's circuit and the game's own online (*The front end*), a second player's profile (*Multiplayer*).
 
@@ -92,16 +92,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | A placed rider against `rider_place` field by field | The HUD | S |
 | `race_reset`'s crowds and particles (`crowd_restart`, `crowd3d_clear`, `multiparticles_clear`) | The HUD | S |
 
-**Releases**
-
-| Item | Row | Size |
-|---|---|---|
-| NTSC-U's `gfx_frame_swap` display (DISPLAY1, 480p) | Releases | M |
-| NTSC-U's progressive-scan prompt (`cFEStateProgressiveVerifyPS2`) | Releases | S |
-| NTSC-U's one-pass fog copy | Releases | S |
-| NTSC-U's movie without the vertical scale | Releases | S |
-| PAL 2.00's cheat keyboard `+0x44` = −1 | Releases | S |
-
 ## The player meets these
 
 | Area | The port | The game | What removes it |
@@ -143,7 +133,7 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | The cinematics (NIS) | The actors, the roles, the intros, the cameras (roll and jitter), the director's wipes, the cue lists' music, speech and sounds, the transport's flights and arrivals play as the game's ([nis.md](code/nis.md)). **[code]** a clip key's bytes (`+0x00` the roots' turn, `+0x01` the root follow, `+0x02` the shift; 0 in the race intros, set on 169 of the disc's 736 actor clip keys: survey 2026-10-20) aren't applied; **[accepted]** the director's music beat isn't ported: no director on the disc asks for it (its byte 0 is 0 in all 227, survey 2026-10-20; [nis.md](code/nis.md)), and it would tie the cuts to the heard music; **[accepted]** a script's own BIG is read at the race's load and in at the engine's next poll (the reader takes no time); **[accepted]** its sound bank is the library's bank 0x13 + its index, where the game's takes the first free of its ten records (`scriptsound_bank_add` `0x2832A8`): which number holds a bank is no behaviour (the port reads every script's BIG at the load, each bank under a number of its own, clear of the world's and below 256 for the disc's 167 scripts); **[pcsx2]** the intro as a whole and the roll's direction are not compared with the game | The riders' tick through the intro; `0x16A580`; `cues_tick` `0x280368` | Those from [nis.md](code/nis.md); a PCSX2 comparison of an intro |
 | The load screens | The loading modes between the front end and a race run as the game's (`ssx3_hud::loading`, `ui/loadscreen.rs`), the race's load in `gamemodule_load`'s stages and rates, the modes' fades and the overlay music's sound. The effects' art loads where step 3's `FXLoader` does and the sounds, music and speech where step 6's audio load does (`crate::world::RaceLoadEffects`, `RaceLoadAudio`); **[accepted]** the front end's resources are kept from its first load where the game's load reads them from the disc again behind FELoad (the way back shows the hint for a few ticks only) | `femodule_load` | The front end's load as the game's |
 | Multiplayer (split screen) | Handler 8's and 9's races, both players' pads (the PC's devices in the two ports, `ride::device_port`), cameras, views (each its sky, streaming, listeners and reset fade), HUDs, sounds, music (`sound_focus_rider(−1)`), effects and draws per view are the game's ([multiplayer.md](code/multiplayer.md)). **[big]** player 2 rides with a new career's stats and outfit (the port holds one profile, bank 0: the outfit codes' items, which the game owns in banks 0–2, come to bank 1, player 2's, and bank 2, the network packet's, with it; `backend-2.md`), and so its run statistics aren't kept past the race's results (`Career::run_stats` is player 1's; the game's bests go to each player's profile); **[accepted]** the second view is drawn into an image the HUD's camera shows on the right half (the same picture: Bevy's cameras share the window's frame textures); **[accepted]** view 1's snow boxes outside the split take its last weather (the game's read a stack block nothing filled); **[pcsx2]** the two views' sprite order (*Sprites at the screen's edges*) | Each player its own profile: player 2's career, outfit and bests in its own | Port the profiles' second slot |
-| Releases (NTSC-U, PAL 2.00) | **[code]** NTSC-U's display set-up isn't ported: the screen position shifts the picture by PAL's formula (512 lines); **[code]** there is no progressive-scan prompt at start-up (`cFEStateProgressiveVerifyPS2`); **[code]** the fog keeps PAL's treatment where NTSC-U's `fog_draw_view` copies in one pass; **[code]** the movies keep PAL's vertical scale where NTSC-U's `movie_player_begin` has none; **[code]** PAL 2.00's cheat-code keyboard's `+0x44` = −1 isn't modelled ([releases.md](releases.md)) | `gfx_frame_swap`'s NTSC DISPLAY1 and 480p (`0x382AF0` there), the start-up screens (`0x245228`–`0x246268`) | Read those, checked in PCSX2 ([pcsx2-checklist.md](pcsx2-checklist.md) §5) |
+| Releases (NTSC-U) | **[accepted]** NTSC-U's progressive-scan prompt isn't shown (`cFEStateProgressiveVerifyPS2`, pushed by `startscreen_load` `0x232B28` there when `InitLoadScreen` `0x232348` saw Triangle and Cross held on port 0 through the start-up load), nor the 480p display a yes turns on (`gfx_frame_swap`'s `+0x5A4C` branch): a display mode, which the port's display settings stand for (AGENTS.md) ([releases.md](releases.md)) | The prompt, its two answers' messages, then 480p | — |
 
 ## Tools only
 

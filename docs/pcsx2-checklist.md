@@ -61,8 +61,8 @@ Sessions with the PAL 2.00 and NTSC-U discs (PCSX2's cheat and patch files go by
 | What | Settles |
 |---|---|
 | NTSC-U: the passes' counter `0x50A4A8` against the ticks `0x4509CC` (mapped) over 30 s of a race | *Releases*: the main loop draws once a tick at 60 Hz (the port's `Pacing::frames_hz` 60) |
-| NTSC-U: the screen position popup moved to its corners, pictures of the TV output against the port's | *Releases*: `gfx_frame_swap`'s NTSC DISPLAY1 (the port keeps PAL's shift formula) |
-| NTSC-U: boot holding Triangle + Cross, and not | *Releases*: when the progressive-scan prompt shows (`cFEStateProgressiveVerifyPS2`, not ported) |
-| NTSC-U: a foggy stretch (Peak 3), a picture against the port's | *Releases*: the fog's one-pass depth copy on the 448-line frame |
-| PAL 2.00: Multiplayer's bragging rights, back to the event select and in again | *Releases*: state id 21's menu memory and the `+0x44` the back leaves (ported, `frontend::id::BRAG_V2`: a check); with it the options' cheat-code keyboard, whose `+0x44` = −1 the port doesn't model |
+| NTSC-U: the screen position popup moved to its corners, pictures of the TV output against the port's | *Releases*: `gfx_frame_swap`'s NTSC DISPLAY1 (ported 2026-10-21: 2y lines of the 448; a check) |
+| NTSC-U: boot holding Triangle + Cross, and not | *Releases*: when the progressive-scan prompt shows (`cFEStateProgressiveVerifyPS2`, [accepted]: read, the flag's way to the start screen's `+0x18` unread) |
+| NTSC-U: a foggy stretch (Peak 3), a picture against the port's | *Releases*: the fog's one-pass depth copy on the 448-line frame (read 2026-10-21: the same buffer as PAL's two halves; a check) |
+| PAL 2.00: Multiplayer's bragging rights, back to the event select and in again | *Releases*: state id 21's menu memory and the `+0x44` the back leaves (ported, `frontend::id::BRAG_V2`: a check) |
 | Either: a trace (`ssx3-probe trace`, the columns mapped) of a Quick Play race on BAM 8 replayed by `ride-trace` | *Releases*: the simulation's code is the same (matched identical); a trace would confirm it |
