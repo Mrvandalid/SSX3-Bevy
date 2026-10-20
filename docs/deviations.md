@@ -20,7 +20,7 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 | Area | [code] | [pcsx2] | [accepted] | [big] |
 |---|---|---|---|---|
 | Anims & rider states | 9 | 2 | 1 | 0 |
-| Tricks & rails | 6 | 0 | 1 | 0 |
+| Tricks & rails | 5 | 0 | 1 | 0 |
 | Rendering & effects | 20 | 11 | 13 | 0 |
 | Sound, music & speech | 5 | 4 | 10 | 0 |
 | Race flow, back end & front end | 7 | 5 | 7 | 3 |
@@ -28,7 +28,7 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 | HUD | 4 | 0 | 1 | 0 |
 | Multiplayer split screen | 5 | 1 | 2 | 1 |
 | Releases | 5 | 0 | 0 | 0 |
-| **Total** | **64** | **24** | **38** | **4** |
+| **Total** | **63** | **24** | **38** | **4** |
 
 The four [big]: game-format replay snapshots (*Replays*), Multiplayer's circuit and the game's own online (*The front end*), a second player's profile (*Multiplayer*).
 
@@ -56,7 +56,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 |---|---|---|
 | The drawn model turned across a rail by the anims' roots, not the grind stance | Stalls and rails | M |
 | The sequence's accumulator as one field (`trick+0x14`), reset where `trick_sequence_reset` resets it | Tricks | M |
-| The combo's timer after a rail's or press's end (`0x117708`) | Tricks | S |
 | The moving rails' cubics searched as the static ones (`railmod_nearest` `0x35C160`) and filed in the octree | The rider's rail and stall searches | M |
 | The crash losses in the run statistics (`trick+0x1A0`'s writers) | The save | S |
 | The run statistics kept per profile (player 2's with *Multiplayer*'s profile) | The save | S |
@@ -155,7 +154,7 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | Stalls and rails | **[code]** The drawn model turns across a rail by the grind stance kept (`Board::rail_model_heading`), at once as the stance goes | The anims' roots hold the turn (`rail_face`, `rail_off_stance`), what plays keeping it as it fades ([rails.md](code/rails.md), [stalls.md](code/stalls.md)) | Draw the model from the anims' roots |
 | Anims | **[code]** The pre-/post-pose selection differs from the source's start-then-new-rate update order (the air's revival keeps its instance snapshot); **[code]** of the non-air driven motions the press's blends, the gate's rock, the grabs, the rail catch and spin and the wobble keep a frozen fading snapshot and their owner's time, without a start's revival (the crashes, the turn round and stop and the crouch's prewind play on by their kind, as the game's) ([audit](code/air-revival-audit.md)) | `anim_start_clip`'s revival gives the new instance the old one's sub-clip times; each sub-clip its own blender instance (`anim_track_instances`) ([anim.md](code/anim.md)) | Reconcile the selection and update phases; port the non-air owners' adoption and fading |
 | The rider's states | **[code]** The press's three and the stall's two smoothing records start at 0 as each starts, where the game's carry what the last one left (they settle within a second and nothing reads them between); none of the five steps in a reset's frozen ticks; the check decays precede the state step (nothing in a state step reads them) ([audit](code/frozen-reset-smoothing-audit.md)) | `rider_check_finished` from the riding, crouch and press states; state 9's step from the next tick; `rider_tick_checks` after the state step ([rider.md](code/rider.md)) | Split the state step from the physics for the checks and the reset |
-| Tricks | **[code]** A rail, a press and an Uber grind keep their shares of the accumulator in pieces of their own (`RailPiece`, `PressPiece`, `UberGrind`), paid through `Tricks::pay_piece` and summed where the accumulator is read (`Tricks::sequence_acc`), rather than in `trick+0x14`; **[code]** the combo's timer after a rail's or press's end is left as it was (not checked against `0x117708`) | One accumulator for the sequence; `trick_sequence_end` from `trick_takeoff_end`, the press's end and `trick_uber_grind_end` ([tricks.md](code/tricks.md)) | The accumulator as one field, reset where `trick_sequence_reset` resets it |
+| Tricks | **[code]** A rail, a press and an Uber grind keep their shares of the accumulator in pieces of their own (`RailPiece`, `PressPiece`, `UberGrind`), paid through `Tricks::pay_piece` and summed where the accumulator is read (`Tricks::sequence_acc`), rather than in `trick+0x14` | One accumulator for the sequence; `trick_sequence_end` from `trick_takeoff_end`, the press's end and `trick_uber_grind_end` ([tricks.md](code/tricks.md)) | The accumulator as one field, reset where `trick_sequence_reset` resets it |
 | Course scripts | **[code]** The draw's trees (the terrain's, the models', the lights' and light points') hold every location's objects, so their roots are every location's, where the game's are those the loaded locations have grown (a root's cell is kilometres wide, so it is never wholly in a view nor behind an occluder: no picture shown differs); **[code]** what the scripts' RailModifiers, MultiSplineModifiers and FlexRails file at run time doesn't grow the roots (the scripts' reach, the collision's splines and the camera triggers grow by the loaded locations' blocks, as the game's) | `octree_insert`'s twelve callers ([scripts.md](code/scripts.md)) | The draw's trees filed by location as the blocks arrive; the scripts' own filings grow the roots |
 | The save | The career is the game's save on a card file (`ssx3_save::Card`, `memcard.ssx3card` by default, [settings.md](settings.md)), written only from the game's save screens. **[code]** Of the Score interface's run statistics the points lost to crashes (`+0xA4`) aren't kept; **[code]** only player 1's are kept (`Career::run_stats`; the port has one profile, *Multiplayer*); **[accepted]** the card file is the port's own layout (the save's files and checksums inside are the game's; a PC has no PS2 card to write) | The Score interface's statistics in full, per profile | Read and keep the crash losses (`trick+0x1A0`'s writers); a second profile with *Multiplayer* |
 | The riders' near sets | **[code]** The near set holds its patches by index and its instances by id, where the game's hold the octree walk's order (which decides only which patch's triangle a cache names after a query meets two patches, and which hits a query holding 64 keeps); an instance moved by a modifier is gathered by its moving bounds, not the cell its entry was last moved to; it is never gathered again for being stale (`CollisionWorld::removals` counts only a location let go) | The walk's order from the loader's inserts (newest first in a node) | Port the octree's patch and instance lists with the streaming's loads and unloads |

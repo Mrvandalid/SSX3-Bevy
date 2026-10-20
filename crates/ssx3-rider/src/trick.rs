@@ -1273,7 +1273,9 @@ impl Tricks {
                 off.1 = piece.anim;
             }
             let named = Descriptor::rail(piece.kind, piece.spin, piece.dist, board.goofy, piece.switched);
-            let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist, named, [piece.spin, 0.0]);
+            // `trick_takeoff_end`'s sequence has the rail kind (`+0x20`, a
+            // grind stance 1–4): the combo's timer waits.
+            let (points, _) = self.pay_piece(piece.acc(), piece.bonus, piece.dist, named, [piece.spin, 0.0], true);
             self.rail_to = true;
             landing = Some(Landing::Clean(points, named.name()));
         }
@@ -2179,9 +2181,7 @@ impl Tricks {
         // (`trick_sequence_end` returns before it with `trick_land`'s rail
         // or press).
         let onto = stall.is_none() && (board.rail.is_some() || press != 0);
-        if !onto && (self.acc > 0.0 || self.combo_timer < 0.0) {
-            self.combo_timer = self.combo_timer.max(1.5);
-        }
+        self.combo_timer_after(onto, self.acc);
         // `rider_land_tricks`: each Uber landed raises the trick level, to 10
         // at most, where its timer runs a minute.
         if self.ubers > 0 && self.level < 10 {
@@ -2237,8 +2237,10 @@ impl Tricks {
     /// the multiplier (`+0x18`) × the points scale, plus the bonus
     /// (`+0x1C`) and the milestones; with points so far, the landing's
     /// message (0x23, 2.5 s) and the pop, the run's statistics; the score,
-    /// the combo and the meter gain it. The points and the points so far.
-    fn pay_piece(&mut self, acc: f32, milestones: u32, rail: f32, name: Descriptor, rotation: [f32; 2]) -> (u32, u32) {
+    /// the combo and the meter gain it; then, unless the sequence ends on a
+    /// rail or a press (`held`), the combo's timer (below). The points and
+    /// the points so far.
+    fn pay_piece(&mut self, acc: f32, milestones: u32, rail: f32, name: Descriptor, rotation: [f32; 2], held: bool) -> (u32, u32) {
         self.posts.extend([1, 2, 4].into_iter().chain(msg::BIG_AIR..=msg::LONG_GRAB).map(Post::Clear));
         let base = self.points_so_far(acc);
         // With points so far, the name (no repeats counted).
@@ -2262,8 +2264,21 @@ impl Tricks {
         }
         self.score = self.score.wrapping_add(points as i32);
         self.combo_add(base);
+        self.combo_timer_after(held, acc);
         self.meter_add(acc, gain::TRICK);
         (points, base)
+    }
+
+    /// The end of `trick_sequence_end` (`0x11A764`): unless it returns
+    /// first (`held`: with its takeoff flag, the sequence's rail kind
+    /// `+0x20` or press `+0x28` set; without, the rail or press it was
+    /// given), with points in the accumulator or no timer running, the
+    /// combo's timer is at least 1.5 s (`trick_combo_timer_at_least`,
+    /// `0x117708`).
+    fn combo_timer_after(&mut self, held: bool, acc: f32) {
+        if !held && (acc > 0.0 || self.combo_timer < 0.0) {
+            self.combo_timer = self.combo_timer.max(1.5);
+        }
     }
 
     /// A step of an Uber grind (`state_uber_grind`, `0x136508`): started on a
@@ -2431,7 +2446,9 @@ impl Tricks {
                 piece.spin = 0.0;
             }
             let named = Descriptor::uber_grind(u.from, u.which as u8 + 1);
-            let (points, base_points) = self.pay_piece(acc, bonus, rail, named, rotation);
+            // `trick_uber_grind_end` ends the sequence with no takeoff flag,
+            // rail or press: the combo's timer is checked.
+            let (points, base_points) = self.pay_piece(acc, bonus, rail, named, rotation, false);
             // `trick_uber_grind_end` (`0x119958`): an Uber and an Uber
             // grind more (`+0x54`, `+0x74`), which its `trick_sequence_end`
             // adds to the run's (`+0x114`, `+0x11C`) when it scores.
@@ -2780,10 +2797,17 @@ impl Tricks {
 
     /// A press's piece ends (`0x119A38`; at a takeoff `trick_takeoff_end`,
     /// after which the jump's name starts "Nose/Tail Press To").
+    /// The combo's timer: `trick_takeoff_end` has the press (`+0x28`) in
+    /// its sequence, as has `0x119A38` in the air (its takeoff flag the air
+    /// time `+0x30` ≥ 0, after `trick_press_pivot` set `+0x28`); on the
+    /// snow or a rail (the air time −1 since the landing's reset) it passes
+    /// only the rail kind (`+0x20`): on a rail the timer waits, on the snow
+    /// it's checked.
     fn press_end(&mut self, board: &Board, takeoff: bool) -> Option<Landing> {
         let piece = self.press_piece.take()?;
         let named = Descriptor::press(piece.kind, piece.spin, piece.time, piece.on_rail);
-        let (points, _) = self.pay_piece(piece.acc(), piece.bonus, self.rail.map_or(-1.0, |p| p.dist), named, [piece.spin, 0.0]);
+        let held = takeoff || self.rail.is_some() || self.press.is_some_and(|p| p.phase == press::Phase::Air);
+        let (points, _) = self.pay_piece(piece.acc(), piece.bonus, self.rail.map_or(-1.0, |p| p.dist), named, [piece.spin, 0.0], held);
         if takeoff {
             self.press_to = piece.kind;
         }
@@ -3371,6 +3395,22 @@ mod tests {
         board.finish = None;
         tricks.state_input(&mut board, &Input::default(), &TrickInput::default(), 1.0 / 60.0);
         assert!(tricks.press.is_none());
+    }
+
+    #[test]
+    fn a_press_ended_on_the_snow_starts_the_combo_timer_and_a_takeoff_does_not() {
+        use super::*;
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut board = Board::spawn(&world, glam::Vec3::ZERO, glam::Vec3::X);
+        board.grounded = true;
+        // `0x119A38` on the snow: the sequence's points start the timer.
+        let mut tricks = Tricks { press_piece: Some(PressPiece { kind: 1, time: 4.0, ..PressPiece::default() }), ..Tricks::default() };
+        assert!(tricks.press_end(&board, false).is_some());
+        assert_eq!(tricks.combo_timer, 1.5);
+        // `trick_takeoff_end` with the press in the sequence: it waits.
+        let mut tricks = Tricks { press_piece: Some(PressPiece { kind: 1, time: 4.0, ..PressPiece::default() }), ..Tricks::default() };
+        assert!(tricks.press_end(&board, true).is_some());
+        assert_eq!(tricks.combo_timer, -1.0);
     }
 
     #[test]
