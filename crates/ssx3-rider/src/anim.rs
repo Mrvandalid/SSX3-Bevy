@@ -2050,6 +2050,19 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                         let (ride, blend) = clips::RIDE;
                         c.swap(Playing { clip: ride.centre(), looping: true, blend: Some(ride), ..Default::default() }, blend);
                     }
+                    // A landing or a flourish played out in the anim update
+                    // (end behaviour 4, `anim_crossfade` `0x3128F8`): riding
+                    // (anim 5) starts over its blend, and the state's pick
+                    // then keeps it or starts another over it, leaving it
+                    // to fade from no weight (and come back with its times
+                    // if riding is picked while it does, `anim_start_clip`'s
+                    // revival).
+                    let own = !c.empty && c.current.blend.is_none() && c.current.driven.is_none() && !c.current.looping;
+                    let landed = own && state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t >= landing_length(clip));
+                    let flourished = own && state.flourish.is_none() && matches!(c.current.clip, 70 | 71);
+                    if landed || flourished {
+                        c.start(clips::RIDE.0, clips::RIDE.1);
+                    }
                     let (motion, fade) = pick_motion(state, &c.current);
                     // A landing under its anim id (0x3D and 0x3E share clip 151).
                     let landing = matches!(motion, Motion::Clip { clip, looping: false } if state.landing.is_some_and(|(c, _)| c == clip));
