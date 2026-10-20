@@ -107,6 +107,10 @@ pub enum Event {
     /// State 1's phase 3 for a solo placement, the hidden riders settled:
     /// the AI riders and the actors deleted (`0x12B030`, `0x12B000`).
     RidersDelete,
+    /// `riders_setup_step` (`0x1296F8`): a tick of the set-up of the first
+    /// computer rider not set up ([`Status::setting_up`]), from state 1's
+    /// phase 2, the side sequence's phase 3 and the retry's phase 1.
+    RidersSetupStep,
     /// State 1's phase 1 outside a solo placement: in World Circuit with
     /// no AI riders, the actors wanted made (`0x128998`: `+0x94` 0 for a
     /// race, else 2, then `riders_create_actors` `0x129FF8` the missing
@@ -255,6 +259,10 @@ pub struct Status {
     /// (`riders_ai_hide_settled` `0x12ABD0`, `riders_actors_hide_settled`
     /// `0x12ACF8`, each rider's `rider_hide_settled` `0x11C0E0`).
     pub hiding: bool,
+    /// Computer riders made anew not yet set up (`riders_ready`
+    /// `0x12A180` false): the states waiting on it step them
+    /// ([`Event::RidersSetupStep`]).
+    pub setting_up: bool,
 }
 
 /// The script engine's cinematics as the race's states call on them
@@ -786,8 +794,8 @@ impl Flow {
         } else {
             // World Circuit's: the side state stepped by the load until
             // it is done (`gamemodule_side_state_done`), the 180 ticks
-            // a back-country intro waits among them (the port's load
-            // takes no ticks: `docs/deviations.md`).
+            // a back-country intro waits among them: a thread yield
+            // between steps (`0x3E4F80(0)`), no frame.
             self.side_begin(nis, false);
             for _ in 0..240 {
                 if self.side_done() {
@@ -923,7 +931,8 @@ impl Flow {
     /// 0x11, flags 3) on channel 1; 1 once neither channel loads; 2 the
     /// riders placed (World Circuit's free ride and an event without AI
     /// riders on at once; the AI's placement is the race's, which the port
-    /// sets up at its load); 3 the riders ready; 4 the intro's 180 ticks;
+    /// sets up at its load); 3 the riders set up (a step of theirs a tick
+    /// till then); 4 the intro's 180 ticks;
     /// 5 done.
     fn side_tick(&mut self, race: &Status, nis: &mut dyn Cinematics) {
         let Some(mut side) = self.side else { return };
@@ -969,6 +978,7 @@ impl Flow {
                 }
                 side.phase = 3;
             }
+            3 if race.setting_up => self.events.push(Event::RidersSetupStep),
             3 => side.phase = 4,
             4 if !side.intro || side.ticks >= 180 => side.phase = 5,
             _ => {}
@@ -1325,8 +1335,8 @@ impl Flow {
             }
             // `gamestate_setup_tick` (`0x234288`, its phase at `+0x1C`): 0
             // waits on the cinematic's start transition (`0x278FC0`), 1 the
-            // riders placed, 2 the placement done (the riders placed at
-            // once: a tick each), 3 channel 1 idle, then channel 0 started
+            // riders placed, 2 the placement done (a step of the computer
+            // riders' set-up a tick till they are), 3 channel 1 idle, then channel 0 started
             // if it is only loaded, and on once it is idle or showing the
             // gate (situation 5). Before phase 3 a cinematic at its end
             // waits (paused), after it goes on.
@@ -1357,6 +1367,7 @@ impl Flow {
                         }
                         self.phase = 2;
                     }
+                    2 if race.setting_up => self.events.push(Event::RidersSetupStep),
                     2 => self.phase = 3,
                     _ => {
                         if nis.status(1) != 0 {
@@ -1422,7 +1433,7 @@ impl Flow {
             // `gamestate_retry_tick` (`0x235BA0`), counting its ticks: phase
             // 0 once the AI riders have settled hidden (`0x12ABD0`) deletes them and makes them anew
             // ([`Event::AiAnew`]), phase 1 once they are set up
-            // (`riders_ready`; the port's are at once): the AI
+            // (`riders_ready`, else a step of theirs): the AI
             // on and the stream asked for the player's start
             // ([`Event::StreamStart`]); phase 2, for a race, waits until
             // that view is in to 20,000, 120 ticks have passed, channel 0
@@ -1438,6 +1449,7 @@ impl Flow {
                         self.phase = 1;
                     }
                     0 => {}
+                    1 if race.setting_up => self.events.push(Event::RidersSetupStep),
                     1 => {
                         self.events.push(Event::StreamStart);
                         self.phase = 2;
@@ -2103,6 +2115,28 @@ mod tests {
         let mut nis = Flights::default();
         f.set_state(13, 0, true, &Status::default(), &mut nis);
         assert_eq!((f.phase, nis.queued), (3, None));
+    }
+
+    /// The retry's phase 1 steps the computer riders' set-up a tick at a
+    /// time (`riders_setup_step`) and moves on the tick it finds them set
+    /// up.
+    #[test]
+    fn the_retry_waits_for_the_riders_set_up() {
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, kind: 0, event_type: 0, event_id: 0, ..info() };
+        let mut nis = Flights::default();
+        f.set_state(13, 0, true, &Status::default(), &mut nis);
+        f.step(&Status::default(), &mut nis);
+        assert!(f.events.contains(&Event::AiAnew));
+        let setting = Status { setting_up: true, ..Status::default() };
+        for _ in 0..5 {
+            f.events.clear();
+            f.step(&setting, &mut nis);
+            assert_eq!(f.events, [Event::RidersSetupStep]);
+        }
+        f.events.clear();
+        f.step(&Status::default(), &mut nis);
+        assert!(f.events.contains(&Event::StreamStart));
     }
 
     #[test]

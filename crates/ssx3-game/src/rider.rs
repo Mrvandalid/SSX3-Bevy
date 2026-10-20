@@ -1819,19 +1819,18 @@ impl Outfit {
 /// which `bolt_game_setup` (`0x14D068`) puts on in every record.
 const PDA_ITEM: i16 = 4;
 
-fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit, String), String> {
-    let data = ssx3_formats::data::read(char_dir.join("BOLTPS2.DAT")).map_err(|e| format!("BOLTPS2.DAT: {e}"))?;
-    let b = bolt::parse(&data).map_err(|e| e.to_string())?;
-    let drawn = rider.split_once('@').map_or(rider, |(o, _)| o);
+/// What `drawn` wears (`rider_outfit_items` `0x11BBE8`) and its items'
+/// texture names (`bolt_texture_name`, or an override's as written).
+fn worn_items<'a>(b: &'a bolt::Bolt, drawn: &str, worn: Option<&[i16]>) -> Result<(Vec<&'a bolt::Item>, Vec<String>), String> {
     let character = b.character(drawn).ok_or(format!("unknown rider {drawn}"))?;
-    let (items, textures): (Vec<&bolt::Item>, Vec<String>) = if character >= 10 {
+    Ok(if character >= 10 {
         let items: Vec<&bolt::Item> = b.items_of(character).collect();
         let textures = items.iter().filter(|i| !i.texture_path.is_empty()).map(|i| i.texture_path.clone()).collect();
         (items, textures)
     } else {
         let mut worn: Vec<i16> = match worn {
             Some(w) => w.to_vec(),
-            None => ssx3_save::race_worn(&b.hands, character, &ssx3_save::new_career_outfit(&b, character)),
+            None => ssx3_save::race_worn(&b.hands, character, &ssx3_save::new_career_outfit(b, character)),
         };
         // `bolt_game_setup` (`0x14D068`, as the race's module loads): the
         // item with id 4, the PDA, worn by every character of the three
@@ -1842,7 +1841,40 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
         let items: Vec<&bolt::Item> = b.items_of(character).filter(|i| worn.contains(&i.id)).collect();
         let textures = items.iter().filter_map(|i| b.texture_name(i, |id| worn.contains(&id))).collect();
         (items, textures)
-    };
+    })
+}
+
+/// The ticks `rider_setup` (`0x11C298`) takes for a computer rider
+/// (`riders_setup_step` `0x1296F8` steps it once a tick): state 0–2 in the
+/// first, which starts the first ten of its load list's reads (the worn
+/// items' part files, then their texture files, each once:
+/// `rider_outfit_textures`, `rider_outfit_files`), one more for each
+/// further ten (a tick's poll finds the last batch in and starts the next:
+/// the console's reads done by the next tick, as the port's are), one that
+/// finds the last in (state 3), one for states 3, 5 and 4, one for state 6
+/// and `rider_restart`. A computer rider wears a new career's outfit
+/// (`worn` none).
+pub fn setup_ticks(extracted: &Path, rider: &str) -> u32 {
+    let char_dir = extracted.join("DATA/CHAR");
+    let Ok(data) = ssx3_formats::data::read(char_dir.join("BOLTPS2.DAT")) else { return 4 };
+    let Ok(b) = bolt::parse(&data) else { return 4 };
+    let drawn = rider.split_once('@').map_or(rider, |(o, _)| o);
+    let Ok((items, textures)) = worn_items(&b, drawn, None) else { return 4 };
+    let mut files: Vec<String> = Vec::new();
+    for f in items.iter().filter_map(|i| i.part_file()).chain(textures.iter().map(String::as_str)) {
+        let f = f.to_ascii_lowercase();
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
+    3 + (files.len() as u32).div_ceil(10).max(1)
+}
+
+fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit, String), String> {
+    let data = ssx3_formats::data::read(char_dir.join("BOLTPS2.DAT")).map_err(|e| format!("BOLTPS2.DAT: {e}"))?;
+    let b = bolt::parse(&data).map_err(|e| e.to_string())?;
+    let drawn = rider.split_once('@').map_or(rider, |(o, _)| o);
+    let (items, textures) = worn_items(&b, drawn, worn)?;
     let mut parts: Vec<String> = Vec::new();
     let mut board: Vec<String> = Vec::new();
     for item in &items {
@@ -1969,6 +2001,17 @@ mod tests {
         // Its graphic, `mac_bord_C01.ssh`, holds the deck's `bord`.
         assert!(look.textures.iter().any(|p| p.to_string_lossy().to_ascii_lowercase().ends_with("mac_bord_c01.ssh")), "{:?}", look.textures);
         assert!(TextureFiles::load(&look.textures).slot("bord").is_some());
+    }
+
+    /// A computer rider's set-up takes its ticks: four and one more for each
+    /// ten files of its load list past the first ten.
+    #[test]
+    fn a_computer_riders_set_up_takes_its_ticks() {
+        let Some(dir) = char_dir() else { return };
+        let extracted = dir.parent().and_then(Path::parent).unwrap();
+        for (rider, ticks) in [("mac", 6), ("zoe", 5), ("psymon", 5), ("brodi@zoe", 5)] {
+            assert_eq!(setup_ticks(extracted, rider), ticks, "{rider}");
+        }
     }
 
     /// A race's outfit wears the hand matches' in-game head and hands

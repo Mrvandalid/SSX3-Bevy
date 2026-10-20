@@ -298,6 +298,14 @@ pub struct Race {
     /// with it); on, they are the last [`Race::actors_on`] racers.
     pub actors: Vec<Racer>,
     pub actors_on: usize,
+    /// The ticks the computer riders made anew still owe their set-up
+    /// (`riders_setup_step` `0x1296F8`: one `rider_setup` step a tick for
+    /// the first rider not set up, `riders_ready` `0x12A180` false till
+    /// none is left): the caller's count for each rider it makes (its
+    /// outfit's load list), taken a tick at a time by the race's states
+    /// that wait on them.
+    #[serde(default)]
+    pub setup_ticks: u32,
     /// Riders of other machines one racer meets: the `online` mod's
     /// bumping (`docs/online.md`, *Bumping*), never the game's. Empty, as
     /// in every run without that mod, it does nothing.
@@ -676,7 +684,7 @@ impl Race {
         // `aggression_decay` (outside World Circuit) is the caller's once the
         // characters are chosen ([`Race::decay_rivalries`]).
         let relations = ssx3_rider::rivals::Relations::default();
-        Race { course: std::sync::Arc::new(course), tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: ssx3_rider::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new(), actors: Vec::new(), actors_on: 0, foreign: Foreign::default() }
+        Race { course: std::sync::Arc::new(course), tuning, trick_tuning: TrickTuning::default(), scripted: false, racers, clock: -countdown, counting: countdown > 0.0, game_racing: None, tick: 0, rows: (0..riders).map(|i| std::array::from_fn(|j| ssx3_rider::glance::Row { used: j != i && j < riders, ..Default::default() })).collect(), rival_character: None, relations, anims: None, cool: vec![[0; 3]; riders * riders.saturating_sub(1) / 2], rand: crate::rand::Rand::default(), code_switch_off: 0, draws: None, painter: Default::default(), nis_location: None, taken: None, rules: ssx3_rider::rules::Rules::default(), time_limit: None, finish_line: true, event_type: crate::event::event_type::RACE, checkpoint_counts: [0; 2], start: StartMode::default(), posted: Vec::new(), actors: Vec::new(), actors_on: 0, setup_ticks: 0, foreign: Foreign::default() }
     }
 
     /// `riders_restart(1)` (`0x1297C8`, through `riders_restart_in(3)`,

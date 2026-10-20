@@ -821,7 +821,7 @@ pub fn tick(
     // state step alone (`0x2306A8`): nothing else of the race or the HUD.
     if stream.as_ref().is_some_and(|s| s.held) && !online_gate.as_ref().is_some_and(|g| g.race) {
         let Some(stream) = stream.as_deref_mut() else { return };
-        let status = change_status(stream, ssx3_hud::flow::Status { hiding: crate::ride::hiding(&ride, frame.frames()), ..Default::default() });
+        let status = change_status(stream, ssx3_hud::flow::Status { hiding: crate::ride::hiding(&ride, frame.frames()), setting_up: crate::ride::setting_up(&ride), ..Default::default() });
         let r = &mut *ride;
         let starts = crate::nis::starts(&r.race);
         let now = crate::nis::now(r);
@@ -883,7 +883,7 @@ pub fn tick(
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_race::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_race::race::Control::Ai(_)));
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let status = ssx3_hud::flow::Status { started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), hiding: crate::ride::hiding(&ride, frame.frames()), transition: ride.transition.is_some() || ride.cine.nis.fade.is_some(), ..Default::default() };
+    let status = ssx3_hud::flow::Status { started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), hiding: crate::ride::hiding(&ride, frame.frames()), setting_up: crate::ride::setting_up(&ride), transition: ride.transition.is_some() || ride.cine.nis.fade.is_some(), ..Default::default() };
     let status = match stream.as_deref_mut() {
         Some(s) => change_status(s, status),
         None => status,
@@ -1312,10 +1312,10 @@ pub fn tick(
                 leave_for(&args, &mut setup, &mut commands, &mut next, true, |fe| (fe.event, fe.kind, fe.event_type) = (event, kind, ty));
             }
             // World Circuit's retry: its AI riders made anew.
-            ssx3_hud::flow::Event::AiAnew => crate::ride::ai_anew(&mut ride, &career),
+            ssx3_hud::flow::Event::AiAnew => crate::ride::ai_anew(&mut ride, &args, &career),
             // The event change's others (`in_place`); none without a ride
             // to change.
-            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart | ssx3_hud::flow::Event::RidersHide | ssx3_hud::flow::Event::RidersDelete | ssx3_hud::flow::Event::ActorsMake | ssx3_hud::flow::Event::ActorsOn | ssx3_hud::flow::Event::ActorsOff | ssx3_hud::flow::Event::SidePlace | ssx3_hud::flow::Event::PlayerRestart | ssx3_hud::flow::Event::RidersRestart => {}
+            ssx3_hud::flow::Event::EventReady(_) | ssx3_hud::flow::Event::StreamArrival | ssx3_hud::flow::Event::StreamStart | ssx3_hud::flow::Event::OtherViewOff | ssx3_hud::flow::Event::LoadEvent | ssx3_hud::flow::Event::ScriptsReset | ssx3_hud::flow::Event::SkyStart | ssx3_hud::flow::Event::RidersHide | ssx3_hud::flow::Event::RidersDelete | ssx3_hud::flow::Event::RidersSetupStep | ssx3_hud::flow::Event::ActorsMake | ssx3_hud::flow::Event::ActorsOn | ssx3_hud::flow::Event::ActorsOff | ssx3_hud::flow::Event::SidePlace | ssx3_hud::flow::Event::PlayerRestart | ssx3_hud::flow::Event::RidersRestart => {}
             // The transport's calls on the music (`music_set_next_event`,
             // `music_game_event(20, 1)`), made in its next tick.
             ssx3_hud::flow::Event::MusicNextEvent(event) => {
@@ -2256,6 +2256,10 @@ fn in_place(
         }
         Event::RidersDelete => {
             crate::ride::delete_ai(ride, commands);
+            return true;
+        }
+        Event::RidersSetupStep => {
+            ride.race.setup_ticks = ride.race.setup_ticks.saturating_sub(1);
             return true;
         }
         // The actors (`0x128998`, `+0x8C`).

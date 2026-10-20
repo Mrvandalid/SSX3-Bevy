@@ -1162,12 +1162,27 @@ pub(crate) fn hiding(ride: &Ride, frames: u64) -> bool {
     ride.ai_hidden.is_some_and(|f| frames <= f)
 }
 
+/// Computer riders made anew not yet set up (`riders_ready` `0x12A180`
+/// false: [`ssx3_race::race::Race::setup_ticks`] left).
+pub(crate) fn setting_up(ride: &Ride) -> bool {
+    ride.race.setup_ticks > 0
+}
+
+/// The set-up ticks of the computer riders `names` made anew
+/// (`crate::rider::setup_ticks`, each stepped in turn by
+/// `riders_setup_step`).
+fn setup_ticks_of<'a>(args: &Args, names: impl IntoIterator<Item = &'a String>) -> u32 {
+    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
+    names.into_iter().map(|n| crate::rider::setup_ticks(extracted, n)).sum()
+}
+
 /// The AI riders deleted (`0x12B030`: `riders_ai_delete` `0x12AE38`;
 /// `0x12B000` the actors, the race's riders here): the players ride on as
 /// they are (`Race::delete_ai`), and the deleted riders' models taken down
 /// by `commands`.
 pub(crate) fn delete_ai(ride: &mut Ride, commands: &mut Commands) {
     ride.ai_hidden = None;
+    ride.race.setup_ticks = 0;
     ride.race.delete_actors();
     let players = ride.race.racers.iter().take_while(|r| matches!(r.control, ssx3_race::race::Control::Player)).count();
     if players == ride.race.racers.len() {
@@ -1326,6 +1341,7 @@ pub(crate) fn side_place(ride: &mut Ride, args: &Args, setup: Option<&crate::mod
         return;
     }
     ride.race.create_ai(&ride.world, new.len(), |i, b| seat_rider(b, &new[i]));
+    ride.race.setup_ticks += setup_ticks_of(args, &new);
     let code = ssx3_rider::rivals::course_code(&ride.world, ride.location);
     ride.race.set_ai_stats(code.as_deref().map_or(0, ssx3_rider::stats::event_peak));
     let character = ride.race.racers[0].board.character;
@@ -2116,7 +2132,7 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
 /// profile's difficulty as it is now (`ai_init`: the race's in a race, which
 /// the heats' results drift, else the freestyle one), and every AI rider's
 /// model made again.
-pub(crate) fn ai_anew(ride: &mut Ride, career: &crate::save::Career) {
+pub(crate) fn ai_anew(ride: &mut Ride, args: &Args, career: &crate::save::Career) {
     // The hidden riders deleted with the old ones (`0x12B030`).
     ride.ai_hidden = None;
     // `0x12B000` only with two AI riders or more (`0x535604`).
@@ -2125,6 +2141,8 @@ pub(crate) fn ai_anew(ride: &mut Ride, career: &crate::save::Career) {
         set_cast(ride);
     }
     ride.race.renew_ai(&ride.world);
+    let ai: Vec<&String> = ride.names.iter().zip(&ride.race.racers).filter(|(_, r)| matches!(r.control, ssx3_race::race::Control::Ai(_))).map(|(n, _)| n).collect();
+    ride.race.setup_ticks = setup_ticks_of(args, ai);
     let code = ssx3_rider::rivals::course_code(&ride.world, ride.location);
     ride.race.set_ai_stats(code.as_deref().map_or(0, ssx3_rider::stats::event_peak));
     let character = ride.race.racers[0].board.character;
