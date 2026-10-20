@@ -172,7 +172,7 @@ impl Host<std::sync::Arc<Snapshot>> for Game<'_> {
         r.race = s.race.clone();
         r.world.set_dynamics(&s.world);
         if let (Some(w), Some(sc)) = (self.scripts.as_deref_mut(), s.scripts.as_ref()) {
-            w.scripts.load(sc);
+            w.scripts.load_frame(sc);
         }
         (r.begun, r.transition, r.was_resetting) = (s.begun, s.transition, s.was_resetting);
         if let (Some(f), Some(st)) = (self.flow.as_deref_mut(), s.flow.as_ref()) {

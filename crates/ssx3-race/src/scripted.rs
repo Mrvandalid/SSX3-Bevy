@@ -320,6 +320,21 @@ impl Scripts {
         drop(self.load_replacing(saved));
     }
 
+    /// A replay frame's restore ([`Self::load`]) with the flags' wind going
+    /// on: the flag manager's save (`flagman_save` `0x34C310`,
+    /// `gamemodule_save_state`'s `+0x70`) writes its fifteen groups
+    /// (`flag_group_save` `0x34BDA8`), not its own wind and random walk
+    /// (`+0x10`–`+0x18`). (The `online` mod's snapshots carry the wind
+    /// too, so another machine takes the race whole.)
+    pub fn load_frame(&mut self, saved: &Scripts) {
+        let old = self.load_replacing(saved);
+        for (l, rt) in &mut self.runtimes {
+            if let Some(o) = old.runtimes.get(l) {
+                rt.wind = o.wind;
+            }
+        }
+    }
+
     /// [`Self::load`], the scripts it replaced given back (for the caller
     /// to free when it suits it).
     pub fn load_replacing(&mut self, saved: &Scripts) -> Scripts {
