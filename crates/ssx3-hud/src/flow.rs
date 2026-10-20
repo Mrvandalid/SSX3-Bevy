@@ -237,8 +237,7 @@ pub struct Status {
     /// `0x22D268`).
     pub event_in: bool,
     /// The arrival's view streamed in: its loaded radius over every loaded
-    /// location (`zones_view_radius_all`) at least 20,000 (gp−0x516C), and
-    /// the view's camera controller idle.
+    /// location (`zones_view_radius_all`) at least 20,000 (gp−0x516C).
     pub arrival_in: bool,
     /// The retry's view ([`Event::StreamStart`]) streamed in: its loaded
     /// radius over every loaded location at least 20,000 (gp−0x5174).
@@ -1471,7 +1470,9 @@ impl Flow {
                 self.events.push(Event::StreamArrival);
                 self.phase = 1;
             }
-            1 if race.arrival_in && !nis.waiting() => {
+            // (`0x236930`: and view 0's screen transition idle, as the
+            // retry's phase 2.)
+            1 if race.arrival_in && !race.transition && !nis.waiting() => {
                 nis.transport_arrive();
                 self.events.push(Event::LoadEvent);
                 self.phase = 2;
