@@ -169,7 +169,8 @@ pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crat
     // pass), before this tick's activation walks the roots.
     let world = &ride.world;
     let objects: Vec<(Vec3, Vec3)> = scripts.as_ref().map(|s| s.scripts.runtimes.values().flat_map(|rt| rt.moving().filter_map(|id| rt.moving_bounds(id)).flatten()).collect()).unwrap_or_default();
-    let moved = stream.roots.grown(world.rails.railmod_items().chain(world.stalls.railmod_items()).chain(objects));
+    let any = !objects.is_empty() || world.rails.railmod_items().next().is_some() || world.stalls.railmod_items().next().is_some();
+    let moved = if any { stream.roots.grown(world.rails.railmod_items().chain(world.stalls.railmod_items()).chain(objects)) } else { stream.roots };
     if moved != stream.roots {
         stream.roots = moved;
         if let Some(s) = scripts.as_mut() {

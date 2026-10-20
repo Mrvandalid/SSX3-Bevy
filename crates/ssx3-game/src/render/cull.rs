@@ -233,8 +233,8 @@ fn cull_instances(
         let cache = &s.streaming.cache;
         if cull.ordered != Some(cache.changes()) {
             cull.ordered = Some(cache.changes());
-            let arrived: Vec<u64> = cull.instances.iter().map(|e| cache.arrived(e.stream.1)).collect();
-            cull.tree.order_lists_by(|&k| (arrived[k as usize], k));
+            let instances = &cull.instances;
+            cull.tree.order_lists_by(|&k| (cache.arrived(instances[k as usize].stream.1), k));
         }
     }
     // Two views: each camera's visible meshes are its own to trim, which
