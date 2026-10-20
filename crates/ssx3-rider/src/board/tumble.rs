@@ -193,10 +193,16 @@ impl Board {
         (self.rails.off, self.rails.grind_kept) = (None, 0);
         (self.fight, self.anim.wobble) = (None, None);
         self.crash = Some(Crash::at_rate(anim, self.anim.rate));
-        self.smooth.lean = Lean::default();
-        self.smooth.crouch = Smoothed::default();
-        self.smooth.brake = Smoothed::default();
+        // `rider_crash` zeroes the lean's record (`+0x1F0`–`+0x1F8`; not
+        // the riding anim's lean beside it, `+0x1FC`–`+0x204`, which goes on
+        // toward its aim, so the riding blend fading under the crash anim
+        // follows it), the pitch's (`+0x208`–`+0x210`), the stall's tilt
+        // (`+0x250`–`+0x258`) and the board press (`+0x330`); the crouch
+        // and the brake go on as they were (`0x10ED7C`–`0x10EDAC`).
+        (self.smooth.lean.value, self.smooth.lean.target, self.smooth.lean.rate) = (0.0, 0.0, 0.0);
         self.smooth.pitch = Smoothed::default();
+        self.smooth.stall_tilt = Smoothed::default();
+        self.press = 0;
         (self.boosts.boost, self.charge, self.ground_spin, self.anim.skate) = (0.0, 0.0, 0.0, None);
         (self.anim.landing_clip, self.states.crouch_air, self.fall.falling, self.fall.wait) = (None, false, false, 0);
         // `state_crash_enter`: the boost timers (`+0x2E8`, `+0x2EC`) cleared.
