@@ -838,8 +838,12 @@ pub fn tool_play(calls: &mut Calls) {
 }
 
 /// What a subject camera looks at of racer `k` (`ssx3_race::nis::Subject`):
-/// as an actor its root and frame, else its board's place, heading and up;
-/// the model's scale its size.
+/// its root `+0x110` and the frame's forward `+0x1B0` and up `+0x1C0`: an
+/// actor's own, else its board's place, heading and up, which
+/// `rider_sync_frame` (`0x11E098`) makes the root's at each tick's end
+/// (`+0x1D0` = `+0x110`, the axes the rotation's); the model's scale
+/// `+0x140`/`+0x144`, both the character's size (`rider_setup` passes it
+/// twice to `0x30D8C8` at `0x11C964`–`0x11C974`).
 pub fn subject(ride: &crate::ride::Ride, k: usize) -> Option<ssx3_race::nis::Subject> {
     let r = ride.race.racers.get(k)?;
     let s = r.board.size();
