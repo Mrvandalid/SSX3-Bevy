@@ -427,41 +427,58 @@ pub(crate) fn step_ribbons(ride: Option<Res<crate::ride::Ride>>, trails: Option<
         let b = &racer.board;
         let Some(bones) = ribbons.bones.get(k).copied().flatten().map(|o| placed(o, b.pos)) else { continue };
         let colour = trails.as_ref().and_then(|t| t.colours.get(k)).map_or([1.0; 4], |c| c.0);
+        // A rider a cinematic drives (`rider_reset_for_run` `0x123640`):
+        // physics mode 3 (neither on the ground nor in the air), the
+        // smoothed values cleared, the boost off (`rider_boost(…, 0, 0)`),
+        // its velocity, normal, ground side and point its interface's
+        // (`rider_actor_step`, `rider_interface_probe`).
+        let driven = crate::nis::driven(&ride, k);
+        let acted = ride.cine.acting.get(k).and_then(Option::as_ref);
+        let (ground, air) = match driven {
+            Some(_) => (false, false),
+            None => (b.physics_mode() == Mode::Ground, b.physics_mode() == Mode::Air),
+        };
+        let (vel, normal, side, point) = driven.map_or((b.vel, b.normal, b.ground.side, b.ground.point), |i| (i.velocity, i.normal, i.side, i.point));
+        let smoothed = |v: f32| if driven.is_some() { 0.0 } else { v };
         let input = wake::Input {
-            ground: b.physics_mode() == Mode::Ground,
-            velocity: b.vel,
-            normal: b.normal,
-            lean: b.smooth.lean.value,
-            brake: b.smooth.brake.value,
-            pitch: b.smooth.pitch.value,
+            ground,
+            velocity: vel,
+            normal,
+            lean: smoothed(b.smooth.lean.value),
+            brake: smoothed(b.smooth.brake.value),
+            pitch: smoothed(b.smooth.pitch.value),
             hold: holds.get(k),
             stance: b.stance(),
-            surface: b.ground.surface,
-            ground_side: b.ground.side,
+            surface: driven.map_or(b.ground.surface, |i| i.surface),
+            ground_side: side,
             bones,
             colour,
         };
         ribbons.wakes[k].step(&input);
         // The tick the race has just stepped (`game_tick` during it).
-        let input = air_ribbon::Input { air: b.physics_mode() == Mode::Air, even: (ride.race.tick - 1).rem_euclid(2) == 0, velocity: b.vel, trick_boost: b.boosts.trick_boost, bones };
+        let input = air_ribbon::Input { air, even: (ride.race.tick - 1).rem_euclid(2) == 0, velocity: vel, trick_boost: b.boosts.trick_boost, bones };
         let (ribbon, last) = &mut ribbons.airs[k];
         ribbon.step(&input);
         *last = input;
         // The trick boost's outline (`fx_trick_glow_step`, its machine
         // `+0xD30` part in `crate::render::rider_light`).
-        ribbons.ghosts[k].step(&ghost::Input { trick_boost: b.boosts.trick_boost, air: b.physics_mode() == Mode::Air, board: bones.board, board_x: bones.board_x, board_z: bones.board_z });
+        ribbons.ghosts[k].step(&ghost::Input { trick_boost: b.boosts.trick_boost, air, board: bones.board, board_x: bones.board_x, board_z: bones.board_z });
         let press = racer.tricks.press.as_ref();
         let input = boost::Input {
-            air: b.physics_mode() == Mode::Air,
-            boost: b.boosts.boost,
+            air,
+            boost: if driven.is_some() { 0.0 } else { b.boosts.boost },
             speed_boost: b.boosts.speed_boost,
             level: racer.tricks.level,
-            velocity: b.vel,
-            // The frame's X (`Rider+0x1A0`): its forward × its up.
-            side: b.frame_forward().cross(b.up),
-            pos: b.pos,
-            normal: b.normal,
-            ground: b.ground.point,
+            velocity: vel,
+            // The frame's X (`Rider+0x1A0`): its forward × its up; an
+            // actor's root and frame its step's.
+            side: acted.map_or(b.frame_forward().cross(b.up), |a| {
+                let (forward, _, up) = a.axes();
+                forward.cross(up)
+            }),
+            pos: acted.map_or(b.pos, |a| a.pos),
+            normal,
+            ground: point,
             press: b.press != 0,
             press_anim: press.map_or(0, |p| p.anim),
             stance: b.stance(),

@@ -1576,8 +1576,10 @@ pub fn engine(
                 }
             }
             // The cast riders' side of the step (their objects' begin and
-            // tick).
-            let characters: Vec<usize> = r.race.racers.iter().map(|x| x.board.character).collect();
+            // tick): the riders' list (`+0x28`), the actors off after
+            // the racers, which a script binds and acts as any rider
+            // (neither ticked nor drawn).
+            let characters = r.race.characters();
             let before: Vec<_> = r.cine.acting.iter().map(|a| a.as_ref().map(|x| (x.script, x.object))).collect();
             crate::nis::actors_step(&mut r.cine, &characters, &places);
             // A rider's machine resets as it begins acting

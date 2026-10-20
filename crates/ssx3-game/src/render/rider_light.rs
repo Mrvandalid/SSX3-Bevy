@@ -183,7 +183,13 @@ fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighti
         // At the ground point (`Rider+0x460`), which stays at the takeoff
         // through a jump.
         let painter = ride.painters.get(&before.for_racer(&ride, k));
-        view.query(painter, b.ground.point.x, b.ground.point.y, racer.shade);
+        // A rider a cinematic drives: the ground point its interface's
+        // probe left (`rider_interface_probe`), its box the actor step's
+        // (`+0x400`) and its hips as that step posed them.
+        let driven = crate::nis::driven(&ride, k);
+        let acted = ride.cine.acting.get(k).and_then(Option::as_ref);
+        let point = driven.map_or(b.ground.point, |i| i.point);
+        view.query(painter, point.x, point.y, racer.shade);
         let second = trails.colours.get(k).map_or(ssx3_fx::ground::WHITE, |c| c.1);
         view.step_set(second, &lighting.irr, lighting.default);
         // On the other ticks the game refreshes too when the octree has lost
@@ -193,11 +199,12 @@ fn step_views(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, lighti
         // in retail).
         if ride.race.tick.rem_euclid(3) == (k as i64) % 3 || gathered[k] != lighting.removals {
             gathered[k] = lighting.removals;
-            let hips = b.posed.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h);
+            let hips = acted.and_then(|a| a.hips).unwrap_or_else(|| b.posed.hips.map_or(b.pos + b.normal * 90.0, |(h, _)| b.pos + h));
             // The near set (`world_collect_near` `0x332880`) in the rider's
-            // box from its last post-step (`rider_bounds`).
+            // box from its last post-step (`rider_bounds`), an actor's
+            // from its step.
             let forward = b.frame_forward();
-            let (lo, hi) = light::rider_box(b.pos, forward.cross(b.up), forward, b.up);
+            let (lo, hi) = if acted.is_some() { b.contacts.bounds } else { light::rider_box(b.pos, forward.cross(b.up), forward, b.up) };
             let near = lighting.lights.near(lo, hi);
             picked[k] = lighting.lights.pick(&near, hips, PICKED);
         }

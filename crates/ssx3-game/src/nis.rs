@@ -116,6 +116,10 @@ pub struct Acting {
     /// The puff its probe asked for this tick (`rider_spray_puff`), which
     /// the spray takes before its step (`crate::fx::spray`).
     pub puff: Option<ssx3_rider::board::PuffAsk>,
+    /// Its hips as the last actor step posed them (game space, cm): what
+    /// the light picking reaches from (`rider_pick_lights`).
+    #[serde(default)]
+    pub hips: Option<Vec3>,
     /// The PDA's slot (11, `board_PDA_NIS`) shown at the highest level of
     /// detail: `rider_actor_step` (`0x124788`, after the pose) shows it
     /// when its clip's marker 0 was passed this step (`model_part_show(…,
@@ -316,7 +320,7 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_race
         if fresh {
             let (frame, angles) = ssx3_race::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, a.own, places);
             // The begin's controller reset and anim 5 (`rider_reset_for_run`).
-            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), weight: 1.0, fade_in: 0.0, fading: Vec::new(), key: None, flags: a.ext.flags, interface: None, puff: None, pda: false });
+            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), weight: 1.0, fade_in: 0.0, fading: Vec::new(), key: None, flags: a.ext.flags, interface: None, puff: None, hips: None, pda: false });
         }
         let bank = cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
         let Some(x) = cine.acting[k].as_mut() else { continue };
@@ -743,6 +747,7 @@ pub fn actors_tick(
         let i = a.interface.get_or_insert_with(|| ssx3_race::nis::Interface::begin(flags, b.normal, b.ground.side, b.ground.point, b.ground.surface, b.ground.patch));
         a.puff = None;
         let Some((hips, root)) = posed.get(k).copied().flatten() else { continue };
+        a.hips = hips;
         let moved = if i.hips { hips.unwrap_or(pos) } else { pos };
         i.moved(moved, 1.0 / 60.0);
         let at = hips.map_or(pos, |h| Vec3::new(h.x, h.y, pos.z));
@@ -1010,7 +1015,7 @@ mod tests {
     use super::*;
 
     fn acting() -> Acting {
-        Acting { script: 0, object: 0, frame: ssx3_race::nis::Frame::IDENTITY, angles: [0.0; 3], pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), weight: 1.0, fade_in: 0.0, fading: Vec::new(), key: None, flags: [0; 4], interface: None, puff: None, pda: false }
+        Acting { script: 0, object: 0, frame: ssx3_race::nis::Frame::IDENTITY, angles: [0.0; 3], pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), weight: 1.0, fade_in: 0.0, fading: Vec::new(), key: None, flags: [0; 4], interface: None, puff: None, hips: None, pda: false }
     }
 
     fn key(start: u16, time: f32, rate: f32, word: u32) -> ssx3_race::nis::ActorClip {

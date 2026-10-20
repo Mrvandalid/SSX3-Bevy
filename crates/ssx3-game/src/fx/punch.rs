@@ -81,9 +81,14 @@ fn step(
         let fight = b.fight;
         // Layer 1's anim: a punch or block not fading out beneath what came
         // after it (the layer's id).
+        // A rider a cinematic drives plays the script's clips on an anim
+        // controller its begin reset (`rider_reset_for_run`): no punch or
+        // block on its layers.
+        let acting = ride.cine.acting.get(k).is_some_and(Option::is_some);
+        let fight = fight.filter(|_| !acting);
         let on_layer = fight.filter(|f| f.on_layer());
         let input = Input {
-            power: fight.map_or(0.0, |f| f.power),
+            power: b.fight.map_or(0.0, |f| f.power),
             // The hold's id until its stop (`anim_layer_stop` puts 0x1B6 in
             // the layer's id word as it starts fading).
             layer0: fight.and_then(|f| f.hold).filter(|h| h.out.is_none()).map(|h| h.anim),
