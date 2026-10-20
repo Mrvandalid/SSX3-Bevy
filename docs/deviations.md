@@ -28,7 +28,7 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 | HUD | 4 | 0 | 1 | 0 |
 | Multiplayer split screen | 5 | 1 | 2 | 1 |
 | Releases | 5 | 0 | 0 | 0 |
-| **Total** | **91** | **22** | **35** | **4** |
+| **Total** | **77** | **24** | **36** | **4** |
 
 The four [big]: game-format replay snapshots (*Replays*), Multiplayer's circuit and the game's own online (*The front end*), a second player's profile (*Multiplayer*).
 
