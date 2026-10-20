@@ -773,6 +773,22 @@ impl Motion {
             Motion::Hold(c) => brake_pair(c, lean.press),
         }
     }
+
+    /// Sub-clip 1's weight: the rest for a five-clip blend (`anim_kind_lean5`:
+    /// 1 − w₀), |p| itself for the three-clip ones (`anim_kind_lean3`,
+    /// `0x103CC8`: p if positive, else −p, so −0 at 0), not 1 − (1 − |p|).
+    pub fn second_weight(&self, lean: &Inputs) -> f32 {
+        let side = if lean.mirror { -1.0 } else { 1.0 };
+        let p = match *self {
+            Motion::Clip { .. } => return 0.0,
+            Motion::Lean(_) => return crate::fpu::fsub(1.0, self.pair(lean).2),
+            Motion::Brake(_) => -side * lean.brake,
+            Motion::Lean3(_) => side * lean.anim,
+            Motion::Grind(_) => side * lean.grind,
+            Motion::Hold(_) => lean.press,
+        };
+        if p > 0.0 { p } else { -p }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1594,7 +1610,7 @@ impl Anim {
                     let (first, second, sw) = blend.pair(inputs);
                     let t0 = if first == p.clip { p.time } else { crate::fpu::mul(clip_length(bank, first), crate::fpu::fdiv(p.time, clip_length(bank, p.clip))) };
                     push(first, t0, sw);
-                    push(second, crate::fpu::mul(crate::fpu::fdiv(t0, clip_length(bank, first)), clip_length(bank, second)), crate::fpu::fsub(1.0, sw));
+                    push(second, crate::fpu::mul(crate::fpu::fdiv(t0, clip_length(bank, first)), clip_length(bank, second)), blend.second_weight(inputs));
                 }
             }
         }
