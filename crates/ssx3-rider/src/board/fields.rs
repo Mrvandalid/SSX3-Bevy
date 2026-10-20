@@ -366,6 +366,14 @@ pub struct Anims {
     pub flourish: Option<(u16, f32)>,
     /// A grab's anim forbids catching a rail (set by `Tricks`).
     pub rail_block: bool,
+    /// The push off from the gate ended this tick (`gate_push_off`,
+    /// `0x12C408`: the rock at 1): it starts anim 6 (the fast tuck's lean
+    /// blend) in its state step; the riding state picks from the next.
+    pub gate_out: bool,
+    /// The gate's rock as its state last left it (the state's `+0x10`,
+    /// `machine+0x2A0`): anim 0 fading out after the gate is still posed at
+    /// it (update kind 8, `anim_kind_gate_rock`, `0x1045D8`).
+    pub gate_rock: f32,
     /// In an Uber grind (state 0xC, `crate::trick`): a rail caught takes
     /// grind stance 3 and the rider keeps facing as it did
     /// (`rider_catch_rail` faces the rider only from states 0, 4, 5, 0xB).

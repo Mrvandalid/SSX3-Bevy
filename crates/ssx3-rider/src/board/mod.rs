@@ -830,6 +830,8 @@ impl Board {
                 landing_id: None,
                 landing_anim: None,
                 rail_block: false,
+                gate_out: false,
+                gate_rock: 0.0,
                 uber_grind: false,
                 rail_spin: false,
                 catch_anim: None,

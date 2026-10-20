@@ -1053,6 +1053,14 @@ impl Clips {
         }
     }
 
+    /// [`Clips::set_driven_time`] for the instances of `key` fading out:
+    /// an update kind that reads the rider goes on reading it as it fades.
+    pub fn set_fading_driven_time(&mut self, key: u32, time: f32) {
+        for f in self.fading.iter_mut().filter(|f| f.playing.driven == Some(key)) {
+            f.playing.time = time;
+        }
+    }
+
     /// As [`Clips::drive`], but for an anim that follows the one playing
     /// straight on (`anim_swap`): when `key` changes it takes the old one's
     /// place ([`Clips::swap`] over its record's `blend`).
@@ -1890,6 +1898,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 Some(None) => c.drive(0x9_0021, 33, clock.max(0.0) % (70.0 / 30.0), None, 0.23),
                 None => c.drive(0x9_0020, 32, gate_rock_time(g.rock), None, 0.23),
             }
+        } else if b.anim.gate_out {
+            // The push off's end (`gate_push_off`, `0x12C408`, the rock at
+            // 1): anim 6, the fast tuck's lean blend, started in its state
+            // step; the riding state picks from the next tick.
+            c.start_anim(clips::TUCK_FAST.0, clips::TUCK_FAST.1, None);
         } else if b.reset.is_some() {
             // `state_reset` (0x12F398) plays nothing before or after its
             // midpoint placement; the selected instance keeps running.
@@ -2279,6 +2292,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_push_offs_end_plays_the_fast_tuck_and_the_gates_anim_fades_at_its_rock() {
+        let world = crate::collide::Builder::default().build(2000.0);
+        let mut b = Board::spawn(&world, Vec3::ZERO, Vec3::X);
+        let mut a = Anim::default();
+        let mut t = Tricks::default();
+        a.clips.reset();
+        a.clips.drive(0x9_0020, 32, gate_rock_time(0.9), None, 0.23);
+        // Crouched and slow: riding would pick the tuck (anim 7); the push
+        // off's end starts anim 6.
+        b.smooth.crouch.value = 1.0;
+        (b.anim.gate_out, b.anim.gate_rock) = (true, 1.0);
+        choose(&mut a, &b, &mut t, 0.0);
+        assert_eq!(a.clips.current.blend, Some(clips::TUCK_FAST.0));
+        a.clips.set_fading_driven_time(0x9_0020, gate_rock_time(b.anim.gate_rock));
+        assert!(a.clips.fading.iter().any(|f| f.playing.driven == Some(0x9_0020) && f.playing.time == gate_rock_time(1.0)));
+    }
 
     #[test]
     fn a_landing_played_and_replaced_is_over() {

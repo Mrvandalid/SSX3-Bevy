@@ -1719,6 +1719,8 @@ impl Race {
             // The anims' picks again (`ssx3_rider::anim`), as the states make
             // them in the state step: after the tricks' part of it, before
             // the physics and the pose.
+            // The gate's push off ended last tick: the riding state picks now.
+            r.board.anim.gate_out = false;
             ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             // The tick's checks: the leg IK's weight by layer 2's anim.
             let category = body_layer_category(&r.board, &r.tricks);
@@ -1821,7 +1823,7 @@ impl Race {
             // The crouch entered (the riding or grind state's jump) starts
             // its anim in the state step likewise.
             let crouched = std::mem::take(&mut r.board.states.crouch_entered);
-            if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || took_off {
+            if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || took_off || r.board.anim.gate_out {
                 ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }
             crash_move(r, self.anims.as_deref());
@@ -2247,6 +2249,9 @@ impl Race {
             if let Some(g) = r.board.gate.filter(|g| g.respawn.is_none()) {
                 r.anim.clips.set_driven_time(0x9_0020, ssx3_rider::anim::gate_rock_time(g.rock));
             }
+            // Fading out after the gate, still at the rock the gate's state
+            // left (`machine+0x2A0`, which nothing clears).
+            r.anim.clips.set_fading_driven_time(0x9_0020, ssx3_rider::anim::gate_rock_time(r.board.anim.gate_rock));
             (r.anim.inputs.fight, r.anim.inputs.fight_faded) = ssx3_rider::rivals::fight_layers(r.board.fight);
             (r.anim.inputs.fight_mirror, r.anim.inputs.fight_faded_mirror) = ssx3_rider::rivals::fight_mirrors(r.board.fight);
             // A punch or block started past the attack's check (in the

@@ -464,6 +464,8 @@ impl Board {
                 g.out = true;
             }
             self.gate = (g.rock < 1.0).then_some(g);
+            self.anim.gate_rock = g.rock;
+            self.anim.gate_out = self.gate.is_none();
             if !g.out {
                 // The crouch aims at 1 from the first step of the rise
                 // (`rider_aim_crouch(1, 0)`); pushed off, the ride does it.
