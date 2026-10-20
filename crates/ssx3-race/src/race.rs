@@ -2291,6 +2291,16 @@ impl Race {
             r.anim.inputs.anim = r.board.smooth.lean.anim;
             r.anim.inputs.brake = r.board.smooth.brake.value;
             r.anim.inputs.grind = r.board.smooth.grind_lean.value;
+            r.anim.inputs.press = (2.0 * r.board.smooth.press_hold.value - 1.0).clamp(-1.0, 1.0);
+            // A press's scrubbed clips (update kinds 13 and 14), playing or
+            // fading out, read the records so too.
+            let clips = &mut r.anim.clips;
+            let current = (!clips.empty).then_some(&mut clips.current);
+            for p in current.into_iter().chain(clips.fading.iter_mut().map(|f| &mut f.playing)).filter(|p| p.driven.is_some_and(|key| key >> 16 == 0x6)) {
+                if let Some(t) = ssx3_rider::press::Press::scrub_time(p.clip, &r.board) {
+                    p.time = t;
+                }
+            }
             r.tricks.pose_step(&mut r.board);
             pose_racer(r, self.anims.as_deref(), dt, false);
         }

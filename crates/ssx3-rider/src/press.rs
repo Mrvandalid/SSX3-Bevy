@@ -548,6 +548,29 @@ mod tests {
     }
 
     #[test]
+    fn a_press_started_soon_after_the_last_starts_from_its_remains() {
+        let w = flat();
+        let mut b = Board::spawn(&w, Vec3::ZERO, Vec3::X);
+        b.vel = Vec3::X * 1000.0;
+        let mut p = Press::start(&mut b, true);
+        for _ in 0..40 {
+            tick(&mut p, &mut b, [0.0, 0.7], false);
+        }
+        let (depth, hold) = (b.smooth.press_depth.value, b.smooth.press_hold.value);
+        assert_eq!(depth, 1.0);
+        // Left (`state_press_leave`): the hold at 0 at 1/60 a tick, the
+        // depth at 0 at 1/30, moving on after the state.
+        b.smooth.in_press = false;
+        b.smooth_press_stall();
+        let s = b.smooth.clone();
+        assert_eq!((s.press_hold.target, s.press_depth.target, s.press_depth.rate), (0.0, 0.0, 1.0 / 30.0));
+        assert!(s.press_hold.value < hold && s.press_depth.value < depth);
+        b.press = 0;
+        Press::start(&mut b, true);
+        assert_eq!(b.smooth.press_depth.value, s.press_depth.value);
+    }
+
+    #[test]
     fn a_part_press_lets_go_once_its_hold_is_gone() {
         // After the first second a press stick short of half way aims the
         // hold at 0, and at 0 the press lets go though the stick is held.
