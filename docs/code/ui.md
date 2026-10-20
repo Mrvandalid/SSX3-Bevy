@@ -636,7 +636,7 @@ The pause menu's Messages (option 12) opens it (vtable `0x473F58`, constructor `
 | `0x20CCA8` | `ov_open_finish` | read, ported | The finish's screen by the kind (*After an overlay closes*). |
 | `0x20D220`, `0x20D350`, `0x20D360` | `ov_one_option`, — | read, ported | A results screen's one option; the screen before the race's answers and events (`0x20D350`, `0x20D360` aren't Ghidra functions) (*The race's screens in detail*). |
 | `0x20A738`, `0x20A1F0`, `0x20A8F8` | `ov_pulse_line`, `ov_time_text`, `ov_results_screen` | read, ported | An object's anim by name, back and forth; a time in seconds as minutes and seconds by the language; the results' screen by the event type and heat. |
-| `0x20D158`, `0x20D1D8`, `0x20A7C0` | —, —, `ov_pda_setup` | read | The PDA resident made, removed, set up. |
+| `0x20D158`, `0x20D1D8`, `0x20A7C0` | —, —, `ov_pda_setup` | read | The PDA resident made, removed, set up. The setup writes the thermometer (`temperature`): its string with −10 − (the game manager's ticks run `[gp−0x848]+0x1C` / 3600) mod 15 and 'C', so the minutes since boot, not since the race's load (ported 2026-10-20: `smooth::Ticks`, the port's fixed ticks from start-up). |
 | `0x20E948`, `0x20E928`, `0x20A478`, `0x20A3C8` | `ov_update`, `ov_draw`, `ov_exit`, `ov_enter_hide_hud` | read | The overlays' shared methods. |
 | `0x1F8F28`, `0x1F8F90`, `0x1F8FF8`, `0x1F9060`, `0x1F90C8`, `0x1F9130` | `ov_pause1_setup` … `ov_pause6_setup` | read | Each menu's options, then `ov_pause_setup`. |
 | `0x1F81B0` | `ov_pause_setup` | read | The screen, the items' labels and states, the audio paused. |

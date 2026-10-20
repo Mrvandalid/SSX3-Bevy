@@ -45,9 +45,11 @@ impl Plugin for SmoothPlugin {
     }
 }
 
-/// The fixed ticks run so far.
+/// The fixed ticks run so far: the game manager's ticks run (`+0x1C`,
+/// counted by `main_loop` before each mode's tick, from boot; the PDA's
+/// thermometer reads it, `ov_pda_setup` `0x20A7C0`).
 #[derive(Resource, Default)]
-struct Ticks(u64);
+pub struct Ticks(pub u64);
 
 /// Further than this in one tick (m) is a jump (a reset, a teleport, a
 /// replay's seek), drawn where it lands rather than slid there.

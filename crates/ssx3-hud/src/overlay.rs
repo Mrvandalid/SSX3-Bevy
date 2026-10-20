@@ -618,7 +618,9 @@ pub struct Overlays {
     /// event (`pa_line_20c0`, `0x2A2EE8`: `cue_speech`'s command 0
     /// without its song), since last taken.
     pub pa_intro: u32,
-    /// A frame count for the PDA's thermometer (the game object's `+0x1C`).
+    /// The game manager's ticks run (`[gp−0x848]+0x1C`, counted from boot
+    /// by `main_loop`), which the PDA's thermometer reads: the caller sets
+    /// it each tick.
     pub ticks: u32,
     /// The stack operations a state's handlers asked for while it ran.
     ops: Vec<Op>,
@@ -861,7 +863,6 @@ impl Overlays {
     /// stack stepped (again when a state closed and none set up), then the
     /// residents' updates and screens.
     pub fn tick(&mut self, ctx: &Ctx, input: &ui::Input) {
-        self.ticks = self.ticks.wrapping_add(1);
         if self.step(ctx, input) {
             self.step(ctx, input);
         }

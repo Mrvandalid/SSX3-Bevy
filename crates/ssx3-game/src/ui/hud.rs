@@ -804,7 +804,7 @@ pub fn tick(
     mut next: ResMut<NextState<crate::mode::AppState>>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
-    (args, setup, mut career, mut choices): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>),
+    (args, setup, mut career, mut choices, game_ticks): (Res<crate::Args>, Option<ResMut<crate::mode::RaceSetup>>, ResMut<crate::save::Career>, ResMut<crate::ride::CameraChoices>, Res<crate::smooth::Ticks>),
     mut stream: Option<ResMut<crate::world::stream::WorldStream>>,
     (timers, mut frame, mut world_sounds): (ResMut<crate::audio::SoundTimers>, ResMut<crate::audio::AudioFrame>, Option<ResMut<crate::audio::world_sound::WorldSounds>>),
     (mut replay, nis_movie, online_gate, resim): (Option<ResMut<crate::game_replay::GameReplay>>, Option<Res<crate::nis::NisMovie>>, Option<ResMut<crate::mods::online::StartGate>>, Option<Res<crate::mods::online_race::Resim>>),
@@ -1027,6 +1027,8 @@ pub fn tick(
         }
         // What the save screens see of the card.
         hud.flow.overlays.card = career.card_view(&hud.strings);
+        // The game manager's ticks run since boot (the PDA's thermometer).
+        hud.flow.overlays.ticks = game_ticks.0 as u32;
         hud.flow.tick_with(&ctx, &input, false, &status, &mut calls);
         if let Some(s) = stream.as_deref_mut() {
             s.streaming.side_done = hud.flow.side_done();
