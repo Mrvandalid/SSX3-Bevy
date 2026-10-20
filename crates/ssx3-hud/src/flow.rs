@@ -396,6 +396,11 @@ pub struct Flow {
     pub watching: bool,
     /// A replay plays, as the race's status last said ([`Status::replay`]).
     replay: bool,
+    /// The states the replay's return frame holds (`replay_save_return`,
+    /// taken as a loop or a play-back begins): `replay_race_end` restores
+    /// them before the flow goes on, so the state left is the one the
+    /// replay interrupted (the results, 7), not the replayed frame's.
+    loop_return: Option<States>,
     /// The handler's `+0x98`, as the race's status last said
     /// ([`Status::heats_flag`]).
     heats_flag: bool,
@@ -462,7 +467,7 @@ impl Flow {
     /// (the riders on the grid), state 10 entered on the first tick
     /// ([`Self::tick_with`]).
     pub fn new(overlays: Overlays) -> Flow {
-        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new(), watching: false, replay: false, heats_flag: false, loadtext: Default::default() }
+        Flow { overlays, state: 0, param: 0, request: None, next: 0, next_param: 0, done: false, phase: 0, timer: 0, target: NO_EVENT, wait: false, transport_event: NO_EVENT, arrive: false, side: None, side_requested: false, start_intro: false, pause_opened: false, start_flight: false, ride_on: false, events: Vec::new(), watching: false, replay: false, loop_return: None, heats_flag: false, loadtext: Default::default() }
     }
 
     /// The event raced (NewRace's event record's id, `newrace_event_record`;
@@ -688,7 +693,7 @@ impl Flow {
                 Request::Restart => self.restart_in_place(nis),
                 // The replay ended, `0x238220`, state 13 at once.
                 Request::Retry => {
-                    self.events.push(Event::ReplayEnd);
+                    self.replay_end();
                     self.set_state(13, 0, true, race, nis);
                 }
                 Request::Leave => {
@@ -726,10 +731,10 @@ impl Flow {
                 Request::RadioMode(m) => self.events.push(Event::RadioMode(m)),
                 Request::RewardsSeen => self.events.push(Event::RewardsSeen),
                 Request::ReplayStop => self.events.push(Event::ReplayStop),
-                Request::ReplayLoop => self.events.push(Event::ReplayLoop),
+                Request::ReplayLoop => self.replay_begin(Event::ReplayLoop),
                 Request::ReplayButtons => self.events.push(Event::ReplayButtons),
                 Request::Card(j) => self.events.push(Event::Card(j)),
-                Request::ReplayStart => self.events.push(Event::ReplayStart),
+                Request::ReplayStart => self.replay_begin(Event::ReplayStart),
                 Request::Session(_) => {
                     self.events.push(Event::NextSong);
                     self.request = Some((15, 0));
@@ -803,8 +808,31 @@ impl Flow {
     /// asks for state 10 (`gamestate_restart_enter`, `0x233A38`); the race
     /// runs on until the GameModule may leave (`ssx3-game`'s `RaceLeave`).
     fn race_leave(&mut self) {
-        self.events.push(Event::ReplayEnd);
+        self.replay_end();
         self.request = Some((6, 0));
+    }
+
+    /// `replay_race_end` (`0x270418`): the replay's end, its return frame
+    /// (unless a saved replay) restored at once: the GameModule's states
+    /// back to those the loop or play-back began from, so that a state
+    /// asked for next leaves the results (state 7's leave, `0x236D78`,
+    /// closing every overlay), as `ov_after_close`'s Next Heat does.
+    fn replay_end(&mut self) {
+        self.events.push(Event::ReplayEnd);
+        if let Some(s) = self.loop_return.take()
+            && self.replay
+            && !self.watching
+        {
+            self.set_states(&s);
+        }
+    }
+
+    /// A loop behind the results (`0x2703E0`) or a play-back from the
+    /// start (`game_start_replay`) begun: its return frame taken with the
+    /// states as they are.
+    fn replay_begin(&mut self, e: Event) {
+        self.loop_return = Some(self.states());
+        self.events.push(e);
     }
 
     /// `gamemodule_set_state` (`0x231240`): the request kept; with `now` a
@@ -1106,6 +1134,9 @@ impl Flow {
                     self.wait = info.kind == 0;
                     if self.wait {
                         nis.queue_transport(true, false);
+                        // Its last call: `music_game_event(20, 1)`, a new
+                        // race song (and with it the song box).
+                        self.events.push(Event::MusicToMountain);
                     }
                     nis.stop(0);
                     nis.queue_intro(if self.heats_flag { 3 } else { 2 });
@@ -1618,7 +1649,7 @@ impl Flow {
             // The state's screen done: the replay ended, the state's flag.
             2 => {
                 self.overlays.after = 0;
-                self.events.push(Event::ReplayEnd);
+                self.replay_end();
                 self.done = true;
             }
             // The PDA removed (`0x20D1D8`), every overlay closed.
@@ -1649,12 +1680,12 @@ impl Flow {
             0xA | 0xB => match self.overlays.choice {
                 // Next Heat: the replay ended, state 13 at once.
                 1 => {
-                    self.events.push(Event::ReplayEnd);
+                    self.replay_end();
                     self.set_state(13, 0, true, &Status::default(), nis);
                 }
                 // Go To Map: the replay ended, on to the map.
                 2 => {
-                    self.events.push(Event::ReplayEnd);
+                    self.replay_end();
                     self.overlays.after = 4;
                 }
                 // Restart: the dialog (not from the pause menu).
@@ -1674,16 +1705,16 @@ impl Flow {
                 // Next Event: the replay ended, the map in mode 1
                 // (gp−0xB5C = 1) over the race (0x21).
                 3 => {
-                    self.events.push(Event::ReplayEnd);
+                    self.replay_end();
                     self.overlays.map.mode = 1;
                     self.overlays.open(0x21);
                 }
                 // Replay: the replay ended (the results' loop stopped), the
                 // replay menu (0x11) and a play-back from the start.
                 6 => {
-                    self.events.push(Event::ReplayEnd);
+                    self.replay_end();
                     self.overlays.open(0x11);
-                    self.events.push(Event::ReplayStart);
+                    self.replay_begin(Event::ReplayStart);
                 }
                 // The Multiplayer standings (0x23): a screen the port
                 // hasn't.
@@ -1744,7 +1775,7 @@ impl Flow {
         };
         o.open(next);
         if !(6..=11).contains(&o.info.event_type) {
-            self.events.push(Event::ReplayLoop);
+            self.replay_begin(Event::ReplayLoop);
         }
     }
 
@@ -1998,6 +2029,30 @@ mod tests {
     /// bit 3, the stream asked for the start, then the wait for that view
     /// and 120 ticks before the gondola goes on and state 1 is asked for.
     #[test]
+    fn next_heat_over_the_loop_leaves_the_results() {
+        // The standings up in state 7 and the loop behind them begun; the
+        // loop's frames lay the race's states (4) over the flow's.
+        let mut f = Flow::new(Overlays::default());
+        f.overlays.info = RaceInfo { mode: 0, kind: 0, heat: 1, ..info() };
+        f.state = 7;
+        f.overlays.open(0xB);
+        f.replay_begin(Event::ReplayLoop);
+        f.events.clear();
+        f.replay = true;
+        let mut frame = f.states();
+        frame.state = 4;
+        f.set_states(&frame);
+        // Next Heat: `replay_race_end` gives the results back before
+        // state 13 is entered, so state 7's leave closes the standings.
+        f.overlays.choice = 1;
+        let mut nis = Flights::default();
+        f.after_close(&mut nis);
+        assert_eq!(f.state, 13);
+        assert!(f.overlays.closing(0xB), "the standings closed by state 7's leave");
+        assert_eq!(f.events.first(), Some(&Event::ReplayEnd));
+    }
+
+    #[test]
     fn world_circuits_retry_waits_for_its_view_and_the_flight() {
         let mut f = Flow::new(Overlays::default());
         f.overlays.info = RaceInfo { mode: 0, kind: 0, event_type: 0, event_id: 0, ..info() };
@@ -2007,6 +2062,7 @@ mod tests {
         assert_eq!(f.state, 13);
         assert_eq!(nis.queued, Some(true));
         assert!(f.events.contains(&Event::Reset));
+        assert!(f.events.contains(&Event::MusicToMountain), "the flight's music_game_event(20, 1)");
         assert_eq!(f.loadtext.wanted & 8, 8);
         let mut ticks = 0;
         let streamed = Status { start_view_in: true, ..Status::default() };

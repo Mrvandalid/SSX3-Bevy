@@ -833,6 +833,13 @@ impl Overlays {
         self.residents.clear();
     }
 
+    /// Whether an overlay of this id is on the stack, closing or closed
+    /// (phase 7 or 8).
+    #[cfg(test)]
+    pub(crate) fn closing(&self, id: u32) -> bool {
+        self.stack.iter().any(|s| s.id == id && s.phase >= 7)
+    }
+
     /// Whether an overlay of this id is on the stack, not closed.
     pub fn showing(&self, id: u32) -> bool {
         self.stack.iter().any(|s| s.id == id && s.phase != 8)

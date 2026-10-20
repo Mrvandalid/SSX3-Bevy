@@ -1568,8 +1568,9 @@ impl Nis {
     /// 0xD, chosen now; in the air 0xE alone, looping and chosen now, else
     /// 0xF looping) or the gondola's (0x12, chosen now; 0x13; 0x14 alone or
     /// 0x15, looping), readied and started at once without its start
-    /// transition's fade in. (It also sets a flag of gp−0x854's `+0xF44` and
-    /// sends the music event 0x14, which the port doesn't.) `players` is the
+    /// transition's fade in. (It also sets a flag of gp−0x854's `+0xF44`,
+    /// which the port doesn't, and sends the music event 0x14, which the
+    /// flow sends beside its call: `ssx3_hud::flow::Event::MusicToMountain`.) `players` is the
     /// players' count (`+0x7C`).
     #[allow(clippy::too_many_arguments)]
     pub fn queue_transport(&mut self, gondola: bool, departure: bool, players: usize, lib: &Library, roles: &[u32; 21], clock: &mut Rand, places: &dyn Places) -> u8 {
