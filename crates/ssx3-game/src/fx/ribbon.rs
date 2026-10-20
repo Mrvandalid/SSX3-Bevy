@@ -155,10 +155,11 @@ fn game_dir(v: Vec3) -> Vec3 {
 /// transform times the board bone's model transform), in game space, kept
 /// as offsets from the physics position the frame drew (the last two
 /// ticks' blended by the overstep, as `crate::ride` places the model): for
-/// a racer a cinematic drives, whose model the script's clip poses (the
-/// next tick reads them at its own position). The others' come from the
-/// pose their tick made ([`record_tick_poses`]), as the game's effects read
-/// the matrices `rider_pose` left before phase 11.
+/// a racer whose tick made no pose (a cinematic's actor in a race of the
+/// `online` mod; the next tick reads them at its own position). The others'
+/// come from the pose their tick made ([`record_tick_poses`]; an actor's
+/// from its actor step, `crate::nis::actors_tick`), as the game's effects
+/// read the matrices `rider_pose` left before phase 11.
 fn record_bones(
     ride: Option<Res<crate::ride::Ride>>,
     blend: crate::display::Blend,
@@ -245,9 +246,52 @@ pub(crate) struct TickPose {
 pub(crate) struct TickPoses {
     poses: Vec<Option<TickPose>>,
     names: Vec<String>,
+    /// The pose of each racer a cinematic drives as its actor step made it
+    /// this tick (`crate::nis::actors_tick`; none in a race of the `online`
+    /// mod, whose actors' models aren't the tick's).
+    acted: Vec<Option<TickPose>>,
 }
 
 impl TickPoses {
+    /// Before the actors' tick: no actor posed yet.
+    pub(crate) fn clear_acted(&mut self, n: usize) {
+        self.acted.clear();
+        self.acted.resize(n, None);
+    }
+
+    /// Racer `k`'s pose as its actor step made it: the rider's bones from
+    /// the clip's `pose` (the hips its translation, the others their bind
+    /// places, `rider`'s own model), `board`'s `board_childg`, all placed by
+    /// the actor's model matrix `base` (Bevy space, the size in it), as the
+    /// game's bone tables keep them. `joint` gives a joint's name and its
+    /// local transform's translation.
+    pub(crate) fn act<'a>(&mut self, k: usize, base: Mat4, rider: &crate::rider::Rider, pose: &crate::rider::Pose, board: &crate::rider::BoardPose, joint: impl Fn(Entity) -> Option<(&'a str, Vec3)>) {
+        if self.names.is_empty() || k >= self.acted.len() {
+            return;
+        }
+        let bone = |m: Mat4| -> ssx3_fx::spray::Bone { [game_point(m.x_axis.truncate()), game_point(m.y_axis.truncate()), game_point(m.z_axis.truncate()), game_point(m.w_axis.truncate())] };
+        // The model's bones (`Skeleton::model`'s walk on the rider's joints).
+        let mut model: Vec<Mat4> = Vec::with_capacity(rider.joints.len());
+        let mut names: Vec<Option<&str>> = Vec::with_capacity(rider.joints.len());
+        for (i, &e) in rider.joints.iter().enumerate() {
+            let (name, bind) = joint(e).map_or((None, Vec3::ZERO), |(n, t)| (Some(n), t));
+            let t = if i == 0 { pose.hips } else { bind };
+            let r = pose.rotations.get(i).copied().unwrap_or(Quat::IDENTITY);
+            let parent = rider.parents.get(i).copied().flatten().and_then(|p| model.get(p).copied()).unwrap_or(base);
+            model.push(parent * Mat4::from_rotation_translation(r, t));
+            names.push(name);
+        }
+        let (p, q) = board.child_model();
+        let board = bone(base * Mat4::from_rotation_translation(q, p));
+        let mut bones = [board; ssx3_rider::pose::BONES];
+        for (slot, name) in bones.iter_mut().zip(&self.names) {
+            if let Some(i) = names.iter().position(|n| n.is_some_and(|n| n.eq_ignore_ascii_case(name))) {
+                *slot = bone(model[i]);
+            }
+        }
+        self.acted[k] = Some(TickPose { bones, board });
+    }
+
     pub(crate) fn get(&self, k: usize) -> Option<&TickPose> {
         self.poses.get(k).and_then(Option::as_ref)
     }
@@ -280,7 +324,11 @@ fn record_tick_poses(ride: Option<Res<crate::ride::Ride>>, mut poses: ResMut<Tic
     for (k, racer) in racers.iter().enumerate() {
         let b = &racer.board;
         let acting = ride.cine.acting.get(k).is_some_and(Option::is_some);
-        poses.poses[k] = b.posed.bones.filter(|_| !acting).map(|pb| {
+        if acting {
+            poses.poses[k] = poses.acted.get(k).copied().flatten();
+            continue;
+        }
+        poses.poses[k] = b.posed.bones.map(|pb| {
             let size = b.size();
             let bone = |(at, q): (Vec3, Quat)| -> ssx3_fx::spray::Bone { [q * Vec3::X * size, q * Vec3::Y * size, q * Vec3::Z * size, b.pos + at] };
             let mut board = bone(pb.board_child);

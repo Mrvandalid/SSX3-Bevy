@@ -790,7 +790,7 @@ pub struct Clips {
 #[derive(Clone)]
 pub(crate) struct Pose {
     pub(crate) hips: Vec3,
-    rotations: Vec<Quat>,
+    pub(crate) rotations: Vec<Quat>,
     pub(crate) board: Option<BoardPose>,
     /// The in-game hands' morph weights (part 7's channel; none from a clip
     /// without it, which doesn't cover them, `anim_blend`).

@@ -692,17 +692,23 @@ pub fn spawn_bars(commands: &mut Commands) {
 /// in the race's tick after the racers' step and before their sounds, as
 /// the world's riders' tick runs before the audio frame; not while the
 /// views aren't streamed in (`gamemodule_tick` `0x2306A8` runs no world
-/// then).
+/// then). The pose is also what the effects' phase 11 reads of an actor
+/// (its bone tables, which the actor step's `rider_pose` leaves:
+/// [`crate::fx::ribbon::TickPoses`]).
+#[allow(clippy::too_many_arguments)]
 pub fn actors_tick(
     ride: Option<ResMut<crate::ride::Ride>>,
     hud: Option<Res<crate::ui::hud::GameHud>>,
     riders: Query<(&crate::ride::RacerIndex, &crate::rider::Rider, &crate::rider::BoardPose)>,
+    joints: Query<(&Name, &Transform)>,
+    mut poses: ResMut<crate::fx::ribbon::TickPoses>,
     anim: Option<Res<crate::rider::Animation>>,
     net: Option<Res<crate::mods::online_race::NetTick>>,
 ) {
     let Some(mut ride) = ride else { return };
     let ride = &mut *ride;
     let mut posed = vec![None; ride.race.racers.len()];
+    poses.clear_acted(ride.race.racers.len());
     let tick = ride.race.tick;
     if hud.as_ref().is_some_and(|h| !h.race_runs()) {
         ride.race.tick += 1;
@@ -725,6 +731,7 @@ pub fn actors_tick(
         let board = pose.board.unwrap_or(*board);
         let hips = game(base.transform_point3(pose.hips)) * 100.0;
         let root = game(base.transform_point3(board.root.0)) * 100.0;
+        poses.act(index.0, base, rider, &pose, &board, |e| joints.get(e).ok().map(|(n, t)| (n.as_str(), t.translation)));
         if let Some(slot) = posed.get_mut(index.0) {
             *slot = Some((Some(hips), root));
         }
