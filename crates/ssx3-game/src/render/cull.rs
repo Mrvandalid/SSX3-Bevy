@@ -275,7 +275,11 @@ fn cull_instances(
             let b = &e.bounds;
             streamed(e) && ssx3_fx::view::box_test(view, b.lo, b.hi) != ssx3_fx::view::BoxTest::Outside && !occluders.hides_sphere(b.centre, b.radius)
         });
-        for (sent, k) in list.drawn().map(|(k, _)| k).chain(objects).enumerate() {
+        // The objects' draws go first: the GameModule's draw sends the
+        // object groups (`world_draw_object_groups` `0x230630`, whose
+        // wrappers draw their instances) before `world_draw_instance_list`.
+        let objects: Vec<u32> = objects.collect();
+        for (sent, k) in objects.into_iter().chain(list.drawn().map(|(k, _)| k)).enumerate() {
             cull.next[k as usize] = true;
             mine[k as usize] = true;
             ranks[k as usize] = sent as u32;

@@ -779,6 +779,13 @@ type ModelPiece = (Handle<Mesh>, Handle<crate::render::gs::ModelMaterial>);
 /// A model's meshes, ready to spawn: one entry per mesh.
 type ModelPieces = Vec<ModelPiece>;
 
+/// An instance's meshes as a MultiSplineModifier's copies draw them, each
+/// blended one's place in the draw records' order: the copy is drawn
+/// through the instance (`multispline_draw_copies` `0x35AEE0`,
+/// `gfx_draw_model` with the copy's rest matrices), so its meshes key by
+/// their objects' origins where the copy puts them.
+type CopyPieces = Vec<(Handle<Mesh>, Handle<crate::render::gs::ModelMaterial>, Option<crate::render::gs_sort::SortPoint>)>;
+
 /// How an instance's meshes are coloured (`gfx_draw_model`).
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Shade {
@@ -1041,7 +1048,7 @@ pub(crate) struct ModelSpawn {
     /// Animated models' pieces per object, in the object's own space.
     by_object: std::collections::HashMap<PiecesKey, Vec<(ModelPieces, Vec<usize>)>>,
     /// Each instance's rest pose, for its copies.
-    built: std::collections::HashMap<(u8, u32), ModelPieces>,
+    built: std::collections::HashMap<(u8, u32), CopyPieces>,
     tree: ssx3_fx::octree::Octree<u32>,
     cull: crate::render::cull::Builder,
     spawned: usize,
@@ -1137,7 +1144,19 @@ impl ModelSpawn {
             };
             let key: PiecesKey = (inst.model, shade.clone());
             let rest = baked.entry(key.clone()).or_insert_with(|| builder.baked(model, &shade));
-            built.insert(inst.id, rest.0.clone());
+            {
+                let (pieces, objects_of, slots_of) = &*rest;
+                let copy: CopyPieces = pieces
+                    .iter()
+                    .enumerate()
+                    .map(|(n, (mesh, material))| {
+                        let textures = slots_of.get(n).map_or((-1, -1), |&slot| slot_textures(w, model, slot));
+                        let at = objects_of.get(n).map_or(Vec3::ZERO, |&object| (axes * object_to_model(model, object)).w_axis.truncate());
+                        (mesh.clone(), material.clone(), sorted(builder.materials, material).then(|| sort_point(at, textures, order, n)))
+                    })
+                    .collect();
+                built.insert(inst.id, copy);
+            }
             let animated = model.objects.iter().any(|o| o.track.is_some());
             // A lit instance's set is its own (`crate::world::instance_light`), so are
             // its materials.
@@ -1409,7 +1428,7 @@ pub struct WorldScripts {
     /// Kept in step with the race's collision while riding (`crate::ride`).
     pub scripts: ssx3_race::scripted::Scripts,
     /// Each instance's rest pose, by (location, id), for its copies.
-    built: std::collections::HashMap<(u8, u32), ModelPieces>,
+    built: std::collections::HashMap<(u8, u32), CopyPieces>,
     models: std::collections::HashMap<world::model::ObjectId, world::model::Model>,
     /// The four-cornered models (a flag's quad): corners in model space, UVs.
     quads: std::collections::HashMap<world::model::ObjectId, ([Vec3; 4], [Vec2; 4])>,
@@ -2481,8 +2500,11 @@ fn apply_scripts(
                     commands
                         .spawn((Transform::from_matrix(axes * scaled(m) * axes_inv), Visibility::default(), ScriptCopy { location: inst.location, id: inst.id, index, scale: inst.scale, stream: inst.stream }))
                         .with_children(|c| {
-                            for (mesh, material) in pieces {
-                                c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                            for (mesh, material, point) in pieces {
+                                let mut piece = c.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                                if let Some(point) = point {
+                                    piece.insert(*point);
+                                }
                             }
                         });
                 }
