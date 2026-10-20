@@ -1443,6 +1443,12 @@ pub struct Nis {
     cue_script: Option<usize>,
     pub playing: bool,
     pub fade: Option<Fade>,
+    /// The view's transition object is another's, still running (a
+    /// reset's, which replaced [`Nis::fade`]: `transition_start` puts one
+    /// object on the view); set by the race each tick. A player waiting on
+    /// its start transition reads the view's (`+0x44`), so it waits on that.
+    #[serde(default)]
+    pub view_other: bool,
     pub letterbox: Letterbox,
     pub out: Vec<Output>,
     /// Script cameras activated or let go so far: a cut for the drawing.
@@ -2303,7 +2309,9 @@ impl Nis {
                 }
             }
             let p = &mut self.players[ch];
-            if self.fade.is_none() && p.start_frames == 0 {
+            // The wait ends with the view's transition (`+0x44` of the
+            // object it holds, whoever's: a reset's that replaced it too).
+            if self.fade.is_none() && !self.view_other && p.start_frames == 0 {
                 p.start_held = false;
                 p.start_wait = false;
             }
@@ -3503,6 +3511,36 @@ mod tests {
             step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
         }
         assert_eq!((nis.situation(1, 0), nis.status(1)), (0x10, 1));
+    }
+
+    /// A player waiting on its start transition reads the view's
+    /// transition object (`0x2769F0`, `+0x44`): a reset's that replaced
+    /// the cinematic's keeps it waiting until that one ends.
+    #[test]
+    fn a_start_wait_waits_on_the_reset_transition_that_replaced_it() {
+        // The transition (13) with a start fade in of 10 frames.
+        let mut lib = transport_library();
+        let mut s = (**lib.scripts[0].as_ref().unwrap()).clone();
+        s.header = s.header.map(|h| Header { start: Transition { kind: 1, colour: 0, fade_in: 10, hold: 0, fade_out: 10 }, ..h });
+        lib.scripts[0] = Some(Arc::new(s));
+        let mut clock = Rand::seeded(1);
+        let roles = [0u32; 21];
+        let mut nis = Nis::default();
+        nis.queue(1, 0xD, 0, [-1; 3], false, &lib, &roles, &mut clock);
+        nis.prepare(1, &lib, &roles, &mut clock);
+        nis.start(1, true, false, &lib, &mut clock, &Flat);
+        step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+        assert!(nis.waiting() && nis.fade.is_some(), "{:?}", nis.fade);
+        // The reset's transition replaces the cinematic's.
+        nis.fade = None;
+        nis.view_other = true;
+        for _ in 0..10 {
+            step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+        }
+        assert!(nis.waiting());
+        nis.view_other = false;
+        step(&mut nis, &lib, &roles, &mut clock, false, &Flat);
+        assert!(!nis.waiting());
     }
 
     #[test]

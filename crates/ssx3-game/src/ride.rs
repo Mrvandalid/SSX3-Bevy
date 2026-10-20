@@ -1932,6 +1932,7 @@ pub(crate) fn step(
         }
     }
     ride.was_resetting = resetting;
+    ride.cine.nis.view_other = ride.transition.is_some();
     // The `checkpoint` mod's return, at the reset's placing and its end
     // (nothing with it off).
     crate::mods::checkpoint::after_step(checkpoints.as_deref_mut(), ride, &ev);
