@@ -35,6 +35,9 @@ use ssx3_race::sound_clock::{Length, RegionLength};
 
 use crate::Args;
 
+/// The banks kept for the session ([`Resident`]): the loading screens'.
+pub const RESIDENT: [u8; 1] = [bank::LOADING];
+
 /// The world's banks by the game's bank index (`0x285FD0`, from `BANKS.INF`,
 /// section `[WORLD]`; AUX 6 and TRICKY 7 have none).
 pub mod bank {
@@ -50,6 +53,9 @@ pub mod bank {
     pub const LOCATION: u8 = 8;
     pub const LAND: u8 = 10;
     pub const SPUBOARD: u8 = 0x10;
+    /// `LoadingScreen.bnk`, loaded by `sound_construct` and kept
+    /// (`sound_load_loading_bank` `0x28F428`).
+    pub const LOADING: u8 = 13;
 }
 
 const WORLD_BANKS: [(u8, &str); 7] = [
@@ -944,9 +950,36 @@ fn lengths_of(bank: &Bank) -> Arc<Vec<Length>> {
 impl FromWorld for Sounds {
     fn from_world(world: &mut World) -> Self {
         let lib = world.get_resource_or_init::<crate::audio::library::Library>().clone();
-        let s = Sounds { banks: HashMap::new(), lengths: HashMap::new(), lib: Some(lib) };
+        let mut s = Sounds { banks: HashMap::new(), lengths: HashMap::new(), lib: Some(lib) };
+        if let Some(r) = world.get_resource::<Resident>() {
+            s.keep(r);
+        }
         s.mirror();
         s
+    }
+}
+
+/// The banks the sound object loads at its construction and keeps for the
+/// session (`sound_construct`: `LoadingScreen.bnk` in bank 13,
+/// `sound_load_loading_bank` `0x28F428`), which no race's or front end's
+/// banks replace. The port reads it the first time it's wanted (the disc
+/// reader takes no time), then keeps it as the game does.
+#[derive(Resource, Default)]
+pub struct Resident {
+    banks: Vec<(u8, BankSlots, Arc<Vec<Length>>)>,
+}
+
+impl Resident {
+    pub fn has(&self, bank: u8) -> bool {
+        self.banks.iter().any(|(b, _, _)| *b == bank)
+    }
+
+    /// A bank read once from its file and kept; false if it isn't there.
+    pub fn load(&mut self, index: u8, path: &Path) -> bool {
+        let Ok(data) = ssx3_formats::data::read(path) else { return false };
+        let Ok(bank) = Bank::parse(&data) else { return false };
+        self.banks.push((index, slots_of(&bank, &data), lengths_of(&bank)));
+        true
     }
 }
 
@@ -984,10 +1017,26 @@ impl Sounds {
         }
     }
 
-    /// Every bank replaced by those of `other` (a race's world banks).
+    /// Every bank replaced by those of `other` (a race's world banks),
+    /// those resident kept.
     pub fn replace(&mut self, other: Sounds) {
+        let resident: Vec<u8> = RESIDENT.iter().copied().filter(|b| self.banks.contains_key(b)).collect();
+        let kept: Vec<_> = resident.iter().filter_map(|b| Some((*b, self.banks.get(b)?.clone(), self.lengths.get(b)?.clone()))).collect();
         self.banks = other.banks;
         self.lengths = other.lengths;
+        for (b, slots, lengths) in kept {
+            self.banks.insert(b, slots);
+            self.lengths.insert(b, lengths);
+        }
+        self.mirror();
+    }
+
+    /// The resident banks put in (a new race's or front end's banks).
+    pub fn keep(&mut self, r: &Resident) {
+        for (b, slots, lengths) in &r.banks {
+            self.banks.insert(*b, slots.clone());
+            self.lengths.insert(*b, lengths.clone());
+        }
         self.mirror();
     }
 
@@ -1983,6 +2032,7 @@ impl Plugin for SoundPlugin {
         app.init_resource::<crate::audio::library::Library>()
             .add_audio_source::<crate::audio::library::LibrarySource>()
             .add_systems(Startup, start_library)
+            .init_resource::<Resident>()
             .init_race_resource::<Sounds>()
             .init_race_resource::<Mixer>()
             .init_race_resource::<AudioFrame>()

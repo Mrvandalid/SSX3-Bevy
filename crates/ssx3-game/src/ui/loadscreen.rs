@@ -368,16 +368,18 @@ fn load_screen(loading: &mut Loading, args: &crate::Args, setup: Option<&crate::
 
 /// The loading screens' bank (`sound_load_loading_bank` `0x28F428`, from
 /// `sound_construct`: `data/audio/LoadingScreen.bnk` into bank 13 at boot,
-/// kept for the session; the port's banks are made anew with each race
-/// and front end, so it is loaded again when it's wanted and missing).
-const LOADING_BANK: u8 = 13;
+/// kept for the session: [`crate::audio::Resident`], read the first time
+/// it's wanted).
+const LOADING_BANK: u8 = crate::audio::bank::LOADING;
 
-fn loading_bank(args: Res<crate::Args>, loading: Option<Res<Loading>>, mut sounds: ResMut<crate::audio::Sounds>) {
-    if loading.is_none_or(|l| l.sound != Some(true)) || args.screenshot.is_some() || sounds.has_bank(LOADING_BANK) {
+fn loading_bank(args: Res<crate::Args>, loading: Option<Res<Loading>>, mut resident: ResMut<crate::audio::Resident>, mut sounds: ResMut<crate::audio::Sounds>) {
+    if loading.is_none_or(|l| l.sound != Some(true)) || args.screenshot.is_some() || resident.has(LOADING_BANK) {
         return;
     }
     let path = extracted(&args).join("DATA/AUDIO/AUDIO.BIG/data/audio/LoadingScreen.bnk");
-    if !sounds.load_bank(LOADING_BANK, &path) {
+    if resident.load(LOADING_BANK, &path) {
+        sounds.keep(&resident);
+    } else {
         info!("sound: no LoadingScreen.bnk");
     }
 }
