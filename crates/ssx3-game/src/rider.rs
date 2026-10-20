@@ -1628,9 +1628,21 @@ fn fixed_parts(files: &std::collections::HashMap<String, PathBuf>, look: &Outfit
     let named = |models: &[mpf::Model], n: &str| models.iter().find(|m| !n.is_empty() && m.name == n).cloned();
     // (part file, a substitute's) and the slot.
     let mut slots: Vec<(String, bool, blend::Slot)> = Vec::new();
+    // `model_attach_lod` (`0x30D5E0`): a model goes to the slot of its file
+    // id, made by the first attached (its bone count `+0x44` the first's
+    // `+0x4A`; the items' levels go H, M, L, shadow); a later item's model
+    // of that id takes its level's place in the slot.
     let mut add = |file: &str, substitute: bool, levels: [Option<mpf::Model>; 4]| {
         let Some(first) = levels.iter().flatten().next() else { return };
-        let (id, bones) = (first.file_id, levels[0].as_ref().unwrap_or(first).bones.len());
+        let (id, bones) = (first.file_id, first.bones.len());
+        if let Some((_, _, slot)) = slots.iter_mut().find(|(_, _, s)| s.id == id) {
+            for (have, new) in slot.levels.iter_mut().zip(levels) {
+                if new.is_some() {
+                    *have = new;
+                }
+            }
+            return;
+        }
         slots.push((file.to_string(), substitute, blend::Slot { id, bones, levels }));
     };
     for (file, names) in &look.slots {
