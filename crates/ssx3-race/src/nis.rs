@@ -1032,13 +1032,14 @@ impl Places for WorldPlaces<'_> {
     }
 
     /// The solid surfaces on the vertical 1 km up and down (the terrain
-    /// and the instances, `world_segment_all`'s `0x33D6B0`), the nearest to
-    /// `at.z` (ties to the first met from above; the game breaks them by
-    /// its records).
+    /// and the instances, `world_segment_all` `0x3364A0` through
+    /// `octree_walk_column`), the nearest to `at.z`; at the same distance
+    /// an instance's before a patch's, then the lower id (the instance's
+    /// `+0x78`, the patch's `+0x150`: [`ssx3_rider::collide::CollisionWorld::pick_rank`]).
     fn ground(&self, at: Vec3) -> Option<f32> {
         let mut hits = Vec::new();
         self.world.raycast_all(at + Vec3::Z * 100_000.0, -Vec3::Z, 200_000.0, &mut hits);
-        hits.iter().map(|h| h.point.z).min_by(|a, b| (a - at.z).abs().total_cmp(&(b - at.z).abs()))
+        hits.iter().min_by(|a, b| (a.point.z - at.z).abs().total_cmp(&(b.point.z - at.z).abs()).then_with(|| self.world.pick_rank(a.tri).cmp(&self.world.pick_rank(b.tri)))).map(|h| h.point.z)
     }
 }
 
