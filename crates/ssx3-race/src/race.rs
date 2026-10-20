@@ -1601,8 +1601,11 @@ impl Race {
             // 0 there (the traces: of 1,700 AI grind ticks with no jump
             // event, every word non-zero came after a riding rider, and
             // after one in the air, on a rail, crashed or resetting none).
-            // The crouch's (an outer caller's `$f23`, saved by
-            // `rider_anim_by_prewind`) is mostly 0 too: [deviations].
+            // The crouch's is 0 on every path (`state_crouch_input`: the
+            // last save there is `rider_catch_rail`'s or
+            // `rider_anim_by_prewind`'s of `$f23`, which nothing from
+            // `riders_tick` down sets, or the takeoff sound's or turn
+            // round's of `$s0`'s upper half; [rails.md]).
             stack_word = if r.board.glances(&quantized) && r.board.riding(&quantized) {
                 let steer = quantized.steer.clamp(-1.0, 1.0);
                 if r.board.states.attacking { steer.clamp(-0.5, 0.5) } else { steer }
