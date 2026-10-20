@@ -1173,7 +1173,8 @@ pub fn clip_length(bank: &afl::Bank, clip: usize) -> f32 {
 /// A driven motion whose anim plays one clip by the step (update kinds
 /// 0–2: `0x1048C0`, `0x104940`, `0x1049C0`), and whether it loops (kind 2):
 /// the crashes (`crate::crash::clip`, by their anim id), the riding
-/// turn round and stop (anims 0x15 and 4, kind 0) and the wobble (kind 1). Its owner sets its time
+/// turn round and stop (anims 0x15 and 4, kind 0), the wobble (kind 1),
+/// the rail catch and the rail spins (kind 0). Its owner sets its time
 /// while it is the track's newest; fading out under a newer one, the
 /// game's instance goes on by its kind, from the step (`anim_track_advance`
 /// at its own rate). The other driven owners' kinds read the rider (the
@@ -1186,8 +1187,10 @@ fn plain_driven(key: u32) -> Option<bool> {
         0x3 => crate::crash::clip(key as u16).map(|c| c.looping),
         0xB if matches!(key & 0xFFFF, 0x15 | 0x4) => Some(false),
         // The wobble's anims (0x37–0x3C, clips 204–209: update kind 1,
-        // `0x104940`, records at `0x446B94`).
-        0x8 => Some(false),
+        // `0x104940`, records at `0x446B94`), the rail catches (0x44–0x46,
+        // clips 157–159) and the rail spins (0x31–0x36, clips 219–224),
+        // both kind 0 (records at `0x446D00`, `0x446AEC`).
+        0x4 | 0x5 | 0x8 => Some(false),
         _ => None,
     }
 }
