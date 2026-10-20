@@ -1928,6 +1928,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
     if std::mem::take(&mut tricks.grab_let_go) && !c.empty && c.current.driven.is_some_and(|k| k >> 16 == 1) {
         c.current.rate = -1.0;
     }
+    // One at its pose holds there (rate 0), fading out under a tweak
+    // started in the same step too.
+    if std::mem::take(&mut tricks.grab_held) && !c.empty && c.current.driven.is_some_and(|k| k >> 16 == 1) {
+        c.current.rate = 0.0;
+    }
     {
         let state = RideState {
             air: !b.grounded && !b.states.crouch_air,
@@ -2103,7 +2108,13 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                     let clips = if b.smooth.crouch.value <= (1.0 - b.smooth.lean.value.abs()) * 0.5 { [55, 54, 56] } else { [55, 53, 56] };
                     c.start(Motion::Lean3(clips), 0.23);
                 }
-                (Some(grab), _, _, _, _, _) if !b.grounded => c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23),
+                (Some(grab), _, _, _, _, _) if !b.grounded => {
+                    c.drive(0x1_0000 | grab.clip.clip as u32, grab.clip.clip, grab.time, None, 0.23);
+                    // At the grab rate, 0 while its pose holds (`grab_state`
+                    // sets the instance's `+0x90`): fading out under a tweak
+                    // it stays where it held.
+                    c.current.rate = grab.rate();
+                }
                 (None, Some(mut play), _, _, _, _) if state.air => {
                     if c.placement_idle && play.id == crate::air::anim::IDLE {
                         // `state_fall` (0x12F730) keeps an already playing

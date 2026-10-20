@@ -316,6 +316,12 @@ impl GrabAnim {
         self.rate > 0.0 && self.time >= self.length()
     }
 
+    /// Its instance's rate (`+0x90`: the grab rate set after its start, 0
+    /// while it holds its pose), which it fades out at too.
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
     /// Plays on by `dt`, held at the ends (a clip's length is its frame
     /// count less one, over 30).
     fn advance(&mut self, dt: f32) {
@@ -668,6 +674,11 @@ pub struct Tricks {
     /// (`grab_state`: its instance's rate `+0x90` set to −1), for the
     /// anim pick to play it backwards as the air idle fades it out.
     pub grab_let_go: bool,
+    /// A grab's anim reached its pose this step (`grab_state` at marker 1:
+    /// its instance's rate `+0x90` set to 0), for the anim pick to hold the
+    /// instance there, even if a tweak starts over it this step.
+    #[serde(default)]
+    pub grab_held: bool,
     /// The landing the touchdown made in the post-step ([`Tricks::touchdown`]),
     /// or the crash a surface or a wall started there, for this step to take.
     touched_down: Option<Landing>,
@@ -1638,6 +1649,7 @@ impl Tricks {
         if self.phase == 1 && anim.passed(1) {
             self.trick_start(GRAB_TRICKS[g]);
             anim.rate = 0.0;
+            self.grab_held = true;
             if let Some((held, _)) = overlays(g) {
                 self.start_overlay((held, 30), rate);
             }
@@ -1669,6 +1681,7 @@ impl Tricks {
             if grab == Some(g) && tweak {
                 if anim.passed(1) {
                     anim.rate = 0.0;
+                    self.grab_held = true;
                     self.trick_start(id);
                     let over = match anim.kind {
                         GrabKind::Uber => uber_of(g).map(|u| u.overlay),
