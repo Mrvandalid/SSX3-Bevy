@@ -42,6 +42,8 @@ No reference. The same ids, sizes and vtables as `ov_open` (17 `0x4746E8`; 18, 1
 
 ## The profile save (36) and the autosave (37)
 
+Ported 2026-10-20: the profile save as `ssx3_hud::memcard::ProfileSave` in `ssx3_hud::overlay`'s `Kind::SaveCard` (the replay's save screens' popup handling, with the keyboard over it on `Fullkeyboard`); the autosave isn't (nothing on the disc opens it).
+
 Both are memory card states ([frontend-online.md](frontend-online.md), *The memory card base*; [fe-screens-4.md](fe-screens-4.md) has the replay saves built the same way).
 
 **The profile save** (`memcard_save_state_new` `0x2110D0(mem, engine, pads, purpose)`; vtable `0x472568`: `+0x0C` `0x221DD0`, `+0x24` setup, `+0x2C` exit, `+0x9C` events, `+0xA4` answers, `+0xD4` rows, `+0x10C` finish, `+0x12C`–`+0x13C` button help). The purpose (`+0x278`) is 0x2A from `ov_open` and the options screen (`0x1FA340`), 0x18 from dialog 38 (Quit to Main's save).

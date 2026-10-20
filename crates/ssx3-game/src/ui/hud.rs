@@ -1443,6 +1443,12 @@ pub fn tick(
                     mu.set_custom_playlist(playlist, &mut || clock.draw(), &mixer);
                 }
             }
+            // The profile save's name, the slot's (`newplayer_set_slot_name`).
+            ssx3_hud::flow::Event::SlotName => {
+                if let Some(name) = hud.flow.overlays.named.take() {
+                    career.slot_name = Some(name);
+                }
+            }
             // The radio's Square on an owned song: it plays.
             ssx3_hud::flow::Event::PlaySong(song) => {
                 if let Some(mu) = music.as_deref_mut() {

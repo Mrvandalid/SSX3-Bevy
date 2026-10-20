@@ -298,6 +298,9 @@ pub enum Request {
     /// for the character (`0x1588B8`, `0x158890`) and the playlist given
     /// the music (`music_set_custom_playlist`).
     Songs { character: u8, owned: u64, playlist: u64 },
+    /// The profile save's name for the slot (`newplayer_set_slot_name`,
+    /// committed), before its save: [`Overlays::named`].
+    SlotName,
     /// The radio's Square on an owned song in a race: that song made the
     /// playlist's current and started (`music_start_race(…, 0, 0, −1, 1)`).
     PlaySong(usize),
@@ -467,12 +470,16 @@ pub struct RadioView {
 /// A race's save screen and the memory card dialog over it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct SaveCard {
-    state: memcard::SaveRace,
+    state: memcard::CardState,
     /// The dialog (`fe_memcard_show_dialog`'s `cFEPopupConfirm`, a child
     /// on the `popup` screen), its screen the state's last.
     popup: Option<CardPopup>,
     /// What the state's handlers asked, for its update to act on.
     outs: Vec<memcard::Out>,
+    /// The profile save's keyboard for the name (`fe_keyboard_new(…, state,
+    /// 0, pads)`, a child on `Fullkeyboard`), its screen the state's last.
+    #[serde(skip)]
+    keyboard: Option<Box<crate::keyboard::Keyboard>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -560,6 +567,11 @@ pub const AUDIO_STATE: u32 = 0x1010;
 /// The front end's radio (`cFEStateRequestLine`, id 17) as the audio
 /// options push it in a race.
 pub const RADIO_STATE: u32 = 0x1011;
+/// The profile save (overlay 36, 0x24) from the options' Save (purpose
+/// 0x2A)…
+pub const PROFILE_SAVE: u32 = 0x24;
+/// …and from Quit to Main's question (purpose 0x18).
+pub const PROFILE_SAVE_QUIT: u32 = 0x1024;
 
 /// A state on the stack (`uistate_new`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -692,6 +704,10 @@ pub struct Overlays {
     pub radio_mode: u32,
     pub playlist: bool,
     pub audio_menu: u8,
+    /// The name the profile save's keyboard gave the slot, for the caller
+    /// to take with [`Request::SlotName`].
+    #[serde(default)]
+    pub named: Option<String>,
     /// What the radio reads ([`RadioView`]), set by the caller.
     #[serde(default)]
     pub radio: RadioView,
@@ -828,7 +844,13 @@ impl Overlays {
             RADIO_STATE => Kind::Radio(None),
             0x10 => Kind::RewardList(None),
             0x11 => Kind::ReplayMenu(ReplayMenu::default()),
-            0x12 | 0x13 => Kind::SaveCard(Box::new(SaveCard { state: memcard::SaveRace::new(id == 0x12), popup: None, outs: Vec::new() })),
+            0x12 | 0x13 => Kind::SaveCard(Box::new(SaveCard { state: memcard::CardState::Race(memcard::SaveRace::new(id == 0x12)), popup: None, outs: Vec::new(), keyboard: None })),
+            // The profile save (`memcard_save_state_new(…, 0x24, purpose)`):
+            // from the options' Save (0x2A) or Quit to Main's question (0x18).
+            PROFILE_SAVE | PROFILE_SAVE_QUIT => {
+                let purpose = if id == PROFILE_SAVE { 0x2A } else { 0x18 };
+                Kind::SaveCard(Box::new(SaveCard { state: memcard::CardState::Profile(memcard::ProfileSave::new(purpose)), popup: None, outs: Vec::new(), keyboard: None }))
+            }
             _ => return false,
         };
         // `uistate_new` (`0x39DDF0`) leaves the state word at 0x218: phase
@@ -1106,7 +1128,7 @@ impl Overlays {
                 continue;
             }
             // The memory card dialog's are its own state's too.
-            if matches!(&s.kind, Kind::SaveCard(c) if c.popup.is_some()) && k + 1 == s.screens.len() {
+            if matches!(&s.kind, Kind::SaveCard(c) if c.popup.is_some() || c.keyboard.is_some()) && k + 1 == s.screens.len() {
                 continue;
             }
             for e in events {
@@ -1314,12 +1336,29 @@ impl Overlays {
             // (`0x1FE9F0`): `119Save Replay` with its thread 0 as the
             // state's, its texts and rows; `OV_darkblue` with its thread 0;
             // 18 the game-state kind 2 pushed; the HUD hidden.
+            Kind::SaveCard(c) if matches!(c.state, memcard::CardState::Profile(_)) => {
+                // `0x2111E8`: `121Profilesave_pda` with its thread 0, the PDA
+                // resident made (`0x20D158`), the rows numbered, the HUD
+                // hidden.
+                if !load(ctx, s, "121Profilesave_pda", true) {
+                    return;
+                }
+                if let Kind::SaveCard(c) = &s.kind
+                    && let memcard::CardState::Profile(p) = &c.state
+                {
+                    p.setup(&mut s.screens[s.main]);
+                }
+                self.add_pda(ctx);
+                self.hide += 1;
+            }
             Kind::SaveCard(_) => {
                 if !load(ctx, s, "119Save Replay", true) {
                     return;
                 }
                 let Kind::SaveCard(c) = &s.kind else { return };
-                c.state.setup(&mut s.screens[s.main]);
+                if let memcard::CardState::Race(r) = &c.state {
+                    r.setup(&mut s.screens[s.main]);
+                }
                 let replay = c.state.replay();
                 load(ctx, s, "OV_darkblue", false);
                 if replay {
@@ -1343,7 +1382,7 @@ impl Overlays {
         if c.popup.as_ref().is_some_and(|p| p.closing) {
             s.screens.pop();
             c.popup = None;
-            if let Some(d) = c.state.base.dialog_closed() {
+            if let Some(d) = c.state.base_mut().dialog_closed() {
                 c.outs.push(memcard::Out::Dialog(d));
             }
             self.save_card_outs(ctx, s);
@@ -1385,7 +1424,31 @@ impl Overlays {
             self.save_card_outs(ctx, s);
             return;
         }
-        if c.state.base.input(&mut s.screens[s.main], input.dirs[2], input.dirs[3]) {
+        // The keyboard over it (`fe_keyboard_input`) takes every button; its
+        // close tells the state 0x16, Enter first 0xD (`0x211C10`: the name,
+        // then the save).
+        if let Some(kb) = &mut c.keyboard {
+            let k = s.screens.len() - 1;
+            let (sound, done) = kb.input(ctx, &mut s.screens[k], input);
+            self.sounds.extend(sound);
+            if let crate::keyboard::Done::Close(_) = done {
+                let accepted = kb.accepted;
+                let text = String::from_utf8_lossy(&kb.text).into_owned();
+                c.keyboard = None;
+                s.screens.pop();
+                c.state.base_mut().keyboard_closed();
+                if accepted && let memcard::CardState::Profile(p) = &mut c.state {
+                    let (name, more) = p.named(ctx, &text);
+                    self.named = Some(name);
+                    self.requests.push(Request::SlotName);
+                    c.outs.extend(more);
+                }
+                self.save_card_outs(ctx, s);
+            }
+            self.save_card_tick(ctx, s);
+            return;
+        }
+        if c.state.base_mut().input(&mut s.screens[s.main], input.dirs[2], input.dirs[3]) {
             // Taken by the base: no more input this tick.
         } else {
             self.update_input(ctx, s, input);
@@ -1443,14 +1506,40 @@ impl Overlays {
                     }
                 }
                 memcard::Out::Job(j) => self.requests.push(Request::Card(j)),
+                // The profile save's finish (`0x211AF0`): purpose 0x18
+                // leaves the race (`race_leave(…, 0)`); else, as the
+                // replay's, the state and its children closed.
+                memcard::Out::Finish(0x18) => {
+                    self.requests.push(Request::Leave);
+                }
                 memcard::Out::Finish(_) => {
                     if c.popup.take().is_some() {
+                        s.screens.pop();
+                    }
+                    if c.keyboard.take().is_some() {
                         s.screens.pop();
                     }
                     s.phase = 7;
                     s.destroy = true;
                 }
-                memcard::Out::Keyboard(_) => {}
+                // The keyboard for the name, over the state: `Fullkeyboard`
+                // (`fe_keyboard_new`), the slot's name given, at least one
+                // character, the static text `kT_KEYUserName`; set up at once
+                // (`fe_keyboard_trans_in`, done) and started.
+                memcard::Out::Keyboard(name) => {
+                    let Some(data) = ctx.lui.screen("Fullkeyboard") else { continue };
+                    let mut screen = Screen::new(ctx, &data);
+                    screen.play(0, false);
+                    if let Some(k) = screen.find_name("HelpGroup") {
+                        screen.set_drawn(k, false);
+                    }
+                    let label = ctx.strings.get(name_hash("kT_KEYUserName")).unwrap_or("");
+                    let mut kb = crate::keyboard::Keyboard::profile_name(&name, label);
+                    kb.transition_in(ctx, &mut screen, false);
+                    kb.start(ctx, &mut screen);
+                    s.screens.push(screen);
+                    c.keyboard = Some(Box::new(kb));
+                }
             }
         }
     }
@@ -3416,10 +3505,11 @@ impl Owner for StateOwner<'_> {
             let card = self.o.card.clone();
             if c.popup.as_ref().is_some_and(|p| p.running && !p.closing) {
                 if event == 5 {
-                    c.state.base.answer(ctx, &card, value, &mut c.outs);
+                    c.state.base_mut().answer(ctx, &card, value, &mut c.outs);
                 }
             } else {
-                let outs = c.state.event(ctx, &card, value, event);
+                let name = self.o.info.slot_name(ctx.strings, 0);
+                let outs = c.state.event(ctx, &card, value, event, &name);
                 c.outs.extend(outs);
             }
             return;
@@ -3667,7 +3757,7 @@ impl Owner for StateOwner<'_> {
             Kind::Pda | Kind::ReplayMenu(_) => 0x101,
             // The memory card base's (`0x1D54A8`) and the popup's
             // (`0x1CA2E0`'s state, the same).
-            Kind::SaveCard(_) => memcard::SaveRace::answer(n),
+            Kind::SaveCard(c) => c.state.answer(n),
             Kind::Session(_) => session::answers(n),
 
             Kind::Messages(Some(c)) => match c.view {
@@ -3747,8 +3837,8 @@ fn options_before_draw(info: &RaceInfo, screen: &mut Screen) {
 
 /// `ov_options_event` (`0x1FA280`): back closes the overlay (the pause
 /// menu then set up again); `save` chosen pushes the profile save
-/// (`memcard_save_state_new` with 0x2A; its screens aren't ported, the
-/// profile written at once, `Request::Save`); a control's change (9)
+/// (`memcard_save_state_new` with 0x2A, [`memcard::ProfileSave`]); a
+/// control's change (9)
 /// writes the options word (the HUD from `0lb`'s selected index, the
 /// sliders' values, the DJ and arcade switches), or a camera
 /// (`cam_ctrl_choose` on the player's chase controller); then the Options
@@ -3757,7 +3847,7 @@ fn options_event(o: &mut Overlays, screen: &mut Screen, element: usize, event: u
     let hash = screen.elements[element].hash;
     match event {
         6 => o.ops.push(Op::CloseTop),
-        5 if hash == name_hash("save") => o.requests.push(Request::Save),
+        5 if hash == name_hash("save") => o.ops.push(Op::Open(PROFILE_SAVE)),
         9 => {
             let w = &mut o.options;
             let named = |n: &str| hash == name_hash(n);
@@ -3969,14 +4059,10 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
                     o.requests.push(Request::GiveUp);
                 }
                 // Save before quitting: Yes pushes the profile save
-                // (`memcard_save_state_new`, `0x2110D0`: the memory card's
-                // save state, 0x24; its screens aren't ported, the profile
-                // written at once, `Request::Save`), then leaves; No leaves
-                // without saving (`race_leave(â€¦, 0)`).
-                (0, 6) => {
-                    o.requests.push(Request::Save);
-                    o.requests.push(Request::Leave);
-                }
+                // (`memcard_save_state_new`, `0x2110D0`, purpose 0x18), whose
+                // finish leaves (`race_leave(…, 0)`); No leaves without
+                // saving.
+                (0, 6) => o.ops.push(Op::Open(PROFILE_SAVE_QUIT)),
                 (1, 6) => o.requests.push(Request::Leave),
                 (1, kind) if kind != 6 => o.ops.push(Op::CloseTop),
                 _ => {}
@@ -4674,6 +4760,50 @@ mod tests {
         // No: the menu set up again and running, the HUD hidden once.
         assert_eq!((o.stack.len(), o.stack[0].id, o.stack[0].phase, o.hide), (1, 5, 5, 1));
         assert!(o.requests.is_empty());
+    }
+
+    /// The profile save (36) over an empty card: the first row chosen once
+    /// the card is checked, the keyboard for the name over it (the slot's
+    /// name given, the cursor on Enter), Enter: the name kept, the save
+    /// after the busy message, Continue and the state closes; from Quit to
+    /// Main's question the race left instead.
+    #[test]
+    fn retail_the_profile_save() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let idle = Input::default();
+        let next = Input { next: true, ..Input::default() };
+        let run = |o: &mut Overlays, n: usize| (0..n).for_each(|_| o.tick(&ctx, &idle));
+        let keyboard = |o: &Overlays| o.stack.iter().any(|s| matches!(&s.kind, Kind::SaveCard(c) if c.keyboard.is_some()));
+        for quit in [false, true] {
+            let mut o = Overlays::default();
+            assert!(o.open(if quit { PROFILE_SAVE_QUIT } else { PROFILE_SAVE }));
+            run(&mut o, 100);
+            let s = &o.stack.iter().find(|s| s.id == PROFILE_SAVE || s.id == PROFILE_SAVE_QUIT).unwrap();
+            assert_eq!(s.phase, 5);
+            assert!(s.screens[s.main].find_name("player6").is_some(), "121Profilesave_pda loaded");
+            o.tick(&ctx, &next);
+            run(&mut o, 5);
+            assert!(keyboard(&o), "the keyboard for the name");
+            o.tick(&ctx, &next);
+            run(&mut o, 5);
+            assert!(!keyboard(&o));
+            assert_eq!(o.requests.first(), Some(&Request::SlotName));
+            assert!(o.named.as_deref().is_some_and(|n| !n.is_empty()), "{:?}", o.named);
+            run(&mut o, 200);
+            assert!(o.requests.contains(&Request::Card(memcard::Job::Save { bind: memcard::Bind::Profile, slot: 0 })), "{:?}", o.requests);
+            o.tick(&ctx, &next);
+            run(&mut o, 10);
+            if quit {
+                assert!(o.requests.contains(&Request::Leave), "{:?}", o.requests);
+            } else {
+                assert!(!o.requests.contains(&Request::Leave));
+                assert!(o.stack.iter().all(|s| s.phase == 8 || !s.active), "the save screen closes");
+            }
+        }
     }
 
     #[test]

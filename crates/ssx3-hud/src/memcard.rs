@@ -1709,6 +1709,203 @@ impl SaveRace {
     }
 }
 
+/// The profile save in a race (overlay 36, `memcard_save_state_new`
+/// `0x2110D0(mem, engine, pads, purpose)`, vtable `0x472568`; read
+/// 2026-10-20, `docs/code/ui-2.md`, *The profile save*): the career's
+/// profile into one of the card's six profile files, on
+/// `121Profilesave_pda` over the memory card base (kind 0), the name asked
+/// with the keyboard before a save.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProfileSave {
+    pub base: Base,
+    /// `+0x278`: 0x2A from the options' Save, 0x18 from Quit to Main's
+    /// question (dialog 38), whose finish leaves the race.
+    pub purpose: u32,
+    /// `+0x1CC`: NewPlayer's slot whose pad is in the pads (the first, 0).
+    pub player: u8,
+}
+
+/// The rows of `121Profilesave_pda`.
+const PROFILE_SAVE_ROWS: [&str; 6] = ["player1", "player2", "player3", "player4", "player5", "player6"];
+
+impl ProfileSave {
+    pub fn new(purpose: u32) -> ProfileSave {
+        ProfileSave { base: Base::new(Bind::Profile), purpose, player: 0 }
+    }
+
+    /// `0x2111E8` after the screen is loaded: the rows numbered
+    /// (`0x2120C8`: the texts `1`–`6` their numbers, `player1`–`player6`
+    /// the values 0–5).
+    pub fn setup(&self, screen: &mut Screen) {
+        for i in 1..7 {
+            if let Some(k) = screen.find_name(&i.to_string()) {
+                screen.set_text_raw(k, &i.to_string());
+            }
+            if let Some(k) = screen.find_name(&format!("player{i}")) {
+                screen.elements[k].value = (i - 1) as u32;
+            }
+        }
+    }
+
+    /// The base's start (`0x1D9860`): `text box message` hidden.
+    pub fn start(&self, screen: &mut Screen) {
+        drawn(screen, "text box message", false);
+    }
+
+    /// `fe_memcard_update` with this state's slots: the manager's tick and
+    /// the result's work (6, once the manager is idle, the finish,
+    /// `0x211AF0`); the rows (`0x211268`: the card checked, the list on and
+    /// `0x2113C8`, as the replay's rows with the six profile rows, the
+    /// status in `Memory card text`, the arrows `arrowleft` and
+    /// `arrowright`); with no dialog or keyboard and the card ready the
+    /// button help (`0x2119B8`: `delete text` and `ps2sq` for a file in the
+    /// row; `0x211A50`: `x_save` and `ps2x`).
+    pub fn update(&mut self, ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, card: &CardView) -> Vec<Out> {
+        let mut out = Vec::new();
+        self.base.tick(ctx, screen, owner, card, &mut out);
+        if self.base.may_finish() {
+            if !self.base.finished {
+                out.push(Out::Finish(self.purpose));
+            }
+            self.base.finished = true;
+        }
+        let rows: Vec<_> = PROFILE_SAVE_ROWS.iter().map(|r| (r.to_string(), None, None)).collect();
+        self.base.rows_into(ctx, screen, owner, card, &rows, false, ("arrowleft", "arrowright"), "Memory card text");
+        if !self.base.dialog && !self.base.keyboard && self.base.ready() {
+            let row = self.base.row(screen);
+            let file = card.file(Bind::Profile, row).is_some();
+            drawn(screen, "delete text", file);
+            drawn(screen, "ps2sq", file);
+            self.base.may_delete = file;
+            drawn(screen, "x_save", true);
+            drawn(screen, "ps2x", true);
+            self.base.may_use = true;
+        }
+        out
+    }
+
+    /// The events (`0x211C10`). Chosen (5), not busy, the list on: the row
+    /// the file chosen; in result 1 the keyboard for the name, from the
+    /// slot's (`fe_keyboard_new`, `kT_KEYUserName`). Back (6), not busy
+    /// and not finished: the base's back. Square (7), not busy and not
+    /// finished, with a card in the port: the row chosen; in result 1 with
+    /// a file in it the delete (the manager's state 0x18).
+    pub fn event(&mut self, ctx: &Ctx, card: &CardView, value: u32, event: u32, slot_name: &str) -> Vec<Out> {
+        let mut out = Vec::new();
+        let b = &mut self.base;
+        if b.busy {
+            return out;
+        }
+        match event {
+            5 if b.list == 3 => {
+                b.chosen = value as usize;
+                b.manager.slot = b.chosen;
+                if b.result == 1 && !b.keyboard {
+                    b.keyboard = true;
+                    out.push(Out::Keyboard(slot_name.to_string()));
+                }
+            }
+            6 if b.result != 6 => b.back(),
+            7 if b.result != 6 && b.manager.present() => {
+                b.chosen = value as usize;
+                b.manager.slot = b.chosen;
+                if b.result == 1 && card.file(Bind::Profile, b.chosen).is_some() {
+                    let slot = b.chosen;
+                    b.delete(ctx, card, slot, &mut out);
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// The keyboard's Enter (0xD): the text the manager's save name
+    /// (`+0x276`), an empty one `kT_MEMPlayerName` with the slot + 1; the
+    /// slot's name (`newplayer_set_slot_name`, the caller's) and the save
+    /// (`mc_begin_search(manager, 1, slot)`, result 3, busy).
+    pub fn named(&mut self, ctx: &Ctx, text: &str) -> (String, Vec<Out>) {
+        let name = if text.is_empty() {
+            let f = ctx.strings.get(name_hash("kT_MEMPlayerName")).unwrap_or("PLAYER %d");
+            f.replacen("%d", &(u32::from(self.player) + 1).to_string(), 1)
+        } else {
+            text.to_string()
+        };
+        let mut out = Vec::new();
+        self.base.manager.title = Some(name.clone());
+        let slot = self.base.chosen;
+        self.base.save(ctx, slot, true, &mut out);
+        (name, out)
+    }
+
+    /// The answers (`0x211B80`): chosen and Square (6, 8) the thread and
+    /// sound with a card in the port, the thread alone without; 9 the
+    /// thread; the rest both.
+    pub fn answer(&self, n: u32) -> u32 {
+        match n {
+            6 | 8 if self.base.manager.present() => 0x101,
+            6 | 8 | 9 => 0x100,
+            _ => 0x101,
+        }
+    }
+}
+
+/// The race's memory card states over the base: the replay's and records'
+/// save (18, 19) or the profile save (36).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum CardState {
+    Race(SaveRace),
+    Profile(ProfileSave),
+}
+
+impl CardState {
+    pub fn base(&self) -> &Base {
+        match self {
+            CardState::Race(s) => &s.base,
+            CardState::Profile(s) => &s.base,
+        }
+    }
+
+    pub fn base_mut(&mut self) -> &mut Base {
+        match self {
+            CardState::Race(s) => &mut s.base,
+            CardState::Profile(s) => &mut s.base,
+        }
+    }
+
+    /// The replay's save (18).
+    pub fn replay(&self) -> bool {
+        matches!(self, CardState::Race(s) if s.replay())
+    }
+
+    pub fn start(&self, screen: &mut Screen) {
+        match self {
+            CardState::Race(s) => s.start(screen),
+            CardState::Profile(s) => s.start(screen),
+        }
+    }
+
+    pub fn update(&mut self, ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, card: &CardView) -> Vec<Out> {
+        match self {
+            CardState::Race(s) => s.update(ctx, screen, owner, card),
+            CardState::Profile(s) => s.update(ctx, screen, owner, card),
+        }
+    }
+
+    pub fn event(&mut self, ctx: &Ctx, card: &CardView, value: u32, event: u32, slot_name: &str) -> Vec<Out> {
+        match self {
+            CardState::Race(s) => s.event(ctx, card, value, event),
+            CardState::Profile(s) => s.event(ctx, card, value, event, slot_name),
+        }
+    }
+
+    pub fn answer(&self, n: u32) -> u32 {
+        match self {
+            CardState::Race(_) => SaveRace::answer(n),
+            CardState::Profile(s) => s.answer(n),
+        }
+    }
+}
+
 /// The memory card check at start-up (`cFEStateMemCard`, 0x248 bytes,
 /// `fe_startcard_new` `0x186A78`, vtable `0x46B1B0`; `docs/code/frontend.md`,
 /// *At start-up*), which StartScreen pushes on its UI engine
