@@ -195,6 +195,8 @@ enum Stage {
 fn load(mut l: Loader) {
     if let Some(rider) = &l.args.anim {
         crate::ui::anim_viewer::setup(&mut l.commands, &mut l.meshes, &mut l.materials, &mut l.rider_materials, &mut l.images, &mut l.bindposes, &l.args, rider);
+        run_loads(&mut l.commands, RaceLoadEffects);
+        run_loads(&mut l.commands, RaceLoadAudio);
         return;
     }
     let started = std::time::Instant::now();
@@ -272,10 +274,33 @@ fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) ->
     Staged { w, roots, stage: Stage::Terrain, textures: TextureCache::default(), lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN), default_set: 0, vertices: 0, racers: Vec::new(), collision, riding: None, trace: false, from: Vec3::ZERO, to: Vec3::ZERO, models: None, loaded, budget }
 }
 
+/// The effects' art (`gamemodule_load`'s step 3, `FXLoader`, before the
+/// riders' manager): run by the load as its stage [`Stage::Ride`] begins.
+#[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RaceLoadEffects;
+
+/// The audio's load (`gamemodule_load`'s step 6, `0x285FD0`: the sounds,
+/// the music, the speech, after the 93 % and before the 99 %): run by the
+/// load as its stage [`Stage::Upload`] begins.
+#[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RaceLoadAudio;
+
+/// `label`'s loads run once the commands queued so far are in.
+fn run_loads(commands: &mut Commands, label: impl bevy::ecs::schedule::ScheduleLabel + Clone) {
+    commands.queue(move |world: &mut World| {
+        let _ = world.try_run_schedule(label);
+    });
+}
+
 /// Runs the next stage; returns the stage run.
 fn stage(l: &mut Loader, s: &mut Staged) -> Stage {
     let run = s.stage;
     let t = std::time::Instant::now();
+    match run {
+        Stage::Ride => run_loads(&mut l.commands, RaceLoadEffects),
+        Stage::Upload => run_loads(&mut l.commands, RaceLoadAudio),
+        _ => {}
+    }
     match run {
         Stage::Terrain => stage_terrain(l, s),
         Stage::Models => {

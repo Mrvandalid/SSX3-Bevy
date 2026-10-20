@@ -53,7 +53,7 @@ impl Plugin for SprayPlugin {
         app.add_plugins(bevy::render::extract_component::ExtractComponentPlugin::<NoSprites>::default());
         app.init_race_resource::<Sprays>()
             .init_race_resource::<MoreSprites>()
-            .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
+            .add_systems(crate::world::RaceLoadEffects, load_art)
             // The front end's rider views draw their emitters through the pass too.
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), load_art)
             .add_systems(FixedPostUpdate, step.after(crate::fx::trail::step_trails).after(crate::fx::ribbon::step_ribbons).in_set(SprayStep).run_if(crate::ride::riders_tick))

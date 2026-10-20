@@ -2038,7 +2038,7 @@ impl Plugin for SoundPlugin {
             .init_race_resource::<AudioFrame>()
             .init_resource::<CategoryQueue>()
             .init_race_resource::<SoundTimers>()
-            .add_systems(OnEnter(crate::mode::AppState::Race), load_sounds)
+            .add_systems(crate::world::RaceLoadAudio, load_sounds)
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_enter)
             .add_systems(OnExit(crate::mode::AppState::FrontEnd), fe_leave)
             .add_systems(Update, fe_sounds.after(crate::ui::frontend::FrontendTick).run_if(in_state(crate::mode::AppState::FrontEnd)))

@@ -55,7 +55,7 @@ impl Plugin for RibbonPlugin {
                     d.0.clear();
                     d.1.clear();
                 }).in_set(crate::mode::RaceSystems))
-            .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
+            .add_systems(crate::world::RaceLoadEffects, load_art)
             .add_systems(PostUpdate, (depth_usages, record_follow, record_bones.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems))
             .add_systems(FixedPostUpdate, (record_tick_poses.before(crate::fx::trail::ground_colours).before(crate::fx::sparks::SparksStep), step_press_holds.before(crate::fx::trail::step_trails), step_ribbons.after(crate::fx::trail::step_trails)).run_if(crate::ride::riders_tick));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };

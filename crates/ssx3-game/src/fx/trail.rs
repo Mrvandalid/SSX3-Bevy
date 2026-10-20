@@ -45,7 +45,7 @@ impl Plugin for TrailPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "trail.wgsl");
         app.init_race_resource::<Trails>()
-            .add_systems(OnEnter(crate::mode::AppState::Race), load_art)
+            .add_systems(crate::world::RaceLoadEffects, load_art)
             .add_systems(FixedPostUpdate, (ground_colours, step_trails).chain().run_if(crate::ride::riders_tick))
             .add_systems(PostUpdate, depth_usages.in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };

@@ -499,7 +499,7 @@ impl Plugin for SpeechPlugin {
     fn build(&self, app: &mut App) {
         app.init_race_resource::<GruntBanks>()
             .init_resource::<DjKept>()
-            .add_systems(OnEnter(crate::mode::AppState::Race), load)
+            .add_systems(crate::world::RaceLoadAudio, load)
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_load)
             .add_systems(Update, (fe_load.after(crate::ui::frontend::FrontendTick), fe_tick.after(crate::ui::frontend::FrontendTick)).chain().run_if(in_state(crate::mode::AppState::FrontEnd)))
             // After the race's results (`crate::ui::hud::race_posts`): `audio_rider_finish`

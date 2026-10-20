@@ -702,7 +702,7 @@ pub struct RaceMusicPlugin;
 impl Plugin for RaceMusicPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MusicObject>()
-            .add_systems(OnEnter(crate::mode::AppState::Race), load)
+            .add_systems(crate::world::RaceLoadAudio, load)
             .add_systems(OnExit(crate::mode::AppState::Race), keep_race_music.before(crate::mode::leave_race))
             .add_systems(FixedUpdate, (tick.after(crate::audio::ride_sound::tick).before(crate::ui::hud::race_posts), flow_tick.after(crate::ui::hud::race_posts)))
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), fe_enter.after(crate::audio::fe_enter))

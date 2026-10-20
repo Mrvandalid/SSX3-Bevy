@@ -34,7 +34,7 @@ pub struct SparklePlugin;
 impl Plugin for SparklePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "sparkle.wgsl");
-        app.init_race_resource::<Sparkles>().add_systems(OnEnter(crate::mode::AppState::Race), load_art).add_systems(FixedUpdate, query_surface.in_set(crate::render::fog::PainterQueries)).add_systems(PostUpdate, scatter.after(bevy::transform::TransformSystems::Propagate).after(crate::render::tess::TessSet).in_set(crate::mode::RaceSystems));
+        app.init_race_resource::<Sparkles>().add_systems(crate::world::RaceLoadEffects, load_art).add_systems(FixedUpdate, query_surface.in_set(crate::render::fog::PainterQueries)).add_systems(PostUpdate, scatter.after(bevy::transform::TransformSystems::Propagate).after(crate::render::tess::TessSet).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSparkles>()
