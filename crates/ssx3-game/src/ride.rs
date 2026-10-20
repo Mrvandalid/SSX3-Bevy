@@ -153,11 +153,14 @@ impl Ride {
     /// the set-up's mode (`[0x535611]`), in a trick event its kind
     /// (`[0x535610]`), id (the record's first word, the event's index) and
     /// type (`[0x535612]`); World Circuit's race in heats its event, kind 0
-    /// (5 for the rival time challenge) and type; a Quick Play race as
-    /// Quick Play's default (kind 0, event 0: `docs/deviations.md`,
-    /// *Speech*).
+    /// (5 for the rival time challenge) and type; any other race NewRace's
+    /// own (Quick Play's and Multiplayer's: the set-up's mode, the event's
+    /// kind, index and type).
     pub(crate) fn audio_setup(&self) -> ssx3_audio::music::Setup {
         let mut s = ssx3_audio::music::Setup::default();
+        if let Some((mode, event, kind, ty)) = self.newrace {
+            (s.setup_mode, s.game_mode, s.event_kind, s.event_type) = (mode, kind, u32::from(event), ty);
+        }
         if let Some(t) = &self.trick {
             (s.setup_mode, s.game_mode, s.event_kind, s.event_type) = (t.event.mode, t.event.kind, t.event.event as u32, t.event.event_type);
         }
@@ -188,6 +191,11 @@ impl Ride {
         }
         self.heats.as_ref().map(|h| (h.event.heat, h.event.next, h.event.heats_on))
     }
+}
+
+/// NewRace's bytes the sound reads ([`Ride::newrace`]).
+pub(crate) fn newrace_of(setup: &crate::mode::RaceSetup) -> Option<(u8, u8, u8, u8)> {
+    setup.event().map(|(event, kind, ty)| (setup.mode(), event, kind, ty))
 }
 
 /// The kinds the port runs as trick events: slope style (one AI rider on
@@ -717,6 +725,10 @@ pub struct Ride {
     /// A World Circuit challenge's handler (`crate::challenge`): the peak
     /// challenges, the rival points challenge.
     pub(crate) challenge: Option<crate::challenge::Challenge>,
+    /// NewRace as the race was set up: the set-up's mode (`[0x535611]`),
+    /// the event's index (its record's first word), its kind
+    /// (`[0x535610]`) and type (`[0x535612]`); none for the viewer's race.
+    pub(crate) newrace: Option<(u8, u8, u8, u8)>,
     /// The racers whose character a heat's seating changed, to be drawn
     /// anew ([`reseat`]).
     pub(crate) reseat: Vec<usize>,
@@ -996,6 +1008,7 @@ pub fn setup(
         trick,
         heats,
         challenge,
+        newrace: None,
         reseat: Vec::new(),
         ai_hidden: None,
         machine_resets: Vec::new(),
@@ -1290,6 +1303,7 @@ pub(crate) fn side_place(ride: &mut Ride, args: &Args, setup: Option<&crate::mod
     // One generator: what the old handler drew stays drawn.
     let mut rng = ride.heats.as_ref().map(|h| h.rng).or(ride.trick.as_ref().map(|t| t.rng)).unwrap_or(ride.race_rng);
     let mut quick = None;
+    ride.newrace = newrace_of(setup);
     if !(6..=11).contains(&event_type) {
         ride.trick = trick_event(args, setup, &you, rng, career);
         ride.heats = race_event(setup, &you, rng);
@@ -1394,6 +1408,7 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
 /// kept. The world, the scripts and the camera stay. Whether it could.
 pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::RaceSetup, career: &crate::save::Career) -> bool {
     let Some(you) = ride.names.first().cloned() else { return false };
+    ride.newrace = newrace_of(setup);
     let trick = trick_event(args, setup, &you, ride.race_rng, career);
     let heats = race_event(setup, &you, ride.race_rng);
     let free_ride = setup.event().is_some_and(|e| e.1 == ssx3_race::event::kind::FREE_RIDE);

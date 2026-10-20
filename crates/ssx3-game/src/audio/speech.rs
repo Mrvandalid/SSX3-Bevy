@@ -719,7 +719,10 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         rs.last_level = None;
         rs.go_tick = ride.race.tick;
         sp.dj_flags_clear();
-        let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_rider::rivals::event_rival("", you.board.character));
+        // `location_rival` (`0x145750`) by NewRace's event (its course
+        // code's area is its peak).
+        let code = ride.newrace.and_then(|(_, e, _, _)| ssx3_hud::eventselect::EVENTS.get(usize::from(e))).map_or("", |e| e.1);
+        let rival = ride.race.rival_character.unwrap_or_else(|| ssx3_rider::rivals::event_rival(code, you.board.character));
         // `dj_banter`'s medals (`reward_medal` of profile 0, the first
         // slot's character): types 4 and 5 in the back-country event of
         // NewRace's event's peak (14 on peak 1, 15 on peak 2, else 16).

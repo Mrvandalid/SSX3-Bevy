@@ -492,6 +492,13 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
         }
     });
     s.racers = names;
+    // NewRace's bytes as the sound reads them (`Ride::audio_setup`).
+    let newrace = crate::ride::newrace_of(setup);
+    l.commands.queue(move |world: &mut World| {
+        if let Some(mut r) = world.get_resource_mut::<crate::ride::Ride>() {
+            r.newrace = newrace;
+        }
+    });
     // In a race of the `online` mod this machine's player is its seat's
     // racer, alone on the screen (the second player's view is another
     // machine's).
