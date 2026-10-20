@@ -1128,12 +1128,16 @@ pub fn brake_pair(c: [usize; 3], p: f32) -> (usize, usize, f32) {
 /// (the sub-clip's rate × the instance's × the step, by the caller) in the
 /// EE's `add.s`; a looping one out of [0, length) brought back by the
 /// floor of time ÷ length (`div.s`, cut to an integer, one less when that
-/// overshot) lengths, `sub.s`/`mul.s`. One that doesn't loop is left as
-/// it goes (the game holds it at its ends: the sampler holds the frame).
+/// overshot) lengths, `sub.s`/`mul.s`. One that doesn't loop is held at
+/// its ends: at 0 once at or below it, at its length once at or past it
+/// (`0x313330`–`0x313370`).
 pub fn track_advance(time: f32, step: f32, length: f32, looping: bool) -> f32 {
     use crate::fpu::{fadd, fdiv, fsub, mul};
     let t = fadd(time, step);
-    if !looping || length <= 0.0 || (0.0 <= t && t < length) {
+    if !looping {
+        return if t <= 0.0 { 0.0 } else if length <= t { length } else { t };
+    }
+    if length <= 0.0 || (0.0 <= t && t < length) {
         return t;
     }
     let q = fdiv(t, length);
