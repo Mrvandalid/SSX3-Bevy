@@ -1107,7 +1107,7 @@ impl Clips {
 
     /// Air's external timer adopts the subclips copied by `anim_start_clip`
     /// (0x311C28), only when this start actually revives an old instance.
-    fn drive_air(&mut self, play: &mut crate::air::AirPlay, tilt: f32) {
+    fn drive_air(&mut self, play: &mut crate::air::AirPlay, tilt: f32) -> bool {
         let (clip, time, second) = play.clips(tilt);
         let key = u32::from(play.id);
         let next = Playing { clip, driven: Some(key), mirror: self.mirror, root: self.root, ..Playing::default() };
@@ -1123,6 +1123,7 @@ impl Clips {
         // Air entry can write the instance's rate after starting it
         // (prewound takeoff, 0x133128); fading must retain that rate too.
         self.current.rate = play.rate;
+        revived
     }
 }
 
@@ -2124,7 +2125,14 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                         c.current.driven = Some(u32::from(play.id));
                         c.placement_idle = false;
                     }
-                    c.drive_air(&mut play, tricks.rotation.tilt());
+                    // Revived in the state step (the pick before the
+                    // pose), the instance comes back with the times the
+                    // last anim update left, and this tick's update moves
+                    // it on from them, as the owner was moved already.
+                    if c.drive_air(&mut play, tricks.rotation.tilt()) && !absorb {
+                        play.advance(crate::board::DT * b.time_scale, b.anim.rate);
+                        c.drive_air(&mut play, tricks.rotation.tilt());
+                    }
                     tricks.air_anim = Some(play);
                 }
                 // Crouching with a prewind, its anim, unless a landing plays
