@@ -1142,6 +1142,10 @@ impl Flow {
                 if matches!(info.kind, 5 | 6) || info.mode != 0 {
                     self.phase = 3;
                 } else {
+                    // The riders placed: the AI riders and (with two or
+                    // more) the actors hidden for good (`0x12AB20`,
+                    // `0x12AC48`), which phase 0 waits on.
+                    self.events.push(Event::RidersHide);
                     self.wait = info.kind == 0;
                     if self.wait {
                         nis.queue_transport(true, false);
@@ -1412,8 +1416,7 @@ impl Flow {
                 }
             }
             // `gamestate_retry_tick` (`0x235BA0`), counting its ticks: phase
-            // 0 once the AI riders have settled hidden (`0x12ABD0`; the
-            // port's are at once) deletes them and makes them anew
+            // 0 once the AI riders have settled hidden (`0x12ABD0`) deletes them and makes them anew
             // ([`Event::AiAnew`]), phase 1 once they are set up
             // (`riders_ready`; the port's are at once): the AI
             // on and the stream asked for the player's start
@@ -1426,10 +1429,11 @@ impl Flow {
             13 => {
                 self.timer += 1;
                 match self.phase {
-                    0 => {
+                    0 if !race.hiding => {
                         self.events.push(Event::AiAnew);
                         self.phase = 1;
                     }
+                    0 => {}
                     1 => {
                         self.events.push(Event::StreamStart);
                         self.phase = 2;

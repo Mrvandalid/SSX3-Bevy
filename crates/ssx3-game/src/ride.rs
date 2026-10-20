@@ -2117,6 +2117,8 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
 /// the heats' results drift, else the freestyle one), and every AI rider's
 /// model made again.
 pub(crate) fn ai_anew(ride: &mut Ride, career: &crate::save::Career) {
+    // The hidden riders deleted with the old ones (`0x12B030`).
+    ride.ai_hidden = None;
     // `0x12B000` only with two AI riders or more (`0x535604`).
     if ride.race.cast().ai >= 2 {
         ride.race.delete_actors();
