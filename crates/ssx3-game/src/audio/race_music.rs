@@ -477,6 +477,43 @@ impl RaceMusic {
         music.set_radio_mode(mode, list, dj, true, draw, &mut io);
     }
 
+    /// `music_set_custom_playlist` (`0x28BFF8`) in the race: the radio's
+    /// Back.
+    pub fn set_custom_playlist(&mut self, list: u64, draw: &mut dyn FnMut() -> u32, mixer: &Mixer) {
+        let Some(music) = self.music.as_mut() else { return };
+        let deck = self.deck.clone();
+        let mut deck = deck.lock().expect("deck");
+        let now = (self.ticks * 1000 / 60) as u32 + 1000;
+        let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
+        let mut io = Io { deck: &mut deck, files: &mut self.files, volumes: &mut self.volumes, shot_end: &mut self.shot_end, now, master, folders: &self.folders, songs: &self.songs, audible: self.audible };
+        music.set_custom_playlist(list, true, draw, &mut io);
+    }
+
+    /// The radio's Square on an owned song (`fe_radio_answer`): that song
+    /// started (`Music::play_chosen`).
+    pub fn play_chosen(&mut self, song: usize, draw: &mut dyn FnMut() -> u32, mixer: &Mixer) {
+        let Some(music) = self.music.as_mut() else { return };
+        let deck = self.deck.clone();
+        let mut deck = deck.lock().expect("deck");
+        let now = (self.ticks * 1000 / 60) as u32 + 1000;
+        let master = LEVEL * f32::from(mixer.0.master()) / 127.0;
+        let mut io = Io { deck: &mut deck, files: &mut self.files, volumes: &mut self.volumes, shot_end: &mut self.shot_end, now, master, folders: &self.folders, songs: &self.songs, audible: self.audible };
+        music.play_chosen(song, draw, &mut io);
+    }
+
+    /// The songs the radio offers ([`front_end_songs`] from the race's
+    /// `MUSIC.INF`).
+    pub fn radio_songs(&self) -> Vec<ssx3_hud::radio::Song> {
+        let n = self.songs.iter().filter(|s| s.add_to_fe).count();
+        self.songs.iter().take(n).map(|s| ssx3_hud::radio::Song { title: s.title.clone(), artist: s.artist.clone() }).collect()
+    }
+
+    /// The playlist's current song (the sound object's `+0x508`), which
+    /// the radio in a race shows as playing.
+    pub fn current_song(&self) -> Option<usize> {
+        self.music.as_ref().map(|m| m.current)
+    }
+
     /// The DJ timers that ran out since last asked, (kind, value), for the
     /// speech's `dj_timer_fired`.
     pub fn take_dj_timers(&mut self) -> Vec<(i32, i32)> {

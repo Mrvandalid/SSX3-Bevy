@@ -138,13 +138,13 @@ impl AudioOptions {
     /// unavailable. Chosen: Radio BIG and BIG Mountain, or with a playlist
     /// its two, become the mode (the boxes swapped); Edit Playlist (with
     /// editing or a playlist) opens the radio (`cFEStateRequestLine`,
-    /// `16radio` or `143radio_pda`), which the port hasn't in a race.
+    /// `16radio`, or `143radio_pda` pushed over it in a race).
     /// Back: the mode, then closed (in a race) or the flow's back.
     pub fn event(&mut self, ctx: &Ctx, screen: &mut Screen, element: usize, event: u32) -> AudioOut {
         let value = screen.elements[element].value;
         match event {
             5 => {
-                if value == 4 && !self.race && (self.may_edit || self.playlist) {
+                if value == 4 && (self.may_edit || self.playlist) {
                     return AudioOut::Radio;
                 }
                 let allowed = match value {

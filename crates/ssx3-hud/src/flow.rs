@@ -161,6 +161,12 @@ pub enum Event {
     /// The audio options chose a radio mode: stored for the character
     /// (`0x158868`) and applied (`music_set_radio_mode`).
     RadioMode(u32),
+    /// The radio's Back in a race: the character's songs owned and
+    /// playlist stored, the playlist given the music
+    /// (`music_set_custom_playlist`).
+    Songs { character: u8, owned: u64, playlist: u64 },
+    /// The radio's Square on an owned song in a race: that song started.
+    PlaySong(usize),
     /// The rewards' list chosen: `reward_event_start` (`0x158EA0`).
     RewardsSeen,
     /// `replay_race_end` (`0x270418`): the results' loop stopped, the
@@ -729,6 +735,8 @@ impl Flow {
                 // The session overlay's Yes: the music's next song, state 15
                 // (the Mission interface's `+0x10` set by the overlay).
                 Request::RadioMode(m) => self.events.push(Event::RadioMode(m)),
+                Request::Songs { character, owned, playlist } => self.events.push(Event::Songs { character, owned, playlist }),
+                Request::PlaySong(s) => self.events.push(Event::PlaySong(s)),
                 Request::RewardsSeen => self.events.push(Event::RewardsSeen),
                 Request::ReplayStop => self.events.push(Event::ReplayStop),
                 Request::ReplayLoop => self.replay_begin(Event::ReplayLoop),

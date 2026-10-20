@@ -382,6 +382,9 @@ pub struct Music {
     /// The race music doesn't start then (unless [`Music::replay_music`])
     /// and the air's dip is off.
     pub blocked: bool,
+    /// `+0x6098`: the character's own playlist, as
+    /// `music_set_custom_playlist` and the radio modes last gave it.
+    custom: u64,
     pub replay_cue: bool,
     last_cue: i32,
     /// `+0x627C` (set by the world's load): Go cues 0, else 0x25.
@@ -508,6 +511,7 @@ impl Music {
             cues_on: false,
             replay_music: false,
             blocked: false,
+            custom: 0,
             replay_cue: false,
             last_cue: -1,
             go_cue_zero: true,
@@ -954,6 +958,41 @@ impl Music {
             self.go_cue_zero = true;
             self.cue(0x25);
         }
+    }
+
+    /// `music_set_custom_playlist` (`0x28BFF8`, the radio's Back): a new
+    /// list kept (`+0x6098`) and, in radio modes 1 and 3, made the
+    /// playlist; then in those modes, in a race, over a song taking cues
+    /// that isn't a hub's (tags 1–3), when the current song is out of the
+    /// list or tagged 0x12D, a race song picked and started.
+    pub fn set_custom_playlist(&mut self, custom: u64, in_race: bool, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        let modes = matches!(self.setup.radio_mode, 1 | 3);
+        if self.custom != custom {
+            self.custom = custom;
+            if !modes {
+                return;
+            }
+            self.playlist.set_mask(custom, &self.songs, self.add_to_fe);
+        } else if !modes {
+            return;
+        }
+        let tag = self.song.as_ref().map_or(-1, |s| s.tag);
+        if !in_race || !self.cues_on || (1..=3).contains(&tag) {
+            return;
+        }
+        if self.playlist.mask >> self.current & 1 != 0 && tag != 0x12D {
+            return;
+        }
+        self.pick_race_song(draw);
+        self.start_race(0, false, false, draw, out);
+    }
+
+    /// The radio's Square on an owned song in a race (`fe_radio_answer`
+    /// `0x197808`): the playlist's current song (the sound object's
+    /// `+0x508`) made `song`, and `music_start_race(…, 0, 0, −1, 1)`.
+    pub fn play_chosen(&mut self, song: usize, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.current = song;
+        self.start_race(0, false, true, draw, out);
     }
 
     /// `audio_rider_finish` (`0x286BC8`) for the focused rider: cue 10
@@ -1735,6 +1774,7 @@ impl Music {
                 }
             }
             1 | 3 => {
+                self.custom = custom;
                 self.playlist.set_mask(custom, &self.songs, self.add_to_fe);
                 self.setup.dj = dj;
                 if custom == 0 || !in_race || !self.cues_on || (1..=3).contains(&tag) {

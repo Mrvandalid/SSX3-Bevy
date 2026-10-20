@@ -33,7 +33,7 @@ const FREE_SONGS: u32 = 6;
 const ROWS: usize = 8;
 
 /// A song's title and artist (`music_song_title`, `music_song_artist`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Song {
     pub title: String,
     pub artist: String,
@@ -50,7 +50,7 @@ pub enum RadioOut {
     Close,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Radio {
     pub player: u8,
     pub character: u8,
@@ -64,6 +64,9 @@ pub struct Radio {
     songs: Vec<Song>,
     /// The setup's mode (`0x535611`, 0 World Circuit), which the help reads.
     mode: u8,
+    /// In a race (a GameModule: `143radio_pda`, the HUD hidden; Square
+    /// plays an owned song instead of previewing).
+    pub race: bool,
 }
 
 fn has(mask: u64, song: usize) -> bool {
@@ -80,10 +83,14 @@ impl Radio {
     /// (`songs`); then the order (`0x197B10`): the owned songs by index,
     /// then the others.
     pub fn new(player: u8, character: u8, may_buy: bool, record: &crate::rooms::Record, money: i32, songs: Vec<Song>, mode: u8) -> Radio {
-        let (owned, playlist) = (record.songs_owned, record.songs);
+        Radio::with_masks(player, character, may_buy, (record.songs_owned, record.songs), money, songs, mode)
+    }
+
+    /// [`Radio::new`] from the two masks (songs owned, playlist).
+    pub fn with_masks(player: u8, character: u8, may_buy: bool, (owned, playlist): (u64, u64), money: i32, songs: Vec<Song>, mode: u8) -> Radio {
         let n = songs.len().min(64);
         let order = (0..n).filter(|&s| has(owned, s)).chain((0..n).filter(|&s| !has(owned, s))).collect();
-        Radio { player, character, may_buy, order, first: 0, playlist, owned, money, songs, mode }
+        Radio { player, character, may_buy, order, first: 0, playlist, owned, money, songs, mode, race: false }
     }
 
     fn count(&self) -> usize {
@@ -233,6 +240,29 @@ impl Radio {
         self.show_help(screen, 0);
     }
 
+    /// `fe_radio_show_playing` (`0x197EA8`), with `CurrentSong` and
+    /// `CurrentArtist` (`143radio_pda`'s): the playlist's current song
+    /// (the sound object's `+0x508`) within the songs offered, its title
+    /// in `kT_16NowPlaying` and its artist in `kT_16Artist`, each hidden
+    /// when empty; past the songs both hidden.
+    pub fn show_playing(&self, ctx: &Ctx, screen: &mut Screen, current: usize) {
+        let (Some(t), Some(a)) = (screen.find_name("CurrentSong"), screen.find_name("CurrentArtist")) else { return };
+        let Some(song) = self.songs.get(current).filter(|_| current < self.songs.len()) else {
+            screen.set_drawn(t, false);
+            screen.set_drawn(a, false);
+            return;
+        };
+        for (k, text, key) in [(t, &song.title, "kT_16NowPlaying"), (a, &song.artist, "kT_16Artist")] {
+            if text.is_empty() {
+                screen.set_drawn(k, false);
+            } else {
+                screen.set_drawn(k, true);
+                let f = ctx.strings.get(name_hash(key)).unwrap_or("%s");
+                screen.set_text_raw(k, &printf(f, std::slice::from_ref(text)));
+            }
+        }
+    }
+
     /// The transition in (`0x196F88`): entering again, the arrows, the
     /// buttons and help for song 0; not done.
     pub fn transition_in(&self, screen: &mut Screen, again: bool) -> bool {
@@ -320,9 +350,10 @@ impl Radio {
                 }
             }
         }
+        let preview = !self.race || has(self.owned, song);
         for name in ["btext_preview", "ps2sq"] {
             if let Some(k) = screen.find_name(name) {
-                screen.set_drawn(k, true);
+                screen.set_drawn(k, preview);
             }
         }
     }
@@ -425,6 +456,14 @@ impl Radio {
                 self.show_rows(ctx, screen);
                 (0x101, None)
             }
+            // In a race (`0x1979A8`): an owned song becomes the playing one
+            // (the caller's `music_start_race`, then `0x197EA8`), any other
+            // refused.
+            8 if self.race => match self.song_at(self.first + index) {
+                Some(s) if has(self.owned, s) => (0x101, Some(s)),
+                Some(_) => (0x10, None),
+                None => (0x101, None),
+            },
             8 => (0x101, self.song_at(self.first + index)),
             9 => (0, None),
             _ => (0x101, None),

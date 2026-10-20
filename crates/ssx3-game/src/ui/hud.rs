@@ -988,6 +988,21 @@ pub fn tick(
         // whether it has a playlist.
         let (mode, list) = career.character_radio(you);
         (o.radio_mode, o.playlist) = (mode, list != 0);
+        // What the radio reads (while the audio options, under it, are up):
+        // the character's songs, its money, the songs offered and the one
+        // playing.
+        if o.showing(ssx3_hud::overlay::AUDIO_STATE) {
+            let record = career.room_record(you);
+            o.radio.character = you as u8;
+            (o.radio.owned, o.radio.playlist, o.radio.money) = (record.songs_owned, record.songs, career.money(you));
+            o.radio.mode = o.info.mode;
+        }
+        if let Some(m) = music.as_deref() {
+            if o.radio.songs.is_empty() {
+                o.radio.songs = m.radio_songs();
+            }
+            o.radio.playing = m.current_song().unwrap_or(usize::MAX);
+        }
         o.audio_menu = career.audio_menu;
         // What the message center reads: the character's messages, taken
         // again whenever it isn't up.
@@ -1418,6 +1433,21 @@ pub fn tick(
                     mu.set_radio_mode(m, list, career.options >> 17 & 1 != 0, &mut || clock.draw(), &mixer);
                 }
                 mixer.0.apply_options(career.options, m);
+            }
+            // The radio's Back: the character's masks kept (`0x1588B8`,
+            // `0x158890`), the playlist given the music
+            // (`music_set_custom_playlist` `0x28BFF8`).
+            ssx3_hud::flow::Event::Songs { character, owned, playlist } => {
+                career.set_songs(&player_name, usize::from(character), owned, playlist);
+                if let Some(mu) = music.as_deref_mut() {
+                    mu.set_custom_playlist(playlist, &mut || clock.draw(), &mixer);
+                }
+            }
+            // The radio's Square on an owned song: it plays.
+            ssx3_hud::flow::Event::PlaySong(song) => {
+                if let Some(mu) = music.as_deref_mut() {
+                    mu.play_chosen(song, &mut || clock.draw(), &mixer);
+                }
             }
             // `music_next_song` (`0x28F808`): its `+0x5828` set when it
             // changed the song, which the next resume reads.

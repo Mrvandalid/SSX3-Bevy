@@ -23,6 +23,7 @@ use crate::records::Records;
 use crate::reward_list::{RewardList, RewardLog, RewardNames};
 use crate::mail::Mailbox;
 use crate::memcard;
+use crate::radio;
 use crate::messages::{Center, CenterOut, View, ViewOut};
 use crate::session::{self, Session};
 use crate::ui::{self, Ctx, Owner, Screen, StateEvent, flag};
@@ -293,6 +294,13 @@ pub enum Request {
     /// The audio options' radio mode stored for the character
     /// (`0x158868`) and applied (`music_set_radio_mode`).
     RadioMode(u32),
+    /// The radio's Back in a race (`fe_radio_event`): both masks stored
+    /// for the character (`0x1588B8`, `0x158890`) and the playlist given
+    /// the music (`music_set_custom_playlist`).
+    Songs { character: u8, owned: u64, playlist: u64 },
+    /// The radio's Square on an owned song in a race: that song made the
+    /// playlist's current and started (`music_start_race(…, 0, 0, −1, 1)`).
+    PlaySong(usize),
     /// The rewards' list chosen: `reward_event_start` (`0x158EA0`: the log
     /// cleared, the prize 0 and the medal none).
     RewardsSeen,
@@ -435,6 +443,25 @@ enum Kind {
     /// Saving the replay (18) or the records (19) on `119Save Replay`
     /// ([`memcard::SaveRace`]), with its confirm popup.
     SaveCard(Box<SaveCard>),
+    /// The radio over the audio options' Edit Playlist (`cFEStateRequestLine`,
+    /// `fe_radio_new` `0x196BC8`, pushed: `143radio_pda`; [`radio::Radio`]).
+    Radio(Option<Box<radio::Radio>>),
+}
+
+/// What the radio in a race reads of the career and the music: the
+/// character's songs owned and playlist (`reward_songs_owned`,
+/// `reward_playlist`), its money, the songs offered (the music's ADDTOFE
+/// ones), the set-up's mode and the playlist's current song (the sound
+/// object's `+0x508`).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct RadioView {
+    pub character: u8,
+    pub owned: u64,
+    pub playlist: u64,
+    pub money: i32,
+    pub songs: Vec<radio::Song>,
+    pub mode: u8,
+    pub playing: usize,
 }
 
 /// A race's save screen and the memory card dialog over it.
@@ -530,6 +557,9 @@ pub fn replay_camera_label(camera: usize) -> String {
 /// The stack's id for the front end's audio options (its state id 16, kept
 /// apart from the overlays' ids).
 pub const AUDIO_STATE: u32 = 0x1010;
+/// The front end's radio (`cFEStateRequestLine`, id 17) as the audio
+/// options push it in a race.
+pub const RADIO_STATE: u32 = 0x1011;
 
 /// A state on the stack (`uistate_new`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -662,6 +692,9 @@ pub struct Overlays {
     pub radio_mode: u32,
     pub playlist: bool,
     pub audio_menu: u8,
+    /// What the radio reads ([`RadioView`]), set by the caller.
+    #[serde(default)]
+    pub radio: RadioView,
     /// What the rewards' list shows (the Reward interface's prize and
     /// medal, its log) and the rewards file's names.
     pub reward_log: RewardLog,
@@ -792,6 +825,7 @@ impl Overlays {
             0x20 => Kind::Session(None),
             0x22 => Kind::Messages(None),
             AUDIO_STATE => Kind::Audio(None),
+            RADIO_STATE => Kind::Radio(None),
             0x10 => Kind::RewardList(None),
             0x11 => Kind::ReplayMenu(ReplayMenu::default()),
             0x12 | 0x13 => Kind::SaveCard(Box::new(SaveCard { state: memcard::SaveRace::new(id == 0x12), popup: None, outs: Vec::new() })),
@@ -1244,6 +1278,26 @@ impl Overlays {
                 self.hide += 1;
                 let a = AudioOptions::setup(ctx, &mut s.screens[s.main], self.radio_mode, self.playlist);
                 s.kind = Kind::Audio(Some(a));
+            }
+            // `fe_radio_setup` (`0x196DE8`) in a race: the HUD told 3 (its
+            // hide count up), `143radio_pda` with its thread 0, `Menu0000`
+            // over the songs; the objects (`0x196FD0`) as they are made.
+            // Buying is the audio options' editing (`+0x74`), which a race
+            // doesn't allow.
+            Kind::Radio(_) => {
+                self.hide += 1;
+                if !load(ctx, s, "143radio_pda", true) {
+                    return;
+                }
+                let v = &self.radio;
+                let mut r = radio::Radio::with_masks(0, v.character, false, (v.owned, v.playlist), v.money, v.songs.clone(), v.mode);
+                r.race = true;
+                let screen = &mut s.screens[s.main];
+                r.setup(screen);
+                for k in 0..screen.elements.len() {
+                    r.object_made(ctx, screen, k);
+                }
+                s.kind = Kind::Radio(Some(Box::new(r)));
             }
             // `0x1E3DA0` (from the pause menu, `+0x18` = 2: no PDA of its
             // own, the game state left alone).
@@ -2081,6 +2135,15 @@ impl Overlays {
             }
             return false;
         }
+        // `0x196F88`: entering again, the arrows, buttons and help; not
+        // done.
+        if let Kind::Radio(Some(r)) = &s.kind {
+            let again = s.again;
+            if let Some(screen) = s.screens.get_mut(s.main) {
+                r.transition_in(screen, again);
+            }
+            return false;
+        }
         // `0x1962E0`: entering again, the playlist's parts hidden.
         if let Kind::Audio(Some(a)) = &s.kind {
             let again = s.again;
@@ -2204,6 +2267,14 @@ impl Overlays {
         }
         // `0x1FF718`: after the base's, the lines from the first.
         let reward_fill = matches!(s.kind, Kind::RewardList(Some(_)));
+        // `fe_radio_start` (`0x196F38`): the rows from the first, the song
+        // playing (`0x197EA8`), the buttons and help.
+        if let Kind::Radio(Some(r)) = &mut s.kind
+            && let Some(screen) = s.screens.get_mut(s.main)
+        {
+            r.start(ctx, screen);
+            r.show_playing(ctx, screen, self.radio.playing);
+        }
         // `0x1963B0`, then `fe_state_start_restore_menu` (`0x186588`): the
         // menu on the item it was left on.
         if let Kind::Audio(Some(a)) = &s.kind
@@ -3303,6 +3374,17 @@ impl Owner for StateOwner<'_> {
     /// The message center's list asks with its screen (`0x1E45C0`: the
     /// window scrolled refills it).
     fn menu_ask(&mut self, ctx: &Ctx, screen: &mut Screen, menu: usize, n: u32, index: u8) -> u32 {
+        // `fe_radio_answer` (`0x197808`): in a race Square on an owned song
+        // plays it, then the song playing shown.
+        if let Kind::Radio(Some(r)) = &mut *self.kind {
+            let (a, song) = r.answer(ctx, screen, n, index);
+            if let Some(s) = song.filter(|_| n == 8) {
+                self.o.radio.playing = s;
+                self.o.requests.push(Request::PlaySong(s));
+                r.show_playing(ctx, screen, s);
+            }
+            return a;
+        }
         if let Kind::RewardList(Some(r)) = &*self.kind {
             return r.answer(screen, n, index);
         }
@@ -3388,7 +3470,21 @@ impl Owner for StateOwner<'_> {
                     self.o.requests.push(Request::RadioMode(m));
                     self.o.ops.push(Op::CloseTop);
                 }
-                AudioOut::None | AudioOut::Radio => {}
+                // `fe_radio_new(…, player, may_edit)` pushed over it.
+                AudioOut::Radio => self.o.ops.push(Op::Open(RADIO_STATE)),
+                AudioOut::None => {}
+            }
+            return;
+        }
+        // `fe_radio_event` (`0x197538`) in a race: Back stores both masks
+        // and gives the music the playlist, then closes.
+        if let Kind::Radio(Some(r)) = &mut *self.kind {
+            if let radio::RadioOut::Close = r.event(ctx, screen, element, event) {
+                self.o.radio.owned = r.owned;
+                self.o.radio.playlist = r.playlist;
+                self.o.playlist = r.playlist != 0;
+                self.o.requests.push(Request::Songs { character: r.character, owned: r.owned, playlist: r.playlist });
+                self.o.ops.push(Op::CloseTop);
             }
             return;
         }
@@ -3445,7 +3541,7 @@ impl Owner for StateOwner<'_> {
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
             Kind::Lodge => lodge_event(self.o, screen, element, event),
             // The replay menu's events: its input (`0x20DF80`) chooses.
-            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) | Kind::ReplayMenu(_) | Kind::SaveCard(_) => {}
+            Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) | Kind::ReplayMenu(_) | Kind::SaveCard(_) | Kind::Radio(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
             Kind::PreRace | Kind::PreTrick | Kind::MpFsPre => {
                 if event == 5 {
@@ -3581,6 +3677,7 @@ impl Owner for StateOwner<'_> {
             Kind::Messages(None) => 0x101,
             Kind::Audio(Some(a)) => a.answer(n, _index),
             Kind::Audio(None) => 0x101,
+            Kind::Radio(_) => 0x101,
             // `0x1FF790` without its screen (4 refills it, through
             // `menu_ask`).
             Kind::RewardList(r) => match n {
@@ -4295,6 +4392,55 @@ mod tests {
             o.tick(&ctx, &idle);
         }
         assert!(o.stack.iter().all(|s| s.phase == 8 || !s.active));
+    }
+
+    /// The audio options' Edit Playlist with a playlist: the radio pushed
+    /// over them (`143radio_pda`), an owned song taken out of the list,
+    /// Square on an owned song playing it, Back giving the masks and
+    /// closing it.
+    #[test]
+    fn retail_the_radio_in_a_race() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let mut o = Overlays { playlist: true, ..Default::default() };
+        o.radio = RadioView { owned: 0b111, playlist: 0b011, songs: (0..10).map(|i| radio::Song { title: format!("Song {i}"), artist: format!("Band {i}") }).collect(), playing: 1, ..Default::default() };
+        let idle = Input::default();
+        let tick = |o: &mut Overlays, input: Input| {
+            o.tick(&ctx, &input);
+            for _ in 0..40 {
+                o.tick(&ctx, &idle);
+            }
+        };
+        o.open(AUDIO_STATE);
+        tick(&mut o, idle);
+        tick(&mut o, idle);
+        for _ in 0..4 {
+            tick(&mut o, Input { dirs: [false, true, false, false], ..idle });
+        }
+        tick(&mut o, Input { next: true, ..idle });
+        tick(&mut o, idle);
+        let top = o.stack.iter().rev().find(|s| s.active).unwrap();
+        assert_eq!(top.id, RADIO_STATE);
+        assert!(!top.screens.is_empty(), "143radio_pda loaded");
+        let screen = &top.screens[top.main];
+        let k = screen.find_name("CurrentSong").unwrap();
+        assert!(screen.elements[k].is(flag::VISIBLE));
+        // The first song (owned, in the list), once the transition in is
+        // over: taken out.
+        tick(&mut o, idle);
+        tick(&mut o, Input { next: true, ..idle });
+        // Square on it (owned): played.
+        tick(&mut o, Input { option: true, ..idle });
+        assert!(o.requests.contains(&Request::PlaySong(0)), "{:?}", o.requests);
+        tick(&mut o, Input { previous: true, ..idle });
+        assert!(o.requests.contains(&Request::Songs { character: 0, owned: 0b111, playlist: 0b010 }), "{:?}", o.requests);
+        for _ in 0..60 {
+            o.tick(&ctx, &idle);
+        }
+        assert!(o.stack.iter().any(|s| s.id == AUDIO_STATE && s.active && s.phase != 8));
     }
 
     /// The rewards' list: the prize, a peak's race path (its pass) and a
