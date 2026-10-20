@@ -207,7 +207,8 @@ pub struct Occludable {
 /// modifier: on a spline, a magnet, a roller), its moving bounds go through
 /// the view's box test and no occluder; still, its sphere alone through the
 /// occluders (`occluders_hide_sphere` `0x2D1D80`), with no walk of its
-/// cell.
+/// cell. A MeshAnim's pieces are drawn with no test at all
+/// (`meshanim_draw` `0x3522D8`, flags 0x420: clipped).
 fn occlude_instances(
     occluders: Res<ViewOccluders>,
     scripts: Option<Res<crate::world::WorldScripts>>,
@@ -220,7 +221,7 @@ fn occlude_instances(
     }
     // 0 the draw's lists' test, 1 its object's (a still one), 2 none.
     let test = |s: Option<&crate::world::ScriptInstance>| match s.and_then(|s| scripts.as_ref().and_then(|w| w.scripts.runtimes.get(&s.location)).map(|rt| (rt, s.id))) {
-        Some((rt, id)) if rt.has_motion_modifier(id) => 2,
+        Some((rt, id)) if rt.has_motion_modifier(id) || rt.mesh_anims.contains_key(&id) => 2,
         Some((rt, id)) if rt.drawn_by_object(id) => 1,
         _ => 0,
     };

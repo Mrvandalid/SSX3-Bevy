@@ -23,17 +23,19 @@
 //!
 //! An instance whose drawing is its object's (`Runtime::drawn_by_object`)
 //! is off the lists, tested as its object's draw tests it
-//! (`wrapper_draw_instance` `0x355D60`: its box through the view's box test,
-//! its sphere through the occluders alone).
+//! (`wrapper_draw_instance` `0x355D60`: still, its box from the disc
+//! through the view's box test and its sphere through the occluders alone;
+//! moved by a motion modifier, its object's moving bounds through the box
+//! test and no occluder), and sent first, in object group 1's order
+//! (newest first: `world_draw_object_groups` `0x230630`, `objects_draw`
+//! `0x354B68`), however its object moves it or poses its pieces.
 //!
-//! Every instance is listed but an animated model's (its objects move
-//! within it, by their tracks) and one its scripts move: an instance whose
-//! place or pieces move (a crash bag knocked, a MeshAnim's pieces, one on a
-//! spline or a magnet) leaves the lists the first frame it moves, and is
-//! then culled by Bevy's frustum (`crate::world`'s `hide_scripted`, the
-//! occluders by its cell and sphere from the disc, `crate::render::in_view`), as
-//! every instance was before; a plant swaying (`Sways`) stays listed, its
-//! box from the disc as the game's.
+//! An instance whose place or pieces move otherwise (a MeshAnim's pieces,
+//! which `meshanim_draw` `0x3522D8` draws with no test, sent in its place
+//! in group 1) leaves the lists the first frame it moves, and is then shown
+//! by `crate::world`'s `hide_scripted` (Bevy's frustum dropping only what
+//! the GS would clip away whole); a plant swaying (`Sways`) stays listed,
+//! its box from the disc as the game's.
 //!
 //! `SSX3_CULL` logs the count drawn each second (the instances with a
 //! piece Bevy's visibility leaves on, so the same count whichever culls),
@@ -82,6 +84,18 @@ impl Plugin for CullPlugin {
 /// Whether the listed instances are left out of Bevy's culling.
 #[derive(Resource)]
 struct OwnCulling(bool);
+
+/// How an object's draw tests its instance (`wrapper_draw_instance`
+/// `0x355D60`; a MeshAnim's, `meshanim_draw` `0x3522D8`, tests nothing).
+#[derive(Clone, Copy, PartialEq)]
+enum ObjectTest {
+    /// Still: its box from the disc through the view's box test, its
+    /// sphere through the occluders.
+    Still,
+    /// Moved: its object's moving bounds through the view's box test.
+    Moving(Vec3, Vec3),
+    None,
+}
 
 /// An instance root drawn by the lists: its place in the world's list.
 #[derive(Component, Clone, Copy)]
@@ -157,11 +171,15 @@ impl Builder {
 
 /// An instance whose place or pieces its scripts move leaves the lists
 /// (shown, for `hide_scripted` and the occluders to take it from the next
-/// frame); a swaying plant's place moves with the sway and stays.
+/// frame), unless its object draws it (`Runtime::draws_by_object`: tested
+/// as `wrapper_draw_instance` tests it, [`cull_instances`]): a MeshAnim's
+/// pieces, which `meshanim_draw` (`0x3522D8`) draws with no test; a
+/// swaying plant's place moves with the sway and stays.
 #[allow(clippy::type_complexity)]
 fn leave_lists(
     mut commands: Commands,
     cull: Option<ResMut<InstanceCull>>,
+    scripts: Option<Res<crate::world::WorldScripts>>,
     roots: Query<(Entity, &Listed, Ref<Transform>), (Changed<Transform>, Without<crate::world::Sways>)>,
     pieces: Query<(&ChildOf, Ref<Transform>), (With<ListedPiece>, Changed<Transform>)>,
     listed: Query<(&Listed, &Children)>,
@@ -171,6 +189,10 @@ fn leave_lists(
     let moved: Vec<Entity> = moved.collect();
     for root in moved {
         let Ok((&Listed(k), children)) = listed.get(root) else { continue };
+        let (l, id) = cull.instances[k as usize].key;
+        if scripts.as_ref().and_then(|s| s.scripts.runtimes.get(&l)).is_some_and(|rt| rt.draws_by_object(id)) {
+            continue;
+        }
         cull.instances[k as usize].root = None;
         cull.shown[k as usize] = false;
         commands.entity(root).remove::<(Listed, NoCpuCulling)>().insert(Visibility::Inherited);
@@ -248,10 +270,39 @@ fn cull_instances(
     // off the lists: their objects draw them (`wrapper_draw_instance`
     // `0x355D60`), each by its box through the view's box test and its
     // sphere through the occluders alone (`occluders_hide_sphere`).
-    let mut by_object: Vec<u32> = scripts
+    // They are all group 1's (Objects, AnimObjects, AnimTeeters, Debounces),
+    // which the object groups' draw (`world_draw_object_groups` `0x230630`:
+    // groups 1, 5, 6, 2, 3, 4) sends first, its list walked from the head
+    // (`objects_draw` `0x354B68`): newest first, by the creation serial, as
+    // the group ticks (`Runtime::ticking`).
+    // A moved one (a motion modifier) is tested by its object's moving
+    // bounds (`+0x164`/`+0x16C`) and no occluder, a still one by its box
+    // and sphere from the disc. A MeshAnim of the same group draws its
+    // pieces in its place with no test (`meshanim_draw` `0x3522D8`; they
+    // are off the lists, shown as `crate::world` shows them).
+    let mut sending: Vec<(std::cmp::Reverse<u64>, u32, ObjectTest)> = scripts
         .as_ref()
-        .map(|s| s.scripts.runtimes.iter().flat_map(|(l, rt)| rt.objects.keys().filter(|&&id| rt.drawn_by_object(id)).filter_map(|&id| cull.index.get(&(*l, id)).copied())).collect())
+        .map(|s| {
+            s.scripts
+                .runtimes
+                .iter()
+                .flat_map(|(l, rt)| {
+                    rt.objects.keys().filter_map(|&id| {
+                        let test = if rt.drawn_by_object(id) {
+                            rt.moving_bounds(id).and_then(|b| b.first().copied()).map_or(ObjectTest::Still, |(lo, hi)| ObjectTest::Moving(lo, hi))
+                        } else if rt.mesh_anims.get(&id).is_some_and(|m| m.flying()) {
+                            ObjectTest::None
+                        } else {
+                            return None;
+                        };
+                        Some((std::cmp::Reverse(rt.serial_of(id)?), *cull.index.get(&(*l, id))?, test))
+                    })
+                })
+                .collect()
+        })
         .unwrap_or_default();
+    sending.sort_unstable_by_key(|&(n, k, _)| (n, k));
+    let mut by_object: Vec<u32> = sending.iter().filter(|(.., t)| *t != ObjectTest::None).map(|&(_, k, _)| k).collect();
     by_object.sort_unstable();
     let drawn = |k: u32| {
         let e = &instances[k as usize];
@@ -270,11 +321,16 @@ fn cull_instances(
         let ranks = &mut send.0[v];
         ranks.resize(cull.next.len(), crate::render::gs_sort::NOT_SENT);
         let mut mine = vec![false; cull.next.len()];
-        let objects = by_object.iter().copied().filter(|&k| {
+        let objects = sending.iter().filter(|&&(_, k, test)| {
             let e = &instances[k as usize];
             let b = &e.bounds;
-            streamed(e) && ssx3_fx::view::box_test(view, b.lo, b.hi) != ssx3_fx::view::BoxTest::Outside && !occluders.hides_sphere(b.centre, b.radius)
+            match test {
+                ObjectTest::None => true,
+                ObjectTest::Moving(lo, hi) => e.root.is_some() && streamed(e) && ssx3_fx::view::box_test(view, lo, hi) != ssx3_fx::view::BoxTest::Outside,
+                ObjectTest::Still => e.root.is_some() && streamed(e) && ssx3_fx::view::box_test(view, b.lo, b.hi) != ssx3_fx::view::BoxTest::Outside && !occluders.hides_sphere(b.centre, b.radius),
+            }
         });
+        let objects = objects.map(|&(_, k, _)| k);
         // The objects' draws go first: the GameModule's draw sends the
         // object groups (`world_draw_object_groups` `0x230630`, whose
         // wrappers draw their instances) before `world_draw_instance_list`.

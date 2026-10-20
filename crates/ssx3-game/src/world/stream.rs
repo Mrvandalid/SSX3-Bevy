@@ -160,6 +160,23 @@ pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crat
     let mut scripts = scripts;
     let before = stream.roots;
     location_scripts(&mut stream, scripts.as_mut().map(|s| &mut s.scripts), &mut ride.world);
+    // What the scripts file at run time grows the roots too (`octree_move`
+    // files by `octree_insert`): the RailModifiers' entries
+    // (`railmod_update` `0x35BFA8`), the moved instances' by their
+    // objects' moving bounds (`wrapper_moving_bounds` `0x356378`) and a
+    // MultiSplineModifier's copies' (`multispline_copies_bounds`
+    // `0x35A3E0`), made and moved in the last tick's group 1 (its second
+    // pass), before this tick's activation walks the roots.
+    let world = &ride.world;
+    let objects: Vec<(Vec3, Vec3)> = scripts.as_ref().map(|s| s.scripts.runtimes.values().flat_map(|rt| rt.moving().filter_map(|id| rt.moving_bounds(id)).flatten()).collect()).unwrap_or_default();
+    let moved = stream.roots.grown(world.rails.railmod_items().chain(world.stalls.railmod_items()).chain(objects));
+    if moved != stream.roots {
+        stream.roots = moved;
+        if let Some(s) = scripts.as_mut() {
+            s.scripts.set_roots(moved);
+        }
+        info!("streaming: the scripts' rails grew the octree's roots");
+    }
     if stream.roots != before {
         crate::ride::set_roots(&mut ride, stream.roots);
     }

@@ -382,6 +382,14 @@ impl Rails {
         }
     }
 
+    /// The boxes the RailModifiers' entries (kind 2) are filed by in the
+    /// world's octree (`railmod_new` `0x35B1D0`, moved each second pass by
+    /// `railmod_update` `0x35BFA8` through `octree_move`), which grow its
+    /// roots as any filing does.
+    pub fn railmod_items(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+        self.moving.values().map(|m| m.item)
+    }
+
     /// The splines of the rails a script moves whose entries (kind 2) a
     /// near set's walk of the box `lo`–`hi` takes: filed by their box's
     /// cell ([`ssx3_fx::octree::key`]), taken where the cell test of it

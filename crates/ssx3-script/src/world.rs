@@ -2112,7 +2112,13 @@ impl Runtime {
     /// with flags 1 and 2), an AnimObject or AnimTeeter (`anim_base_new`
     /// `0x34D478`, from one with flag 1) or a Debounce that doesn't hide it.
     pub fn drawn_by_object(&self, id: u32) -> bool {
-        self.drawn(id) && matches!(self.objects.get(&id), Some(ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Debounce))
+        self.drawn(id) && self.draws_by_object(id)
+    }
+
+    /// Whether the instance's object is one that draws it (drawn or not
+    /// this frame): an Object, AnimObject, AnimTeeter or Debounce.
+    pub fn draws_by_object(&self, id: u32) -> bool {
+        matches!(self.objects.get(&id), Some(ObjectKind::Object | ObjectKind::AnimObject | ObjectKind::AnimTeeter | ObjectKind::Debounce))
     }
 
     /// Whether the instance is drawn: the world's draw (`0x229FB8`, over
