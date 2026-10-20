@@ -726,7 +726,7 @@ Contact: `ssx3_rider::collide::from_world` places each instance's collision by i
 | `0x353870`–`0x3540A0` (7) | — | skim | FlexBridge's helpers (`SpringNodes`; the spring step `0x353A88`) (unused). |
 | `0x3544A8` | `objects_new` | skim | The object manager (`Buckets`). |
 | `0x354600` | `objects_delete` | skim | The object manager freed (the GameModule's leave). |
-| `0x354BE0` | `objects_clear` | read | Every object in every group destroyed. |
+| `0x354BE0` | `objects_clear` | read | Every object in every group destroyed. From `race_reset` (`0x230170`, the restart and World Circuit's next heat or retry, state 13): an AnimObject gone, its instance's objects are drawn at their model's own matrices again, so the start gates opened at GO stand closed for the next heat (ported 2026-10-20, `ssx3-game`'s `world::apply_scripts`: an object posed by an animation last frame and by none now goes back to its rest; before, the port left the gates open from the second heat on). |
 | `0x354B68` | — | skim | Every object's draw (`+0x24`). |
 | `0x354C70` | `objects_drop_location` | read | A group's objects of a location destroyed. |
 | `0x354D28` | — | skim | Sets the groups' size (0x44). |

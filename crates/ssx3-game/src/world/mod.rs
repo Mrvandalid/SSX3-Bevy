@@ -2358,6 +2358,7 @@ fn apply_scripts(
     mut index: Local<crate::mode::Fresh<ScriptIndex>>,
     mut spawned: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
     mut held: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
+    mut posed: Local<crate::mode::Fresh<std::collections::HashSet<(u8, u32)>>>,
     mut visit: Local<Vec<(u8, u32)>>,
 ) {
     // The index: built whole the first time in a race, then kept by what
@@ -2381,6 +2382,24 @@ fn apply_scripts(
     let held = held.get(&race_epoch);
     let Some(scripts) = scripts else { return };
     let (axes, axes_inv) = (axes(), axes().inverse());
+    let posed = posed.get(&race_epoch);
+    // The objects an animation posed last frame whose animation is gone
+    // (the race's reset, `race_reset`'s `objects_clear`, destroys every
+    // AnimObject): drawn at their model's rest again, as with no object
+    // (a start gate opened at the last GO closed for the next heat).
+    let mut posed_now = std::collections::HashSet::new();
+    for (loc, rt) in &scripts.scripts.runtimes {
+        posed_now.extend(rt.anims.keys().chain(rt.teeters.keys()).map(|id| (*loc, *id)));
+    }
+    for key in posed.iter().filter(|k| !posed_now.contains(*k)) {
+        for &e in index.objects.get(key) {
+            let Ok((o, mut t)) = objects.get_mut(e) else { continue };
+            let Some(ob) = scripts.models.get(&o.model).and_then(|m| m.objects.get(o.object)) else { continue };
+            let local = ob.matrix.as_ref().map_or(Mat4::IDENTITY, game_matrix);
+            set_matrix(&mut t, axes * local * axes_inv);
+        }
+    }
+    *posed = posed_now;
     // The objects an animation poses.
     for (loc, rt) in &scripts.scripts.runtimes {
         for id in rt.anims.keys().chain(rt.teeters.keys()) {

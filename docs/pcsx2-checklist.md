@@ -41,6 +41,7 @@ Each from the same camera in PCSX2 and the port (`--at`/`--look`, or the race ca
 
 | Where and what | Settles |
 |---|---|
+| World Circuit, Snow Jam's race: Next Heat on the qualifier's standings, the screen each second until the semi-final's screen before the race | [ui.md](code/ui.md), *Next Heat and the screen during the retry*: the code read sets the standings up again over the retry's loading (as the port draws it); reported of the game: the loading without them |
 | Peak 1, track 8, the start: a patch with sparkles near the camera; the sparkles' screen places | *Sparkles*: the VU1 generator's bit order (the same places mean it matches) |
 | A rider's shadow on a slope, close | *Screen and world effects*: the shadow's texture coordinates (perspective in the port, affine on the GS) and its bilinear sampling |
 | A heavy snowfall (locations 30–48), the camera turned so a large kind-1 flake passes through the eye | *Screen and world effects*: a flake behind the eye or nearer than the near plane drawn over everything (the GS's Z held at the 24-bit top, as PCSX2 does) |
