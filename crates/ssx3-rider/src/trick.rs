@@ -679,10 +679,6 @@ pub struct Tricks {
     /// The air state was entered in this tick's state step (off a rail with
     /// `RailSpin` held): its first step is the next tick's.
     air_entered: bool,
-    /// The air state's step ran this tick (its rotation aimed and moved
-    /// the tilt's shares); on any other tick [`Tricks::smooth_shares`] moves
-    /// them, as `rider_smooth_values` does in every state.
-    air_stepped: bool,
     /// The trick being held (its id), and for how long (s): from its start,
     /// on through a tweak, to its end (`trick+0x40`).
     pub held: Option<usize>,
@@ -1366,12 +1362,10 @@ impl Tricks {
     }
 
     /// After the state step: the air tilt's shares (`+0x28C`, `+0x298`)
-    /// step toward their last aim when the air state's step didn't move
-    /// them this tick (`rider_smooth_values` steps them in every state).
+    /// step toward their last aim (`rider_smooth_values` steps them in
+    /// every state; the air state's step only aims them).
     pub fn smooth_shares(&mut self) {
-        if !std::mem::take(&mut self.air_stepped) {
-            self.rotation.smooth_shares();
-        }
+        self.rotation.smooth_shares();
     }
 
     /// The pose's part of the air's rotation (`rider_pose` in state 5,
@@ -1481,7 +1475,6 @@ impl Tricks {
     /// anim playing on.
     fn air_step(&mut self, input: &TrickInput, board: &mut Board, dt: f32) {
         self.air_state = true;
-        self.air_stepped = true;
         // The landing's time left as the predictor counts it (`+0x98` less
         // `+0xA0`), with a landing found (status 1 or 3).
         let landing_in = matches!(board.landing.predictor.status, 1 | 3).then(|| board.landing.predictor.time_left());

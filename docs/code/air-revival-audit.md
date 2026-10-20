@@ -59,6 +59,16 @@ port's existing selection boundaries. Exact same-tick revival advancement
 and end-callback ordering need these phases reconciled; this patch does
 not replay a guessed delta or claim to settle that ordering.
 
+The tilt's shares (2026-10-20): `state_air_input` only aims them
+(`+0x290`/`+0x294`, `+0x29C`/`+0x2A0` at `0x1343B8`–`0x1343D8`) and
+picks the tilt (`0x129`–`0x130`) from their values (`+0x28C`, `+0x298`
+at `0x134450`, `0x13443C`) as the last tick's `rider_smooth_values`
+left them; they move after the state step in every state. The port had
+moved them in the air step before its pick, so a tilt crossing an
+octant's edge started a tick early (det-h at 601: the game's 0x12D,
+clips 136/144, then 0x12A revived from it at 602; the port's 0x12A at
+601). Ported (`Rotation::step` aims, `Rotation::smooth_shares` moves).
+
 Non-air driven owners (grab, crash, rail catch/spin, press, wobble and
 other tagged motions) retain their previous owner-time/frozen-fade
 behaviour. Their temporal adoption and independent updates remain open.

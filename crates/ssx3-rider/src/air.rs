@@ -270,10 +270,11 @@ impl Rotation {
         self.shares = shares;
     }
 
-    /// A tick without the air state's step: `rider_smooth_values`
-    /// (`0x1211F8`) moves the tilt's shares on toward their last aim in
-    /// every state, so after a landing they settle on the last air's
-    /// adjustment / 100°, and the next air's tilt starts from there.
+    /// After the state step: `rider_smooth_values` (`0x1211F8`) moves the
+    /// tilt's shares on toward their last aim in every state (the air
+    /// state's step only aims them), so after a landing they settle on the
+    /// last air's adjustment / 100°, and the next air's tilt starts from
+    /// there.
     pub fn smooth_shares(&mut self) {
         for s in &mut self.shares {
             s.step();
@@ -593,11 +594,13 @@ impl Rotation {
             self.turned[i] = fadd(self.turned[i], fsub(self.angle[i], a));
             self.piece[i] = fadd(self.piece[i], fsub(self.angle[i], before));
         }
-        // The tilt's shares (`+0x290`–`+0x2A0`): the adjustment × 1/100°, a
-        // sixth of the way a tick at most.
+        // The tilt's shares aimed (`+0x290`–`+0x2A0`, `0x1343B8`–`0x1343D8`):
+        // the adjustment × 1/100°, a sixth of the way a tick at most. They
+        // move after the state step (`rider_smooth_values`,
+        // [`Rotation::smooth_shares`]), so the tilt's pick at the step's end
+        // (`0x13443C`, `0x134450`) reads them as the last tick left them.
         for i in 0..2 {
             self.shares[i].aim(mul(self.adjust[i], fdiv(1.0, ADJUST)), 0.166_666_67);
-            self.shares[i].step();
         }
         started
     }
@@ -1337,6 +1340,29 @@ mod tests {
         tilting.step(&AirControls { adjust: [1.0, 0.0], ..AirControls::default() }, false, DT);
         assert_eq!(tilting.choose_at(Some(&AirPlay::new(anim::IDLE, 1.0)), None, false, &mut controller), Some((0x12D, rate)));
         assert_eq!(controller, 1.0);
+    }
+
+    #[test]
+    fn the_tilt_is_picked_from_the_shares_as_the_last_tick_left_them() {
+        // The air state's step aims the shares; `rider_smooth_values` moves
+        // them after it, so the pick at the step's end reads last tick's.
+        let mut r = Rotation::takeoff([0.0; 2]);
+        let idle = AirPlay::new(anim::IDLE, 1.0);
+        let back = AirControls { adjust: [0.0, -1.0], ..AirControls::default() };
+        for _ in 0..10 {
+            r.step(&back, false, DT);
+            r.smooth_shares();
+        }
+        assert_eq!(r.choose(Some(&idle), None, false).map(|c| c.0), Some(0x12F));
+        let forward = AirControls { adjust: [0.0, 1.0], ..AirControls::default() };
+        r.step(&forward, false, DT);
+        assert!(r.shares[1].value < 0.0);
+        assert_eq!(r.choose(Some(&idle), None, false).map(|c| c.0), Some(0x12F));
+        for _ in 0..20 {
+            r.smooth_shares();
+            r.step(&forward, false, DT);
+        }
+        assert_eq!(r.choose(Some(&idle), None, false).map(|c| c.0), Some(0x12B));
     }
 
     #[test]
