@@ -2344,6 +2344,17 @@ pub(crate) fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Quat) {
     (crate::world::to_bevy(pa.lerp(pb, alpha).to_array()), (to_bevy * q).normalize())
 }
 
+/// The model matrix of racer `k` while a cinematic drives it (Bevy
+/// space): at its root in its frame (`crate::nis::Acting`), scaled by its
+/// size; none when it isn't acting.
+pub(crate) fn actor_base(ride: &Ride, k: usize) -> Option<Mat4> {
+    let a = ride.cine.acting.get(k)?.as_ref()?;
+    let (forward, side, up) = a.axes();
+    let axes = Mat3::from_cols(dir_to_bevy(side), dir_to_bevy(forward), dir_to_bevy(up)) * (0.01 * ride.race.racers[k].board.size());
+    let at = crate::world::to_bevy(a.pos.to_array());
+    Some(Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), at.extend(1.0)))
+}
+
 fn place_visuals(
     blend: crate::display::Blend,
     ride: Option<Res<Ride>>,
@@ -2357,11 +2368,7 @@ fn place_visuals(
     for (root, rider, index, mut board) in &mut riders {
         // A racer a cinematic drives: its model at its root in its frame
         // (`crate::nis::Acting`), the clip's pose as it is.
-        if let Some(a) = ride.cine.acting.get(index.0).and_then(Option::as_ref) {
-            let (forward, side, up) = a.axes();
-            let axes = Mat3::from_cols(dir_to_bevy(side), dir_to_bevy(forward), dir_to_bevy(up)) * (0.01 * ride.race.racers[index.0].board.size());
-            let at = crate::world::to_bevy(a.pos.to_array());
-            let base = Mat4::from_cols(axes.x_axis.extend(0.0), axes.y_axis.extend(0.0), axes.z_axis.extend(0.0), at.extend(1.0));
+        if let Some(base) = actor_base(&ride, index.0) {
             if let Ok(mut t) = transforms.get_mut(root) {
                 *t = Transform::from_matrix(base);
             }

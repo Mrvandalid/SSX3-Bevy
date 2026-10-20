@@ -787,10 +787,10 @@ pub struct Clips {
 /// and the board bones (none from a clip without the board's part, which
 /// doesn't write them: the model keeps what it had, `anim_blend`).
 #[derive(Clone)]
-struct Pose {
-    hips: Vec3,
+pub(crate) struct Pose {
+    pub(crate) hips: Vec3,
     rotations: Vec<Quat>,
-    board: Option<BoardPose>,
+    pub(crate) board: Option<BoardPose>,
     /// The in-game hands' morph weights (part 7's channel; none from a clip
     /// without it, which doesn't cover them, `anim_blend`).
     hands: Option<Vec<f32>>,
@@ -1197,7 +1197,7 @@ pub fn pose_layer2(bank: &afl::Bank, rider: &Rider, clips: &ssx3_rider::anim::Cl
 /// rider's own bank `own`) or a clip of the script's bank, started as anim
 /// 0x1B0 (`anim_play_key`), whose record (`0x4494D0`: update kind 2)
 /// loops it; while a blend runs, faded in over what played before.
-fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::RacerIndex>, rider: &Rider, own: &afl::Bank) -> Option<Pose> {
+pub(crate) fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::RacerIndex>, rider: &Rider, own: &afl::Bank) -> Option<Pose> {
     let ride = ride?;
     let a = ride.cine.acting.get(index?.0)?.as_ref()?;
     let script = ride.cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());

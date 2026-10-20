@@ -673,8 +673,9 @@ pub fn spawn_bars(commands: &mut Commands) {
 /// the velocity the last actor step left (`rider_actor_step` `0x124788`:
 /// with the actor's byte 7, `+0xAFC`, the hips' motion over the step, else
 /// the root's), then phase 1's probe through the interface
-/// (`rider_interface_probe` `0x1242B0`) at the board root bone as last
-/// drawn, on its near set gathered again one tick in three as any rider's
+/// (`rider_interface_probe` `0x1242B0`) at the board root bone, both from
+/// the pose that step just made (`crate::rider::acting_pose` at the
+/// actor's root and frame, [`crate::ride::actor_base`]), on its near set gathered again one tick in three as any rider's
 /// (`rider_tick_begin` `0x120F20`: `game_tick` and the rider's index
 /// agreeing modulo 3) in the box the last actor step left (`+0x400`,
 /// `rider_actor_step` `0x124788`: about its hips' x and y and its root's
@@ -695,8 +696,8 @@ pub fn spawn_bars(commands: &mut Commands) {
 pub fn actors_tick(
     ride: Option<ResMut<crate::ride::Ride>>,
     hud: Option<Res<crate::ui::hud::GameHud>>,
-    riders: Query<(&crate::ride::RacerIndex, &crate::rider::BoardPose, &crate::render::shadow::ShadowCaster, &GlobalTransform)>,
-    globals: Query<&GlobalTransform>,
+    riders: Query<(&crate::ride::RacerIndex, &crate::rider::Rider, &crate::rider::BoardPose)>,
+    anim: Option<Res<crate::rider::Animation>>,
     net: Option<Res<crate::mods::online_race::NetTick>>,
 ) {
     let Some(mut ride) = ride else { return };
@@ -714,11 +715,18 @@ pub fn actors_tick(
             *slot = a.as_ref().map(|a| (None, a.pos));
         }
     }
-    for (index, board, caster, model) in riders.iter().filter(|_| net.is_none()) {
-        let hips = caster.bones[5].and_then(|j| caster.joints.get(j)).and_then(|&e| globals.get(e).ok()).map(|g| game(g.translation()) * 100.0);
-        let root = crate::fx::spray::bone(model, board.root.1, board.root.0)[3];
+    // The pose the actor step just made (its clip on the rider's
+    // skeleton, as `crate::rider::animate` draws it), at its root and
+    // frame: the hips (bone 0) and the board root bone.
+    let own = anim.as_ref().and_then(|a| ssx3_formats::rider::afl::parse(&a.data).ok());
+    for (index, rider, board) in riders.iter().filter(|_| net.is_none()) {
+        let (Some(own), Some(base)) = (own.as_ref(), crate::ride::actor_base(ride, index.0)) else { continue };
+        let Some(pose) = crate::rider::acting_pose(Some(ride), Some(index), rider, own) else { continue };
+        let board = pose.board.unwrap_or(*board);
+        let hips = game(base.transform_point3(pose.hips)) * 100.0;
+        let root = game(base.transform_point3(board.root.0)) * 100.0;
         if let Some(slot) = posed.get_mut(index.0) {
-            *slot = Some((hips, root));
+            *slot = Some((Some(hips), root));
         }
     }
     for (k, (acting, racer)) in ride.cine.acting.iter_mut().zip(ride.race.racers.iter_mut()).enumerate() {
