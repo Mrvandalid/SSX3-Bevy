@@ -530,6 +530,23 @@ pub struct Fading {
 /// instances over all its layers); past it the oldest goes.
 pub const MAX_FADING: usize = 8;
 
+/// `anim_sub_weight` (`0x313A98`): a sub-clip's weight `w` (the instance's
+/// `+0x94` × the sub-clip's), held under time ÷ fade-in while the time is
+/// under the fade-in (`+0xA8`) and under (length − time) ÷ fade-out while
+/// what's left is under the fade-out (`+0xA4`), each by the EE's `sub.s`,
+/// `div.s` and `min.s` (no clamp).
+pub fn sub_weight(w: f32, time: f32, length: f32, fade_in: f32, fade_out: f32) -> f32 {
+    let mut w = w;
+    if time < fade_in {
+        w = crate::fpu::fdiv(time, fade_in).min(w);
+    }
+    let left = crate::fpu::fsub(length, time);
+    if left < fade_out {
+        w = crate::fpu::fdiv(left, fade_out).min(w);
+    }
+    w
+}
+
 /// `anim_fade_step` (`0x313528`): `weight` moved toward `goal` by `dt` over
 /// the `left` seconds still to go; true when it gets there this step.
 pub fn fade_step(weight: &mut f32, left: &mut f32, goal: f32, dt: f32) -> bool {
@@ -693,7 +710,7 @@ impl Reaction {
     pub fn weight(&self, length: f32) -> f32 {
         use crate::reaction::{FADE_IN, FADE_OUT};
         let w = self.out.map_or((self.age / FADE_IN).min(1.0), |(w, _)| w);
-        w.min(self.time / FADE_IN).min((length - self.time) / FADE_OUT).clamp(0.0, 1.0)
+        sub_weight(w, self.time, length, FADE_IN, FADE_OUT)
     }
 
     /// Its weight `+0x94` alone: faded in over the blend from its start,

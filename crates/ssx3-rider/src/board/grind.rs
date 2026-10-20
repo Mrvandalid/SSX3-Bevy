@@ -629,6 +629,18 @@ impl Board {
         if b.abs() > 0.1 { b } else { 0.0 }
     }
 
+    /// The grind state's leave (`rider_state_leave` → `0x132048`), for
+    /// any state it hands over to: the grind anim's blend (`+0x238`) aims
+    /// at 0 at 1/15 a tick, so the grind anim fading out under what comes
+    /// next eases to its centre clip. `was` is the state before the step
+    /// that may have left it ([`crate::pad_word::rider_state`]); `uber`,
+    /// in an Uber grind now.
+    pub fn grind_state_left(&mut self, was: u8, uber: bool) {
+        if was == 7 && crate::pad_word::rider_state(self, uber) != 7 {
+            self.smooth.grind_lean.aim(0.0, 1.0 / 15.0);
+        }
+    }
+
     /// Drops off the rail being ground, into the air.
     pub fn leave_rail(&mut self) {
         if let Some(g) = self.rail.take() {

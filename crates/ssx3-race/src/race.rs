@@ -1690,6 +1690,10 @@ impl Race {
         // a solid object, `ssx3_rider::object`) and the riders against it
         // (`rider_contact`, each pair once a tick, every rider moved).
         let mut physics = Vec::with_capacity(n);
+        // Each rider's state after its state step: one the physics or the
+        // post-step takes out of the grind state has its leave
+        // (`Board::grind_state_left`) at the tick's end.
+        let mut states_after_input = vec![0u8; n];
         for (k, &(input, trick_input, dt)) in inputs.iter().enumerate() {
             let r = &mut self.racers[k];
             let phase = r.board.finish.map(|f| f.phase);
@@ -1708,6 +1712,7 @@ impl Race {
                 ev.landings.push((k, landing));
             }
             r.tricks.smooth_shares();
+            states_after_input[k] = ssx3_rider::pad_word::rider_state(&r.board, r.tricks.uber_grind.is_some());
             post_scripts(&mut ev, k, r, &mut named_seen[k], &mut crashed[k]);
             // What it did to layer 1 (a grab's overlay, a stop), and to
             // layer 2 (the tweak's stop, before its anim's pick below).
@@ -2184,6 +2189,9 @@ impl Race {
         // Reset completion only hands over to state 4; that state's input
         // chooses its next motion on the next tick (0x12F398).
         for (k, r) in self.racers.iter_mut().enumerate() {
+            if let Some(&was) = states_after_input.get(k) {
+                r.board.grind_state_left(was, r.tricks.uber_grind.is_some());
+            }
             if !ev.steps.iter().any(|&(i, e)| i == k && e.reset_over) {
                 ssx3_rider::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
                 ssx3_rider::anim::adopt_revival(&mut r.anim, &mut r.board, &mut r.tricks);

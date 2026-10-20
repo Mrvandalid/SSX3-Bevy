@@ -2517,6 +2517,13 @@ impl Tricks {
     /// is left the press's lean, the ollie out ([`crate::board::StateFlags::ollie_out`]), a
     /// crash, and whether a rail spin plays ([`crate::board::Anims::rail_spin`]).
     pub fn state_input(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
+        let was = crate::pad_word::rider_state(board, self.uber_grind.is_some());
+        let landing = self.state_input_states(board, input, tricks, dt);
+        board.grind_state_left(was, self.uber_grind.is_some());
+        landing
+    }
+
+    fn state_input_states(&mut self, board: &mut Board, input: &Input, tricks: &TrickInput, dt: f32) -> Option<Landing> {
         self.air_hud = None;
         // A finish state's clean touchdown returns to riding. The old
         // press blend no longer represents a live press state.

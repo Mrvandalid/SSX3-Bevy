@@ -248,8 +248,8 @@ impl Faded {
     /// Its weight (`anim_sub_weight`): `+0x94`, held under time / 0.23 and
     /// (length − time) / 0.33.
     pub fn weight(&self) -> f32 {
-        let length = f32::from(shape(self.anim).0 - 1) / 30.0;
-        self.weight.min(self.time / FIGHT_BLEND).min((length - self.time) / FIGHT_FADE_OUT).clamp(0.0, 1.0)
+        let length = crate::fpu::mul(f32::from(shape(self.anim).0 - 1), crate::anim::FRAME_TIME);
+        crate::anim::sub_weight(self.weight, self.time, length, FIGHT_BLEND, FIGHT_FADE_OUT)
     }
 
     /// A step of `dt` s: its time at its rate (held at its end), then its
@@ -357,14 +357,14 @@ impl Fight {
 
     /// Its length (s): its frames less one, / 30.
     fn length(&self) -> f32 {
-        f32::from(shape(self.anim).0 - 1) / 30.0
+        crate::fpu::mul(f32::from(shape(self.anim).0 - 1), crate::anim::FRAME_TIME)
     }
 
     /// Its weight on layer 1 (`anim_sub_weight`): its fade in (or out),
     /// held under time / 0.23 and (length − time) / 0.33, so a punch wound
     /// up at its marker 2 stands at 0.8.
     pub fn weight(&self) -> f32 {
-        self.fade_weight().min(self.time / FIGHT_BLEND).min((self.length() - self.time) / FIGHT_FADE_OUT).clamp(0.0, 1.0)
+        crate::anim::sub_weight(self.fade_weight(), self.time, self.length(), FIGHT_BLEND, FIGHT_FADE_OUT)
     }
 
     /// Its clip, and its hold's: the block 0x142 clip 0 (held, 0x145, clip
