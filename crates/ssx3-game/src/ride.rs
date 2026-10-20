@@ -2268,6 +2268,24 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
     view.step(&target, &r.race.racers[r.you].board, far, placed, restart, chosen, &r.world, painter, clock);
 }
 
+/// The players' camera objects as the race's load leaves them
+/// (`cam_list_players_new` `0x22E3A8`, each *not streamed in*, `+0xB4` = 0,
+/// `cam_object_new` `0x15DCE0`), made on the first tick before the
+/// GameModule's tick asks whether their views are in: the draw comes only
+/// after a tick (the game manager's draw policy, `docs/code/main.md`), so the race's
+/// first tick is held, its views' update and prefetch putting the cameras
+/// where the race starts (`gamemodule_tick` `0x2306A8`). Making one draws
+/// nothing from the random numbers.
+pub(crate) fn make_cameras(ride: &mut Ride, choices: &CameraChoices) {
+    let mut clock = ssx3_rider::rand::Rand::default();
+    if ride.camera.is_none() {
+        step_camera(ride, true, true, choices.0.0[0], &mut clock);
+    }
+    if ride.second.as_ref().is_some_and(|s| s.camera.is_none()) {
+        step_second_camera(ride, true, true, choices.0.0[1], &mut clock);
+    }
+}
+
 /// Player 2's camera (`--players 2`), a tick with the race as
 /// [`step_camera`] steps yours: its own triggers, shakes and far plane
 /// (`crate::views::Second`), on player 2's `chosen` camera.

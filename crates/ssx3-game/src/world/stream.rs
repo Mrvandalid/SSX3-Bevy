@@ -138,10 +138,14 @@ fn eyes(ride: &crate::ride::Ride) -> Option<Vec<Eye>> {
 }
 
 /// The GameModule's tick, its streaming (`gamemodule_tick` `0x2306A8`):
-/// the world's tick, the sections', and whether the race ticks. Before the
-/// race camera is made (the race's first tick) nothing is held.
-pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crate::ride::Ride>>, scripts: Option<ResMut<crate::world::WorldScripts>>, roots: Option<ResMut<crate::world::WorldRoots>>, net: Option<Res<crate::mods::online_race::NetGate>>) {
+/// the world's tick, the sections', and whether the race ticks. The
+/// cameras are there from the race's load, not yet streamed in, so its
+/// first tick is held ([`crate::ride::make_cameras`]).
+pub(crate) fn tick(stream: Option<ResMut<WorldStream>>, ride: Option<ResMut<crate::ride::Ride>>, choices: Option<Res<crate::ride::CameraChoices>>, scripts: Option<ResMut<crate::world::WorldScripts>>, roots: Option<ResMut<crate::world::WorldRoots>>, net: Option<Res<crate::mods::online_race::NetGate>>) {
     let (Some(mut stream), Some(mut ride)) = (stream, ride) else { return };
+    if let Some(c) = choices {
+        crate::ride::make_cameras(&mut ride, &c);
+    }
     let Some(eyes) = eyes(&ride) else { return };
     stream.blocking = stream.streaming.blocking();
     let ticks = stream.streaming.tick(&eyes);
