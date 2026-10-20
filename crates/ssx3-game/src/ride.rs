@@ -748,6 +748,11 @@ pub struct Ride {
     /// (`crate::audio::AudioFrame::frames`) past which they have settled
     /// (`+0x888`, the renderer's count + 4), until they are deleted.
     pub(crate) ai_hidden: Option<u64>,
+    /// The set-up ticks of each computer rider made anew, the racers' last
+    /// ones in their order (`riders_setup_step` sets the first not set up
+    /// going): with [`ssx3_race::race::Race::setup_ticks`], which of them
+    /// is set up yet ([`set_up`]).
+    pub(crate) setup_each: Vec<u32>,
     /// Each racer's machine resets so far (`machine_reset` `0x111890`: a
     /// reset or placing, `rider_restart`, a cinematic's begin
     /// `rider_reset_for_run` and its end), a count the effects compare
@@ -1032,6 +1037,7 @@ pub fn setup(
         newrace: None,
         reseat: Vec::new(),
         ai_hidden: None,
+        setup_each: Vec::new(),
         machine_resets: Vec::new(),
         transported: false,
         free_ride,
@@ -1189,12 +1195,19 @@ pub(crate) fn setting_up(ride: &Ride) -> bool {
     ride.race.setup_ticks > 0
 }
 
-/// The set-up ticks of the computer riders `names` made anew
-/// (`crate::rider::setup_ticks`, each stepped in turn by
-/// `riders_setup_step`).
-fn setup_ticks_of<'a>(args: &Args, names: impl IntoIterator<Item = &'a String>) -> u32 {
+/// Whether racer `k` is set up (`Rider+0x880` = 7, which `rider_visible`
+/// `0x122278` asks before drawing it): the players and the riders made at
+/// the load are; one made anew once the ticks left are no more than those
+/// of the riders after it.
+pub(crate) fn set_up(ride: &Ride, k: usize) -> bool {
+    let first = ride.race.racers.len().saturating_sub(ride.setup_each.len());
+    k < first || ride.race.setup_ticks <= ride.setup_each.get(k - first + 1..).map_or(0, |t| t.iter().sum())
+}
+
+/// Each computer rider's set-up ticks (`crate::rider::setup_ticks`).
+fn setup_ticks_each<'a>(args: &Args, names: impl IntoIterator<Item = &'a String>) -> Vec<u32> {
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    names.into_iter().map(|n| crate::rider::setup_ticks(extracted, n)).sum()
+    names.into_iter().map(|n| crate::rider::setup_ticks(extracted, n)).collect()
 }
 
 /// The AI riders deleted (`0x12B030`: `riders_ai_delete` `0x12AE38`;
@@ -1204,6 +1217,7 @@ fn setup_ticks_of<'a>(args: &Args, names: impl IntoIterator<Item = &'a String>) 
 pub(crate) fn delete_ai(ride: &mut Ride, commands: &mut Commands) {
     ride.ai_hidden = None;
     ride.race.setup_ticks = 0;
+    ride.setup_each.clear();
     ride.race.delete_actors();
     let players = ride.race.racers.iter().take_while(|r| matches!(r.control, ssx3_race::race::Control::Player)).count();
     if players == ride.race.racers.len() {
@@ -1362,7 +1376,9 @@ pub(crate) fn side_place(ride: &mut Ride, args: &Args, setup: Option<&crate::mod
         return;
     }
     ride.race.create_ai(&ride.world, new.len(), |i, b| seat_rider(b, &new[i]));
-    ride.race.setup_ticks += setup_ticks_of(args, &new);
+    let each = setup_ticks_each(args, &new);
+    ride.race.setup_ticks += each.iter().sum::<u32>();
+    ride.setup_each.extend(each);
     let code = ssx3_rider::rivals::course_code(&ride.world, ride.location);
     ride.race.set_ai_stats(code.as_deref().map_or(0, ssx3_rider::stats::event_peak));
     let character = ride.race.racers[0].board.character;
@@ -1464,9 +1480,11 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     race.finish_line = ride.race.finish_line;
     // The AI riders state 1's phase 1 makes (`0x128958`), its phase 2
     // setting them up a tick at a time.
-    race.setup_ticks = setup_ticks_of(args, names.iter().skip(1));
+    let each = setup_ticks_each(args, names.iter().skip(1));
+    race.setup_ticks = each.iter().sum();
     info!("event entered in place: {} riders ({})", riders.len(), names.join(", "));
     ride.race = race;
+    ride.setup_each = each;
     ride.reseat = (1..names.len()).collect();
     ride.names = names;
     ride.trick = trick;
@@ -2211,7 +2229,8 @@ pub(crate) fn ai_anew(ride: &mut Ride, args: &Args, career: &crate::save::Career
     }
     ride.race.renew_ai(&ride.world);
     let ai: Vec<&String> = ride.names.iter().zip(&ride.race.racers).filter(|(_, r)| matches!(r.control, ssx3_race::race::Control::Ai(_))).map(|(n, _)| n).collect();
-    ride.race.setup_ticks = setup_ticks_of(args, ai);
+    ride.setup_each = setup_ticks_each(args, ai);
+    ride.race.setup_ticks = ride.setup_each.iter().sum();
     let code = ssx3_rider::rivals::course_code(&ride.world, ride.location);
     ride.race.set_ai_stats(code.as_deref().map_or(0, ssx3_rider::stats::event_peak));
     let character = ride.race.racers[0].board.character;

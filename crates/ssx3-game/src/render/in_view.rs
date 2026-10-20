@@ -287,6 +287,11 @@ fn visible(ride: &crate::ride::Ride, v: &View, occluders: &Occluders, hips: &[Op
         .iter()
         .enumerate()
         .map(|(k, racer)| {
+            // Not set up yet (`Rider+0x880` short of 7: a computer rider
+            // made anew, its set-up stepped a tick at a time).
+            if !crate::ride::set_up(ride, k) {
+                return false;
+            }
             // Hidden for good before its deletion (`Rider+0x884`,
             // `riders_ai_hide`).
             if ride.ai_hidden.is_some() && matches!(racer.control, ssx3_race::race::Control::Ai(_)) {
