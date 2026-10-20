@@ -97,11 +97,6 @@ pub(crate) struct Sprays {
     pub(crate) fine: crate::mods::snow_spray::Fine,
 }
 
-/// Each character's worn outfit items' emitters (the items' bytes
-/// 0x11–0x13, `BOLTPS2.DAT`): the default outfit, as the riders wear it.
-#[derive(Resource, Default)]
-struct OutfitEmitters(Vec<Vec<(i8, [i8; 2])>>);
-
 /// A sprite to draw on the game's layer 7: its centre (Bevy metres), half
 /// its side (metres), its GS colour and its texture (`particle.ssh`'s
 /// index); the bound on half its side in the 512-pixel frame's pixels
@@ -177,10 +172,6 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
-    // The outfits' emitters, by character (0 Moby … 9 Viggo).
-    if let Some(b) = ssx3_formats::data::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
-        commands.insert_race_resource(OutfitEmitters((0..10).map(|c| b.default_outfit(c).iter().map(|i| (i.emitter, i.emitter_bones)).collect()).collect()));
-    }
     let mut art = Vec::new();
     // The attached emitters' textures too: `blha` (38) and `rdha` (41).
     for key in [5u32, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 38, 41, 22 | CLAMPED, 24 | CLAMPED] {
@@ -408,17 +399,19 @@ fn step(
 /// The riders' tick phase 12 (`0x120E88`): each racer's attached emitters
 /// (`fx_attached_emitters_step`), then its outfit's (`fx_outfit_emitters_step`:
 /// the first tick puts the outfit's emitters on, which step from the next).
-fn step_attached(ride: Option<Res<crate::ride::Ride>>, outfits: Option<Res<OutfitEmitters>>, mut trails: ResMut<crate::fx::trail::Trails>, mut sprays: ResMut<Sprays>, mut clock: ResMut<crate::rand_clock::RandClock>) {
+/// The outfit's are the items each rider wears ([`crate::rider::WornEmitters`]).
+fn step_attached(ride: Option<Res<crate::ride::Ride>>, outfits: Query<(&crate::ride::RacerIndex, &crate::rider::WornEmitters)>, mut trails: ResMut<crate::fx::trail::Trails>, mut sprays: ResMut<Sprays>, mut clock: ResMut<crate::rand_clock::RandClock>) {
     let Some(ride) = ride else { return };
     let rand = &mut trails.rand;
     for (k, (emitters, input, worn)) in sprays.attached.iter_mut().enumerate() {
-        let Some(racer) = ride.race.racers.get(k) else { continue };
+        if k >= ride.race.racers.len() {
+            continue;
+        }
         if let Some(input) = input.take() {
             emitters.step(&input, rand, &mut clock.0);
         }
-        if !*worn {
-            let items = outfits.as_ref().and_then(|o| o.0.get(racer.board.character));
-            emitters.wear(items.map_or(&[][..], Vec::as_slice), &mut clock.0);
+        if !*worn && let Some((_, items)) = outfits.iter().find(|(i, _)| i.0 == k) {
+            emitters.wear(&items.0, &mut clock.0);
             *worn = true;
         }
     }

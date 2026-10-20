@@ -370,7 +370,7 @@ Each world instance the renderer draws gets a light set (`rtl_instance_lights`, 
 | `0x2F1FF0` | `fx_attached_emitters_find_bones` | read | The 26 bone slots by name. |
 | `0x2F1718`, `0x2F1728` | — | read | The model (bones looked up again); the board flag cleared. |
 | `0x2ECCA0` | `fx_outfit_emitters_step` | read | Phase 12: sync when dirty. |
-| `0x2EC9E0` | `fx_outfit_emitters_sync` | read | The worn items' emitters (bytes 0x11–0x13) found or added; the rest removed. Ported: `Emitters::wear`. |
+| `0x2EC9E0` | `fx_outfit_emitters_sync` | read | The worn items' emitters (bytes 0x11–0x13) found or added; the rest removed. Ported: `Emitters::wear`, from the items each rider wears (`ssx3-game`'s `rider::WornEmitters`). |
 | `0x2EC8E8`, `0x2EC950` | `fx_outfit_emitter_find`, `fx_outfit_emitter_add` | read | Find by type and bone, or add. |
 | `0x2EC708`, `0x2EC790`, `0x2EC6F8`, `0x2EC818`, `0x2EC850` | — | skim | The outfit-emitter object: init (rider, front end), clear, destroy. |
 | `0x2DCAC8`, `0x2DEEF0`, `0x2E34F8`, `0x2E61E8`, `0x2E8118`, `0x2EA988`, `0x2EF258`, `0x2F0D10`, `0x2F60B0` | — | skim | The effects' destructors. |

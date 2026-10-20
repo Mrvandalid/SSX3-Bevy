@@ -71,7 +71,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | A cinematic's racer's trail from the tick's pose | Board trails | S |
 | The falling snow's kind-1 fade depth in the game's sum order | Screen and world effects | S |
 | A press started within a second of the last carrying its hold | Screen and world effects | S |
-| The attached emitters from the worn items, not the default outfit | Screen and world effects | S |
 | The race's first tick held while its view streams | Streaming | S |
 | The race's first sky from the stream, not the load | Streaming | S |
 | A rider keeping its track path through native 68's event change | Streaming | M |

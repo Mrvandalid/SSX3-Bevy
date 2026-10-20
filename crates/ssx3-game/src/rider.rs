@@ -758,6 +758,7 @@ pub fn spawn_model(
         HandMorphs::default(),
         BoardPose { root: board_bind[0], child: board_bind[1] },
         Flap::default(),
+        WornEmitters(look.emitters.clone()),
     ));
     Ok((root, (highest - lowest) / 100.0))
 }
@@ -1751,7 +1752,16 @@ struct Outfit {
     slots: Vec<(String, [String; 4])>,
     /// The worn items' slots a cinematic's actor may hide ([`Rider::nis_hide`]).
     nis_hide: Vec<i16>,
+    /// The worn items' emitters ([`WornEmitters`]).
+    emitters: Vec<(i8, [i8; 2])>,
 }
+
+/// A rider's worn items' emitters, in the character's item order (bytes
+/// 0x11–0x13, `BOLTPS2.DAT`): what `fx_outfit_emitters_sync` (`0x2EC9E0`)
+/// walks, the items `0x14D998` gives (for characters 0–9 those the
+/// rider's record wears, flag 0x10; for 10 and on all).
+#[derive(Component, Clone, Default)]
+pub struct WornEmitters(pub Vec<(i8, [i8; 2])>);
 
 impl Outfit {
     /// A part file's models as `rider_attach_models` (`0x11C138`) attaches
@@ -1866,7 +1876,8 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
     // `stricmp` `0x41A678`, which lowers both), `archive|file` as written.
     files.sort_by_key(|(name, _)| name.to_ascii_lowercase());
     let textures = files.into_iter().map(|(_, p)| p).collect();
-    Ok((Outfit { parts, board, high, shadow, textures, slots, nis_hide }, drawn.to_string()))
+    let emitters = items.iter().map(|i| (i.emitter, i.emitter_bones)).collect();
+    Ok((Outfit { parts, board, high, shadow, textures, slots, nis_hide, emitters }, drawn.to_string()))
 }
 
 /// A part file in `MDLPS2.BIG` by its lower-case name, whatever its case on disc.
@@ -1941,6 +1952,22 @@ mod tests {
         // Its graphic, `mac_bord_C01.ssh`, holds the deck's `bord`.
         assert!(look.textures.iter().any(|p| p.to_string_lossy().to_ascii_lowercase().ends_with("mac_bord_c01.ssh")), "{:?}", look.textures);
         assert!(TextureFiles::load(&look.textures).slot("bord").is_some());
+    }
+
+    /// The emitters come from the items the rider wears: a new career's
+    /// carry none; the Flaming Head (233, type 1 on the head) put on carries
+    /// its own (`fx_outfit_emitters_sync`).
+    #[test]
+    fn the_emitters_follow_the_worn_items() {
+        let Some(dir) = char_dir() else { return };
+        let (look, _) = outfit(&dir, "mac", None).unwrap();
+        assert!(look.emitters.iter().all(|&(t, _)| t == -1), "{:?}", look.emitters);
+        let b = bolt::parse(&ssx3_formats::data::read(dir.join("BOLTPS2.DAT")).unwrap()).unwrap();
+        let mut worn: Vec<i16> = ssx3_save::new_career_outfit(&b, 3).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect();
+        b.equip(3, 233, true, &mut worn);
+        let (look, _) = outfit(&dir, "mac", Some(&worn)).unwrap();
+        let kinds: Vec<i8> = look.emitters.iter().map(|&(t, _)| t).filter(|&t| t != -1).collect();
+        assert_eq!(kinds, [1]);
     }
 
     /// A material takes the first texture file (in the load list's order)
