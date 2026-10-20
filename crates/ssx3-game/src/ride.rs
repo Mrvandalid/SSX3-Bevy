@@ -1361,8 +1361,9 @@ pub(crate) fn side_place(ride: &mut Ride, args: &Args, setup: Option<&crate::mod
 /// An event's riders put away for free ride (state 10's start sequence,
 /// its phase 2, `0x234F58`: free ride's game mode selected, its AI count
 /// 0 written, the AI riders deleted, `0x12B030`, `0x12B000`): the player
-/// alone, the heats and the trick event's handler gone, the race set up
-/// again for one rider without a countdown (its random numbers kept), and
+/// alone, as it was, the heats and the trick event's handler gone, the
+/// race set up again for one rider without a countdown (its random
+/// numbers kept), and
 /// the AI riders' models taken down by `commands` (every entity of a
 /// racer past the first). Whether there was anything to put away.
 pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
@@ -1387,10 +1388,13 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
     // reset restarts the player (`rider_restart` in kind 4).
     ride.race.start.kind = ssx3_race::event::kind::FREE_RIDE;
     let rand = ride.race.rand;
+    let you = ride.race.racers[0].clone();
     let mut race = ride.race.restarted(&ride.world, 0.0);
     race.rand = rand;
+    // The phase leaves the player as it is: no restart, no machine reset
+    // (its rider and its effects ride on).
+    race.racers[0] = you;
     ride.race = race;
-    machine_reset_all(ride);
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.last = RaceEvents::default();
