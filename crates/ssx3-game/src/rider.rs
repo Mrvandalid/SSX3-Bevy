@@ -1787,16 +1787,18 @@ impl Outfit {
 /// `brodi@zoe`, the slot's `0x14A0B0`) every item of the override
 /// character, each item's part file and its texture name as written (the
 /// override's items list the textures, `othertxp.big|brodi_Body_A01.ssh`);
-/// without, the items of its own character worn (`worn`, the profile's:
-/// flag 0x10 in its record; or a new career's, `ssx3_save::new_career_outfit`,
-/// which is what the AI's bank, 2, holds from boot), each item's part file
-/// and its texture named by `bolt_texture_name` (`0x14B988`), the `$$$`
-/// filled from the other worn items of its kind. Head and hands come as
-/// cutscene parts (`…_nis`); the game loads them with the eyes and the
-/// right hand's dummy and hides their slots ([`slot_shown`]) but in a
-/// cinematic, and where its in-game head comes from in a character's own
-/// outfit isn't found (no worn item of a new career names `HeadA_H`): the
-/// port loads the in-game file beside each cutscene part too. The PDA
+/// without, the items of its own character worn (`worn`, the profile's as
+/// a race wears them, `ssx3_save::race_worn`; or a new career's,
+/// `ssx3_save::new_career_outfit`, which is what the AI's bank, 2, holds
+/// from boot, worn the same way), each item's part file and its texture
+/// named by `bolt_texture_name` (`0x14B988`), the `$$$` filled from the
+/// other worn items of its kind. Head and hands come as cutscene parts
+/// (`…_nis`); the game loads them with the eyes and the right hand's dummy
+/// and hides their slots ([`slot_shown`]) but in a cinematic. The in-game
+/// head and hands are the items the hand matches wear in a race
+/// (`bolt_game_setup`: Head 86 for the cutscene head 84, the hands 126 or
+/// 130 for 124); a model dressed without them (the front end's views) takes
+/// the in-game file beside each cutscene part. The PDA
 /// (item 4, `board_PDA_NIS`, slot 11) is worn by every base character in a
 /// race (`bolt_game_setup`, [`PDA_ITEM`]) and shown as a cinematic's clips
 /// say ([`slot_shown`]). The board's parts
@@ -1817,7 +1819,7 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
     } else {
         let mut worn: Vec<i16> = match worn {
             Some(w) => w.to_vec(),
-            None => ssx3_save::new_career_outfit(&b, character).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect(),
+            None => ssx3_save::race_worn(&b.hands, character, &ssx3_save::new_career_outfit(&b, character)),
         };
         // `bolt_game_setup` (`0x14D068`, as the race's module loads): the
         // item with id 4, the PDA, worn by every character of the three
@@ -1841,9 +1843,12 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
             }
             continue;
         }
-        // A cutscene head or hands: the in-game file beside it first.
+        // A cutscene head or hands (slot 5 or 8) without its in-game
+        // item worn (slot 4 or 7; a race's are, by the hand matches,
+        // `ssx3_save::race_worn`): the in-game file beside it first.
         let in_game = file.replace("_nis.mpf", ".mpf");
-        if in_game != file && !file.starts_with("board_") && !file.contains("_eyes") && !file.contains("_dummy") && !parts.contains(&in_game) {
+        let in_game_worn = items.iter().any(|i| i.slot == item.slot - 1 && i.part_file().is_some_and(|f| !f.to_ascii_lowercase().contains("_nis")));
+        if in_game != file && !in_game_worn && !file.starts_with("board_") && !file.contains("_eyes") && !file.contains("_dummy") && !parts.contains(&in_game) {
             parts.push(in_game);
         }
         if !parts.contains(&file) {
@@ -1952,6 +1957,19 @@ mod tests {
         // Its graphic, `mac_bord_C01.ssh`, holds the deck's `bord`.
         assert!(look.textures.iter().any(|p| p.to_string_lossy().to_ascii_lowercase().ends_with("mac_bord_c01.ssh")), "{:?}", look.textures);
         assert!(TextureFiles::load(&look.textures).slot("bord").is_some());
+    }
+
+    /// A race's outfit wears the hand matches' in-game head and hands
+    /// (`bolt_game_setup`): Zoe's cutscene hands (124) bring her hands B
+    /// (130), so the in-game file beside the cutscene part (hands A) isn't
+    /// loaded; every character's head (86).
+    #[test]
+    fn a_race_wears_the_hand_matches() {
+        let Some(dir) = char_dir() else { return };
+        let (look, _) = outfit(&dir, "zoe", None).unwrap();
+        assert!(look.parts.iter().any(|p| p == "zoe_handsb.mpf"), "{:?}", look.parts);
+        assert!(!look.parts.iter().any(|p| p == "zoe_handsa.mpf"), "{:?}", look.parts);
+        assert!(look.high.iter().any(|n| n == "HeadA_H") && look.high.iter().any(|n| n == "HandsB_H"), "{:?}", look.high);
     }
 
     /// The emitters come from the items the rider wears: a new career's

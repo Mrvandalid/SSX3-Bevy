@@ -102,6 +102,26 @@ impl CareerTables {
 /// item gets 0x06 and every other loses 0x04. (Moby starts in his "Sleekers"
 /// that way; Mac's three "II" suits go on and come off again by the links
 /// they set off, leaving his default suit.)
+/// The items a character's record wears in a race, as `bolt_game_setup`
+/// (`0x14D068`) sets them when the race's module loads: every item chosen
+/// (0x04) worn too (0x10); for each of the character's hand matches
+/// (`hands`, `(character, left, right)`) whose left item is chosen, the
+/// right item worn. The ids in the record's order (`rider_outfit_items`
+/// `0x11BBE8`). The PDA, which the same step puts on, the rider's set-up
+/// adds (`ssx3-game`'s `rider::outfit`).
+pub fn race_worn(hands: &[(u32, i16, i16)], character: u8, items: &[OutfitItem]) -> Vec<i16> {
+    let mut flags: Vec<u16> = items.iter().map(|i| if i.flags & 0x04 != 0 { i.flags | 0x10 } else { i.flags }).collect();
+    let chosen = |id: i16| items.iter().any(|i| i.id as i16 == id && i.flags & 0x04 != 0);
+    for &(_, left, right) in hands.iter().filter(|h| h.0 == u32::from(character)) {
+        if chosen(left)
+            && let Some(k) = items.iter().position(|i| i.id as i16 == right)
+        {
+            flags[k] |= 0x10;
+        }
+    }
+    items.iter().zip(&flags).filter(|(_, f)| **f & 0x10 != 0).map(|(i, _)| i.id as i16).collect()
+}
+
 pub fn new_career_outfit(bolt: &Bolt, character: u8) -> Vec<OutfitItem> {
     let items: Vec<&ssx3_formats::rider::bolt::Item> = bolt.items_of(character).collect();
     let mut flags = vec![0u16; items.len()];

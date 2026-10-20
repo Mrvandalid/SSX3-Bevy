@@ -62,6 +62,8 @@ pub struct Career {
     pub card: ssx3_save::Card,
     /// What a new profile is made from (`chardb_load`'s tables).
     tables: Option<ssx3_save::CareerTables>,
+    /// The outfit data's hand matches (`ssx3_save::race_worn`).
+    hands: Vec<(u32, i16, i16)>,
     /// `--save`'s file, written when the front end's save screens save and
     /// World Circuit's save question says Yes.
     path: Option<std::path::PathBuf>,
@@ -179,6 +181,7 @@ impl FromWorld for Career {
         });
         Career {
             card,
+            hands: bolt.as_ref().map(|b| b.hands.clone()).unwrap_or_default(),
             // With each character's new-career outfit from the outfit data.
             tables: exe.as_ref().and_then(ssx3_save::CareerTables::read).map(|t| match ssx3_formats::data::read(extracted.join("DATA/CHAR/BOLTPS2.DAT")).ok().and_then(|d| ssx3_formats::rider::bolt::parse(&d).ok()) {
                 Some(bolt) => t.with_outfits(&bolt),
@@ -341,8 +344,10 @@ impl Career {
             return None;
         }
         let c = ssx3_rider::board::character(rider)?;
-        // A card the port wrote before it kept outfits holds none.
-        self.card.profile.as_ref().map(|p| p.worn(c)).filter(|w| !w.is_empty())
+        // A card the port wrote before it kept outfits holds none. In a
+        // race the chosen items and their hand matches are worn too
+        // (`bolt_game_setup`).
+        self.card.profile.as_ref().map(|p| ssx3_save::race_worn(&self.hands, c as u8, &p.outfit_items(c))).filter(|w| !w.is_empty())
     }
 
     /// The outfit states of `character`'s record (item id, flags) as the

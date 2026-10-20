@@ -97,6 +97,10 @@ pub struct Bolt {
     pub links: Vec<Link>,
     /// `(character, category, item)`.
     pub defaults: Vec<(u32, u16, i16)>,
+    /// The hand matches, `(character, left, right)` (8 bytes each:
+    /// `bolt_hands` `0x14DC10`): `bolt_game_setup` wears the right item
+    /// where the left is chosen.
+    pub hands: Vec<(u32, i16, i16)>,
 }
 
 impl Bolt {
@@ -340,8 +344,7 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
             Ok(Link { character: rec[0], on: rec[1] != 0, when: word(2), and: Some(word(6)).filter(|&a| a >= 0), and_worn: rec[5] != 0, then: word(10), wear: rec[9] != 0 })
         })
         .collect::<Result<Vec<_>>>()?;
-    let hands = r.u32_le()? as usize;
-    r.seek(r.pos() + hands * 8)?;
+    let hands = (0..r.u32_le()?).map(|_| Ok((r.u32_le()?, r.u16_le()? as i16, r.u16_le()? as i16))).collect::<Result<Vec<_>>>()?;
     let defaults = (0..r.u32_le()?)
         .map(|_| Ok((r.u32_le()?, r.u16_le()?, r.u16_le()? as i16)))
         .collect::<Result<Vec<_>>>()?;
@@ -381,7 +384,7 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
             weight: word(0x0C),
         });
     }
-    Ok(Bolt { items, links, defaults })
+    Ok(Bolt { items, links, defaults, hands })
 }
 
 #[cfg(test)]
