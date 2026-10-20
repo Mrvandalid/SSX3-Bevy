@@ -1551,10 +1551,18 @@ pub fn engine(
                     crate::ride::machine_reset(r, k);
                 }
             }
-            // A rider begun acting lets its script voices go.
+            // A rider whose object ended stops its script voices, no fade
+            // (`rider_object_restart` `0x123B48`: each of `+0xB08`–`+0xB14`
+            // ≥ 0 stopped, `0x2AD318(0, …, 1)`, and set to −1; its call on
+            // `+0xAC8`, a line spoken, is `0x2A18F8`, which does nothing); a
+            // rider begun acting lets them go (`rider_reset_for_run`).
             for (k, a) in r.cine.acting.iter().enumerate() {
                 let now = a.as_ref().map(|x| (x.script, x.object));
-                if now.is_some() && before.get(k).copied().flatten() != now {
+                let was = before.get(k).copied().flatten();
+                if was.is_some() && was != now {
+                    sounds.actor_keep(k, &[]);
+                }
+                if now.is_some() && was != now {
                     sounds.actor_begin(k);
                 }
             }
