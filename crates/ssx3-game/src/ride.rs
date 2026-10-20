@@ -1441,6 +1441,9 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     race.painter = ride.race.painter;
     race.nis_location = ride.race.nis_location;
     race.finish_line = ride.race.finish_line;
+    // The AI riders state 1's phase 1 makes (`0x128958`), its phase 2
+    // setting them up a tick at a time.
+    race.setup_ticks = setup_ticks_of(args, names.iter().skip(1));
     info!("event entered in place: {} riders ({})", riders.len(), names.join(", "));
     ride.race = race;
     ride.reseat = (1..names.len()).collect();
