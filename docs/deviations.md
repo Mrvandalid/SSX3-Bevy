@@ -21,14 +21,14 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 |---|---|---|---|---|
 | Anims & rider states | 7 | 2 | 2 | 0 |
 | Tricks & rails | 1 | 0 | 1 | 0 |
-| Rendering & effects | 7 | 10 | 14 | 0 |
+| Rendering & effects | 6 | 10 | 15 | 0 |
 | Sound, music & speech | 1 | 6 | 10 | 0 |
 | Race flow, back end & front end | 2 | 5 | 7 | 3 |
 | Cinematics | 1 | 1 | 3 | 0 |
 | HUD | 3 | 0 | 1 | 0 |
 | Multiplayer split screen | 5 | 1 | 2 | 1 |
 | Releases | 5 | 0 | 0 | 0 |
-| **Total** | **32** | **25** | **40** | **4** |
+| **Total** | **31** | **25** | **41** | **4** |
 
 The four [big]: game-format replay snapshots (*Replays*), Multiplayer's circuit and the game's own online (*The front end*), a second player's profile (*Multiplayer*).
 
@@ -58,7 +58,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 
 | Item | Row | Size |
 |---|---|---|
-| The draw's trees filed by location as blocks arrive | Course scripts | M |
 | The lit instances' additive pass | Model lighting | M |
 | The particles' and sprites' draw records in the game's order (layer, kind, texture) | Blending | M |
 | The opaque bucket from a sorted list of records (ties of two meshes of one texture) | The draw records' ties | M |
@@ -122,7 +121,7 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | Stalls and rails | **[code]** The drawn model turns across a rail by the grind stance kept (`Board::rail_model_heading`), at once as the stance goes (it waits on the anim controller's root rotation, `anim_turn_roots` from `rail_face` and `rail_off_stance`, which the anims' owners port: note of 2026-10-20) | The anims' roots hold the turn (`rail_face`, `rail_off_stance`), what plays keeping it as it fades ([rails.md](code/rails.md), [stalls.md](code/stalls.md)) | Draw the model from the anims' roots |
 | Anims | **[code]** An anim the riding states start in the port's physics step is picked before this tick's pose only where the race asks again (the skate, a crash's phase or end, the rail catch, the fall's idle, the crouch, a takeoff, the turn round, the push off's end); any other starts a tick late, where the game's state step starts each before the anim update; **[code]** a grab's start or tweak revived takes its owner's time, not the old instance's (its owner counts the grab's markers by that time; the crashes, the turn round, the wobble, the rail catch and spins take the old one's, and the press's, the prewind's and the gate's kinds read the rider) ([audit](code/air-revival-audit.md)) | `anim_start_clip`'s revival gives the new instance the old one's sub-clip times; each sub-clip its own blender instance (`anim_track_instances`) ([anim.md](code/anim.md)) | Reconcile the selection and update phases; the grabs' revival with their markers |
 | The rider's states | **[accepted]** The check decays (`rider_tick_checks`' last wall, wall count and object count) precede the state step, where the game's follow it: nothing in a state step reads them, and each state's path makes its check after them and before its physics, as the game's ([audit](code/frozen-reset-smoothing-audit.md)) | `rider_tick_checks` after the state step ([rider.md](code/rider.md)) | — |
-| Course scripts | **[code]** The draw's trees (the terrain's, the models', the lights' and light points') hold every location's objects, so their roots are every location's, where the game's are those the loaded locations have grown (a root's cell is kilometres wide, so it is never wholly in a view nor behind an occluder: no picture shown differs) | `octree_insert`'s twelve callers ([scripts.md](code/scripts.md)) | The draw's trees filed by location as the blocks arrive |
+| Course scripts | The terrain's and the models' draw lists and the lit instances' asks walk their trees' lists in the order the pages' blocks arrived (`render/tess.rs`, `render/cull.rs`, `world/instance_light.rs`); the scripts' reach, the collision's splines and the camera triggers grow their roots by the loaded locations' blocks and what the scripts file at run time. **[accepted]** The draw's trees (the terrain's, the models', the lights' and light points') are made at the load with every location's roots, where the game's are those the loaded locations have grown: a root grows only above its nodes, a root's cell is kilometres wide (never wholly in a view nor behind an occluder, so never taken whole), and a walk takes two cells in the same order whatever lies above their common ancestor, so neither what is drawn nor its order differs | `octree_insert`'s twelve callers ([scripts.md](code/scripts.md)) | — |
 | The save | The career is the game's save on a card file (`ssx3_save::Card`, `memcard.ssx3card` by default, [settings.md](settings.md)), written only from the game's save screens. **[accepted]** the card file is the port's own layout (the save's files and checksums inside are the game's; a PC has no PS2 card to write) | — | — |
 | The riders' near sets | **[code]** The near set holds its patches by index and its instances by id, where the game's hold the octree walk's order (which decides only which patch's triangle a cache names after a query meets two patches, and which hits a query holding 64 keeps); an instance moved by a modifier is gathered by its moving bounds, not the cell its entry was last moved to; it is never gathered again for being stale (`CollisionWorld::removals` counts only a location let go) | The walk's order from the loader's inserts (newest first in a node) | Port the octree's patch and instance lists with the streaming's loads and unloads |
 | The rider's pose | Posed as the game poses it, op by op (`ssx3_rider::model`; the bones the game's to the bit from the game's own anims, [traces.md](traces.md) *Bit by bit*). **[code]** But from the port's anims, which part from the game's where their choices do: on det-h the port's own pose (`TREEX`) parts on 1,598 rows (from 1,674 at the round's start; the landings' and turn round's ends, the get-up's anim 5, the plain owners' and the air's revivals, a grab's held instance and the three-clip blends' weights are the game's since 2026-10-20), its instances the game's on 1,377 of them (the board's state within the resync's centimetre); what is left: the grind blend's value around a rail's leave and a get-up (det-h 1773, 3912), the layer-1 reactions' weights near their ends (2322, 4129, 4691, 6707), a rail spin's time by ulps (5145), and rows whose layer the trace can't hold whole | The anims' choices as the game's | Each choice from the game's code as `ride-trace` (`TREEX`, `INSTS`) shows it apart |

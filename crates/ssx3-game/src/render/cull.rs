@@ -120,6 +120,8 @@ pub struct InstanceCull {
     adopted: Option<Vec<Entity>>,
     /// Each instance's place in the world's list, by its key.
     index: std::collections::HashMap<(u8, u32), u32>,
+    /// The streaming's change count the lists were last ordered at.
+    ordered: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -165,7 +167,7 @@ impl Builder {
     pub fn finish(self, tree: Octree<u32>) -> InstanceCull {
         let n = self.0.len();
         let index = self.0.iter().enumerate().filter(|(_, e)| e.root.is_some()).map(|(k, e)| (e.key, k as u32)).collect();
-        InstanceCull { tree, instances: self.0, shown: vec![false; n], next: vec![false; n], adopted: None, index }
+        InstanceCull { tree, instances: self.0, shown: vec![false; n], next: vec![false; n], adopted: None, index, ordered: None }
     }
 }
 
@@ -222,6 +224,19 @@ fn cull_instances(
 ) {
     let Some(mut cull) = cull else { return };
     let cull = &mut *cull;
+    // The lists in the order the blocks' arrivals left them: each instance
+    // inserted at the head of its cell's list as its page's blocks come in
+    // (`chunkresolve_block_loaded` `0x3AA9B8`, `octree_insert`), the last
+    // page's first, a page's own in file order (its last first), as the
+    // terrain's (`crate::render::tess`).
+    if let Some(s) = stream.as_ref() {
+        let cache = &s.streaming.cache;
+        if cull.ordered != Some(cache.changes()) {
+            cull.ordered = Some(cache.changes());
+            let arrived: Vec<u64> = cull.instances.iter().map(|e| cache.arrived(e.stream.1)).collect();
+            cull.tree.order_lists_by(|&k| (arrived[k as usize], k));
+        }
+    }
     // Two views: each camera's visible meshes are its own to trim, which
     // Bevy keeps only for the meshes it culls on the CPU.
     let two = views.2.is_some();

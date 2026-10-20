@@ -1162,6 +1162,7 @@ impl ModelSpawn {
             // box and sphere from the disc, for the order it asks for its set.
             let listed = || crate::world::instance_light::Listed {
                 order: order as u32,
+                page: inst.stream.1,
                 bounds: ssx3_fx::patch_lists::Bounds {
                     lo: Vec3::from(inst.bounds.0),
                     hi: Vec3::from(inst.bounds.1),

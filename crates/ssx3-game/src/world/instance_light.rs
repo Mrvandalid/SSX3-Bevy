@@ -69,6 +69,9 @@ pub struct LitInstance {
 #[derive(Clone, Copy)]
 pub struct Listed {
     pub order: u32,
+    /// Its page (`+0x7E`), whose blocks' arrival puts it at the head of
+    /// its cell's list.
+    pub page: i16,
     pub bounds: ssx3_fx::patch_lists::Bounds,
 }
 
@@ -90,9 +93,11 @@ pub struct ObjectDrawn {
 /// once): view by view, those their Objects draw, newest first, then the
 /// draw lists, the unclipped then the clipped, over an octree of the other
 /// lit instances by their disc boxes; then the rest in load order.
-fn ask_order(lit: &[(Listed, Option<ObjectDrawn>)], views: &crate::render::in_view::ViewOccluders, roots: &ssx3_fx::octree::Roots) -> Vec<usize> {
+fn ask_order(lit: &[(Listed, Option<ObjectDrawn>)], views: &crate::render::in_view::ViewOccluders, roots: &ssx3_fx::octree::Roots, arrived: impl Fn(i16) -> u64) -> Vec<usize> {
+    // Filed as their pages' blocks arrived, a page's in file order
+    // (`crate::render::cull`'s lists).
     let mut by_load: Vec<usize> = (0..lit.len()).collect();
-    by_load.sort_by_key(|&k| lit[k].0.order);
+    by_load.sort_by_key(|&k| (arrived(lit[k].0.page), lit[k].0.order));
     let mut objects: Vec<usize> = (0..lit.len()).filter(|&k| lit[k].1.is_some()).collect();
     objects.sort_by_key(|&k| std::cmp::Reverse(lit[k].1.as_ref().map_or(0, |o| o.serial)));
     let mut tree = ssx3_fx::octree::Octree::<u32>::with_roots(roots);
@@ -163,7 +168,7 @@ pub fn light_instances(
     meshes: Query<&MeshMaterial3d<ModelMaterial>>,
     mut materials: ResMut<Assets<ModelMaterial>>,
     mut dynamic: ResMut<crate::render::dynamic::Dynamic<ModelMaterial>>,
-    (views, roots): (Res<crate::render::in_view::ViewOccluders>, Option<Res<crate::world::WorldRoots>>),
+    (views, roots, stream): (Res<crate::render::in_view::ViewOccluders>, Option<Res<crate::world::WorldRoots>>, Option<Res<crate::world::stream::WorldStream>>),
 ) {
     let records = records.get(&race_epoch);
     let Some(lighting) = lighting else { return };
@@ -199,7 +204,8 @@ pub fn light_instances(
             (listed, object)
         })
         .collect();
-    for k in ask_order(&lit, &views, &roots.map(|r| r.0).unwrap_or_default()) {
+    let arrived = |page: i16| stream.as_ref().map_or(0, |s| s.streaming.cache.arrived(page));
+    for k in ask_order(&lit, &views, &roots.map(|r| r.0).unwrap_or_default(), arrived) {
         let Ok((_, mut inst, root)) = instances.get_mut(drawn[k].0) else { continue };
         let (location, id) = inst.id;
         let has_object = scripts.as_ref().and_then(|s| s.scripts.runtimes.get(&location)).is_some_and(|rt| rt.objects.contains_key(&id));
