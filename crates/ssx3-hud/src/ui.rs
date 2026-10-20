@@ -1252,6 +1252,22 @@ impl Screen {
         }
     }
 
+    /// The memory card base's `+0x15C` (`0x1D92A0`) on a menu: its focused
+    /// item selected again, or with none focused or the focused one passed
+    /// over the first it may stop on (none: item 0). Selecting refocuses
+    /// (`ui_menu_select` always calls `ui_menu_focus`: the item's threads
+    /// and events again). The item.
+    pub fn menu_keep(&mut self, ctx: &Ctx, owner: &mut dyn Owner, k: usize) -> u8 {
+        let m = self.menu(k).clone();
+        let mut i = m.selected;
+        if m.focus.is_none_or(|f| self.elements[f].is(flag::SKIP)) {
+            i = self.menu_first(ctx, owner, k, 0).unwrap_or(0xFF);
+        }
+        let i = if i == 0xFF { 0 } else { i };
+        self.menu_select(ctx, owner, k, i);
+        i
+    }
+
     /// `0x39B300`: the first item it may stop on from `from`, if any.
     fn menu_first(&mut self, ctx: &Ctx, owner: &mut dyn Owner, k: usize, from: u8) -> Option<u8> {
         let from = if from == 0xFF { 0 } else { from };

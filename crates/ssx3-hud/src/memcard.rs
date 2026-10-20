@@ -1320,6 +1320,17 @@ impl Base {
     #[allow(clippy::too_many_arguments)]
     fn rows_into(&mut self, ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, card: &CardView, rows: &[(String, Option<String>, Option<String>)], load: bool, arrows: (&str, &str), info: &str) {
         if self.ready() {
+            // The list on (`+0x11C(3)`), then `+0x15C` (`0x1D92A0`): the
+            // menu kept on a row it may stop on, that row the file chosen
+            // (`+0x1C4`).
+            if self.list != 3 {
+                self.file_list(ctx, screen, owner, 3);
+            }
+            if let Some(k) = screen.find_name("onmenu")
+                && matches!(screen.elements[k].data, crate::ui::Data::Menu(_))
+            {
+                self.chosen = usize::from(screen.menu_keep(ctx, owner, k));
+            }
             if let Some(k) = screen.find_name(info) {
                 let t = self.port_text(ctx);
                 screen.set_text_wrapped(ctx, k, &t);
@@ -1351,12 +1362,6 @@ impl Base {
                         screen.set_drawn(k, file);
                     }
                 }
-            }
-            // (The game's `+0x11C(3)` comes first, its menu taking focus
-            // on its next tick; the stand-in turns the list on once the
-            // rows may be chosen, so the menu finds its first.)
-            if self.list != 3 {
-                self.file_list(ctx, screen, owner, 3);
             }
             for (name, back) in [(arrows.0, true), (arrows.1, false)] {
                 if let Some(k) = screen.find_name(name) {
