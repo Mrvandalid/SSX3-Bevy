@@ -108,7 +108,7 @@ Its vtable: `+0x0C` destroy `0x243710`, `+0x14` load `0x22EBB8`, `+0x1C` leave `
 - **4:** `SSXStatsMan` (a wrapper, vtable `0x47C538`, around `0x2D1E28`): it runs paused or not.
 - **6:** `AIVisualEffectsMan` (a wrapper, vtable `0x47C5B0`, around `0x2F00B8`).
 - **8:** DeadNode's own (not run by the tick).
-- **5:** none built with a constant group; it is filled some other way, not yet found.
+- **5:** none built with a constant group, and no other way in found: `managed_object_new` (`0x354110`) has nine callers, the GameModule's load's three wrappers (groups 6, 3, 4), the transition, snowfall, cut-scene transition, splash and flag managers, and `typed_member_new` through `object_member_new`, whose callers are `object_base_new` (the 29 constructors above) and `railman_new` (group 1, from `spline_rails_set`'s delay slot at `0x358630`); `managed_load` (a saved object) puts it back in its saved group (checked 2026-10-21). So group 5 is empty.
 
 **The race's managers.** The GameModule's load (`0x22EBB8`) builds, in this order: `Nash` (0xA8 bytes, `0x14DC80`), `DebugFont`, `OcclusionMan`, `World`, `WorldLightMan`, `WScriptMan`, `CrowdMan2d`, `CrowdMan3d`, `MultiParticleMan`, `InstancesMan`, `LoadIndicator`, `BigFile`, `Replay`, `FXLoader`, an object at `0x236F38`, `AI` (0xD0 bytes, `0x1286A0`: the riders' manager, vtable `0x458088` at `+0xCC`: `+0x0C` destroy `0x1287B8`, `+0x14` `0x128818`, `+0x1C` `riders_tick`, `+0x24` `0x1291E0`), `PlaybackMan`, an object at `0x22E3A8`, `MenuSys`, the group-2 and group-3 objects above, `UIEngine`, `OVUISound`, `cOVStateHUD1P` (the HUD), and the three wrappers.
 
