@@ -614,10 +614,17 @@ impl Music {
     /// (0x24 when `flag` and the event is past kind 16) and the intensity
     /// ramp from 0.
     pub fn start_race(&mut self, cue: i32, keep: bool, flag: bool, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        self.start_race_peak(cue, keep, flag, -1, draw, out);
+    }
+
+    /// `music_start_race` with its peak argument: −1 (every caller but
+    /// `music_peak_check` and `music_zone_ambience`) the event's.
+    fn start_race_peak(&mut self, cue: i32, keep: bool, flag: bool, peak: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         // Radio mode 2: the peak's ambience (`Peak1Amb`–`Peak3Amb`, mix 8,
         // tag 0x65–0x67, no volume by the tick, intensity 127).
         if self.setup.radio_mode == 2 {
-            self.start_ambient(crate::speech::event_peak(self.setup.event_kind), draw, out);
+            let peak = if peak == -1 { crate::speech::event_peak(self.setup.event_kind) } else { peak as u32 };
+            self.start_ambient(peak, draw, out);
             return;
         }
         self.owner = -1;
@@ -1267,7 +1274,9 @@ impl Music {
 
     /// `music_peak_check` (`0x28D2C8`): with an event named, the race
     /// music started for `event`'s peak (`music_start_race(0, 0, peak, 0)`)
-    /// unless the song's tag is that peak's ambience (0x65–0x67).
+    /// unless the song's tag is that peak's ambience (0x65–0x67). Only the
+    /// ambience reads the peak passed; the rest of the start reads the
+    /// race's own event, as the game's reads NewRace's.
     fn peak_check(&mut self, event: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
         if self.next_event == NO_EVENT {
             return;
@@ -1279,9 +1288,7 @@ impl Music {
             _ => 0x67,
         };
         if self.song.as_ref().map_or(-1, |s| s.tag) != tag {
-            let kind = std::mem::replace(&mut self.setup.event_kind, event as u32);
-            self.start_race(0, false, false, draw, out);
-            self.setup.event_kind = kind;
+            self.start_race_peak(0, false, false, peak as i32, draw, out);
         }
     }
 
@@ -2141,6 +2148,21 @@ mod tests {
         assert_eq!(m.last_cue, 0);
         m.zone_ambience(26, &mut || 0, &mut out);
         assert_eq!(m.last_cue, 26);
+    }
+
+    /// `music_peak_check` passes only the peak: the start reads the race's
+    /// own event, so a race (kind 3) named a peak-1 event past 16 still
+    /// starts the playlist's song, not the hub's.
+    #[test]
+    fn the_peak_check_passes_the_peak_alone() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.setup.event_kind = 3;
+        m.start_race(0, false, false, &mut || 0, &mut out);
+        m.next_event = 17;
+        m.peak_check(17, &mut || 0, &mut out);
+        assert_eq!(m.setup.event_kind, 3);
+        assert!(m.song.as_ref().is_some_and(|s| !(1..=3).contains(&s.tag)));
     }
 
     #[test]
