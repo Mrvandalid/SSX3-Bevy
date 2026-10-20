@@ -43,7 +43,8 @@
 //! while the window isn't focused (two games on one machine each take only
 //! their own window's input); `--background-input` reads them anyway.
 //! `--background` (or `SSX3_BACKGROUND=1`, and every `--screenshot` run)
-//! opens the window without taking the focus.
+//! runs with its window hidden and unfocused (it still renders;
+//! `SSX3_SHOW=1` shows it, behind every other window).
 //! Scripted inputs (`SSX3_UI_KEYS`, `SSX3_ONLINE_KEYS`, `--auto`) aren't
 //! affected. `--anim <rider>` opens the animation viewer
 //! (`anim_viewer.rs`) without loading the mountain. `--trace` with `--ride`
@@ -501,6 +502,7 @@ fn main() -> AppExit {
     let title = title(&args);
     let clock = rand_clock::RandClock::for_run(&args);
     let screenshot = args.screenshot.is_some();
+    let background = screenshot || args.background || std::env::var_os("SSX3_BACKGROUND").is_some_and(|v| v != "0");
     let mut app = App::new();
     app
         .add_plugins(
@@ -511,7 +513,12 @@ fn main() -> AppExit {
                         // `SSX3_BACKGROUND=1` opens without taking the
                         // focus (tools' and agents' runs don't steal it);
                         // scripted inputs play unfocused.
-                        focused: !(screenshot || args.background || std::env::var_os("SSX3_BACKGROUND").is_some_and(|v| v != "0")),
+                        focused: !background,
+                        // Hidden (it still renders and screenshots, byte
+                        // for byte the same); `SSX3_SHOW=1` shows it, behind
+                        // every other window, never raised.
+                        window_level: if background { bevy::window::WindowLevel::AlwaysOnBottom } else { bevy::window::WindowLevel::Normal },
+                        visible: !background || std::env::var_os("SSX3_SHOW").is_some_and(|v| v != "0"),
                         ..settings.effective().window(title)
                     }),
                     ..default()
