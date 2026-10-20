@@ -36,6 +36,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(crate::ui::hud_carry::HudCarryPlugin);
         app.add_systems(Update, (load, read_ui, fit, draw.in_set(HudDraw)).chain().after(crate::rider::animate).in_set(crate::mode::RaceSystems));
     }
 }
@@ -84,6 +85,11 @@ pub struct GameHud {
     loaded: Vec<(u16, (Handle<Image>, UVec2))>,
     bigfile: std::path::PathBuf,
     sprites: Vec<Entity>,
+    /// The quads past alpha 1 (`crate::ui::hud_carry`): each one's three
+    /// passes, with their meshes and materials.
+    carried: Vec<[CarryPass; 3]>,
+    /// How many of them were shown last frame.
+    carried_shown: usize,
     /// The `crisp-ui` mod's runs (none with it off).
     crisp: crate::mods::crisp_ui::Crisp,
     meshes: Vec<(Entity, Handle<Mesh>, Option<ssx3_hud::Prim>)>,
@@ -434,6 +440,8 @@ fn load(mut commands: Commands, args: Res<crate::Args>, ride: Option<Res<crate::
         loaded: Vec::new(),
         bigfile: extracted.join("DATA/UI/MAPGFX.BIG"),
         sprites: Vec::new(),
+        carried: Vec::new(),
+        carried_shown: 0,
         crisp: crate::mods::crisp_ui::Crisp::of("OV"),
         meshes: Vec::new(),
         materials: Vec::new(),
@@ -2472,6 +2480,7 @@ fn draw(
     mut shapes: Shapes,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
+    mut carry_materials: ResMut<Assets<crate::ui::hud_carry::HudCarryMaterial>>,
     career: Res<crate::save::Career>,
     screen: Res<crate::render::screen::Screen>,
     (checkpoints, select): (Option<Res<crate::mods::checkpoint::Checkpoints>>, Res<crate::ui::select_layer::SelectLayer>),
@@ -2551,16 +2560,21 @@ fn draw(
     // What the `crisp-ui` mod draws first (nothing with it off).
     let taken = hud.crisp.draw(&mut crisp, &mut commands, &mut meshes, &items, &hud.overlay, None);
     let mut quads = Vec::new();
+    let mut carried = Vec::new();
     let mut prims = Vec::new();
     for (k, item) in items.iter().enumerate() {
         if taken.get(k) == Some(&true) {
             continue;
         }
         match item {
+            // Past alpha 1 the GS takes the frame's colour off, which a
+            // sprite's blend can't (`crate::ui::hud_carry`).
+            Item::Quad(q) if q.rgba[3] > 1.0 => carried.push((k, q)),
             Item::Quad(q) => quads.push((k, q)),
             Item::Prim(p) => prims.push((k, p)),
         }
     }
+    draw_carried(&mut commands, hud, &carried, &mut meshes, &mut carry_materials);
     while hud.sprites.len() < quads.len() {
         let e = commands.spawn((Sprite::default(), Anchor::TOP_LEFT, Transform::default(), Visibility::Hidden, HudSprite, crate::render::mesh_changes::DynamicMesh)).id();
         hud.sprites.push(e);
@@ -2605,6 +2619,59 @@ fn draw(
         transform.translation = Vec3::new(0.0, 0.0, prim.layer as f32 + order as f32 * 1e-5);
         *visibility = Visibility::Visible;
     }
+}
+
+/// One of a quad's passes past alpha 1 (`crate::ui::hud_carry`).
+#[derive(Component)]
+struct HudCarried;
+
+/// A pass's entity, mesh and material.
+type CarryPass = (Entity, Handle<Mesh>, Handle<crate::ui::hud_carry::HudCarryMaterial>);
+
+/// The quads past alpha 1, each in its three passes at its place and layer.
+fn draw_carried(
+    commands: &mut Commands,
+    hud: &mut GameHud,
+    carried: &[(usize, &Quad)],
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<crate::ui::hud_carry::HudCarryMaterial>,
+) {
+    use crate::ui::hud_carry::{HudCarryMaterial, quad_mesh};
+    while hud.carried.len() < carried.len() {
+        let mut pass = |k: u32| {
+            let mesh = meshes.add(quad_mesh([1.0, 1.0], [0.0, 0.0, 1.0, 1.0]));
+            let material = materials.add(HudCarryMaterial { colour: Vec4::ONE, pass: UVec4::new(k, 0, 0, 0), texture: None });
+            let e = commands.spawn((Mesh2d(mesh.clone()), MeshMaterial2d(material.clone()), Transform::default(), Visibility::Hidden, HudCarried, crate::render::mesh_changes::DynamicMesh)).id();
+            (e, mesh, material)
+        };
+        let passes = [pass(0), pass(1), pass(2)];
+        hud.carried.push(passes);
+    }
+    for i in 0..hud.carried.len() {
+        let texture = carried.get(i).and_then(|(_, q)| match q.source {
+            Source::Solid => Some(None),
+            s => texture(hud, s).map(|(h, _)| Some(h.clone())),
+        });
+        for (k, (e, mesh, material)) in hud.carried[i].iter().enumerate() {
+            let (Some(&(order, q)), Some(texture)) = (carried.get(i), texture.clone()) else {
+                // Hidden once, as it goes.
+                if i < hud.carried_shown {
+                    commands.entity(*e).insert(Visibility::Hidden);
+                }
+                continue;
+            };
+            let _ = meshes.insert(mesh, quad_mesh(q.size, q.uv));
+            if let Some(mut m) = materials.get_mut(material) {
+                m.colour = Vec4::from(q.rgba);
+                m.texture = texture;
+            }
+            // Later layers over earlier, ties in the order drawn, the
+            // passes in turn.
+            let at = Vec3::new(q.pos[0] - 320.0, 240.0 - q.pos[1], q.layer as f32 + order as f32 * 1e-5 + k as f32 * 1e-6);
+            commands.entity(*e).insert((Transform::from_translation(at), Visibility::Visible));
+        }
+    }
+    hud.carried_shown = carried.len();
 }
 
 /// Whether an overlay's quad or shape spans the whole frame: its width and
@@ -2691,10 +2758,8 @@ fn sprite_quad(hud: &GameHud, q: &Quad, sprite: &mut Sprite) -> bool {
     }
     sprite.custom_size = Some(Vec2::new(q.size[0], q.size[1]));
     // The GS multiplies in its own (gamma) space, as an sRGB colour does
-    // here. An alpha above 1 (GO's first 0.6 s) goes through, and the
-    // target holds the source's (the texel's coverage × it) to 1: the soft
-    // edges blend as the GS's As = At × Av does; past 1, where the GS
-    // blends beyond the texel's colour, they don't.
+    // here. A quad whose alpha passes 1 (GO's first 0.6 s) isn't a sprite
+    // (`crate::ui::hud_carry`).
     let [cr, cg, cb, ca] = q.rgba;
     sprite.color = Color::srgba(cr.min(1.0), cg.min(1.0), cb.min(1.0), ca.max(0.0));
     true

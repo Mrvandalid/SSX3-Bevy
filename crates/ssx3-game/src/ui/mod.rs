@@ -9,6 +9,7 @@ pub mod debug;
 pub mod flycam;
 pub mod frontend;
 pub mod hud;
+pub mod hud_carry;
 pub mod inspect;
 pub mod loadscreen;
 pub mod movie;
