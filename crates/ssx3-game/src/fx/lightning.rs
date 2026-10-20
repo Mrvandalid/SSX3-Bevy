@@ -28,7 +28,7 @@ use bevy::render::sync_component::SyncComponent;
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
-use ssx3_fx::lightning::{Flash, Lightning, Replay};
+use ssx3_fx::lightning::{Flash, Lightning};
 use ssx3_fx::snow::WeatherQuery;
 
 use crate::audio::{Audio, Mixer, Voice};
@@ -54,16 +54,13 @@ impl Plugin for LightningPlugin {
 }
 
 /// The camera's weather query (effects record 6's `+0x20`), the strike and
-/// the thunder's voice (`+0x5FCC`); the replay's state the flag follows,
-/// the race's tick it was last stepped at, and the last audio frame taken.
+/// the thunder's voice (`+0x5FCC`) and the last audio frame taken.
 #[derive(Resource, Default)]
 struct Strikes {
     /// Each view's camera's (records 6 and 7).
     weather: [WeatherQuery; 2],
     lightning: Lightning,
     thunder: Option<Voice>,
-    replay: Replay,
-    race_tick: Option<i64>,
     frame_seen: u64,
 }
 
@@ -76,7 +73,7 @@ pub struct LightningFlash(Option<Flash>);
 /// then the audio frame's thunder (`0x390A48` → `sound_thunder`: bank 8
 /// slot 16, mix 5, no place; the last one stopped first).
 #[allow(clippy::too_many_arguments)]
-fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, scripts: Option<ResMut<crate::world::WorldScripts>>) {
+fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: Option<Res<Painters>>, cameras: Query<&Transform, crate::views::MainView>, mut strikes: ResMut<Strikes>, args: Res<crate::Args>, mut audio: Audio, mixer: Res<Mixer>, frame: Res<crate::audio::AudioFrame>, mut clock: ResMut<crate::rand_clock::RandClock>, scripts: Option<ResMut<crate::world::WorldScripts>>, replay: Option<Res<crate::game_replay::GameReplay>>) {
     let Some(painters) = painters else { return };
     let places = view_places(&ride, &cameras, &args);
     if places[0].is_none() {
@@ -86,8 +83,10 @@ fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: 
     if crate::render::fog::queries_restarted(ride.as_deref(), &mut seen) {
         s.weather.iter_mut().for_each(|q| q.restart());
     }
-    if let Some(ride) = &ride {
-        replay_step(s, &ride.race);
+    // `vfx_view_settings_apply`'s flag from the GameModule's replay's
+    // state (`+0x28`'s first word), as it stands.
+    if ride.is_some() {
+        s.lightning.enabled = ssx3_fx::lightning::enabled_by(replay.as_ref().map_or(10, |r| r.replay.state));
     }
     // The scripts' strikes this tick (native 92, in the riders' touches,
     // before the lightning's tick): `lightning_start(0)`, the thunder at
@@ -114,28 +113,6 @@ fn strike(mut seen: Local<u32>, ride: Option<Res<crate::ride::Ride>>, painters: 
         }
         s.thunder = audio.play_unplaced(crate::audio::bank::LOCATION, 16, &mixer, ssx3_audio::mix::cat::EFFECTS, 0, 127, 1.0);
     }
-}
-
-/// The GameModule's replay through the race, a step of it for each of the
-/// race's: restarted as a race's countdown begins (`0x2349A8`: `0x26EF50`,
-/// `0x26F4E0`), asked to stop once every human player is past the line
-/// (the finish state's entry, `0x26F778`, which `race_over` brings), and
-/// stepped (`0x26F1D0`, not while the pause holds the race); then
-/// `vfx_view_settings_apply`'s flag from its state.
-fn replay_step(s: &mut Strikes, race: &ssx3_race::race::Race) {
-    if s.race_tick.is_none_or(|t| race.tick < t) {
-        s.replay.restart();
-        s.race_tick = Some(0);
-    }
-    let last = s.race_tick.unwrap_or(0);
-    for _ in last..race.tick {
-        if race.results().is_some() {
-            s.replay.finish();
-        }
-        s.replay.tick();
-    }
-    s.race_tick = Some(race.tick);
-    s.lightning.enabled = ssx3_fx::lightning::enabled_by(s.replay.state);
 }
 
 /// Gives every 3D camera a [`LightningFlash`], as the fog's.

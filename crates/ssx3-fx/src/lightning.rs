@@ -21,7 +21,7 @@
 //! flash). `vfx_view_settings_apply` (`0x2EFDC8`) sets it each tick, unless
 //! the screen tint's debug override (`[gp+0x1504]`) is on, from the
 //! GameModule's `Replay` (`+0x28`): set while the replay's state is 0
-//! (recording) or 1, clear otherwise ([`enabled_by`], [`Replay`]). So it
+//! (recording) or 1, clear otherwise ([`enabled_by`] of the race replay's state, `ssx3-game`'s `GameReplay`). So it
 //! strikes through an event, from the countdown's third tick until the
 //! finish, and never while a replay plays back.
 
@@ -64,62 +64,6 @@ impl Default for Lightning {
 /// replay's first word is 1, or 0 (`0x2F7908`), so in states 0 and 1.
 pub fn enabled_by(replay_state: i32) -> bool {
     replay_state == 1 || replay_state == 0
-}
-
-/// The GameModule's `Replay` (`+0x28`, 0x688 bytes) as far as the
-/// lightning's flag follows it: its state (`+0x00`) and its finish request
-/// (`+0x60C`). Through an event (`docs/code/render.md`, *Lightning*): the
-/// set-up's and the countdown's entries reset it (`0x26EF50`: state 10, the
-/// request and `+0x608` cleared) and restart it (`0x26F4E0`: 10 to 11); its
-/// tick (`0x26F1D0`, from `gamemodule_tick` unless the game-state word's bit
-/// 0x01 holds the world) takes 11 to 12 and 12 to 0, recording; the finish
-/// state's entry (`0x26F778`) asks it to stop, and its next tick in state 0
-/// closes the recording and goes to 13 (with `+0x608` clear, as it is but
-/// for a saved replay). The play-back states (1–9) aren't modelled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Replay {
-    pub state: i32,
-    finishing: bool,
-}
-
-impl Default for Replay {
-    /// As the GameModule's load leaves it: the constructor's idle 15
-    /// (`0x26ECE0`), then 10 (`0x26EEA8`).
-    fn default() -> Self {
-        Replay { state: 10, finishing: false }
-    }
-}
-
-impl Replay {
-    /// `0x26EF50` then `0x26F4E0`, as the set-up and the countdown begin:
-    /// state 10 and the finish request cleared, then 10 to 11 (neither in
-    /// the idle states 14 and 15).
-    pub fn restart(&mut self) {
-        if !self.idle() {
-            (self.state, self.finishing) = (11, false);
-        }
-    }
-
-    /// `0x26F778`, the finish state's entry: the recording asked to stop.
-    pub fn finish(&mut self) {
-        if !self.idle() {
-            self.finishing = true;
-        }
-    }
-
-    /// `0x26F1D0`'s steps for the states the port reaches.
-    pub fn tick(&mut self) {
-        match self.state {
-            11 => self.state = 12,
-            0 | 12 => self.state = if self.finishing { 13 } else { 0 },
-            _ => {}
-        }
-    }
-
-    /// States 14 and 15: the tick does nothing.
-    fn idle(&self) -> bool {
-        (14..=15).contains(&self.state)
-    }
 }
 
 /// The flash as the GS draws it: the vertex colour's bytes and the alpha's
@@ -255,22 +199,7 @@ mod tests {
 
     #[test]
     fn the_flag_follows_the_replay_and_holds_a_strike() {
-        // An event's countdown: two of the replay's ticks to recording.
-        let mut replay = Replay::default();
-        replay.restart();
-        let mut flags = Vec::new();
-        for _ in 0..3 {
-            replay.tick();
-            flags.push(enabled_by(replay.state));
-        }
-        assert_eq!(flags, [false, true, true]);
-        // The finish: the next tick closes the recording.
-        replay.finish();
-        replay.tick();
-        assert_eq!((replay.state, enabled_by(replay.state)), (13, false));
-        replay.restart();
-        assert_eq!(replay.state, 11);
-        assert!(enabled_by(1) && !enabled_by(2) && !enabled_by(11));
+        assert!(enabled_by(0) && enabled_by(1) && !enabled_by(2) && !enabled_by(11) && !enabled_by(13));
 
         // Without the flag a strike stands still and nothing shows.
         let mut l = Lightning::default();
