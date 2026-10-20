@@ -268,6 +268,14 @@ impl Player for Out<'_, '_, '_> {
             p.voice.stop();
             p.stopped = true;
         }
+        // A sequence that has ended: `voice_find` (`0x2AD278`), which told
+        // the crowd so, reaped its record as it walked past it
+        // (`voice_record_reap` `0x2AB8A8`), so the stop finds nothing and
+        // the record is free at once.
+        if self.sequences.get(&voice).is_some_and(|s| !self.with_seq(|q, _| q.playing(s.handle))) {
+            self.sequences.remove(&voice);
+            return;
+        }
         // A sequence's `voice_pause`: its level to −1 over 25 ticks
         // (`0x3B9A88`), then the sequencer stops it.
         if let Some(s) = self.sequences.get_mut(&voice)
@@ -508,7 +516,9 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // holds the sequence (state 5) and stops its notes; the resume's pitch
     // comes before `seq_resume`, so the sequence, not yet playing, keeps
     // the pause's pitch 0 as the game's does.
-    if let Some(change) = frame.change() {
+    // (`voices_pause_all` / `voices_resume_all`: the pause's and a NIS
+    // video's alike.)
+    if let Some(change) = frame.voices_change() {
         let mut lib = audio.library().lock();
         let (seq, notes) = lib.core.seq();
         for s in ws.sequences.values_mut() {
