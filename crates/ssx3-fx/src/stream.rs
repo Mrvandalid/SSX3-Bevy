@@ -1141,14 +1141,16 @@ impl Streaming {
     }
 
     /// The race's load (`gamemodule_load_world`, `0x22F6A0`): the event's
-    /// sections asked for (`section_load_event`), then `section_tick` and
+    /// sections asked for (`section_load_event`), the skies' swap allowed,
+    /// then `section_tick` and
     /// the world's tick until all are in (`0x22D268`). How long that takes
     /// isn't kept (the race isn't there yet), so the reader isn't paced.
     pub fn load_sections(&mut self, event: usize) {
         self.sections.load_event(event, 0, &mut self.cache);
-        // The race's sky (the port spawns it at the load, `crate::sky`):
-        // the event's sky section's location.
-        self.sections.skybox = crate::sky::EVENTS.get(event).and_then(|&(sky, _)| self.sections.records.get(usize::from(sky))).and_then(|r| r.0);
+        // The skies' swap allowed (`+0x1A4` = 1, `0x22F960`): the sky's
+        // section, loaded in the ticks below, gives the `SkyBox` its
+        // location (`section_sky_swap`).
+        self.sections.sky_start = true;
         let mut guard = 0;
         while !self.sections.unblocked || guard == 0 {
             self.cache.set_paced(false);
