@@ -10,8 +10,10 @@ use super::*;
 /// step; `docs/code/rider.md`): the lean `+0x1F0` (with the animation lean
 /// `+0x1FC`), the pitch `+0x208`, the brake `+0x214`, the crouch `+0x220`,
 /// the rail balance `+0x22C`, the grind blend `+0x238`, the rail reach
-/// `+0x25C` and the ground alignment `+0x2BC`. (The bump absorption,
-/// `+0x2C8`, is the anims': [`crate::anim::Anim::body`].)
+/// `+0x25C` and the ground alignment `+0x2BC`; the stall's balance `+0x244`
+/// and tilt `+0x250`, the press's depth `+0x268`, hold `+0x274` and pivot
+/// `+0x280`. (The bump absorption, `+0x2C8`, is the anims':
+/// [`crate::anim::Anim::body`].)
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Smoothing {
     /// The rider's lean (`crate::lean`): the edge, the side grip and the turn follow it.
@@ -37,6 +39,29 @@ pub struct Smoothing {
     /// The rail reach (`Rider+0x25C`): how far the board reaches for a rail
     /// ([`Board::in_reach`]).
     pub reach: Smoothed,
+    /// The handplant's balance (`Rider+0x244`, −1 to 1: the stick, at 5/s;
+    /// it poses the held anim) and its tilt toward falling (`+0x250`, down
+    /// at ±1) ([`crate::stall`]). The rider's, not the stall's: a stall
+    /// starts from what the last one left, its leave (`0x132F98`) aiming
+    /// the balance at 0 at 0.05 a tick.
+    pub stall_balance: Smoothed,
+    pub stall_tilt: Smoothed,
+    /// The press's depth (`Rider+0x268`, 0–1; the in and out anims scrub
+    /// by it), hold (`+0x274`, 0–1; the hold anims blend by it) and pivot
+    /// (`+0x280`, −1 to 1, in half turns about the pressed end)
+    /// ([`crate::press`]). The rider's too: a press starts from what the
+    /// last one left, its leave (`state_press_leave`, `0x12FE98`) aiming
+    /// the hold at 0 at 1/60 a tick and the depth at 0 at 1/30.
+    pub press_depth: Smoothed,
+    pub press_hold: Smoothed,
+    pub press_pivot: Smoothed,
+    /// Whether the last of these steps found a stall and a press state
+    /// under way (for their leaves' aims, [`Board::smooth_press_stall`]),
+    /// and whether the press state is the rider's now (the tricks keep it,
+    /// `crate::trick::Tricks::press`: the race sets this before the step).
+    pub stalling: bool,
+    pub pressing: bool,
+    pub in_press: bool,
 }
 
 /// The speed block (`Rider+0x2E4`–`+0x314`): the ground speed cap

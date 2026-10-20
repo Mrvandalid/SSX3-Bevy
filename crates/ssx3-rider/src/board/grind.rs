@@ -336,9 +336,7 @@ impl Board {
             self.rails.stuck = (self.pos, 0.0);
             (self.smooth.lean.value, self.smooth.lean.rate, self.smooth.lean.target) = (0.0, 0.0, 0.0);
             self.smooth.pitch = Smoothed::default();
-            if let Some(s) = &mut self.stall {
-                s.tilt = 0.0;
-            }
+            self.smooth.stall_tilt = Smoothed::default();
             self.ground_spin = 0.0;
             self.smooth.reach.aim(0.0, 0.050_000_004);
         }

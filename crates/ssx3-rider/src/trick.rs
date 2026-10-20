@@ -2490,6 +2490,13 @@ impl Tricks {
         None
     }
 
+    /// Whether the rider is in the press state (state 1): a press under way
+    /// and not left for the finish state ([`Board::smooth_press_stall`]
+    /// aims its records as the state's leave does once it isn't).
+    pub fn in_press_state(&self) -> bool {
+        self.press.is_some() && !self.press_left
+    }
+
     /// The state step's part that `Tricks` keeps, before the board's step:
     /// the press state (`state_press`, `docs/code/presses.md`), a press's
     /// start from the riding or grind state (`rider_board_press`), and the
@@ -2504,24 +2511,15 @@ impl Tricks {
             self.press = None;
         }
         if board.finish_pending() {
-            // State 1 leaves before state 10 enters (`0x12FE98`). Its
-            // current blend values survive; only their aims change.
-            if board.press != 0 && let Some(p) = &mut self.press {
+            // State 1 leaves before state 10 enters (`0x12FE98`): its
+            // records' aims change ([`Tricks::in_press_state`]), their values
+            // go on, and its anim plays on.
+            if board.press != 0 && self.press.is_some() {
                 self.press_left = true;
-                p.hold.aim(0.0, 1.0 / 60.0);
-                p.depth.aim(0.0, 1.0 / 30.0);
-                p.hold.step();
-                p.depth.step();
-                p.pivot.step();
             }
             return None;
         }
         if board.finish.is_some() {
-            if self.press_left && let Some(p) = &mut self.press {
-                p.hold.step();
-                p.depth.step();
-                p.pivot.step();
-            }
             return None;
         }
         // A rail caught first in this state step (`rider_catch_rail` from
@@ -3396,23 +3394,27 @@ mod tests {
         let mut board = Board::spawn(&world, glam::Vec3::ZERO, glam::Vec3::X);
         board.grounded = true;
         board.finished = true;
-        let mut p = Press::start(&mut board, true);
-        p.hold.value = 1.0;
-        p.depth.value = 1.0;
+        let p = Press::start(&mut board, true);
+        board.smooth.press_hold.value = 1.0;
+        board.smooth.press_depth.value = 1.0;
+        board.smooth.pressing = true;
         let mut tricks = Tricks { press: Some(p), press_piece: Some(PressPiece { kind: 1, time: 4.0, ..PressPiece::default() }), acc: 0.1, score: 500, ..Tricks::default() };
         assert!(tricks.state_input(&mut board, &Input { jump: true, ..Input::default() }, &TrickInput { press: [0.0, 1.0], ..TrickInput::default() }, 1.0 / 60.0).is_none());
+        board.smooth.in_press = tricks.in_press_state();
         assert!(board.step(&Input::default(), &world, &crate::board::Tuning::default(), 1.0 / 60.0).finishing);
         assert_eq!(board.press, 0);
-        let p = tricks.press.unwrap();
-        assert_eq!((p.hold.target, p.depth.target), (0.0, 0.0));
-        assert_eq!((p.hold.value, p.depth.value), (crate::fpu::fsub(1.0, 1.0 / 60.0), crate::fpu::fsub(1.0, 1.0 / 30.0)));
+        assert!(tricks.press.is_some());
+        let s = board.smooth.clone();
+        assert_eq!((s.press_hold.target, s.press_depth.target), (0.0, 0.0));
+        assert_eq!((s.press_hold.value, s.press_depth.value), (crate::fpu::fsub(1.0, 1.0 / 60.0), crate::fpu::fsub(1.0, 1.0 / 30.0)));
         board.finish = Some(crate::board::Finish { phase: 0, braking: false, turning: None, standing: 0.0, rate: 1.0 });
         tricks.finish();
         assert_eq!((tricks.score, tricks.reset_banked), (500, 1000));
         assert!(tricks.press_piece.is_none());
         assert!(tricks.press_step(&mut board, &Events::default(), 1.0).is_none());
         tricks.state_input(&mut board, &Input::default(), &TrickInput::default(), 1.0 / 60.0);
-        assert!(tricks.press.unwrap().hold.value < p.hold.value);
+        board.smooth_press_stall();
+        assert!(board.smooth.press_hold.value < s.press_hold.value);
         board.finish = None;
         tricks.state_input(&mut board, &Input::default(), &TrickInput::default(), 1.0 / 60.0);
         assert!(tricks.press.is_none());
@@ -3749,10 +3751,11 @@ mod tests {
         // Off the snow half way round a nose pivot (phase 2).
         let mut p = Press::start(&mut b, true);
         (p.phase, p.anim, b.states.press_entered) = (press::Phase::Air, 0x1D, false);
-        p.pivot = crate::lean::Smoothed { value: 0.5, target: 0.5, rate: 0.0 };
+        b.smooth.press_pivot = crate::lean::Smoothed { value: 0.5, target: 0.5, rate: 0.0 };
         let mut tricks = Tricks { press: Some(p), ..Tricks::default() };
         for _ in 0..10 {
             assert_eq!(tricks.state_input(&mut b, &Input::default(), &NONE, DT), None);
+            b.smooth.in_press = tricks.in_press_state();
             let ev = b.step(&Input::default(), &w, &t, DT);
             let landing = tricks.step(&mut b, &ev, &NONE, DT, &mut rand);
             if b.grounded {
@@ -3768,7 +3771,8 @@ mod tests {
         tricks.state_input(&mut b, &Input::default(), &NONE, DT);
         let p = tricks.press.expect("still pressing");
         assert_eq!((p.phase, p.anim), (press::Phase::Hold, 0x1D));
-        assert!(p.pivot.value > 0.5 && p.pivot.value < 0.85, "{:?}", p.pivot);
+        let pivot = b.smooth.press_pivot;
+        assert!(pivot.value > 0.5 && pivot.value < 0.85, "{pivot:?}");
     }
 
     #[test]

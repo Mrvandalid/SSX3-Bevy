@@ -370,10 +370,8 @@ impl Ribbons {
 }
 
 /// Each racer's press hold (`Rider+0x274`) as the effects read it: the
-/// press's own while it lasts; once it has gone, what was left of it eased
-/// to 0 at 1/60 a tick (`state_press_leave` `0x12FE98` aims it there, and
-/// `rider_smooth_values` `0x1211F8` steps it every tick), until the rider is
-/// placed (`rider_place` `0x11D660` zeroes it).
+/// rider's smoothed record (`Board::smooth`'s `press_hold`), carried from
+/// one press to the next (`ssx3_rider::board::Board::smooth_press_stall`).
 #[derive(Resource, Default)]
 pub(crate) struct PressHolds(Vec<f32>);
 
@@ -386,15 +384,8 @@ impl PressHolds {
 /// The holds after the race's step, before the effects' steps read them.
 fn step_press_holds(ride: Option<Res<crate::ride::Ride>>, mut holds: ResMut<PressHolds>) {
     let Some(ride) = ride else { return };
-    let racers = &ride.race.racers;
-    holds.0.resize(racers.len(), 0.0);
-    for (k, (racer, h)) in racers.iter().zip(&mut holds.0).enumerate() {
-        *h = match &racer.tricks.press {
-            Some(p) => p.hold.value,
-            None if ride.last.reset.contains(&k) || ride.last.placed.contains(&k) => 0.0,
-            None => ssx3_rider::lean::approach(*h, 0.0, 1.0 / 60.0),
-        };
-    }
+    holds.0.clear();
+    holds.0.extend(ride.race.racers.iter().map(|r| r.board.smooth.press_hold.value));
 }
 
 /// The riders' tick phase 11: each racer's wake (`fx_wake_step`), after

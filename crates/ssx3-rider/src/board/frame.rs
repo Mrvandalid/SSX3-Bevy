@@ -132,7 +132,7 @@ impl Board {
     /// then the stall's tilt, then the lean's shift along the ground's side
     /// (`+0x3B0` × (the size × (the lean × 45))).
     pub(super) fn lean_root(&self, p: Vec3, q: Vec4, pivot: Option<Vec3>) -> (Vec3, Vec4) {
-        self.lean_root_tilt(p, q, pivot, self.stall.map_or(0.0, |s| s.tilt))
+        self.lean_root_tilt(p, q, pivot, self.smooth.stall_tilt.value)
     }
 
     /// [`Board::lean_root`] with the stall's tilt given.
@@ -295,7 +295,7 @@ impl Board {
     /// the board's side in the ground's plane (`+0x3B0`, × 45 × the model's
     /// size × the lean).
     pub fn pose_frame(&self) -> crate::pose::RootFrame {
-        self.pose_frame_with_tilt(self.stall.map_or(0.0, |s| s.tilt))
+        self.pose_frame_with_tilt(self.smooth.stall_tilt.value)
     }
 
     pub(super) fn pose_frame_with_tilt(&self, tilt: f32) -> crate::pose::RootFrame {

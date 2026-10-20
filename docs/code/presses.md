@@ -74,7 +74,7 @@ The press time `trick+0x2C` scores 100 points a second (`trick_tick`) with its m
 | `0x1047F0`, `0x104728`, `0x1046B0` | — | read | Update kinds 13, 14, 15 (above). |
 | `0x10AD78` | `ai_press` | read | The AI in state 1. |
 | `0x100680` | `ai_strategy_cruise` | read | Its side events press (above). |
-| `0x12FE98` | `state_press_leave` | read | State 1's leave: the press side `+0x330` 0, `+0x274` (update kind 15's value) aims at 0 at 1/60 a tick, `+0x268` at 0 at 1/30. Re-read and renamed 2026-10-10; constants at `0x49B39C`/`0x49B3A0`. Ported for the ground press's finish handover, retaining and smoothing the old blend values. |
+| `0x12FE98` | `state_press_leave` | read | State 1's leave: the press side `+0x330` 0, `+0x274` (update kind 15's value) aims at 0 at 1/60 a tick, `+0x268` at 0 at 1/30. Re-read and renamed 2026-10-10; constants at `0x49B39C`/`0x49B3A0`. Ported on every leave (`Board::smooth_press_stall`, the records on the board). |
 | `0x133598`–`0x133634` | (`state_air_input`) | read | The air's `Rider+0x330` from `BoardPress`; the flip's adjustment to 20° (*Landing into a press*). |
 | `0x128534` | (`player_make_input`) | read | The air's `BoardPress` field: −1, 0, 1 beyond ±0.5. |
 | `0x139C88` | `air_touchdown` | read | With `+0x330`: no pitch check, `rider_land_tricks` with it, state 1 with 0x1A/0x22 unless in it, crouching or in an Uber grind. |

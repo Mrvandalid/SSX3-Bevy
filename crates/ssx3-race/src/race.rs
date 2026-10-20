@@ -1747,6 +1747,7 @@ impl Race {
             }
             let crash_anim = r.board.crash.map(|c| c.anim);
             r.board.boosts.trick_level = r.tricks.level;
+            r.board.smooth.in_press = r.tricks.in_press_state();
             let mut events = r.board.step_physics(&input, world, &self.tuning, dt);
             // The meter's tick in the checks between the state step and the
             // physics (`rider_tick_checks` → `rider_meter_tick`): before the

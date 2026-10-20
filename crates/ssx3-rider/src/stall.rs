@@ -92,11 +92,6 @@ pub struct Stall {
     /// The anim's time and rate.
     pub anim_time: f32,
     rate: f32,
-    /// The held balance (`Rider+0x244`): the stick, smoothed at 5/s; it
-    /// poses the held anim. The tilt (`+0x250`) toward falling either way,
-    /// down at ±1.
-    pub balance: f32,
-    pub tilt: f32,
     /// The state's time (`+0x00`), the stick smoothed at 3/s (`+0x04`), fast
     /// at the start (`+0x08`, over 2,222 cm/s: no Handplant), the spot's flag
     /// bit 0 (`+0x0C`: a spot that is a rail too, [`Target::flagged`]).
@@ -155,8 +150,6 @@ impl Stall {
             backwards,
             anim_time: 0.0,
             rate: length(ANIMS[0][usize::from(backwards)].3) / target.time,
-            balance: 0.0,
-            tilt: 0.0,
             time: 0.0,
             stick: 0.0,
             fast: fast_from > 2222.2222,
@@ -205,12 +198,14 @@ impl Stall {
         }
     }
 
-    /// The anim playing: its id, clip and seconds into it.
-    pub fn anim(&self) -> (u16, usize, f32) {
+    /// The anim playing: its id, clip and seconds into it (the held one
+    /// posed by the balance, `Board::smooth`'s `stall_balance`).
+    pub fn anim(&self, board: &Board) -> (u16, usize, f32) {
+        let balance = board.smooth.stall_balance.value;
         let (id, _, clip, frames, _) = ANIMS[usize::from(self.phase - 1)][usize::from(self.backwards)];
         if self.phase == 2 {
-            let (clip, frames) = HELD_POSE[usize::from(self.backwards)][usize::from(self.balance < 0.0)];
-            return (id, clip, self.balance.abs().min(1.0) * length(frames));
+            let (clip, frames) = HELD_POSE[usize::from(self.backwards)][usize::from(balance < 0.0)];
+            return (id, clip, balance.abs().min(1.0) * length(frames));
         }
         (id, clip, self.anim_time.min(length(frames)))
     }
@@ -293,15 +288,16 @@ impl Stall {
             }
             2 => {
                 self.time = crate::fpu::add(self.time, dt);
-                if input.plant && self.tilt.abs() < 1.0 {
+                let tilt = board.smooth.stall_tilt.value;
+                if input.plant && tilt.abs() < 1.0 {
                     self.balance_step(board, input.stick(), dt);
                     return (Events::default(), event, true);
                 }
                 // Let go or down: off by the way it leans (6 upright off a
                 // flagged spot), the lean and balances let go.
-                let phase = if self.flag && self.tilt.abs() < 0.25 {
+                let phase = if self.flag && tilt.abs() < 0.25 {
                     6
-                } else if self.tilt < -0.05 {
+                } else if tilt < -0.05 {
                     4
                 } else {
                     5
@@ -309,8 +305,8 @@ impl Stall {
                 // `state_stall_input` (0x132A30) folds lean, pitch and
                 // plant tilt into the root, then clears those triples.
                 // Animation lean and the handplant balance are retained.
-                board.release_stall_lean(self.tilt);
-                self.tilt = 0.0;
+                board.release_stall_lean(tilt);
+                board.smooth.stall_tilt = crate::lean::Smoothed::default();
                 self.play(phase, board);
                 (Events::default(), event, true)
             }
@@ -376,7 +372,9 @@ impl Stall {
     /// centred, after 0.5 s, toward the side it leans), faster the longer
     /// the plant and the further it leans: (1–4 + 0.5–1.5 × |tilt|)/s, the
     /// higher rates reached over 5 s.
-    fn balance_step(&mut self, board: &Board, steer: f32, dt: f32) {
+    /// Both are the rider's smoothed records (`Board::smooth`), aimed here
+    /// and moved after the state step (`Board::smooth_press_stall`).
+    fn balance_step(&mut self, board: &mut Board, steer: f32, dt: f32) {
         let mut stick = steer.clamp(-1.0, 1.0);
         if board.stance() {
             stick = -stick;
@@ -384,21 +382,22 @@ impl Stall {
         if self.backwards {
             stick = -stick;
         }
-        self.balance = crate::lean::approach(self.balance, stick, 5.0 * dt);
+        board.smooth.stall_balance.aim(stick, 5.0 * dt);
+        let tilt = board.smooth.stall_tilt.value;
         self.stick = crate::lean::approach(self.stick, stick, 3.0 * dt);
         let side = if self.stick < 0.0 {
             -1.0
         } else if self.stick > 0.0 {
             1.0
-        } else if self.time > 0.501_338_4 || self.tilt != 0.0 {
-            if self.tilt < 0.0 { -1.0 } else { 1.0 }
+        } else if self.time > 0.501_338_4 || tilt != 0.0 {
+            if tilt < 0.0 { -1.0 } else { 1.0 }
         } else {
             0.0
         };
         let k = (self.time * 0.199_991_32).min(1.0);
-        let a = self.tilt.abs();
+        let a = tilt.abs();
         let rate = ((k * 5.5 + (1.0 - k) * 1.5) * a + (k * 4.0 + (1.0 - k)) * (1.0 - a)) * dt;
-        self.tilt = crate::lean::approach(self.tilt, side, rate);
+        board.smooth.stall_tilt.aim(side, rate);
     }
 }
 
@@ -509,8 +508,8 @@ mod tests {
         let mut s = Stall::start(&b, target, b.vel.length());
         s.phase = 2;
         s.arc_time = s.arc + 1.0;
-        s.tilt = -0.5;
-        s.balance = 0.25;
+        b.smooth.stall_tilt.value = -0.5;
+        b.smooth.stall_balance = crate::lean::Smoothed { value: 0.25, target: 0.25, rate: 0.0 };
         b.pos = s.to;
         b.vel = Vec3::ZERO;
         b.smooth.lean.value = 0.25;
@@ -534,7 +533,7 @@ mod tests {
         assert_eq!((b.smooth.lean.anim_target, b.smooth.lean.anim_rate), (0.0, 0.050000004));
         assert_eq!(b.smooth.lean.anim, crate::fpu::fsub(0.5, 0.050000004));
         let s = b.stall.unwrap();
-        assert_eq!((s.phase, s.tilt, s.balance), (4, 0.0, 0.25));
+        assert_eq!((s.phase, b.smooth.stall_tilt, b.smooth.stall_balance.value), (4, crate::lean::Smoothed::default(), 0.25));
     }
 
     #[test]

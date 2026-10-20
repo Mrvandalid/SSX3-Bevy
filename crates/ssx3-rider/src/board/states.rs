@@ -654,6 +654,32 @@ impl Board {
         self.smooth.align.step();
     }
 
+    /// `rider_smooth_values`' (`0x1211F8`) stall and press records
+    /// (`+0x244`, `+0x250`, `+0x268`, `+0x274`, `+0x280`, in that order),
+    /// every tick after the state step whatever the state, frozen reset
+    /// ticks included: the press's step (in the tricks' state step) and the
+    /// stall's only aim them. A state left since the last step has aimed
+    /// them as its leave does (the stall's `0x132F98`: the balance at 0 at
+    /// 0.05 a tick; the press's `state_press_leave` `0x12FE98`: the hold at
+    /// 0 at 1/60, the depth at 0 at 1/30), so the next stall or press
+    /// starts from what is left; `rider_place` clears them.
+    pub fn smooth_press_stall(&mut self) {
+        let s = &mut self.smooth;
+        if s.stalling && self.stall.is_none() {
+            s.stall_balance.aim(0.0, 0.05);
+        }
+        if s.pressing && !s.in_press {
+            s.press_hold.aim(0.0, 1.0 / 60.0);
+            s.press_depth.aim(0.0, 1.0 / 30.0);
+        }
+        (s.stalling, s.pressing) = (self.stall.is_some(), s.in_press);
+        s.stall_balance.step();
+        s.stall_tilt.step();
+        s.press_depth.step();
+        s.press_hold.step();
+        s.press_pivot.step();
+    }
+
     /// `rider_tick_checks` (`0x1210B0`), using the mode the state step left.
     pub(super) fn restart_reset_for_walls(&mut self) -> bool {
         self.states.checked_airborne = !self.grounded;

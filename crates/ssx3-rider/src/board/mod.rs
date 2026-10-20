@@ -742,6 +742,14 @@ impl Board {
                 align: Smoothed::default(),
                 // `rider_place` (`0x11D660`): the reach at 1, held.
                 reach: Smoothed { value: 1.0, target: 1.0, rate: 0.0 },
+                stall_balance: Smoothed::default(),
+                stall_tilt: Smoothed::default(),
+                press_depth: Smoothed::default(),
+                press_hold: Smoothed::default(),
+                press_pivot: Smoothed::default(),
+                stalling: false,
+                pressing: false,
+                in_press: false,
             },
             boosts: Boosts {
                 cap: surface::cap_target(surface::surface(0), 0.0, 0, Stats::default().speed()),
@@ -1116,6 +1124,7 @@ impl Board {
         self.states.checked_airborne = !self.grounded;
         self.speed_cap_step(t);
         let ev = self.step_states(input, world, t, dt);
+        self.smooth_press_stall();
         (self.states.caught_now, self.states.caught_from) = (false, None);
         (self.states.ollie_out, self.states.press_entered) = (false, false);
         // Leaving physics mode 0 notes the step (`ground_leave`); coming

@@ -1186,6 +1186,10 @@ fn plain_driven(key: u32) -> Option<bool> {
     match key >> 16 {
         0x3 => crate::crash::clip(key as u16).map(|c| c.looping),
         0xB if matches!(key & 0xFFFF, 0x15 | 0x4) => Some(false),
+        // The press's landings into it (0x1A, 0x22: clips 331, 340, update
+        // kind 1) and its switches (0x17, 0x1F: 325, 326, kind 0); its
+        // scrubbed clips follow the rider's records instead.
+        0x6 if matches!(key & 0xFFFF, 331 | 340 | 325 | 326) => Some(false),
         // The wobble's anims (0x37–0x3C, clips 204–209: update kind 1,
         // `0x104940`, records at `0x446B94`), the rail catches (0x44–0x46,
         // clips 157–159) and the rail spins (0x31–0x36, clips 219–224),
@@ -1897,7 +1901,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         // with a prewind, the crouch's clip leans its way (`0x12EE30`).
         let crouch = crate::air::crouch_clip(tricks.prewind.value, b.stance(), b.grind_stance());
         // A board press (`crate::press`): its anim on the top layer.
-        let press = tricks.press.map(|p| p.clip());
+        let press = tricks.press.map(|p| p.clip(b));
         let takeoff_plays = tricks.air_anim.is_some_and(|a| a.category() == 9);
         // At the gate (state 6): anim 0 (clip 32, 35 frames) posed at the
         // rock; after a reset anim 1 (clip 33, looping) until the stick goes
@@ -1922,7 +1926,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         } else if let Some(s) = b.stall {
             // A stall (state 0xB): its anim by phase, the held one posed by
             // the balance (`crate::stall`).
-            let (id, clip, t) = s.anim();
+            let (id, clip, t) = s.anim(b);
             let key = 0xA_0000 | (u32::from(id) << 9) | clip as u32;
             // A turning anim's start (`stall_play_anim`): what plays turns
             // back by π in its roots, as the rider has turned round.
@@ -2104,6 +2108,14 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             for f in c.fading.iter_mut().filter(|f| f.playing.driven.is_some_and(|key| key >> 16 == 0x2)) {
                 f.playing.time = crate::air::prewind_time(f.playing.clip, tricks.prewind.value);
             }
+            // So too a press's scrubbed clip fading out (update kinds 13
+            // and 14): by the rider's depth and pivot as they go on moving
+            // after the press (`Board::smooth_press_stall`).
+            for f in c.fading.iter_mut().filter(|f| f.playing.driven.is_some_and(|key| key >> 16 == 0x6)) {
+                if let Some(t) = crate::press::Press::scrub_time(f.playing.clip, b) {
+                    f.playing.time = t;
+                }
+            }
             *inputs = Inputs {
                 tilt: b.smooth.lean.value,
                 air_tilt: tricks.rotation.tilt(),
@@ -2117,10 +2129,9 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 fight_faded_mirror: crate::rivals::fight_mirrors(b.fight).1,
                 fight_seq: crate::rivals::fight_seqs(b.fight),
                 grind: b.smooth.grind_lean.value,
-                press: match tricks.press.map(|p| p.clip()) {
-                    Some(crate::press::PressClip::Blend(_, v)) => v,
-                    _ => 0.0,
-                },
+                // The holds' blend (update kind 15) by the rider's record,
+                // which a hold fading out after the press follows too.
+                press: (2.0 * b.smooth.press_hold.value - 1.0).clamp(-1.0, 1.0),
             };
         }
     }
