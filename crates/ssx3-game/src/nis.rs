@@ -858,9 +858,12 @@ pub fn tool_play(calls: &mut Calls) {
 /// `rider_sync_frame` (`0x11E098`) makes the root's at each tick's end
 /// (`+0x1D0` = `+0x110`, the axes the rotation's); the model's scale
 /// `+0x140`/`+0x144`, both the character's size (`rider_setup` passes it
-/// twice to `0x30D8C8` at `0x11C964`–`0x11C974`).
+/// twice to `0x30D8C8` at `0x11C964`–`0x11C974`). An actor off is still in
+/// the riders' list (`+0x28`, after the racers: [`ssx3_race::race::Race::characters`]),
+/// and a script binding it acts it and looks at it as at any rider.
 pub fn subject(ride: &crate::ride::Ride, k: usize) -> Option<ssx3_race::nis::Subject> {
-    let r = ride.race.racers.get(k)?;
+    let race = &ride.race;
+    let r = race.racers.get(k).or_else(|| race.actors.get(k.checked_sub(race.racers.len())?))?;
     let s = r.board.size();
     Some(match ride.cine.acting.get(k).and_then(Option::as_ref) {
         Some(a) => {
