@@ -517,11 +517,11 @@ pub struct Fading {
 
 /// The most motions kept fading at once (the game's controller gathers 64
 /// instances over all its layers); past it the oldest goes.
-const MAX_FADING: usize = 8;
+pub const MAX_FADING: usize = 8;
 
 /// `anim_fade_step` (`0x313528`): `weight` moved toward `goal` by `dt` over
 /// the `left` seconds still to go; true when it gets there this step.
-pub(crate) fn fade_step(weight: &mut f32, left: &mut f32, goal: f32, dt: f32) -> bool {
+pub fn fade_step(weight: &mut f32, left: &mut f32, goal: f32, dt: f32) -> bool {
     if *left <= 0.0 {
         return false;
     }

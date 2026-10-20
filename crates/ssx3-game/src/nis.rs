@@ -97,10 +97,15 @@ pub struct Acting {
     /// What its anim controller plays (layer 2): anim 5 from its begin
     /// (`rider_reset_for_run`), a clip of the script's as its key begins
     /// (`rider_actor_step` with flag 1), anim 5 again once none is live
-    /// (flag 2); and what it fades in from (the motion before, its age
-    /// and the blend's length, s).
+    /// (flag 2); its weight and the seconds its fade in has left; and the
+    /// motions fading out under it, newest first (each its weight and the
+    /// seconds left): the controller's fade records (`anim_start_clip`,
+    /// `anim_fade_step` `0x313528`), as `ssx3_rider::anim::Clips` keeps a
+    /// racer's.
     pub play: Play,
-    pub from: Option<(Play, f32, f32)>,
+    pub weight: f32,
+    pub fade_in: f32,
+    pub fading: Vec<(Play, f32, f32)>,
     /// The clip key begun last (its start frame and value).
     key: Option<(u16, u32)>,
     /// The actor's bytes `+0x04`–`+0x07` (`ssx3_formats::nis::ActorExt`).
@@ -147,11 +152,45 @@ const TICK: f32 = 1.0 / 60.0;
 
 impl Acting {
     /// `next` started on the controller's layer 2 (`anim_play_key`,
-    /// `anim_play_id`), faded in over `blend` s from what plays (at once
-    /// with none).
+    /// `anim_play_id` → `anim_start_clip`): with no blend at once, the
+    /// layer cleared; else faded in from 0 over `blend` s while what plays
+    /// fades out over it (those fading already over the shorter of what
+    /// they have left and that), and a motion fading out that is the same
+    /// (the same anim and clip: the oldest found) comes back in its place,
+    /// its time and weight kept, faded in over the blend × what it lacks.
+    /// A key's clip then takes the key's time (`0x313A18`).
     fn switch(&mut self, next: Play, blend: f32) {
-        self.from = (blend > 0.0).then_some((self.play, 0.0, blend));
-        self.play = next;
+        if blend <= 0.0 {
+            self.fading.clear();
+            (self.play, self.weight, self.fade_in) = (next, 1.0, 0.0);
+            return;
+        }
+        for f in &mut self.fading {
+            f.2 = f.2.min(blend);
+        }
+        self.fading.insert(0, (self.play, self.weight, blend));
+        let same = |p: &Play| match (p, &next) {
+            (Play::Ride(_), Play::Ride(_)) => true,
+            (Play::Clip { clip: a, .. }, Play::Clip { clip: b, .. }) => a == b,
+            _ => false,
+        };
+        match self.fading.iter().rposition(|f| same(&f.0)) {
+            Some(k) => {
+                let (old, w, _) = self.fading.remove(k);
+                let play = match (old, next) {
+                    (Play::Clip { .. }, Play::Clip { clip, time, rate }) => Play::Clip { clip, time, rate },
+                    (old, _) => old,
+                };
+                (self.play, self.weight, self.fade_in) = (play, w, if w < 1.0 { blend * (1.0 - w) } else { 0.0 });
+            }
+            None => (self.play, self.weight, self.fade_in) = (next, 0.0, blend),
+        }
+        self.fading.truncate(ssx3_rider::anim::MAX_FADING);
+    }
+
+    /// The layer's motions and their weights, newest first.
+    pub fn layer(&self) -> impl Iterator<Item = (f32, Play)> + '_ {
+        std::iter::once((self.weight, self.play)).chain(self.fading.iter().map(|&(p, w, _)| (w, p)))
     }
 
     /// The step's anim side (`rider_actor_step` `0x124788`): with flag 1
@@ -183,13 +222,12 @@ impl Acting {
         if !begun {
             self.play.advance();
         }
-        if let Some((p, age, len)) = &mut self.from {
-            p.advance();
-            *age += TICK;
-            if *age >= *len {
-                self.from = None;
-            }
+        for f in &mut self.fading {
+            f.0.advance();
         }
+        // The weights (`anim_fade_step`, a tick at rate 1).
+        ssx3_rider::anim::fade_step(&mut self.weight, &mut self.fade_in, 1.0, TICK);
+        self.fading.retain_mut(|f| !ssx3_rider::anim::fade_step(&mut f.1, &mut f.2, 0.0, TICK));
     }
 
     /// The root and frame from the object's six curves (place in its frame,
@@ -278,7 +316,7 @@ pub fn actors_step(cine: &mut Cine, characters: &[usize], places: &dyn ssx3_race
         if fresh {
             let (frame, angles) = ssx3_race::nis::object_frame(a.ext.offset, a.ext.turn, a.ext.reference, a.own, places);
             // The begin's controller reset and anim 5 (`rider_reset_for_run`).
-            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), from: None, key: None, flags: a.ext.flags, interface: None, puff: None, pda: false });
+            cine.acting[k] = Some(Acting { script: a.script, object: a.object, frame, angles, pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), weight: 1.0, fade_in: 0.0, fading: Vec::new(), key: None, flags: a.ext.flags, interface: None, puff: None, pda: false });
         }
         let bank = cine.banks.get(&a.script).and_then(|d| afl::parse(d).ok());
         let Some(x) = cine.acting[k].as_mut() else { continue };
@@ -950,7 +988,7 @@ mod tests {
     use super::*;
 
     fn acting() -> Acting {
-        Acting { script: 0, object: 0, frame: ssx3_race::nis::Frame::IDENTITY, angles: [0.0; 3], pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), from: None, key: None, flags: [0; 4], interface: None, puff: None, pda: false }
+        Acting { script: 0, object: 0, frame: ssx3_race::nis::Frame::IDENTITY, angles: [0.0; 3], pos: Vec3::ZERO, rot: Quat::IDENTITY, play: Play::Ride(0.0), weight: 1.0, fade_in: 0.0, fading: Vec::new(), key: None, flags: [0; 4], interface: None, puff: None, pda: false }
     }
 
     fn key(start: u16, time: f32, rate: f32, word: u32) -> ssx3_race::nis::ActorClip {
@@ -968,13 +1006,22 @@ mod tests {
         a.anim_step(None);
         assert_eq!(a.play, Play::Ride(2.0 * TICK));
         a.anim_step(Some((&key(2, 1.0, 1.0, 0), Some(3))));
-        assert_eq!((a.play, a.from), (Play::Clip { clip: 3, time: 1.0 / 60.0, rate: 1.0 }, None));
+        assert_eq!((a.play, a.weight, a.fading.len()), (Play::Clip { clip: 3, time: 1.0 / 60.0, rate: 1.0 }, 1.0, 0));
         a.anim_step(Some((&key(2, 2.0, 1.0, 0), Some(3))));
         assert_eq!(a.play, Play::Clip { clip: 3, time: 1.0 / 60.0 + TICK, rate: 1.0 });
+        // Blended in over 10 frames: a tick in, a tenth; the old clip at
+        // nine tenths, fading over the same 10 frames.
         a.anim_step(Some((&key(4, 0.0, 0.5, 10), Some(5))));
-        assert!(matches!(a.from, Some((Play::Clip { clip: 3, .. }, _, len)) if len == 10.0 * TICK));
+        assert!((a.weight - 0.1).abs() < 1e-6 && a.fade_in > 0.0, "{}", a.weight);
+        assert!(matches!(a.fading[..], [(Play::Clip { clip: 3, .. }, w, _)] if (w - 0.9).abs() < 1e-6));
+        // Back to anim 5 mid-blend: clip 5 fades out with clip 3 under it,
+        // each over at most the riding record's blend.
         a.anim_step(None);
         assert_eq!(a.play, Play::Ride(TICK));
-        assert!(matches!(a.from, Some((Play::Clip { clip: 5, .. }, _, len)) if len == ssx3_rider::anim::clips::RIDE.1));
+        assert!(matches!(a.fading[..], [(Play::Clip { clip: 5, .. }, _, _), (Play::Clip { clip: 3, .. }, _, _)]));
+        // Clip 5 again while it fades: it comes back at the key's time.
+        a.anim_step(Some((&key(9, 6.0, 1.0, 10), Some(5))));
+        assert!(matches!(a.play, Play::Clip { clip: 5, time, .. } if time == 0.1));
+        assert!(a.weight > 0.0 && a.fading.iter().all(|f| !matches!(f.0, Play::Clip { clip: 5, .. })));
     }
 }

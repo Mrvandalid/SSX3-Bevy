@@ -1202,15 +1202,10 @@ fn acting_pose(ride: Option<&crate::ride::Ride>, index: Option<&crate::ride::Rac
             clip_pose(bank, rider, clip, frame_at(bank, clip, time, true)?, false)
         }
     };
-    let now = pose(&a.play)?;
-    match a.from.as_ref().and_then(|(p, age, len)| Some((pose(p)?, age / len))) {
-        Some((before, w)) => {
-            use ssx3_rider::anim::Instance;
-            let xs = [Instance { layer: 2, weight: w, pose: now.clone(), mask: None }, Instance { layer: 2, weight: 1.0 - w, pose: before, mask: None }];
-            ssx3_rider::anim::blend(&xs).or(Some(now))
-        }
-        None => Some(now),
-    }
+    // The layer's instances by their fade records, newest first.
+    use ssx3_rider::anim::Instance;
+    let xs: Vec<_> = a.layer().filter(|(w, _)| *w >= 0.03).filter_map(|(w, p)| Some(Instance { layer: 2, weight: w, pose: pose(&p)?, mask: None })).collect();
+    ssx3_rider::anim::blend(&xs).or_else(|| pose(&a.play))
 }
 
 /// A morphing part's mesh (material group type 256: the PDA, a cutscene's
@@ -1260,13 +1255,7 @@ fn acting_morphs(ride: &crate::ride::Ride, index: usize, part: u8, shown: bool, 
         }
     };
     let snap = |f: f32| if f < 0.03 { 0.0 } else if 0.97 <= f { 1.0 } else { f };
-    let insts = match &a.from {
-        Some((before, age, len)) => {
-            let w = age / len;
-            vec![(a.play, w), (*before, 1.0 - w)]
-        }
-        None => vec![(a.play, 1.0)],
-    };
+    let insts: Vec<(crate::nis::Play, f32)> = a.layer().map(|(w, p)| (p, w)).collect();
     let (mut sum, mut written) = (0.0f32, false);
     for (play, w) in insts {
         if w < 0.03 || !shown {
