@@ -67,7 +67,9 @@ left them; they move after the state step in every state. The port had
 moved them in the air step before its pick, so a tilt crossing an
 octant's edge started a tick early (det-h at 601: the game's 0x12D,
 clips 136/144, then 0x12A revived from it at 602; the port's 0x12A at
-601). Ported (`Rotation::step` aims, `Rotation::smooth_shares` moves).
+601). Ported (`Rotation::step` aims, `Rotation::smooth_shares` moves). The air state's exit aims them at 0 at 1/60 a tick
+(`state_air_exit`, [tricks.md](tricks.md)), so the tilt fading under the
+landing eases back with them (det-h 631, 1017).
 
 Non-air driven owners (grab, crash, rail catch/spin, press, wobble and
 other tagged motions) retain their previous owner-time/frozen-fade

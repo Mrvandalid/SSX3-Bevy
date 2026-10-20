@@ -272,9 +272,9 @@ impl Rotation {
 
     /// After the state step: `rider_smooth_values` (`0x1211F8`) moves the
     /// tilt's shares on toward their last aim in every state (the air
-    /// state's step only aims them), so after a landing they settle on the
-    /// last air's adjustment / 100°, and the next air's tilt starts from
-    /// there.
+    /// state's step only aims them; its exit aims them at 0,
+    /// [`Rotation::exit_shares`]), and the next air's tilt starts from
+    /// where they stand.
     pub fn smooth_shares(&mut self) {
         for s in &mut self.shares {
             s.step();
@@ -285,6 +285,16 @@ impl Rotation {
     /// stall's end leaves of it (the rider's `+0x28C`/`+0x298` go on).
     pub fn kept(&self) -> Rotation {
         Rotation { shares: self.shares, ..Rotation::default() }
+    }
+
+    /// The air state's exit (`state_air_exit`, `0x134D00`–`0x134D10`): each
+    /// share aimed at 0 at 0.016666668 a tick (gp−0x739C; their rates at
+    /// `+0x290`, `+0x29C`, their targets at `+0x294`, `+0x2A0`), so after a
+    /// landing the tilt eases back, and a fading tilt anim with it.
+    pub fn exit_shares(&mut self) {
+        for s in &mut self.shares {
+            s.aim(0.0, 0.016_666_668);
+        }
     }
 
     /// `rider_place` (`0x11D660`) clears the shares, their aims and rates.
@@ -1363,6 +1373,11 @@ mod tests {
             r.step(&forward, false, DT);
         }
         assert_eq!(r.choose(Some(&idle), None, false).map(|c| c.0), Some(0x12B));
+        // The air's exit aims them at 0, a sixtieth a tick.
+        let before = r.shares[1].value;
+        r.exit_shares();
+        r.smooth_shares();
+        assert_eq!(r.shares[1].value, crate::fpu::fsub(before, 0.016_666_668));
     }
 
     #[test]

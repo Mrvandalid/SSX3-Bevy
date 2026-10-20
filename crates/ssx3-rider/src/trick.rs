@@ -1032,8 +1032,10 @@ impl Tricks {
         if self.air_state && !self.in_air_state(board) {
             self.air_state = false;
             self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
-            // It clears the prewind, its aims and rates.
+            // It clears the prewind, its aims and rates, and aims the
+            // tilt's shares at 0.
             self.prewind = Prewind::default();
+            self.rotation.exit_shares();
         }
         // Getting up (or sent back) recovered (by the button or past the
         // finish), as it starts:
@@ -1149,6 +1151,7 @@ impl Tricks {
                 self.layer1.push(Layer1::Stop(AIR_EXIT_STOP));
                 board.air_exit();
                 self.prewind = Prewind::default();
+                self.rotation.exit_shares();
             }
             let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
             let posts = std::mem::take(&mut self.posts);
