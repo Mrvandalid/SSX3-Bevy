@@ -214,7 +214,7 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 
 | Area | The port | Why it stays for now |
 |---|---|---|
-| The autopilot | The player's rider driven by an AI brain (T, `--auto`); with `--auto` it also presses Continue on the screen before the race as soon as that takes a press (`crate::hud`) | A test driver; not in the game. T toggles it in any race (`ride.rs`'s `toggles`), so a player can reach it from the keyboard |
+| The autopilot | The player's rider driven by an AI brain (T, `--auto`); with `--auto` it also presses Continue on the screen before the race as soon as that takes a press (`crate::hud`) | A test driver; not in the game. T toggles it only in a run with `--auto` or a debug drawing on (`--debug`, the overlay's Debug tab; `ride.rs`'s `toggles`), so a plain player's run never reaches it |
 | The viewer's readouts | Speed, standings, progress, trick level and the results as text (H; off at first), and the `[autopilot]` mark | For looking at a ride; the game's HUD draws what the game does |
 | `ride-sim` | Its own reset rules (stuck, lost 40 m from both the race line and the AI path, falling, no progress) and a stand-in race line (`sim.rs`); `--race --player` drives rider 0 with the autopilot | Course-wide smoke tests |
 | Command-line races | `--ride` alone seats the fixed five of `AI_RIDERS` and starts the library's and the race's random numbers from boot; `--circuit` enters World Circuit's race from its load (state 10 → 1 with parameter 1), not from free ride | A viewer's and the tests' way in; the front end's races are the game's |

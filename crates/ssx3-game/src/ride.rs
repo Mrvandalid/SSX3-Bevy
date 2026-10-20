@@ -6,7 +6,7 @@
 //! D-pad, Space crouches and jumps, Shift boosts (it takes adrenaline, which
 //! tricks give), F (Circle: East, A on a Pro Controller) held near a stall
 //! spot ahead plants a handplant on it (`ssx3_rider::stall`), R back to the
-//! line, T autopilot on/off, C chase/fly camera, V the game's Mid, Far or
+//! line, T autopilot on/off (only with `--auto` or a debug drawing on), C chase/fly camera, V the game's Mid, Far or
 //! Near chase camera (`ssx3_race::camera`); G freezes the race, N steps it a
 //! tick, U slows it, Y an inspection camera that orbits and follows a rider
 //! (`crate::ui::inspect`).
@@ -2272,6 +2272,8 @@ fn toggles(
     trace: Option<Res<crate::trace_view::TraceView>>,
     far: Res<crate::ui::flycam::ViewerFar>,
     inspect: Option<Res<crate::ui::inspect::Inspect>>,
+    args: Res<Args>,
+    settings: Res<crate::settings::Settings>,
 ) {
     let Some(mut ride) = ride else { return };
     // A trace view's race follows the trace: no reset or autopilot.
@@ -2282,7 +2284,11 @@ fn toggles(
     if racing && !frozen && keys.just_pressed(KeyCode::KeyR) {
         respawn(&mut ride);
     }
-    if racing && keys.just_pressed(KeyCode::KeyT) {
+    // T, the autopilot, is a tool's: only a run with `--auto` or a debug
+    // drawing on (`--debug`, the overlay's Debug tab) takes it, never a
+    // plain player's (`docs/deviations.md`, *Tools only*).
+    let tools = args.auto || settings.debug_view().any();
+    if racing && tools && keys.just_pressed(KeyCode::KeyT) {
         ride.auto = !ride.auto;
         ride.pilot = None;
     }

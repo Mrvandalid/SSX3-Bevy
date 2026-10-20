@@ -37,7 +37,8 @@
 //! G freezes the game and turns on an inspection camera that orbits and
 //! follows a rider (N steps a tick, U slows the game, Y the camera on and
 //! off: `inspect.rs`);
-//! `--auto` starts with the autopilot on, `--ride-log` writes one CSV row per step,
+//! `--auto` starts with the autopilot on (T switches it off and on, but only
+//! with `--auto` or a debug drawing on: never in a plain player's run), `--ride-log` writes one CSV row per step,
 //! `--no-pad` ignores gamepads. The keyboard, mouse and pads are ignored
 //! while the window isn't focused (two games on one machine each take only
 //! their own window's input); `--background-input` reads them anyway.
