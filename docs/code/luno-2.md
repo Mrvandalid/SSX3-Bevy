@@ -108,7 +108,7 @@ The manager at gp−0x6F0 ([scripts.md](scripts.md), *Crowds*): `+0x00` the flip
 | `0x229268` | `crowd_destroy` | read | All slots cleared, `+0x04` freed and gp−0x6F0 cleared, the animator deleted (`0x2DB428`, 3), freed with bit 0 (from `gamemodule_leave`). |
 | `0x229388` | `crowd_clear_all` | read | Each used slot cleared. |
 | `0x2293F8` | `crowd_drop_location` | read | `(manager, location)`: each slot whose id's low byte is that location cleared (from `race_location_unloaded`). |
-| `0x229488` | `crowd_restart` | read | `crowd_clear_all`, `crowd_reset` (from `race_reset`). |
+| `0x229488` | `crowd_restart` | read | `crowd_clear_all`, `crowd_reset` (from `race_reset`): the regions emptied, 128 timers drawn from `rand_clock`, the flashes cleared; the flipbook's animator (`+0x04`, `texanim_step` in `crowd_tick`) left running (re-read 2026-10-21; ported, `Crowds::restart_from`). |
 | `0x229B80` | `crowd_clear_slot` | read | Slot i = −1. |
 | `0x229E10` | `crowd_save` | read | The 128 slots (0x200 bytes) to a stream (from `snapshot_save` `0x26D540`). |
 | `0x229E48` | `crowd_load` | read | Cleared and reset, then 128 words read and each used one made again (`crowd_region(manager, slot, id)`); from the snapshot's restore (`0x26D918`). |

@@ -68,6 +68,28 @@ impl Crowds {
         f32::from_bits(0x3F80_0000 | (self.rand() as u32 & 0x7F_FFFF)) - 1.0
     }
 
+    /// A race's restart (`race_reset` `0x230170` → `crowd_restart`
+    /// `0x229488`) on the manager the scripts' start has just filled
+    /// again, the old one's (`old`) carried on: `crowd_clear_all` and
+    /// `crowd_reset` (`0x2292D0`) empty the regions, draw every slot's
+    /// timer 300–599 afresh and clear the flashes and their ring's place,
+    /// but leave the flipbook's animator running, and the generator goes
+    /// on. (The scripts' start fills the regions after the reset in the
+    /// game; drawing the timers after it is the same, as filling a region
+    /// draws nothing.)
+    pub fn restart_from(&mut self, old: &Crowds) {
+        self.ticks = old.ticks;
+        self.rng = old.rng;
+        self.level = old.level;
+        self.next = 0;
+        for f in &mut self.flashes {
+            f.left = 0;
+        }
+        for k in 0..self.slots.len() {
+            self.slots[k].1 = 300 + self.rand() % 300;
+        }
+    }
+
     /// The flipbook's frame now (0–15).
     pub fn frame(&self) -> usize {
         (self.ticks / FRAME_TICKS) as usize % FRAMES
@@ -148,5 +170,23 @@ mod tests {
         assert!(p.x.abs() <= 100.0 && p.y.abs() <= 100.0 && p.z == 150.0);
         c.remove(42);
         assert!(c.slots.iter().all(|s| s.0.is_none()));
+    }
+
+    /// A restart keeps the flipbook running and the generator going on,
+    /// with the flashes gone and every timer drawn again.
+    #[test]
+    fn restart_resets_but_keeps_the_flipbook() {
+        let mut old = Crowds::new(9);
+        old.add(42);
+        for _ in 0..500 {
+            old.tick();
+        }
+        let mut new = Crowds::new(9);
+        new.add(42);
+        new.restart_from(&old);
+        assert_eq!(new.frame(), old.frame());
+        assert!(new.flashes.iter().all(|f| f.left == 0));
+        assert!(new.slots.iter().all(|s| (300..600).contains(&s.1)));
+        assert_ne!(new.slots.iter().map(|s| s.1).collect::<Vec<_>>(), Crowds::new(9).slots.iter().map(|s| s.1).collect::<Vec<_>>());
     }
 }

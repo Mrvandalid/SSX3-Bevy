@@ -667,7 +667,16 @@ impl Scripts {
         // The locations whose tables are in (`wscriptman_reset` makes the
         // loaded locations' processes).
         let held = self.locations();
+        let old = std::mem::take(&mut self.runtimes);
         self.runtimes = self.origins.iter().filter(|o| held.contains(&o.location())).map(|o| (o.location(), o.start_with(rand, &mut show, &mut serial, &mut group))).collect();
+        // The crowds reset rather than made anew (`crowd_restart`); the
+        // 3D crowds and the multi-particles are freed (`crowd3d_clear`,
+        // `multiparticles_clear`) and the scripts' start makes them again.
+        for (l, rt) in &mut self.runtimes {
+            if let Some(o) = old.get(l) {
+                rt.crowds.restart_from(&o.crowds);
+            }
+        }
         self.show = show;
         (self.rand, self.serial, self.group) = (*rand, serial, group);
         self.sync(world);
