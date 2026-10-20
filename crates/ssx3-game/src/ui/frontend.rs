@@ -14,7 +14,8 @@
 //! `down`, `left`, `right`; `rleft`, `rright`, `rup`, `rdown`, `l1held`,
 //! `r1held` hold the right stick or a shoulder for that tick, the rider
 //! views' turn, height and zoom), for `--screenshot`; `p2next` and the like press them on pad 1
-//! (player 2's, which with `--players 2` is also the last device found);
+//! (port 1: a second gamepad, or with `--players 2` the only one,
+//! `crate::ride::device_port`);
 //! `typeKAI` types those characters (`kenter`, `kback` Enter and Backspace)
 //! as the PC keyboard would while the
 //! on-screen keyboard is up. With it up, the PC keyboard is the console's
@@ -196,9 +197,9 @@ fn load(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asset
     let names = read("DATA/BE/CHARDB.DBL").map(|d| ssx3_hud::overlay::first_names(&d)).unwrap_or_default();
     let mut fe = {
         let ctx = ui::Ctx { lui: &lui, strings: &strings, fonts: [&fonts[0], &fonts[1]] };
-        // The pads present (`fe_mainmenu_update` counts them): two with
-        // `--players 2`, which opens Multi Play (`crate::views`).
-        Frontend::new(&ctx, names, if args.players == 2 { 2 } else { 1 })
+        // The pads present (`fe_mainmenu_update` counts them; set each
+        // frame by `read_input` from the devices' ports).
+        Frontend::new(&ctx, names, 1)
     };
     // What the rider details' rooms read: the paths and the rewards file.
     fe.set_room_tables(ssx3_hud::rooms::Tables {
@@ -509,13 +510,14 @@ fn read_input(
             devices.push((held, pressed, cam));
         }
     }
-    // With two players the last device is pad 1, as in the race
-    // (`crate::ride`); the rest are pad 0.
-    let second = if args.players == 2 && devices.len() > 1 { devices.len() - 1 } else { usize::MAX };
+    // Each device into its port, as in the race (`crate::ride::device_port`),
+    // and the ports with a controller counted (`fe_mainmenu_update`).
+    let gamepads = devices.len() - 1;
+    fe.fe.set_pads_present(crate::ride::ports_present(gamepads, args.players == 2));
     fe.held = [[false; 4]; 2];
     fe.cam = [ui::Cam::default(); 2];
     for (d, (held, pressed, cam)) in devices.into_iter().enumerate() {
-        let p = usize::from(d == second);
+        let Some(p) = crate::ride::device_port(d, gamepads, args.players == 2) else { continue };
         let c = &mut fe.cam[p];
         (c.zoom, c.rotate, c.pan) = (c.zoom + cam.zoom, c.rotate + cam.rotate, c.pan + cam.pan);
         for (h, x) in fe.held[p].iter_mut().zip(held) {

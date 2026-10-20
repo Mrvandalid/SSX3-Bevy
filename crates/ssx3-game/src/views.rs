@@ -110,13 +110,18 @@ pub(crate) struct Second {
     pub(crate) pilot: Option<Brain>,
     pub(crate) pilot_rand: Rand,
     pub(crate) boost_was: bool,
+    /// View 1's screen transition (the GameModule's second, `0x22F2B8`):
+    /// player 2's reset's fade (`crate::ride::TRANSITION`), its clock; and
+    /// whether player 2's rider was resetting last tick.
+    pub(crate) transition: Option<f32>,
+    pub(crate) was_resetting: bool,
 }
 
 impl Second {
     /// As `cam_list_players_new` leaves the list with two players: one
     /// view, both far planes at 200 m.
     pub(crate) fn new(triggers: Option<camera::Triggers>) -> Second {
-        Second { views: 1, state: None, far: [camera::TWO_PLAYERS.far; 2], camera: None, cam_prev: (Vec3::ZERO, Vec3::ZERO), triggers, shakes: Vec::new(), pilot: None, pilot_rand: Rand::default(), boost_was: false }
+        Second { views: 1, state: None, far: [camera::TWO_PLAYERS.far; 2], camera: None, cam_prev: (Vec3::ZERO, Vec3::ZERO), triggers, shakes: Vec::new(), pilot: None, pilot_rand: Rand::default(), boost_was: false, transition: None, was_resetting: false }
     }
 
     /// `gameviews_split_update` (`0x22E540`) on the race's state `state`

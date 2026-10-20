@@ -324,9 +324,10 @@ pub struct RaceMusic {
     ticks: u64,
     frame_seen: u64,
     entered: bool,
-    /// Your rider's crash and reset last tick, and whether it finished.
-    crashed: bool,
-    resetting: bool,
+    /// The local riders' crashes and resets last tick (a bit a rider), and
+    /// whether yours finished.
+    crashed: u32,
+    resetting: u32,
     finished: bool,
     /// The music and mix queries' objects (`audio_race_enter`'s
     /// `wp_query_new`s: `wp_music_new` `0x2BC420` and `wp_mix_new`
@@ -742,8 +743,8 @@ fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::libr
         ticks: 0,
         frame_seen: 0,
         entered: false,
-        crashed: false,
-        resetting: false,
+        crashed: 0,
+        resetting: 0,
         finished: false,
         zone: (-1, -1),
         mix_zone: -1,
@@ -1016,13 +1017,21 @@ pub(crate) fn tick(
         rm.finished = true;
         music.rider_finish(ride.heats_to_go());
     }
-    let crashed = you.board.crash.is_some();
-    let resetting = you.board.reset.is_some();
-    if (crashed && !rm.crashed) || (resetting && !rm.resetting) {
+    // The music's rider, `sound_focus_rider(−1)`: with two players the one
+    // in the better place.
+    let focus = ride.sound_focus(rm.blocked);
+    let you = &ride.race.racers[focus];
+    // A crash begun by any local human (`crowd_crash_reaction` `0x295F18`
+    // restarts the ramp for the focus of the rider's own view, itself); a
+    // reset of the focused rider (`sound_reset_to_path` `0x299F48`).
+    let bits = |f: &dyn Fn(&ssx3_race::race::Racer) -> bool| ride.locals().filter(|&k| ride.race.racers.get(k).is_some_and(f)).fold(0u32, |m, k| m | 1 << (k & 31));
+    let crashed = bits(&|r| r.board.crash.is_some());
+    let resetting = bits(&|r| r.board.reset.is_some());
+    if crashed & !rm.crashed != 0 || resetting & !rm.resetting & 1 << (focus & 31) != 0 {
         music.intensity_restart();
     }
     (rm.crashed, rm.resetting) = (crashed, resetting);
-    // The music and mix zones under you (`music_zone_rider_tick`, the
+    // The music and mix zones under the focused rider (`music_zone_rider_tick`, the
     // rider's phase 10, `wp_query_at` with no blend: these records' rate 0
     // snaps every answer, so a restart of the queries changes nothing for
     // them): the WorldPainter gp+0x788's record of the query's type at your
@@ -1155,7 +1164,9 @@ fn flow_step(
     let rm = &mut *rm;
     let Some(music) = rm.music.as_mut() else { return };
     music.blocked = rm.blocked;
-    let Some(you) = ride.yours() else { return };
+    if ride.yours().is_none() {
+        return;
+    }
     let timers = &mut *timers;
     let deck = rm.deck.clone();
     let mut deck = deck.lock().expect("deck");
@@ -1223,9 +1234,12 @@ fn flow_step(
     rm.nis_playing = nis;
     // The audio frame, if one follows this tick; in it, after the music's
     // part, `audio_resume`'s `music_resume` (`0x2B37C0`).
+    // `music_air_tick` and `music_intensity_tick` ask the focused rider
+    // (`sound_focus_rider(−1)`: with two players the one in the better
+    // place), the latter its class each frame (`sound_rider_level_class`:
+    // its character's stats in the career).
+    let you = &ride.race.racers[ride.sound_focus(rm.blocked)];
     let focus = focus(you);
-    // `music_intensity_tick` asks the focused rider's class each frame
-    // (`sound_rider_level_class`: its character's stats in the career).
     music.level_class = ssx3_audio::music::level_class(career.stats(you.board.character).average_level());
     if frame.take(&mut rm.frame_seen).is_some() {
         music.frame(&focus, &mut mixer.0, &mut draw, &mut io);

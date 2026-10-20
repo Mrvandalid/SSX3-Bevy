@@ -149,6 +149,17 @@ impl Ride {
         }
     }
 
+    /// `sound_focus_rider(−1)` (`0x285AC0`): the local human in the best
+    /// place (`Rider+0xEC`, the first of a tie), the first rider while a
+    /// replay plays (`replay`, `sound_game_blocked`).
+    pub(crate) fn sound_focus(&self, replay: bool) -> usize {
+        let locals = self.locals();
+        if replay {
+            return locals.start;
+        }
+        locals.clone().filter(|&k| k < self.race.racers.len()).min_by_key(|&k| self.race.racers[k].place).unwrap_or(locals.start)
+    }
+
     /// What the sound code reads of the event (`ssx3_audio::music::Setup`):
     /// the set-up's mode (`[0x535611]`), in a trick event its kind
     /// (`[0x535610]`), id (the record's first word, the event's index) and
@@ -844,10 +855,12 @@ pub(crate) struct BoardVisual(pub(crate) usize);
 #[derive(Component)]
 pub(crate) struct Hud;
 
-/// The screen's fade while your rider resets (state 9, `0x12F230`: a
-/// viewport fade with two full-screen effects in (1, 1, 1), `0x2EB838`).
+/// The screen's fade while a player's rider resets (state 9, `0x12F230`: a
+/// viewport fade with two full-screen effects in (1, 1, 1), `0x2EB838`), by
+/// the view its transition is drawn in (`transition_draw` `0x2E4510` draws
+/// only in its own view, its 640 × 480 quad over that view's viewport).
 #[derive(Component)]
-struct Fade;
+struct Fade(usize);
 
 /// Game direction to Bevy direction: `(x, y, z)` to `(x, z, -y)`.
 pub(crate) fn dir_to_bevy(v: Vec3) -> Vec3 {
@@ -973,8 +986,16 @@ pub fn setup(
     commands.spawn((
         Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
         BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.0)),
-        Fade,
+        Fade(0),
     ));
+    if players == 2 {
+        commands.spawn((
+            Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), width: Val::Percent(50.0), height: Val::Percent(100.0), ..default() },
+            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.0)),
+            Visibility::Hidden,
+            Fade(1),
+        ));
+    }
     crate::nis::spawn_bars(commands);
     // The camera triggers hang under the world's one octree's roots
     // (`crate::world`'s, as the load's blocks grow them).
@@ -1108,7 +1129,7 @@ pub(crate) fn switch_event(ride: &mut Ride, location: u8, spot: Option<u32>) -> 
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.last = RaceEvents::default();
-    ride.transition = None;
+    clear_transitions(ride);
     ride.was_resetting = false;
     ride.pilot = None;
     let target = camera_target(ride, 0);
@@ -1398,7 +1419,7 @@ pub(crate) fn put_away_event(ride: &mut Ride, commands: &mut Commands) -> bool {
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.last = RaceEvents::default();
-    ride.transition = None;
+    clear_transitions(ride);
     ride.was_resetting = false;
     ride.pilot = None;
     commands.queue(|w: &mut bevy::ecs::world::World| {
@@ -1455,7 +1476,7 @@ pub(crate) fn enter_in_place(ride: &mut Ride, args: &Args, setup: &crate::mode::
     ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
     ride.prev_inputs = ride.race.racers.iter().map(|r| r.anim.inputs).collect();
     ride.last = RaceEvents::default();
-    ride.transition = None;
+    clear_transitions(ride);
     ride.was_resetting = false;
     ride.pilot = None;
     ride.begun = false;
@@ -1552,9 +1573,34 @@ impl Controls {
     }
 }
 
-/// Each player's controls. Player 1 has the keyboard and the gamepads; with
-/// two players (Multiplayer) the last of them (the keyboard first, then the
-/// gamepads in a fixed order) is player 2's alone.
+/// The PS2's two controller ports as the PC's devices fill them (the pad
+/// cache reads two, `game_tick_due` `0x227EE0` mapping port 0's buttons into
+/// the manager's `+0xA8` and port 1's into `+0xAC`): the keyboard is port
+/// 0's, and so is the first gamepad (in the order found); a second gamepad
+/// is port 1, and any after it has no port. With `--players 2` and a single
+/// gamepad that gamepad is port 1, the keyboard port 0 alone. `device` 0 is
+/// the keyboard, 1… the gamepads.
+pub(crate) fn device_port(device: usize, gamepads: usize, players2: bool) -> Option<usize> {
+    match device {
+        0 => Some(0),
+        1 => Some(usize::from(gamepads == 1 && players2)),
+        2 => Some(1),
+        _ => None,
+    }
+}
+
+/// The ports with a controller (`fe_mainmenu_update` counts them: Multi
+/// Play wants two), as [`device_port`] fills them; `--players 2` plugs
+/// port 1 in whatever the devices (with no gamepad of its own, the key
+/// scripts' `p2…` presses and `--auto` drive it).
+pub(crate) fn ports_present(gamepads: usize, players2: bool) -> u8 {
+    if gamepads >= 2 || players2 { 2 } else { 1 }
+}
+
+/// Each player's controls: each port's devices ([`device_port`]), and each
+/// player the port of its slot (`riders_create_players` `0x1298E0`: player
+/// p's input is the manager's `+0xB0` + 4 × the slot's `+0x0C`, the pad its
+/// character select was chosen with), ports 0 and 1 without the front end.
 #[allow(clippy::too_many_arguments)]
 fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
@@ -1575,7 +1621,7 @@ fn read_input(
         return;
     }
     let key = |k: KeyCode| f32::from(u8::from(keys.pressed(k)));
-    let mut you = Controls {
+    let you = Controls {
         i: Input {
             steer: key(KeyCode::KeyD) - key(KeyCode::KeyA),
             brake: key(KeyCode::KeyS),
@@ -1600,7 +1646,7 @@ fn read_input(
         ollie: keys.pressed(KeyCode::KeyO),
         grabs: [(KeyCode::KeyQ, L1), (KeyCode::Digit1, L2), (KeyCode::KeyE, R1), (KeyCode::Digit3, R2)].iter().filter(|(k, _)| keys.pressed(*k)).fold(0, |m, (_, b)| m | b),
     };
-    let mut other = Controls::default();
+    let other = Controls::default();
     // The gamepads in a fixed order, those that came to rest.
     let mut trusted_pads = Vec::new();
     let mut pads: Vec<_> = pads.iter().collect();
@@ -1631,14 +1677,13 @@ fn read_input(
         }
         trusted_pads.push(pad);
     }
-    // With two players the last pad (the keyboard first, then the
-    // gamepads) is player 2's.
+    // Each gamepad into its port's controls, the keyboard's being port 0's.
     let two = ride.as_ref().is_some_and(|r| r.second.is_some());
-    let devices = 1 + trusted_pads.len();
-    let second = if two && devices > 1 { devices - 1 } else { usize::MAX };
-    let first_pad = 1;
+    let gamepads = trusted_pads.len();
+    let mut ports = [you, other];
     for (k, pad) in trusted_pads.into_iter().enumerate() {
-        let c = if first_pad + k == second { &mut other } else { &mut you };
+        let Some(port) = device_port(1 + k, gamepads, args.players == 2) else { continue };
+        let c = &mut ports[port];
         let shoulders = [(GamepadButton::LeftTrigger, L1), (GamepadButton::LeftTrigger2, L2), (GamepadButton::RightTrigger, R1), (GamepadButton::RightTrigger2, R2)];
         c.grabs |= shoulders.iter().filter(|(b, _)| pad.pressed(*b)).fold(0, |m, (_, b)| m | b);
         let button = |b: GamepadButton| f32::from(u8::from(pad.pressed(b)));
@@ -1653,12 +1698,15 @@ fn read_input(
         c.ollie |= pad.pressed(GamepadButton::RightThumb);
     }
 
-    // Each player's pad as the front end gave it (the slot's `+0x0C`: the
-    // pad its character select was chosen with): pad 0 here is the
-    // keyboard and the devices before the last, pad 1 the last.
-    if two && setup.as_ref().and_then(|s| s.frontend.as_ref()).is_some_and(|f| f.pads[0] == 1 && f.pads[1] == 0) {
-        std::mem::swap(&mut you, &mut other);
-    }
+    // Each player's port as the front end gave it (the slot's `+0x0C`).
+    let slots = setup.as_ref().and_then(|s| s.frontend.as_ref()).map_or([0, 1], |f| f.pads.map(|p| usize::from(p & 1)));
+    let [port0, port1] = ports;
+    let (you, other) = match (slots[0], two && slots[1] != slots[0]) {
+        (0, true) => (port0, port1),
+        (1, true) => (port1, port0),
+        (0, false) => (port0, Controls::default()),
+        _ => (port1, Controls::default()),
+    };
     (input.0, input.1) = you.finish();
     input.2 = other.finish();
 }
@@ -1971,6 +2019,20 @@ pub(crate) fn step(
     }
     ride.was_resetting = resetting;
     ride.cine.nis.view_other = ride.transition.is_some();
+    // Player 2's reset starts view 1's transition (`state_reset_enter`
+    // `0x12F230` takes the transition of the rider's view, `Rider+0x870`).
+    let resetting2 = ride.race.racers.get(1).is_some_and(|r| r.board.reset.is_some());
+    if let Some(s) = ride.second.as_deref_mut() {
+        if resetting2 && !s.was_resetting {
+            s.transition = Some(0.0);
+        } else if let Some(t) = s.transition.as_mut() {
+            *t += 1.0 / 60.0;
+            if *t >= TRANSITION.0 + TRANSITION.1 + TRANSITION.2 {
+                s.transition = None;
+            }
+        }
+        s.was_resetting = resetting2;
+    }
     // The `checkpoint` mod's return, at the reset's placing and its end
     // (nothing with it off).
     crate::mods::checkpoint::after_step(checkpoints.as_deref_mut(), ride, &ev);
@@ -2117,7 +2179,7 @@ pub(crate) fn restart(ride: &mut Ride, scripts: Option<&mut crate::world::WorldS
     ride.shakes.clear();
     ride.camera = None;
     ride.triggers.clone_from(&ride.triggers_start);
-    ride.transition = None;
+    clear_transitions(ride);
     ride.was_resetting = false;
     ride.pilot = None;
     ride.begun = false;
@@ -2200,9 +2262,7 @@ pub(crate) fn step_camera(ride: &mut Ride, placed: bool, restart: bool, chosen: 
     let target = camera_target(ride, ride.you);
     let r = &mut *ride;
     let painter = r.painters.get(&r.race.painter.location);
-    // `transition_draw` (`0x2E4510`) restarts the queries while its quad
-    // is at least 0.93 opaque.
-    let restart = restart || transition_alpha(r.transition) >= 0.93;
+    let restart = restart || transitions_restart(r);
     let far = r.second.as_ref().map(|s| s.far[0]);
     let view = ViewCamera { camera: &mut r.camera, prev: &mut r.cam_prev, triggers: &mut r.triggers, shakes: &mut r.shakes };
     view.step(&target, &r.race.racers[r.you].board, far, placed, restart, chosen, &r.world, painter, clock);
@@ -2218,6 +2278,7 @@ pub(crate) fn step_second_camera(ride: &mut Ride, placed: bool, restart: bool, c
     let target = camera_target(ride, 1);
     let r = &mut *ride;
     let painter = r.painters.get(&r.race.painter.location);
+    let restart = restart || transitions_restart(r);
     let Some(s) = r.second.as_deref_mut() else { return };
     let far = Some(s.far[1]);
     let view = ViewCamera { camera: &mut s.camera, prev: &mut s.cam_prev, triggers: &mut s.triggers, shakes: &mut s.shakes };
@@ -2521,6 +2582,22 @@ fn clock(t: f32) -> String {
 /// `transition_start`): in over 0.5 s, held 0, out over 0.5 s (s).
 pub(crate) const TRANSITION: (f32, f32, f32) = (0.5, 0.0, 0.5);
 
+/// Both views' transitions dropped (a new heat, a restart).
+fn clear_transitions(ride: &mut Ride) {
+    ride.transition = None;
+    if let Some(s) = ride.second.as_deref_mut() {
+        (s.transition, s.was_resetting) = (None, false);
+    }
+}
+
+/// `transition_draw` (`0x2E4510`) restarts the WorldPainter's queries
+/// (`wp_queries_restart`, every camera's) while its quad is at least 0.93
+/// opaque; a view's transition is drawn only in its own view's draw, so
+/// view 1's only while two views are drawn.
+fn transitions_restart(ride: &Ride) -> bool {
+    transition_alpha(ride.transition) >= 0.93 || ride.second.as_deref().is_some_and(|s| s.views == 2 && transition_alpha(s.transition) >= 0.93)
+}
+
 /// The screen transition's white quad (`transition_draw`, `0x2E4510`): its
 /// alpha t / in coming in, 1 through the hold, then 1 âˆ’ (t âˆ’ in âˆ’ hold) /
 /// out going out.
@@ -2541,7 +2618,7 @@ fn transition_alpha(transition: Option<f32>) -> f32 {
 fn fade(
     mut commands: Commands,
     ride: Option<Res<Ride>>,
-    mut fades: Query<(Entity, &mut BackgroundColor, &mut Node, Option<&Children>), With<Fade>>,
+    mut fades: Query<(Entity, &Fade, &mut BackgroundColor, &mut Node, &mut Visibility, Option<&Children>), Without<crate::fx::wipe::IrisNode>>,
     mut irises: Query<(&MaterialNode<crate::fx::wipe::IrisMaterial>, &mut Visibility), With<crate::fx::wipe::IrisNode>>,
     mut iris_materials: ResMut<Assets<crate::fx::wipe::IrisMaterial>>,
 ) {
@@ -2567,17 +2644,32 @@ fn fade(
         _ => None,
     };
     crate::fx::wipe::show(iris, &mut irises, &mut iris_materials);
-    for (e, mut c, mut node, children) in &mut fades {
-        // The iris's node, inside the fade's (made the first time).
-        if children.is_none_or(|c| c.is_empty()) {
+    // Two views drawn: each transition over its own half.
+    let split = ride.second.as_deref().is_some_and(|s| s.views == 2);
+    for (e, fade, mut c, mut node, mut shown, children) in &mut fades {
+        let (width, colour, offset) = match fade.0 {
+            0 => (if split { 50.0 } else { 100.0 }, Color::srgba(v, v, v, a), offset),
+            // View 1's: player 2's reset, a plain white wipe.
+            _ => {
+                let want = if split { Visibility::Inherited } else { Visibility::Hidden };
+                if *shown != want {
+                    *shown = want;
+                }
+                (50.0, Color::srgba(1.0, 1.0, 1.0, transition_alpha(ride.second.as_deref().and_then(|s| s.transition))), (0.0, 0.0))
+            }
+        };
+        // The iris's node, inside the first view's fade (made the first time).
+        if fade.0 == 0 && children.is_none_or(|c| c.is_empty()) {
             let child = crate::fx::wipe::spawn(&mut commands, &mut iris_materials);
             commands.entity(e).add_child(child);
         }
-        c.0 = Color::srgba(v, v, v, a);
-        let (left, top) = (Val::Percent(offset.0 * 100.0), Val::Percent(offset.1 * 100.0));
-        if node.left != left || node.top != top {
+        c.0 = colour;
+        let base = if fade.0 == 0 { 0.0 } else { 50.0 };
+        let (left, top, width) = (Val::Percent(base + offset.0 * width), Val::Percent(offset.1 * 100.0), Val::Percent(width));
+        if node.left != left || node.top != top || node.width != width {
             node.left = left;
             node.top = top;
+            node.width = width;
         }
     }
 }
@@ -2644,6 +2736,19 @@ fn hud(ride: Option<Res<Ride>>, settings: Res<crate::settings::Settings>, mut te
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The keyboard and one gamepad are one controller (port 0) unless
+    /// `--players 2` splits them; a second gamepad is port 1, a third none.
+    #[test]
+    fn the_devices_fill_two_ports() {
+        let ports = |n: usize, two: bool| (0..=n).map(|d| device_port(d, n, two)).collect::<Vec<_>>();
+        assert_eq!(ports(0, false), [Some(0)]);
+        assert_eq!(ports(1, false), [Some(0), Some(0)]);
+        assert_eq!(ports(1, true), [Some(0), Some(1)]);
+        assert_eq!(ports(2, false), [Some(0), Some(0), Some(1)]);
+        assert_eq!(ports(3, true), [Some(0), Some(0), Some(1), None]);
+        assert_eq!((ports_present(1, false), ports_present(2, false), ports_present(0, true)), (1, 2, 2));
+    }
 
     /// A seat with an override draws that character over its base, and
     /// rides as the base with the override's size.

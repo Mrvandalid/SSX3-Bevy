@@ -77,8 +77,8 @@
 //! rival (`docs/code/challenges.md`). `--players 2` races
 //! Multiplayer's race: two players and four AI riders, the screen split down
 //! the middle from the countdown to the finish (`views.rs`); player 2 rides
-//! `--rider2` on the second pad (the keyboard and the first pad are player
-//! 1's), and `--auto` drives both. `--online <room>` (`--online-host
+//! `--rider2` on port 1 (a second gamepad, or the only one; the keyboard is
+//! port 0's, `ride::device_port`), and `--auto` drives both. `--online <room>` (`--online-host
 //! <room>` to host it) switches on the `online` mod and joins a lobby
 //! through the signalling server `--online-server` names (by default
 //! one on this machine): the others' riders drawn as ghosts, the host's

@@ -911,6 +911,12 @@ impl Frontend {
         self.core.pad_inputs = Some(pads);
     }
 
+    /// The pads present (the input's `+0x16C` for pads 0 and 1), which the
+    /// main menu counts again each update (`0x194E08`).
+    pub fn set_pads_present(&mut self, pads: u8) {
+        self.core.pads = pads;
+    }
+
     /// The USB keyboard object's `+0x88` bit 1, which the keyboard's caps
     /// lock starts from (`usbkb_poll` `0x266610` sets bits 1–3 all from
     /// keyboard 0's lights' bit 0, Num Lock; 0 with none connected).
