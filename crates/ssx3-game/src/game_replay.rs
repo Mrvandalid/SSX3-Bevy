@@ -338,6 +338,7 @@ pub(crate) fn tick(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crate
     hud.flow.overlays.sounds.extend(sounds);
     if let Some(m) = music.as_deref_mut() {
         m.calls.extend(calls.iter().map(|&on| if on { crate::audio::race_music::MusicCall::ReplayStart } else { crate::audio::race_music::MusicCall::ReplayStop }));
+        m.blocked = replay.replay.playing();
     }
 }
 
@@ -357,6 +358,7 @@ pub(crate) fn race_end(replay: Option<&mut GameReplay>, ride: &mut crate::ride::
     hud.flow.overlays.sounds.extend(sounds);
     if let Some(m) = music {
         m.calls.extend(calls.iter().map(|&on| if on { crate::audio::race_music::MusicCall::ReplayStart } else { crate::audio::race_music::MusicCall::ReplayStop }));
+        m.blocked = replay.replay.playing();
     }
 }
 
@@ -416,6 +418,7 @@ pub(crate) fn after(replay: Option<ResMut<GameReplay>>, ride: Option<ResMut<crat
     hud.flow.overlays.sounds.extend(sounds);
     if let Some(m) = music.as_deref_mut() {
         m.calls.extend(calls.iter().map(|&on| if on { crate::audio::race_music::MusicCall::ReplayStart } else { crate::audio::race_music::MusicCall::ReplayStop }));
+        m.blocked = replay.replay.playing();
     }
 }
 

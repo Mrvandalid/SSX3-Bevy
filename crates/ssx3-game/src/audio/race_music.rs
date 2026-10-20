@@ -344,6 +344,9 @@ pub struct RaceMusic {
     /// What the game's flow asked of the music this tick ([`flow_tick`]; the
     /// transport's calls), in order.
     pub calls: Vec<MusicCall>,
+    /// A replay plays back (`sound_game_blocked`), as the replay's tick
+    /// last left it: [`ssx3_audio::music::Music::blocked`].
+    pub blocked: bool,
     /// `music_session_start`'s music done in a challenge: its DJ part
     /// waits for the speech's next tick (`crate::audio::speech`).
     pub session_dj: bool,
@@ -712,6 +715,7 @@ fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::libr
         wind: None,
         song_starts: Vec::new(),
         calls: Vec::new(),
+        blocked: false,
         session_dj: false,
         session_tick: None,
         mission_line: false,
@@ -902,6 +906,7 @@ pub(crate) fn tick(
     };
     let rm = &mut *rm;
     let Some(music) = rm.music.as_mut() else { return };
+    music.blocked = rm.blocked;
     let Some(you) = ride.yours() else { return };
     // Whether channel 0's segment is the DJ's (`speech_is_riders(10)`), as
     // the speech last played it.
@@ -1112,6 +1117,7 @@ fn flow_step(
     let (Some(ride), Some(mut rm)) = (ride, rm.filter(|rm| rm.music.is_some())) else { return };
     let rm = &mut *rm;
     let Some(music) = rm.music.as_mut() else { return };
+    music.blocked = rm.blocked;
     let Some(you) = ride.yours() else { return };
     let timers = &mut *timers;
     let deck = rm.deck.clone();

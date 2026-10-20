@@ -377,6 +377,11 @@ pub struct Music {
     /// race music allowed while a replay plays; `+0x6298`: a replay began
     /// over a song taking cues, which its end cues.
     pub replay_music: bool,
+    /// `sound_game_blocked` (`0x288808`): a replay plays back (the
+    /// GameModule's replay in states 1–9), set by the caller each tick.
+    /// The race music doesn't start then (unless [`Music::replay_music`])
+    /// and the air's dip is off.
+    pub blocked: bool,
     pub replay_cue: bool,
     last_cue: i32,
     /// `+0x627C` (set by the world's load): Go cues 0, else 0x25.
@@ -502,6 +507,7 @@ impl Music {
             song: None,
             cues_on: false,
             replay_music: false,
+            blocked: false,
             replay_cue: false,
             last_cue: -1,
             go_cue_zero: true,
@@ -620,6 +626,10 @@ impl Music {
     /// `music_start_race` with its peak argument: −1 (every caller but
     /// `music_peak_check` and `music_zone_ambience`) the event's.
     fn start_race_peak(&mut self, cue: i32, keep: bool, flag: bool, peak: i32, draw: &mut dyn FnMut() -> u32, out: &mut dyn Output) {
+        // Nothing while a replay plays, unless its music was started.
+        if self.blocked && !self.replay_music {
+            return;
+        }
         // Radio mode 2: the peak's ambience (`Peak1Amb`–`Peak3Amb`, mix 8,
         // tag 0x65–0x67, no volume by the tick, intensity 127).
         if self.setup.radio_mode == 2 {
@@ -1400,7 +1410,8 @@ impl Music {
             && self.setup.game_mode != 2
             && !matches!(self.setup.event_kind, 11..=13)
             && self.section == 0;
-        if t <= 2.0 {
+        // A replay playing back counts as on the snow.
+        if self.blocked || t <= 2.0 {
             if self.air_last {
                 self.wind_on = false;
                 self.log.push("wind stop".into());
@@ -2148,6 +2159,20 @@ mod tests {
         assert_eq!(m.last_cue, 0);
         m.zone_ambience(26, &mut || 0, &mut out);
         assert_eq!(m.last_cue, 26);
+    }
+
+    /// `sound_game_blocked`: while a replay plays the race music doesn't
+    /// start, unless the replay's own music was started.
+    #[test]
+    fn a_replay_blocks_the_race_music() {
+        let mut m = music();
+        let mut out = Out::default();
+        m.blocked = true;
+        m.start_race(0, false, false, &mut || 0, &mut out);
+        assert!(m.song.is_none());
+        m.replay_music = true;
+        m.start_race(0, false, false, &mut || 0, &mut out);
+        assert!(m.song.is_some());
     }
 
     /// `music_peak_check` passes only the peak: the start reads the race's
