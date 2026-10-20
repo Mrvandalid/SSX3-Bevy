@@ -213,6 +213,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         // The anims' picks again in the state step, as the race makes them.
         if anims.is_some() {
             ssx3_rider::anim::choose_in_state_step(&mut anim, &board, &mut tricks, r.time);
+            ssx3_rider::anim::adopt_revival(&mut anim, &mut board, &mut tricks);
         }
         let mut ev = board.step_physics(&input, world, tuning, DT);
         ev.take_catch(&caught);
@@ -273,6 +274,7 @@ pub fn ride(world: &mut CollisionWorld, mut scripts: Option<&mut Scripts>, anims
         }
         if anims.is_some() {
             ssx3_rider::anim::choose(&mut anim, &board, &mut tricks, r.time);
+            ssx3_rider::anim::adopt_revival(&mut anim, &mut board, &mut tricks);
             ssx3_rider::anim::note_landing(&anim, &mut board);
         }
         if ev.placing {

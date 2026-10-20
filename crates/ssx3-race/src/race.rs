@@ -1730,6 +1730,7 @@ impl Race {
             // The gate's push off ended last tick: the riding state picks now.
             r.board.anim.gate_out = false;
             ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+            ssx3_rider::anim::adopt_revival(&mut r.anim, &mut r.board, &mut r.tricks);
             // The tick's checks: the leg IK's weight by layer 2's anim.
             let category = body_layer_category(&r.board, &r.tricks);
             let ik = if (0x14..=0x1A).contains(&category) { 0.0 } else { 1.0 };
@@ -1845,6 +1846,7 @@ impl Race {
                 r.anim.clips.start(ride, blend);
             } else if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || turned || took_off || r.board.anim.gate_out {
                 ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+                ssx3_rider::anim::adopt_revival(&mut r.anim, &mut r.board, &mut r.tricks);
             }
             crash_move(r, self.anims.as_deref());
             // Out of the riding state in the physics (a crash, a rail, the
@@ -2184,6 +2186,7 @@ impl Race {
         for (k, r) in self.racers.iter_mut().enumerate() {
             if !ev.steps.iter().any(|&(i, e)| i == k && e.reset_over) {
                 ssx3_rider::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+                ssx3_rider::anim::adopt_revival(&mut r.anim, &mut r.board, &mut r.tricks);
             }
             if self.anims.is_some() {
                 ssx3_rider::anim::note_landing(&r.anim, &mut r.board);
@@ -2222,6 +2225,7 @@ impl Race {
     fn choose_all(&mut self) {
         for r in &mut self.racers {
             ssx3_rider::anim::choose(&mut r.anim, &r.board, &mut r.tricks, self.clock);
+            ssx3_rider::anim::adopt_revival(&mut r.anim, &mut r.board, &mut r.tricks);
             if self.anims.is_some() {
                 ssx3_rider::anim::note_landing(&r.anim, &mut r.board);
             }

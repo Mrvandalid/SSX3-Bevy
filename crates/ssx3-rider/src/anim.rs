@@ -320,11 +320,17 @@ pub struct Clips {
     /// in the next pick ([`pick`]).
     #[serde(default)]
     pub played_out: bool,
+    /// A driven motion of one clip by the step (`plain_driven`) revived by
+    /// its start (`anim_start_clip`: the oldest one of its anim fading out
+    /// comes back with its times): its key and the time it came back at,
+    /// for its owner to take up ([`adopt_revival`]).
+    #[serde(default)]
+    pub revived: Option<(u32, f32)>,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0, turned: false, played_out: false }
+        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0, turned: false, played_out: false, revived: None }
     }
 }
 
@@ -915,9 +921,15 @@ impl Clips {
         let k = self.revival_index(next)?;
         let old = self.fading.remove(k);
         let air = next.driven.is_some_and(crate::air::AirPlay::known_key);
-        // Other driven owners still supply their own time; see the
-        // air-revival audit's remaining owner/phase limitations.
-        Some((if next.driven.is_some() && !air { next } else { Playing { rate: next.rate, ..old.playing } }, old.weight))
+        // A driven motion of one clip by the step comes back with its time
+        // too, which its owner takes up ([`adopt_revival`]); the grabs'
+        // (whose markers their owner counts) and the other owners' kinds,
+        // which read the rider, still supply their own.
+        let plain = next.driven.filter(|&key| key >> 16 != 0x1 && plain_driven(key).is_some());
+        if let Some(key) = plain {
+            self.revived = Some((key, old.playing.time));
+        }
+        Some((if next.driven.is_some() && !air && plain.is_none() { next } else { Playing { rate: next.rate, ..old.playing } }, old.weight))
     }
 
     fn revival_index(&self, next: Playing) -> Option<usize> {
@@ -1856,6 +1868,42 @@ impl Anim {
     }
 }
 
+/// A driven motion revived by its start ([`Clips::revived`]): its owner
+/// takes up the time it came back at, as the game's instance goes on from
+/// it (the wobble, the rail catch, a rail spin, a crash's anim, the turn
+/// round). The race calls it after each pick.
+pub fn adopt_revival(anim: &mut Anim, b: &mut Board, tricks: &mut Tricks) {
+    let Some((key, t)) = anim.clips.revived.take() else { return };
+    match key >> 16 {
+        0x3 => {
+            if let Some(cr) = b.crash.as_mut().filter(|cr| u32::from(cr.anim) == key & 0xFFFF) {
+                cr.time = t;
+            }
+        }
+        0x4 => {
+            if let Some((time, _)) = b.anim.catch_anim.as_mut() {
+                *time = t;
+            }
+        }
+        0x5 => {
+            if let Some((_, time)) = tricks.rail.as_mut().and_then(|r| r.anim.as_mut()) {
+                *time = t;
+            }
+        }
+        0x8 => {
+            if let Some((_, time)) = b.anim.wobble.as_mut() {
+                *time = t;
+            }
+        }
+        0xB if key == 0xB_0015 => {
+            if let Some(time) = b.anim.turning.as_mut() {
+                *time = t;
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn choose(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32) {
     pick(anim, b, tricks, clock, true);
 }
@@ -2017,7 +2065,11 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                 // A wobble after a knock (state 3; `rivals::wobble_clip`).
                 _ if b.anim.wobble.is_some() && b.crash.is_none() => {
                     let (anim, t) = b.anim.wobble.unwrap_or_default();
-                    let clip = crate::rivals::wobble_clip(anim).0;
+                    let (clip, frames) = crate::rivals::wobble_clip(anim);
+                    // Held at its end as the anim update holds a clip that
+                    // doesn't loop (`anim_track_advance`), till the state
+                    // step after ends the wobble.
+                    let t = t.min(crate::fpu::mul(f32::from(frames - 1), FRAME_TIME));
                     c.drive(0x8_0000 | clip as u32, clip, t, None, 0.1);
                 }
                 // Let go by the rail, until the grind state's next step takes
@@ -2278,11 +2330,24 @@ mod tests {
         c.mirror = true;
         c.drive_air(&mut crate::air::AirPlay::new(0x121, 1.0), 0.0);
         assert_eq!(c.current.time, 0.0);
-        // Non-air driven owners retain their prior behaviour in this patch.
+        // A plain driven owner's instance revived comes back with its time,
+        // which its owner takes up (`adopt_revival`); a grab's still
+        // supplies its own.
         c.drive(0x4_0000 | 157, 157, 1.0, None, 0.23);
         c.drive(0x8_0000 | 97, 97, 0.0, None, 0.23);
         c.drive(0x4_0000 | 157, 157, 0.5, None, 0.23);
-        assert_eq!(c.current.time, 0.5);
+        assert_eq!((c.current.time, c.revived), (1.0, Some((0x4_0000 | 157, 1.0))));
+        let w = crate::collide::Builder::default().build(2000.0);
+        let mut b = crate::board::Board::spawn(&w, glam::Vec3::ZERO, glam::Vec3::X);
+        b.anim.catch_anim = Some((0.5, 1.0));
+        let mut a = Anim { clips: c, ..Anim::default() };
+        adopt_revival(&mut a, &mut b, &mut crate::trick::Tricks::default());
+        assert_eq!((b.anim.catch_anim, a.clips.revived), (Some((1.0, 1.0)), None));
+        a.clips.drive(0x1_0000 | 80, 80, 0.7, None, 0.23);
+        a.clips.drive(0x4_0000 | 157, 157, 0.0, None, 0.23);
+        a.clips.revived = None;
+        a.clips.drive(0x1_0000 | 80, 80, 0.1, None, 0.23);
+        assert_eq!((a.clips.current.time, a.clips.revived), (0.1, None));
     }
 
     #[test]

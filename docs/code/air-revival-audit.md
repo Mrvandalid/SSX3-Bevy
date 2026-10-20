@@ -94,3 +94,5 @@ All 215 library tests pass with the main extraction enabled; ride
 all-target clippy and `git diff --check` pass.
 
 Since 2026-10-12 the fading crash anims (by their anim id, kinds 0 and 2) and the riding turn round and stop (anims 0x15 and 4, kind 0; records at `0x446590`) advance by the step at their instance's rate (`anim::plain_driven`); the other non-air owners' kinds read the rider and stay frozen when fading.
+
+Since 2026-10-20 the plain driven owners take a revival as the air's do: the instance comes back with the old one's time (`Clips::revived`) and its owner takes it up after the pick (`anim::adopt_revival`: the crash's anim time, the rail catch's, a rail spin's, the wobble's, the turn round's). det-h 7144: the wobble revived at its end (0.5 s, held there as the anim update holds a clip that doesn't loop; the port had run its clock past it and started a fresh wobble at 0). The grabs' starts and tweaks still take their owner's time, whose markers it counts. The press's fading clips follow the rider's records (`Board::smooth_press_stall`), so their kinds 13–15 go on reading them as the game's.
