@@ -811,9 +811,8 @@ pub fn tick(
     mut speech: Option<ResMut<crate::audio::speech::RaceSpeech>>,
 ) {
     // A replay playing back runs the race again: its finishes submit no
-    // results (`rider_result_submit` `0x238230`, the handlers), and what the
-    // scripts report (the collectables, the start volumes, the streaming
-    // zones) is dropped (`docs/code/replays.md`).
+    // results (`rider_result_submit` `0x238230`, the handlers), and a
+    // collectable found pays nothing (`trick_reward`; `docs/code/replays.md`).
     let replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
     let (Some(mut ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
@@ -1951,12 +1950,12 @@ pub fn race_posts(
         (info.mode, info.heat, info.next_heat) = (0, h.event.heat, h.event.next);
     }
     // The start volumes the riders' tick touched (native 67): a human
-    // rider's goes to `section_enter_event`, before the state step.
-    if replaying && let Some(s) = scripts.as_deref_mut() {
-        s.scripts.ride_states.clear();
-        s.scripts.collects.clear();
-        s.scripts.zones.clear();
-    }
+    // rider's goes to `section_enter_event`, before the state step. A
+    // replay playing back runs them as the race did: none of natives 39,
+    // 67 and 68 checks for one (`group_collect` `0x30B6C8`,
+    // `section_enter_event`'s own tests, `native_stream_zone` `0x301F38`
+    // only for a human rider); only `trick_reward`'s pay and messages wait
+    // (the race's replay in states 1–9).
     // The section manager's event loaded (`+0x1BC`), which
     // `section_enter_event` reads (22 from the reset without a stream).
     let loaded = stream.as_ref().map_or(ssx3_fx::stream::NO_EVENT, |s| s.streaming.sections.event);
@@ -1989,6 +1988,8 @@ pub fn race_posts(
                 2 => 2000,
                 _ => 500,
             };
+            // `trick_reward` (`0x119EF8`): nothing while a replay plays.
+            let amount = if replaying { 0 } else { amount };
             if let Some(r) = ride.race.racers.get_mut(k) {
                 r.tricks.reward(3, amount);
             }
