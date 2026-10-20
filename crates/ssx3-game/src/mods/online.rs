@@ -2331,7 +2331,7 @@ fn ghosts(
                 continue;
             }
             let worn = hello.worn.as_deref();
-            let made = crate::rider::spawn_model(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, &rider, worn, s.pos, Vec3::NEG_Z, false);
+            let made = crate::rider::spawn_model(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, extracted, &rider, worn, s.pos, Vec3::NEG_Z, false, false);
             let root = match made {
                 Ok((root, _)) => root,
                 Err(e) => {

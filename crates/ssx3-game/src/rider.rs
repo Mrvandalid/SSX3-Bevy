@@ -421,12 +421,17 @@ pub fn spawn_worn(
     feet: Vec3,
     facing: Vec3,
 ) -> Result<(Entity, f32), String> {
-    spawn_model(commands, meshes, materials, images, bindposes, extracted, rider, worn, feet, facing, true)
+    spawn_model(commands, meshes, materials, images, bindposes, extracted, rider, worn, feet, facing, true, false)
 }
 
 /// [`spawn_worn`]; `race` also hands the race its anim bank
 /// ([`Animation`]), which the front end's views (`crate::ui::rider_view`,
-/// their own bank) don't.
+/// their own bank) don't. `front_end` dresses a front-end view's model as
+/// `rider_view_dress_slots` (`0x19F7B8`) does: every slot of a worn item
+/// shown (`0x30E888` clears them all, `0x30E940` shows each worn item's
+/// four levels), so the cutscene head, eyes and hands the save's record
+/// wears, with no in-game head and hands (the race's hand matches) and no
+/// PDA (`bolt_game_setup`'s, the race's).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_model(
     commands: &mut Commands,
@@ -440,9 +445,10 @@ pub fn spawn_model(
     feet: Vec3,
     facing: Vec3,
     race: bool,
+    front_end: bool,
 ) -> Result<(Entity, f32), String> {
     let char_dir = extracted.join("DATA/CHAR");
-    let (look, prefix) = outfit(&char_dir, rider, worn)?;
+    let (look, prefix) = outfit(&char_dir, rider, worn, front_end)?;
     let rider = prefix.as_str();
 
     let mut parts = Vec::new();
@@ -658,7 +664,7 @@ pub fn spawn_model(
             // A blended part twice: its failing pixels drawn after it.
             // Only the highest level shows until a race draws the rider
             // (`crate::render::in_view`).
-            let shown = if level == 0 && slot_shown(model.file_id, false, false, false) { Visibility::Inherited } else { Visibility::Hidden };
+            let shown = if level == 0 && (front_end || slot_shown(model.file_id, false, false, false)) { Visibility::Inherited } else { Visibility::Hidden };
             let level = RiderLevel { level, root, slot: model.file_id };
             if let Some(failing) = failing {
                 let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone(), sort, level, shown)).id();
@@ -1560,7 +1566,7 @@ pub fn board_leveled(
     // Opaque: the board graphic's alpha (0–99 of 255, mean 13 on Zoe's) isn't
     // transparency; with `board_enviro.ssh` beside it, probably a reflection mask.
     // The outfit's board graphic (`worn`'s, or a new career's).
-    let (look, _) = outfit(&char_dir, rider, worn)?;
+    let (look, _) = outfit(&char_dir, rider, worn, false)?;
     let textures = TextureFiles::load(&look.textures);
     let mut slots: std::collections::HashMap<String, Handle<RiderMaterial>> = Default::default();
     let mut out = Vec::new();
@@ -1698,7 +1704,7 @@ fn highest_with_shadow(models: Vec<mpf::Model>) -> Option<mpf::Model> {
 /// [`board`]'s meshes are.
 pub fn board_shadow(extracted: &Path, rider: &str, worn: Option<&[i16]>) -> Vec<crate::render::shadow::ShadowPart> {
     let char_dir = extracted.join("DATA/CHAR");
-    let Ok((look, _)) = outfit(&char_dir, rider, worn) else { return Vec::new() };
+    let Ok((look, _)) = outfit(&char_dir, rider, worn, false) else { return Vec::new() };
     let mut out = Vec::new();
     for model in board_models(&char_dir, &look).unwrap_or_default() {
         for m in &model.shadow {
@@ -1809,8 +1815,10 @@ impl Outfit {
 /// and hides their slots ([`slot_shown`]) but in a cinematic. The in-game
 /// head and hands are the items the hand matches wear in a race
 /// (`bolt_game_setup`: Head 86 for the cutscene head 84, the hands 126 or
-/// 130 for 124); a model dressed without them (the front end's views) takes
-/// the in-game file beside each cutscene part. The PDA
+/// 130 for 124); a race's model dressed without them (an override's) takes
+/// the in-game file beside each cutscene part. The front end's views
+/// (`front_end`) wear the record's items alone, the cutscene head and hands
+/// shown (`rider_view_dress_slots` `0x19F7B8`). The PDA
 /// (item 4, `board_PDA_NIS`, slot 11) is worn by every base character in a
 /// race (`bolt_game_setup`, [`PDA_ITEM`]) and shown as a cinematic's clips
 /// say ([`slot_shown`]). The board's parts
@@ -1821,7 +1829,7 @@ const PDA_ITEM: i16 = 4;
 
 /// What `drawn` wears (`rider_outfit_items` `0x11BBE8`) and its items'
 /// texture names (`bolt_texture_name`, or an override's as written).
-fn worn_items<'a>(b: &'a bolt::Bolt, drawn: &str, worn: Option<&[i16]>) -> Result<(Vec<&'a bolt::Item>, Vec<String>), String> {
+fn worn_items<'a>(b: &'a bolt::Bolt, drawn: &str, worn: Option<&[i16]>, front_end: bool) -> Result<(Vec<&'a bolt::Item>, Vec<String>), String> {
     let character = b.character(drawn).ok_or(format!("unknown rider {drawn}"))?;
     Ok(if character >= 10 {
         let items: Vec<&bolt::Item> = b.items_of(character).collect();
@@ -1834,8 +1842,9 @@ fn worn_items<'a>(b: &'a bolt::Bolt, drawn: &str, worn: Option<&[i16]>) -> Resul
         };
         // `bolt_game_setup` (`0x14D068`, as the race's module loads): the
         // item with id 4, the PDA, worn by every character of the three
-        // banks.
-        if !worn.contains(&PDA_ITEM) {
+        // banks. Not the front end's views, which dress the save's record
+        // (`rider_view_dress_slots` `0x19F7B8`).
+        if !front_end && !worn.contains(&PDA_ITEM) {
             worn.push(PDA_ITEM);
         }
         let items: Vec<&bolt::Item> = b.items_of(character).filter(|i| worn.contains(&i.id)).collect();
@@ -1859,7 +1868,7 @@ pub fn setup_ticks(extracted: &Path, rider: &str) -> u32 {
     let Ok(data) = ssx3_formats::data::read(char_dir.join("BOLTPS2.DAT")) else { return 4 };
     let Ok(b) = bolt::parse(&data) else { return 4 };
     let drawn = rider.split_once('@').map_or(rider, |(o, _)| o);
-    let Ok((items, textures)) = worn_items(&b, drawn, None) else { return 4 };
+    let Ok((items, textures)) = worn_items(&b, drawn, None, false) else { return 4 };
     let mut files: Vec<String> = Vec::new();
     for f in items.iter().filter_map(|i| i.part_file()).chain(textures.iter().map(String::as_str)) {
         let f = f.to_ascii_lowercase();
@@ -1870,11 +1879,11 @@ pub fn setup_ticks(extracted: &Path, rider: &str) -> u32 {
     3 + (files.len() as u32).div_ceil(10).max(1)
 }
 
-fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit, String), String> {
+fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>, front_end: bool) -> Result<(Outfit, String), String> {
     let data = ssx3_formats::data::read(char_dir.join("BOLTPS2.DAT")).map_err(|e| format!("BOLTPS2.DAT: {e}"))?;
     let b = bolt::parse(&data).map_err(|e| e.to_string())?;
     let drawn = rider.split_once('@').map_or(rider, |(o, _)| o);
-    let (items, textures) = worn_items(&b, drawn, worn)?;
+    let (items, textures) = worn_items(&b, drawn, worn, front_end)?;
     let mut parts: Vec<String> = Vec::new();
     let mut board: Vec<String> = Vec::new();
     for item in &items {
@@ -1892,7 +1901,7 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
         // `ssx3_save::race_worn`): the in-game file beside it first.
         let in_game = file.replace("_nis.mpf", ".mpf");
         let in_game_worn = items.iter().any(|i| i.slot == item.slot - 1 && i.part_file().is_some_and(|f| !f.to_ascii_lowercase().contains("_nis")));
-        if in_game != file && !in_game_worn && !file.starts_with("board_") && !file.contains("_eyes") && !file.contains("_dummy") && !parts.contains(&in_game) {
+        if !front_end && in_game != file && !in_game_worn && !file.starts_with("board_") && !file.contains("_eyes") && !file.contains("_dummy") && !parts.contains(&in_game) {
             parts.push(in_game);
         }
         if !parts.contains(&file) {
@@ -1991,12 +2000,12 @@ mod tests {
     #[test]
     fn the_board_follows_the_worn_board_items() {
         let Some(dir) = char_dir() else { return };
-        let (look, _) = outfit(&dir, "mac", None).unwrap();
+        let (look, _) = outfit(&dir, "mac", None, false).unwrap();
         assert_eq!(look.board, ["board_bindingsa.mpf", "board_boardflexa.mpf"]);
         let b = bolt::parse(&ssx3_formats::data::read(dir.join("BOLTPS2.DAT")).unwrap()).unwrap();
         let mut worn: Vec<i16> = ssx3_save::new_career_outfit(&b, 3).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect();
         b.equip(3, 219, true, &mut worn);
-        let (look, _) = outfit(&dir, "mac", Some(&worn)).unwrap();
+        let (look, _) = outfit(&dir, "mac", Some(&worn), false).unwrap();
         assert_eq!(look.board, ["board_bindingsc.mpf", "board_boardflexc.mpf"]);
         // Its graphic, `mac_bord_C01.ssh`, holds the deck's `bord`.
         assert!(look.textures.iter().any(|p| p.to_string_lossy().to_ascii_lowercase().ends_with("mac_bord_c01.ssh")), "{:?}", look.textures);
@@ -2021,10 +2030,23 @@ mod tests {
     #[test]
     fn a_race_wears_the_hand_matches() {
         let Some(dir) = char_dir() else { return };
-        let (look, _) = outfit(&dir, "zoe", None).unwrap();
+        let (look, _) = outfit(&dir, "zoe", None, false).unwrap();
         assert!(look.parts.iter().any(|p| p == "zoe_handsb.mpf"), "{:?}", look.parts);
         assert!(!look.parts.iter().any(|p| p == "zoe_handsa.mpf"), "{:?}", look.parts);
         assert!(look.high.iter().any(|n| n == "HeadA_H") && look.high.iter().any(|n| n == "HandsB_H"), "{:?}", look.high);
+    }
+
+    /// A front-end view wears the record's items alone
+    /// (`rider_view_dress_slots`): the cutscene head and hands, no in-game
+    /// ones beside them and no PDA.
+    #[test]
+    fn the_front_end_wears_the_record_alone() {
+        let Some(dir) = char_dir() else { return };
+        let b = bolt::parse(&ssx3_formats::data::read(dir.join("BOLTPS2.DAT")).unwrap()).unwrap();
+        let worn: Vec<i16> = ssx3_save::new_career_outfit(&b, 3).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect();
+        let (look, _) = outfit(&dir, "mac", Some(&worn), true).unwrap();
+        assert!(look.parts.iter().any(|p| p.contains("_nis")), "{:?}", look.parts);
+        assert!(!look.parts.iter().any(|p| p == "mac_heada.mpf" || p == "board_pda_nis.mpf"), "{:?}", look.parts);
     }
 
     /// The emitters come from the items the rider wears: a new career's
@@ -2033,12 +2055,12 @@ mod tests {
     #[test]
     fn the_emitters_follow_the_worn_items() {
         let Some(dir) = char_dir() else { return };
-        let (look, _) = outfit(&dir, "mac", None).unwrap();
+        let (look, _) = outfit(&dir, "mac", None, false).unwrap();
         assert!(look.emitters.iter().all(|&(t, _)| t == -1), "{:?}", look.emitters);
         let b = bolt::parse(&ssx3_formats::data::read(dir.join("BOLTPS2.DAT")).unwrap()).unwrap();
         let mut worn: Vec<i16> = ssx3_save::new_career_outfit(&b, 3).iter().filter(|i| i.worn()).map(|i| i.id as i16).collect();
         b.equip(3, 233, true, &mut worn);
-        let (look, _) = outfit(&dir, "mac", Some(&worn)).unwrap();
+        let (look, _) = outfit(&dir, "mac", Some(&worn), false).unwrap();
         let kinds: Vec<i8> = look.emitters.iter().map(|&(t, _)| t).filter(|&t| t != -1).collect();
         assert_eq!(kinds, [1]);
     }
@@ -2049,7 +2071,7 @@ mod tests {
     #[test]
     fn a_material_binds_by_its_four_character_name() {
         let Some(dir) = char_dir() else { return };
-        let (look, _) = outfit(&dir, "brodi@zoe", None).unwrap();
+        let (look, _) = outfit(&dir, "brodi@zoe", None, false).unwrap();
         let t = TextureFiles::load(&look.textures);
         assert!(t.slot("suit").is_some() && t.slot("suitcase").is_some() && t.slot("head").is_some());
         assert!(t.slot("SUIT").is_none());
@@ -2072,7 +2094,7 @@ mod tests {
         };
         let mut levels = 0;
         for rider in ["mac", "zoe", "kaori", "psymon", "moby", "elise"] {
-            let (look, _) = outfit(&dir, rider, None).unwrap();
+            let (look, _) = outfit(&dir, rider, None, false).unwrap();
             for (high, lower) in fixed_parts(&files, &look).unwrap() {
                 for m in lower.iter().flatten() {
                     levels += 1;
@@ -2096,7 +2118,7 @@ mod tests {
             std::fs::read_dir(dir.join("MDLPS2.BIG")).unwrap().filter_map(|e| e.ok().map(|e| e.path())).map(|p| (p.file_name().unwrap().to_string_lossy().to_ascii_lowercase(), p)).collect();
         let (mut lists, mut changed) = (0, 0);
         for rider in ["mac", "zoe", "kaori", "psymon"] {
-            let (look, _) = outfit(&dir, rider, None).unwrap();
+            let (look, _) = outfit(&dir, rider, None, false).unwrap();
             let fixed = fixed_parts(&files, &look).unwrap();
             assert_eq!(fixed.len(), look.parts.iter().filter(|p| files.contains_key(*p)).count());
             for (name, (model, _)) in look.parts.iter().filter(|p| files.contains_key(*p)).zip(&fixed) {

@@ -300,7 +300,7 @@ pub fn update(
             slot.dressed = v.dressed;
             if let Some(name) = usize::try_from(v.character).ok().and_then(|c| crate::ui::frontend::RIDERS.get(c)) {
                 let worn = (!v.outfit.is_empty()).then_some(v.outfit.as_slice());
-                match crate::rider::spawn_model(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, &fe.root, name, worn, Vec3::ZERO, Vec3::Z, false) {
+                match crate::rider::spawn_model(&mut commands, &mut meshes, &mut materials, &mut images, &mut bindposes, &fe.root, name, worn, Vec3::ZERO, Vec3::Z, false, true) {
                     Ok((root, _)) => {
                         commands.entity(root).insert(Visibility::Hidden);
                         slot.root = Some(root);
