@@ -883,7 +883,7 @@ pub fn tick(
     let humans = || race.racers.iter().filter(|r| matches!(r.control, ssx3_race::race::Control::Player));
     let ai = race.racers.iter().any(|r| matches!(r.control, ssx3_race::race::Control::Ai(_)));
     let dnf = race.racers.first().is_some_and(|r| r.dnf);
-    let status = ssx3_hud::flow::Status { started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), hiding: crate::ride::hiding(&ride, frame.frames()), ..Default::default() };
+    let status = ssx3_hud::flow::Status { started, over: race.results().is_some(), stopped: humans().all(|r| r.board.speed() <= FINISH_STOPPED), dnf, ai, replay: replaying, heats_flag: ride.heats_now().is_some_and(|h| h.2), hiding: crate::ride::hiding(&ride, frame.frames()), transition: ride.transition.is_some() || ride.cine.nis.fade.is_some(), ..Default::default() };
     let status = match stream.as_deref_mut() {
         Some(s) => change_status(s, status),
         None => status,

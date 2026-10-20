@@ -224,6 +224,10 @@ pub struct Status {
     pub stopped: bool,
     /// The player marked DNF (`0x5360A8`).
     pub dnf: bool,
+    /// View 0's screen transition busy (the GameModule's transition
+    /// manager 0, `0x230688`: running, `+0x44`, or a capture asked and
+    /// pending, its script interface's `+0x44` `0x2E49B8`).
+    pub transition: bool,
     /// There are AI riders: the set-up's phase 3 sets the AI on (`+0x8C`,
     /// `+0x14`).
     pub ai: bool,
@@ -1417,8 +1421,8 @@ impl Flow {
             // ([`Event::StreamStart`]); phase 2, for a race, waits until
             // that view is in to 20,000, 120 ticks have passed, channel 0
             // isn't loading (`0x278F00`), nothing waits on its start
-            // transition (`0x278FC0`) and view 0's camera is idle (the
-            // port's always is), then the gondola on past its flight
+            // transition (`0x278FC0`) and view 0's screen transition is
+            // idle (`0x230688`, [`Status::transition`]), then the gondola on past its flight
             // (`nis_transport_arrive`); phase 3: state 1 with parameter 3.
             13 => {
                 self.timer += 1;
@@ -1433,7 +1437,7 @@ impl Flow {
                     }
                     2 => {
                         if self.wait {
-                            if !race.start_view_in || self.timer < RETRY_WAIT || nis.load_state(0) == 1 || nis.waiting() {
+                            if !race.start_view_in || self.timer < RETRY_WAIT || nis.load_state(0) == 1 || nis.waiting() || race.transition {
                                 return;
                             }
                             nis.transport_arrive();
