@@ -315,11 +315,16 @@ pub struct Clips {
     /// `0x115168`: `anim_turn_roots(π)` on what plays, the controller's
     /// root the turn), as [`Clips::follow_stance`] last left them.
     pub turned: bool,
+    /// The current motion played out in the last step (a clip that doesn't
+    /// loop at its end, `anim_track_at_end`): its end behaviour (`rider_anim_end`, `0x103918`) is answered
+    /// in the next pick ([`pick`]).
+    #[serde(default)]
+    pub played_out: bool,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0, turned: false }
+        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0, turned: false, played_out: false }
     }
 }
 
@@ -965,6 +970,8 @@ impl Clips {
         let dt_step = crate::fpu::mul(rate, dt);
         let step = crate::fpu::mul(self.current.rate, dt_step);
         advance(bank, &mut self.current, step, lean);
+        let p = &self.current;
+        self.played_out = p.blend.is_none() && !p.looping && p.driven.is_none() && p.time >= clip_length(bank, p.clip);
         for f in &mut self.fading {
             let step = crate::fpu::mul(f.playing.rate, dt_step);
             if let Some((clip, time, second)) = f.playing.driven.and_then(|key| crate::air::AirPlay::advance_fading(key, f.playing.clip, f.playing.time, f.playing.second, step, lean.air_tilt)) {
@@ -1906,6 +1913,29 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
         // At the gate (state 6): anim 0 (clip 32, 35 frames) posed at the
         // rock; after a reset anim 1 (clip 33, looping) until the stick goes
         // forward, then anim 2 (clip 34), the push off.
+        // What played out in the last anim update (`rider_anim_end`): a
+        // landing (anims 0x3D–0x43) or a flourish (0x10, 0x11), end
+        // behaviour 4, crossfades to riding (anim 5, `anim_crossfade`
+        // `0x3128F8`); the turn round (0x15), end behaviour 3, goes straight
+        // on to it at its weight (`anim_swap`). The state's pick then keeps
+        // riding or starts another over it, leaving riding to fade from no
+        // weight beside it (and come back with its times if riding is
+        // picked while it does: `anim_start_clip`'s revival).
+        // (The turn round's own clock is the board's, which ends it at its
+        // clip's end, 14/30 s: its last tick's time past 13/30.)
+        let p = c.current;
+        let turned = !c.empty && p.driven == Some(0xB_0015) && p.time > 13.0 / 30.0 && b.anim.turning.is_none() && b.finish.is_none_or(|f| f.turning.is_none());
+        if turned {
+            let (ride, blend) = clips::RIDE;
+            c.swap(Playing { clip: ride.centre(), looping: true, blend: Some(ride), ..Default::default() }, blend);
+        } else if c.played_out && !c.empty {
+            let landed = p.driven.is_none() && (state.landing.is_some_and(|(clip, _)| clip == p.clip) || p.anim.is_some_and(|id| (0x3D..=0x43).contains(&id)));
+            let flourished = p.driven.is_none() && matches!(p.clip, 70 | 71);
+            if landed || flourished {
+                c.start(clips::RIDE.0, clips::RIDE.1);
+                c.played_out = false;
+            }
+        }
         if let Some(g) = b.gate {
             match g.respawn {
                 Some(Some(t)) => c.drive(0x9_0022, 34, t, None, 0.23),
@@ -2049,19 +2079,6 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
                     if !state.skating && c.current.blend.is_none() && c.current.driven.is_none() && c.current.clip == skate && c.current.time >= crate::board::SKATE_TIME {
                         let (ride, blend) = clips::RIDE;
                         c.swap(Playing { clip: ride.centre(), looping: true, blend: Some(ride), ..Default::default() }, blend);
-                    }
-                    // A landing or a flourish played out in the anim update
-                    // (end behaviour 4, `anim_crossfade` `0x3128F8`): riding
-                    // (anim 5) starts over its blend, and the state's pick
-                    // then keeps it or starts another over it, leaving it
-                    // to fade from no weight (and come back with its times
-                    // if riding is picked while it does, `anim_start_clip`'s
-                    // revival).
-                    let own = !c.empty && c.current.blend.is_none() && c.current.driven.is_none() && !c.current.looping;
-                    let landed = own && state.landing.is_some_and(|(clip, t)| c.current.clip == clip && t >= landing_length(clip));
-                    let flourished = own && state.flourish.is_none() && matches!(c.current.clip, 70 | 71);
-                    if landed || flourished {
-                        c.start(clips::RIDE.0, clips::RIDE.1);
                     }
                     let (motion, fade) = pick_motion(state, &c.current);
                     // A landing under its anim id (0x3D and 0x3E share clip 151).

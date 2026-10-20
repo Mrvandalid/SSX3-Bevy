@@ -1746,6 +1746,7 @@ impl Race {
                 r.board.gate_hold(sticks[k], dt);
             }
             let crash_anim = r.board.crash.map(|c| c.anim);
+            let turning = r.board.anim.turning.is_some();
             r.board.boosts.trick_level = r.tricks.level;
             r.board.smooth.in_press = r.tricks.in_press_state();
             let mut events = r.board.step_physics(&input, world, &self.tuning, dt);
@@ -1832,7 +1833,17 @@ impl Race {
             // The crouch entered (the riding or grind state's jump) starts
             // its anim in the state step likewise.
             let crouched = std::mem::take(&mut r.board.states.crouch_entered);
-            if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || took_off || r.board.anim.gate_out {
+            // The turn round after riding switch (anim 0x15) starts in the
+            // riding state's step (`rider_switch_if_backwards`) likewise.
+            let turned = !turning && r.board.anim.turning.is_some();
+            // Got up on the ground, the crash state's step plays riding,
+            // anim 5 (`crash_phase_get_up`, `0x12D848`), whatever the
+            // ground; the riding state picks from the next tick.
+            let got_up_riding = down && r.board.crash.is_none() && events.got_up.is_some() && r.board.grounded && r.board.reset.is_none();
+            if got_up_riding {
+                let (ride, blend) = ssx3_rider::anim::clips::RIDE;
+                r.anim.clips.start(ride, blend);
+            } else if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || turned || took_off || r.board.anim.gate_out {
                 ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
             }
             crash_move(r, self.anims.as_deref());
