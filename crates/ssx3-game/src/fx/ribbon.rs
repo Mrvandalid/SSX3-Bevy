@@ -438,14 +438,15 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>) {
 /// the colour (the GS's 0–255, 128 as 1.0).
 type RibbonVertex = [f32; 9];
 
-/// A record: texture, blend, triangles, view (none: every view), layer.
-type RibbonRecord = (u8, Blend, Range<u32>, Option<u8>, u8);
+/// A record: texture, blend and depth test ([`Draw::gequal`]), triangles,
+/// view (none: every view), layer.
+type RibbonRecord = (u8, (Blend, bool), Range<u32>, Option<u8>, u8);
 
 /// This frame's ribbons as triangle lists, one range per draw record.
 #[derive(Resource, Default)]
 struct ExtractedRibbons {
     vertices: Vec<RibbonVertex>,
-    /// Each record's texture, blend, triangles, the view it is for (none:
+    /// Each record's texture, blend and test, triangles, the view it is for (none:
     /// every view) and its layer.
     draws: Vec<RibbonRecord>,
     textures: HashMap<u8, AssetId<Image>>,
@@ -517,8 +518,8 @@ fn extract(ribbons: Extract<Res<Ribbons>>, more: Extract<Res<EffectDraws>>, art:
         }
         let end = out.vertices.len() as u32;
         match out.draws.last_mut() {
-            Some((t, b, r, v, l)) if *t == d.texture && *b == d.blend && r.end == start && *v == view && *l == d.layer => r.end = end,
-            _ => out.draws.push((d.texture, d.blend, start..end, view, d.layer)),
+            Some((t, b, r, v, l)) if *t == d.texture && *b == (d.blend, d.gequal) && r.end == start && *v == view && *l == d.layer => r.end = end,
+            _ => out.draws.push((d.texture, (d.blend, d.gequal), start..end, view, d.layer)),
         }
     }
 }
@@ -551,6 +552,8 @@ struct RibbonKey {
     /// The depth texture's samples (the pass draws into the resolved frame).
     samples: u32,
     blend: Blend,
+    /// [`Draw::gequal`].
+    gequal: bool,
 }
 
 impl SpecializedRenderPipeline for RibbonPipeline {
@@ -568,6 +571,9 @@ impl SpecializedRenderPipeline for RibbonPipeline {
             if key.samples > 1 { (self.texture_layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.texture_layout.clone(), Vec::new()) };
         if add {
             shader_defs.push("ADD".into());
+        }
+        if key.gequal {
+            shader_defs.push("GEQUAL".into());
         }
         RenderPipelineDescriptor {
             label: Some("ribbon_pipeline".into()),
@@ -601,11 +607,12 @@ impl SpecializedRenderPipeline for RibbonPipeline {
 }
 
 #[derive(Component)]
-struct RibbonPipelines([CachedRenderPipelineId; 2]);
+struct RibbonPipelines([CachedRenderPipelineId; 4]);
 
 fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<RibbonPipeline>>, pipeline: Res<RibbonPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
     for (entity, view, msaa) in &views {
-        let ids = [Blend::Alpha, Blend::Add].map(|blend| pipelines.specialize(&pipeline_cache, &pipeline, RibbonKey { format: view.target_format, samples: msaa.samples(), blend }));
+        let ids = [(Blend::Alpha, false), (Blend::Add, false), (Blend::Alpha, true), (Blend::Add, true)]
+            .map(|(blend, gequal)| pipelines.specialize(&pipeline_cache, &pipeline, RibbonKey { format: view.target_format, samples: msaa.samples(), blend, gequal }));
         commands.entity(entity).insert(RibbonPipelines(ids));
     }
 }
@@ -622,7 +629,7 @@ fn ribbon_pass<const LAYER: u8>(view: ViewQuery<RibbonView>, ribbons: Res<Extrac
     let at = (view.entity(), u32::from(LAYER));
     let (extracted, target, depth, ids, msaa, camera, second) = view.into_inner();
     let this_view = u8::from(second);
-    let (Some(alpha), Some(add)) = (pipeline_cache.get_render_pipeline(ids.0[0]), pipeline_cache.get_render_pipeline(ids.0[1])) else { return };
+    let Some(states) = ids.0.iter().map(|&id| pipeline_cache.get_render_pipeline(id)).collect::<Option<Vec<_>>>() else { return };
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     let device = ctx.render_device().clone();
     let view_buffer = kept.write(&device, &queue, at, "ribbon_view", BufferUsages::UNIFORM, &bytes(&clip_from_world.to_cols_array()), true);
@@ -645,7 +652,8 @@ fn ribbon_pass<const LAYER: u8>(view: ViewQuery<RibbonView>, ribbons: Res<Extrac
     pass.set_bind_group(0, &view_group, &[]);
     for (group, blend, range) in &groups {
         let Some(group) = group else { continue };
-        pass.set_render_pipeline(if *blend == Blend::Add { add } else { alpha });
+        let (blend, gequal) = *blend;
+        pass.set_render_pipeline(states[usize::from(blend == Blend::Add) + 2 * usize::from(gequal)]);
         pass.set_bind_group(1, group, &[]);
         pass.draw(range.clone(), 0..1);
     }

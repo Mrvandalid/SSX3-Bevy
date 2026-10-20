@@ -17,6 +17,7 @@ Before a session: PCSX2 with PINE on (slot 28011), the `SSX3-Keyboard` input pro
 | The lightning's enable flag gp+0x1534 (`0x4A3FA4`) | Each tick across a race's finish, the replay that follows and a replay's seek (on a course whose weather has lightning: the later courses, which the user's career hasn't reached yet, 2026-10-15) | *Screen and world effects* (the lightning): the steps it turns on and off, which the port puts a step or two apart perhaps |
 | The effect textures' ids (`gfx+0xF50`, the renderer's table `vfx_man_base_init` and the effects' loads fill: `spec` 46, `btrl` 55, `gltr` 68, …) and the riders' textures' (`texmgr_find`'s dynamic slots) | In a race, two players | *Sprites at the screen's edges* and *Blending*: the draw records' order by texture (`render_sort_key`) among the sprites' records and a rider's parts, which decides which of two views' kind-4 records take the view's own planes |
 | The challenge group's members (natives 37–39) as `scripts_start` numbers them, with the locations linked then | At a World Circuit event's start, from free ride (and from a load straight into the event) | *The challenges and collectibles*: the members' numbering by what is streamed in |
+| The player camera's eye w word (the camera object's `+0x2C`, which `cam_stream_prefetch` `0x15ED08` hands `zones_view_set` with the eye, and the zone manager's view box `+0x25C`, `+0x26C`, `+0x27C` then) | In a race, riding and through a cut to another camera | *Streaming*: the view box's w, which the walk's plane tests multiply the plane's d by and the port takes as 1 |
 
 ## 2. Probe columns on the replayable race
 
@@ -44,6 +45,7 @@ Each from the same camera in PCSX2 and the port (`--at`/`--look`, or the race ca
 | The options' save, then *Save complete*; the delete and load questions: which button is lit, and what Cross does | *The front end*: the popups whose default item the game leaves at 0 (item 0 is the text field's pair) |
 | The character setup's outfit lists with two items at one place | *The riders' outfits*: the game's `qsort` order of equal places |
 | Snow Jam's start gate, the banners hanging over the stands: what shows through a banner's thin parts | A check of the code's reading (no row: the port as the game's since 2026-10-14): the stands and crowds behind a flag hidden where the flag's alpha passes, the opaque models at or below its texture going down after it |
+| A course with light points (location 8's start, the lamps at night on the later courses), the camera far enough that a light point lies past the far plane (300 m one player, 200 m two) | *Rendering, open points*: whether the GS draws a `renderer_sprite` whose Z lies past the far plane's (held, wrapped or dropped), which the port's GPU clips |
 
 ## 4. A sound compared
 

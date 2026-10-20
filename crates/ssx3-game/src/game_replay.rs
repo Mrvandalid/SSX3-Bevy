@@ -195,6 +195,7 @@ impl Host<std::sync::Arc<Snapshot>> for Game<'_> {
             c.replay_restore(&t);
             c.reset(&t);
             self.ride.cam_prev = (c.view, c.look);
+            self.ride.lens_clear = true;
         }
     }
 

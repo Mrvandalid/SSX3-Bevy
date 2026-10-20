@@ -1,7 +1,7 @@
 //! Snow on the lens (`docs/code/effects.md`, *Screen splashes*;
 //! [`ssx3_fx::splash`]): each tick the big landing puffs' requests
-//! (`crate::fx::spray`), the snowfall at the camera (its weather 0, the query
-//! the falling snow makes, `crate::fx::snow`) and the drops' step with the
+//! (`crate::fx::spray`), the snowfall at the camera (its weather 0 as the
+//! falling snow's query read it, `crate::fx::snow::ViewWeather`) and the drops' step with the
 //! camera's eye; each frame the drops as quads on the 640 × 480 screen
 //! (stretched over the window), after the effects' strips on layer 8
 //! (`crate::fx::ribbon`) and before the light glow, blended by ALPHA_1 mode 5
@@ -25,12 +25,10 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
-use ssx3_fx::snow::WeatherQuery;
 use ssx3_fx::splash::{SCREEN, Splash, TEXTURES};
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::render::fog::{Painters, view_places};
 use crate::render::glow::GlowPass;
 
 pub struct SplashPlugin;
@@ -46,9 +44,15 @@ impl Plugin for SplashPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, splash_pass.in_set(Core3dSystems::PostProcess).after(crate::fx::ribbon::RibbonPass8).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Splash)));
+            .add_systems(Core3d, splash_pass.in_set(Core3dSystems::PostProcess).in_set(SplashPass).after(crate::fx::ribbon::RibbonPass8).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Splash)));
     }
 }
+
+/// The drops' pass in the render schedule (layer 8's opaque bucket, kind
+/// 0: after the air ribbon's strips, kind 3, and before the sun's sprites,
+/// whose textures are lower).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SplashPass;
 
 /// The splashes' tick in object group 2, after the snowfall's
 /// (`crate::fx::snow`).
@@ -61,13 +65,12 @@ pub struct SplashTick;
 pub(crate) struct SplashRequests(pub Vec<(f32, Vec3)>);
 
 /// Each view's lens (`gamemodule_load` makes one for each of two views
-/// whatever the players, `0x22F308`) and camera's weather query, and the
+/// whatever the players, `0x22F308`), and the
 /// drops' textures (`effects.ssh`'s `ices` and `icel`, the renderer's 66
 /// and 67).
 #[derive(Resource)]
 struct Lens {
     splash: [Splash; 2],
-    query: [WeatherQuery; 2],
     art: HashMap<u8, Handle<Image>>,
 }
 
@@ -84,13 +87,13 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
         let img = &decoded[k];
         art.insert(index, crate::mods::hd::add_effect(&mut images, Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD), || crate::mods::hd::texture_key("EFFECTS.SSH", k)));
     }
-    commands.insert_race_resource(Lens { splash: [Splash::default(), Splash::default()], query: [WeatherQuery::default(); 2], art });
+    commands.insert_race_resource(Lens { splash: [Splash::default(), Splash::default()], art });
 }
 
 /// After the riders' effects (`FixedLast`): the requests as the riders'
 /// tick made them (`splash_request` `0x2F3E40`: to each view drawn), then
-/// object group 2's snowfall (each view drawn its weather 0 for its lens,
-/// `0x2F4058`) and `splash_tick` (`0x2F3708`) for each view drawn with its
+/// object group 2's snowfall (`snowfall_tick` hands each view drawn its
+/// weather 0 for its lens, `0x2F4058`, from its own query) and `splash_tick` (`0x2F3708`) for each view drawn with its
 /// camera's eye as drawn, the effects' generator shared with the trails and
 /// the spray, and `rand_clock`. The objects tick newest first and view 1's
 /// lens is made after view 0's (`gamemodule_load`, `0x22F2B8`), so view 1's
@@ -98,17 +101,20 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<Asse
 #[allow(clippy::too_many_arguments)]
 fn tick(
     mut stepped: Local<Option<i64>>,
-    ride: Option<Res<crate::ride::Ride>>,
-    painters: Option<Res<Painters>>,
-    cameras: Query<&Transform, crate::views::MainView>,
-    args: Res<crate::Args>,
+    ride: Option<ResMut<crate::ride::Ride>>,
+    weather: Res<crate::fx::snow::ViewWeather>,
     lens: Option<ResMut<Lens>>,
     mut requests: ResMut<SplashRequests>,
     mut trails: ResMut<crate::fx::trail::Trails>,
     mut clock: ResMut<crate::rand_clock::RandClock>,
 ) {
     let asked = std::mem::take(&mut requests.0);
-    let (Some(mut lens), Some(ride)) = (lens, ride) else { return };
+    let (Some(mut lens), Some(mut ride)) = (lens, ride) else { return };
+    // The replay's camera reset cleared view 0's lens.
+    if ride.lens_clear {
+        ride.lens_clear = false;
+        lens.splash[0].clear();
+    }
     let eyes = [ride.camera.as_ref().map(|c| c.view), ride.second.as_ref().and_then(|s| s.camera.as_ref()).map(|c| c.view)];
     if eyes[0].is_none() {
         return;
@@ -132,16 +138,11 @@ fn tick(
         }
     }
     let cued = ride.cine.nis.snow_off;
-    let ride = Some(ride);
-    if let Some(painters) = painters {
-        let places = view_places(&ride, &cameras, &args);
-        for (v, place) in places.into_iter().enumerate().take(views) {
-            let Some((at, location)) = place else { continue };
-            let weather = lens.query[v].at(painters.0.get(&location), at.0, at.1);
-            // b0 (`0x2EE170`): weather 0, but 0 while a cinematic's cue
-            // list holds an interval (gp+0xA88).
-            lens.splash[v].snowfall(if cued { 0.0 } else { weather[0] });
-        }
+    for (v, weather) in weather.0.iter().enumerate().take(views) {
+        let Some(weather) = weather else { continue };
+        // b0 (`0x2EE170`): weather 0, but 0 while a cinematic's cue list
+        // holds an interval (gp+0xA88).
+        lens.splash[v].snowfall(if cued { 0.0 } else { weather[0] });
     }
     for v in (0..views).rev() {
         let Some(eye) = eyes[v] else { continue };
@@ -152,8 +153,13 @@ fn tick(
 /// `splash_draw` (`0x2F3B50`) while a cinematic's cue list holds an
 /// interval (gp+0xA88, [`ssx3_race::nis::Nis::snow_off`]): each view's
 /// lens reset (`0x2F36F0`) in place of its draw, each frame.
-fn cued_reset(ride: Option<Res<crate::ride::Ride>>, lens: Option<ResMut<Lens>>) {
-    let (Some(ride), Some(mut lens)) = (ride, lens) else { return };
+fn cued_reset(ride: Option<ResMut<crate::ride::Ride>>, lens: Option<ResMut<Lens>>) {
+    let (Some(mut ride), Some(mut lens)) = (ride, lens) else { return };
+    // The replay's camera reset (`crate::game_replay`) with no tick after it.
+    if ride.lens_clear {
+        ride.lens_clear = false;
+        lens.splash[0].clear();
+    }
     if ride.cine.nis.snow_off {
         let views = crate::views::count(&ride);
         lens.splash[..views].iter_mut().for_each(ssx3_fx::splash::Splash::clear);

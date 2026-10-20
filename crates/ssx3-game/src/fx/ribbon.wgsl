@@ -1,7 +1,8 @@
 // The riders' ribbons (`ribbon.rs`; docs/code/effects.md): the strip
 // routines' triangles, the texture MODULATEd by the vertex colour (texel *
 // colour >> 7), drawn where nearer than the scene (ZTST GREATER, no Z
-// write) and blended by the record's ALPHA_1 mode: (Cs - Cd) * As + Cd, or
+// write; with GEQUAL, the default state's ZTST GEQUAL and ATST GREATER with
+// AREF 0, as the anger mark draws) and blended by the record's ALPHA_1 mode: (Cs - Cd) * As + Cd, or
 // with ADD, Cs * As + Cd.
 
 @group(0) @binding(0) var<uniform> clip_from_world: mat4x4<f32>;
@@ -50,12 +51,23 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         discard;
     }
     let scene = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
+#ifdef GEQUAL
+    if (in.position.z < scene) {
+        discard;
+    }
+#else
     if (in.position.z <= scene) {
         discard;
     }
+#endif
     let t = round(textureSample(ribbon_texture, ribbon_sampler, in.uv) * 255.0);
     let rgb = min(floor(t.rgb * in.colour.rgb / 128.0), vec3<f32>(255.0));
     let a = min(floor(t.a * in.colour.a / 128.0), 255.0);
+#ifdef GEQUAL
+    if (a <= 0.0) {
+        discard;
+    }
+#endif
 #ifdef ADD
     // Cs * As >> 7, the sum held to 255 as the GS's COLCLAMP.
     let lit = min(floor(rgb * a / 128.0), vec3<f32>(255.0));

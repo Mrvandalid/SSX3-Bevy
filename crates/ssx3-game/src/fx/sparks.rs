@@ -110,6 +110,7 @@ fn lay_out(sparks: Res<RiderSparks>, in_view: Res<crate::render::in_view::InView
             additive: true,
             clamp: true,
             views,
+            kind4: false,
         }));
     }
 }

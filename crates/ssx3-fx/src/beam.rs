@@ -125,7 +125,7 @@ impl Beam {
             [Vertex { pos: at - side, st: [0.0, t], rgba }, Vertex { pos: at + side, st: [1.0, t], rgba }]
         };
         let strip = vec![pair(head, 1.0, 0), pair(head + up * RISE, 0.0, lit), pair(head + up * TOP, 1.0, lit), pair(head + up * END, 0.0, 0)];
-        Draw { texture: TEXTURE.0, clamp: false, blend: Blend::Add, layer: 7, strips: vec![strip] }
+        Draw { texture: TEXTURE.0, clamp: false, blend: Blend::Add, gequal: false, layer: 7, strips: vec![strip] }
     }
 }
 

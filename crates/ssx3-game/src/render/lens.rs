@@ -3,10 +3,12 @@
 //! camera's Sun query at the eye; each frame the sun, its nine flares and
 //! the glows on the world's halos laid out on the game's 512 × 512 frame,
 //! drawn additively (Cs × As + Cd) after layer 7's snow, strips and sprites
-//! (the glows are layer 7's last, the sun layer 8: before the air ribbon and
-//! the splashes, whose order with it in layer 8's opaque bucket, by kind
-//! and texture, isn't traced) and before the light glow and the screen
-//! tint. The sun's and the near glows' alphas take their visibility: the
+//! (the glows are layer 7's last) and before the light glow and the screen
+//! tint; the sun and its flares in layer 8's opaque bucket after the air
+//! ribbon (kind 3) and the lens's drops (`crate::fx::splash`: kind 0 too,
+//! whose textures 66 and 67 sort before the sun's 51–52 and the flares' 45;
+//! `render_sort_key`: `renderer_sprite` and `renderer_billboards` leave the
+//! default state's kind 0). The sun's and the near glows' alphas take their visibility: the
 //! fraction of their test rectangles where the scene's depth lies no nearer
 //! than them, measured after the frame from the port's depth buffer (as
 //! `lensfx_after_frame` reads the GS's back with `lensfx_visibility`) and
@@ -53,7 +55,8 @@ impl Plugin for LensPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, (prepare_pipelines, prepare_visibility).in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, lens_pass.in_set(Core3dSystems::PostProcess).after(FogPass).after(SnowPass).after(crate::fx::spray::SprayPass).before(crate::fx::ribbon::RibbonPass8).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Lens)));
+            .add_systems(Core3d, lens_pass::<7>.in_set(Core3dSystems::PostProcess).after(FogPass).after(SnowPass).after(crate::fx::spray::SprayPass).before(crate::fx::ribbon::RibbonPass8).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Lens)))
+            .add_systems(Core3d, lens_pass::<8>.in_set(Core3dSystems::PostProcess).after(crate::fx::splash::SplashPass).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Lens)));
     }
 }
 
@@ -261,6 +264,9 @@ type LensRead = [f32; 12];
 struct ExtractedLens {
     /// Each view's, and its viewport on the frame.
     vertices: [Vec<LensVertex>; 2],
+    /// Where each view's glows (layer 7) start: the sun and the flares
+    /// (layer 8) come first.
+    glows_from: [u32; 2],
     reads: [Vec<LensRead>; 2],
     viewport: [[f32; 4]; 2],
     textures: Option<[AssetId<Image>; 5]>,
@@ -286,9 +292,13 @@ fn extract(state: Extract<Option<Res<Lens>>>, art: Extract<Option<Res<LensArt>>>
             [test[0], test[1], test[2], test[3], read[0], read[1], read[2], read[3], r.point.x, r.point.y, r.point.z, r.slot as f32]
         }));
     }
-    for (out, (sprites, [vx, vy, vw, vh])) in out.vertices.iter_mut().zip(state.sprites.iter().zip(state.viewport)) {
+    let mut glows_from = [u32::MAX; 2];
+    for (view, (out, (sprites, [vx, vy, vw, vh]))) in out.vertices.iter_mut().zip(state.sprites.iter().zip(state.viewport)).enumerate() {
         for s in sprites {
             let sp = &s.sprite;
+            if s.slot != Some(sun_slot(view)) && glows_from[view] == u32::MAX {
+                glows_from[view] = out.len() as u32;
+            }
             let texture = TEXTURES.iter().position(|&t| t == sp.texture).unwrap_or(0) as f32;
             let [r, g, b] = sp.rgb.map(f32::from);
             let slot = s.slot.map_or(-1.0, |s| s as f32);
@@ -300,6 +310,9 @@ fn extract(state: Extract<Option<Res<Lens>>>, art: Extract<Option<Res<LensArt>>>
             };
             out.extend_from_slice(&[v(0), v(1), v(2), v(1), v(3), v(2)]);
         }
+    }
+    for (v, g) in glows_from.into_iter().enumerate() {
+        out.glows_from[v] = if g == u32::MAX { out.vertices[v].len() as u32 } else { g };
     }
 }
 
@@ -433,7 +446,9 @@ type LensView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepth
 /// `lensfx_view_draw`, then `lensfx_after_frame`: the sprites drawn with the
 /// visibilities the last frame's reads left, then this frame's reads.
 #[allow(clippy::too_many_arguments)]
-fn lens_pass(
+/// Layer 7's part (the glows) or layer 8's (the sun and its flares, then
+/// the read-backs, after every draw that reads the visibilities).
+fn lens_pass<const LAYER: u8>(
     view: ViewQuery<LensView>,
     state: Res<ExtractedLens>,
     vis: Res<LensVisibility>,
@@ -444,10 +459,11 @@ fn lens_pass(
     mut kept: ResMut<crate::render::pass_buffers::PassBuffers>,
     mut ctx: RenderContext,
 ) {
-    let at = (view.entity(), 0);
+    let at = (view.entity(), u32::from(LAYER));
     let (extracted, target, depth, id, msaa, camera, second) = view.into_inner();
     let v = usize::from(second);
-    let (vertices, reads) = (&state.vertices[v], &state.reads[v]);
+    let glows = (state.glows_from[v] as usize).min(state.vertices[v].len());
+    let (vertices, reads) = if LAYER == 7 { (&state.vertices[v][glows..], &[][..]) } else { (&state.vertices[v][..glows], &state.reads[v][..]) };
     let Some(vis_buffer) = &vis.buffer else { return };
     if vertices.is_empty() && reads.is_empty() {
         return;

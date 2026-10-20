@@ -20,8 +20,10 @@ pub const TEXTURE: u32 = 24;
 pub struct Input {
     /// The punch's power (`C+0x350`, 0–1).
     pub power: f32,
-    /// The anim on layer 0 (`anim_current_id(…, 0)`): a wind-up 0x146 or
-    /// 0x147 while a punch is held.
+    /// The anim on layer 0 (`anim_current_id(…, 0)`, the layer's id word):
+    /// a wind-up 0x146 or 0x147 while a punch is held; none once it is let
+    /// go (`anim_layer_stop` `0x311BB0` sets the id to 0x1B6 as its fade
+    /// starts).
     pub layer0: Option<u16>,
     /// The anim on layer 1 and whether it is a punch (category 0xD)
     /// between its markers 0 and 1 (marker 0 passed, marker 1 not).

@@ -9,7 +9,8 @@
 //! particle's colour, blended (Cs − Cd) × As + Cd, depth-tested GREATER
 //! without writing it. The pass draws the riders' other layer-7 sprites
 //! too ([`MoreSprites`]: the sparks' dust, the sparks and flashes and the fist's glow, added
-//! Cs × As + Cd), the alpha-blended first, and the outfits' attached
+//! Cs × As + Cd), all in the draw records' order (by kind, then texture),
+//! and the outfits' attached
 //! emitters ([`ssx3_fx::attached`], stepped in phase 12 after the fist's
 //! glow; routine 162, at most 64 pixels, added or blended by their record).
 
@@ -87,7 +88,10 @@ pub(crate) struct AttachedStep;
 pub(crate) struct Sprays {
     riders: Vec<(Spray, WeatherQuery)>,
     attached: Vec<(Emitters, Option<attached::Input>, bool)>,
+    /// The rings' sprites, then the attached emitters' from
+    /// [`Sprays::attached_from`].
     sprites: Vec<Sprite>,
+    attached_from: usize,
     /// The rings' particles as the `snow-spray` mod draws them (empty with
     /// it off).
     pub(crate) fine: crate::mods::snow_spray::Fine,
@@ -105,7 +109,11 @@ struct OutfitEmitters(Vec<Vec<(i8, [i8; 2])>>);
 /// blend, Cs × As + Cd (ALPHA_1 mode 7) when additive, else
 /// (Cs − Cd) × As + Cd (mode 5); its texture clamped (CLAMP_1 3) or
 /// repeating; the views it is drawn in (split screen: its rider's,
-/// `crate::render::in_view::SplitDraw::views_of`).
+/// `crate::render::in_view::SplitDraw::views_of`); whether its record is
+/// kind 4 (the particle routines: `renderer_particles` and the emitters'
+/// draws set it) or keeps its state's kind 0 (`renderer_sprite`'s, the
+/// sparks' flashes and the fist's glow), which the draw records' sort puts
+/// after kind 4 (`render_sort_key`'s rank 0).
 #[derive(Clone, Copy)]
 pub(crate) struct Sprite {
     pub(crate) centre: Vec3,
@@ -116,6 +124,7 @@ pub(crate) struct Sprite {
     pub(crate) additive: bool,
     pub(crate) clamp: bool,
     pub(crate) views: u8,
+    pub(crate) kind4: bool,
 }
 
 impl Sprite {
@@ -131,6 +140,7 @@ impl Sprite {
             additive,
             clamp: false,
             views: crate::render::in_view::ALL_VIEWS,
+            kind4: true,
         }
     }
 
@@ -419,7 +429,7 @@ fn step_attached(ride: Option<Res<crate::ride::Ride>>, outfits: Option<Res<Outfi
 /// (`fx_spray_draw`, `rider_draw_attached_emitters`: both from `riders_draw`
 /// for a rider in view).
 fn lay_out(mut sprays: ResMut<Sprays>, in_view: Res<crate::render::in_view::InView>, split: Res<crate::render::in_view::SplitDraw>, args: Res<crate::Args>, lights: Option<Res<crate::render::rider_light::Views>>) {
-    let Sprays { riders, attached, sprites, fine } = &mut *sprays;
+    let Sprays { riders, attached, sprites, attached_from, fine } = &mut *sprays;
     sprites.clear();
     // `snow-spray`: the rings' particles drawn as its flakes instead
     // (nothing with the mod off).
@@ -430,6 +440,7 @@ fn lay_out(mut sprays: ResMut<Sprays>, in_view: Res<crate::render::in_view::InVi
             sprites.extend(particles.iter().map(|p| Sprite::particle(p, texture, 128.0, false).in_views(views)));
         }
     }
+    *attached_from = sprites.len();
     for (k, (emitters, _, _)) in attached.iter().enumerate().filter(|(k, _)| in_view.of(*k)) {
         let views = split.views_of(k);
         for (texture, additive, particles) in emitters.particles() {
@@ -454,10 +465,14 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, art: Option<Res<SprayArt>>) {
 /// (R, G, B, A as the GS's bytes), half its side and its bound (NDC).
 type SprayVertex = [f32; 13];
 
-/// This frame's sprites as triangles, a run per blend and texture: the
-/// alpha-blended first, then the additive; with two views, each view's
-/// runs of the sprites it draws (`riders_draw` per view: only its riders'
-/// effects), the view's index with them.
+/// This frame's sprites as triangles, a run per draw record as the draw
+/// list orders them (`render_sort_key`: all on layer 7 in the depth-sorted
+/// bucket at key 0, so by the kind's rank, then the texture, higher
+/// first; a record of the state and texture of one made before it chained
+/// onto that one's node, the nodes of one key in the order they were made,
+/// `0x3628B0`); with two views, each view's runs of the sprites it draws
+/// (`riders_draw` per view: only its riders' effects), the view's index
+/// with them.
 /// A run: additive, its texture, its view (none: every view), its vertices.
 type SprayRun = (bool, AssetId<Image>, Option<u8>, std::ops::Range<u32>);
 
@@ -471,15 +486,33 @@ fn extract(sprays: Extract<Res<Sprays>>, more: Extract<Res<MoreSprites>>, art: E
     out.vertices.clear();
     out.runs.clear();
     let Some(art) = art.as_ref() else { return };
-    let all = || sprays.sprites.iter().chain(more.0.values().flatten());
+    // The records in the order `riders_draw` makes them (`0x1291E0`): every
+    // rider's sparks (the dust, the sparks, the flashes), the spray, the
+    // fist's glow, then the attached emitters.
+    let none: &[Sprite] = &[];
+    let more_of = |k: &str| more.0.get(k).map_or(none, Vec::as_slice);
+    let made = [more_of("sparks"), &sprays.sprites[..sprays.attached_from.min(sprays.sprites.len())], more_of("punch"), &sprays.sprites[sprays.attached_from.min(sprays.sprites.len())..]];
+    let others = more.0.iter().filter(|(k, _)| !matches!(**k, "sparks" | "punch")).map(|(_, v)| v.as_slice());
+    let all = || made.into_iter().chain(others.clone()).flatten();
+    // The nodes, one a state and texture: kind, texture (with the clamp,
+    // which the state carries), blend.
+    let mut nodes: Vec<(bool, u32, bool)> = Vec::new();
+    for s in all() {
+        let node = (s.kind4, s.texture | if s.clamp { CLAMPED } else { 0 }, s.additive);
+        if !nodes.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    nodes.sort_by_key(|&(kind4, key, _)| std::cmp::Reverse((kind4, key & !CLAMPED)));
     // One set of runs for every view, or each view's own when a sprite is
     // left out of one.
     let views: &[Option<u8>] = if all().all(|s| s.views == crate::render::in_view::ALL_VIEWS) { &[None] } else { &[Some(0), Some(1)] };
-    for (view, additive) in views.iter().flat_map(|&v| [(v, false), (v, true)]) {
-        for (key, image) in &art.0 {
+    for &view in views {
+        for &(kind4, key, additive) in &nodes {
+            let Some((_, image)) = art.0.iter().find(|(k, _)| *k == key) else { continue };
             let start = out.vertices.len() as u32;
             let shown = |s: &&Sprite| view.is_none_or(|v| s.views & 1 << v != 0);
-            for s in all().filter(shown).filter(|s| s.additive == additive && s.texture | if s.clamp { CLAMPED } else { 0 } == *key) {
+            for s in all().filter(shown).filter(|s| s.kind4 == kind4 && s.additive == additive && s.texture | if s.clamp { CLAMPED } else { 0 } == key) {
                 let p = s.centre;
                 let [r, g, b, a] = s.rgba.map(f32::from);
                 // The bound: pixels of the 512-pixel frame, half of it 1 in NDC.

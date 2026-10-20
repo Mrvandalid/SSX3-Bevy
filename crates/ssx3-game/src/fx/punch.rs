@@ -84,7 +84,9 @@ fn step(
         let on_layer = fight.filter(|f| f.on_layer());
         let input = Input {
             power: fight.map_or(0.0, |f| f.power),
-            layer0: fight.and_then(|f| f.hold).map(|h| h.anim),
+            // The hold's id until its stop (`anim_layer_stop` puts 0x1B6 in
+            // the layer's id word as it starts fading).
+            layer0: fight.and_then(|f| f.hold).filter(|h| h.out.is_none()).map(|h| h.anim),
             layer1: on_layer.map(|f| f.anim),
             landing: on_layer.is_some_and(|f| f.hitting()),
             stance: b.stance(),
@@ -112,6 +114,7 @@ fn lay_out(glows: Res<Glows>, in_view: Res<crate::render::in_view::InView>, spli
             additive: true,
             clamp: true,
             views,
+            kind4: false,
         }));
     }
 }

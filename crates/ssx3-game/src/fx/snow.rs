@@ -26,6 +26,7 @@ use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 use ssx3_fx::snow::{Snowfall, View, WeatherQuery};
+use crate::mode::RaceApp;
 
 use crate::render::fog::{FogPass, Painters, view_places};
 use crate::render::glow::GlowPass;
@@ -35,7 +36,7 @@ pub struct SnowPlugin;
 impl Plugin for SnowPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "snow.wgsl");
-        app.add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.before(crate::fx::splash::SplashTick).run_if(crate::ride::riders_tick)).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems));
+        app.init_race_resource::<ViewWeather>().add_systems(OnEnter(crate::mode::AppState::Race), setup).add_systems(FixedLast, tick.before(crate::fx::splash::SplashTick).run_if(crate::ride::riders_tick)).add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate)).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<ExtractedSnow>()
@@ -64,6 +65,12 @@ struct Snow {
     /// Each view's screen transform (`ssx3_fx::snow::screen_transform`).
     frames: [[f32; 4]; 2],
 }
+
+/// Each view's weather as the falling snow's query read it this tick (none
+/// for a view without a place): `snowfall_tick` hands its weather 0 to that
+/// view's lens (`0x2F4058`, `crate::fx::splash`).
+#[derive(Resource, Default)]
+pub(crate) struct ViewWeather(pub(crate) [Option<[f32; 19]>; 2]);
 
 /// A flake to draw: its centre (Bevy metres), half its side (metres), its
 /// GS colour and whether its centre must lie in the view.
@@ -99,6 +106,7 @@ fn setup(mut commands: Commands, args: Res<crate::Args>, setup: Option<Res<crate
 /// after them and the object manager puts each new object first, `0x3546D0`):
 /// each view's camera's weather at its eye, on the location of the last
 /// patch your rider stood on (gp+0x788), then each box's step.
+#[allow(clippy::too_many_arguments)]
 fn tick(
     mut seen: Local<u32>,
     ride: Option<Res<crate::ride::Ride>>,
@@ -107,6 +115,7 @@ fn tick(
     snow: Option<ResMut<Snow>>,
     args: Res<crate::Args>,
     mut trails: ResMut<crate::fx::trail::Trails>,
+    mut view_weather: ResMut<ViewWeather>,
 ) {
     let (Some(painters), Some(mut snow)) = (painters, snow) else { return };
     let places = view_places(&ride, &cameras, &args);
@@ -126,6 +135,7 @@ fn tick(
     let cued = ride.as_ref().is_some_and(|r| r.cine.nis.snow_off);
     let views = ride.as_ref().map_or(1, |r| crate::views::count(r));
     snow.fall.tick(&weather, views, cued, &mut trails.rand);
+    view_weather.0 = weather;
 }
 
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).

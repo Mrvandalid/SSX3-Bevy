@@ -56,9 +56,14 @@ pub struct Lighting {
     pub roots: ssx3_fx::octree::Roots,
     /// The locations whose lights are placed, in the order they loaded.
     placed: Vec<u8>,
-    /// How many times lights have left the octree (its removal count
-    /// `+0xA0`'s part the lights make).
+    /// The octree's removal count (`+0xA0`) as far as it shows: a step for
+    /// each check that found a location gone (its lights, patches,
+    /// instances and triggers leave the octree as it unloads,
+    /// `chunkresolve_block_unloaded` `0x3AAFE8` and
+    /// `worldcache_location_close`; nothing else removes one in a race).
     pub removals: u64,
+    /// The locations loaded at the last check.
+    loaded: Vec<u8>,
     /// Whether the octree has been filled once.
     filled: bool,
 }
@@ -72,7 +77,7 @@ impl Lighting {
         lit.dedup();
         let mut lights = light::WorldLights::new(lights.into_iter().map(|(_, l)| l));
         lights.place(&roots, std::iter::empty());
-        Lighting { irr, default, lights, locations, lit, roots, placed: Vec::new(), removals: 0, filled: false }
+        Lighting { irr, default, lights, locations, lit, roots, placed: Vec::new(), removals: 0, loaded: Vec::new(), filled: false }
     }
 }
 
@@ -91,19 +96,32 @@ fn place_lights(lighting: Option<ResMut<Lighting>>, stream: Option<Res<crate::wo
         Some(s) => matches!(s.streaming.cache.zone(usize::from(l)), Some(Zone::Loaded | Zone::Active | Zone::Leave | Zone::Leaving)),
         None => true,
     };
+    // Any location gone, lit or not, counts.
+    let now: Vec<u8> = match &stream {
+        Some(s) => (0..=u8::MAX).take_while(|&l| s.streaming.cache.zone(usize::from(l)).is_some()).filter(|&l| loaded(l)).collect(),
+        None => Vec::new(),
+    };
+    if lighting.loaded.iter().any(|l| !now.contains(l)) {
+        lighting.removals += 1;
+    }
+    if lighting.loaded != now {
+        lighting.loaded = now;
+    }
     if lighting.filled && lighting.placed.iter().all(|&l| loaded(l)) && lighting.lit.iter().all(|l| !loaded(*l) || lighting.placed.contains(l)) {
         return;
     }
     let kept: Vec<u8> = lighting.placed.iter().copied().filter(|&l| loaded(l)).collect();
-    let gone = kept.len() != lighting.placed.len();
-    let came: Vec<u8> = lighting.lit.iter().copied().filter(|&l| loaded(l) && !kept.contains(&l)).collect();
-    let Lighting { lights, locations, roots, placed, removals, filled, .. } = &mut *lighting;
+    let mut came: Vec<u8> = lighting.lit.iter().copied().filter(|&l| loaded(l) && !kept.contains(&l)).collect();
+    // Locations in by the same check go in as their base pages' blocks
+    // resolved (`chunkresolve_block_loaded`: the pages in the order read).
+    if let Some(s) = &stream {
+        let cache = &s.streaming.cache;
+        came.sort_by_key(|&l| cache.index().locations.get(usize::from(l)).map_or(0, |loc| cache.arrived(i16::try_from(loc.base_page).unwrap_or(-1))));
+    }
+    let Lighting { lights, locations, roots, placed, filled, .. } = &mut *lighting;
     *placed = kept.into_iter().chain(came).collect();
     let order: Vec<usize> = placed.iter().flat_map(|&p| locations.iter().enumerate().filter(move |&(_, &l)| l == p).map(|(i, _)| i)).collect();
     lights.place(roots, order);
-    if gone {
-        *removals += 1;
-    }
     *filled = true;
 }
 

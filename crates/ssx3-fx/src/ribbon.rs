@@ -52,13 +52,17 @@ pub enum Blend {
 
 /// One effect's draw: the renderer's texture (`gfx+0xF50` + 4 × the
 /// index), whether it is clamped both ways (CLAMP_1 3; else repeated), the
-/// blend, the layer, and the strips. Every strip here is depth tested
-/// GREATER without writing Z.
+/// blend, the depth test, the layer, and the strips. Every strip here is
+/// drawn without writing Z.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draw {
     pub texture: u8,
     pub clamp: bool,
     pub blend: Blend,
+    /// The renderer's default state (`0x500E20`: ZTST GEQUAL, ATST GREATER
+    /// with AREF 0), as the anger mark draws; else the effects' own, ZTST
+    /// GREATER with no alpha test.
+    pub gequal: bool,
     pub layer: u8,
     pub strips: Vec<Strip>,
 }

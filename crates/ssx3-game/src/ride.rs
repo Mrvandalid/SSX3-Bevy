@@ -567,11 +567,31 @@ pub(crate) fn event_riders(you: &str, trick: Option<&Trick>, heats: Option<&Heat
 /// each rider at its own (`Board::size`, the character's).
 pub const SCALE: f32 = 0.85;
 
+/// gp+0x788, the WorldPainter's location ([`ssx3_race::camera::PainterLocation`]),
+/// kept from race to race: nothing resets it, so a race's first ticks, until
+/// `fx_view_step` writes it, ask the last race's location (0 at boot).
+#[derive(Resource, Default)]
+struct LastPainter(u8);
+
+/// A new race starts from what the last left in gp+0x788.
+fn carry_painter(last: Res<LastPainter>, mut ride: ResMut<Ride>) {
+    ride.race.painter.location = last.0;
+}
+
+/// gp+0x788 as each tick leaves it.
+fn keep_painter(ride: Res<Ride>, mut last: ResMut<LastPainter>) {
+    if last.0 != ride.race.painter.location {
+        last.0 = ride.race.painter.location;
+    }
+}
+
 impl Plugin for RidePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz((1.0 / f64::from(sim::DT)).round()))
             .init_race_resource::<PadInput>()
             .init_race_resource::<CameraChoices>()
+            .init_resource::<LastPainter>()
+            .add_systems(FixedUpdate, (carry_painter.run_if(resource_added::<Ride>).before(RaceTick), keep_painter.after(RaceTick)).run_if(resource_exists::<Ride>))
             .add_plugins(crate::procon::ProConPlugin)
             .add_systems(Update, (reseat, sync_clips).chain().before(crate::rider::animate).in_set(crate::mode::RaceSystems))
             .add_systems(Update, (read_input, toggles, place_visuals, chase_camera, hud, fade, crate::nis::bars).chain().in_set(RideFrame).after(crate::rider::animate).in_set(crate::mode::RaceSystems))
@@ -678,6 +698,10 @@ pub struct Ride {
     /// plane.
     pub(crate) painters: std::collections::HashMap<u8, ssx3_formats::world::painter::Painter>,
     pub(crate) cam_prev: (Vec3, Vec3),
+    /// Player 1's camera reset by the replay (`cam_ctrl_reset` `0x15CD60`,
+    /// which clears its view's lens, `splash_clear_view` `0x2F3ED0`), until
+    /// the lens (`crate::fx::splash`) clears.
+    pub(crate) lens_clear: bool,
     /// Your pad's chase manual camera inputs this tick (the Manual replay
     /// camera's, [`camera::Target::sticks`]): the left stick and the right
     /// stick's x.
@@ -965,6 +989,7 @@ pub fn setup(
         begun: false,
         painters: w.painters.iter().cloned().collect(),
         cam_prev: (Vec3::ZERO, Vec3::ZERO),
+        lens_clear: false,
         sticks: [0.0; 3],
         cine,
         names: riders.iter().map(|s| s.to_string()).collect(),

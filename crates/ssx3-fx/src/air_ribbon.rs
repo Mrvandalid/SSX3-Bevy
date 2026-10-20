@@ -103,7 +103,7 @@ impl AirRibbon {
             second.push(pair(self.ring[idx][1] + hips));
             t += 1.0 / self.count as f32;
         }
-        Some(Draw { texture, clamp: !boosted, blend: Blend::Add, layer: 8, strips: vec![first, second] })
+        Some(Draw { texture, clamp: !boosted, blend: Blend::Add, gequal: false, layer: 8, strips: vec![first, second] })
     }
 }
 

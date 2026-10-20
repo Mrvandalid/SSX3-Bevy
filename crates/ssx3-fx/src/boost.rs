@@ -308,7 +308,7 @@ impl BoostRibbons {
                 .collect();
             strips.push(strip);
         }
-        Some(Draw { texture: self.texture, clamp: false, blend: Blend::Add, layer: 7, strips })
+        Some(Draw { texture: self.texture, clamp: false, blend: Blend::Add, gequal: false, layer: 7, strips })
     }
 }
 

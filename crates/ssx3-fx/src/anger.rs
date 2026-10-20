@@ -190,7 +190,7 @@ impl Anger {
         let rgba = [channel(r, 255.0), channel(g, 255.0), channel(b, 255.0), channel(a * fade, 128.0)];
         let v = |pos: Vec3, s: f32, t: f32| Vertex { pos, st: [s, t], rgba };
         let strip = vec![[v(base - half, 0.0, 1.0), v(base + half, 1.0, 1.0)], [v(top - half, 0.0, 0.0), v(top + half, 1.0, 0.0)]];
-        Some(Draw { texture: TEXTURE.0, clamp: false, blend: Blend::Alpha, layer: 7, strips: vec![strip] })
+        Some(Draw { texture: TEXTURE.0, clamp: false, blend: Blend::Alpha, gequal: true, layer: 7, strips: vec![strip] })
     }
 }
 

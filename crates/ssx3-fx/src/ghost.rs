@@ -81,7 +81,7 @@ impl Ghosts {
             lists[2].extend([vertex(c[2], 0.0, t, grey), vertex(c[3], 1.0, t, grey)]);
             lists[3].extend([vertex(c[3], 1.0, t, grey), vertex(c[0], 0.0, t, grey)]);
         }
-        Some(Draw { texture: TEXTURE, clamp: true, blend: Blend::Add, layer: 7, strips: lists.iter().map(|l| strip(l)).collect() })
+        Some(Draw { texture: TEXTURE, clamp: true, blend: Blend::Add, gequal: false, layer: 7, strips: lists.iter().map(|l| strip(l)).collect() })
     }
 }
 

@@ -346,7 +346,7 @@ impl Wake {
                     .collect::<Strip>()
             })
             .collect();
-        Some(Draw { texture: 56, clamp: false, blend: Blend::Alpha, layer: 7, strips })
+        Some(Draw { texture: 56, clamp: false, blend: Blend::Alpha, gequal: false, layer: 7, strips })
     }
 }
 
