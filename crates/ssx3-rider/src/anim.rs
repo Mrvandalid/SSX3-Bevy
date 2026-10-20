@@ -955,10 +955,10 @@ impl Clips {
         let old = self.fading.remove(k);
         let air = next.driven.is_some_and(crate::air::AirPlay::known_key);
         // A driven motion of one clip by the step comes back with its time
-        // too, which its owner takes up ([`adopt_revival`]); the grabs'
-        // (whose markers their owner counts) and the other owners' kinds,
-        // which read the rider, still supply their own.
-        let plain = next.driven.filter(|&key| key >> 16 != 0x1 && plain_driven(key).is_some());
+        // too, which its owner takes up ([`adopt_revival`]: a grab's with
+        // the markers its new instance has passed); the other owners'
+        // kinds, which read the rider, still supply their own.
+        let plain = next.driven.filter(|&key| plain_driven(key).is_some());
         if let Some(key) = plain {
             self.revived = Some((key, old.playing.time));
         }
@@ -1904,14 +1904,22 @@ impl Anim {
 
 /// A driven motion revived by its start ([`Clips::revived`]): its owner
 /// takes up the time it came back at, as the game's instance goes on from
-/// it (the wobble, the rail catch, a rail spin, a crash's anim, the turn
-/// round). The race calls it after each pick.
+/// it (a grab's start or tweak, the wobble, the rail catch, a rail spin, a
+/// crash's anim, the turn round). The race calls it after each pick.
 pub fn adopt_revival(anim: &mut Anim, b: &mut Board, tricks: &mut Tricks) {
     let Some((key, t)) = anim.clips.revived.take() else { return };
     match key >> 16 {
         0x3 => {
             if let Some(cr) = b.crash.as_mut().filter(|cr| u32::from(cr.anim) == key & 0xFFFF) {
                 cr.time = t;
+            }
+        }
+        // A grab's start or tweak: the new instance's markers are none
+        // (`0x313230`), its time set (`0x313A18`) fires those exactly
+        // there at the next advance, then those it passes from there.
+        0x1 => {
+            if let Some(g) = tricks.anim.as_mut().filter(|g| g.clip.clip as u32 == key & 0xFFFF) {
+                g.revived_at(t);
             }
         }
         0x4 => {
@@ -2383,8 +2391,7 @@ mod tests {
         c.drive_air(&mut crate::air::AirPlay::new(0x121, 1.0), 0.0);
         assert_eq!(c.current.time, 0.0);
         // A plain driven owner's instance revived comes back with its time,
-        // which its owner takes up (`adopt_revival`); a grab's still
-        // supplies its own.
+        // which its owner takes up (`adopt_revival`), a grab's too.
         c.drive(0x4_0000 | 157, 157, 1.0, None, 0.23);
         c.drive(0x8_0000 | 97, 97, 0.0, None, 0.23);
         c.drive(0x4_0000 | 157, 157, 0.5, None, 0.23);
@@ -2399,7 +2406,7 @@ mod tests {
         a.clips.drive(0x4_0000 | 157, 157, 0.0, None, 0.23);
         a.clips.revived = None;
         a.clips.drive(0x1_0000 | 80, 80, 0.1, None, 0.23);
-        assert_eq!((a.clips.current.time, a.clips.revived), (0.1, None));
+        assert_eq!((a.clips.current.time, a.clips.revived), (0.7, Some((0x1_0000 | 80, 0.7))));
     }
 
     #[test]

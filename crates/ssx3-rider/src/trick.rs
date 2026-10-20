@@ -322,6 +322,19 @@ impl GrabAnim {
         self.rate
     }
 
+    /// Revived by its start (`anim_start_clip`): the old instance's time
+    /// at `t`, and of the markers only those exactly there (`anim_track_advance`
+    /// fires them for a time set, `0x313660`); the rest as it passes them.
+    pub(crate) fn revived_at(&mut self, t: f32) {
+        self.time = t;
+        self.passed = 0;
+        for (i, &m) in self.clip.markers.iter().enumerate() {
+            if f32::from(m) / 30.0 == t {
+                self.passed |= 1 << i;
+            }
+        }
+    }
+
     /// Plays on by `dt`, held at the ends (a clip's length is its frame
     /// count less one, over 30).
     fn advance(&mut self, dt: f32) {
