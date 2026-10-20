@@ -1501,6 +1501,9 @@ pub struct AudioFrame {
     /// manager's ticks pass dt 0 until `voices_resume_all` (`0x29CB98`).
     voices_held: bool,
     change: Option<PauseChange>,
+    /// What this tick did to the voices' hold (`voices_pause_all` /
+    /// `voices_resume_all`: the pause's, or a NIS video's play and close).
+    voices_change: Option<PauseChange>,
     /// The sound object's `+0x5828`: set by `music_next_song` (`0x28F808`,
     /// the session overlay's Yes), cleared by the constructor and the
     /// resume.
@@ -1553,9 +1556,17 @@ impl AudioFrame {
         self.voices_held
     }
 
-    /// What this tick did to the pause.
+    /// What this tick did to the pause (`audio_pause` / `audio_resume`:
+    /// the song's pause and the resume's own steps).
     pub fn change(&self) -> Option<PauseChange> {
         self.change
+    }
+
+    /// What this tick did to the voices (`voices_pause_all`, its walk
+    /// `voice_manager_pause` `0x2ACFD0` over the 64 records, and
+    /// `voices_resume_all` `0x29CB98`): the pause's and a NIS video's alike.
+    pub fn voices_change(&self) -> Option<PauseChange> {
+        self.voices_change
     }
 
     /// `music_next_song` changed the song (`+0x5828` set): the next
@@ -1864,6 +1875,7 @@ pub(crate) fn voices_pause(frame: &mut AudioFrame, audio: &mut Audio) {
     lib.core.voices.records.pause_all();
     lib.core.timers.held = true;
     frame.voices = false;
+    frame.voices_change = Some(PauseChange::Pause);
 }
 
 /// `voices_resume_all` (`0x29CB98`, the video player's close): every voice
@@ -1875,6 +1887,7 @@ pub(crate) fn voices_resume(frame: &mut AudioFrame, audio: &mut Audio) {
     let mut lib = audio.library().lock();
     lib.core.voices.records.resume_all();
     lib.core.timers.held = false;
+    frame.voices_change = Some(PauseChange::Resume);
 }
 
 /// Each game tick, before the race's (and before the pause's check,
@@ -1889,6 +1902,7 @@ pub(crate) fn voices_resume(frame: &mut AudioFrame, audio: &mut Audio) {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn frame_tick(ride: Option<Res<crate::ride::Ride>>, hud: Option<Res<crate::ui::hud::GameHud>>, stream: Option<Res<crate::world::stream::WorldStream>>, mut frame: ResMut<AudioFrame>, mixer: Res<Mixer>, mut audio: Audio) {
     frame.change = None;
+    frame.voices_change = None;
     frame.resume_stops_speech = false;
     crate::audio::library::upkeep(audio.library(), Some(&mixer));
     audio.library().drive(OUT_RATE / ssx3_audio::frame::TICKS_HZ);

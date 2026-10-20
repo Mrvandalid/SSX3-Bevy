@@ -729,7 +729,7 @@ pub(crate) fn tick(args: Res<crate::Args>, ride: Option<Res<Ride>>, hud: Option<
     }
     // The resume's distances (`0x2AD538`: every record's −1), so the next
     // 3D update takes doppler 1.
-    if frame.change() == Some(crate::audio::PauseChange::Resume) {
+    if frame.voices_change() == Some(crate::audio::PauseChange::Resume) {
         rs.for_each_spatial(Spatial::forget);
     }
     // The audio frame: the voice manager's tick, every voice's callback

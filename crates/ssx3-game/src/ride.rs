@@ -618,7 +618,7 @@ impl Plugin for RidePlugin {
             .add_systems(FixedUpdate, crate::nis::load_sound_banks.before(crate::ui::hud::tick).run_if(crate::world::stream::every_tick))
             // The script engine's video player, after its tick in the HUD's.
             .init_race_resource::<crate::nis::NisMovie>()
-            .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::ui::hud::engine).in_set(RaceTick).run_if(crate::world::stream::state_steps))
+            .add_systems(FixedUpdate, crate::nis::movie_tick.after(crate::ui::hud::engine).before(crate::audio::ride_sound::tick).in_set(RaceTick).run_if(crate::world::stream::state_steps))
             // The scripts' counters kept from race to race (`crate::nis::NisPlays`).
             .init_resource::<crate::nis::NisPlays>()
             .add_systems(FixedUpdate, (crate::nis::restore_plays.before(crate::ui::hud::pause), crate::nis::keep_plays.after(crate::nis::movie_tick)));

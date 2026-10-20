@@ -755,8 +755,9 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
     sp.riders = (racers.len() > 1).then(|| (speaker(0), speaker(1)));
     // `voices_pause_all` on the stream's record (`0x2AC7F0`: kind 3, pitch
     // 0 through `0x2A9C60` → the library's stream pitch `0x3B7B08`, which
-    // holds it as `music_pause` holds the song's; level 0).
-    if frame.change() == Some(audio::PauseChange::Pause) {
+    // holds it as `music_pause` holds the song's; level 0): the pause's
+    // and a NIS video's play alike.
+    if frame.voices_change() == Some(audio::PauseChange::Pause) {
         for q in deck.heard.queue.iter_mut().chain(deck.model.queue.iter_mut()) {
             (q.pitch, q.left, q.right) = (0.0, 0.0, 0.0);
         }
@@ -1258,10 +1259,10 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
             g.voice.hear(&heard, mixer.voice_for(cat::CHARACTER, g.character));
         }
     }
-    // `audio_resume`'s, after the frame (`0x2AC858`): the stream's pitch
-    // 0x1000, its level left for the next 3D update; the distances
-    // forgotten (`0x2AD538`).
-    if frame.change() == Some(audio::PauseChange::Resume) {
+    // `voices_resume_all`'s (`audio_resume`'s or a NIS video's close),
+    // after the frame (`0x2AC858`): the stream's pitch 0x1000, its level
+    // left for the next 3D update; the distances forgotten (`0x2AD538`).
+    if frame.voices_change() == Some(audio::PauseChange::Resume) {
         for q in deck.heard.queue.iter_mut().chain(deck.model.queue.iter_mut()) {
             q.pitch = 1.0;
         }
@@ -1271,6 +1272,8 @@ fn tick(ride: Option<Res<Ride>>, rs: Option<ResMut<RaceSpeech>>, mut mixer: ResM
         if let Some(g) = rs.grunt.as_mut() {
             g.spatial.forget();
         }
+    }
+    if frame.change() == Some(audio::PauseChange::Resume) {
         // With `+0x5828` set (a song skipped from the pause menu,
         // `music_next_song`), the stream stopped (`speech_stop`) and the
         // DJ's flags cleared (`dj_flags_clear`).
