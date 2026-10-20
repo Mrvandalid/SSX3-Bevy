@@ -63,7 +63,7 @@ So the strategy has four parts: classify every function, read all the game code 
 **Tools.**
 - Ghidra 12.1.4 with `SLES_516.97` and the MCP (§5).
 - PCSX2 with PINE, read by `ssx3-probe`.
-- vgmstream and ffmpeg.
+- vgmstream and ffmpeg (WAVs and `.mpg`s for listening and the decoders' checks; the game decodes the disc itself).
 - Rust with Bevy 0.19, and Python 3.14.
 
 **The port so far.** The first cut of the old Phases 0–4 is done ([docs/progress.md](docs/progress.md)):

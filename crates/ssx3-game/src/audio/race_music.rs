@@ -2,9 +2,10 @@
 //! played through a stream of our own: the game's platform layer
 //! (`pathxSND`, `0x2ADCF0`–`0x2AF5D0`) as a deck of segments played back to
 //! back for the main stream, and the loop bank's samples started one per
-//! beat for the loops. The segments are the WAVs `ssx3-extract audio`
-//! writes per map (`<map>.<entry + 1>.wav`, `docs/formats/ea-audio.md`),
-//! read as PATH queues them.
+//! beat for the loops. The segments are the parts of each song's `.mus`,
+//! at the offsets its map's sample table gives (`docs/formats/ea-audio.md`),
+//! read through `ssx3_formats::data` and decoded (`ssx3_formats::ea_codec`)
+//! as PATH queues them.
 //!
 //! Clocks: PATH's on the race's 60 Hz tick (its main pass every 5 ticks, the
 //! driver's every tick); the sound object's one timer table
@@ -37,7 +38,7 @@ use crate::audio::{self, Audio, LEVEL, Mixer, Pcm, Voice};
 use crate::ride::Ride;
 
 /// A segment on the main stream: its samples (none when silent or not
-/// converted: then just its length) and whether its start is held.
+/// decodable: then just its length) and whether its start is held.
 struct Segment {
     pcm: Option<Arc<Pcm>>,
     frames: usize,
@@ -47,7 +48,7 @@ struct Segment {
 
 impl Segment {
     /// Its format as the library's stream compares them (`sstream_service`:
-    /// the codec, the rate and the channels; the converted WAVs keep the
+    /// the codec, the rate and the channels; the decoded parts keep the
     /// last two, the codec being the same for every part).
     fn format(&self) -> (u32, usize) {
         (self.rate, self.pcm.as_ref().map_or(2, |p| p.channels()))
@@ -316,7 +317,7 @@ pub struct RaceMusic {
     volumes: [u8; 2],
     /// The last loop sample's end (ms on PATH's clock).
     shot_end: u32,
-    /// Converted audio found: without it nothing is read.
+    /// The music audible (songs found and an output): without it nothing is read.
     audible: bool,
     /// Ticks since the race began (PATH's clock), the last audio frame
     /// taken.
@@ -721,7 +722,7 @@ fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::libr
 }
 
 /// The music (`MUSIC.INF`, `PLAYLIST.INF` and every song's map), its songs,
-/// each song's folder and map name, and whether converted audio is there.
+/// each song's folder and map name, and whether the music is audible.
 #[allow(clippy::type_complexity)]
 fn open(args: &Args) -> (Option<Music>, Vec<ssx3_audio::music::SongConfig>, HashMap<usize, (PathBuf, String)>, bool) {
     let extracted = audio::extracted(args).to_path_buf();
@@ -1341,8 +1342,8 @@ mod tests {
     /// A music excerpt through the library's service offline: the map
     /// select's first six parts (32 kHz, six channels) decoded from its
     /// `.mus` on the main stream, ten seconds of the output when the dump
-    /// has them; each part the samples of vgmstream's WAV when those are
-    /// there. With `SSX3_RENDER` set to a folder it is written there
+    /// has them; each part checked against the WAV `ssx3-extract audio`
+    /// writes (vgmstream's) when that is there. With `SSX3_RENDER` set to a folder it is written there
     /// (`music.wav`).
     #[test]
     fn a_music_excerpt_renders() {

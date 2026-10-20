@@ -39,8 +39,8 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | `.isb`, `.dbl` | audio and `BE/` | Unknown | Small; probably sound and event metadata |
 | `.eam` | `AUDIO.BIG` | **Ours** ([eam.md](eam.md)): EA's MIDI sequences, from the sound library's sequencer; all 9 parse | The crowd's cheers, falls and anticipation (`CONFIG/CROWD.INF`), on `Crowd.bnk` |
 | VU microcode | `SLES_516.97` (VIF `MPG` packets) | **Ours** ([vu.md](vu.md)): a disassembler; 7 VU1 programs | ps2tek's VU and VIF pages |
-| EA audio: `SCHl`, `BNKl`, `xDFP` music | `AUDIO/` | **Ours** (containers, [ea-audio.md](ea-audio.md)); vgmstream decodes | See §3 |
-| Movies: `MPCh` video and `SC*` audio chunks | `MOVIES/` | **Ours** ([movie.md](movie.md)): `ssx3_formats::movie`; the port decodes the MPEG-2 itself (`na_mpeg2_decoder`), vgmstream the audio | See §3 |
+| EA audio: `SCHl`, `BNKl`, `xDFP` music | `AUDIO/` | **Ours** (containers and codecs, [ea-audio.md](ea-audio.md): `ssx3_formats::ea_codec`) | See §3 |
+| Movies: `MPCh` video and `SC*` audio chunks | `MOVIES/` | **Ours** ([movie.md](movie.md)): `ssx3_formats::movie`; the port decodes the MPEG-2 itself (`na_mpeg2_decoder`) and the audio (`ea_codec`) | See §3 |
 
 ## 2. Community sources
 
@@ -55,7 +55,7 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 
 ## 3. Audio and video: external tools
 
-As the plan says, vgmstream and ffmpeg decode the audio and video; we parse only the containers ([ea-audio.md](ea-audio.md)). Installed 2026-10-04: `vgmstream-cli` r2117 at `D:\_Other\Vgmstream\`, and ffmpeg 9.0.2 through winget, on the user PATH.
+The game decodes the disc's audio itself (`ssx3_formats::ea_codec`, checked sample for sample against vgmstream's WAVs) and the movies' MPEG-2 (`na_mpeg2_decoder`); vgmstream and ffmpeg write WAVs and `.mpg`s for listening and for those checks only ([ea-audio.md](ea-audio.md)). Installed 2026-10-04: `vgmstream-cli` r2117 at `D:\_Other\Vgmstream\`, and ffmpeg 9.0.2 through winget, on the user PATH.
 
 ```bash
 VGMSTREAM_CLI="D:/_Other/Vgmstream/vgmstream-cli.exe" cargo run --release -p ssx3-extract -- audio extracted

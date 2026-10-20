@@ -430,7 +430,7 @@ struct Entry {
 /// A part to stream (`0x2B0200`'s call of `speech_play_stream`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
-    /// The header and line: the WAV is [`Speech::wav`].
+    /// The header and line: the stream is line `line` of [`Speech::dat`].
     pub bank: usize,
     pub line: usize,
     pub event: u16,

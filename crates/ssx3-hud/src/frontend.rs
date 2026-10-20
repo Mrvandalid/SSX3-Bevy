@@ -317,8 +317,8 @@ pub enum Request {
     /// A cheat code accepted (`fe_cheat_code`): what it gives profile 0's
     /// characters.
     CheatCode(crate::options::Cheat),
-    /// The radio's preview of a song (`music_preview`, `0x2B46A0`; the
-    /// front end's music isn't ported).
+    /// The radio's preview of a song (`music_preview`, `0x2B46A0`), played
+    /// on the front end's music.
     SongPreview(usize),
     /// A music event (`music_event`, the sound object's listener `+0x1C`):
     /// the radio's Back after buying sends 10.

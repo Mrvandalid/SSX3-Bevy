@@ -1,9 +1,9 @@
 //! Sound: the game's banks played back through our own voices.
 //!
-//! The banks (`AUDIO.BIG`, `docs/formats/ea-audio.md`) are decoded offline
-//! by vgmstream (`ssx3-extract audio`: one WAV per sound, numbered among the
-//! slots that aren't empty); their headers give each sound's slot, loop and
-//! regions. A play starts a voice for each region the game's request takes,
+//! The banks (`AUDIO.BIG`, `docs/formats/ea-audio.md`) are read through
+//! `ssx3_formats::data` (from the dump or the disc image) and their sounds
+//! decoded by the port itself (`ssx3_formats::ea_codec`) as a bank loads;
+//! their headers give each sound's slot, loop and regions. A play starts a voice for each region the game's request takes,
 //! each run by EA's library as the game's is (`ssx3_audio::snd`: the patch's
 //! volume, pitch, envelope and tables, ticked 100 times for 94 of the
 //! library's passes (93.75 a second), and a stop's fade), at the level, azimuth and pitch
@@ -11,7 +11,7 @@
 //! through the library's speaker tables into the SPU's volumes, which the
 //! IOP driver sets or sweeps (`docs/code/sound.md`, *The output*). The sequencer's notes ([`Audio::play_note`]) are
 //! plays at their own key, velocity and bend, released by a note-off.
-//! Without the converted files the game runs silent.
+//! A bank that isn't there leaves its slots silent.
 
 pub mod library;
 pub mod race_music;
@@ -143,7 +143,7 @@ impl Pcm {
         }
     }
 
-    /// A 16-bit PCM WAV, as vgmstream writes it (the tests' sounds).
+    /// A 16-bit PCM WAV (the tests' sounds only; the game decodes the banks).
     #[cfg(test)]
     pub(crate) fn from_wav(bytes: &[u8], looping: Option<(u32, u32)>) -> Option<Self> {
         if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
@@ -899,7 +899,7 @@ impl Slot {
 pub struct Sounds {
     banks: HashMap<u8, BankSlots>,
     /// Each slot's length from its bank's header ([`slot_length`]), for
-    /// the simulation's clock: there whether its WAVs are or not.
+    /// the simulation's clock: there whether its sounds decode or not.
     lengths: HashMap<u8, Arc<Vec<Length>>>,
     lib: Option<crate::audio::library::Library>,
 }
@@ -957,7 +957,7 @@ pub(crate) type BankSlots = Arc<Vec<Option<Arc<Slot>>>>;
 
 impl Sounds {
     /// The world's banks from `dir` (`…/AUDIO.BIG/data/audio`): each bank's
-    /// header and its slots' WAVs. Missing files leave slots silent.
+    /// header and its slots' sounds, decoded. Missing files leave slots silent.
     pub fn load(dir: &Path) -> Self {
         let files: HashMap<String, std::path::PathBuf> = ssx3_formats::data::read_dir(dir)
             .into_iter()
@@ -992,7 +992,7 @@ impl Sounds {
     }
 
     /// One more bank into an index from its file (`BANKS.INF`'s or a
-    /// grunt bank, `DATA/AUDIO/GRNT_<x>.BNK`) and the WAVs beside it;
+    /// grunt bank, `DATA/AUDIO/GRNT_<x>.BNK`), its sounds decoded;
     /// false if the file isn't there.
     pub fn load_bank(&mut self, index: u8, path: &Path) -> bool {
         ssx3_formats::data::read(path).is_ok_and(|d| self.load_bank_data(index, &d))
@@ -2062,7 +2062,7 @@ fn load_sounds(args: Res<Args>, mut sounds: ResMut<Sounds>, mut mixer: ResMut<Mi
     let started = std::time::Instant::now();
     sounds.replace(Sounds::load(&extracted.join("DATA/AUDIO/AUDIO.BIG/data/audio")));
     if sounds.is_empty() {
-        info!("sound: no converted banks (run `ssx3-extract audio`): silent");
+        info!("sound: no banks in the data: silent");
     } else {
         info!("sound: {} banks in {:.1?}", sounds.banks.len(), started.elapsed());
     }
@@ -2353,7 +2353,7 @@ pub(crate) mod tests {
     }
 
     /// Every world bank's sounds through the library's voices, a second
-    /// each, when the dump's converted banks are there: each slot keeps every
+    /// each, when the dump's banks are there: each slot keeps every
     /// region the game's request plays, those on samples of their own (49)
     /// with their own (as long as their stream says), and no voice blows past the
     /// output's full scale (the dump at `SSX3_EXTRACTED`, else at the

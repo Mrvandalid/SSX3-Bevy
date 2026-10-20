@@ -2,8 +2,8 @@
 //! the first-run screen ([`screen`]) when there is none yet.
 //!
 //! At start-up, in order: the command line's (`--iso`, `--data`, `--world`
-//! in a dump); `SSX3_ISO`, unless a dev's `extracted/` is here (the dump
-//! holds the converted audio, so it comes first); the settings file's
+//! in a dump); `SSX3_ISO`, unless a dev's `extracted/` is here (the dev's
+//! own dump comes first); the settings file's
 //! `[game]` (`data`, an install's folder, or `iso`, the image played from);
 //! a dev's `extracted/` in the working directory; else the first-run
 //! screen, which checks the image the player gives it, installs it (or

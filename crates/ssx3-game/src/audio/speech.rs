@@ -33,8 +33,8 @@ use crate::Args;
 use crate::audio::{self, Audio, Mixer, Pcm, Spatial, Voice};
 use crate::ride::Ride;
 
-/// A segment on the stream: its samples (none when not converted: then
-/// just its length), its gains and pitch as the last tick heard it, and
+/// A segment on the stream: its samples (none when its line doesn't
+/// decode: then just its length), its gains and pitch as the last tick heard it, and
 /// who is speaking.
 struct Queued {
     pcm: Option<Arc<Pcm>>,
@@ -57,7 +57,7 @@ struct Queued {
 
 impl Queued {
     /// Its format as the stream compares them (`sstream_service`: the
-    /// codec, the rate and the channels; the converted WAVs keep the last
+    /// codec, the rate and the channels; the decoded lines keep the last
     /// two, the codec being EA's for every line).
     fn format(&self) -> (u32, usize) {
         (self.rate, self.pcm.as_ref().map_or(1, |p| p.channels()))
@@ -525,7 +525,7 @@ fn load(mut commands: Commands, args: Res<Args>, library: Res<crate::audio::libr
     }
     let audible = args.screenshot.is_none() && speech.as_ref().is_some_and(|s| s.dats.iter().any(ssx3_formats::data::is_file));
     match &speech {
-        Some(s) => info!("speech: {} events, {} banks{}", s.lib.db.events.len(), s.dats.len(), if audible { "" } else { " (silent: no converted speech or no output)" }),
+        Some(s) => info!("speech: {} events, {} banks{}", s.lib.db.events.len(), s.dats.len(), if audible { "" } else { " (silent: no speech or no output)" }),
         None => info!("speech: no event database: silent"),
     }
     let deck = Arc::new(Mutex::new(Deck::default()));

@@ -108,8 +108,8 @@ pub struct MovieAudio {
 }
 
 impl MovieAudio {
-    /// The WAV vgmstream writes (16-bit PCM), as [`MovieAudio::from_samples`]
-    /// (the tests').
+    /// A 16-bit PCM WAV, as [`MovieAudio::from_samples`] (the tests' only:
+    /// the game decodes the movies' audio itself).
     #[cfg(test)]
     fn from_wav(bytes: &[u8]) -> Option<MovieAudio> {
         if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
