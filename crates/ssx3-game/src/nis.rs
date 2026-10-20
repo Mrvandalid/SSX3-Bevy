@@ -724,8 +724,10 @@ fn game(v: Vec3) -> Vec3 {
 }
 
 /// What `nis_queue_finish` (`0x27A988`) reads as the finish's phase 0 ends
-/// (`ssx3_race::nis::FinishCast`): the event's handler (its heats, `+0x98`;
-/// none while they go on, `+0x9C` clear: the finish queues nothing then),
+/// (`ssx3_race::nis::FinishCast`): the game mode's handler (its heats,
+/// `+0x98`, and the event done, `+0x9C`, as the port's handlers keep them:
+/// `ssx3_race::event`; none while they go on, the finish queues nothing
+/// then; Quick Play's and the free ride's queue nothing anyway),
 /// the places and order its results left (`0x536130`, `0x536108`; the
 /// race's standings without them), the humans (the player, racer 0), each
 /// slot's override, and the Big Challenge's intro as the player's
@@ -764,8 +766,8 @@ pub fn finish_cast(ride: &crate::ride::Ride, info: &ssx3_hud::overlay::RaceInfo,
     // challenge open; the cast the first AI rider (`+0x48`), else the
     // first actor (`+0x5C`), −1 for none.
     let you_override = overrides.first().copied().unwrap_or(0);
-    let code = usize::try_from(info.event_id).ok().and_then(|e| ssx3_hud::eventselect::EVENTS.get(e)).map_or("", |e| e.1);
-    let peak = ssx3_rider::stats::event_peak(code) as i32;
+    // The event record's peak (its word `+0x54`).
+    let peak = usize::try_from(info.event_id).ok().and_then(|e| ssx3_hud::eventselect::EVENTS.get(e)).map_or(0, |e| i32::from(e.2));
     let due = !(10..=20).contains(&you_override) && ssx3_race::nis::challenge_intro_due(flags, peak, info.kind == 0);
     let cast = ride.race.cast();
     let first_ai = if cast.ai + cast.actors > 0 { cast.players as i32 } else { -1 };
