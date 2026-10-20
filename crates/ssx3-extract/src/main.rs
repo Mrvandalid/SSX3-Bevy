@@ -59,6 +59,9 @@ usage:
                                     (docs/releases.md; run from the repository's root)
   ssx3-extract crisp-ui <extracted> [<preview dir>]
                                     the crisp-ui mod's survey: the UI's pictures flat or not, traced or not
+  ssx3-extract vector-font <extracted> <out.png> [<face.ttf>[@weight] ...]
+                                    the vector-font mod's faces (else the given ones) beside the game's
+                                    fonts: some of its strings in each, at 2x
   ssx3-extract hd-match <pack dir> <extracted> <out.toml> [--pairs <dir>]
                                     match a Dolphin HD texture pack's DDS to the PS2 textures by
                                     content; writes the mapping to <out> (in the pack's folder,
@@ -74,6 +77,7 @@ mod extract;
 mod release;
 mod hd_match;
 mod rider_survey;
+mod vector_font;
 mod vu;
 mod world;
 mod world_models;
@@ -134,6 +138,7 @@ fn main() -> ExitCode {
         ["world-dump", ssb, kind, count, dir] => (|| world::dump(Path::new(ssb), kind.parse()?, count.parse()?, Path::new(dir)))(),
         ["crisp-ui", extracted] => crisp_ui::run(Path::new(extracted), None),
         ["crisp-ui", extracted, previews] => crisp_ui::run(Path::new(extracted), Some(Path::new(previews))),
+        ["vector-font", extracted, out, faces @ ..] => vector_font::run(Path::new(extracted), Path::new(out), faces),
         ["hd-match", pack, extracted, out] => hd_match::run(Path::new(pack), Path::new(extracted), Path::new(out), None),
         ["hd-match", pack, extracted, out, "--pairs", dir] => hd_match::run(Path::new(pack), Path::new(extracted), Path::new(out), Some(Path::new(dir))),
         _ => {

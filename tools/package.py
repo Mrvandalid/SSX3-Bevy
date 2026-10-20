@@ -206,6 +206,13 @@ def main():
     run([cargo_about(target_dir), "generate", "-c", str(ROOT / "tools/about/about.toml"),
          "-m", str(ROOT / "crates/ssx3-game/Cargo.toml"), str(ROOT / "tools/about/about.hbs"),
          "-o", str(stage / "THIRD-PARTY-NOTICES.txt")], cwd=ROOT)
+    # The fonts the exe embeds (the vector-font mod, crates/ssx3-mods/assets/fonts):
+    # their licences after the crates'.
+    with open(stage / "THIRD-PARTY-NOTICES.txt", "a", encoding="utf-8", newline="") as notices:
+        for licence in sorted((ROOT / "crates/ssx3-mods/assets/fonts").glob("OFL-*.txt")):
+            face = licence.stem[len("OFL-"):]
+            notices.write(f"\r\n\r\n==== Font: {face} (embedded; the vector-font mod), SIL Open Font License 1.1 ====\r\n\r\n")
+            notices.write(licence.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n"))
 
     bad = check_folder(stage, exe_name)
     if bad:

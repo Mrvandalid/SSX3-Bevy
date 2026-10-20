@@ -446,6 +446,13 @@ pub fn check(o: &Outline, cov: &[f32], w: usize, h: usize) -> Fit {
 /// each texel's distance (pixels) to the outline, positive inside, as a
 /// byte over ±`spread` (128 on the edge).
 pub fn field(o: &Outline, w: usize, h: usize, k: usize, spread: f32) -> Vec<u8> {
+    field_with(o, w, h, k, spread, false, 0.0)
+}
+
+/// [`field`], inside by the non-zero rule when `nonzero` (a TrueType
+/// outline's, whose contours may overlap; else even-odd), the edge moved
+/// out by `grow` pixels (in by a negative one).
+pub fn field_with(o: &Outline, w: usize, h: usize, k: usize, spread: f32, nonzero: bool, grow: f32) -> Vec<u8> {
     let (fw, fh) = (w * k, h * k);
     let s = 1.0 / k as f32;
     let mut dist = vec![spread; fw * fh];
@@ -470,9 +477,9 @@ pub fn field(o: &Outline, w: usize, h: usize, k: usize, spread: f32) -> Vec<u8> 
             }
         }
     }
-    // The sign, row by row: even-odd crossings.
+    // The sign, row by row: the crossings (even-odd, or their windings).
     let mut out = vec![0u8; fw * fh];
-    let mut xs: Vec<f32> = Vec::new();
+    let mut xs: Vec<(f32, i32)> = Vec::new();
     for ty in 0..fh {
         let py = (ty as f32 + 0.5) * s;
         xs.clear();
@@ -481,19 +488,21 @@ pub fn field(o: &Outline, w: usize, h: usize, k: usize, spread: f32) -> Vec<u8> 
             for i in 0..n {
                 let (a, b) = (lp[i], lp[(i + 1) % n]);
                 if (a[1] > py) != (b[1] > py) {
-                    xs.push(a[0] + (py - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+                    xs.push((a[0] + (py - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), if b[1] > a[1] { 1 } else { -1 }));
                 }
             }
         }
-        xs.sort_by(f32::total_cmp);
-        let mut c = 0;
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut c, mut wind) = (0, 0i32);
         for tx in 0..fw {
             let px = (tx as f32 + 0.5) * s;
-            while c < xs.len() && xs[c] <= px {
+            while c < xs.len() && xs[c].0 <= px {
+                wind += if nonzero { xs[c].1 } else { 1 };
                 c += 1;
             }
             let d = dist[ty * fw + tx];
-            let signed = if c % 2 == 1 { d } else { -d };
+            let inside = if nonzero { wind != 0 } else { wind % 2 == 1 };
+            let signed = if inside { d } else { -d } + grow;
             let v = 0.5 + signed / (2.0 * spread);
             out[ty * fw + tx] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         }

@@ -27,6 +27,7 @@ use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use ssx3_hud::ui::Item;
 use ssx3_hud::Source;
 use ssx3_mods::crisp_ui::{self, Out, Region, Settings, Shape};
+use ssx3_mods::vector_font::{self, Fitted, GameFont, Pen, Placed as VPlaced};
 
 pub struct CrispUiPlugin;
 
@@ -122,23 +123,55 @@ pub struct CrispStore {
     pictures: HashMap<String, Pictures>,
     /// [`ssx3_hud::draw::PORT_BUTTONS`]' glyphs, by index.
     port: Vec<Option<Arc<Shape>>>,
+    /// The `vector-font` mod's faces.
+    pub vector: VectorFonts,
+}
+
+/// The `vector-font` mod's state: its settings, and per game font (0
+/// `FEFONT`, 1 `HUDFONT`) the font's metrics, the face fitted to it (made
+/// at once, on this thread, when the settings ask for another: a few tens
+/// of milliseconds, so a render is the same every run) and its material.
+#[derive(Default)]
+pub struct VectorFonts {
+    settings: Option<vector_font::Settings>,
+    game: [Option<Arc<GameFont>>; 2],
+    made: [Option<(usize, u32, u32)>; 2],
+    fitted: [Option<Arc<Fitted>>; 2],
+    materials: [Option<Handle<SdfMaterial>>; 2],
+}
+
+impl VectorFonts {
+    /// On, with a face ready for font `f`.
+    fn ready(&self, f: usize) -> bool {
+        self.settings.is_some_and(|s| s.on[f]) && self.fitted[f].is_some() && self.materials[f].is_some()
+    }
+
+    fn any(&self) -> bool {
+        self.ready(0) || self.ready(1)
+    }
 }
 
 impl Default for CrispStore {
     fn default() -> Self {
-        CrispStore { settings: Settings::OFF, build: Build::Idle, fonts: [None, None], solid: None, pictures: HashMap::new(), port: Vec::new() }
+        CrispStore { settings: Settings::OFF, build: Build::Idle, fonts: [None, None], solid: None, pictures: HashMap::new(), port: Vec::new(), vector: VectorFonts::default() }
     }
 }
 
 impl CrispStore {
-    /// Made and wanted: the draws may take items.
-    pub fn active(&self) -> bool {
+    /// `crisp-ui`'s things made and wanted.
+    fn crisp_ready(&self) -> bool {
         self.settings.any() && matches!(self.build, Build::Ready)
+    }
+
+    /// Made and wanted (`crisp-ui`'s or `vector-font`'s): the draws may take
+    /// items.
+    pub fn active(&self) -> bool {
+        self.crisp_ready() || self.vector.any()
     }
 
     /// The port's own buttons in the glyph texts (`ssx3_hud::Assets::port_glyphs`).
     pub fn port_glyphs(&self) -> bool {
-        self.active() && self.settings.glyphs
+        self.crisp_ready() && self.settings.glyphs
     }
 }
 
@@ -156,12 +189,13 @@ fn prepare(args: Res<crate::Args>, mut store: ResMut<CrispStore>, mut images: Re
     if store.settings != settings {
         store.settings = settings;
         let soft = settings.softness;
-        for h in store.fonts.iter().flatten() {
+        for h in store.fonts.iter().chain(&store.vector.materials).flatten() {
             if let Some(mut m) = materials.get_mut(h) {
                 m.params.x = soft;
             }
         }
     }
+    prepare_vector(&args, &mut store, &mut images, &mut materials);
     if !settings.any() {
         return;
     }
@@ -192,6 +226,45 @@ fn prepare(args: Res<crate::Args>, mut store: ResMut<CrispStore>, mut images: Re
             store.build = Build::Ready;
         }
         Build::Ready => {}
+    }
+}
+
+/// The `vector-font` mod's settings followed: a game font's face fitted
+/// again (and its field put in a new image) when its face, weight or size
+/// changes; the game fonts' metrics read the first time.
+fn prepare_vector(args: &crate::Args, store: &mut CrispStore, images: &mut Assets<Image>, materials: &mut Assets<SdfMaterial>) {
+    let vs = vector_font::Settings::of(crate::mods::on(args, crate::mods::Mod::VectorFont), &args.mod_options);
+    if store.vector.settings == Some(vs) {
+        return;
+    }
+    store.vector.settings = Some(vs);
+    let soft = store.settings.softness;
+    for (f, name) in ["FEFONT", "HUDFONT"].into_iter().enumerate() {
+        let key = vs.fit_key(f);
+        if key.is_none() || store.vector.made[f] == key {
+            continue;
+        }
+        if store.vector.game[f].is_none() {
+            let root = data_root(args);
+            store.vector.game[f] = ssx3_formats::data::read(root.join(format!("DATA/FONTS/{name}.SFN"))).ok().and_then(|d| ssx3_formats::sfn::parse(&d).ok()).map(|font| Arc::new(GameFont::new(&font)));
+        }
+        let t = std::time::Instant::now();
+        let fitted = store.vector.game[f].as_ref().and_then(|g| vs.fit(f, g));
+        store.vector.made[f] = key;
+        let Some(fitted) = fitted else {
+            store.vector.fitted[f] = None;
+            continue;
+        };
+        info!("vector-font: {name} fitted in {:.0} ms ({} glyphs, {} × {})", t.elapsed().as_secs_f32() * 1000.0, fitted.glyphs.len(), fitted.sdf.width, fitted.sdf.height);
+        let mut image = Image::new(Extent3d { width: fitted.sdf.width, height: fitted.sdf.height, depth_or_array_layers: 1 }, TextureDimension::D2, fitted.sdf.data.clone(), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+        let field = images.add(image);
+        if let Some(mut m) = store.vector.materials[f].as_ref().and_then(|h| materials.get_mut(h)) {
+            m.field = Some(field);
+        } else {
+            store.vector.materials[f] = Some(materials.add(SdfMaterial { params: Vec4::new(soft, 1.0, 0.0, 0.0), field: Some(field), ..SdfMaterial::solid() }));
+        }
+        store.vector.fitted[f] = Some(Arc::new(fitted));
     }
 }
 
@@ -296,6 +369,8 @@ impl CrispDraw<'_, '_> {
 enum Look {
     /// A font's field, in runs.
     Font(usize),
+    /// The `vector-font` mod's face for a game font, in runs.
+    Vector(usize),
     /// A traced picture or a glyph through a quad.
     Piece,
     /// A traced picture through a textured primitive's triangles.
@@ -330,8 +405,8 @@ struct Slot {
     /// Its own material (a piece's place and tint) and what it holds.
     own: Handle<SdfMaterial>,
     held: ([Vec4; 2], [f32; 4]),
-    /// What its own mesh holds.
-    drawn: Option<(Look, Vec<Item>)>,
+    /// What its own mesh holds (with the vector glyphs' places).
+    drawn: Option<(Look, Vec<Item>, Vec<Option<VPlaced>>)>,
 }
 
 /// A run being gathered (a piece or a primitive is one alone).
@@ -375,15 +450,23 @@ impl Crisp {
         let pictures = store.pictures.get(&self.ui);
         let mut taken = vec![false; items.len()];
         let mut runs: Vec<Run> = Vec::new();
+        let vplaced = vector_layout(&store.vector, items);
         for (k, item) in items.iter().enumerate() {
-            let Some(look) = look_of(store, pictures, images, item) else { continue };
+            let look = match (&vplaced[k], item) {
+                (Some(_), Item::Quad(q)) => match q.source {
+                    Source::Font(f) => Some(Look::Vector(f as usize)),
+                    _ => None,
+                },
+                _ => look_of(store, pictures, images, item),
+            };
+            let Some(look) = look else { continue };
             let layer = match item {
                 Item::Quad(q) => q.layer,
                 Item::Prim(p) => p.layer,
             };
             taken[k] = true;
             match runs.last_mut() {
-                Some(r) if matches!(look, Look::Font(_)) && r.look == look && r.layer == layer && r.last + 1 == k => r.last = k,
+                Some(r) if matches!(look, Look::Font(_) | Look::Vector(_)) && r.look == look && r.layer == layer && r.last + 1 == k => r.last = k,
                 _ => runs.push(Run { look, layer, first: k, last: k }),
             }
         }
@@ -439,6 +522,7 @@ impl Crisp {
                 // its own mesh, made again when its items change.
                 let handle = match run.look {
                     Look::Font(f) => store.fonts[f].clone(),
+                    Look::Vector(f) => store.vector.materials[f].clone(),
                     _ => store.solid.clone(),
                 };
                 let Some(handle) = handle else { continue };
@@ -449,13 +533,18 @@ impl Crisp {
                     mesh2d.0 = slot.mesh.clone();
                 }
                 let run_items = &items[run.first..=run.last];
-                if slot.drawn.as_ref().is_none_or(|(l, it)| *l != run.look || it.as_slice() != run_items) {
+                let run_placed: Vec<Option<VPlaced>> = vplaced[run.first..=run.last].iter().map(|v| v.flatten()).collect();
+                if slot.drawn.as_ref().is_none_or(|(l, it, vp)| *l != run.look || it.as_slice() != run_items || *vp != run_placed) {
                     let mut verts: Vec<(Out, [f32; 2])> = Vec::new();
-                    for item in run_items {
-                        geometry(store, pictures, item, &mut verts);
+                    for (item, v) in run_items.iter().zip(&run_placed) {
+                        match (run.look, item, v) {
+                            (Look::Vector(_), Item::Quad(q), Some(v)) => glyph_quad(v.pos, v.size, v.uv, q.rgba, &mut verts),
+                            (Look::Vector(_), ..) => {}
+                            _ => geometry(store, pictures, item, &mut verts),
+                        }
                     }
                     let _ = meshes.insert(&slot.mesh, run_mesh(&verts));
-                    slot.drawn = Some((run.look, run_items.to_vec()));
+                    slot.drawn = Some((run.look, run_items.to_vec(), run_placed));
                 }
             }
             if *visibility != Visibility::Visible {
@@ -626,15 +715,7 @@ fn geometry(store: &CrispStore, pictures: Option<&Pictures>, item: &Item, out: &
     match item {
         Item::Quad(q) => {
             if let Source::Font(_) = q.source {
-                let [x, y] = q.pos;
-                let [w, h] = q.size;
-                let pos = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
-                let [u0, v0, u1, v1] = q.uv;
-                let uv = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
-                let c = colour(q.rgba);
-                for i in [0, 1, 2, 1, 3, 2] {
-                    out.push((Out { pos: pos[i], rgba: c }, uv[i]));
-                }
+                glyph_quad(q.pos, q.size, q.uv, q.rgba, out);
             }
         }
         Item::Prim(p) => {
@@ -655,6 +736,113 @@ fn geometry(store: &CrispStore, pictures: Option<&Pictures>, item: &Item, out: &
             }
         }
     }
+}
+
+/// A glyph's quad (its top-left and size in the 640 × 480 space, its
+/// field's rectangle, its colour) as two triangles.
+fn glyph_quad([x, y]: [f32; 2], [w, h]: [f32; 2], [u0, v0, u1, v1]: [f32; 4], rgba: [f32; 4], out: &mut Vec<(Out, [f32; 2])>) {
+    let pos = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+    let uv = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+    let c = colour(rgba);
+    for i in [0, 1, 2, 1, 3, 2] {
+        out.push((Out { pos: pos[i], rgba: c }, uv[i]));
+    }
+}
+
+/// A string being gathered: its font, layer, colour, scale and pen's y,
+/// where its next glyph's pen would be, and its glyphs (the item's index,
+/// none for a space the game drew nothing for).
+struct Open {
+    font: usize,
+    key: [u32; 8],
+    next: f32,
+    space: f32,
+    pens: Vec<(Option<usize>, Pen)>,
+}
+
+/// The `vector-font` mod's glyphs for the items: for each text quad of a
+/// game font the mod draws, its box and field (none for one with no ink),
+/// or none when the item stays as it was (not text, or in a string with a
+/// character the face lacks). The game's strings are found again from the
+/// quads: consecutive glyphs of one font, layer, colour and scale on one
+/// line, each pen where the last one's advance left it (a gap of up to
+/// three spaces taken as spaces); a string's shadow, drawn interleaved or
+/// after it, is a string of its own and is laid out the same way.
+fn vector_layout(v: &VectorFonts, items: &[Item]) -> Vec<Option<Option<VPlaced>>> {
+    let mut out = vec![None; items.len()];
+    let Some(settings) = v.settings.filter(|_| v.any()) else { return out };
+    let mut open: Vec<Open> = Vec::new();
+    let mut done: Vec<Open> = Vec::new();
+    for (k, item) in items.iter().enumerate() {
+        let Item::Quad(q) = item else { continue };
+        let Source::Font(f) = q.source else { continue };
+        let f = f as usize;
+        if !v.ready(f) {
+            continue;
+        }
+        let Some(game) = v.game[f].as_deref() else { continue };
+        let Some(g) = game.by_uv(q.uv) else { continue };
+        let [_, _, w, h] = g.rect;
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let (sx, sy) = (q.size[0] / f32::from(w), q.size[1] / f32::from(h));
+        let pen = Pen { code: g.code, x: q.pos[0] - g.left * sx, y: q.pos[1] - g.top * sy, scale: [sx, sy] };
+        // Held to a 1/1024th (the pen's y and scale are worked back from
+        // each glyph's quad, so they may differ in the last bits).
+        let fine = |x: f32| (x * 1024.0).round() as i32 as u32;
+        let key = [f as u32, q.layer as u32, fine(sx), fine(sy), fine(pen.y), q.rgba[0].to_bits(), q.rgba[1].to_bits(), q.rgba[2].to_bits() ^ q.rgba[3].to_bits().rotate_left(7)];
+        let advance = g.advance * sx;
+        let found = open.iter().position(|o| {
+            if o.key != key {
+                return false;
+            }
+            let gap = pen.x - o.next;
+            gap.abs() < 0.01 || (o.space > 0.0 && gap > 0.0 && gap <= 3.0 * o.space + 0.01 && ((gap / o.space).round() * o.space - gap).abs() < 0.01)
+        });
+        match found {
+            Some(i) => {
+                let o = &mut open[i];
+                let gap = pen.x - o.next;
+                if gap > 0.01 {
+                    for s in 0..(gap / o.space).round() as usize {
+                        o.pens.push((None, Pen { code: 0x20, x: o.next + s as f32 * o.space, ..pen }));
+                    }
+                }
+                o.pens.push((Some(k), pen));
+                o.next = pen.x + advance;
+            }
+            None => {
+                let space = game.glyphs.get(&0x20).map_or(0.0, |s| s.advance * sx);
+                open.push(Open { font: f, key, next: pen.x + advance, space, pens: vec![(Some(k), pen)] });
+                // Strings long since left are done.
+                if open.len() > 8 {
+                    done.push(open.remove(0));
+                }
+            }
+        }
+    }
+    done.extend(open);
+    for o in done {
+        let (Some(fit), Some(game)) = (v.fitted[o.font].as_deref(), v.game[o.font].as_deref()) else { continue };
+        let pens: Vec<Pen> = o.pens.iter().map(|(_, p)| *p).collect();
+        let Some(placed) = fit.layout(game, &pens, settings.spacing) else { continue };
+        for ((k, _), p) in o.pens.iter().zip(placed) {
+            let Some(k) = *k else { continue };
+            let Item::Quad(q) = &items[k] else { continue };
+            // The quad's texture the other way round: the field's too.
+            out[k] = Some(p.map(|mut p| {
+                if q.uv[0] > q.uv[2] {
+                    p.uv.swap(0, 2);
+                }
+                if q.uv[1] > q.uv[3] {
+                    p.uv.swap(1, 3);
+                }
+                p
+            }));
+        }
+    }
+    out
 }
 
 /// A shape through a quad (its corners' texture coordinates and places:

@@ -6824,6 +6824,7 @@ dependencies = [
  "ssx3-formats",
  "ssx3-rider",
  "toml",
+ "ttf-parser",
  "visioncortex",
 ]
 
