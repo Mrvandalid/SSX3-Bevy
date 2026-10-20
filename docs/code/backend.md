@@ -185,7 +185,7 @@ Read in full 2026-10-14 (ported: `ssx3_save::Profile::update_bests`, `Career::su
 | `+0x88` | `+0x184` | **the best combo**: the most tricks in a combo paid | `trick_combo_end` (`0x117718`) |
 | `+0x8C` | `+0x188` | the largest combo pot paid (taken when above) | `trick_combo_end` |
 | `+0x90`, `+0x94` | `+0x18C`, `+0x190` | the best sequence's points so far (signed, −1 at the reset) and its 8-byte descriptor, taken when above: `trick_descriptor`'s buffer, cleared and filled whether or not it returns one | `trick_sequence_end` |
-| `+0x9C`–`+0xA4` | `+0x198`–`+0x1A0` | the run's score; the bonuses; the points lost to crashes | above, [tricks.md](tricks.md) |
+| `+0x9C`–`+0xA4` | `+0x198`–`+0x1A0` | the run's score; the bonuses; the points lost to crashes (each crash's sequence points so far, `trick_sequence_bank`'s return; ported 2026-10-20, `RunStats::crash_points`) | above, [tricks.md](tricks.md); `trick_crash` (`0x119B08`) |
 
 `trick_sequence_end` adds to them only with points (`trick_points_so_far` > 0) and not once the race is over. `trick_end` (`0x1197D8`) counts a trick ended with an id below 0x13 in `+0x4C`, 0x13–0x22 in `+0x50`, from 0x23 an Uber in `+0x54` (and `+0x58` at a trick level of 6 or more). Ported (`ssx3_rider::trick::RunStats`, `Tricks::run_stats`): the seven `100QPStat` shows, and since 2026-10-14 the bests' (`+0x1C` from `trick_end`'s `+0x58`: an Uber ended at `Rider+0x2F4` 6 or more; `+0x50`–`+0x5C`; `trick_end`'s `+0x48`, the longest held) and the rest of the block but the crash losses (`+0x00`–`+0x08`, `+0x38`, `+0x70`–`+0x84`, `+0x8C`–`+0x94`: `Tricks::sequence_record`; `trick_stats_reset` `0x1175B8` as `Tricks::stats_reset`); `ssx3-game`'s `save.rs` keeps them as the player's finish submits them (`Career::run_stats`).
 

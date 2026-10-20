@@ -621,6 +621,10 @@ pub struct RunStats {
     /// scored sequence (`trick_bonus_points`, `trick+0x1C`), summed
     /// (`trick_sequence_end`); the missions' `rider_predicate` kind 17.
     pub bonus_points: u32,
+    /// `+0xA4` (the trick object's `+0x1A0`): the points lost to crashes,
+    /// each crash's sequence points so far (`trick_crash` `0x119B08` adds
+    /// `trick_sequence_bank`'s return).
+    pub crash_points: u32,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -3016,6 +3020,7 @@ impl Tricks {
             self.stats.wipeouts += 1;
         }
         self.bank_messages();
+        self.stats.crash_points = self.stats.crash_points.wrapping_add(self.points_so_far(self.sequence_acc()));
         let severity = self.crash_severity();
         self.posts.push(Post::Sound(TrickSound::Crashed(severity)));
         if self.acc > 0.0 {
@@ -3395,6 +3400,18 @@ mod tests {
         board.finish = None;
         tricks.state_input(&mut board, &Input::default(), &TrickInput::default(), 1.0 / 60.0);
         assert!(tricks.press.is_none());
+    }
+
+    #[test]
+    fn a_crash_counts_its_sequence_points_as_lost() {
+        use super::*;
+        // `trick_crash` (`0x119B08`): `+0x1A0` += `trick_sequence_bank`'s
+        // points so far, the jump's and a rail's share alike.
+        let mut tricks = Tricks { acc: 0.1, rail: Some(RailPiece { kind: 1, dist: 1000.0, ..RailPiece::default() }), ..Tricks::default() };
+        let lost = tricks.points_so_far(tricks.sequence_acc());
+        assert_eq!(lost, 1500);
+        tricks.knocked_crash();
+        assert_eq!(tricks.stats.crash_points, lost);
     }
 
     #[test]
