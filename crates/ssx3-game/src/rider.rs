@@ -52,6 +52,11 @@ pub struct Rider {
     /// of the part's highest level: the left hand's nine and the right's
     /// swapped); empty without a morphing part 7.
     pub hand_ids: Vec<i32>,
+    /// The slots a cinematic's actor hides when its byte `+0x06` asks
+    /// (`rider_reset_for_run` `0x123640`, shown again by
+    /// `rider_object_restart` `0x123B48`): those of the worn items with
+    /// bit 0x40 (backpacks, wings, packs: [`bolt::Item::slot`]).
+    pub nis_hide: Vec<i16>,
 }
 
 /// The in-game hands' morph weights as the blender left them (`Model+0x3C`
@@ -78,8 +83,13 @@ pub struct RiderLevel {
 /// and show the in-game head and hands (4, 7); a cinematic's actor
 /// (`rider_reset_for_run` `0x123640`, `docs/code/nis.md`) shows 5, 6, 8 and
 /// 9 and hides 4 and 7 while it acts; the PDA (11, highest level only)
-/// as its clips' markers leave it (`pda`, `crate::nis::Acting::pda`).
-pub fn slot_shown(slot: i16, acting: bool, pda: bool) -> bool {
+/// as its clips' markers leave it (`pda`, `crate::nis::Acting::pda`); and
+/// while an actor's byte `+0x06` is set, its worn items' slots with bit
+/// 0x40 hidden (`hidden`: [`Rider::nis_hide`]).
+pub fn slot_shown(slot: i16, acting: bool, pda: bool, hidden: bool) -> bool {
+    if acting && hidden {
+        return false;
+    }
     match slot {
         5 | 6 | 8 | 9 => acting,
         4 | 7 => !acting,
@@ -648,7 +658,7 @@ pub fn spawn_model(
             // A blended part twice: its failing pixels drawn after it.
             // Only the highest level shows until a race draws the rider
             // (`crate::render::in_view`).
-            let shown = if level == 0 && slot_shown(model.file_id, false, false) { Visibility::Inherited } else { Visibility::Hidden };
+            let shown = if level == 0 && slot_shown(model.file_id, false, false, false) { Visibility::Inherited } else { Visibility::Hidden };
             let level = RiderLevel { level, root, slot: model.file_id };
             if let Some(failing) = failing {
                 let child = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(failing), skin.clone(), cull.clone(), sort, level, shown)).id();
@@ -744,7 +754,7 @@ pub fn spawn_model(
     commands.entity(root).insert((
         shadow,
         RiderMaterials(slot_materials.into_values().flat_map(|(m, f)| std::iter::once(m).chain(f)).collect()),
-        Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, masks, accessories, flap_bones, flap_rest, hand_ids },
+        Rider { joints, parents, feet, board_bind, foot_on_board, mirror, board_mirror, masks, accessories, flap_bones, flap_rest, hand_ids, nis_hide: look.nis_hide.clone() },
         HandMorphs::default(),
         BoardPose { root: board_bind[0], child: board_bind[1] },
         Flap::default(),
@@ -1299,7 +1309,7 @@ pub fn morph_parts(ride: Option<Res<crate::ride::Ride>>, riders: Query<(Option<&
             }
             (None, Some(ride), Some(index), Ok(part)) => {
                 let a = ride.cine.acting.get(index.0).and_then(Option::as_ref);
-                let shown = slot_shown(level.slot, a.is_some(), a.is_some_and(|a| a.pda));
+                let shown = slot_shown(level.slot, a.is_some(), a.is_some_and(|a| a.pda), false);
                 acting_morphs(ride, index.0, part, shown, &mut m.weights);
             }
             _ => m.weights.fill(0.0),
@@ -1739,6 +1749,8 @@ struct Outfit {
     /// the shadow's (`+0x18`…`+0x24`): the model's slots as the game loads
     /// them, for the blend lists' fix-up ([`fixed_parts`]).
     slots: Vec<(String, [String; 4])>,
+    /// The worn items' slots a cinematic's actor may hide ([`Rider::nis_hide`]).
+    nis_hide: Vec<i16>,
 }
 
 impl Outfit {
@@ -1833,6 +1845,10 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
     let high = items.iter().map(|i| i.models[0].clone()).filter(|n| !n.is_empty()).collect();
     let shadow = items.iter().map(|i| i.models[3].clone()).filter(|n| !n.is_empty()).collect();
     let slots = items.iter().filter_map(|i| Some((i.part_file()?.to_ascii_lowercase(), i.models.clone()))).collect();
+    // `rider_reset_for_run`'s walk of the character's items (`0x123640`):
+    // a slot (byte 0x10) of a worn one (its record's flag 0x10) with bit
+    // 0x40.
+    let nis_hide = items.iter().filter(|i| i.slot >= 0 && i.flags & 0x40 != 0).map(|i| i16::from(i.slot)).collect();
     // `data/char/mactxp.big|mac_Suit_A01_A02.ssh`: the extracted archive's
     // directory and the file, by name whatever its case.
     let mut files: Vec<(String, PathBuf)> = Vec::new();
@@ -1850,7 +1866,7 @@ fn outfit(char_dir: &Path, rider: &str, worn: Option<&[i16]>) -> Result<(Outfit,
     // `stricmp` `0x41A678`, which lowers both), `archive|file` as written.
     files.sort_by_key(|(name, _)| name.to_ascii_lowercase());
     let textures = files.into_iter().map(|(_, p)| p).collect();
-    Ok((Outfit { parts, board, high, shadow, textures, slots }, drawn.to_string()))
+    Ok((Outfit { parts, board, high, shadow, textures, slots, nis_hide }, drawn.to_string()))
 }
 
 /// A part file in `MDLPS2.BIG` by its lower-case name, whatever its case on disc.

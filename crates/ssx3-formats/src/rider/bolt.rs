@@ -41,6 +41,11 @@ pub struct Item {
     /// Mega Booster, Psymon's Firecrackers) carry one; no default outfit does.
     pub emitter: i8,
     pub emitter_bones: [i8; 2],
+    /// Byte 0x10: the model slot its part goes in (the part file's id;
+    /// −1 for none), which `rider_reset_for_run` (`0x123640`) hides while
+    /// a cinematic's actor asks (its byte `+0x06`) for an item with bit
+    /// 0x40 of [`Item::flags`] worn.
+    pub slot: i8,
     /// Byte 3: the texture's kind (0xFF none). Items of one kind fill each
     /// other's `$$$` in their texture names ([`Bolt::texture_name`]).
     pub texture_type: u8,
@@ -366,6 +371,7 @@ pub fn parse(data: &[u8]) -> Result<Bolt> {
             icon: string(offset(7)),
             flags: u32::from_le_bytes([rec[52], rec[53], rec[54], rec[55]]),
             emitter: rec[0x11] as i8,
+            slot: rec[0x10] as i8,
             emitter_bones: [rec[0x12] as i8, rec[0x13] as i8],
             texture_type: rec[3],
             peak: rec[2] as i8,
