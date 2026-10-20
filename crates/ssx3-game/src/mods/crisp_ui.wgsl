@@ -3,6 +3,11 @@
 // (the traced pictures and the button glyphs, `params.y` 0). The edge's
 // blend is `params.x` screen pixels wide, from the field's own change
 // across a pixel, so it is as sharp at any size.
+//
+// A picture of characters (`params.w` 1 or 2) is two-tone: its fill (the
+// vertex colours) from the field's red, within its outline (`edge_colour`'s
+// colour) from the same field `params.z` further out (1: a vector face's
+// letters) or from the field's green (2: the picture's own traced ink).
 
 #import bevy_sprite::{
     mesh2d_functions as mesh_functions,
@@ -26,6 +31,7 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(3) var<uniform> tint: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(4) var<uniform> place_x: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var<uniform> place_y: vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(6) var<uniform> edge_colour: vec4<f32>;
 
 // The runs' meshes (places, the field's coordinates, colours).
 struct Vertex {
@@ -71,9 +77,18 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     c = c * tint;
     c = vec4<f32>(srgb_to_linear(c.rgb), c.a);
     // Sampled outside the branch (uniform control flow for the derivative).
-    let d = textureSample(field, field_sampler, mesh.uv).r;
+    let s = textureSample(field, field_sampler, mesh.uv);
+    let d = s.r;
     let w = max(fwidth(d), 1e-4) * max(params.x, 0.05);
-    if params.y > 0.5 {
+    let o = select(d, s.g, params.w > 1.5) + params.z;
+    let wo = max(fwidth(o), 1e-4) * max(params.x, 0.05);
+    if params.w > 0.5 {
+        let fa = clamp((d - 0.5) / w + 0.5, 0.0, 1.0);
+        let oa = max(clamp((o - 0.5) / wo + 0.5, 0.0, 1.0), fa);
+        let oc = edge_colour * tint;
+        let ol = vec4<f32>(srgb_to_linear(clamp(oc.rgb, vec3<f32>(0.0), vec3<f32>(1.0))), oc.a);
+        c = vec4<f32>(mix(ol.rgb, c.rgb, fa), oa * mix(ol.a, c.a, fa));
+    } else if params.y > 0.5 {
         c = vec4<f32>(c.rgb, c.a * clamp((d - 0.5) / w + 0.5, 0.0, 1.0));
     }
 #ifdef TONEMAP_IN_SHADER

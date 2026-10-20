@@ -27,6 +27,7 @@ use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use ssx3_hud::ui::Item;
 use ssx3_hud::Source;
 use ssx3_mods::crisp_ui::{self, Out, Region, Settings, Shape};
+use ssx3_mods::crisp_ui::words::{self, TracedWord, WordKind, WordPicture, WordStyle};
 use ssx3_mods::vector_font::{self, Fitted, GameFont, Pen, Placed as VPlaced};
 
 pub struct CrispUiPlugin;
@@ -55,6 +56,10 @@ pub struct SdfMaterial {
     pub place_x: Vec4,
     #[uniform(5)]
     pub place_y: Vec4,
+    /// A picture of characters' outline colour (straight sRGB, × `tint`;
+    /// `params.w` 1 or 2).
+    #[uniform(6)]
+    pub edge: Vec4,
     #[texture(1)]
     #[sampler(2)]
     pub field: Option<Handle<Image>>,
@@ -63,7 +68,7 @@ pub struct SdfMaterial {
 impl SdfMaterial {
     /// Vertex colours, in place.
     fn solid() -> SdfMaterial {
-        SdfMaterial { params: Vec4::ZERO, tint: Vec4::ONE, place_x: IDENTITY[0], place_y: IDENTITY[1], field: None }
+        SdfMaterial { params: Vec4::ZERO, tint: Vec4::ONE, place_x: IDENTITY[0], place_y: IDENTITY[1], edge: Vec4::ZERO, field: None }
     }
 }
 
@@ -90,6 +95,24 @@ pub struct Pictures {
     /// The game's pictures of the pad's buttons: image, rectangle, the
     /// port's glyph fitted to it.
     buttons: Vec<Button>,
+    /// Its pictures of characters (`ssx3_mods::crisp_ui::words`).
+    words: Vec<WordMade>,
+}
+
+/// A picture of characters: its image and rectangle (fractions), what it
+/// says, its look, and its traced fields when they passed their check
+/// (made on the thread, an image once ready).
+struct WordMade {
+    image: u8,
+    uv: [f32; 4],
+    /// The record's rectangle as fractions of the picture's whole pixels
+    /// (the fields' and the look's box; the record's may start and end
+    /// within a pixel).
+    inner: [f32; 4],
+    word: &'static WordPicture,
+    style: WordStyle,
+    traced: Option<TracedWord>,
+    field: Option<Handle<Image>>,
 }
 
 /// A button's picture: its image, its pixels, its rectangle (fractions of
@@ -123,11 +146,11 @@ pub struct CrispStore {
     pictures: HashMap<String, Pictures>,
     /// [`ssx3_hud::draw::PORT_BUTTONS`]' glyphs, by index.
     port: Vec<Option<Arc<Shape>>>,
-    /// The `vector-font` mod's faces.
+    /// The vector faces (the `font` option).
     pub vector: VectorFonts,
 }
 
-/// The `vector-font` mod's state: its settings, and per game font (0
+/// The vector face's state (`font`): its settings, and per game font (0
 /// `FEFONT`, 1 `HUDFONT`) the font's metrics, the face fitted to it (made
 /// at once, on this thread, when the settings ask for another: a few tens
 /// of milliseconds, so a render is the same every run) and its material.
@@ -138,6 +161,12 @@ pub struct VectorFonts {
     made: [Option<(usize, u32, u32)>; 2],
     fitted: [Option<Arc<Fitted>>; 2],
     materials: [Option<Handle<SdfMaterial>>; 2],
+    /// The HUD's pictures of characters' face (fitted to `HUDFONT`, its
+    /// fields wider for their outlines): what it was made for, it and its
+    /// field.
+    words_made: Option<(usize, u32, u32)>,
+    words_fitted: Option<Arc<Fitted>>,
+    words_field: Option<Handle<Image>>,
 }
 
 impl VectorFonts {
@@ -146,8 +175,13 @@ impl VectorFonts {
         self.settings.is_some_and(|s| s.on[f]) && self.fitted[f].is_some() && self.materials[f].is_some()
     }
 
+    /// The HUD's pictures of characters may be set in the face.
+    fn words(&self) -> bool {
+        self.settings.is_some_and(|s| s.words) && self.words_fitted.is_some() && self.words_field.is_some()
+    }
+
     fn any(&self) -> bool {
-        self.ready(0) || self.ready(1)
+        self.ready(0) || self.ready(1) || self.words()
     }
 }
 
@@ -163,7 +197,7 @@ impl CrispStore {
         self.settings.any() && matches!(self.build, Build::Ready)
     }
 
-    /// Made and wanted (`crisp-ui`'s or `vector-font`'s): the draws may take
+    /// Made and wanted (the traced things or the vector face): the draws may take
     /// items.
     pub fn active(&self) -> bool {
         self.crisp_ready() || self.vector.any()
@@ -221,7 +255,15 @@ fn prepare(args: Res<crate::Args>, mut store: ResMut<CrispStore>, mut images: Re
                 });
             }
             store.solid = Some(materials.add(SdfMaterial::solid()));
-            store.pictures = made.pictures;
+            let mut pictures = made.pictures;
+            for w in pictures.values_mut().flat_map(|p| p.words.iter_mut()) {
+                if let Some(t) = w.traced.take() {
+                    let mut image = Image::new(Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 }, TextureDimension::D2, t.data, TextureFormat::Rg8Unorm, RenderAssetUsages::RENDER_WORLD);
+                    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+                    w.field = Some(images.add(image));
+                }
+            }
+            store.pictures = pictures;
             store.port = ssx3_hud::draw::PORT_BUTTONS.iter().map(|(_, g, _)| crisp_ui::GLYPHS.iter().position(|(n, _)| n == g).and_then(|i| made.glyphs[i].clone())).collect();
             store.build = Build::Ready;
         }
@@ -229,11 +271,11 @@ fn prepare(args: Res<crate::Args>, mut store: ResMut<CrispStore>, mut images: Re
     }
 }
 
-/// The `vector-font` mod's settings followed: a game font's face fitted
+/// The vector face's settings (`crisp-ui`'s `font`) followed: a game font's face fitted
 /// again (and its field put in a new image) when its face, weight or size
 /// changes; the game fonts' metrics read the first time.
 fn prepare_vector(args: &crate::Args, store: &mut CrispStore, images: &mut Assets<Image>, materials: &mut Assets<SdfMaterial>) {
-    let vs = vector_font::Settings::of(crate::mods::on(args, crate::mods::Mod::VectorFont), &args.mod_options);
+    let vs = vector_font::Settings::of(crate::mods::on(args, crate::mods::Mod::CrispUi), &args.mod_options);
     if store.vector.settings == Some(vs) {
         return;
     }
@@ -255,7 +297,7 @@ fn prepare_vector(args: &crate::Args, store: &mut CrispStore, images: &mut Asset
             store.vector.fitted[f] = None;
             continue;
         };
-        info!("vector-font: {name} fitted in {:.0} ms ({} glyphs, {} × {})", t.elapsed().as_secs_f32() * 1000.0, fitted.glyphs.len(), fitted.sdf.width, fitted.sdf.height);
+        info!("crisp-ui: the {name} face fitted in {:.0} ms ({} glyphs, {} × {})", t.elapsed().as_secs_f32() * 1000.0, fitted.glyphs.len(), fitted.sdf.width, fitted.sdf.height);
         let mut image = Image::new(Extent3d { width: fitted.sdf.width, height: fitted.sdf.height, depth_or_array_layers: 1 }, TextureDimension::D2, fitted.sdf.data.clone(), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
         let field = images.add(image);
@@ -265,6 +307,23 @@ fn prepare_vector(args: &crate::Args, store: &mut CrispStore, images: &mut Asset
             store.vector.materials[f] = Some(materials.add(SdfMaterial { params: Vec4::new(soft, 1.0, 0.0, 0.0), field: Some(field), ..SdfMaterial::solid() }));
         }
         store.vector.fitted[f] = Some(Arc::new(fitted));
+    }
+    let key = vs.words_key();
+    if key.is_some() && store.vector.words_made != key {
+        store.vector.words_made = key;
+        if store.vector.game[1].is_none() {
+            let root = data_root(args);
+            store.vector.game[1] = ssx3_formats::data::read(root.join("DATA/FONTS/HUDFONT.SFN")).ok().and_then(|d| ssx3_formats::sfn::parse(&d).ok()).map(|font| Arc::new(GameFont::new(&font)));
+        }
+        let t = std::time::Instant::now();
+        let fitted = store.vector.game[1].as_ref().and_then(|g| vs.fit_words(g));
+        store.vector.words_fitted = fitted.map(|fitted| {
+            info!("crisp-ui: the face for the HUD's pictures of characters fitted in {:.0} ms ({} × {})", t.elapsed().as_secs_f32() * 1000.0, fitted.sdf.width, fitted.sdf.height);
+            let mut image = Image::new(Extent3d { width: fitted.sdf.width, height: fitted.sdf.height, depth_or_array_layers: 1 }, TextureDimension::D2, fitted.sdf.data.clone(), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
+            image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+            store.vector.words_field = Some(images.add(image));
+            Arc::new(fitted)
+        });
     }
 }
 
@@ -299,7 +358,23 @@ fn make(root: &Path, cache: Option<&Path>) -> Made {
     for ui in ["FE", "FL", "GL", "SU", "OV"] {
         let (Some(lui), Some(ssh)) = (read(&format!("DATA/UI/{ui}.LUI")).and_then(|d| ssx3_formats::lui::parse(&d).ok()), read(&format!("DATA/UI/{ui}_1.SSH")).and_then(|d| ssx3_formats::ssh::decode(&d).ok())) else { continue };
         let sizes: Vec<(u32, u32)> = ssh.iter().map(|i| (i.width, i.height)).collect();
-        let mut p = Pictures { vectors: vec![Vec::new(); ssh.len()], buttons: Vec::new() };
+        let mut p = Pictures { vectors: vec![Vec::new(); ssh.len()], buttons: Vec::new(), words: Vec::new() };
+        // The HUD's pictures of characters (its file's only: the HUD draws
+        // from `OV`).
+        for word in crisp_ui::WORD_PICTURES.iter().filter(|_| ui == "OV") {
+            let Some(t) = lui.texture(word.name) else { continue };
+            let Some(&(iw, ih)) = sizes.get(usize::from(t.image)) else { continue };
+            let Some(r) = Region::of(t.image, t.uv, iw, ih) else { continue };
+            let img = &ssh[usize::from(r.image)];
+            let (w, h) = r.size();
+            let rgba = r.crop(&img.rgba, img.width);
+            let Some(style) = words::style(&rgba, w, h, word.text.lines().count()) else { continue };
+            let traced = words::trace_cached(&rgba, w, h, &style, cache);
+            let uv = bbox(t.uv[0], t.uv[1], t.uv[2], t.uv[3]);
+            let (fw, fh) = ((r.px[2] - r.px[0]) as f32, (r.px[3] - r.px[1]) as f32);
+            let inner = [(uv[0] * iw as f32 - r.px[0] as f32) / fw, (uv[1] * ih as f32 - r.px[1] as f32) / fh, (uv[2] * iw as f32 - r.px[0] as f32) / fw, (uv[3] * ih as f32 - r.px[1] as f32) / fh];
+            p.words.push(WordMade { image: r.image, uv, inner, word, style, traced, field: None });
+        }
         for r in crisp_ui::regions(&lui, &sizes) {
             let img = &ssh[usize::from(r.image)];
             let (w, h) = r.size();
@@ -343,6 +418,10 @@ pub struct CrispItem;
 #[derive(Resource, Default)]
 pub struct CrispMeshes {
     pieces: HashMap<(usize, [u32; 4], u64), Handle<Mesh>>,
+    /// The pictures of characters' meshes, by their UI file's pictures,
+    /// their index and the face's fit (0 traced), with the outline's
+    /// offset in the face's field.
+    words: HashMap<(usize, usize, usize), (Handle<Mesh>, f32)>,
 }
 
 /// The most piece meshes kept (more are forgotten, all at once: those in
@@ -369,20 +448,41 @@ impl CrispDraw<'_, '_> {
 enum Look {
     /// A font's field, in runs.
     Font(usize),
-    /// The `vector-font` mod's face for a game font, in runs.
+    /// The vector face (`font`) for a game font, in runs.
     Vector(usize),
     /// A traced picture or a glyph through a quad.
     Piece,
     /// A traced picture through a textured primitive's triangles.
     Prim,
+    /// A picture of characters (its index in the UI file's), traced
+    /// (false) or set in the vector face (true).
+    Word(usize, bool),
 }
 
 /// A piece's mesh, its place (the mesh's x and y to the sprites' space:
-/// x' = a·x + b·y + c, y' = d·x + e·y + f) and its tint.
+/// x' = a·x + b·y + c, y' = d·x + e·y + f), its tint and how its material
+/// draws it.
 struct Placed {
     mesh: Handle<Mesh>,
     place: [Vec4; 2],
     tint: [f32; 4],
+    look: PieceLook,
+}
+
+/// A piece's material besides its place and tint: the shader's `params`,
+/// the outline's colour and the field (a picture of characters'; none for
+/// a traced picture's or a glyph's vertex colours).
+#[derive(Clone, PartialEq)]
+struct PieceLook {
+    params: Vec4,
+    edge: Vec4,
+    field: Option<Handle<Image>>,
+}
+
+impl PieceLook {
+    fn solid() -> PieceLook {
+        PieceLook { params: Vec4::ZERO, edge: Vec4::ZERO, field: None }
+    }
 }
 
 /// The place that leaves a run's mesh where it is.
@@ -404,7 +504,7 @@ struct Slot {
     mesh: Handle<Mesh>,
     /// Its own material (a piece's place and tint) and what it holds.
     own: Handle<SdfMaterial>,
-    held: ([Vec4; 2], [f32; 4]),
+    held: ([Vec4; 2], [f32; 4], PieceLook),
     /// What its own mesh holds (with the vector glyphs' places).
     drawn: Option<(Look, Vec<Item>, Vec<Option<VPlaced>>)>,
 }
@@ -453,6 +553,7 @@ impl Crisp {
         let vplaced = vector_layout(&store.vector, items);
         for (k, item) in items.iter().enumerate() {
             let look = match (&vplaced[k], item) {
+                (None, Item::Quad(q)) if let Some(w) = word_look(store, pictures, images, q) => Some(w),
                 (Some(_), Item::Quad(q)) => match q.source {
                     Source::Font(f) => Some(Look::Vector(f as usize)),
                     _ => None,
@@ -478,10 +579,13 @@ impl Crisp {
             if let Some(l) = layers {
                 e.insert(l.clone());
             }
-            self.slots.push(Slot { entity: e.id(), mesh, own, held: (IDENTITY, [1.0; 4]), drawn: None });
+            self.slots.push(Slot { entity: e.id(), mesh, own, held: (IDENTITY, [1.0; 4], PieceLook::solid()), drawn: None });
         }
         if d.cache.pieces.len() > MAX_PIECES {
             d.cache.pieces.clear();
+        }
+        if d.cache.words.len() > MAX_PIECES {
+            d.cache.words.clear();
         }
         for (i, slot) in self.slots.iter_mut().enumerate() {
             let Ok((mut mesh2d, mut material, mut transform, mut visibility)) = d.items.get_mut(slot.entity) else { continue };
@@ -499,6 +603,7 @@ impl Crisp {
             let placed = match (run.look, &items[run.first]) {
                 (Look::Piece, Item::Quad(q)) => quad_piece(store, pictures, &mut d.cache, meshes, q),
                 (Look::Prim, Item::Prim(p)) => prim_piece(store, pictures, &mut d.cache, meshes, p),
+                (Look::Word(w, font), Item::Quad(q)) => word_piece(store, pictures, &mut d.cache, meshes, q, w, font),
                 _ => None,
             };
             if let Some(p) = placed {
@@ -508,12 +613,15 @@ impl Crisp {
                 if material.0 != slot.own {
                     material.0 = slot.own.clone();
                 }
-                if slot.held != (p.place, p.tint)
+                if (slot.held.0, slot.held.1, &slot.held.2) != (p.place, p.tint, &p.look)
                     && let Some(mut m) = d.materials.get_mut(&slot.own)
                 {
                     [m.place_x, m.place_y] = p.place;
                     m.tint = Vec4::from_array(p.tint);
-                    slot.held = (p.place, p.tint);
+                    m.params = p.look.params;
+                    m.edge = p.look.edge;
+                    m.field = p.look.field.clone();
+                    slot.held = (p.place, p.tint, p.look);
                 }
                 slot.drawn = None;
             } else {
@@ -599,8 +707,97 @@ fn quad_piece(store: &CrispStore, pictures: Option<&Pictures>, cache: &mut Crisp
         })
         .clone();
     let ([x, y], [w, h]) = (q.pos, q.size);
-    Some(Placed { mesh, place: [Vec4::new(w, 0.0, x - 320.0, 0.0), Vec4::new(0.0, -h, 240.0 - y, 0.0)], tint: colour(q.rgba) })
+    Some(Placed { mesh, place: [Vec4::new(w, 0.0, x - 320.0, 0.0), Vec4::new(0.0, -h, 240.0 - y, 0.0)], tint: colour(q.rgba), look: PieceLook::solid() })
 }
+
+/// Whether a quad shows one of the UI file's pictures of characters, and
+/// how the settings draw it: set in the vector face (with a face, and for
+/// a stylised word only with `stylised = font`), else traced (with the
+/// pictures on, its tracing kept and the image not replaced by
+/// `hd-textures`), else none (drawn as any other picture).
+fn word_look(store: &CrispStore, pictures: Option<&Pictures>, images: &[(Handle<Image>, UVec2)], q: &ssx3_hud::draw::Quad) -> Option<Look> {
+    const E: f32 = 1e-3;
+    let Source::Overlay(k) = q.source else { return None };
+    let uv = bbox(q.uv[0], q.uv[1], q.uv[2], q.uv[3]);
+    let (i, w) = pictures?.words.iter().enumerate().find(|(_, w)| w.image == k && (0..4).all(|j| (w.uv[j] - uv[j]).abs() <= E))?;
+    let v = &store.vector;
+    if v.words() && (w.word.kind == WordKind::Plain || v.settings.is_some_and(|s| s.stylised)) {
+        return Some(Look::Word(i, true));
+    }
+    let (handle, _) = images.get(usize::from(k))?;
+    (store.crisp_ready() && store.settings.images && w.field.is_some() && crate::mods::hd::texel_scale(handle.id()) == Vec2::ONE).then_some(Look::Word(i, false))
+}
+
+/// A picture of characters' mesh over its quad as a unit square (made at
+/// its first use): its own traced fields over the square, or its text's
+/// glyphs set in the face; the fill's gradient in its vertex colours; the
+/// quad's place and colour, and the two-tone material.
+fn word_piece(store: &CrispStore, pictures: Option<&Pictures>, cache: &mut CrispMeshes, meshes: &mut Assets<Mesh>, q: &ssx3_hud::draw::Quad, i: usize, font: bool) -> Option<Placed> {
+    let pics = pictures?;
+    let w = pics.words.get(i)?;
+    let soft = store.settings.softness;
+    let fill = |y: f32| -> [f32; 4] {
+        let t = y.clamp(0.0, 1.0);
+        std::array::from_fn(|k| w.style.fill[0][k] + (w.style.fill[1][k] - w.style.fill[0][k]) * t)
+    };
+    let quad = |pos: [f32; 2], size: [f32; 2], uv: [f32; 4], out: &mut Vec<(Out, [f32; 2])>| {
+        let [x, y] = pos;
+        let [u0, v0, u1, v1] = uv;
+        let ps = [[x, y], [x + size[0], y], [x, y + size[1]], [x + size[0], y + size[1]]];
+        let ts = [[u0, v0], [u1, v0], [u0, v1], [u1, v1]];
+        for j in [0, 1, 2, 1, 3, 2] {
+            // From the picture's pixels' fractions to the quad's square.
+            let at = [(ps[j][0] - w.inner[0]) / (w.inner[2] - w.inner[0]), (ps[j][1] - w.inner[1]) / (w.inner[3] - w.inner[1])];
+            out.push((Out { pos: at, rgba: fill(ps[j][1]) }, ts[j]));
+        }
+    };
+    let id = pics as *const Pictures as usize;
+    let (mesh, look) = if font {
+        let fitted = store.vector.words_fitted.as_ref()?;
+        let field = store.vector.words_field.clone()?;
+        let key = (id, i, Arc::as_ptr(fitted) as usize);
+        let (mesh, offset) = match cache.words.get(&key) {
+            Some(m) => m.clone(),
+            None => {
+                let set = words::set(fitted, w.word.text, &w.style)?;
+                let mut out = Vec::new();
+                for g in &set.glyphs {
+                    quad(g.pos, g.size, g.uv, &mut out);
+                }
+                let made = (meshes.add(mesh_of(&out, |p| [p[0], p[1], 0.0])), set.outline);
+                cache.words.insert(key, made.clone());
+                made
+            }
+        };
+        (mesh, PieceLook { params: Vec4::new(soft, 1.0, offset, 1.0), edge: Vec4::from_array(w.style.outline), field: Some(field) })
+    } else {
+        let field = w.field.clone()?;
+        let key = (id, i, 0);
+        let mesh = match cache.words.get(&key) {
+            Some(m) => m.0.clone(),
+            None => {
+                let mut out = Vec::new();
+                let r = w.inner;
+                quad([r[0], r[1]], [r[2] - r[0], r[3] - r[1]], r, &mut out);
+                let mesh = meshes.add(mesh_of(&out, |p| [p[0], p[1], 0.0]));
+                cache.words.insert(key, (mesh.clone(), 0.0));
+                mesh
+            }
+        };
+        (mesh, PieceLook { params: Vec4::new(soft, 1.0, 0.0, 2.0), edge: Vec4::from_array(w.style.outline), field: Some(field) })
+    };
+    // The quad's place; a picture drawn mirrored (its texture coordinates
+    // the other way round) mirrors the square.
+    let ([mut x, mut y], [mut sw, mut sh]) = (q.pos, q.size);
+    if q.uv[0] > q.uv[2] {
+        (x, sw) = (x + sw, -sw);
+    }
+    if q.uv[1] > q.uv[3] {
+        (y, sh) = (y + sh, -sh);
+    }
+    Some(Placed { mesh, place: [Vec4::new(sw, 0.0, x - 320.0, 0.0), Vec4::new(0.0, -sh, 240.0 - y, 0.0)], tint: colour(q.rgba), look })
+}
+
 
 /// A textured primitive's traced picture: its mesh over the texture
 /// coordinates (made at its first use), and the affine map from them to
@@ -647,7 +844,7 @@ fn prim_piece(store: &CrispStore, pictures: Option<&Pictures>, cache: &mut Crisp
         .clone();
     let (a, c) = m;
     // The sprites' space: x less 320, y up from 240.
-    Some(Placed { mesh, place: [Vec4::new(a.x_axis.x, a.y_axis.x, c.x - 320.0, 0.0), Vec4::new(-a.x_axis.y, -a.y_axis.y, 240.0 - c.y, 0.0)], tint: colour(first.rgba) })
+    Some(Placed { mesh, place: [Vec4::new(a.x_axis.x, a.y_axis.x, c.x - 320.0, 0.0), Vec4::new(-a.x_axis.y, -a.y_axis.y, 240.0 - c.y, 0.0)], tint: colour(first.rgba), look: PieceLook::solid() })
 }
 
 /// How an item is drawn by the mod, none when it isn't.
@@ -760,7 +957,7 @@ struct Open {
     pens: Vec<(Option<usize>, Pen)>,
 }
 
-/// The `vector-font` mod's glyphs for the items: for each text quad of a
+/// The vector face's glyphs for the items: for each text quad of a
 /// game font the mod draws, its box and field (none for one with no ink),
 /// or none when the item stays as it was (not text, or in a string with a
 /// character the face lacks). The game's strings are found again from the

@@ -197,14 +197,11 @@ pub enum Mod {
     /// fields made from their glyphs, the flat pictures traced into shapes,
     /// the pad's buttons from the port's own vector glyphs.
     CrispUi,
-    /// The game's text drawn with a bundled vector typeface like its fonts
-    /// (an open-licensed one), in the game's places, sizes and colours.
-    VectorFont,
 }
 
 impl Mod {
     /// Every mod, in the catalogue's order.
-    pub const ALL: [Mod; 36] =[Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate, Mod::PositionalAudio, Mod::RailMagnet, Mod::CoyoteTime, Mod::Checkpoint, Mod::CrispUi, Mod::VectorFont];
+    pub const ALL: [Mod; 35] = [Mod::NoHud, Mod::LowGravity, Mod::SkipMovies, Mod::FillWindow, Mod::FineTerrain, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::HiFiAudio, Mod::CleanEdges, Mod::SharpShadows, Mod::Carve, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::PhotoMode, Mod::ReplayCamera, Mod::Bloom, Mod::AmbientOcclusion, Mod::Online, Mod::SmoothRiders, Mod::Reflections, Mod::SnowSpray, Mod::LogicRate, Mod::PositionalAudio, Mod::RailMagnet, Mod::CoyoteTime, Mod::Checkpoint, Mod::CrispUi];
 
     /// Its name on the command line.
     pub fn name(self) -> &'static str {
@@ -244,7 +241,6 @@ impl Mod {
             Mod::CoyoteTime => "coyote-time",
             Mod::Checkpoint => "checkpoint",
             Mod::CrispUi => "crisp-ui",
-            Mod::VectorFont => "vector-font",
         }
     }
 
@@ -284,8 +280,7 @@ impl Mod {
             Mod::RailMagnet => "rails easier to catch: a larger reach, every rail in range tried (no nearer rail masking it), spheres at the rails' starts, low rails from the snow; the player's only unless asked",
             Mod::CoyoteTime => "a jump let go just after riding off a lip still gives the ollie, as if let go on the snow (and, with its buffer, one let go just before landing kicks off the landing); the player's only unless asked",
             Mod::Checkpoint => "a respawn point to retry a line: Select + Down (;) sets it where you ride, Select + Up (') takes you back behind the reset's fade, Select + Left/Right (\\) picks the slot; free ride only unless asked",
-            Mod::CrispUi => "the 2D UI sharp at any resolution: the text drawn from distance fields of the game's own glyphs, the flat-coloured pictures traced into shapes, the pad's buttons as the port's vector glyphs; made from your disc at first use and cached",
-            Mod::VectorFont => "the game's text drawn with a vector typeface like its fonts (open-licensed, bundled), sharp at any resolution: the game's sizes, places, colours and shadows, each string kept to the game's width",
+            Mod::CrispUi => "the 2D UI sharp at any resolution: the text drawn from distance fields of the game's own glyphs (or, by its font option, a bundled vector typeface like them), the flat-coloured pictures traced into shapes, the pad's buttons as the port's vector glyphs; made from your disc at first use and cached",
             Mod::PositionalAudio => "the sounds the game places (boards, impacts, voices, the world's emitters and crowds) heard from their direction: binaural (a head model) for headphones, or across 5.1/7.1 speakers; the game's listener, levels and mix",
         }
     }
@@ -343,7 +338,6 @@ impl Mod {
             Mod::CoyoteTime => Kind::Gameplay,
             Mod::Checkpoint => Kind::Gameplay,
             Mod::CrispUi => Kind::Presentation,
-            Mod::VectorFont => Kind::Presentation,
         }
     }
 
@@ -381,7 +375,6 @@ impl Mod {
             Mod::CoyoteTime => &coyote_time::OPTIONS,
             Mod::Checkpoint => &checkpoint::OPTIONS,
             Mod::CrispUi => &crisp_ui::OPTIONS,
-            Mod::VectorFont => &vector_font::OPTIONS,
             _ => &[],
         }
     }
@@ -458,7 +451,7 @@ impl Pack {
             Pack::Gameplay => "gameplay: changes to the riding and the rules, each its own experiment",
             Pack::Camera => "camera: other ways of looking at the game (field of view, photo mode, replay cameras), the game's state unchanged",
             Pack::Post => "post-processing: today's effects over the game's picture",
-            Pack::Remaster => "remaster: new shapes in the game's places (smoother riders made from its models, its text in a vector typeface)",
+            Pack::Remaster => "remaster: the game's own models reshaped (smoother riders), new shapes made from its data",
         }
     }
 
@@ -472,7 +465,7 @@ impl Pack {
             Pack::Gameplay => &[Member::Mod(Mod::LowGravity), Member::Mod(Mod::Carve), Member::Mod(Mod::RailMagnet), Member::Mod(Mod::CoyoteTime), Member::Mod(Mod::LogicRate), Member::Mod(Mod::Unlocks), Member::Mod(Mod::Cheats), Member::Mod(Mod::Online), Member::Mod(Mod::Checkpoint)],
             Pack::Camera => &[Member::Mod(Mod::FieldOfView), Member::Mod(Mod::PhotoMode), Member::Mod(Mod::ReplayCamera)],
             Pack::Post => &[Member::Mod(Mod::Bloom), Member::Mod(Mod::AmbientOcclusion), Member::Mod(Mod::Reflections), Member::Mod(Mod::SnowSpray)],
-            Pack::Remaster => &[Member::Mod(Mod::SmoothRiders), Member::Mod(Mod::VectorFont)],
+            Pack::Remaster => &[Member::Mod(Mod::SmoothRiders)],
         }
     }
 

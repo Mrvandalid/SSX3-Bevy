@@ -60,7 +60,7 @@ usage:
   ssx3-extract crisp-ui <extracted> [<preview dir>]
                                     the crisp-ui mod's survey: the UI's pictures flat or not, traced or not
   ssx3-extract vector-font <extracted> <out.png> [<face.ttf>[@weight] ...]
-                                    the vector-font mod's faces (else the given ones) beside the game's
+                                    crisp-ui's vector faces (else the given ones) beside the game's
                                     fonts: some of its strings in each, at 2x
   ssx3-extract hd-match <pack dir> <extracted> <out.toml> [--pairs <dir>]
                                     match a Dolphin HD texture pack's DDS to the PS2 textures by

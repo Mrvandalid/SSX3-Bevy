@@ -1,5 +1,6 @@
-//! The `vector-font` mod (`docs/mods.md`): the game's text drawn with a
-//! bundled vector typeface that looks like its fonts, in the game's places.
+//! `crisp-ui`'s vector face (its `font` option, `docs/mods.md`): the game's
+//! text drawn with a bundled vector typeface that looks like its fonts, in
+//! the game's places.
 //!
 //! - **The faces** ([`FACES`]): open-licensed (SIL OFL 1.1) fonts from
 //!   Google Fonts, embedded (`assets/fonts/`, each with its licence).
@@ -24,7 +25,7 @@ use std::collections::HashMap;
 use ttf_parser::{Face as TtfFace, OutlineBuilder, Tag};
 
 use crate::crisp_ui::{Sdf, outline, SDF_SCALE, SDF_SPREAD};
-use crate::{Mod, ModOption, OptionKind, Options};
+use crate::{Mod, Options};
 
 /// A bundled typeface.
 pub struct Face {
@@ -41,27 +42,13 @@ pub struct Face {
     pub alternates: &'static [(char, &'static str)],
 }
 
-/// The faces the mod offers, in the options' order: Orbitron (Matt
+/// The faces `crisp-ui`'s `font` offers, in the options' order: Orbitron (Matt
 /// McInerney; SIL OFL 1.1), the closest to both game fonts (rounded,
 /// squarish, wide); Exo 2 (Natanael Gama; SIL OFL 1.1), a plainer
 /// geometric sans for whoever finds Orbitron's lower case hard to read.
 pub const FACES: [Face; 2] = [
     Face { name: "Orbitron", data: include_bytes!("../assets/fonts/Orbitron[wght].ttf"), weight: [600.0, 700.0], alternates: &[('4', "four.alt"), ('0', "O")] },
     Face { name: "Exo 2", data: include_bytes!("../assets/fonts/Exo2[wght].ttf"), weight: [600.0, 700.0], alternates: &[] },
-];
-
-/// The faces' names, as the options list them.
-const FACE_NAMES: [&str; 2] = ["Orbitron", "Exo 2"];
-
-/// The mod's options.
-pub const OPTIONS: [ModOption; 7] = [
-    ModOption { key: "hud", label: "HUD text", about: "The race HUD's font (HUDFONT: the clock, speed, score, trick names) drawn with the vector face.", unit: "", kind: OptionKind::Switch, default: 1.0 },
-    ModOption { key: "menus", label: "Menu text", about: "The menus' font (FEFONT: the front end, the pause menu, popups, results) drawn with the vector face.", unit: "", kind: OptionKind::Switch, default: 1.0 },
-    ModOption { key: "hud_face", label: "HUD face", about: "The typeface for the HUD's text.", unit: "", kind: OptionKind::Named(&FACE_NAMES), default: 0.0 },
-    ModOption { key: "menu_face", label: "Menu face", about: "The typeface for the menus' text.", unit: "", kind: OptionKind::Named(&FACE_NAMES), default: 0.0 },
-    ModOption { key: "weight", label: "Weight", about: "Lighter or bolder than the face's default (a variable face's weight axis; a static face's outline grown or shrunk).", unit: "", kind: OptionKind::Range { min: -300.0, max: 300.0, step: 50.0 }, default: 0.0 },
-    ModOption { key: "size", label: "Size", about: "The letters' height, × the game font's cap height (the places and spacing stay the game's).", unit: "x", kind: OptionKind::Range { min: 0.85, max: 1.15, step: 0.05 }, default: 1.0 },
-    ModOption { key: "spacing", label: "Spacing", about: "font: the face's own spacing, each string fitted to the game's width; game: each letter centred where the game's is.", unit: "", kind: OptionKind::Named(&["font", "game"]), default: 0.0 },
 ];
 
 /// How a string's glyphs are spaced.
@@ -73,8 +60,12 @@ pub enum Spacing {
     Game,
 }
 
-/// What a run asks of the mod, per game font (0 `FEFONT`, 1 `HUDFONT`):
-/// on, the face, and for both the weight and size.
+/// What a run asks of the vector face (`crisp-ui`'s `font` option and
+/// those beside it, [`crate::crisp_ui::OPTIONS`]), per game font (0
+/// `FEFONT`, 1 `HUDFONT`): its text in the face, the face, and for both
+/// the weight and size; and the HUD's pictures of characters in the face
+/// (`words`: the plain ones, numerals and suffixes; `stylised`: the words
+/// too).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     pub on: [bool; 2],
@@ -82,33 +73,55 @@ pub struct Settings {
     pub weight: f32,
     pub size: f32,
     pub spacing: Spacing,
+    pub words: bool,
+    pub stylised: bool,
 }
 
 impl Settings {
-    pub const OFF: Settings = Settings { on: [false; 2], face: [0; 2], weight: 0.0, size: 1.0, spacing: Spacing::Font };
+    pub const OFF: Settings = Settings { on: [false; 2], face: [0; 2], weight: 0.0, size: 1.0, spacing: Spacing::Font, words: false, stylised: false };
 
+    /// `crisp-ui`'s options (`on`: the mod on): off unless its text is on
+    /// (`fonts`) and `font` names a face.
     pub fn of(on: bool, options: &Options) -> Settings {
-        if !on {
+        let m = Mod::CrispUi;
+        let font = if on { options.get(m, "font") as usize } else { 0 };
+        if font == 0 || options.get(m, "fonts") == 0.0 {
             return Settings::OFF;
         }
-        let m = Mod::VectorFont;
+        let face = (font - 1).min(FACES.len() - 1);
+        let words = options.get(m, "images") != 0.0;
         Settings {
-            on: [options.get(m, "menus") != 0.0, options.get(m, "hud") != 0.0],
-            face: [options.get(m, "menu_face") as usize, options.get(m, "hud_face") as usize],
-            weight: options.get(m, "weight"),
-            size: options.get(m, "size"),
-            spacing: if options.get(m, "spacing") == 1.0 { Spacing::Game } else { Spacing::Font },
+            on: [options.get(m, "font_menus") != 0.0, options.get(m, "font_hud") != 0.0],
+            face: [face; 2],
+            weight: options.get(m, "font_weight"),
+            size: options.get(m, "font_size"),
+            spacing: if options.get(m, "font_spacing") == 1.0 { Spacing::Game } else { Spacing::Font },
+            words,
+            stylised: words && options.get(m, "stylised") == 1.0,
         }
     }
 
     pub fn any(self) -> bool {
-        self.on[0] || self.on[1]
+        self.on[0] || self.on[1] || self.words
     }
 
-    /// What font `f`'s fit depends on (none when off): the face, the
-    /// weight and the size.
+    /// What font `f`'s fit depends on (none when its text isn't in the
+    /// face): the face, the weight and the size.
     pub fn fit_key(self, f: usize) -> Option<(usize, u32, u32)> {
         self.on[f].then(|| (self.face[f].min(FACES.len() - 1), self.weight.to_bits(), self.size.to_bits()))
+    }
+
+    /// What the HUD's pictures of characters' fit depends on (none when
+    /// they aren't set in the face).
+    pub fn words_key(self) -> Option<(usize, u32, u32)> {
+        self.words.then(|| (self.face[1].min(FACES.len() - 1), self.weight.to_bits(), self.size.to_bits()))
+    }
+
+    /// The face fitted to `HUDFONT` (`game`) for the HUD's pictures of
+    /// characters: its fields wider ([`crate::crisp_ui::words::FACE_SPREAD`]).
+    pub fn fit_words(self, game: &GameFont) -> Option<Fitted> {
+        let face = &FACES[self.face[1].min(FACES.len() - 1)];
+        fit_spread(face, face.weight[1], self.weight, game, self.size, crate::crisp_ui::words::FACE_SPREAD)
     }
 
     /// Font `f` (0 `FEFONT`, 1 `HUDFONT`) fitted as these settings ask.
@@ -199,6 +212,8 @@ pub struct VGlyph {
     pub off: [f32; 2],
     pub size: [f32; 2],
     pub advance: f32,
+    /// Its ink's box from the pen, as `off` (left, top, right, bottom).
+    pub ink: [f32; 4],
 }
 
 /// A face fitted to a game font: the fields' atlas and the glyphs.
@@ -210,6 +225,8 @@ pub struct Fitted {
     pub scale: [f32; 2],
     /// The game font's cap height (game pixels).
     pub cap: f32,
+    /// The fields' range either side of the edge (game pixels).
+    pub spread: f32,
 }
 
 /// A glyph of a string as the game laid it out: its code, its pen (the
@@ -311,6 +328,13 @@ const ATLAS_WIDTH: u32 = 2048;
 /// 4%` of the cap height), letters `size` × the game's cap height. None
 /// when the file can't be read.
 pub fn fit(spec: &Face, weight: f32, bolder: f32, game: &GameFont, size: f32) -> Option<Fitted> {
+    fit_spread(spec, weight, bolder, game, size, SDF_SPREAD)
+}
+
+/// [`fit`] with fields `spread` game pixels either side of the edge (the
+/// HUD's pictures of characters, whose outlines are drawn from the field
+/// further out than the text's edge).
+pub fn fit_spread(spec: &Face, weight: f32, bolder: f32, game: &GameFont, size: f32, spread: f32) -> Option<Fitted> {
     let mut face = TtfFace::parse(spec.data, 0).ok()?;
     let wght = Tag::from_bytes(b"wght");
     let axis = face.variation_axes().into_iter().find(|a| a.tag == wght);
@@ -352,7 +376,7 @@ pub fn fit(spec: &Face, weight: f32, bolder: f32, game: &GameFont, size: f32) ->
     let digit = (b'0'..=b'9').filter_map(|c| adv(char::from(c))).fold(0.0f32, f32::max);
     let grow = grow_units * game.cap;
     let k = SDF_SCALE as usize;
-    let pad = SDF_SPREAD + 1.0;
+    let pad = spread + 1.0;
     let mut glyphs = HashMap::new();
     // The fields, packed in shelves.
     let mut fields: Vec<(u16, usize, usize, Vec<u8>, VGlyph)> = Vec::new();
@@ -373,7 +397,7 @@ pub fn fit(spec: &Face, weight: f32, bolder: f32, game: &GameFont, size: f32) ->
         let has = face.outline_glyph(id, &mut fl).is_some();
         fl.close();
         if !has || fl.loops.is_empty() {
-            glyphs.insert(code, VGlyph { uv: [0.0; 4], off: [0.0; 2], size: [0.0; 2], advance });
+            glyphs.insert(code, VGlyph { uv: [0.0; 4], off: [0.0; 2], size: [0.0; 2], advance, ink: [0.0; 4] });
             continue;
         }
         let (mut b0, mut b1) = ([f32::MAX; 2], [f32::MIN; 2]);
@@ -384,8 +408,8 @@ pub fn fit(spec: &Face, weight: f32, bolder: f32, game: &GameFont, size: f32) ->
         let (ox, oy) = ((b0[0] - pad).floor(), (b0[1] - pad).floor());
         let (w, h) = (((b1[0] + pad).ceil() - ox) as usize, ((b1[1] + pad).ceil() - oy) as usize);
         let o = outline::Outline { loops: fl.loops.iter().map(|lp| lp.iter().map(|p| [p[0] - ox, p[1] - oy]).collect()).collect() };
-        let field = outline::field_with(&o, w, h, k, SDF_SPREAD, true, grow);
-        let g = VGlyph { uv: [0.0; 4], off: [ox + shift, oy + game.baseline], size: [w as f32, h as f32], advance };
+        let field = outline::field_with(&o, w, h, k, spread, true, grow);
+        let g = VGlyph { uv: [0.0; 4], off: [ox + shift, oy + game.baseline], size: [w as f32, h as f32], advance, ink: [b0[0] + shift, b0[1] + game.baseline, b1[0] + shift, b1[1] + game.baseline] };
         fields.push((code, w * k, h * k, field, g));
     }
     // Tallest first, in rows of the atlas's width.
@@ -410,7 +434,7 @@ pub fn fit(spec: &Face, weight: f32, bolder: f32, game: &GameFont, size: f32) ->
         g.uv = [px as f32 / aw as f32, py as f32 / ah as f32, (px + fw) as f32 / aw as f32, (py + fh) as f32 / ah as f32];
         glyphs.insert(code, g);
     }
-    Some(Fitted { sdf: Sdf { width: aw as u32, height: ah as u32, data }, glyphs, scale: [sx, sy], cap: game.cap })
+    Some(Fitted { sdf: Sdf { width: aw as u32, height: ah as u32, data }, glyphs, scale: [sx, sy], cap: game.cap, spread })
 }
 
 impl Fitted {

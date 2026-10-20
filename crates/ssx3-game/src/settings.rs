@@ -278,6 +278,7 @@ impl Settings {
                 _ => warn.push(format!("unknown key {key:?}, ignored")),
             }
         }
+        migrate_vector_font(&mut s, &mut warn);
         (s, warn)
     }
 
@@ -430,6 +431,14 @@ fn parse_mods(value: &toml::Value, warn: &mut Vec<String>) -> Vec<String> {
     };
     let mut out: Vec<String> = Vec::new();
     for n in names.into_iter().map(str::trim).filter(|n| !n.is_empty()) {
+        // The old `vector-font` mod, now crisp-ui's `font` option: kept as
+        // its name until `migrate_vector_font` turns it into crisp-ui.
+        if n == VECTOR_FONT {
+            if !out.iter().any(|o| o == n) {
+                out.push(n.to_string());
+            }
+            continue;
+        }
         match ModSet::parse(n) {
             Ok(_) if !out.iter().any(|o| o == n) => out.push(n.to_string()),
             Ok(_) => {}
@@ -439,9 +448,60 @@ fn parse_mods(value: &toml::Value, warn: &mut Vec<String>) -> Vec<String> {
     out
 }
 
+/// The mod `vector-font` was before it became `crisp-ui`'s `font` option.
+const VECTOR_FONT: &str = "vector-font";
+
+/// A file written when `vector-font` was a mod of its own: its name in the
+/// list becomes `crisp-ui` with `font = "orbitron"` (unless the file gives
+/// crisp-ui's `font`, or `[mods.options.vector-font]` a face), with a
+/// warning; the file is written the new way when next saved.
+fn migrate_vector_font(s: &mut Settings, warn: &mut Vec<String>) {
+    let Some(at) = s.mods.iter().position(|n| n == VECTOR_FONT) else { return };
+    s.mods.remove(at);
+    let crisp = Mod::CrispUi.name();
+    if !s.mods.iter().any(|n| n == crisp) {
+        s.mods.insert(at, crisp.to_string());
+    }
+    if s.mod_options.get(Mod::CrispUi, "font") == 0.0 {
+        let _ = s.mod_options.set_named(Mod::CrispUi, "font", "orbitron");
+    }
+    warn.push(format!("mods: {VECTOR_FONT:?} is now crisp-ui's font option: crisp-ui on with font = {:?}", Mod::CrispUi.option("font").map_or(String::new(), |o| o.text(s.mod_options.get(Mod::CrispUi, "font")))));
+}
+
+/// `[mods.options.vector-font]`'s options as crisp-ui's (`font_hud`,
+/// `font_menus`, `font_weight`, `font_size`, `font_spacing`; a face as
+/// `font`).
+fn migrate_vector_font_options(t: &toml::Table, options: &mut Options, warn: &mut Vec<String>) {
+    let m = Mod::CrispUi;
+    for (key, v) in t {
+        let r = match (key.as_str(), v) {
+            ("hud" | "menus", toml::Value::Boolean(b)) => options.set(m, &format!("font_{key}"), if *b { 1.0 } else { 0.0 }),
+            ("hud_face" | "menu_face", toml::Value::String(face)) => match face.as_str() {
+                "Orbitron" => options.set_named(m, "font", "orbitron"),
+                "Exo 2" => options.set_named(m, "font", "exo2"),
+                other => Err(format!("no face {other:?}")),
+            },
+            ("weight" | "size", toml::Value::Float(f)) => options.set(m, &format!("font_{key}"), *f as f32),
+            ("weight" | "size", toml::Value::Integer(i)) => options.set(m, &format!("font_{key}"), *i as f32),
+            ("spacing", toml::Value::String(t)) => options.set_named(m, "font_spacing", t),
+            _ => Err("unknown option".to_string()),
+        };
+        if let Err(e) = r {
+            warn.push(format!("mods.options.{VECTOR_FONT}.{key}: {e}; left at its default"));
+        }
+    }
+    warn.push(format!("mods.options.{VECTOR_FONT}: now crisp-ui's font options (font, font_hud, font_menus, font_weight, font_size, font_spacing)"));
+}
+
 /// `[mods.options.<mod>]`: each mod's option values.
 fn parse_options(t: &toml::Table, options: &mut Options, warn: &mut Vec<String>) {
     for (name, v) in t {
+        if name == VECTOR_FONT
+            && let Some(t) = v.as_table()
+        {
+            migrate_vector_font_options(t, options, warn);
+            continue;
+        }
         let Some(m) = Mod::from_name(name) else {
             warn.push(format!("mods.options.{name}: no mod named {name:?}, ignored"));
             continue;
@@ -612,6 +672,25 @@ mod tests {
         let d = s.display;
         assert_eq!((d.window, d.size, d.vsync, d.fps_cap, d.render_scale, d.authentic_rate), (WindowKind::Fullscreen, (1280, 720), false, Some(144), RenderScale::Authentic, true));
         assert_eq!(d.motion, display::Motion::Tick);
+    }
+
+    #[test]
+    fn vector_font_becomes_crisp_ui_with_orbitron() {
+        let (s, w) = Settings::parse("[mods]\non = [\"smooth-riders\", \"vector-font\"]\n");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(s.mods, ["smooth-riders", "crisp-ui"]);
+        assert_eq!(s.mod_options.get(Mod::CrispUi, "font"), 1.0);
+        // Its options as crisp-ui's; a face named keeps its face; crisp-ui
+        // already on stays once.
+        let (s, w) = Settings::parse("[mods]\non = [\"crisp-ui\", \"vector-font\"]\n[mods.options.vector-font]\nhud = false\nhud_face = \"Exo 2\"\nweight = 100\n");
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(s.mods, ["crisp-ui"]);
+        let o = &s.mod_options;
+        assert_eq!((o.get(Mod::CrispUi, "font"), o.get(Mod::CrispUi, "font_hud"), o.get(Mod::CrispUi, "font_weight")), (2.0, 0.0, 100.0));
+        // Written back the new way.
+        let (again, w) = Settings::parse(&s.to_toml());
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(again.mods, ["crisp-ui"]);
     }
 
     #[test]

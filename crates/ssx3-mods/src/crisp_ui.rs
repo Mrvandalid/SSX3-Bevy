@@ -29,16 +29,28 @@ use crate::{Mod, ModOption, OptionKind, Options};
 pub mod svg;
 pub mod outline;
 mod trace;
+pub mod words;
+pub use words::{WORD_PICTURES, WordKind, WordPicture};
 
 pub use trace::{Class, Out, Outcome, Shape, Vert, classify, error, map_through, rasterize, trace, vectorize};
 
 /// The mod's options.
-pub const OPTIONS: [ModOption; 4] = [
+pub const OPTIONS: [ModOption; 11] = [
     ModOption { key: "fonts", label: "Sharp text", about: "The fonts drawn from distance fields made from their glyphs: sharp edges at any size; the game's letters, places and colours.", unit: "", kind: OptionKind::Switch, default: 1.0 },
     ModOption { key: "images", label: "Vector pictures", about: "The UI's flat-coloured pictures (icons, arrows, badges) traced into shapes and drawn as geometry; the others stay the game's.", unit: "", kind: OptionKind::Switch, default: 1.0 },
     ModOption { key: "glyphs", label: "Button glyphs", about: "The pad's buttons drawn from the port's own vector glyphs instead of the game's pictures of them.", unit: "", kind: OptionKind::Switch, default: 1.0 },
     ModOption { key: "softness", label: "Edge softness", about: "The text's edges' blend in screen pixels: 1 one pixel, lower harder, higher softer.", unit: "px", kind: OptionKind::Range { min: 0.5, max: 2.0, step: 0.25 }, default: 1.0 },
+    ModOption { key: "font", label: "Font", about: "game: the game's own glyphs, smoothed; orbitron or exo2: a bundled vector typeface like them (SIL OFL), in the game's places, sizes and colours, and the HUD's numerals and place suffixes with it.", unit: "", kind: OptionKind::Named(&FONT_NAMES), default: 0.0 },
+    ModOption { key: "font_hud", label: "Face: HUD text", about: "With a vector font: the race HUD's font (HUDFONT: the clock, speed, score, trick names) in the face.", unit: "", kind: OptionKind::Switch, default: 1.0 },
+    ModOption { key: "font_menus", label: "Face: menu text", about: "With a vector font: the menus' font (FEFONT: the front end, the pause menu, popups, results) in the face.", unit: "", kind: OptionKind::Switch, default: 1.0 },
+    ModOption { key: "font_weight", label: "Face weight", about: "With a vector font: lighter or bolder than the face's default (its weight axis).", unit: "", kind: OptionKind::Range { min: -300.0, max: 300.0, step: 50.0 }, default: 0.0 },
+    ModOption { key: "font_size", label: "Face size", about: "With a vector font: the letters' height, × the game font's cap height (the places and spacing stay the game's).", unit: "x", kind: OptionKind::Range { min: 0.85, max: 1.15, step: 0.05 }, default: 1.0 },
+    ModOption { key: "font_spacing", label: "Face spacing", about: "With a vector font. font: the face's own spacing, each string fitted to the game's width; game: each letter centred where the game's is.", unit: "", kind: OptionKind::Named(&["font", "game"]), default: 0.0 },
+    ModOption { key: "stylised", label: "Stylised words", about: "With a vector font: traced: the HUD's stylised words (GO, FINISH!, TIME UP) stay the game's pictures, traced; font: set in the face, in the pictures' boxes, colours and motion.", unit: "", kind: OptionKind::Named(&["traced", "font"]), default: 0.0 },
 ];
+
+/// `font`'s values: the game's glyphs, then [`crate::vector_font::FACES`].
+const FONT_NAMES: [&str; 3] = ["game", "orbitron", "exo2"];
 
 /// What a run asks of the mod (all off when the mod is).
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -45,7 +45,7 @@ rayon = "1.12.0"
 # tessellating the outlines.
 visioncortex = "=0.8.8"
 lyon_tessellation = "=1.0.22"
-# The vector-font mod (`ssx3-mods`): the bundled typefaces' outlines (Bevy's own
+# crisp-ui's vector face (`ssx3-mods`, `font`): the bundled typefaces' outlines (Bevy's own
 # version, so nothing new is built).
 ttf-parser = "=0.25.1"
 

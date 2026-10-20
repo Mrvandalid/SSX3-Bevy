@@ -19,5 +19,5 @@ png.workspace = true
 # The crisp-ui mod: the flat pictures traced and tessellated.
 visioncortex.workspace = true
 lyon_tessellation.workspace = true
-# The vector-font mod: the typefaces' outlines.
+# crisp-ui's vector face (`font`): the typefaces' outlines.
 ttf-parser.workspace = true

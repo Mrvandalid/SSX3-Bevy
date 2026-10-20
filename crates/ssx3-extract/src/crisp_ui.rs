@@ -21,10 +21,27 @@ pub fn run(extracted: &Path, previews: Option<&Path>) -> Result {
         let sizes: Vec<(u32, u32)> = images.iter().map(|i| (i.width, i.height)).collect();
         let regions = crisp_ui::regions(&lui, &sizes);
         println!("{name}: {} records, {} pictures", lui.textures.len(), regions.len());
+        let rect = |t: &str| lui.texture(t).and_then(|t| crisp_ui::Region::of(t.image, t.uv, sizes[usize::from(t.image)].0, sizes[usize::from(t.image)].1));
         for t in ["x NML", "circle NML", "triangle NML", "square NML", "bsl1", "bsl2", "bsr1", "bsr2"] {
-            if let Some(r) = lui.texture(t).and_then(|t| crisp_ui::Region::of(t.image, t.uv, sizes[usize::from(t.image)].0, sizes[usize::from(t.image)].1)) {
+            if let Some(r) = rect(t) {
                 println!("  {t}: {} {:?}", images[usize::from(r.image)].name(), r.px);
             }
+        }
+        // The pictures of characters: their look and their tracing.
+        for wp in &crisp_ui::WORD_PICTURES {
+            let Some(r) = rect(wp.name) else { continue };
+            let img = &images[usize::from(r.image)];
+            let (w, h) = r.size();
+            let rgba = r.crop(&img.rgba, img.width);
+            let Some(st) = crisp_ui::words::style(&rgba, w, h, wp.text.lines().count()) else { continue };
+            let t = crisp_ui::words::trace(&rgba, w, h, &st);
+            let c = t.check;
+            let hex = |c: [f32; 4]| format!("#{:02x}{:02x}{:02x}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8);
+            println!(
+                "  word {} {:?} ({:?}): {} {:?}, fill {}..{}, outline {} {:.1} px; traced {} (fill worst {:.2} mean {:.3}, ink worst {:.2} mean {:.3}, colour mean {:.3}, {:.1}% bad)",
+                wp.name, wp.text, wp.kind, img.name(), r.px, hex(st.fill[0]), hex(st.fill[1]), hex(st.outline), st.width,
+                if c.passes() { "kept" } else { "failed" }, c.fill.worst, c.fill.mean, c.ink.worst, c.ink.mean, c.mean, c.bad * 100.0
+            );
         }
         for r in regions {
             let img = &images[usize::from(r.image)];

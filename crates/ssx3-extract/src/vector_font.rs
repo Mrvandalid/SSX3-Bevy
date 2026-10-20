@@ -1,5 +1,5 @@
 //! `ssx3-extract vector-font <extracted> <png> [<face.ttf>[@weight] …]`:
-//! the `vector-font` mod's faces beside the game's fonts (`docs/mods.md`).
+//! `crisp-ui`'s vector faces (its `font` option) beside the game's fonts (`docs/mods.md`).
 //! For each game font, some of the game's strings in its bitmap (nearest),
 //! then in each face as the mod fits and lays it out (its fields shaded as
 //! the shader does), at 2×; with no faces given, the bundled ones.
