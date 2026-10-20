@@ -23,12 +23,12 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 | Tricks & rails | 6 | 0 | 1 | 0 |
 | Rendering & effects | 18 | 11 | 13 | 0 |
 | Sound, music & speech | 11 | 4 | 10 | 0 |
-| Race flow, back end & front end | 6 | 5 | 7 | 3 |
+| Race flow, back end & front end | 8 | 5 | 7 | 3 |
 | Cinematics | 11 | 1 | 1 | 0 |
 | HUD | 4 | 0 | 1 | 0 |
 | Multiplayer split screen | 5 | 1 | 2 | 1 |
 | Releases | 5 | 0 | 0 | 0 |
-| **Total** | **89** | **22** | **35** | **4** |
+| **Total** | **91** | **22** | **35** | **4** |
 
 The four [big]: game-format replay snapshots (*Replays*), Multiplayer's circuit and the game's own online (*The front end*), a second player's profile (*Multiplayer*).
 
