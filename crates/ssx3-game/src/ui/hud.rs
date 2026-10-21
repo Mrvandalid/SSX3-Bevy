@@ -2483,12 +2483,15 @@ fn draw(
     mut carry_materials: ResMut<Assets<crate::ui::hud_carry::HudCarryMaterial>>,
     career: Res<crate::save::Career>,
     screen: Res<crate::render::screen::Screen>,
-    (checkpoints, select): (Option<Res<crate::mods::checkpoint::Checkpoints>>, Res<crate::ui::select_layer::SelectLayer>),
+    (checkpoints, select, replay): (Option<Res<crate::mods::checkpoint::Checkpoints>>, Res<crate::ui::select_layer::SelectLayer>, Option<Res<crate::game_replay::GameReplay>>),
     online: Option<ResMut<crate::mods::online_hud::OnlineHud>>,
     mut crisp: crate::mods::crisp_ui::CrispDraw,
 ) {
     let (Some(ride), Some(mut hud)) = (ride, hud) else { return };
     let hud = &mut *hud;
+    // A replay playing back stops the HUD's draw after the song box and
+    // "Press X to skip" (`hud_draw`, `0x1EC9D0`: the `Replay`'s state 1–9).
+    hud.hud.replaying = replay.as_ref().is_some_and(|r| r.replay.playing());
     // The `crisp-ui` mod's own buttons in the glyph texts (false with it off).
     let port_glyphs = crisp.store().port_glyphs();
     hud.assets.port_glyphs = port_glyphs;

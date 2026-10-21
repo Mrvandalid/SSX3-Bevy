@@ -1259,9 +1259,9 @@ impl Hud {
         if self.skip_blink >= 0.0 {
             self.draw_skip(&mut d, options);
         }
-        // Step 3: hidden (a cinematic) or the hide count up (an overlay
-        // open), nothing more.
-        if self.hidden || self.hide > 0 {
+        // Step 3: hidden (a cinematic), the hide count up (an overlay open)
+        // or a replay playing back (`0x1EC9AC`–`0x1EC9EC`), nothing more.
+        if self.hidden || self.hide > 0 || self.replaying {
             return d.out;
         }
         // Step 4, each view: the first player's, then the second's with its
@@ -1414,6 +1414,16 @@ impl Hud {
             d.set_layer(i32::from(rc.layer));
             d.quad("switch", p, size, rc.scale, c);
         }
+        // The progress bar (`0x1F03B4`–`0x1F042C`, before the collectibles
+        // and the challenge's texts): with one view `0x20EDE8`, with two `0x20FB88`
+        // (its third argument the view isn't the first).
+        if self.progress_drawn() {
+            if d.base == 0 {
+                self.draw_progress(d, race, self.you.min(race.racers.len().saturating_sub(1)));
+            } else {
+                self.draw_progress_split(d, race, usize::from(d.view != 0));
+            }
+        }
         // The collectibles count (`0x1F0444`, flag 0x80).
         if vf & flags::COUNT != 0
             && let Some(count) = race.collectibles
@@ -1428,15 +1438,6 @@ impl Hud {
             && let Some(c) = &self.challenge
         {
             self.draw_challenge(d, c, vf);
-        }
-        // The progress bar: with one view `0x20EDE8`, with two `0x20FB88`
-        // (its third argument the view isn't the first).
-        if self.progress_drawn() {
-            if d.base == 0 {
-                self.draw_progress(d, race, self.you.min(race.racers.len().saturating_sub(1)));
-            } else {
-                self.draw_progress_split(d, race, usize::from(d.view != 0));
-            }
         }
     }
 
@@ -2411,6 +2412,20 @@ mod tests {
         let w = widths(&h);
         assert_eq!(w.len(), 1);
         assert!((w[0] - full).abs() < 1e-3);
+    }
+
+    /// A replay playing back stops the draw where a cinematic does
+    /// (`0x1EC9D0`): the clock and the rest not drawn.
+    #[test]
+    fn replay_stops_the_draw() {
+        use crate::{Phase, Player, Race};
+        let Some(a) = assets() else { return };
+        let race = Race { phase: Phase::Race, to_start: 0, elapsed: 600, riders: 6, over: false, paused: false, event_type: 0, limit: None, racers: Vec::new(), goal: None, challenge: None, collectibles: None };
+        let you = Player::default();
+        let mut h = Hud { flags: flags::CLOCK | flags::SPEED, ..Default::default() };
+        assert!(!h.draw(&a, &race, &you, Options::from_word(OPTIONS_START)).is_empty());
+        h.replaying = true;
+        assert!(h.draw(&a, &race, &you, Options::from_word(OPTIONS_START)).is_empty());
     }
 
     #[test]

@@ -361,6 +361,10 @@ pub struct Hud {
     /// `+0x3D4`: hidden (messages 0 and 1: a cinematic starts and stops,
     /// `0x2760B0`, `0x276590`); the draw stops there too.
     pub hidden: bool,
+    /// A replay playing back (the GameModule's `Replay`, `+0x28`, its
+    /// state 1–9): the draw stops there too (`hud_draw`, `0x1EC9D0`).
+    #[serde(default)]
+    pub replaying: bool,
     /// `+0x55C`: which of the two Uber hints (L1 or R1 with Square):
     /// `rand_clock() & 1` at `hud_setup`, the other each time the trick
     /// level's message reaches its end.
@@ -444,6 +448,7 @@ impl Default for Hud {
             progress: progress::Progress::default(),
             hide: 0,
             hidden: false,
+            replaying: false,
             uber_hint: 0,
             hints_seen: false,
             song: song::SongBox::default(),
