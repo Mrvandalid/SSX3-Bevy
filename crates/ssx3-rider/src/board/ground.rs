@@ -335,9 +335,12 @@ impl Board {
 
     /// The speed held to the cap (`+0x2E4`).
     pub(super) fn hold_to_cap(&mut self) {
-        let speed = self.vel.length();
-        if speed > self.boosts.cap {
-            self.vel *= self.boosts.cap / speed;
+        // In the game's arithmetic (`rail_post_step`'s end, `0x13BFA8`, as
+        // the ground's): the VU0's length, the EE's quotient, `vmulx`.
+        use crate::fpu::{fdiv, scale3, vlen};
+        let speed = vlen(self.vel);
+        if self.boosts.cap < speed {
+            self.vel = scale3(self.vel, fdiv(self.boosts.cap, speed));
         }
     }
 }

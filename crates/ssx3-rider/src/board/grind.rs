@@ -568,13 +568,21 @@ impl Board {
             // landing's search (`air_enter`), and the cap come after them
             // ([`Board::post_step`]).
             self.smooth.balance.aim(0.0, 1.0 / 30.0);
+            // Out of reach the step writes no ground normal: `+0x370` keeps
+            // the rail's up from the last step on it (det-h 3911).
+            self.normal = self.rails.normal;
             self.rider_ollie(-1.0);
             self.leave_rail();
             if self.finish.is_some() {
                 // Mode 4's post-step enters air physics without changing
                 // state 10 (`0x13BFA8`). No rail-off input transition.
             } else if input.jump {
-                // Crouching on it (state 2), the crouch goes on in the air.
+                // Crouching on it (state 2), the crouch goes on in the air;
+                // its state step aimed it this tick as on the rail
+                // (`state_crouch_input` before `rider_smooth_values`).
+                if !self.states.caught_now && !self.states.rail_handing_over {
+                    self.aim_crouch_and_brake(1.0, 0.0, false);
+                }
                 self.states.crouch_air = true;
                 ev.crouching = true;
             } else {
