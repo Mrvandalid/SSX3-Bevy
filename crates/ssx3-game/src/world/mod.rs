@@ -468,11 +468,16 @@ fn stage_ride(l: &mut Loader, s: &mut Staged) {
     let you = setup.rider.clone().unwrap_or_else(|| "zoe".into());
     // A trace's riders are the game's (`crate::trace_view`).
     let trace = setup.location.and(args.trace.as_ref()).and_then(|p| crate::trace_view::load(p).map_err(|e| error!("trace {p}: {e}")).ok());
-    // The load's draw of the game's `rand` seeds the race's generator
-    // (`gamemodule_load`'s `race_rng_seed`), which a trick event's set-up
-    // draws on (`crate::ride::trick_event`).
+    // The race's generator (`race_rng_seed`), which a trick event's set-up
+    // draws on (`crate::ride::trick_event`): offline `gamemodule_load`
+    // seeds it with a draw of `rand_clock` (`0x22EFD8`: `0x317518`, the
+    // clock's state `0x4FEA18`), leaving the game's `rand` as it was;
+    // online `gamecomm_sync_at_load` (`0x257F20`) with a draw of `rand`
+    // from the host's state. (PCSX2, 2026-10-21: a fresh boot's Quick Play
+    // race's generator is no seed of `rand`'s first twelve draws.)
     let mut game_rand = setup.rand.unwrap_or_default();
-    let mut race_rng = ssx3_rider::rand::Rand::seeded(game_rand.draw());
+    let seed = if l.online.is_some() { game_rand.draw() } else { l.clock.draw() };
+    let mut race_rng = ssx3_rider::rand::Rand::seeded(seed);
     let trick = setup.location.filter(|_| trace.is_none()).and_then(|_| crate::ride::trick_event(args, setup, &you, race_rng, career));
     // World Circuit's race: handler 1, its riders seated from the race's
     // generator (`crate::ride::race_event`).

@@ -1400,8 +1400,9 @@ impl Overlays {
                     let screen = &mut s.screens[k];
                     crate::popup::start(screen);
                     if let Some(m) = screen.find_name("Menu0000") {
-                        screen.menu_select(ctx, &mut Quiet, m, p.dialog.highlight.max(1));
+                        screen.menu_select(ctx, &mut Quiet, m, crate::popup::default_item(i32::from(p.dialog.highlight), p.dialog.buttons.count()));
                         screen.activate(ctx, &mut Quiet, m, true);
+                        crate::popup::answer(screen, m, 5);
                     }
                 }
                 return;
@@ -1494,8 +1495,9 @@ impl Overlays {
                             p.open.redescribe(ctx, screen, &popup_desc(ctx, &p.dialog));
                             crate::popup::start(screen);
                             if let Some(m) = screen.find_name("Menu0000") {
-                                screen.menu_select(ctx, &mut Quiet, m, p.dialog.highlight.max(1));
+                                screen.menu_select(ctx, &mut Quiet, m, crate::popup::default_item(i32::from(p.dialog.highlight), p.dialog.buttons.count()));
                                 screen.activate(ctx, &mut Quiet, m, true);
+                                crate::popup::answer(screen, m, 5);
                             }
                         }
                     }
@@ -3477,6 +3479,13 @@ impl Owner for StateOwner<'_> {
         if let Kind::RewardList(Some(r)) = &*self.kind {
             return r.answer(screen, n, index);
         }
+        // A memory card dialog's confirm popup (`0x1CA1C8`).
+        if let Kind::SaveCard(c) = &*self.kind
+            && c.popup.is_some()
+            && screen.find_name("Menu0000") == Some(menu)
+        {
+            return crate::popup::answer(screen, menu, n);
+        }
         if let Kind::Messages(Some(c)) = &mut *self.kind
             && c.view.is_none()
         {
@@ -4853,7 +4862,7 @@ mod tests {
         o.tick(&ctx, &next);
         run(&mut o, 100);
         assert_eq!(popup(&o), Some((memcard::Buttons::YesNo, true)));
-        o.tick(&ctx, &Input { dirs: [false, true, false, false], ..Input::default() });
+        // No lit from the start (the question's default 1, `0x1C7610`).
         o.tick(&ctx, &next);
         run(&mut o, 5);
         assert_eq!(popup(&o), None);

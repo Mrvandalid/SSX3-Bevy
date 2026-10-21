@@ -9,8 +9,25 @@
 
 use crate::ui::{Ctx, Data, Screen, flag};
 
-/// The box's starting width (`fe_popup_layout`: 472 with no width given).
+/// The texts' boxes as a description changed while open puts them back
+/// (`0x1C8A80`'s vector (472, 0, 0)).
 const WIDTH: f32 = 472.0;
+/// The box's starting width (`fe_popup_layout`: with no width given, 472,
+/// or 300 with the description's `+0xBC`, the popup's `+0x2CC`, set: the
+/// texts centred. The description's constructor `0x1C5678` sets it to 1
+/// and no offline popup clears it (only the online screens' do:
+/// `fe_online_popup`, `fe_player_popup_fill`, `fe_acctmem_popup`), so
+/// every popup here is the centred kind.)
+const CENTRED_WIDTH: f32 = 300.0;
+/// The alignment `fe_popup_align_text` (`0x1C8978`) gives the centred
+/// kind's texts: 0x11, top and centred across (flags bits 13–18).
+const CENTRED_ALIGN: u32 = 0x11;
+/// The centred kind's texts' x (`0x1C7C68`): the screen's middle.
+const CENTRE_X: f32 = 320.0;
+/// The focused button's colour and the others' in modes 0 and 1 (the
+/// popup's `+0x32C` and `+0x33C`, `0x1C6730`: `0x4C6188` white,
+/// `0x4C6198` black).
+const LIT_ARGB: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 /// The opening's first scale (gp−0x5908, gp−0x5904, gp−0x5900: 0.2 each).
 const OPEN_SCALE: f32 = 0.2;
 /// The opening's frames when the screen has no `Start` thread.
@@ -87,19 +104,45 @@ pub fn layout(ctx: &Ctx, screen: &mut Screen, desc: &Desc) -> [f32; 2] {
     let pos = |s: &Screen, n: &str| find(s, n).map(|k| s.elements[k].pos).unwrap_or([0.0; 3]);
     let title = pos(screen, "popupTitle");
     let small = find(screen, "Small shape").map(|k| screen.size_of(k, [1.0, 1.0])).unwrap_or([1.0, 1.0]);
-    let mut size = [WIDTH, 0.0];
+    let mut size = [CENTRED_WIDTH, 0.0];
     // No title (`fe_popup_layout_title`): `popupTitle` hidden.
     if let Some(k) = find(screen, "popupTitle") {
         screen.set_drawn(k, false);
     }
-    // The message (`fe_popup_layout_message`): `popupText` at the title's
-    // place below the box so far, its string wrapped to its box
-    // (`0x1C9980`), each line growing the box; then 10.
+    // The message (`fe_popup_layout_message`, `0x1C72A0`): `popupText` at
+    // the title's place below the box so far. The centred kind first
+    // measures the string as one line against its box (`0x1C93F8` →
+    // `0x1C94F8`) and, when that passes the box's width, gives the texts'
+    // boxes that width (`fe_popup_set_text_boxes` `0x1C7138`: `popupText`'s
+    // and `popupTitle`'s the vector itself, (width, 0), `popupPost`'s its
+    // width); then the string wrapped to `popupText`'s box (`0x1C9980`),
+    // each line growing the box, then 10; and the text centred (0x11).
     if let Some(k) = find(screen, "popupText") {
         screen.elements[k].pos = [title[0], title[1] + size[1], title[2]];
+        let measured = match &screen.elements[k].data {
+            Data::Text(t) => {
+                let units: Vec<u16> = desc.message.encode_utf16().collect();
+                let e = &screen.elements[k];
+                crate::ui::measure_run(ctx.fonts[usize::from(t.font == 1)], &units, e.scale[0], e.size[0])
+            }
+            _ => 0.0,
+        };
+        if size[0] < measured {
+            for (n, height) in [("popupText", Some(0.0)), ("popupTitle", Some(0.0)), ("popupPost", None)] {
+                if let Some(j) = find(screen, n) {
+                    let s = &mut screen.elements[j].size;
+                    s[0] = measured;
+                    if let Some(h) = height {
+                        s[1] = h;
+                    }
+                }
+            }
+        }
         screen.set_text_wrapped(ctx, k, &desc.message);
         grow_by_lines(ctx, screen, k, &mut size);
         size[1] += 10.0;
+        let e = &mut screen.elements[k];
+        e.flags = e.flags & !(0x3F << 13) | CENTRED_ALIGN << 13;
     }
     let message_h = size[1];
     // The buttons (`fe_popup_layout_buttons`): `Menu0000` wraps for none or
@@ -187,14 +230,14 @@ pub fn layout(ctx: &Ctx, screen: &mut Screen, desc: &Desc) -> [f32; 2] {
             screen.elements[k].argb = TEXT_ARGB;
         }
     }
-    // `0x1C7C68`: the texts across to centre the box; the shapes' scale
+    // `0x1C7C68`: the centred kind's texts at the screen's middle
+    // (`0x1C7C28`'s offset 0, the position 0); the shapes' scale
     // (`0x1C7668`, mode 1: the box plus 20 by the small shape's width,
     // × 1.05 in doubles; plus 15 by its height) and their height
     // (`0x1C7908`: the title's y plus half the box, less 7.5, in doubles).
-    let across = (640.0 - size[0]) * 0.5 - title[0];
     for n in ["popupText", "popupTitle", "popupPost"] {
         if let Some(k) = find(screen, n) {
-            screen.elements[k].pos[0] += across;
+            screen.elements[k].pos[0] = CENTRE_X;
         }
     }
     let scale = [((f64::from((size[0] + 20.0) / small[0])) * SHAPE_WIDEN) as f32, (size[1] + 15.0) / small[1]];
@@ -262,6 +305,55 @@ impl Opening {
         }
         self.scale = layout(ctx, screen, desc);
         scale_shapes(screen, self.scale);
+    }
+}
+
+/// `0x1C7610`: the menu's item for the description's default button
+/// (`+0xAC`, the confirm popup's `+0xCC`; its describe sets 0) among
+/// `count` buttons (−1 a text field): the default + 1 (item 0 is the text
+/// field's pair), at least 1 (0 for a text field) and at most the count
+/// (1 for a text field). So 0 is the first button, 1 the second: the
+/// memory card's questions' `+0xCC(1)` light No.
+pub fn default_item(default: i32, count: i32) -> u8 {
+    let field = count == -1;
+    let (lo, hi) = if field { (0, 1) } else { (1, count) };
+    let mut item = lo;
+    if lo <= default + 1 {
+        item = default + 1;
+        if hi < item {
+            item = hi;
+        }
+    }
+    item as u8
+}
+
+/// The popup's menu answer (`0x1CA1C8`, `+0xA4` of the popup and the
+/// confirm popup): 5 (the selection moved, and asked by the start) colours
+/// the menu's items, the selected one in the lit colour and the others in
+/// the unlit (the text field's pair by `StaticTextBoxLabel`), and
+/// answers 0x101; 6 (chosen) 0x101; 7 (back) 0, the confirm popup's
+/// describe leaving back off (`+0x310`); 8 and 9 0; else 0x101.
+pub fn answer(screen: &mut Screen, menu: usize, n: u32) -> u32 {
+    match n {
+        5 => {
+            let (selected, count) = match &screen.elements[menu].data {
+                Data::Menu(m) => (m.selected, m.count),
+                _ => return 0x101,
+            };
+            let pair = find(screen, "TextBoxPair");
+            let label = find(screen, "StaticTextBoxLabel");
+            for i in 0..count {
+                let Some(mut k) = screen.elements[menu].children.get(usize::from(i)).copied() else { break };
+                if Some(k) == pair {
+                    let Some(l) = label else { continue };
+                    k = l;
+                }
+                screen.elements[k].argb = if i == selected { LIT_ARGB } else { TEXT_ARGB };
+            }
+            0x101
+        }
+        7..=9 => 0,
+        _ => 0x101,
     }
 }
 

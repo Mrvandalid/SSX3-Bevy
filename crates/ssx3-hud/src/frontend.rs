@@ -1161,7 +1161,7 @@ impl Frontend {
                             }
                             if let Some(screen) = p.screens.first_mut() {
                                 let mut owner = FeOwner { core: &mut self.core, kind: &mut p.kind };
-                                popup_start(ctx, screen, &mut owner, d.highlight);
+                                popup_start(ctx, screen, &mut owner, d.highlight, d.buttons);
                             }
                         }
                     }
@@ -2172,9 +2172,9 @@ impl Frontend {
             // The popup's start (`0x1C5BD0`, in place of `uistate_start`'s
             // own): the texts opaque, the menu on its highlighted button
             // (the confirm popup's `+0xCC`, set as it is made) and active.
-            if let Kind::Popup { highlight, .. } = &*owner.kind {
-                let at = *highlight;
-                popup_start(ctx, &mut screen, &mut owner, at);
+            if let Kind::Popup { highlight, buttons, .. } = &*owner.kind {
+                let (at, buttons) = (*highlight, *buttons);
+                popup_start(ctx, &mut screen, &mut owner, at, buttons);
             }
             // The memory card base's start (`0x1D9860`): `text box message`
             // hidden.
@@ -2729,14 +2729,16 @@ fn popup_desc(ctx: &Ctx, desc: &BuyDesc, buttons: memcard::Buttons) -> crate::po
 }
 
 /// The popup's start (`0x1C5BD0`): the texts opaque, `Menu0000` on the
-/// default item (`0x1C7610`: the description's `+0xAC`, which the confirm
-/// popup's `+0xCC` sets, 1 for Yes, item 0 being the text field's pair;
-/// −1 also 1) and active.
-fn popup_start(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, highlight: u8) {
+/// default button's item (`crate::popup::default_item`: the description's
+/// `+0xAC`, which the confirm popup's `+0xCC` sets, plus 1, item 0 being
+/// the text field's pair) and active, then its items coloured (the
+/// popup's `+0xA4` asked 5).
+fn popup_start(ctx: &Ctx, screen: &mut Screen, owner: &mut dyn Owner, default: u8, buttons: memcard::Buttons) {
     crate::popup::start(screen);
     if let Some(m) = screen.find_name("Menu0000") {
-        screen.menu_select(ctx, owner, m, highlight.max(1));
+        screen.menu_select(ctx, owner, m, crate::popup::default_item(i32::from(default), buttons.count()));
         screen.activate(ctx, owner, m, true);
+        crate::popup::answer(screen, m, 5);
     }
 }
 
@@ -3741,6 +3743,8 @@ impl Owner for FeOwner<'_> {
                 }
                 return a;
             }
+            // `0x1CA1C8`: the confirm popup's (its items coloured on 5).
+            Kind::Popup { .. } => return crate::popup::answer(screen, menu, n),
             // `0x1D3E50`: chosen, both on a path done, else the menu's
             // refusal (0x10); 8 and 9 the thread; else both.
             Kind::PeakRoom(p) => {
@@ -3837,8 +3841,8 @@ impl Owner for FeOwner<'_> {
             Kind::Lodge { .. } if (7..10).contains(&n) => 0x100,
             // The lodge's rider details' (`0x1F4420`), buying attributes'
             // (`0x1F4A80`), the buy popup's (`0x1CAF20`): 8 and 9 the
-            // thread; else both.
-            Kind::RiderDetail { .. } | Kind::BuyAttrib(_) | Kind::BuyPopup { .. } | Kind::Popup { .. } if (8..10).contains(&n) => 0x100,
+            // thread; else both. (The confirm popup's is `menu_ask`'s.)
+            Kind::RiderDetail { .. } | Kind::BuyAttrib(_) | Kind::BuyPopup { .. } if (8..10).contains(&n) => 0x100,
             // The save and load screen's (`0x18D470`): 8 and 9 the thread;
             // else both. The device select's (`0x18DE08`), the profile
             // screen's (`0x18EEF0`).
@@ -3880,7 +3884,7 @@ impl FeOwner<'_> {
             // `fe_saveload_event` (`0x18D680`): chosen, the item's value
             // becomes 3 (the store in the branch's delay slot) after it is
             // read: 3, the new game's question (`kT_HELPCreateNewFilePrompt`,
-            // a confirm popup with its `+0xCC(1)`: Yes highlighted, its `+0x18` 0) as a
+            // a confirm popup with its `+0xCC(1)`: No highlighted, its `+0x18` 0) as a
             // child, `+0x48` the pad; under 4 the flow's next with it; else
             // with the pad's bit added. Back: the flow's back.
             Kind::SaveLoad { pad, .. } => match event {

@@ -794,11 +794,14 @@ impl Manager {
 
 /// A dialog (the base's `fe_memcard_show_dialog`, `0x1D8578`, a
 /// `cFEPopupConfirm`): its message, its buttons (`kT_CMNYes`/`kT_CMNNo`,
-/// one relabelled, or none while busy) and the one highlighted.
+/// one relabelled, or none while busy) and the default button.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dialog {
     pub message: String,
     pub buttons: Buttons,
+    /// The default button (the confirm popup's `+0xCC`, its describe's 0):
+    /// 0 the first, 1 the second (`crate::popup::default_item`; the
+    /// questions' 1 lights No, as PCSX2 showed, 2026-10-21).
     pub highlight: u8,
     /// The description's `+0x98` (the popup's `+0x2C0`): its update runs
     /// the parent's first (`0x1CA570`), so the manager ticks under it (the
@@ -811,6 +814,17 @@ pub enum Buttons {
     None,
     Continue,
     YesNo,
+}
+
+impl Buttons {
+    /// The description's button count (`+0x00`, the popup's `+0x30C`).
+    pub fn count(self) -> i32 {
+        match self {
+            Buttons::None => 0,
+            Buttons::Continue => 1,
+            Buttons::YesNo => 2,
+        }
+    }
 }
 
 /// What a memory card state asks of the front end.
@@ -1140,14 +1154,15 @@ impl Base {
                     }
                 }
                 // `0x1D6930` (step 1): `kT_MEMOVOverWriteFile` with the
-                // slot's name, Yes and No, Yes highlighted.
+                // slot's name, Yes and No, No highlighted (default 1).
                 Call::AskOverwrite => {
                     let m = Base::format(ctx, "kT_MEMOVOverWriteFile", &self.file_name(ctx, card, self.manager.slot));
                     self.dialog(1, m, Buttons::YesNo, 1, out);
                 }
                 // `0x1D76D0` (step 3): with saves on the card,
                 // `kT_MEMConfirmDeletePS2` with the slot's name, Yes and
-                // No, Yes highlighted; else a delete's flags dropped.
+                // No, No highlighted (`+0xCC(1)`); else a delete's flags
+                // dropped.
                 Call::AskDelete => {
                     if (0..self.bind.files()).any(|i| card.file(self.bind, i).is_some()) {
                         let m = Base::format(ctx, "kT_MEMConfirmDeletePS2", &self.file_name(ctx, card, self.manager.slot));
@@ -2179,8 +2194,8 @@ impl StartCard {
 }
 
 impl Base {
-    /// `0x1D6A28` (step 2):`kT_POPUP200CreateEdit`, Yes and No, Yes
-    /// highlighted.
+    /// `0x1D6A28` (step 2):`kT_POPUP200CreateEdit`, Yes and No, No
+    /// highlighted (`+0xCC(1)`).
     fn question_load(&mut self, ctx: &Ctx, out: &mut Vec<Out>) {
         let m = ctx.strings.get(name_hash("kT_POPUP200CreateEdit")).unwrap_or("").to_string();
         self.dialog(2, m, Buttons::YesNo, 1, out);

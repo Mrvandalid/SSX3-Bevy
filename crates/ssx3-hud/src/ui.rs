@@ -373,6 +373,30 @@ pub fn wrap_text(font: &Metrics, text: &[u16], scale_x: f32, width: f32) -> Vec<
     out
 }
 
+/// `0x1C94F8`, the popup's measure of its message for a centred box: the
+/// string's advances summed at `scale_x` as one line (a doubled backslash
+/// starts the count again; a lone one and a CR count as glyphs), stopping
+/// at the first glyph that takes the sum past `width`: the sum less that
+/// glyph's advance, or the whole sum when none does.
+pub fn measure_run(font: &Metrics, text: &[u16], scale_x: f32, width: f32) -> f32 {
+    let (mut sum, mut i) = (0.0f32, 0);
+    while i < text.len() {
+        let c = text[i];
+        if c == BREAK && text.get(i + 1) == Some(&BREAK) {
+            sum = 0.0;
+            i += 2;
+            continue;
+        }
+        let a = font.lookup_code(c).map_or(0.0, |g| f32::from(g.advance)) * scale_x;
+        sum += a;
+        if width < sum {
+            return sum - a;
+        }
+        i += 1;
+    }
+    sum
+}
+
 /// A vector's fields (`UIVector`, 0x90 bytes): coloured triangles.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Vector {
