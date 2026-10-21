@@ -7,7 +7,7 @@
 //! The render passes check [`on`] as a run condition; the terrain's
 //! lightmap and environment passes and the world models read a switch in
 //! their materials' parameters, which [`sync_materials`] keeps; the
-//! scripts' particles are hidden ([`sync_particles`]); the shadows' redraw
+//! scripts' particles and halos aren't laid out (`crate::world`); the shadows' redraw
 //! checks it as it builds (`shadow.rs`).
 
 use bevy::prelude::*;
@@ -27,7 +27,8 @@ pub enum Pass {
     Shadows,
     /// The world's models (`ModelMaterial`).
     Models,
-    /// The scripts' particle emitters (`world.rs`, `ParticleCloud`).
+    /// The scripts' particle emitters and halos (`world.rs`, drawn by
+    /// `crate::fx::spray`'s pass).
     Particles,
     /// The snow's sparkles (`sparkle.rs`).
     Sparkles,
@@ -185,7 +186,7 @@ impl Plugin for PassesPlugin {
         let off = app.world().resource::<crate::Args>().off;
         app.insert_resource(Passes { off, panel: false })
             .add_systems(OnEnter(crate::mode::AppState::Race), spawn_panel)
-            .add_systems(Update, (keys, show_panel, sync_materials, sync_particles).chain().in_set(crate::mode::RaceSystems));
+            .add_systems(Update, (keys, show_panel, sync_materials).chain().in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app.init_resource::<Passes>().add_systems(ExtractSchedule, extract);
     }
@@ -236,16 +237,6 @@ fn show_panel(passes: Res<Passes>, mut panel: Query<(&mut Text, &mut Visibility)
             s += &format!("{:<10} {:<24} {}\n", p.key_label(), p.label(), if passes.on(p) { "on" } else { "OFF" });
         }
         text.0 = s;
-    }
-}
-
-/// Hides the scripts' particle clouds while their switch is off.
-fn sync_particles(passes: Res<Passes>, mut clouds: Query<&mut Visibility, With<crate::world::ParticleCloud>>) {
-    let want = if passes.on(Pass::Particles) { Visibility::Inherited } else { Visibility::Hidden };
-    for mut v in &mut clouds {
-        if *v != want {
-            *v = want;
-        }
     }
 }
 

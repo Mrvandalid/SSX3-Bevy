@@ -13,6 +13,11 @@
 //! and the outfits' attached
 //! emitters ([`ssx3_fx::attached`], stepped in phase 12 after the fist's
 //! glow; routine 162, at most 64 pixels, added or blended by their record).
+//! The world scripts' sprites go through the same pass in their own places
+//! ([`ScriptSprites`], [`KEY0`], [`OPAQUE7`], [`LAYER8`]): their dynamic
+//! emitters with the riders' at key 0, their emitters in layer 7's opaque
+//! bucket, their halos in layer 8's; a blended run whose alpha passes 0x80
+//! is followed by its carry's draw from a copy of the frame.
 
 use bevy::asset::{RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
@@ -47,12 +52,18 @@ pub struct SprayPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SprayPass;
 
+/// The scripts' emitters' pass (layer 7's opaque bucket), before the light
+/// points (`crate::fx::points`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ScriptSpritesPass;
+
 impl Plugin for SprayPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "spray.wgsl");
         app.add_plugins(bevy::render::extract_component::ExtractComponentPlugin::<NoSprites>::default());
         app.init_race_resource::<Sprays>()
             .init_race_resource::<MoreSprites>()
+            .init_race_resource::<ScriptSprites>()
             .add_systems(crate::world::RaceLoadEffects, load_art)
             // The front end's rider views draw their emitters through the pass too.
             .add_systems(OnEnter(crate::mode::AppState::FrontEnd), load_art)
@@ -61,12 +72,19 @@ impl Plugin for SprayPlugin {
             .add_systems(PostUpdate, (depth_usages, lay_out.after(bevy::transform::TransformSystems::Propagate).after(crate::render::in_view::InViewSet)).in_set(crate::mode::RaceSystems));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
-            .init_resource::<ExtractedSpray>()
+            .init_resource::<ExtractedSprites<KEY0>>()
+            .init_resource::<ExtractedSprites<OPAQUE7>>()
+            .init_resource::<ExtractedSprites<LAYER8>>()
             .init_gpu_resource::<SpecializedRenderPipelines<SprayPipeline>>()
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, init_pipeline)
-            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, spray_pass.in_set(Core3dSystems::PostProcess).in_set(SprayPass).after(FogPass).after(crate::render::gs_layer7::Layer7Pass).after(crate::fx::snow::SnowPass).after(crate::fx::ribbon::RibbonPass).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Spray)));
+            .add_systems(Render, (prepare_pipelines, prepare_copies.after(prepare_pipelines)).in_set(RenderSystems::Prepare))
+            // The scripts' emitters: layer 7's opaque bucket, after the
+            // flag-8 models at the farthest key and before the light points.
+            .add_systems(Core3d, spray_pass::<OPAQUE7>.in_set(Core3dSystems::PostProcess).in_set(ScriptSpritesPass).after(FogPass).after(crate::render::gs_layer7::Layer7FarPass).before(crate::render::gs_layer7::Layer7Pass).before(crate::fx::snow::SnowPass).before(GlowPass))
+            // The halos: layer 8's opaque bucket, after the sun and its flares.
+            .add_systems(Core3d, spray_pass::<LAYER8>.in_set(Core3dSystems::PostProcess).after(crate::render::lens::LensPass8).before(GlowPass))
+            .add_systems(Core3d, spray_pass::<KEY0>.in_set(Core3dSystems::PostProcess).in_set(SprayPass).after(FogPass).after(crate::render::gs_layer7::Layer7Pass).after(crate::fx::snow::SnowPass).after(crate::fx::ribbon::RibbonPass).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Spray)));
     }
 }
 
@@ -101,14 +119,14 @@ pub(crate) struct Sprays {
 /// its side (metres), its GS colour and its texture (`particle.ssh`'s
 /// index); the bound on half its side in the 512-pixel frame's pixels
 /// (routine 320's 128, routine 0's 64; none for `renderer_sprite`); its
-/// blend, Cs × As + Cd (ALPHA_1 mode 7) when additive, else
-/// (Cs − Cd) × As + Cd (mode 5); its texture clamped (CLAMP_1 3) or
-/// repeating; the views it is drawn in (split screen: its rider's,
-/// `crate::render::in_view::SplitDraw::views_of`); whether its record is
-/// kind 4 (the particle routines: `renderer_particles` and the emitters'
-/// draws set it) or keeps its state's kind 0 (`renderer_sprite`'s, the
-/// sparks' flashes and the fist's glow), which the draw records' sort puts
-/// after kind 4 (`render_sort_key`'s rank 0).
+/// blend ([`ADDED`], [`BLENDED`], [`TAKEN_OFF`]); its turn in the screen's
+/// plane (radians, `renderer_sprite`'s turned form); its texture clamped
+/// (CLAMP_1 3) or repeating; the views it is drawn in (split screen: its
+/// rider's, `crate::render::in_view::SplitDraw::views_of`); whether its
+/// record is kind 4 (the particle routines: `renderer_particles` and the
+/// emitters' draws set it) or keeps its state's kind 0 (`renderer_sprite`'s,
+/// the sparks' flashes and the fist's glow), which the draw records' sort
+/// puts after kind 4 (`render_sort_key`'s rank 0).
 #[derive(Clone, Copy)]
 pub(crate) struct Sprite {
     pub(crate) centre: Vec3,
@@ -116,11 +134,18 @@ pub(crate) struct Sprite {
     pub(crate) rgba: [u8; 4],
     pub(crate) texture: u32,
     pub(crate) cap: f32,
-    pub(crate) additive: bool,
+    pub(crate) blend: u8,
+    pub(crate) turn: f32,
     pub(crate) clamp: bool,
     pub(crate) views: u8,
     pub(crate) kind4: bool,
 }
+
+/// The blends (`0x44B020`, by an emitter's blend 0, 1, 2): Cs × As + Cd
+/// (ALPHA_1 mode 7), (Cs − Cd) × As + Cd (mode 5), Cd − Cs × As (mode 9).
+pub(crate) const ADDED: u8 = 0;
+pub(crate) const BLENDED: u8 = 1;
+pub(crate) const TAKEN_OFF: u8 = 2;
 
 impl Sprite {
     /// A particle as the VU1 routines draw it (game axes, its colour × 128
@@ -132,11 +157,18 @@ impl Sprite {
             rgba: (p.colour * 128.0).to_array().map(|c| c.clamp(0.0, 255.0) as u8),
             texture,
             cap,
-            additive,
+            blend: if additive { ADDED } else { BLENDED },
+            turn: 0.0,
             clamp: false,
             views: crate::render::in_view::ALL_VIEWS,
             kind4: true,
         }
+    }
+
+    /// With the blend of an emitter's record (0 added, 1 blended, 2 taken
+    /// off; others as 1).
+    pub(crate) fn with_blend(self, blend: i32) -> Sprite {
+        Sprite { blend: blend.clamp(0, 2) as u8, ..self }
     }
 
     /// Drawn only in `views` (bit 0 the first view).
@@ -154,12 +186,13 @@ pub(crate) const UNBOUNDED: f32 = 1.0e9;
 #[derive(Resource, Default)]
 pub(crate) struct MoreSprites(pub(crate) std::collections::HashMap<&'static str, Vec<Sprite>>);
 
-/// The textures the pass draws (`data/textures/particle.ssh`: the rings'
-/// `spry`, `impt`, `tmb1`–`tmb8`, `brth`; the sparks' `sprk` and the
-/// punch's `ospk`), with the GS's values, by index; [`CLAMPED`] marks a
-/// copy sampled clamped.
+/// The textures the pass draws (`data/textures/particle.ssh`, every one: the
+/// rings' `spry`, `impt`, `tmb1`–`tmb8`, `brth`; the sparks' `sprk` and the
+/// punch's `ospk`; the scripts' emitters' and halos'), with the GS's
+/// values, by index; [`CLAMPED`] marks a copy sampled clamped. And each
+/// one's highest alpha (0x80 being 1.0), for the blend's carry.
 #[derive(Resource)]
-pub(crate) struct SprayArt(pub(crate) Vec<(u32, Handle<Image>)>);
+pub(crate) struct SprayArt(pub(crate) Vec<(u32, Handle<Image>)>, pub(crate) std::collections::HashMap<u32, u8>);
 
 /// A texture's clamped copy (`sprk` and `ospk`, for `renderer_sprite`'s
 /// draws).
@@ -172,19 +205,21 @@ fn load_art(mut commands: Commands, args: Res<crate::Args>, mut images: ResMut<A
     let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
     let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return };
     let decoded = ssx3_formats::ssh::decode_raw(&data).unwrap_or_default();
-    let mut art = Vec::new();
-    // The attached emitters' textures too: `blha` (38) and `rdha` (41).
-    for key in [5u32, 6, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 38, 41, 22 | CLAMPED, 24 | CLAMPED] {
+    let (mut art, mut alphas) = (Vec::new(), std::collections::HashMap::new());
+    // Every texture the scripts can name, and the clamped copies.
+    let keys = (0..ssx3_script::particle::TEXTURES.len() as u32).chain([22 | CLAMPED, 24 | CLAMPED]);
+    for key in keys {
         let name = ssx3_script::particle::TEXTURES[(key & !CLAMPED) as usize];
         let Some(k) = decoded.iter().position(|i| i.short_name == name) else { continue };
         let img = &decoded[k];
+        alphas.insert(key, img.rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0));
         let mut image = Image::new(Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }, TextureDimension::D2, img.rgba.clone(), TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
         if key & CLAMPED != 0 {
             image.sampler = bevy::image::ImageSampler::linear();
         }
         art.push((key, crate::mods::hd::add_effect(&mut images, image, || crate::mods::hd::texture_key("PARTICLE.SSH", k))));
     }
-    commands.insert_race_resource(SprayArt(art));
+    commands.insert_race_resource(SprayArt(art, alphas));
 }
 
 /// A Bevy vector in game axes (x, y, z) = Bevy (x, −z, y).
@@ -459,39 +494,92 @@ fn depth_usages(mut cameras: Query<&mut Camera3d>, art: Option<Res<SprayArt>>) {
 type SprayVertex = [f32; 13];
 
 /// This frame's sprites as triangles, a run per draw record as the draw
-/// list orders them (`render_sort_key`: all on layer 7 in the depth-sorted
-/// bucket at key 0, so by the kind's rank, then the texture, higher
-/// first; a record of the state and texture of one made before it chained
-/// onto that one's node, the nodes of one key in the order they were made,
-/// `0x3628B0`); with two views, each view's runs of the sprites it draws
-/// (`riders_draw` per view: only its riders' effects), the view's index
-/// with them.
-/// A run: additive, its texture, its view (none: every view), its vertices.
-type SprayRun = (bool, AssetId<Image>, Option<u8>, std::ops::Range<u32>);
+/// list orders them (`render_sort_key`: within one place of the frame
+/// ([`KEY0`], [`OPAQUE7`], [`LAYER8`]) by the kind's rank, then the
+/// texture, higher first; a record of the state and texture of one made
+/// before it chained onto that one's node, the nodes of one key in the
+/// order they were made, `0x3628B0`); with two views, each view's runs of
+/// the sprites it draws (`riders_draw` per view: only its riders' effects),
+/// the view's index with them.
+#[derive(Clone)]
+struct SprayRun {
+    blend: u8,
+    /// A blended run whose alpha can pass 0x80 (its texture's or a
+    /// sprite's colour's): its carry's draw follows it.
+    carries: bool,
+    image: AssetId<Image>,
+    /// Its view (none: every view).
+    view: Option<u8>,
+    range: std::ops::Range<u32>,
+}
+
+/// The three places in the frame the pass draws in: layer 7's depth-sorted
+/// bucket at key 0 (the riders' effects; the scripts' dynamic emitters and
+/// slides' dust, `dynemitter_setup`'s state: after the falling snow and the
+/// strips, kind 4 last); layer 7's opaque bucket (the scripts' emitters,
+/// `emitter_draw` `0x370400`: kind 4, the state it pushes keeping the top's
+/// bucket, the default's opaque one, whose 0x3FF sorts with the farthest
+/// depth key: after the flag-8 models there, kind 3, and before the light
+/// points, kind 0); layer 8's opaque bucket (the halos, `halo_sprite`
+/// `0x2D1A38`: kind 0, textures 37–42, after the sun's and the flares',
+/// ZTST GEQUAL).
+pub(crate) const KEY0: u8 = 0;
+pub(crate) const OPAQUE7: u8 = 1;
+pub(crate) const LAYER8: u8 = 2;
 
 #[derive(Resource, Default)]
-struct ExtractedSpray {
+struct ExtractedSprites<const AT: u8> {
     vertices: Vec<SprayVertex>,
     runs: Vec<SprayRun>,
 }
 
-fn extract(sprays: Extract<Res<Sprays>>, more: Extract<Res<MoreSprites>>, art: Extract<Option<Res<SprayArt>>>, mut out: ResMut<ExtractedSpray>) {
-    out.vertices.clear();
-    out.runs.clear();
+/// The world scripts' sprites each frame (`crate::world`): the emitters'
+/// and MultiParticles' (`emitter_draw`, layer 7's opaque bucket, made in
+/// the order the object groups and then the MultiParticles draw) and the
+/// halos (layer 8). Their dynamic emitters and slides' dust go to
+/// [`MoreSprites`] under "scripts" (key 0).
+#[derive(Resource, Default)]
+pub(crate) struct ScriptSprites {
+    pub(crate) emitters: Vec<Sprite>,
+    pub(crate) halos: Vec<Sprite>,
+}
+
+fn extract(sprays: Extract<Res<Sprays>>, more: Extract<Res<MoreSprites>>, scripts: Extract<Option<Res<ScriptSprites>>>, art: Extract<Option<Res<SprayArt>>>, mut key0: ResMut<ExtractedSprites<KEY0>>, mut opaque: ResMut<ExtractedSprites<OPAQUE7>>, mut layer8: ResMut<ExtractedSprites<LAYER8>>) {
+    for out in [&mut key0.vertices, &mut opaque.vertices, &mut layer8.vertices] {
+        out.clear();
+    }
+    key0.runs.clear();
+    opaque.runs.clear();
+    layer8.runs.clear();
     let Some(art) = art.as_ref() else { return };
-    // The records in the order `riders_draw` makes them (`0x1291E0`): every
-    // rider's sparks (the dust, the sparks, the flashes), the spray, the
-    // fist's glow, then the attached emitters.
+    // The records in the order the frame makes them: the world's object
+    // groups' (the scripts' dynamic emitters, the slides' dust), then the
+    // riders' (`riders_draw` `0x1291E0`): every rider's sparks (the dust,
+    // the sparks, the flashes), the spray, the fist's glow, then the
+    // attached emitters.
     let none: &[Sprite] = &[];
     let more_of = |k: &str| more.0.get(k).map_or(none, Vec::as_slice);
-    let made = [more_of("sparks"), &sprays.sprites[..sprays.attached_from.min(sprays.sprites.len())], more_of("punch"), &sprays.sprites[sprays.attached_from.min(sprays.sprites.len())..]];
-    let others = more.0.iter().filter(|(k, _)| !matches!(**k, "sparks" | "punch")).map(|(_, v)| v.as_slice());
-    let all = || made.into_iter().chain(others.clone()).flatten();
+    let made = [more_of("scripts"), more_of("sparks"), &sprays.sprites[..sprays.attached_from.min(sprays.sprites.len())], more_of("punch"), &sprays.sprites[sprays.attached_from.min(sprays.sprites.len())..]];
+    let others = more.0.iter().filter(|(k, _)| !matches!(**k, "scripts" | "sparks" | "punch")).map(|(_, v)| v.as_slice());
+    let all: Vec<&Sprite> = made.into_iter().chain(others).flatten().collect();
+    let ExtractedSprites { vertices, runs } = &mut *key0;
+    build(&all, art, vertices, runs);
+    if let Some(scripts) = scripts.as_ref() {
+        let ExtractedSprites { vertices, runs } = &mut *opaque;
+        build(&scripts.emitters.iter().collect::<Vec<_>>(), art, vertices, runs);
+        let ExtractedSprites { vertices, runs } = &mut *layer8;
+        build(&scripts.halos.iter().collect::<Vec<_>>(), art, vertices, runs);
+    }
+}
+
+/// One place's sprites, in the order made, into runs by node.
+fn build(all: &[&Sprite], art: &SprayArt, vertices: &mut Vec<SprayVertex>, runs: &mut Vec<SprayRun>) {
     // The nodes, one a state and texture: kind, texture (with the clamp,
     // which the state carries), blend.
-    let mut nodes: Vec<(bool, u32, bool)> = Vec::new();
-    for s in all() {
-        let node = (s.kind4, s.texture | if s.clamp { CLAMPED } else { 0 }, s.additive);
+    let key_of = |s: &Sprite| s.texture | if s.clamp { CLAMPED } else { 0 };
+    let mut nodes: Vec<(bool, u32, u8)> = Vec::new();
+    for s in all {
+        let node = (s.kind4, key_of(s), s.blend);
         if !nodes.contains(&node) {
             nodes.push(node);
         }
@@ -499,25 +587,31 @@ fn extract(sprays: Extract<Res<Sprays>>, more: Extract<Res<MoreSprites>>, art: E
     nodes.sort_by_key(|&(kind4, key, _)| std::cmp::Reverse((kind4, key & !CLAMPED)));
     // One set of runs for every view, or each view's own when a sprite is
     // left out of one.
-    let views: &[Option<u8>] = if all().all(|s| s.views == crate::render::in_view::ALL_VIEWS) { &[None] } else { &[Some(0), Some(1)] };
+    let views: &[Option<u8>] = if all.iter().all(|s| s.views == crate::render::in_view::ALL_VIEWS) { &[None] } else { &[Some(0), Some(1)] };
     for &view in views {
-        for &(kind4, key, additive) in &nodes {
+        for &(kind4, key, blend) in &nodes {
             let Some((_, image)) = art.0.iter().find(|(k, _)| *k == key) else { continue };
-            let start = out.vertices.len() as u32;
-            let shown = |s: &&Sprite| view.is_none_or(|v| s.views & 1 << v != 0);
-            for s in all().filter(shown).filter(|s| s.kind4 == kind4 && s.additive == additive && s.texture | if s.clamp { CLAMPED } else { 0 } == key) {
+            let start = vertices.len() as u32;
+            let shown = |s: &&&Sprite| view.is_none_or(|v| s.views & 1 << v != 0);
+            let mut over = false;
+            for s in all.iter().filter(shown).filter(|s| s.kind4 == kind4 && s.blend == blend && key_of(s) == key) {
                 let p = s.centre;
                 let [r, g, b, a] = s.rgba.map(f32::from);
+                over |= s.rgba[3] > 0x80;
                 // The bound: pixels of the 512-pixel frame, half of it 1 in NDC.
                 let cap = s.cap / 256.0;
+                // A corner turned in the screen's plane: right (c, s), up (−s, c).
+                let (sn, cs) = s.turn.sin_cos();
                 // (0, 0) of the texture at the corner left and up.
-                let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx, cy, u, w, r, g, b, a, s.half, cap];
+                let v = |cx: f32, cy: f32, u: f32, w: f32| [p.x, p.y, p.z, cx * cs - cy * sn, cx * sn + cy * cs, u, w, r, g, b, a, s.half, cap];
                 let (a0, a1, b0, b1) = (v(-1.0, 1.0, 0.0, 0.0), v(1.0, 1.0, 1.0, 0.0), v(-1.0, -1.0, 0.0, 1.0), v(1.0, -1.0, 1.0, 1.0));
-                out.vertices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+                vertices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
             }
-            let end = out.vertices.len() as u32;
+            let end = vertices.len() as u32;
             if end > start {
-                out.runs.push((additive, image.id(), view, start..end));
+                // T × C >> 7 passes 0x80 only with a texel or a colour past it.
+                let carries = blend == BLENDED && (over || art.1.get(&key).is_some_and(|&t| t > 0x80));
+                runs.push(SprayRun { blend, carries, image: image.id(), view, range: start..end });
             }
         }
     }
@@ -530,17 +624,36 @@ fn bytes(floats: &[f32]) -> Vec<u8> {
 #[derive(Resource)]
 struct SprayPipeline {
     view_layout: BindGroupLayoutDescriptor,
-    texture_layout: BindGroupLayoutDescriptor,
-    texture_layout_msaa: BindGroupLayoutDescriptor,
+    /// The texture, its sampler and the scene's depth, single-sampled or
+    /// not; with the carry's draw the frame's copy too.
+    texture_layouts: [[BindGroupLayoutDescriptor; 2]; 2],
     shader: Handle<Shader>,
 }
 
 fn init_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let textures = |depth| BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), depth));
+    let textures = |label: &'static str, msaa: bool, carry: bool| {
+        let entries = match (msaa, carry) {
+            (false, false) => BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), texture_depth_2d())).to_vec(),
+            (true, false) => BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled())).to_vec(),
+            (false, true) => BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), texture_depth_2d(), texture_2d(TextureSampleType::Float { filterable: false })),
+            )
+            .to_vec(),
+            (true, true) => BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), texture_depth_2d_multisampled(), texture_2d(TextureSampleType::Float { filterable: false })),
+            )
+            .to_vec(),
+        };
+        BindGroupLayoutDescriptor::new(label, &entries)
+    };
     commands.insert_resource(SprayPipeline {
         view_layout: BindGroupLayoutDescriptor::new("spray_view_layout", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, uniform_buffer_sized(false, Some(std::num::NonZeroU64::new(80).unwrap())))),
-        texture_layout: BindGroupLayoutDescriptor::new("spray_texture_layout", &textures(texture_depth_2d())),
-        texture_layout_msaa: BindGroupLayoutDescriptor::new("spray_texture_layout_msaa", &textures(texture_depth_2d_multisampled())),
+        texture_layouts: [
+            [textures("spray_texture_layout", false, false), textures("spray_texture_layout_carry", false, true)],
+            [textures("spray_texture_layout_msaa", true, false), textures("spray_texture_layout_msaa_carry", true, true)],
+        ],
         shader: load_embedded_asset!(asset_server.as_ref(), "spray.wgsl"),
     });
 }
@@ -550,26 +663,45 @@ struct SprayKey {
     format: TextureFormat,
     /// The depth texture's samples (the pass draws into the resolved frame).
     samples: u32,
-    /// Cs × As + Cd rather than (Cs − Cd) × As + Cd.
-    additive: bool,
+    /// [`ADDED`], [`BLENDED`] or [`TAKEN_OFF`].
+    blend: u8,
+    /// A blended run's carry: its pixels past 0x80 blended in the shader
+    /// from the frame's copy, as the GS's integers.
+    carry: bool,
+    /// ZTST GEQUAL (the halos') rather than GREATER.
+    gequal: bool,
 }
 
 impl SpecializedRenderPipeline for SprayPipeline {
     type Key = SprayKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        // (Cs − Cd) × As + Cd, or Cs × As + Cd with Cs × As made in the
-        // shader (the GS's As reaches 2); the frame's alpha kept.
-        let colour = if key.additive {
-            BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add }
-        } else {
-            BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add }
+        // The frame's alpha kept. Mode 7 adds Cs × As (made in the shader:
+        // the GS's As reaches 2) and mode 9 takes it off; mode 5 blends
+        // by As up to 1, its pixels past that left to the carry,
+        // which writes the GS's sum as it is.
+        let keep_alpha = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+        let colour = match key.blend {
+            ADDED => Some(BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add }),
+            TAKEN_OFF => Some(BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::ReverseSubtract }),
+            _ if key.carry => None,
+            _ => Some(BlendComponent { src_factor: BlendFactor::SrcAlpha, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add }),
         };
-        let blend = BlendState { color: colour, alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add } };
-        let (texture_layout, mut shader_defs): (_, Vec<ShaderDefVal>) =
-            if key.samples > 1 { (self.texture_layout_msaa.clone(), vec!["MULTISAMPLED".into()]) } else { (self.texture_layout.clone(), Vec::new()) };
-        if key.additive {
+        let blend = colour.map(|color| BlendState { color, alpha: keep_alpha });
+        let msaa = key.samples > 1;
+        let texture_layout = self.texture_layouts[usize::from(msaa)][usize::from(key.carry)].clone();
+        let mut shader_defs: Vec<ShaderDefVal> = Vec::new();
+        if msaa {
+            shader_defs.push("MULTISAMPLED".into());
+        }
+        if key.blend != BLENDED {
             shader_defs.push("ADDITIVE".into());
+        }
+        if key.carry {
+            shader_defs.push("CARRY".into());
+        }
+        if key.gequal {
+            shader_defs.push("GEQUAL".into());
         }
         RenderPipelineDescriptor {
             label: Some("spray_pipeline".into()),
@@ -595,7 +727,7 @@ impl SpecializedRenderPipeline for SprayPipeline {
                 shader: self.shader.clone(),
                 entry_point: Some("fragment".into()),
                 shader_defs,
-                targets: vec![Some(ColorTargetState { format: key.format, blend: Some(blend), write_mask: ColorWrites::ALL })],
+                targets: vec![Some(ColorTargetState { format: key.format, blend, write_mask: if key.carry { ColorWrites::COLOR } else { ColorWrites::ALL } })],
             }),
             primitive: PrimitiveState { cull_mode: None, ..default() },
             depth_stencil: None,
@@ -605,19 +737,69 @@ impl SpecializedRenderPipeline for SprayPipeline {
     }
 }
 
-/// A view's pipelines: alpha-blended, additive.
+/// A view's pipelines, by blend, carry and GEQUAL.
 #[derive(Component)]
-struct SprayPipelineId([CachedRenderPipelineId; 2]);
+struct SprayPipelineId(std::collections::HashMap<(u8, bool, bool), CachedRenderPipelineId>);
 
 fn prepare_pipelines(mut commands: Commands, pipeline_cache: Res<PipelineCache>, mut pipelines: ResMut<SpecializedRenderPipelines<SprayPipeline>>, pipeline: Res<SprayPipeline>, views: Query<(Entity, &ExtractedView, &Msaa), With<Camera3d>>) {
+    const KEYS: [(u8, bool); 4] = [(ADDED, false), (BLENDED, false), (BLENDED, true), (TAKEN_OFF, false)];
     for (entity, view, msaa) in &views {
-        let ids = [false, true].map(|additive| pipelines.specialize(&pipeline_cache, &pipeline, SprayKey { format: view.target_format, samples: msaa.samples(), additive }));
+        let ids = KEYS
+            .into_iter()
+            .flat_map(|(blend, carry)| [false, true].map(|gequal| ((blend, carry, gequal), pipelines.specialize(&pipeline_cache, &pipeline, SprayKey { format: view.target_format, samples: msaa.samples(), blend, carry, gequal }))))
+            .collect();
         commands.entity(entity).insert(SprayPipelineId(ids));
     }
 }
 
+/// A view's copy of the frame for the carries' draws (made when a run of
+/// this frame carries).
+#[derive(Component)]
+struct SpriteFrameCopy(bevy::render::texture::CachedTexture);
+
+fn prepare_copies(
+    mut commands: Commands,
+    key0: Res<ExtractedSprites<KEY0>>,
+    opaque: Res<ExtractedSprites<OPAQUE7>>,
+    layer8: Res<ExtractedSprites<LAYER8>>,
+    mut cache: ResMut<bevy::render::texture::TextureCache>,
+    device: Res<bevy::render::renderer::RenderDevice>,
+    views: Query<(Entity, &bevy::render::camera::ExtractedCamera, &ExtractedView), With<SprayPipelineId>>,
+) {
+    if ![&key0.runs, &opaque.runs, &layer8.runs].iter().any(|runs| runs.iter().any(|r| r.carries)) {
+        return;
+    }
+    for (entity, camera, view) in &views {
+        let Some(size) = camera.physical_target_size else { continue };
+        let texture = cache.get(
+            &device,
+            bevy::render::render_resource::TextureDescriptor {
+                label: Some("spray_frame_copy"),
+                size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: view.target_format,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+        );
+        commands.entity(entity).insert(SpriteFrameCopy(texture));
+    }
+}
+
 /// What the pass reads of a view.
-type SprayView = (&'static ExtractedView, &'static ViewTarget, &'static ViewDepthTexture, &'static SprayPipelineId, &'static Msaa, Option<&'static bevy::render::camera::ExtractedCamera>, Has<NoSprites>, Has<crate::views::SecondView>);
+type SprayView = (
+    &'static ExtractedView,
+    &'static ViewTarget,
+    &'static ViewDepthTexture,
+    &'static SprayPipelineId,
+    &'static Msaa,
+    Option<&'static bevy::render::camera::ExtractedCamera>,
+    Has<NoSprites>,
+    Has<crate::views::SecondView>,
+    Option<&'static SpriteFrameCopy>,
+);
 
 /// A 3D camera the pass leaves out: the front end's rider views' own,
 /// whose emitters a later camera draws over the views' layer
@@ -639,18 +821,22 @@ impl bevy::render::extract_component::ExtractComponent for NoSprites {
     }
 }
 
+/// One place's sprites ([`KEY0`], [`OPAQUE7`], [`LAYER8`]) into the frame:
+/// each run in its blend, a carrying run's carry after it from a copy of
+/// the frame as that run left it.
 #[allow(clippy::too_many_arguments)]
-fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipeline: Res<SprayPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::render::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
+fn spray_pass<const AT: u8>(view: ViewQuery<SprayView>, spray: Res<ExtractedSprites<AT>>, spray_pipeline: Res<SprayPipeline>, pipeline_cache: Res<PipelineCache>, images: Res<RenderAssets<GpuImage>>, queue: Res<bevy::render::renderer::RenderQueue>, mut kept: ResMut<crate::render::pass_buffers::PassBuffers>, mut ctx: RenderContext) {
     if spray.vertices.is_empty() {
         return;
     }
-    let at = (view.entity(), 0);
-    let (extracted, target, depth, id, msaa, camera, off, second) = view.into_inner();
+    let at = (view.entity(), u32::from(AT));
+    let (extracted, target, depth, ids, msaa, camera, off, second, copy) = view.into_inner();
     let this_view = u8::from(second);
     if off {
         return;
     }
-    let (Some(alpha), Some(additive)) = (pipeline_cache.get_render_pipeline(id.0[0]), pipeline_cache.get_render_pipeline(id.0[1])) else { return };
+    let gequal = AT == LAYER8;
+    let pipeline = |blend: u8, carry: bool| ids.0.get(&(blend, carry, gequal)).and_then(|&id| pipeline_cache.get_render_pipeline(id));
     let clip_from_world = extracted.clip_from_world.unwrap_or_else(|| extracted.clip_from_view * extracted.world_from_view.to_matrix().inverse());
     // The view's matrix and its projection's x and y scales.
     let p = extracted.clip_from_view;
@@ -660,20 +846,50 @@ fn spray_pass(view: ViewQuery<SprayView>, spray: Res<ExtractedSpray>, spray_pipe
     let view_buffer = kept.write(&device, &queue, at, "spray_view", BufferUsages::UNIFORM, &bytes(&uniform), true);
     let vertices = kept.write(&device, &queue, at, "spray_vertices", BufferUsages::VERTEX, &bytes(spray.vertices.as_flattened()), false);
     let view_group = kept.group(at, "spray_view", &view_buffer, || device.create_bind_group(Some("spray_view"), &pipeline_cache.get_bind_group_layout(&spray_pipeline.view_layout), &BindGroupEntries::single(view_buffer.as_entire_binding())));
-    let layout = pipeline_cache.get_bind_group_layout(if msaa.samples() > 1 { &spray_pipeline.texture_layout_msaa } else { &spray_pipeline.texture_layout });
-    let groups: Vec<_> = spray
-        .runs
-        .iter()
-        .filter(|(_, _, view, _)| view.is_none_or(|v| v == this_view))
-        .filter_map(|(add, image, _, range)| images.get(*image).map(|t| (*add, device.create_bind_group(Some("spray_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view()))), range.clone())))
-        .collect();
-    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("spray"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
-    crate::views::set_viewport(&mut pass, camera);
-    pass.set_vertex_buffer(0, vertices.slice(..));
-    pass.set_bind_group(0, &view_group, &[]);
-    for (add, group, range) in &groups {
-        pass.set_render_pipeline(if *add { additive } else { alpha });
-        pass.set_bind_group(1, group, &[]);
-        pass.draw(range.clone(), 0..1);
+    let msaa = usize::from(msaa.samples() > 1);
+    let layout = pipeline_cache.get_bind_group_layout(&spray_pipeline.texture_layouts[msaa][0]);
+    let carry_layout = pipeline_cache.get_bind_group_layout(&spray_pipeline.texture_layouts[msaa][1]);
+    // Each run: its pipeline, its group, its range; then its carry's, if it
+    // carries and the view has the frame's copy.
+    type Draw<'a> = (&'a bevy::render::render_resource::RenderPipeline, bevy::render::render_resource::BindGroup, std::ops::Range<u32>);
+    let mut draws: Vec<(Draw, Option<Draw>)> = Vec::new();
+    for run in spray.runs.iter().filter(|r| r.view.is_none_or(|v| v == this_view)) {
+        let (Some(t), Some(main)) = (images.get(run.image), pipeline(run.blend, false)) else { continue };
+        let group = device.create_bind_group(Some("spray_texture"), &layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view())));
+        let carry = match (run.carries, copy, pipeline(run.blend, true)) {
+            (true, Some(copy), Some(c)) => Some((c, device.create_bind_group(Some("spray_texture_carry"), &carry_layout, &BindGroupEntries::sequential((&t.texture_view, &t.sampler, depth.view(), &copy.0.default_view))), run.range.clone())),
+            _ => None,
+        };
+        draws.push(((main, group, run.range.clone()), carry));
+    }
+    let size = target.main_texture().size();
+    let mut k = 0;
+    while k < draws.len() {
+        // The runs up to and including the next that carries in one pass.
+        let end = draws[k..].iter().position(|(_, c)| c.is_some()).map_or(draws.len(), |j| k + j + 1);
+        {
+            let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("spray"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+            crate::views::set_viewport(&mut pass, camera);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_bind_group(0, &view_group, &[]);
+            for ((pipeline, group, range), _) in &draws[k..end] {
+                pass.set_render_pipeline(pipeline);
+                pass.set_bind_group(1, group, &[]);
+                pass.draw(range.clone(), 0..1);
+            }
+        }
+        if let (Some((_, Some((pipeline, group, range)))), Some(copy)) = (draws.get(end - 1), copy) {
+            // The frame as the run left it, then the run's pixels past 0x80.
+            let extent = Extent3d { width: size.width.min(copy.0.texture.width()), height: size.height.min(copy.0.texture.height()), depth_or_array_layers: 1 };
+            ctx.command_encoder().copy_texture_to_texture(target.main_texture().as_image_copy(), copy.0.texture.as_image_copy(), extent);
+            let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor { label: Some("spray_carry"), color_attachments: &[Some(target.get_unsampled_color_attachment())], ..default() });
+            crate::views::set_viewport(&mut pass, camera);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_bind_group(0, &view_group, &[]);
+            pass.set_render_pipeline(pipeline);
+            pass.set_bind_group(1, group, &[]);
+            pass.draw(range.clone(), 0..1);
+        }
+        k = end;
     }
 }

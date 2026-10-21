@@ -41,6 +41,10 @@ use crate::render::fog::{FogPass, Painters, view_places};
 use crate::render::glow::GlowPass;
 use crate::fx::snow::SnowPass;
 
+/// Layer 8's sun and flares (the halos' pass follows, `crate::fx::spray`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LensPass8;
+
 pub struct LensPlugin;
 
 impl Plugin for LensPlugin {
@@ -56,7 +60,7 @@ impl Plugin for LensPlugin {
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, (prepare_pipelines, prepare_visibility).in_set(RenderSystems::Prepare))
             .add_systems(Core3d, lens_pass::<7>.in_set(Core3dSystems::PostProcess).after(FogPass).after(SnowPass).after(crate::fx::spray::SprayPass).before(crate::fx::ribbon::RibbonPass8).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Lens)))
-            .add_systems(Core3d, lens_pass::<8>.in_set(Core3dSystems::PostProcess).after(crate::fx::splash::SplashPass).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Lens)));
+            .add_systems(Core3d, lens_pass::<8>.in_set(Core3dSystems::PostProcess).in_set(LensPass8).after(crate::fx::splash::SplashPass).before(GlowPass).run_if(crate::render::passes::on(crate::render::passes::Pass::Lens)));
     }
 }
 

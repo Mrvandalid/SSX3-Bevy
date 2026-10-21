@@ -36,7 +36,7 @@ impl Plugin for WorldPlugin {
             // The race's load as it runs over frames behind its loading screen.
             .add_systems(Update, step_load.run_if(resource_exists::<WorldLoad>))
             .add_systems(PostUpdate, crate::world::instance_light::light_instances.after(bevy::camera::visibility::VisibilitySystems::CheckVisibility).in_set(crate::mode::RaceSystems))
-            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, late_models.after(wave_flags).after(fade_pieces), draw_particles, draw_halos, animate_crowds, draw_crowd_flashes, draw_cables, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate, crate::rider::morph_parts.after(crate::rider::animate)).in_set(crate::mode::RaceSystems))
+            .add_systems(Update, (draw_lines, apply_scripts, sway_plants.after(apply_scripts), hide_scripted, shatter, fade_pieces.after(shatter), wave_flags, late_models.after(wave_flags).after(fade_pieces), lay_out_script_sprites, animate_crowds, draw_crowd_flashes, draw_cables, scroll_textures, crate::rider::show_skeleton, crate::rider::draw_skeleton, crate::rider::animate, crate::rider::morph_parts.after(crate::rider::animate)).in_set(crate::mode::RaceSystems))
             // Counts every frame, the front end's too.
             .add_systems(Update, screenshot);
     }
@@ -1672,239 +1672,91 @@ fn fade_pieces(
     }
 }
 
-/// The particle textures (`data/textures/particle.ssh`) by name, and a
-/// material per texture and blend.
-#[derive(Resource, Default)]
-struct ParticleArt {
-    textures: std::collections::HashMap<String, Handle<Image>>,
-    /// Each texture's highest alpha (0x80 being 1.0).
-    alphas: std::collections::HashMap<String, u8>,
-    /// Per texture and blend, the material and a mode-5 blend's carry
-    /// (`crate::render::gs::UnlitMaterial::carry`).
-    materials: std::collections::HashMap<(u32, u8), (SpriteMaterial, Option<SpriteMaterial>)>,
-}
-
-type SpriteMaterial = Handle<crate::render::gs::UnlitMaterial>;
-
-/// A cloud's second draw, of its blend's part past the source
-/// (`crate::render::gs::UnlitMaterial::carry`): a child sharing its mesh, shown
-/// while the cloud's alpha can pass 0x80.
-#[derive(Component)]
-struct ParticleCarry(Entity);
-
-/// An emitter's particles, drawn as quads facing the camera.
-#[derive(Component)]
-pub(crate) struct ParticleCloud;
-
-/// Loads `particle.ssh` once, with the GS's values.
-fn particle_art(args: &Args, images: &mut Assets<Image>) -> ParticleArt {
-    let extracted = std::path::Path::new(&args.world).ancestors().nth(6).unwrap_or(std::path::Path::new("extracted"));
-    let mut art = ParticleArt::default();
-    let Ok(data) = ssx3_formats::data::read(extracted.join("DATA/TEXTURES/PARTICLE.SSH")) else { return art };
-    for (k, img) in ssx3_formats::ssh::decode_raw(&data).unwrap_or_default().into_iter().enumerate() {
-        let image = Image::new(
-            Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
-            TextureDimension::D2,
-            img.rgba.clone(),
-            TextureFormat::Rgba8Unorm,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        art.alphas.insert(img.short_name.clone(), img.rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0));
-        // Drawn by the world's particle clouds' materials (`crate::mods::hd`).
-        art.textures.insert(img.short_name.clone(), crate::mods::hd::add(images, image, || crate::mods::hd::texture_key("PARTICLE.SSH", k), crate::mods::hd::Use::Raw { gs_lod: false }));
-    }
-    art
-}
-
-/// The emitters' particles (`ssx3_script::particle`): one mesh per emitter,
-/// rebuilt each frame as squares facing the camera (each view's as the
-/// frame draws it: the shader turns them, `crate::render::gs::sprite_corner`),
-/// coloured per particle. Like the VU1 program's sprites, each reaches
-/// `size` from its centre, at most 64 pixels each way of the game's
-/// 512 × 512 frame (the video modes, `0x44B040`): an eighth of the
-/// screen's width and height, so a capped sprite can stretch. Each takes
-/// the emitter's flipbook texture and blend (`crate::render::gs::UnlitMaterial`).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn draw_particles(
-    mut commands: Commands,
-    args: Res<Args>,
-    scripts: Option<Res<WorldScripts>>,
-    clouds: Query<(Entity, &Mesh3d, &MeshMaterial3d<crate::render::gs::UnlitMaterial>, &ParticleCloudKey, Option<&ParticleCarry>), With<ParticleCloud>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<crate::render::gs::UnlitMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    race_epoch: Res<crate::mode::RaceEpoch>,
-    mut art: Local<crate::mode::Fresh<Option<ParticleArt>>>,
-) {
-    let art = art.get(&race_epoch);
+/// The scripts' particles and halos for `crate::fx::spray`'s pass, as the
+/// frame draws them (`docs/code/scripts.md`, *Particles*, *Halos*):
+///
+/// - each emitter (`emitter_draw` `0x370400`, from its ParticleModifier's
+///   draw in object group 1, newest first, then the MultiParticles'
+///   `emitter_draw_at` at each instance's place, slot by slot) on layer 7
+///   in the opaque bucket, kind 4: its flipbook's texture, its blend
+///   (`0x44B020`: 0 added, 1 blended, 2 taken off), AREF 20, ZTST
+///   GREATER, no Z writes; its sprites at most 64 pixels from their
+///   centres (routine 0);
+/// - the DynamicParticleModifiers' emitters (`dynparticlemod_draw` →
+///   `dynemitter_draw` with layer 7) and the slides' dust
+///   (`slide_slot_draw` → `dynemitter_draw_coloured`, layer 7), in
+///   `dynemitter_setup`'s state: the depth-sorted bucket at key 0, with the
+///   riders' effects (`crate::fx::spray::MoreSprites`' "scripts", made
+///   before the riders': the object groups draw first);
+/// - each halo (`halo_sprite` `0x2D1A38`) on layer 8 in the opaque bucket
+///   through `renderer_sprite` (kind 0): texture 37 + kind, size × size,
+///   its colour, added, turned by its angle, kinds 1 and 4 a second turned
+///   the other way.
+///
+/// None with the scripts' particles' switch off (`crate::render::passes`).
+fn lay_out_script_sprites(scripts: Option<Res<WorldScripts>>, passes: Option<Res<crate::render::passes::Passes>>, mut out: ResMut<crate::fx::spray::ScriptSprites>, mut more: ResMut<crate::fx::spray::MoreSprites>) {
+    use crate::fx::spray::{ADDED, Sprite, UNBOUNDED};
+    out.emitters.clear();
+    out.halos.clear();
+    let dynamic = more.0.entry("scripts").or_default();
+    dynamic.clear();
     let Some(scripts) = scripts else { return };
-    let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
-    let axes = axes();
-    let mut have: std::collections::HashMap<ParticleCloudKey, (Entity, Handle<Mesh>, SpriteMaterial, Option<Entity>)> =
-        clouds.iter().map(|(e, m, mat, k, carry)| (*k, (e, m.0.clone(), mat.0.clone(), carry.map(|c| c.0)))).collect();
-    // Each emitter at its own place; a MultiParticle's at each of its
-    // instances' places.
-    // (a dynamic emitter's particles are already in the world).
-    // The last value: the sprite cap, in multiples of 64 pixels.
-    let mut emitters: Vec<(ParticleCloudKey, Vec<ssx3_script::particle::Particle>, u32, i32, f32)> = Vec::new();
-    for (loc, rt) in &scripts.scripts.runtimes {
-        emitters.extend(rt.emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend, 1.0)));
-        emitters.extend(rt.dynamic_emitters.iter().map(|(_, e)| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend, e.sprite_cap())));
-        // The slide pieces' dust.
-        let dust = rt.slides.slots.iter().flat_map(|s| &s.pieces).filter_map(|p| p.dust.as_ref());
-        emitters.extend(dust.map(|e| (ParticleCloudKey(*loc, e.seed), e.particles(), e.texture(), e.params.blend, e.sprite_cap())));
+    if passes.is_some_and(|p| !p.on(crate::render::passes::Pass::Particles)) {
+        return;
+    }
+    let sprites = |ps: &[ssx3_script::particle::Particle], texture: u32, blend: i32, cap: f32| ps.iter().map(move |p| Sprite::particle(p, texture, cap * 64.0, false).with_blend(blend)).collect::<Vec<_>>();
+    let mut locations: Vec<_> = scripts.scripts.runtimes.iter().collect();
+    locations.sort_by_key(|(l, _)| **l);
+    // Object group 1, one list for every location, newest first.
+    let mut group1: Vec<(u64, Vec<Sprite>, bool)> = Vec::new();
+    for (_, rt) in &locations {
+        for (id, e) in &rt.emitters {
+            group1.push((rt.serial_of(*id).unwrap_or(0), sprites(&e.particles(), e.texture(), e.params.blend, 1.0), false));
+        }
+        for (id, e) in &rt.dynamic_emitters {
+            group1.push((rt.serial_of(*id).unwrap_or(0), sprites(&e.particles(), e.texture(), e.params.blend, e.sprite_cap()), true));
+        }
+    }
+    group1.sort_by_key(|g| std::cmp::Reverse(g.0));
+    for (_, s, dynamic_one) in group1 {
+        if dynamic_one { dynamic.extend(s) } else { out.emitters.extend(s) }
+    }
+    for (_, rt) in &locations {
+        // The slides' dust (object group 6, after group 1).
+        for e in rt.slides.slots.iter().flat_map(|s| &s.pieces).filter_map(|p| p.dust.as_ref()) {
+            dynamic.extend(sprites(&e.particles(), e.texture(), e.params.blend, e.sprite_cap()));
+        }
+    }
+    for (_, rt) in &locations {
+        // The MultiParticles (after the object groups), each at its
+        // instances' places, moved but not turned.
         for m in rt.multi.iter().flatten() {
             let ps = m.emitter.particles();
-            let at = m.instances.iter().filter_map(|&id| rt.instance_place(id));
-            let ps = at.flat_map(|o| ps.iter().map(move |p| ssx3_script::particle::Particle { pos: p.pos + o, ..*p })).collect();
-            emitters.push((ParticleCloudKey(*loc, m.emitter.seed), ps, m.emitter.texture(), m.emitter.params.blend, 1.0));
-        }
-    }
-    for (key, ps, texture, blend, cap) in emitters {
-        {
-            // None to draw: its entity, if any, goes (an empty mesh upsets
-            // the render world's allocator).
-            if ps.is_empty() {
-                continue;
-            }
-            let mut pos = Vec::with_capacity(ps.len() * 4);
-            let mut col = Vec::with_capacity(ps.len() * 4);
-            let mut uv = Vec::with_capacity(ps.len() * 4);
-            let mut idx = Vec::with_capacity(ps.len() * 6);
-            let mut corners = Vec::with_capacity(ps.len() * 4);
-            for p in &ps {
-                let c = axes.transform_point3(p.pos).to_array();
-                let half = p.size * 0.01;
-                let base = pos.len() as u32;
-                for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
-                    pos.push(c);
-                    corners.push(crate::render::gs::sprite_corner(dx * half, dy * half, cap));
-                    col.push(p.colour.to_array());
-                    uv.push([u, v]);
-                }
-                idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-            }
-            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, corners);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
-            mesh.insert_indices(Indices::U32(idx));
-            let blend = blend.clamp(0, 2) as u8;
-            let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("part");
-            let (material, carry) = art
-                .materials
-                .entry((texture, blend))
-                .or_insert_with(|| {
-                    let m = crate::render::gs::UnlitMaterial::new(art.textures.get(name).cloned(), blend);
-                    let carry = m.carry().map(|c| materials.add(c));
-                    (materials.add(m), carry)
-                })
-                .clone();
-            // T × C >> 7 passes 0x80 only with a texel or a vertex alpha
-            // past it (the shader's C: the colour × 128, truncated).
-            let carries = carry.is_some() && (art.alphas.get(name).is_some_and(|&a| a > 0x80) || ps.iter().any(|p| (p.colour.w * 128.0).floor() > 128.0));
-            let shown = if carries { Visibility::Inherited } else { Visibility::Hidden };
-            match have.remove(&key) {
-                Some((_, h, old, carry_entity)) if old == material => {
-                    if let Some(mut m) = meshes.get_mut(&h) {
-                        *m = mesh;
-                    }
-                    if let Some(c) = carry_entity {
-                        commands.entity(c).insert(shown);
-                    }
-                }
-                old => {
-                    if let Some((entity, ..)) = old {
-                        commands.entity(entity).despawn();
-                    }
-                    let mesh = meshes.add(mesh);
-                    let cloud = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), ParticleCloud, key, crate::render::mesh_changes::DynamicMesh, NoFrustumCulling)).id();
-                    if let Some(carry) = carry {
-                        let child = commands.spawn((Mesh3d(mesh), MeshMaterial3d(carry), Transform::IDENTITY, shown, ChildOf(cloud), crate::render::mesh_changes::DynamicMesh, NoFrustumCulling)).id();
-                        commands.entity(cloud).insert(ParticleCarry(child));
-                    }
-                }
+            for o in m.instances.iter().filter_map(|&id| rt.instance_place(id)) {
+                let moved: Vec<_> = ps.iter().map(|p| ssx3_script::particle::Particle { pos: p.pos + o, ..*p }).collect();
+                out.emitters.extend(sprites(&moved, m.emitter.texture(), m.emitter.params.blend, 1.0));
             }
         }
     }
-    for (_, (e, ..)) in have {
-        commands.entity(e).despawn();
-    }
-}
-
-/// The halos (`ssx3_script::world::Halo`): one mesh per location and kind,
-/// rebuilt each frame as quads facing the camera (each view's as the frame
-/// draws it: the shader turns them, `crate::render::gs::sprite_corner`), turned by
-/// each halo's angle, additive.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn draw_halos(
-    mut commands: Commands,
-    args: Res<Args>,
-    scripts: Option<Res<WorldScripts>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<crate::render::gs::UnlitMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    race_epoch: Res<crate::mode::RaceEpoch>,
-    mut art: Local<crate::mode::Fresh<Option<ParticleArt>>>,
-    mut grids: Local<crate::mode::Fresh<std::collections::HashMap<(u8, u32), Handle<Mesh>>>>,
-) {
-    let art = art.get(&race_epoch);
-    let grids = grids.get(&race_epoch);
-    let Some(scripts) = scripts else { return };
-    let art = art.get_or_insert_with(|| particle_art(&args, &mut images));
-    let axes = axes();
-    type Quads = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 2]>, Vec<u32>);
-    let mut quads: std::collections::HashMap<(u8, u32), Quads> = std::collections::HashMap::new();
-    for (loc, rt) in &scripts.scripts.runtimes {
+    for (_, rt) in &locations {
         for (id, h) in &rt.halos {
             let Some(at) = rt.halo_place(*id, h) else { continue };
-            let c = axes.transform_point3(at).to_array();
-            let q = quads.entry((*loc, h.kind)).or_default();
             let turns: &[f32] = if h.kind == 1 || h.kind == 4 { &[1.0, -1.0] } else { &[1.0] };
             for t in turns {
-                // The quad's axes turned in the screen's plane: right
-                // (co, s), up (−s, co).
-                let (s, co) = (h.angle * t).to_radians().sin_cos();
-                let half = h.size * 0.005;
-                let base = q.0.len() as u32;
-                for (dx, dy, tu, tv) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
-                    let (x, y) = (dx * half, dy * half);
-                    q.0.push(c);
-                    q.1.push(crate::render::gs::sprite_corner(x * co - y * s, x * s + y * co, -1.0));
-                    q.2.push(h.colour.to_array());
-                    q.3.push([tu, tv]);
-                }
-                q.4.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                out.halos.push(Sprite {
+                    centre: crate::world::to_bevy(at.to_array()),
+                    half: h.size * 0.005,
+                    rgba: (h.colour * 128.0).to_array().map(|c| c.clamp(0.0, 255.0) as u8),
+                    texture: 37 + h.kind,
+                    cap: UNBOUNDED,
+                    blend: ADDED,
+                    turn: (h.angle * t).to_radians(),
+                    clamp: false,
+                    views: crate::render::in_view::ALL_VIEWS,
+                    kind4: false,
+                });
             }
         }
-    }
-    for (key, (pos, corners, col, uv, idx)) in quads {
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, corners);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
-        mesh.insert_indices(Indices::U32(idx));
-        if let Some(h) = grids.get(&key) {
-            if let Some(mut m) = meshes.get_mut(h) {
-                *m = mesh;
-            }
-            continue;
-        }
-        let texture = 37 + key.1;
-        let material = art
-            .materials
-            .entry((texture, 0))
-            .or_insert_with(|| {
-                let name = ssx3_script::particle::TEXTURES.get(texture as usize).copied().unwrap_or("halo");
-                (materials.add(crate::render::gs::UnlitMaterial::new(art.textures.get(name).cloned(), 0)), None)
-            })
-            .0
-            .clone();
-        let h = meshes.add(mesh);
-        grids.insert(key, h.clone());
-        commands.spawn((Mesh3d(h), MeshMaterial3d(material), Transform::IDENTITY, Visibility::default(), crate::render::mesh_changes::DynamicMesh, NoFrustumCulling));
     }
 }
 
@@ -2062,10 +1914,6 @@ fn ssh_images(args: &Args, file: &str, raw: bool, images: &mut Assets<Image>) ->
         })
         .collect()
 }
-
-/// Which emitter a cloud draws: its location and seed.
-#[derive(Component, Clone, Copy, PartialEq, Eq, Hash)]
-struct ParticleCloudKey(u8, u32);
 
 /// A flag group's waving grid, drawn by each of its instances in place of
 /// its quad (`ssx3_script::flag`).

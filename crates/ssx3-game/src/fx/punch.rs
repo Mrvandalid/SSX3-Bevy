@@ -14,7 +14,7 @@ use ssx3_fx::punch::{Glow, Input, TEXTURE};
 
 use crate::ride::RacerIndex;
 use crate::rider::Rider;
-use crate::fx::spray::{MoreSprites, Sprite, UNBOUNDED, bone};
+use crate::fx::spray::{ADDED, MoreSprites, Sprite, UNBOUNDED, bone};
 
 pub struct PunchPlugin;
 
@@ -116,7 +116,8 @@ fn lay_out(glows: Res<Glows>, in_view: Res<crate::render::in_view::InView>, spli
             rgba: (s.colour * 128.0).to_array().map(|c| c as u8),
             texture: TEXTURE,
             cap: UNBOUNDED,
-            additive: true,
+            blend: ADDED,
+            turn: 0.0,
             clamp: true,
             views,
             kind4: false,

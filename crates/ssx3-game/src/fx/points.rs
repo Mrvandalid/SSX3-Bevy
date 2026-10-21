@@ -40,6 +40,7 @@ impl Plugin for PointsPlugin {
                 .in_set(Core3dSystems::PostProcess)
                 .after(crate::render::fog::FogPass)
                 .after(crate::render::gs_layer7::Layer7FarPass)
+                .after(crate::fx::spray::ScriptSpritesPass)
                 .before(crate::render::gs_layer7::Layer7Pass)
                 .before(crate::fx::snow::SnowPass)
                 .before(crate::render::glow::GlowPass)

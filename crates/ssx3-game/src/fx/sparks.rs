@@ -16,7 +16,7 @@ use ssx3_fx::sparks::{Input, SPARK_TEXTURE, Sparks};
 
 use crate::ride::RacerIndex;
 use crate::rider::{BoardPose, Rider};
-use crate::fx::spray::{MoreSprites, Sprite, UNBOUNDED, bone};
+use crate::fx::spray::{ADDED, MoreSprites, Sprite, UNBOUNDED, bone};
 
 pub struct SparksPlugin;
 
@@ -107,7 +107,8 @@ fn lay_out(sparks: Res<RiderSparks>, in_view: Res<crate::render::in_view::InView
             rgba: [128; 4],
             texture: SPARK_TEXTURE,
             cap: UNBOUNDED,
-            additive: true,
+            blend: ADDED,
+            turn: 0.0,
             clamp: true,
             views,
             kind4: false,

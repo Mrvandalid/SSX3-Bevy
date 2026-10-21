@@ -171,15 +171,6 @@ impl UnlitMaterial {
     pub fn new(texture: Option<Handle<Image>>, blend: u8) -> Self {
         UnlitMaterial { texture, blend: UVec4::new(u32::from(blend), 0, 0, 0), carry: false }
     }
-
-    /// The second draw of a blended (mode 5) sprite whose alpha passes 0x80:
-    /// where it does, the first leaves the frame as it was and this one
-    /// blends in the shader from the frame's copy, the GS's
-    /// (Cs − Cd) × As >> 7 + Cd ([`ModelMaterial::carry`]). `None` for the
-    /// other blends, whose alpha the shader applies itself.
-    pub fn carry(&self) -> Option<Self> {
-        (self.blend.x == 1).then(|| UnlitMaterial { carry: true, ..self.clone() })
-    }
 }
 
 /// A corner of an [`UnlitMaterial`] sprite as its mesh carries it, in the
