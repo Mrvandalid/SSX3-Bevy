@@ -326,7 +326,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     for (l, layer) in row.layers.iter().enumerate() {
                         for inst in layer.iter().flatten() {
                             for sc in inst.clips.iter().filter(|c| c.4) {
-                                let w = ssx3_rider::fpu::mul(inst.fade[0], sc.3);
+                                let w = game_weight(inst, sc, l);
                                 if w >= 0.03 {
                                     game.push((3 - l as u8, sc.0 as usize, sc.1.to_bits(), w.to_bits()));
                                 }
@@ -347,7 +347,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     for (l, layer) in row.layers.iter().enumerate() {
                         for inst in layer.iter().flatten() {
                             for sc in inst.clips.iter().filter(|c| c.4) {
-                                println!("    game layer {} clip {} time {:e} weight {:e} (inst {:e} sub {:e})", 3 - l, sc.0, sc.1, ssx3_rider::fpu::mul(inst.fade[0], sc.3), inst.fade[0], sc.3);
+                                println!("    game layer {} clip {} time {:e} weight {:e} (inst {:e} sub {:e})", 3 - l, sc.0, sc.1, game_weight(inst, sc, l), inst.fade[0], sc.3);
                             }
                         }
                     }
@@ -765,7 +765,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     for (l, layer) in o.layers.iter().enumerate() {
                         for inst in layer.iter().flatten() {
                             for sc in inst.clips.iter().filter(|c| c.4) {
-                                game.push((3 - l as u8, sc.0 as usize, sc.1, ssx3_rider::fpu::mul(inst.fade[0], sc.3)));
+                                game.push((3 - l as u8, sc.0 as usize, sc.1, game_weight(inst, sc, l)));
                             }
                         }
                     }
@@ -942,6 +942,16 @@ fn racer_glance(r: &ssx3_race::race::Racer) -> f32 {
 /// posed and compared bone by bone with the game's (`bone{i}`), each
 /// lane's floats apart: the pose's arithmetic apart from the port's anim
 /// state.
+/// A game sub-clip's weight as the blender takes it (`anim_sub_weight`,
+/// `0x313A98`): the instance's `+0x94` × the sub-clip's, and on the
+/// layer-1 track (the trace's layer index 1) capped near its ends by the
+/// fades every layer-1 record has (0.23 s in, 0.33 s out; the trace holds
+/// neither record's, nor the other layers', which the port leaves uncapped).
+fn game_weight(inst: &ssx3_race::replay::Instance, sc: &ssx3_race::replay::SubClip, l: usize) -> f32 {
+    let w = ssx3_rider::fpu::mul(inst.fade[0], sc.3);
+    if l == 1 { ssx3_rider::anim::sub_weight(w, sc.1, sc.2, ssx3_rider::reaction::FADE_IN, ssx3_rider::reaction::FADE_OUT) } else { w }
+}
+
 fn posex(race: &ssx3_race::race::Race, row: &ssx3_race::replay::Row, prev: Option<&ssx3_race::replay::Row>, all: bool) {
     // The board's normal as the pose read it: the last row's (the
     // post-step writes it after the pose); its alignment the row's (the
@@ -959,11 +969,22 @@ fn posex(race: &ssx3_race::race::Race, row: &ssx3_race::replay::Row, prev: Optio
     let flag = row.flag.unwrap_or(false);
     let rot = if flag { Vec4::new(-0.0, -0.0, -1.0, 0.0) } else { Vec4::new(-0.0, -0.0, -0.0, 1.0) };
     let offset = Vec4::new(0.0, 0.0, 0.0, 1.0);
+    let port = { let bank = lib.bank(); r.anim.insts(lib, &bank) };
     let mut insts = Vec::new();
     for (l, layer) in row.layers.iter().enumerate() {
         for inst in layer.iter().flatten() {
             for sc in inst.clips.iter().filter(|c| c.4) {
-                insts.push(Inst { clip: sc.0 as usize, time: sc.1, layer: 3 - l as u8, weight: ssx3_rider::fpu::mul(inst.fade[0], sc.3), mask: u64::MAX, offset, rot, mirror: flag });
+                // The layer-1 track's weights as the blender takes them
+                // (`anim_sub_weight`: every layer-1 record fades in over
+                // 0.23 s and out over 0.33 s), with the port's mask for
+                // the clip (the trace holds none).
+                let (weight, mask) = if l == 1 {
+                    let port = port.iter().find(|x| x.layer == 2 && x.clip == sc.0 as usize);
+                    (game_weight(inst, sc, 1), port.map_or(u64::MAX, |p| p.mask))
+                } else {
+                    (game_weight(inst, sc, 0), u64::MAX)
+                };
+                insts.push(Inst { clip: sc.0 as usize, time: sc.1, layer: 3 - l as u8, weight, mask, offset, rot, mirror: flag });
             }
         }
     }
