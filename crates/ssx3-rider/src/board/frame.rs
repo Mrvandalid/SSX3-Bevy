@@ -267,6 +267,14 @@ impl Board {
         self.outfit_size.unwrap_or_else(|| crate::fpu::mul(f32::from(SIZES.get(self.character).copied().unwrap_or(85)), 0.01))
     }
 
+    /// The ground normal as the game's word holds it (`Rider+0x370`): on a
+    /// rail (physics mode 4) the rail's up ([`Rails::normal`]), which the
+    /// rail step sets and the catch leaves as the ground's; otherwise
+    /// [`Board::normal`]. `rider_pose` raises the board along it.
+    pub fn ground_normal(&self) -> Vec3 {
+        if matches!(self.physics_mode(), crate::board::Mode::Rail) { self.rails.normal } else { self.normal }
+    }
+
     /// Where the last pose put the board root in the world, if posed.
     pub fn posed_board_root(&self) -> Option<Vec3> {
         self.posed.bone_at.map(|(at, _)| at)
@@ -380,7 +388,7 @@ impl Board {
         if let Some(b) = bone.filter(|_| !matches!(self.grind_stance(), 3 | 4)) {
             use crate::fpu::{add3, quat_rotate, scale3};
             let (p, q) = self.pose_root(Some((b, self.posed.hips_pivot)));
-            let raise = if self.smooth.align.value != 0.0 && 0.0 < self.ground_mode.raise { scale3(scale3(self.normal, self.ground_mode.raise), self.smooth.align.value) } else { Vec3::ZERO };
+            let raise = if self.smooth.align.value != 0.0 && 0.0 < self.ground_mode.raise { scale3(scale3(self.ground_normal(), self.ground_mode.raise), self.smooth.align.value) } else { Vec3::ZERO };
             self.posed.bone_at = Some((add3(add3(quat_rotate(q, b), p), raise), self.pose_up()));
             return;
         }
@@ -390,7 +398,7 @@ impl Board {
             let b = turned(b);
             let (root, rot) = crate::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, b, turned(self.posed.hips_pivot));
             // The chatter's raise along the ground normal (`rider_pose`).
-            let raise = self.normal * (self.ground_mode.raise.max(0.0) * self.smooth.align.value);
+            let raise = self.ground_normal() * (self.ground_mode.raise.max(0.0) * self.smooth.align.value);
             (self.pos + f.shift + root + rot * b + raise, rot.z_axis)
         });
     }

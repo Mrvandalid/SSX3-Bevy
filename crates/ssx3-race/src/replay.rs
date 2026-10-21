@@ -1465,7 +1465,9 @@ fn take_layer1(r: &mut crate::race::Racer, game: Option<Instance>) -> Option<(Op
         let rate = if rate > 0.0 { rate } else { 1.0 };
         // Fading out (its goal 0, time left), as a punch started over it has it.
         let out = (goal == 0.0 && left > 0.0).then_some((weight, left));
-        ssx3_rider::anim::Reaction { clip, time, rate, age: time / rate, mask: mask(clip).unwrap_or(BoneMask::All), out, mirror, root, marked: Some(time), seq: {
+        // Fading in (its goal 1), its weight and time left as the game's.
+        let fade_in = if out.is_none() { (weight, if goal == 1.0 { left.max(0.0) } else { 0.0 }) } else { (weight, 0.0) };
+        ssx3_rider::anim::Reaction { clip, time, rate, fade_in, mask: mask(clip).unwrap_or(BoneMask::All), out, mirror, root, marked: Some(time), seq: {
             r.anim.clips.layer1_seq = r.anim.clips.layer1_seq.wrapping_add(1);
             r.anim.clips.layer1_seq
         } }

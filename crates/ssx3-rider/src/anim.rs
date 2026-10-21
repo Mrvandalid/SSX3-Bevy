@@ -488,7 +488,7 @@ impl Clips {
                 if let Some(k) = self.overlays.iter().rposition(|o| o.clip == clip && o.mirror == new.mirror && o.root == new.root) {
                     let old = self.overlays.remove(k);
                     (new.time, new.weight) = (old.time, old.weight);
-                    new.left = if old.weight < 1.0 { OVERLAY_BLEND * (1.0 - old.weight) } else { 0.0 };
+                    new.left = if old.weight < 1.0 { crate::fpu::mul(OVERLAY_BLEND, crate::fpu::fsub(1.0, old.weight)) } else { 0.0 };
                 }
                 new.seq = self.next_layer1();
                 self.overlays.insert(0, new);
@@ -511,9 +511,10 @@ impl Clips {
         // Oldest first.
         let mut olds = [self.reaction_faded.take(), self.reaction.take()];
         if let Some(old) = olds.iter_mut().find(|o| o.is_some_and(|o| o.clip == r.clip && o.mask == r.mask && o.mirror == r.mirror && o.root == r.root)).and_then(Option::take) {
-            // Its weight `+0x94` fades in over the blend × (1 − it): as far
-            // into a fade in from 0 over the blend.
-            (r.time, r.age) = (old.time, old.fade_weight() * FADE_IN);
+            // Its weight `+0x94` fades in over the blend × (1 − it), in the
+            // EE's arithmetic (`anim_start_clip`).
+            let w = old.fade_weight();
+            (r.time, r.fade_in) = (old.time, (w, if w < 1.0 { crate::fpu::mul(FADE_IN, crate::fpu::fsub(1.0, w)) } else { 0.0 }));
         }
         self.reaction_faded = olds[1].or(olds[0]);
         r.seq = self.next_layer1();
@@ -691,7 +692,10 @@ pub struct Reaction {
     pub clip: usize,
     pub time: f32,
     pub rate: f32,
-    pub age: f32,
+    /// Fading in (`anim_fade_step` toward 1): its weight `+0x94` and the
+    /// seconds left (from 0 over the blend, 0.23 s; a revived one from its
+    /// weight over the blend × what it lacks, `anim_start_clip`).
+    pub fade_in: (f32, f32),
     pub mask: crate::pose::BoneMask,
     /// Fading out (`0x313748`): its weight `+0x94` and the seconds left
     /// until it is 0 (`anim_fade_step`).
@@ -709,7 +713,7 @@ pub struct Reaction {
 
 impl Reaction {
     pub fn new(clip: usize, rate: f32, mask: crate::pose::BoneMask) -> Self {
-        Reaction { clip, time: 0.0, rate, age: 0.0, mask, out: None, mirror: false, root: Root::IDENTITY, marked: None, seq: 0 }
+        Reaction { clip, time: 0.0, rate, fade_in: (0.0, crate::reaction::FADE_IN), mask, out: None, mirror: false, root: Root::IDENTITY, marked: None, seq: 0 }
     }
 
     /// Its weight (`anim_sub_weight`, `0x313A98`): the instance's `+0x94`,
@@ -718,14 +722,13 @@ impl Reaction {
     /// near the end (every layer-1 anim's record has these, 0x13A–0x147).
     pub fn weight(&self, length: f32) -> f32 {
         use crate::reaction::{FADE_IN, FADE_OUT};
-        let w = self.out.map_or((self.age / FADE_IN).min(1.0), |(w, _)| w);
-        sub_weight(w, self.time, length, FADE_IN, FADE_OUT)
+        sub_weight(self.fade_weight(), self.time, length, FADE_IN, FADE_OUT)
     }
 
     /// Its weight `+0x94` alone: faded in over the blend from its start,
     /// or fading out.
     pub fn fade_weight(&self) -> f32 {
-        self.out.map_or((self.age / crate::reaction::FADE_IN).min(1.0), |(w, _)| w)
+        self.out.map_or(self.fade_in.0, |(w, _)| w)
     }
 
     /// Faded out from its weight now over `blend` s, or the shorter time a
@@ -744,13 +747,15 @@ impl Reaction {
     /// (its end marker gone), held at its end until faded out.
     pub fn step(&mut self, dt: f32, length: f32) -> bool {
         self.time = crate::fpu::add(self.time, crate::fpu::mul(self.rate, dt));
-        self.age += dt;
         match &mut self.out {
             Some((w, left)) => {
                 self.time = self.time.min(length);
                 !fade_step(w, left, 0.0, dt)
             }
-            None => self.time < length,
+            None => {
+                fade_step(&mut self.fade_in.0, &mut self.fade_in.1, 1.0, dt);
+                self.time < length
+            }
         }
     }
 }
@@ -947,7 +952,7 @@ impl Clips {
         // the new one's place: its times and its weight, faded in over the
         // blend × what it lacks; the old instance goes.
         if let Some((playing, weight)) = self.revive(next) {
-            (self.current, self.weight, self.fade_in) = (playing, weight, if weight < 1.0 { blend * (1.0 - weight) } else { 0.0 });
+            (self.current, self.weight, self.fade_in) = (playing, weight, if weight < 1.0 { crate::fpu::mul(blend, crate::fpu::fsub(1.0, weight)) } else { 0.0 });
         } else {
             (self.current, self.weight, self.fade_in) = (next, 0.0, blend);
         }
@@ -1726,7 +1731,7 @@ impl Library {
             align: b.smooth.align.value,
             normal: b.ground.board_normal,
             raise: b.ground_mode.raise,
-            raise_dir: b.normal,
+            raise_dir: b.ground_normal(),
             ik: if placing { 0.0 } else { b.posed.ik_weight },
             feet,
         };
@@ -2663,7 +2668,7 @@ mod tests {
         for _ in 0..6 {
             slow.step(dt, 2.0);
         }
-        assert!((slow.weight(2.0) - slow.time / crate::reaction::FADE_IN).abs() < 1e-6 && slow.time < slow.age);
+        assert!((slow.weight(2.0) - slow.time / crate::reaction::FADE_IN).abs() < 1e-6 && slow.time < 6.0 * dt);
     }
 
     /// The turns what plays took hold across a rail: `rail_face`'s quarter

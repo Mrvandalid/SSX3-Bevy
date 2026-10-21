@@ -1006,7 +1006,7 @@ fn posex(race: &ssx3_race::race::Race, row: &ssx3_race::replay::Row, prev: Optio
     let sc = |v: Vec4| glam::Vec3::new(ssx3_rider::fpu::mul(v.x, s), ssx3_rider::fpu::mul(v.y, s), ssx3_rider::fpu::mul(v.z, s));
     let (p, q) = b.posed_root(sc(l.t[BOARD_ROOT]), sc(l.t[0]));
     let setup = m.blend(&bank, &[Inst { clip: ssx3_rider::pose::SETUP_CLIP, time: 0.0, layer: 1, weight: 1.0, mask: u64::MAX, offset, rot: Vec4::new(-0.0, -0.0, -0.0, 1.0), mirror: false }]);
-    let posing = Posing { root: (p.extend(1.0), q), absorb: row.absorb.unwrap_or(r.anim.body), lost_board: b.lost_board.map(|l| (l.pos.extend(1.0), Vec4::from(l.rot))), scale, align: row.align.unwrap_or(b.smooth.align.value), normal: src.hidden.board_normal.map_or(b.ground.board_normal, glam::Vec3::from), raise: b.ground_mode.raise, raise_dir: b.normal, ik: b.posed.ik_weight, feet: m.feet(&setup, scale) };
+    let posing = Posing { root: (p.extend(1.0), q), absorb: row.absorb.unwrap_or(r.anim.body), lost_board: b.lost_board.map(|l| (l.pos.extend(1.0), Vec4::from(l.rot))), scale, align: row.align.unwrap_or(b.smooth.align.value), normal: src.hidden.board_normal.map_or(b.ground.board_normal, glam::Vec3::from), raise: b.ground_mode.raise, raise_dir: b.ground_normal(), ik: b.posed.ik_weight, feet: m.feet(&setup, scale) };
     let w = m.pose(&l, &posing);
     let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
     let mut worst = (0i64, 0usize);

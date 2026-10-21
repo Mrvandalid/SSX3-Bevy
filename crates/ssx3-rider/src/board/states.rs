@@ -821,8 +821,11 @@ impl Board {
             // rail, it aims at 0 at 1/15 a tick as the state's leave left it
             // (`0x132048`). On the tick the rail is caught the state step went
             // no further than the catch: none of the grind state's aims.
+            // Letting the jump go crouching (state 2's ollie, `0x12E9B8`)
+            // leaves the rail before any aim: the blend's goes on.
             if self.press != 0 || input.jump {
                 self.smooth.grind_lean.aim(0.0, 1.0 / 15.0);
+            } else if crouching {
             } else if !self.anim.rail_spin {
                 let share = self.rail.map_or(0.0, |g| g.share);
                 let aim = if self.anim.catch_anim.is_some() { 0.0 } else { crate::fpu::mul(share, 1.2).clamp(-1.0, 1.0) };
