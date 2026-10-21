@@ -846,6 +846,7 @@ impl Board {
                 wobble: None,
                 rate: 1.0,
                 roots: Vec::new(),
+                held: glam::Quat::IDENTITY,
                 turning: None,
                 grabbing: false,
             },

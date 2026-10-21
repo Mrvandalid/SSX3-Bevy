@@ -447,6 +447,10 @@ pub struct Anims {
     /// this tick, for the pose to take in order (`rail_face`'s quarter, the
     /// way back off the rail: [`crate::anim::RootOp`]).
     pub roots: Vec<crate::anim::RootOp>,
+    /// The turns the roots hold as the tick's pose left them
+    /// ([`crate::anim::Clips::held`]), for the drawing between ticks.
+    #[serde(default)]
+    pub held: glam::Quat,
     /// A grab's anim plays (categories 0x12–0x14; set by `Tricks`): no
     /// stall from the air.
     pub grabbing: bool,

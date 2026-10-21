@@ -15,12 +15,12 @@ Each clause carries a tag:
 
 Rewritten against the code at `20f20b42`. Removed as settled since their rows were written: the converted WAVs and vgmstream (the game decodes the disc's audio itself, `ssx3_formats::ea_codec`, 2026-10-18), the kind-20 banks from `ssx3-extract audio` (read from the `.ssb`), the R key's respawn (it is the game's `ResetPath`, bit 12 of the pad word, recorded), the PDA's slot by the clip's markers, the trick events', challenges' and Big Challenges' overlays, the bragging rights, the gondola and the standings over Next Heat, the start gates closed again for each heat, the speech's and cue voices' answers (now off the ticks, `ssx3_race::sound_clock`), every clause the disc can't exercise (the 0x10 mark, the algorithmic camera, kind-7 transitions, the actors' changing angle curves, `CROWD.INF`'s empty track sections, the events outside the missions), the dated parentheticals that recorded what had become the game's, and two rows whole: *Effects, open points* (only the display setting's render scales differ) and *The terrain's lists* (only the empty nodes the walk visits differ). The command line's own ways into a race (`--ride` alone, `--circuit`) moved to *Tools only*.
 
-Clauses by tag and by area (the rows of each area: anims and rider states, *Random numbers* to *Float rounding* but the tricks' and rails'; tricks and rails, *Stalls and rails*, *The save*; rendering and effects, *Course scripts* and *Model lighting* to *Streaming*; sound, *Sound effects*, *Music*, *Speech*, *Movies*, *The load screens*; the race's flow, *The race's flow* to *The world before the countdown*, *Replays*, *The front end*):
+Clauses by tag and by area (the rows of each area: anims and rider states, *Random numbers* to *Float rounding* but the tricks' and rails'; tricks and rails, *The save*; rendering and effects, *Course scripts* and *Model lighting* to *Streaming*; sound, *Sound effects*, *Music*, *Speech*, *Movies*, *The load screens*; the race's flow, *The race's flow* to *The world before the countdown*, *Replays*, *The front end*):
 
 | Area | [code] | [pcsx2] | [accepted] | [big] |
 |---|---|---|---|---|
 | Anims & rider states | 5 | 3 | 2 | 0 |
-| Tricks & rails | 1 | 0 | 1 | 0 |
+| Tricks & rails | 0 | 0 | 1 | 0 |
 | Rendering & effects | 3 | 10 | 15 | 0 |
 | Sound, music & speech | 0 | 6 | 11 | 0 |
 | Race flow, back end & front end | 1 | 5 | 7 | 3 |
@@ -28,7 +28,7 @@ Clauses by tag and by area (the rows of each area: anims and rider states, *Rand
 | HUD | 0 | 0 | 1 | 0 |
 | Multiplayer split screen | 0 | 1 | 2 | 1 |
 | Releases | 0 | 0 | 1 | 0 |
-| **Total** | **10** | **26** | **43** | **4** |
+| **Total** | **9** | **26** | **43** | **4** |
 
 The four [big]: game-format replay snapshots (*Replays*), Multiplayer's circuit and the game's own online (*The front end*), a second player's profile (*Multiplayer*).
 
@@ -45,12 +45,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 | The rest of the arithmetic op by op where a trace shows it (next: the touchdown probe's refine, det-h 3923) | Float rounding | M |
 | The near sets' moved instances (`octree_move`'s cells and their place in a cell's list, stale regathering) | The riders' near sets | M |
 | The AI's path choices at the game's ticks: the ground probe's refine and the rail step's frame where det-h's riders part (then the older traces' drift is what they don't record) | The riders' AI path heading | M |
-
-**Tricks & rails**
-
-| Item | Row | Size |
-|---|---|---|
-| The drawn model turned across a rail by the anims' roots, not the grind stance | Stalls and rails | M |
 
 **Rendering & effects**
 
@@ -73,7 +67,6 @@ Size: S a function or two, M a subsystem's corner, L several systems. Each item'
 |---|---|---|---|
 | Random numbers | `rand` (`0x317538`) is ported (`ssx3_script::rand`), one generator through the scripts and the race, and the variant picks, the lost board's bounces and the AI's draws are the game's; on det-h, the replayable race, the random state is the game's through the whole race (traces.md, *What det-h's columns settle*). But: **[pcsx2]** a race starts from the boot state where the game's has advanced by every draw since power-on (the front end's included); **[code]** the player's cheer as a landing plays out draws where the game draws nothing (`anim::react`, kind 1, five variants: Snow Jam 5 at 1209 and 7 at 1536, traces without the layer columns; on 12 at 1789 the game plays the same cheer and parts only by an AI glance), so the gate that lets the pending reaction start after a landing isn't yet the game's ([reaction-gates-audit.md](code/reaction-gates-audit.md)). The older traces' other partings (2026-10-21, `ride-trace --resync`) are the AI riders' draws at other ticks: glances on one side (6 at 408, 8 at 2044, 9 at 1907, 10 at 812, 11 at 950, 14 at 3300), a bump's direction from their poses (13 at 304, Metro City at 928), a wall turn the game's drawn rider makes (11 at 636), each from the replayed riders' state (*The riders' AI path heading*) | One generator, drawn in the game's order from the state the boot and the front end left | The six words at `0x4FEA30` read at the load; each older trace's parting read off the riding's code |
 | The riders' AI path heading | Each rider's path is tracked by `ai::Brain` with the game's projection and choices: from the game's own state the choices come out as the game's at 442 of 445 path changes on four traces. **[pcsx2]** The three left take the revenge target's path, which no recorded race holds (det-h has the column, but no revenge happened). **[code]** (riding) The replayed riders drift from the game's places and so choose at other ticks. On det-h, which records each rider's whole state, `--every` holds the other riders to the game's bit for bit but for a few ops: the ground probe's refine at one place on the course (riders 1, 2 and 4 at 1832–1963: the normal 100–20,000 floats off, the height up to 0.003 cm, as the player's touchdown at 3923, *Float rounding*), the rail step's frame (rider 1 from 1689) and the poses in wobbles and crashes. Not the EE's rounding mode: what parts there is one op chain each, not a drift spread over the step (`--chop` moved nothing one way, [traces.md](traces.md) *Replaying*). On the older traces the drift is chiefly what they don't record (the AI riders' anim layers and hidden state), which their resyncs can't take, and the random draws above follow it | `rider_ai_path_update`, `ai_choose_path` ([ai.md](code/ai.md)) | A trace with a revenge on; the riders' physics and anims as the game's |
-| Stalls and rails | **[code]** The drawn model turns across a rail by the grind stance kept (`Board::rail_model_heading`), at once as the stance goes (it waits on the anim controller's root rotation, `anim_turn_roots` from `rail_face` and `rail_off_stance`, which the anims' owners port: note of 2026-10-20) | The anims' roots hold the turn (`rail_face`, `rail_off_stance`), what plays keeping it as it fades ([rails.md](code/rails.md), [stalls.md](code/stalls.md)) | Draw the model from the anims' roots |
 | The rider's states | **[accepted]** The check decays (`rider_tick_checks`' last wall, wall count and object count) precede the state step, where the game's follow it: nothing in a state step reads them, and each state's path makes its check after them and before its physics, as the game's ([audit](code/frozen-reset-smoothing-audit.md)) | `rider_tick_checks` after the state step ([rider.md](code/rider.md)) | — |
 | Course scripts | The terrain's and the models' draw lists and the lit instances' asks walk their trees' lists in the order the pages' blocks arrived (`render/tess.rs`, `render/cull.rs`, `world/instance_light.rs`); the scripts' reach, the collision's splines and the camera triggers grow their roots by the loaded locations' blocks and what the scripts file at run time. **[accepted]** The draw's trees (the terrain's, the models', the lights' and light points') are made at the load with every location's roots, where the game's are those the loaded locations have grown: a root grows only above its nodes, a root's cell is kilometres wide (never wholly in a view nor behind an occluder, so never taken whole), and a walk takes two cells in the same order whatever lies above their common ancestor, so neither what is drawn nor its order differs | `octree_insert`'s twelve callers ([scripts.md](code/scripts.md)) | — |
 | The save | The career is the game's save on a card file (`ssx3_save::Card`, `memcard.ssx3card` by default, [settings.md](settings.md)), written only from the game's save screens. **[accepted]** the card file is the port's own layout (the save's files and checksums inside are the game's; a PC has no PS2 card to write) | — | — |

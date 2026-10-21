@@ -2463,6 +2463,7 @@ pub fn pose_rider(board: &mut Board, anim: &mut ssx3_rider::anim::Anim, anims: O
         {
             let absorb = if placing { 0.0 } else { anim.body };
             board.take_pose(&e, &spheres, absorb);
+            board.anim.held = anim.clips.held;
             return;
         }
         // The port's pose turns its frame with the stance flag, not the roots.
@@ -2489,6 +2490,7 @@ pub fn pose_rider(board: &mut Board, anim: &mut ssx3_rider::anim::Anim, anims: O
     }
     board.posed.hips_pivot = body.map_or(Vec3::ZERO, |b| turned(b.pivot));
     board.pose_bone(bone);
+    board.anim.held = anim.clips.held;
 }
 
 /// A crash just started (`rider_crash`): the rider's frame moved under its
@@ -2516,6 +2518,7 @@ fn crash_move(r: &mut Racer, anims: Option<&ssx3_rider::anim::Library>) {
     };
     if let Some(keep) = s.and_then(|s| r.board.move_for_crash(s)) {
         r.anim.clips.transform_roots(keep);
+        r.board.anim.held = r.anim.clips.held;
     }
 }
 

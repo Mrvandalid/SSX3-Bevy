@@ -326,11 +326,20 @@ pub struct Clips {
     /// for its owner to take up ([`adopt_revival`]).
     #[serde(default)]
     pub revived: Option<(u32, f32)>,
+    /// Every turn put before what plays so far ([`Clips::transform_roots`]:
+    /// the rotations of `rail_face`'s quarter, the stance flag's half turn,
+    /// a crash's D⁻¹ …), composed newest on the left: the turns of the
+    /// rider's frame the roots took back, so the frame times this is the
+    /// model's own facing, which none of them moves. Not the game's state:
+    /// what the drawing between two ticks keeps still
+    /// (`ssx3-game`'s `ride::pose`).
+    #[serde(default)]
+    pub held: Quat,
 }
 
 impl Default for Clips {
     fn default() -> Self {
-        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0, turned: false, played_out: false, revived: None }
+        Clips { empty: false, placement_idle: false, current: Playing::default(), weight: 1.0, fade_in: 0.0, fading: Vec::new(), reaction: None, reaction_faded: None, overlays: Vec::new(), mirror: false, root: Root::IDENTITY, rate: 1.0, stop: None, layer1_seq: 0, turned: false, played_out: false, revived: None, held: Quat::IDENTITY }
     }
 }
 
@@ -1085,6 +1094,7 @@ impl Clips {
     /// `0x311918`), not the controller's: what plays stays where it is as
     /// the rider's frame moves under it.
     pub fn transform_roots(&mut self, xf: Root) {
+        self.held = (xf.rot * self.held).normalize();
         self.current.root = self.current.root.after(xf);
         for f in &mut self.fading {
             f.playing.root = f.playing.root.after(xf);
@@ -2652,6 +2662,23 @@ mod tests {
             slow.step(dt, 2.0);
         }
         assert!((slow.weight(2.0) - slow.time / crate::reaction::FADE_IN).abs() < 1e-6 && slow.time < slow.age);
+    }
+
+    /// The turns what plays took hold across a rail: `rail_face`'s quarter
+    /// goes into them, the controller's root set back in the air
+    /// (`rail_off_stance`) leaves them, the way back on the snow takes the
+    /// quarter out again.
+    #[test]
+    fn the_roots_hold_the_rails_quarter_until_the_frame_turns_back() {
+        let a = std::f32::consts::FRAC_PI_2;
+        let mut c = Clips::default();
+        c.apply(RootOp { flag: false, turn: Some(a), controller: Root::turn(a), turned: None });
+        assert!(c.held.angle_between(Root::turn(a).rot) < 1e-6 && c.current.root.rot.angle_between(c.held) < 1e-6);
+        let held = c.held;
+        c.apply(RootOp { flag: false, turn: None, controller: Root::turn(0.0), turned: None });
+        assert_eq!(c.held, held);
+        c.apply(RootOp { flag: false, turn: Some(-a), controller: Root::turn(0.0), turned: None });
+        assert!(c.held.angle_between(Quat::IDENTITY) < 1e-6);
     }
 
     #[test]

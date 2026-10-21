@@ -2438,22 +2438,22 @@ fn toggles(
 /// A board's model root as the tick posed it (`rider_pose`, `0x11EB98`:
 /// `CrashStart::last_frame`, the frame [`ssx3_rider::pose::Skeleton::posed`]
 /// made after the step): its place (cm, game space; the bump absorption's
-/// lift left out, which the drawing makes in the model) and its rotation
-/// with the turn the game makes in the model's root bones taken back out
-/// (the stance flag's half turn, a rail's quarter: `anim_turn_roots`), so
-/// the board's own frame, the air's spin and flip (`air_apply_rotation`)
-/// and the lean's (`rider_lean`) on the right, as the game's matrix
-/// (`+0x160`); and that turn. Before any pose, the same made from the
-/// board's frame ([`ssx3_rider::pose::leaned_root`] about its last root
-/// bone).
-fn posed_root(x: &Board) -> (Vec3, Quat, f32) {
-    let f = x.pose_frame();
-    let z = Quat::from_rotation_z(-f.root_turn);
+/// lift left out, which the drawing makes in the model) and the model's
+/// own facing, the drawn matrix (`+0x160`: the root's frame, the air's spin
+/// and flip, `air_apply_rotation`, and the lean's, `rider_lean`) times the
+/// turns the anims' roots hold ([`ssx3_rider::anim::Clips::held`]: the
+/// frame's turns they took back, `anim_turn_roots`: the stance flag's half
+/// turn, `rail_face`'s quarter, a crash's); and those turns. Before any
+/// pose, the same made from the board's frame
+/// ([`ssx3_rider::pose::leaned_root`] about its last root bone).
+fn posed_root(x: &Board) -> (Vec3, Quat, Quat) {
+    let held = x.anim.held;
     match x.crash_start.last_frame {
-        Some(p) => (x.posed.at + p.at, (p.rot * z).normalize(), f.root_turn),
+        Some(p) => (x.posed.at + p.at, (p.rot * held).normalize(), held),
         None => {
+            let f = x.pose_frame();
             let (at, rot) = ssx3_rider::pose::leaned_root(f.rest, f.drawn, f.lean, f.stand, x.posed.bone.unwrap_or(Vec3::ZERO), x.posed.hips_pivot);
-            (x.pos + f.shift + at, (Quat::from_mat3(&rot) * z).normalize(), f.root_turn)
+            (x.pos + f.shift + at, (Quat::from_mat3(&rot) * Quat::from_rotation_z(-f.root_turn) * held).normalize(), held)
         }
     }
 }
@@ -2461,15 +2461,18 @@ fn posed_root(x: &Board) -> (Vec3, Quat, f32) {
 /// Racer `k`'s model root as drawn between its last two ticks, in Bevy
 /// space: its place and its rotation (columns the model's X side, Y nose
 /// and Z up), the tick's own ([`posed_root`]) with the place lerped and the
-/// rotation before the root bones' turn slerped, then turned by the last
-/// tick's root turn, which the game makes in the model's root bones at
-/// once (a stance switch keeps the model where it was).
+/// model's own facing slerped, then the turns the last tick's roots hold
+/// taken back out: a turn of the frame the game makes up for in the
+/// model's root bones (`rail_face`, a stance switch, a crash's start)
+/// keeps the model where it was, and one the roots don't take (the
+/// controller's root set back as the rider leaves a rail in the air,
+/// `rail_off_stance`) turns nothing.
 pub(crate) fn pose(ride: &Ride, k: usize, alpha: f32) -> (Vec3, Quat) {
     let b = &ride.race.racers[k].board;
     let a = ride.prev.get(k).unwrap_or(b);
-    let ((pa, qa, _), (pb, qb, turn)) = (posed_root(a), posed_root(b));
+    let ((pa, qa, _), (pb, qb, held)) = (posed_root(a), posed_root(b));
     let qa = if qa.dot(qb) < 0.0 { -qa } else { qa };
-    let q = qa.slerp(qb, alpha) * Quat::from_rotation_z(turn);
+    let q = qa.slerp(qb, alpha) * held.inverse();
     // Game space (Z up) to Bevy's (Y up).
     let to_bevy = Quat::from_mat3(&Mat3::from_cols(Vec3::X, Vec3::NEG_Z, Vec3::Y));
     (crate::world::to_bevy(pa.lerp(pb, alpha).to_array()), (to_bevy * q).normalize())
@@ -2524,8 +2527,8 @@ fn place_visuals(
         let racer = &ride.race.racers[index.0];
         let b = &racer.board;
         let size = b.size();
-        let (_, plain, turn) = posed_root(b);
-        let model = (plain * Quat::from_rotation_z(turn)).inverse();
+        let (_, own, held) = posed_root(b);
+        let model = (own * held.inverse()).inverse();
         let raise = if b.smooth.align.value != 0.0 && 0.0 < b.ground_mode.raise { model * b.normal * (b.ground_mode.raise * b.smooth.align.value / size) } else { Vec3::ZERO };
         let absorb = racer.anim.body / size;
         rider.pose_on_board(&mut board, Quat::IDENTITY, Quat::IDENTITY, model * b.ground.board_normal, b.smooth.align.value, raise, absorb, b.posed.ik_weight, &mut transforms);
