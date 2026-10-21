@@ -291,13 +291,13 @@ fn the_crowds_cheer_and_flash() {
     let mut scripts = Scripts::new(&w, |l| l == 48);
     let everywhere: Vec<glam::Vec3> = w.instances.iter().map(|(_, i)| glam::Vec3::new(i.matrix[3][0], i.matrix[3][1], i.matrix[3][2])).collect();
     scripts.step(&everywhere, None);
-    let crowds = &scripts.runtimes[&48].crowds;
-    assert!(crowds.meshes.contains(&(116, 1, 0)) && crowds.meshes.contains(&(116, 1, 2)));
-    assert_eq!(crowds.slots.iter().filter(|s| s.0.is_some()).count(), 21);
+    let meshes = &scripts.runtimes[&48].crowd_meshes;
+    assert!(meshes.contains(&((48, 116), 1, 0)) && meshes.contains(&((48, 116), 1, 2)));
+    assert_eq!(scripts.crowds.slots.iter().filter(|s| s.0.is_some()).count(), 21);
     let mut flashes = 0;
     for _ in 0..600 {
         scripts.step(&everywhere, None);
-        flashes += scripts.runtimes[&48].crowds.flashes.iter().filter(|f| f.left == 3).count();
+        flashes += scripts.crowds.flashes.iter().filter(|f| f.left == 3).count();
     }
     assert!(flashes > 50, "{flashes} flashes in 10 s");
 }

@@ -1329,8 +1329,16 @@ pub struct Runtime {
     /// the game's list `0x4A39D8`, 128 places).
     #[serde(serialize_with = "ssx3_formats::wire::sorted_set")]
     pub splines_off: std::collections::HashSet<u32>,
-    /// The crowds' flipbook and camera flashes (native 88).
-    pub crowds: crate::crowd::Crowds,
+    /// The meshes showing the crowds' flipbook (native 88 mode 0,
+    /// `crowd_set_material` `0x229810`): instance, model object, mesh. The
+    /// game points the instance's material slot that mesh uses at the crowd
+    /// material (`0x536090`), so every mesh of the instance with that
+    /// material shows it.
+    pub crowd_meshes: Vec<(crate::crowd::Instance, usize, usize)>,
+    /// Native 88's modes 2 and 3 asked in a call (true: in), for the race's
+    /// one crowd manager ([`crate::crowd::Crowds`]), which the scripts'
+    /// owner hands them to in order after the call (neither draws).
+    pub crowd_asks: Vec<(bool, crate::crowd::Instance)>,
     /// The MultiParticle manager's four slots (natives 105, 106).
     pub multi: [Option<crate::particle::MultiParticle>; 4],
     /// The flags' wind (Peak 1's unless set: which peak a location is on
@@ -1590,7 +1598,8 @@ impl Runtime {
             group: None,
             collected: Collected::default(),
             multi: Default::default(),
-            crowds: crate::crowd::Crowds::new(0x5EED_C0DE),
+            crowd_meshes: Vec::new(),
+            crowd_asks: Vec::new(),
             splines_off: std::collections::HashSet::new(),
             boosts: Vec::new(),
             followers: HashMap::new(),
@@ -1864,6 +1873,8 @@ impl Runtime {
         (other.rand, other.show, other.serial, other.group, other.missions) = (self.rand, self.show, self.serial, self.group.take(), self.missions.take());
         f(&mut other);
         (self.rand, self.show, self.serial, self.group, self.missions) = (other.rand, other.show, other.serial, other.group.take(), other.missions.take());
+        // Its crowd asks in turn with this call's.
+        self.crowd_asks.append(&mut other.crowd_asks);
         self.peers = std::mem::take(&mut other.peers);
         self.peers.insert(l, other);
         true
@@ -2038,7 +2049,7 @@ impl Runtime {
     }
 
     /// The rest of the location's tick: the flags' wind and quads, the
-    /// MultiParticles, the crowds, the slides, the touch delays.
+    /// MultiParticles, the slides, the touch delays.
     pub fn tick_rest(&mut self) {
         self.wind.t += TICK;
         if self.wind.t >= 1.0 {
@@ -2061,7 +2072,6 @@ impl Runtime {
         for m in self.multi.iter_mut().flatten() {
             m.emitter.tick(TICK);
         }
-        self.crowds.tick();
         // The slides (group 6's `AIVisualEffectsMan`, after group 1: the
         // instances following their pieces take the new places at their
         // objects' next tick); an ended piece's object goes.
@@ -3611,17 +3621,14 @@ impl Host for Runtime {
             88 => {
                 let p = params(&[Value::Int(-1), Value::Int(-1), Value::Int(0), Value::Int(0)], args);
                 let target = match i(&p, 0) {
-                    -1 => self.current,
-                    v => {
-                        let (loc, id) = object_id(v as u32);
-                        (loc == self.location).then_some(id)
-                    }
+                    -1 => self.current.map(|id| (self.location, id)),
+                    v => Some(object_id(v as u32)),
                 };
                 if let Some(id) = target {
                     match i(&p, 1) {
-                        0 => self.crowds.meshes.push((id, i(&p, 2).max(0) as usize, i(&p, 3).max(0) as usize)),
-                        2 => self.crowds.add(id),
-                        3 => self.crowds.remove(id),
+                        0 => self.crowd_meshes.push((id, i(&p, 2).max(0) as usize, i(&p, 3).max(0) as usize)),
+                        2 => self.crowd_asks.push((true, id)),
+                        3 => self.crowd_asks.push((false, id)),
                         _ => {}
                     }
                 }

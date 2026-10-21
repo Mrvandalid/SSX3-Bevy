@@ -1929,14 +1929,14 @@ fn animate_crowds(
     let Some(scripts) = scripts else { return };
     // Which slots of which instances show it.
     let mut shown: std::collections::HashMap<(u8, u32), Vec<usize>> = std::collections::HashMap::new();
-    let mut frame = 0;
-    for (loc, rt) in &scripts.scripts.runtimes {
-        frame = rt.crowds.frame();
-        for &(id, object, mesh) in &rt.crowds.meshes {
-            let Some(model) = rt.instance_model(id) else { continue };
+    // One flipbook for every crowd: the race's manager's.
+    let frame = scripts.scripts.crowds.frame();
+    for rt in scripts.scripts.runtimes.values() {
+        for &((loc, id), object, mesh) in &rt.crowd_meshes {
+            let Some(model) = scripts.scripts.runtimes.get(&loc).and_then(|r| r.instance_model(id)) else { continue };
             // The game checks both against the model and does nothing past them.
             if let Some(&slot) = scripts.mesh_slots.get(&model).and_then(|o| o.get(object)).and_then(|m| m.get(mesh)) {
-                shown.entry((*loc, id)).or_default().push(slot);
+                shown.entry((loc, id)).or_default().push(slot);
             }
         }
     }
@@ -2002,9 +2002,10 @@ fn draw_crowd_flashes(
     let axes = axes();
     for (loc, rt) in &scripts.scripts.runtimes {
         let (mut pos, mut corners, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for f in rt.crowds.flashes.iter().filter(|f| f.left > 0) {
-            let Some(matrix) = rt.instance_matrix(f.instance) else { continue };
-            let Some(quad) = rt.instance_model(f.instance).and_then(|m| scripts.first_quads.get(&m)) else { continue };
+        // The race's one manager's flashes over this location's crowds.
+        for f in scripts.scripts.crowds.flashes.iter().filter(|f| f.left > 0 && f.instance.0 == *loc) {
+            let Some(matrix) = rt.instance_matrix(f.instance.1) else { continue };
+            let Some(quad) = rt.instance_model(f.instance.1).and_then(|m| scripts.first_quads.get(&m)) else { continue };
             let region = ssx3_script::crowd::region(quad.map(|p| matrix.transform_point3(p)));
             let c = axes.transform_point3(ssx3_script::crowd::place(region, f)).to_array();
             let base = pos.len() as u32;

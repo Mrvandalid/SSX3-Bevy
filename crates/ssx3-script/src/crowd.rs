@@ -1,8 +1,11 @@
-//! The crowds (native 88; `docs/code/scripts.md`, *Crowds*): the manager
-//! at `[gp−0x6F0]` (`crowd_new` `0x229170`, ticked by `crowd_tick`
-//! `0x2294B8`) plays one flipbook on the meshes scripts give it, and fires
-//! camera flashes over the crowds scripts list.
+//! The crowds (native 88; `docs/code/scripts.md`, *Crowds*): the race's
+//! one manager at `[gp−0x6F0]` (`crowd_new` `0x229170` at the load,
+//! ticked by `crowd_tick` `0x2294B8` after the script manager's tick)
+//! plays one flipbook for every crowd mesh and fires camera flashes over
+//! the crowds scripts list, drawing on `rand_clock` (the scripts' show
+//! generator, [`crate::world::Runtime::show`]).
 
+use crate::rand::Rand;
 use glam::Vec3;
 
 /// The flipbook: `data/textures/crwd.ssh`'s `an00`–`an15`, looped (the
@@ -11,83 +14,87 @@ use glam::Vec3;
 pub const FRAMES: usize = 16;
 pub const FRAME_TICKS: u64 = 3;
 
-/// How many flash regions the list takes (`0x229778`), and how many flashes
-/// can be alive at once (a ring, `0x229728`).
+/// The manager's region slots (128: `crowd_reset` draws a timer for each,
+/// `crowd_flash_regions_tick` walks them all), of which the list fills the
+/// first 64 (`crowd_list_add` `0x229778`); and how many flashes can be
+/// alive at once (a ring, `crowd_flash_add` `0x229728`).
+pub const SLOTS: usize = 128;
 pub const REGIONS: usize = 64;
 pub const FLASHES: usize = 40;
+
+/// An instance as the manager keeps it: its location and index (the
+/// game's id word, index << 8 | location).
+pub type Instance = (u8, u32);
 
 /// A flash: at `centre + a·u + b·v` of its instance's region
 /// ([`region`]), alive `left` more ticks (3 at first).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Flash {
-    pub instance: u32,
+    pub instance: Instance,
     pub u: f32,
     pub v: f32,
     pub left: i32,
 }
 
-/// The crowd manager of a location's scripts.
+const NO_FLASH: Flash = Flash { instance: (0, 0), u: 0.0, v: 0.0, left: 0 };
+
+/// The race's crowd manager.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Crowds {
-    /// Meshes showing the flipbook (mode 0, `0x229810`): instance, model
-    /// object, mesh. The game points the instance's material slot that mesh
-    /// uses at the crowd material (`0x536090`), so every mesh of the
-    /// instance with that material shows it.
-    pub meshes: Vec<(u32, usize, usize)>,
-    /// The flash regions' slots: an instance or none, and a timer counted
-    /// down while the slot holds one.
-    pub slots: Vec<(Option<u32>, i32)>,
+    /// The region slots: an instance or none, and a timer counted down
+    /// while the slot holds one.
+    pub slots: Vec<(Option<Instance>, i32)>,
     pub flashes: Vec<Flash>,
     next: usize,
     /// How fast the flashes come: the crowd sound's state (word `+0x18C` of
     /// the sound object's first emitter, `0x2A74F0`: 0 silent, 1 or 2 while
     /// it plays; a fall's negative), which `ssx3-game`'s world sounds set
-    /// each tick.
+    /// each tick. (Its size also picks the flipbook's transition set, the
+    /// animator's word 0, but every set's first transition is 0 at
+    /// `0x445A20`: the same loop.)
     pub level: i32,
+    /// Ticks since the load: the flipbook's animator steps on the main
+    /// loop's counter from when it was made (`texanim_player_init`
+    /// `0x2DB6F0`).
     ticks: u64,
-    rng: u32,
+}
+
+impl Default for Crowds {
+    fn default() -> Self {
+        Crowds { slots: vec![(None, 0); SLOTS], flashes: vec![NO_FLASH; FLASHES], next: 0, level: 0, ticks: 0 }
+    }
+}
+
+/// A timer, 300–599 (`rand_clock() % 300 + 300`, `divu`).
+fn timer(show: &mut Rand) -> i32 {
+    (show.draw() % 300) as i32 + 300
+}
+
+/// `rand_clock`'s low 23 bits as a float's mantissa in [1, 2), less 1.
+fn unit(show: &mut Rand) -> f32 {
+    f32::from_bits(0x3F80_0000 | (show.draw() & 0x7F_FFFF)) - 1.0
 }
 
 impl Crowds {
-    /// A new manager (`0x2292D0`): every slot's timer 300–599.
-    pub fn new(seed: u32) -> Self {
-        let mut c = Crowds { meshes: Vec::new(), slots: Vec::new(), flashes: vec![Flash { instance: 0, u: 0.0, v: 0.0, left: 0 }; FLASHES], next: 0, level: 0, ticks: 0, rng: seed | 1 };
-        c.slots = (0..REGIONS).map(|_| (None, 300 + c.rand() % 300)).collect();
+    /// The manager made at the load (`crowd_new` `0x229170`): the
+    /// flipbook's animator from now, then `crowd_reset`.
+    pub fn new(show: &mut Rand) -> Self {
+        let mut c = Crowds::default();
+        c.reset(show);
         c
     }
 
-    fn rand(&mut self) -> i32 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 17;
-        self.rng ^= self.rng << 5;
-        (self.rng >> 1) as i32
-    }
-
-    /// A float in [0, 1) (`0x317518`'s mantissa as 1.x, less 1).
-    fn unit(&mut self) -> f32 {
-        f32::from_bits(0x3F80_0000 | (self.rand() as u32 & 0x7F_FFFF)) - 1.0
-    }
-
-    /// A race's restart (`race_reset` `0x230170` → `crowd_restart`
-    /// `0x229488`) on the manager the scripts' start has just filled
-    /// again, the old one's (`old`) carried on: `crowd_clear_all` and
-    /// `crowd_reset` (`0x2292D0`) empty the regions, draw every slot's
-    /// timer 300–599 afresh and clear the flashes and their ring's place,
-    /// but leave the flipbook's animator running, and the generator goes
-    /// on. (The scripts' start fills the regions after the reset in the
-    /// game; drawing the timers after it is the same, as filling a region
-    /// draws nothing.)
-    pub fn restart_from(&mut self, old: &Crowds) {
-        self.ticks = old.ticks;
-        self.rng = old.rng;
-        self.level = old.level;
+    /// `crowd_reset` (`0x2292D0`; with `crowd_clear_all` `0x229388` before
+    /// it, `crowd_restart` `0x229488` from `race_reset`): the level 0, every
+    /// slot emptied with its timer drawn 300–599 in turn, the flashes and
+    /// their ring's place cleared; the flipbook's animator runs on.
+    pub fn reset(&mut self, show: &mut Rand) {
+        self.level = 0;
+        for s in &mut self.slots {
+            *s = (None, timer(show));
+        }
         self.next = 0;
-        for f in &mut self.flashes {
-            f.left = 0;
-        }
-        for k in 0..self.slots.len() {
-            self.slots[k].1 = 300 + self.rand() % 300;
-        }
+        self.flashes.fill(NO_FLASH);
     }
 
     /// The flipbook's frame now (0–15).
@@ -95,25 +102,38 @@ impl Crowds {
         (self.ticks / FRAME_TICKS) as usize % FRAMES
     }
 
-    /// Mode 2 (`0x229778` → `0x229900`): the instance into the first free
-    /// slot; none free, nothing.
-    pub fn add(&mut self, id: u32) {
-        if let Some(s) = self.slots.iter_mut().find(|s| s.0.is_none()) {
+    /// Mode 2 (`crowd_list_add` `0x229778` → `crowd_region` `0x229900`):
+    /// the instance into the first free of the first 64 slots (it may come
+    /// twice); none free, nothing.
+    pub fn add(&mut self, id: Instance) {
+        if let Some(s) = self.slots[..REGIONS].iter_mut().find(|s| s.0.is_none()) {
             s.0 = Some(id);
         }
     }
 
-    /// Mode 3 (`0x2297C8` → `0x229B80`): its slot freed.
-    pub fn remove(&mut self, id: u32) {
+    /// Mode 3 (`crowd_list_remove` `0x2297C8` → `0x229B80`): its first
+    /// slot freed.
+    pub fn remove(&mut self, id: Instance) {
         if let Some(s) = self.slots.iter_mut().find(|s| s.0 == Some(id)) {
             s.0 = None;
         }
     }
 
-    /// A tick (`crowd_tick` `0x2294B8`, `0x229520`): the flipbook, the
-    /// flashes' lives; each region's timer down by `level·10 + 4`, at 0 a
-    /// flash at a random place in it and the timer 300–599 again.
-    pub fn tick(&mut self) {
+    /// `crowd_drop_location` (`0x2293F8`, from `race_location_unloaded`):
+    /// every slot holding an instance of that location freed.
+    pub fn drop_location(&mut self, location: u8) {
+        for s in &mut self.slots {
+            if s.0.is_some_and(|(l, _)| l == location) {
+                s.0 = None;
+            }
+        }
+    }
+
+    /// A tick (`crowd_tick` `0x2294B8`): the flipbook, the flashes' lives,
+    /// then `crowd_flash_regions_tick` (`0x229520`): each listed slot's
+    /// timer down by `|level|·10 + 4`, at 0 or under a flash at a random
+    /// place in its region (two draws) and the timer drawn 300–599 again.
+    pub fn tick(&mut self, show: &mut Rand) {
         self.ticks += 1;
         for f in &mut self.flashes {
             if f.left > 0 {
@@ -125,10 +145,11 @@ impl Crowds {
             let Some(id) = self.slots[k].0 else { continue };
             self.slots[k].1 -= step;
             if self.slots[k].1 < 1 {
-                let (u, v) = (self.unit() * 2.0 - 1.0, self.unit() * 2.0 - 1.0);
+                let u = unit(show) * 2.0 - 1.0;
+                let v = unit(show) * 2.0 - 1.0;
                 self.flashes[self.next] = Flash { instance: id, u, v, left: 3 };
                 self.next = (self.next + 1) % FLASHES;
-                self.slots[k].1 = 300 + self.rand() % 300;
+                self.slots[k].1 = timer(show);
             }
         }
     }
@@ -156,11 +177,12 @@ mod tests {
     /// 75–150 ticks in silence, each flash 3 ticks long, inside its region.
     #[test]
     fn crowds_animate_and_flash() {
-        let mut c = Crowds::new(9);
-        c.add(42);
+        let mut show = Rand::seeded(9);
+        let mut c = Crowds::new(&mut show);
+        c.add((11, 42));
         let mut seen = 0;
         for t in 1..=600u64 {
-            c.tick();
+            c.tick(&mut show);
             assert_eq!(c.frame(), (t / 3 % 16) as usize);
             seen += c.flashes.iter().filter(|f| f.left == 3).count();
         }
@@ -168,25 +190,35 @@ mod tests {
         let r = region([Vec3::ZERO, Vec3::X * 100.0, Vec3::Y * 100.0, Vec3::new(100.0, 100.0, 0.0)]);
         let p = place(r, &c.flashes[0]);
         assert!(p.x.abs() <= 100.0 && p.y.abs() <= 100.0 && p.z == 150.0);
-        c.remove(42);
+        c.remove((11, 42));
         assert!(c.slots.iter().all(|s| s.0.is_none()));
     }
 
-    /// A restart keeps the flipbook running and the generator going on,
-    /// with the flashes gone and every timer drawn again.
+    /// The load and a restart each draw the 128 timers; a restart keeps
+    /// the flipbook running, with the flashes gone; a location dropped
+    /// frees its slots only.
     #[test]
-    fn restart_resets_but_keeps_the_flipbook() {
-        let mut old = Crowds::new(9);
-        old.add(42);
-        for _ in 0..500 {
-            old.tick();
+    fn reset_draws_every_slot_and_keeps_the_flipbook() {
+        let mut show = Rand::seeded(9);
+        let mut c = Crowds::new(&mut show);
+        let mut by_hand = Rand::seeded(9);
+        for _ in 0..SLOTS {
+            by_hand.draw();
         }
-        let mut new = Crowds::new(9);
-        new.add(42);
-        new.restart_from(&old);
-        assert_eq!(new.frame(), old.frame());
-        assert!(new.flashes.iter().all(|f| f.left == 0));
-        assert!(new.slots.iter().all(|s| (300..600).contains(&s.1)));
-        assert_ne!(new.slots.iter().map(|s| s.1).collect::<Vec<_>>(), Crowds::new(9).slots.iter().map(|s| s.1).collect::<Vec<_>>());
+        assert_eq!(show, by_hand);
+        c.add((11, 42));
+        c.add((23, 7));
+        for _ in 0..500 {
+            c.tick(&mut show);
+        }
+        let frame = c.frame();
+        c.reset(&mut show);
+        assert_eq!(c.frame(), frame);
+        assert!(c.flashes.iter().all(|f| f.left == 0));
+        assert!(c.slots.iter().all(|s| s.0.is_none() && (300..600).contains(&s.1)));
+        c.add((11, 1));
+        c.add((23, 2));
+        c.drop_location(23);
+        assert_eq!(c.slots.iter().filter(|s| s.0.is_some()).count(), 1);
     }
 }

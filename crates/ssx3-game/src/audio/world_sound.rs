@@ -731,10 +731,7 @@ pub(crate) fn tick(ride: Option<Res<Ride>>, triggers: Option<Res<WorldTriggers>>
     // The crowds' camera flashes come by the crowd's state (the first
     // instance's, `sound_emitter_state`).
     if let Some(scripts) = scripts.as_mut() {
-        let state = ws.crowds[0].emitter_state();
-        for rt in scripts.scripts.runtimes.values_mut() {
-            rt.crowds.level = state;
-        }
+        scripts.scripts.crowds.level = ws.crowds[0].emitter_state();
     }
     // The audio frame's 3D update.
     // Each voice heard by its view's camera.

@@ -49,6 +49,13 @@ pub struct Scripts {
     /// wire form (a load keeps it, [`Scripts::load`]).
     #[serde(skip)]
     pub show: crate::rand::Rand,
+    /// The race's one 2D crowd manager (`[gp−0x6F0]`, made at the load:
+    /// [`ssx3_script::crowd::Crowds`]), which every location's native 88
+    /// fills, ticked after the script manager's tick and drawing on the
+    /// show's numbers. Not in the game's saved state
+    /// (`gamemodule_save_state`): a load keeps it, as the show's.
+    #[serde(skip)]
+    pub crowds: ssx3_script::crowd::Crowds,
     /// The object manager's serial, one for every location's objects,
     /// handed to each runtime for its call likewise
     /// ([`ssx3_script::world::Runtime::serial`]).
@@ -125,6 +132,18 @@ fn boost_push(b: &ssx3_script::world::Boost, at: ObjectId, riders: &mut [BoostRi
 /// wrapper's motion modifier: a body that moved meets the world through
 /// its sphere tree, placed at its matrix (`0x32C110` with scale 1);
 /// without a world it falls.
+/// A call's native 88 asks (modes 2 and 3) handed to the race's crowd
+/// manager in the order made.
+fn hand_crowds(rt: &mut Runtime, crowds: &mut ssx3_script::crowd::Crowds) {
+    for (add, id) in rt.crowd_asks.drain(..) {
+        if add {
+            crowds.add(id);
+        } else {
+            crowds.remove(id);
+        }
+    }
+}
+
 fn tick_roller(body: &mut ssx3_script::roller::Roller, at: ObjectId, world: Option<&CollisionWorld>) {
     if body.tick() {
         let hit = world.and_then(|w| {
@@ -219,8 +238,16 @@ impl Scripts {
             })
             .collect();
         let (mut serial, mut group) = (0, None);
-        let runtimes = origins.iter().filter(|o| keep(o.location())).map(|o| (o.location(), o.start_with(&mut rand, &mut show, &mut serial, &mut group))).collect();
-        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, serial, group, origins: std::sync::Arc::new(origins), ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new(), boost_riders: Vec::new(), reach_keys: keys, roots }
+        // The crowd manager at the load (`crowd_new`), before the scripts'
+        // start lists their crowds in it.
+        let mut crowds = ssx3_script::crowd::Crowds::new(&mut show);
+        let mut runtimes = HashMap::new();
+        for o in origins.iter().filter(|o| keep(o.location())) {
+            let mut rt = o.start_with(&mut rand, &mut show, &mut serial, &mut group);
+            hand_crowds(&mut rt, &mut crowds);
+            runtimes.insert(o.location(), rt);
+        }
+        Scripts { runtimes, off: HashSet::new(), on: HashSet::new(), posed: HashSet::new(), rails_off: HashSet::new(), in_motion: HashSet::new(), boxed: HashSet::new(), rolling: HashSet::new(), rand, show, crowds, serial, group, origins: std::sync::Arc::new(origins), ride_states: Vec::new(), zones: Vec::new(), collects: Vec::new(), missions: None, events: Vec::new(), boost_riders: Vec::new(), reach_keys: keys, roots }
     }
 
     /// The saved game's collectables changed (one found): what a restart's
@@ -249,15 +276,16 @@ impl Scripts {
     }
 
     /// A location let go (`race_location_unloaded` `0x230350`): its
-    /// scripts' objects (groups 1 and 8, `objects_drop_location`), crowds
-    /// and particles go with its runtime, its missions are destroyed and
-    /// its table released (`wscript_location_unload` `0x308D08`); then,
-    /// given the collision world, what its scripts turned off or moved put
-    /// back.
+    /// crowd slots freed (`crowd_drop_location`), its scripts' objects
+    /// (groups 1 and 8, `objects_drop_location`) and particles go with its
+    /// runtime, its missions are destroyed and its table released
+    /// (`wscript_location_unload` `0x308D08`); then, given the collision
+    /// world, what its scripts turned off or moved put back.
     pub fn location_unloaded(&mut self, location: u8, world: Option<&mut CollisionWorld>) {
         if self.runtimes.remove(&location).is_none() {
             return;
         }
+        self.crowds.drop_location(location);
         if let Some(ms) = self.missions.as_mut() {
             ms.drop_location(location);
         }
@@ -340,9 +368,9 @@ impl Scripts {
     pub fn load_replacing(&mut self, saved: &Scripts) -> Scripts {
         let now = self.missions.take();
         // The show's numbers go on (the game's `rand_clock` isn't saved).
-        let show = self.show;
+        let (show, crowds) = (self.show, std::mem::take(&mut self.crowds));
         let old = std::mem::replace(self, saved.saved());
-        self.show = show;
+        (self.show, self.crowds) = (show, crowds);
         if let Some(mut now) = now {
             if let Some(s) = self.missions.as_ref() {
                 now.load(s);
@@ -360,6 +388,7 @@ impl Scripts {
         (rt.rand, rt.show, rt.serial, rt.group, rt.missions) = (self.rand, self.show, self.serial, self.group.take(), self.missions.take());
         let r = f(&mut rt);
         (self.rand, self.show, self.serial, self.group, self.missions) = (rt.rand, rt.show, rt.serial, rt.group.take(), rt.missions.take());
+        hand_crowds(&mut rt, &mut self.crowds);
         self.runtimes = std::mem::take(&mut rt.peers);
         self.runtimes.insert(location, rt);
         // What a mission asked of other locations in the call: the
@@ -393,6 +422,7 @@ impl Scripts {
             (rt.rand, rt.show, rt.serial, rt.group, rt.missions) = (self.rand, self.show, self.serial, self.group.take(), self.missions.take());
             rt.put_away_challenges(under_way);
             (self.rand, self.show, self.serial, self.group, self.missions) = (rt.rand, rt.show, rt.serial, rt.group.take(), rt.missions.take());
+            hand_crowds(rt, &mut self.crowds);
         }
         if let Some(ms) = self.missions.as_mut() {
             ms.put_away = false;
@@ -669,6 +699,9 @@ impl Scripts {
         }
         // The script manager's tick: its missions and their events.
         self.tick_missions();
+        // Then the crowds' (`gamemodule_tick`: `crowd_tick` after
+        // `wscriptman_tick`).
+        self.crowds.tick(&mut self.show);
     }
 
     /// The scripts started again where the world left them, for a race's
@@ -682,15 +715,16 @@ impl Scripts {
         // The locations whose tables are in (`wscriptman_reset` makes the
         // loaded locations' processes).
         let held = self.locations();
-        let old = std::mem::take(&mut self.runtimes);
-        self.runtimes = self.origins.iter().filter(|o| held.contains(&o.location())).map(|o| (o.location(), o.start_with(rand, &mut show, &mut serial, &mut group))).collect();
-        // The crowds reset rather than made anew (`crowd_restart`); the
-        // 3D crowds and the multi-particles are freed (`crowd3d_clear`,
-        // `multiparticles_clear`) and the scripts' start makes them again.
-        for (l, rt) in &mut self.runtimes {
-            if let Some(o) = old.get(l) {
-                rt.crowds.restart_from(&o.crowds);
-            }
+        // The crowds reset rather than made anew (`crowd_restart`, before
+        // `scripts_start`); the 3D crowds and the multi-particles are
+        // freed (`crowd3d_clear`, `multiparticles_clear`) and the scripts'
+        // start makes them again.
+        self.crowds.reset(&mut show);
+        self.runtimes.clear();
+        for o in self.origins.iter().filter(|o| held.contains(&o.location())) {
+            let mut rt = o.start_with(rand, &mut show, &mut serial, &mut group);
+            hand_crowds(&mut rt, &mut self.crowds);
+            self.runtimes.insert(o.location(), rt);
         }
         self.show = show;
         (self.rand, self.serial, self.group) = (*rand, serial, group);
