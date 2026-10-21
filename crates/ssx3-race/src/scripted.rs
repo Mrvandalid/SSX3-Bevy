@@ -826,7 +826,7 @@ impl Scripts {
         // its entry in the octree following them in group 1's second pass,
         // the objects in their tick's order (the newest serial first,
         // `wrapper_moving_bounds` → `octree_move`).
-        let mut order: Vec<(std::cmp::Reverse<Option<u64>>, (u8, u32))> = posed.iter().map(|id| (std::cmp::Reverse(self.runtimes[&id.0].serial_of(id.1)), *id)).collect();
+        let mut order: Vec<_> = posed.iter().map(|&id| (std::cmp::Reverse(self.runtimes[&id.0].serial_of(id.1)), id)).collect();
         order.sort_unstable();
         for (_, id) in order {
             let rt = &self.runtimes[&id.0];
