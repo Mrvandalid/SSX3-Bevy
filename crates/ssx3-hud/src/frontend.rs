@@ -1046,9 +1046,15 @@ impl Frontend {
     }
 
     /// `ui_engine_draw` (`uistack_draw`, `0x39E730`): the stack's drawn
-    /// states, then the drawn residents.
+    /// states from its first, the newest (`uilist_first` `0x397390` is the
+    /// list's `+0x04`, where `uilist_push_front` `0x397440` puts a pushed
+    /// state), down to the oldest, then the drawn residents. Within a layer
+    /// the renderer draws in that order (its records by state and texture,
+    /// `render_sort_key`), so a state's pieces on the layer of the states
+    /// under it go beneath theirs: the popup's white backdrop (layer 9)
+    /// under the save screens' own background, as PCSX2 shows it.
     pub fn draw(&mut self, ctx: &Ctx, out: &mut ui::Output) {
-        for s in self.stack.iter_mut().rev().chain(&mut self.residents) {
+        for s in self.stack.iter_mut().chain(&mut self.residents) {
             if s.drawn {
                 // The credits' own lines (`0x185FB0`, before
                 // `uistate_draw`).
@@ -5205,6 +5211,58 @@ mod tests {
             run(&mut f, 10, Input::default());
         }
         assert_eq!(f.top(), Some(id::SAVE_LOAD));
+    }
+
+    /// Save Game's busy popup over the profile screen: the stack is drawn
+    /// from its newest state (`uistack_draw`), so the popup's white
+    /// backdrop (layer 9) goes before the profile screen's own background
+    /// on that layer, which covers it; the title's bullet stays on the
+    /// background (PCSX2, 2026-10-21).
+    #[test]
+    fn retail_popup_backdrop_under_the_screen_beneath() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let mut f = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        f.set_slot_names(["MARCUS".into(), "PLAYER 2".into()]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 320, Input::default());
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 120, Input { option: true, ..Input::default() });
+        for _ in 0..4 {
+            run(&mut f, 20, press(false, Some(1)));
+        }
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 120, press(true, None));
+        run(&mut f, 60, press(true, None));
+        run(&mut f, 30, press(true, None));
+        run(&mut f, 60, Input::default());
+        assert_eq!(f.top(), Some(id::POPUP));
+        let mut out = ui::Output::default();
+        f.draw(&ctx, &mut out);
+        // The full-screen grids on layer 9 (25 points, 96 indices): the
+        // popup's all white, the profile screen's blue at the top.
+        let grids: Vec<(usize, bool)> = out
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(k, it)| match it {
+                ui::Item::Prim(p) if p.layer == 9 && p.verts.len() == 96 => Some((k, p.verts.iter().all(|v| v.rgba[..3] == [1.0; 3]))),
+                _ => None,
+            })
+            .collect();
+        let white = grids.iter().find(|g| g.1).expect("the popup's backdrop").0;
+        let blue = grids.iter().find(|g| !g.1).expect("the screen's background").0;
+        assert!(white < blue, "{grids:?}");
     }
 
     /// The credits: their strings in the scroll, drawn as it moves.
