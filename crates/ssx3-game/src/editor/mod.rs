@@ -11,16 +11,24 @@
 //! While open the drawn instances follow the edits at once; the collision,
 //! the draw test's boxes and the copies' meshes follow when the race is
 //! loaded again (Save & ride), since they are built from the edited world.
+//! The paths tool ([`paths`]) edits the race line, the AI lines, the start
+//! slots and the checkpoints; the course check ([`check`]) rides the edited
+//! course with the autopilot on a thread.
+
+mod check;
+mod paths;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui};
 use bevy_egui::input::EguiWantsInput;
 use ssx3_formats::world::model::{Instance, ObjectId};
-use ssx3_mods::map_edit::{Edit, Edits, Place, place_instance};
+use ssx3_formats::world::aip;
+use ssx3_mods::map_edit::{Edit, Edits, MarkerEdit, Place, PathEdit, place_instance};
 
 use crate::Args;
 use crate::world::ScriptInstance;
@@ -35,8 +43,9 @@ impl Plugin for EditorPlugin {
         app.add_plugins(EguiPlugin::default())
             .insert_resource(EguiGlobalSettings { auto_create_primary_context: false, enable_absorb_bevy_input_system: true, ..default() })
             .insert_resource(Editor { file, saved: state.clone(), state, step: 0.5, turn: 15.0, ..default() })
-            .add_systems(Startup, spawn_camera)
-            .add_systems(Update, (entered, toggle, keys, pick, focus, show).chain().after(crate::ui::inspect::InspectCamSet).in_set(crate::mode::RaceSystems))
+            .init_gizmo_group::<EditorGizmos>()
+            .add_systems(Startup, (spawn_camera, gizmo_config))
+            .add_systems(Update, (entered, toggle, keys, pick, paths::pick, focus, show, poll_check).chain().after(crate::ui::inspect::InspectCamSet).in_set(crate::mode::RaceSystems))
             .add_systems(EguiPrimaryContextPass, (fonts, panel.run_if(in_state(crate::mode::AppState::Race))).chain());
     }
 }
@@ -51,6 +60,8 @@ pub struct Loaded {
     /// The instances' and models' names (`bam.psm`), where known.
     pub names: HashMap<ObjectId, String>,
     pub model_names: HashMap<ObjectId, String>,
+    /// The paths' blocks on the disc, before the edits.
+    pub paths: Vec<(u8, u32, aip::Paths)>,
 }
 
 /// The edits as the editor holds them: each disc instance's place (moves),
@@ -61,6 +72,10 @@ struct State {
     moves: BTreeMap<ObjectId, Place>,
     copies: Vec<CopyItem>,
     removed: BTreeSet<ObjectId>,
+    /// Each edited path's points, all of them.
+    paths: BTreeMap<paths::PathKey, Vec<Vec3>>,
+    /// Each edited marker's place, and its direction when turned.
+    markers: BTreeMap<paths::MarkerKey, (Vec3, Option<Vec3>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +115,12 @@ impl State {
                 Edit::Remove(id) => {
                     s.removed.insert(id);
                 }
+                Edit::Path(ref p) => {
+                    s.paths.insert((p.block, p.line, p.index), p.points.clone());
+                }
+                Edit::Marker(ref m) => {
+                    s.markers.insert((m.block, m.kind, m.index), (m.position, m.direction));
+                }
             }
         }
         s
@@ -109,12 +130,14 @@ impl State {
         let mut edits: Vec<Edit> = self.copies.iter().map(|c| Edit::Copy(c.source, c.place)).collect();
         edits.extend(self.moves.iter().filter(|(_, p)| **p != Place::default()).map(|(id, p)| Edit::Move(*id, *p)));
         edits.extend(self.removed.iter().map(|id| Edit::Remove(*id)));
+        edits.extend(self.paths.iter().map(|(&(block, line, index), points)| Edit::Path(PathEdit { block, line, index, points: points.clone() })));
+        edits.extend(self.markers.iter().map(|(&(block, kind, index), &(position, direction))| Edit::Marker(MarkerEdit { block, kind, index, position, direction })));
         Edits { edits }
     }
 
     /// The same edits, the copies' drawn ids aside.
     fn same(&self, other: &State) -> bool {
-        self.moves == other.moves && self.removed == other.removed && self.copies.len() == other.copies.len() && self.copies.iter().zip(&other.copies).all(|(a, b)| a.source == b.source && a.place == b.place)
+        self.moves == other.moves && self.removed == other.removed && self.paths == other.paths && self.markers == other.markers && self.copies.len() == other.copies.len() && self.copies.iter().zip(&other.copies).all(|(a, b)| a.source == b.source && a.place == b.place)
     }
 }
 
@@ -131,9 +154,27 @@ enum Sel {
     Copy(usize),
 }
 
+/// What a click picks and the panel edits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Tool {
+    /// The instances.
+    #[default]
+    Objects,
+    /// The race line, the AI lines, the start slots and checkpoints.
+    Paths,
+}
+
 #[derive(Resource, Default)]
 pub struct Editor {
     pub open: bool,
+    tool: Tool,
+    path_sel: Option<paths::PathSel>,
+    show_ai: bool,
+    /// A drag going on: its changes join the undo step its start made.
+    undo_hold: bool,
+    /// The course check running, and what the last one said.
+    check: Option<Task<String>>,
+    checked: String,
     file: PathBuf,
     state: State,
     saved: State,
@@ -160,6 +201,9 @@ pub struct Editor {
 impl Editor {
     /// Keeps the state for undo before a change.
     fn push(&mut self) {
+        if self.undo_hold {
+            return;
+        }
         self.undo.push(self.state.clone());
         self.redo.clear();
         if self.undo.len() > 200 {
@@ -171,6 +215,7 @@ impl Editor {
         if let Some(s) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.state, s));
             self.selected = self.selected.filter(|s| self.valid(*s));
+            self.path_sel = None;
         }
     }
 
@@ -178,6 +223,7 @@ impl Editor {
         if let Some(s) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.state, s));
             self.selected = self.selected.filter(|s| self.valid(*s));
+            self.path_sel = None;
         }
     }
 
@@ -263,6 +309,17 @@ impl Editor {
     }
 }
 
+/// The editor's drawings (boxes, paths, markers), over the world: what
+/// they mark is often behind something.
+#[derive(Default, Reflect, bevy::gizmos::config::GizmoConfigGroup)]
+pub struct EditorGizmos;
+
+fn gizmo_config(mut store: ResMut<bevy::gizmos::config::GizmoConfigStore>) {
+    let (config, _) = store.config_mut::<EditorGizmos>();
+    config.depth_bias = -1.0;
+    config.line.width = 2.0;
+}
+
 /// A render layer nothing else draws on: the editor's camera draws only
 /// egui, none of the game's 2D (on layer 0).
 const LAYER: usize = 27;
@@ -286,7 +343,7 @@ fn entered(mut ed: ResMut<Editor>, loaded: Option<Res<Loaded>>) {
     ed.shown = state.clone();
     ed.saved = state.clone();
     ed.state = state;
-    (ed.undo, ed.redo, ed.selected, ed.under) = (Vec::new(), Vec::new(), None, Vec::new());
+    (ed.undo, ed.redo, ed.selected, ed.under, ed.path_sel) = (Vec::new(), Vec::new(), None, Vec::new(), None);
 }
 
 fn ctrl(keys: &ButtonInput<KeyCode>) -> bool {
@@ -305,6 +362,7 @@ fn toggle(
     far: Res<crate::ui::flycam::ViewerFar>,
     cams: Query<(Entity, &GlobalTransform, Has<crate::ui::flycam::FlyCam>), crate::views::MainView>,
     loaded: Option<Res<Loaded>>,
+    ride: Option<Res<crate::ride::Ride>>,
     mut hook: Local<(bool, u32)>,
 ) {
     // `SSX3_EDITOR_OPEN=<location>:<index>`: an agent's run opens the
@@ -322,6 +380,24 @@ fn toggle(
         });
         ed.selected = id.filter(|id| ed.index.contains_key(id)).map(Sel::Disc);
         ed.focus = ed.selected.is_some();
+        // `SSX3_EDITOR_TOOL=paths`: the paths tool, the AI lines shown.
+        if std::env::var("SSX3_EDITOR_TOOL").is_ok_and(|t| t == "paths") {
+            (ed.tool, ed.show_ai) = (Tool::Paths, true);
+        }
+        // `SSX3_EDITOR_PATH=<race|ai>:<index>:<point>`: that point of the
+        // race location's block selected and looked at, in the paths tool.
+        let point = std::env::var("SSX3_EDITOR_PATH").ok().and_then(|v| {
+            let mut it = v.split(':');
+            let line = match it.next()? {
+                "race" => ssx3_mods::map_edit::Line::Race,
+                "ai" => ssx3_mods::map_edit::Line::Ai,
+                _ => return None,
+            };
+            Some((line, it.next()?.parse::<u32>().ok()?, it.next()?.parse::<usize>().ok()?))
+        });
+        if let (Some((line, index, k)), Some(b)) = (point, loaded.as_deref().and_then(|l| paths::block(l, ride.as_deref()))) {
+            (ed.tool, ed.path_sel, ed.focus) = (Tool::Paths, Some(paths::PathSel::Point((b, line, index), k)), true);
+        }
     } else if !(ctrl(&keys) && keys.just_pressed(KeyCode::KeyE)) {
         return;
     }
@@ -349,14 +425,34 @@ fn focus(mut ed: ResMut<Editor>, loaded: Option<Res<Loaded>>, mut cams: Query<(&
     if !std::mem::take(&mut ed.focus) {
         return;
     }
-    let (Some(loaded), Some(s)) = (loaded, ed.selected) else { return };
-    let Some(i) = ed.placed(&loaded, s) else { return };
+    let Some(loaded) = loaded else { return };
     let axes = crate::world::axes();
-    let (a, b) = (axes.transform_point3(Vec3::from(i.bounds.0)), axes.transform_point3(Vec3::from(i.bounds.1)));
-    let centre = (a + b) * 0.5;
-    let back = (a - b).length().max(2.0) * 1.2 + 2.0;
+    // A path's point or marker from 25 m back and above, looking down at
+    // 35°; an object from where the camera looks, far enough back for all
+    // of it.
+    let (centre, back, down) = match (ed.tool, ed.path_sel, ed.selected) {
+        (Tool::Paths, Some(sel), _) => {
+            let at = match sel {
+                paths::PathSel::Point(key, k) => ed.points(&loaded, key).and_then(|p| p.get(k).copied()),
+                paths::PathSel::Marker(key) => ed.marker(&loaded, key).map(|m| m.0),
+            };
+            let Some(at) = at else { return };
+            (axes.transform_point3(at), 25.0, true)
+        }
+        (Tool::Objects, _, Some(s)) => {
+            let Some(i) = ed.placed(&loaded, s) else { return };
+            let (a, b) = (axes.transform_point3(Vec3::from(i.bounds.0)), axes.transform_point3(Vec3::from(i.bounds.1)));
+            ((a + b) * 0.5, (a - b).length().max(2.0) * 1.2 + 2.0, false)
+        }
+        _ => return,
+    };
     for (mut cam, mut t) in &mut cams {
-        let dir = t.forward().as_vec3();
+        let mut dir = t.forward().as_vec3();
+        if down {
+            let flat = Vec3::new(dir.x, 0.0, dir.z).normalize_or(Vec3::NEG_Z);
+            let (sin, cos) = 35f32.to_radians().sin_cos();
+            dir = flat * cos - Vec3::Y * sin;
+        }
         let (c, nt) = crate::ui::flycam::FlyCam::looking_at(centre - dir * back, centre);
         (cam.yaw, cam.pitch) = (c.yaw, c.pitch);
         *t = nt;
@@ -367,10 +463,11 @@ fn focus(mut ed: ResMut<Editor>, loaded: Option<Res<Loaded>>, mut cams: Query<(&
 /// Ctrl+S; with a selection the arrows move it across the view's ground
 /// plane, Page Up/Down up and down (Shift ×10), `[` and `]` turn it,
 /// Delete takes it out, Ctrl+D copies it. (A click on nothing lets it go.)
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut ed: ResMut<Editor>, wants: Res<EguiWantsInput>, cams: Query<&GlobalTransform, (crate::views::MainView, With<crate::ui::flycam::FlyCam>)>) {
+fn keys(keys: Res<ButtonInput<KeyCode>>, mut ed: ResMut<Editor>, wants: Res<EguiWantsInput>, loaded: Option<Res<Loaded>>, cams: Query<&GlobalTransform, (crate::views::MainView, With<crate::ui::flycam::FlyCam>)>) {
     if !ed.open || wants.wants_any_keyboard_input() {
         return;
     }
+    let path_sel = ed.path_sel.filter(|_| ed.tool == Tool::Paths);
     if ctrl(&keys) {
         if keys.just_pressed(KeyCode::KeyZ) {
             ed.undo();
@@ -378,16 +475,24 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut ed: ResMut<Editor>, wants: Res<Egui
             ed.redo();
         } else if keys.just_pressed(KeyCode::KeyS) {
             ed.save();
-        } else if keys.just_pressed(KeyCode::KeyD)
-            && let Some(s) = ed.selected
-        {
-            ed.copy(s);
+        } else if keys.just_pressed(KeyCode::KeyD) {
+            match (ed.tool, ed.selected, path_sel, loaded.as_deref()) {
+                (Tool::Objects, Some(s), _, _) => ed.copy(s),
+                (Tool::Paths, _, Some(paths::PathSel::Point(key, k)), Some(l)) => ed.insert_point(l, key, k),
+                _ => {}
+            }
         }
         return;
     }
-    let Some(s) = ed.selected else { return };
+    if ed.tool == Tool::Paths && path_sel.is_none() || ed.tool == Tool::Objects && ed.selected.is_none() {
+        return;
+    }
     if keys.just_pressed(KeyCode::Delete) {
-        ed.remove(s);
+        match (path_sel, ed.selected, loaded.as_deref()) {
+            (Some(paths::PathSel::Point(key, k)), _, Some(l)) => ed.delete_point(l, key, k),
+            (None, Some(s), _) if ed.tool == Tool::Objects => ed.remove(s),
+            _ => {}
+        }
         return;
     }
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -410,10 +515,17 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut ed: ResMut<Editor>, wants: Res<Egui
     if keys.just_pressed(KeyCode::BracketRight) {
         d.yaw -= ed.turn;
     }
-    if d != Place::default() {
-        ed.push();
-        let p = ed.place_mut(s);
-        *p = compose(*p, d);
+    if d == Place::default() {
+        return;
+    }
+    match (path_sel, ed.selected, loaded.as_deref()) {
+        (Some(sel), _, Some(l)) => ed.nudge_path(l, sel, d.offset, d.yaw),
+        (None, Some(s), _) if ed.tool == Tool::Objects => {
+            ed.push();
+            let p = ed.place_mut(s);
+            *p = compose(*p, d);
+        }
+        _ => {}
     }
 }
 
@@ -469,7 +581,7 @@ fn pick(
     *hook |= ed.open;
     let at = match hooked {
         Some(at) => at,
-        None if !ed.open || wants.wants_any_pointer_input() || !buttons.just_pressed(MouseButton::Left) => return,
+        None if !ed.open || ed.tool != Tool::Objects || wants.wants_any_pointer_input() || !buttons.just_pressed(MouseButton::Left) => return,
         None => match window.physical_cursor_position() {
             Some(at) => at,
             None => return,
@@ -515,10 +627,13 @@ fn pick(
 /// The drawn instances moved to the edits as they change: each root's
 /// transform from its disc instance as placed, a removed one's scaled to
 /// nothing.
-fn show(mut ed: ResMut<Editor>, loaded: Option<Res<Loaded>>, mut roots: Query<(&ScriptInstance, &mut Transform)>, mut gizmos: Gizmos) {
+fn show(mut ed: ResMut<Editor>, loaded: Option<Res<Loaded>>, ride: Option<Res<crate::ride::Ride>>, mut roots: Query<(&ScriptInstance, &mut Transform)>, mut gizmos: Gizmos<EditorGizmos>) {
     let Some(loaded) = loaded else { return };
     if ed.open {
-        draw_boxes(&ed, &loaded, &mut gizmos);
+        match (ed.tool, paths::block(&loaded, ride.as_deref())) {
+            (Tool::Paths, Some(b)) => paths::draw(&ed, &loaded, b, &mut gizmos),
+            _ => draw_boxes(&ed, &loaded, &mut gizmos),
+        }
     }
     if ed.shown == ed.state {
         return;
@@ -553,7 +668,7 @@ fn show(mut ed: ResMut<Editor>, loaded: Option<Res<Loaded>>, mut roots: Query<(&
 
 /// The selection's box, and the copies not drawn yet (made since the race
 /// loaded) as boxes.
-fn draw_boxes(ed: &Editor, loaded: &Loaded, gizmos: &mut Gizmos) {
+fn draw_boxes(ed: &Editor, loaded: &Loaded, gizmos: &mut Gizmos<EditorGizmos>) {
     let axes = crate::world::axes();
     let mut draw = |i: &Instance, colour: Color| {
         let (lo, hi) = (Vec3::from(i.bounds.0), Vec3::from(i.bounds.1));
@@ -602,12 +717,12 @@ fn fonts(mut contexts: EguiContexts, mut done: Local<bool>) -> Result {
 }
 
 /// The editor's window.
-fn panel(mut contexts: EguiContexts, mut ed: ResMut<Editor>, loaded: Option<Res<Loaded>>, mut commands: Commands) -> Result {
+fn panel(mut contexts: EguiContexts, mut ed: ResMut<Editor>, loaded: Option<Res<Loaded>>, mut commands: Commands, ride: Option<Res<crate::ride::Ride>>, args: Res<Args>) -> Result {
     if !ed.open {
         return Ok(());
     }
     let ctx = contexts.ctx_mut()?;
-    let mut ride = false;
+    let mut reload = false;
     egui::Window::new("Map editor").default_pos([12.0, 12.0]).default_width(320.0).show(ctx, |ui| {
         ui.label(format!("{}{}", ed.file.display(), if ed.dirty() { " (unsaved)" } else { "" }));
         ui.horizontal(|ui| {
@@ -615,7 +730,7 @@ fn panel(mut contexts: EguiContexts, mut ed: ResMut<Editor>, loaded: Option<Res<
                 ed.save();
             }
             if ui.button("Save & ride").on_hover_text("Save, then load the race again with the edits: the collision and the copies built from them").clicked() {
-                ride = ed.save();
+                reload = ed.save();
             }
             ui.add_enabled_ui(!ed.undo.is_empty(), |ui| {
                 if ui.button("Undo").clicked() {
@@ -628,11 +743,30 @@ fn panel(mut contexts: EguiContexts, mut ed: ResMut<Editor>, loaded: Option<Res<
                 }
             });
         });
-        ui.label(format!("{} moved, {} copies, {} removed", ed.state.moves.values().filter(|p| **p != Place::default()).count(), ed.state.copies.len(), ed.state.removed.len()));
+        ui.label(format!("{} moved, {} copies, {} removed, {} paths, {} markers", ed.state.moves.values().filter(|p| **p != Place::default()).count(), ed.state.copies.len(), ed.state.removed.len(), ed.state.paths.len(), ed.state.markers.len()));
         if !ed.message.is_empty() {
             ui.weak(ed.message.clone());
         }
+        ui.horizontal(|ui| {
+            let running = ed.check.is_some();
+            ui.add_enabled_ui(!running && ride.is_some(), |ui| {
+                if ui.button(if running { "Checking…" } else { "Check course" }).on_hover_text("Ride the edited course with the autopilot on a thread (as ride-sim)").clicked()
+                    && let Some(r) = ride.as_deref()
+                {
+                    let (world, edits, location) = (args.world.clone(), ed.state.edits(), r.location);
+                    ed.check = Some(AsyncComputeTaskPool::get().spawn(async move { check::run(&world, &edits, location) }));
+                    ed.checked.clear();
+                }
+            });
+        });
+        if !ed.checked.is_empty() {
+            ui.monospace(ed.checked.clone());
+        }
         ui.separator();
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut ed.tool, Tool::Objects, "Objects");
+            ui.selectable_value(&mut ed.tool, Tool::Paths, "Paths");
+        });
         ui.horizontal(|ui| {
             ui.label("Step");
             ui.add(egui::DragValue::new(&mut ed.step).speed(0.05).range(0.01..=100.0).suffix(" m"));
@@ -643,6 +777,11 @@ fn panel(mut contexts: EguiContexts, mut ed: ResMut<Editor>, loaded: Option<Res<
             ui.label("No world loaded.");
             return;
         };
+        if ed.tool == Tool::Paths {
+            let ground = |p: Vec3| ride.as_deref().and_then(|r| r.world.raycast(p + Vec3::Z * 1000.0, -Vec3::Z, 100_000.0)).map(|h| h.point.z);
+            paths::panel(ui, &mut ed, loaded, paths::block(loaded, ride.as_deref()), &ground);
+            return;
+        }
         let Some(s) = ed.selected else {
             ui.label("Click an object to select it.");
             removed_list(ui, &mut ed, loaded);
@@ -707,11 +846,22 @@ fn panel(mut contexts: EguiContexts, mut ed: ResMut<Editor>, loaded: Option<Res<
         }
         removed_list(ui, &mut ed, loaded);
     });
-    if ride {
+    if reload {
         (ed.open, ed.took_camera) = (false, false);
         crate::mode::RaceLeave::ask(&mut commands, crate::ui::loadscreen::Loading::to_race);
     }
     Ok(())
+}
+
+/// The course check's report, once it is in.
+fn poll_check(mut ed: ResMut<Editor>) {
+    if let Some(task) = ed.check.as_mut()
+        && let Some(report) = check_ready(task)
+    {
+        info!("editor: course check:\n{report}");
+        ed.checked = report;
+        ed.check = None;
+    }
 }
 
 /// The removed instances, each to put back.

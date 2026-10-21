@@ -32,10 +32,34 @@
 //! [[copy]]
 //! instance = [8, 716]
 //! offset = [1000, 0, 0]
+//!
+//! [[path]]               # a race-line piece's or an AI line's points, all of them
+//! block = [8, 0]         # the paths' block: location, resource id
+//! line = "race"          # or "ai"
+//! index = 3
+//! points = [[-131878.5, 13856.2, -228770.8], [-131000.0, 13900.0, -229200.0]]
+//!
+//! [[marker]]             # a start slot or a checkpoint
+//! block = [8, 0]
+//! kind = "start"         # or "checkpoint"
+//! index = 0              # its place in the block's list
+//! position = [-131878.5, 13856.2, -228770.8]
+//! direction = [-0.986, -0.165, 0.0]   # optional
 //! ```
+//!
+//! A path's new points make its steps again (each a direction, unit across
+//! the ground with the rise per unit run, and the run's length, as the file
+//! holds them), its box (the disc's margin round the points kept) and its
+//! events' distances along it (each kept at its place on the segment it
+//! was on, or at its share of the length when the points' count changed).
+//! A race-line piece's distance to the finish changes by its change of
+//! length, and so does each piece before it: a piece ending within 10 m of
+//! its start whose distance is its own length plus the piece's (the file's
+//! rule, `docs/formats/world.md` §7), and so on back to the first.
 
 use glam::{Mat3, Vec3};
 use ssx3_formats::world::World;
+use ssx3_formats::world::aip;
 use ssx3_formats::world::model::{Instance, ObjectId};
 
 use crate::{ModOption, OptionKind};
@@ -74,6 +98,44 @@ pub enum Edit {
     Remove(ObjectId),
     Move(ObjectId, Place),
     Copy(ObjectId, Place),
+    Path(PathEdit),
+    Marker(MarkerEdit),
+}
+
+/// Which of a block's lists a path is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Line {
+    /// The race line's pieces ([`aip::Paths::track`]).
+    Race,
+    /// The AI lines ([`aip::Paths::ai`]).
+    Ai,
+}
+
+/// A path's points, all of them (cm, game space).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathEdit {
+    /// The paths' block: location, resource id.
+    pub block: (u8, u32),
+    pub line: Line,
+    pub index: u32,
+    pub points: Vec<Vec3>,
+}
+
+/// Which of a block's marker lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MarkerKind {
+    Start,
+    Checkpoint,
+}
+
+/// A start slot or checkpoint moved, and turned when `direction` is given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkerEdit {
+    pub block: (u8, u32),
+    pub kind: MarkerKind,
+    pub index: u32,
+    pub position: Vec3,
+    pub direction: Option<Vec3>,
 }
 
 /// A file's edits, in its order within each kind: the copies (each of the
@@ -93,6 +155,10 @@ pub struct Report {
     pub missing: Vec<ObjectId>,
     /// Each copy's id, in the file's order (`None`: its original missing).
     pub copies: Vec<Option<ObjectId>>,
+    pub paths: usize,
+    pub markers: usize,
+    /// The path and marker edits that couldn't be made, and why.
+    pub refused: Vec<String>,
 }
 
 impl Edits {
@@ -104,19 +170,22 @@ impl Edits {
             let list = value.as_array().ok_or_else(|| format!("{key}: expected [[{key}]] tables"))?;
             for (n, item) in list.iter().enumerate() {
                 let t = item.as_table().ok_or_else(|| format!("{key} {n}: expected a table"))?;
-                let id = instance_id(t).map_err(|e| format!("{key} {n}: {e}"))?;
-                edits.push(match key.as_str() {
-                    "remove" => Edit::Remove(id),
-                    "move" => Edit::Move(id, place(t).map_err(|e| format!("{key} {n}: {e}"))?),
-                    "copy" => Edit::Copy(id, place(t).map_err(|e| format!("{key} {n}: {e}"))?),
-                    _ => return Err(format!("unknown edit [[{key}]] (move, copy, remove)")),
-                });
+                let edit = match key.as_str() {
+                    "remove" => instance_id(t).map(Edit::Remove),
+                    "move" => instance_id(t).and_then(|id| Ok(Edit::Move(id, place(t)?))),
+                    "copy" => instance_id(t).and_then(|id| Ok(Edit::Copy(id, place(t)?))),
+                    "path" => path_edit(t).map(Edit::Path),
+                    "marker" => marker_edit(t).map(Edit::Marker),
+                    _ => return Err(format!("unknown edit [[{key}]] (move, copy, remove, path, marker)")),
+                };
+                edits.push(edit.map_err(|e| format!("{key} {n}: {e}"))?);
             }
         }
         Ok(Edits { edits })
     }
 
-    /// Applies the edits to `w`: the copies, the moves, then the removals.
+    /// Applies the edits to `w`: the copies, the moves, the removals, then
+    /// the paths and the markers.
     pub fn apply(&self, w: &mut World) -> Report {
         let mut report = Report::default();
         let find = |w: &World, id: ObjectId| w.instances.iter().position(|(_, i)| i.id == id);
@@ -172,19 +241,165 @@ impl Edits {
                 }
             }
         }
+        for e in &self.edits {
+            let done = match e {
+                Edit::Path(p) => paths_of(w, p.block).ok_or("no such block").and_then(|paths| set_points(paths, p.line, p.index, &p.points)).map(|()| report.paths += 1),
+                Edit::Marker(m) => paths_of(w, m.block).ok_or("no such block").and_then(|paths| set_marker(paths, m)).map(|()| report.markers += 1),
+                _ => Ok(()),
+            };
+            if let Err(why) = done {
+                report.refused.push(format!("{e:?}: {why}"));
+            }
+        }
         report
     }
+}
+
+/// The paths' block `(location, resource id)`.
+pub fn paths_of(w: &mut World, (location, id): (u8, u32)) -> Option<&mut aip::Paths> {
+    w.paths.iter_mut().find(|(l, r, _)| *l == location && *r == id).map(|(_, _, p)| p)
+}
+
+/// A path's length along the ground: its steps' lengths.
+fn ground_length(points: &[Vec3]) -> Vec<f32> {
+    let mut along = vec![0.0];
+    for w in points.windows(2) {
+        along.push(along.last().unwrap() + (w[1] - w[0]).truncate().length());
+    }
+    along
+}
+
+/// Where `d` along the old path lies on the new one: on the same segment
+/// at the same share of it, or (the count changed) at the same share of
+/// the whole.
+fn remap(d: f32, old: &[f32], new: &[f32]) -> f32 {
+    let (old_len, new_len) = (*old.last().unwrap(), *new.last().unwrap());
+    if old.len() != new.len() || old_len <= 0.0 {
+        return if old_len > 0.0 { d / old_len * new_len } else { 0.0 };
+    }
+    let k = old.partition_point(|&a| a <= d).clamp(1, old.len() - 1);
+    let (a, b) = (old[k - 1], old[k]);
+    let share = if b > a { ((d - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
+    new[k - 1] + share * (new[k] - new[k - 1])
+}
+
+/// Path `index` of `line` given new points (at least two, no two within
+/// 1 cm across the ground): its steps, box and events made again, and the
+/// race pieces' distances to the finish as the module's docs say.
+pub fn set_points(paths: &mut aip::Paths, line: Line, index: u32, points: &[Vec3]) -> Result<(), &'static str> {
+    if points.len() < 2 {
+        return Err("a path needs two points");
+    }
+    if points.windows(2).any(|w| (w[1] - w[0]).truncate().length() < 1.0) {
+        return Err("two points of the path are within 1 cm across the ground");
+    }
+    let list = match line {
+        Line::Race => &paths.track,
+        Line::Ai => &paths.ai,
+    };
+    let old = list.get(index as usize).ok_or("no such path")?.clone();
+    if old.points.len() < 2 {
+        return Err("the path had no line");
+    }
+    let old_points: Vec<Vec3> = old.points.iter().map(|&p| Vec3::from(p)).collect();
+    let (old_along, new_along) = (ground_length(&old_points), ground_length(points));
+    // The disc's margin round its points, kept round the new ones.
+    let extent = |ps: &[Vec3]| ps.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+    let (lo, hi) = extent(&old_points);
+    let (margin_lo, margin_hi) = ((lo - Vec3::from(old.bounds[0])).max(Vec3::ZERO), (Vec3::from(old.bounds[1]) - hi).max(Vec3::ZERO));
+    let (lo, hi) = extent(points);
+    let mut p = old.clone();
+    p.points = points.iter().map(|q| q.to_array()).collect();
+    p.steps = points
+        .windows(2)
+        .map(|w| {
+            let d = w[1] - w[0];
+            let run = d.truncate().length();
+            [d.x / run, d.y / run, d.z / run, run]
+        })
+        .collect();
+    p.bounds = [(lo - margin_lo).to_array(), (hi + margin_hi).to_array()];
+    for e in &mut p.events {
+        (e.2, e.3) = (remap(e.2, &old_along, &new_along), remap(e.3, &old_along, &new_along));
+    }
+    match line {
+        Line::Ai => paths.ai[index as usize] = p,
+        Line::Race => {
+            let change = new_along.last().unwrap() - old_along.last().unwrap();
+            p.to_finish += change;
+            let before: Vec<(Vec3, Vec3, f32, f32)> = paths
+                .track
+                .iter()
+                .map(|q| {
+                    let first = q.points.first().map_or(Vec3::ZERO, |&a| Vec3::from(a));
+                    let last = q.points.last().map_or(Vec3::ZERO, |&a| Vec3::from(a));
+                    (first, last, q.to_finish, q.steps.iter().map(|s| s[3]).sum())
+                })
+                .collect();
+            paths.track[index as usize] = p;
+            // Back along the pieces before it, each moved by the change.
+            let mut moved = vec![false; before.len()];
+            moved[index as usize] = true;
+            let mut queue = vec![index as usize];
+            while let Some(t) = queue.pop() {
+                let (start, _, to_finish, _) = before[t];
+                for (j, &(_, end, f, len)) in before.iter().enumerate() {
+                    if !moved[j] && end.truncate().distance(start.truncate()) < 1000.0 && (f - (len + to_finish)).abs() <= (0.005 * f.abs()).max(100.0) {
+                        moved[j] = true;
+                        paths.track[j].to_finish += change;
+                        queue.push(j);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A start slot or checkpoint moved (and turned).
+pub fn set_marker(paths: &mut aip::Paths, m: &MarkerEdit) -> Result<(), &'static str> {
+    let list = match m.kind {
+        MarkerKind::Start => &mut paths.starts,
+        MarkerKind::Checkpoint => &mut paths.checkpoints,
+    };
+    let marker = list.get_mut(m.index as usize).ok_or("no such marker")?;
+    marker.position = m.position.to_array();
+    if let Some(d) = m.direction {
+        marker.direction = d.normalize_or(Vec3::from(marker.direction)).to_array();
+    }
+    Ok(())
 }
 
 impl Edits {
     /// The file's text for these edits ([`Edits::parse`] reads it back).
     pub fn to_toml(&self) -> String {
         let mut out = String::from("# map-edit's file (docs/mods.md, map-edit): ids [location, index], offsets in cm on the game's axes (Z up), yaw in degrees.\n");
+        let v = |p: Vec3| format!("[{:?}, {:?}, {:?}]", p.x, p.y, p.z);
         for e in &self.edits {
             let (kind, (l, n), p) = match e {
                 Edit::Copy(id, p) => ("copy", *id, Some(p)),
                 Edit::Move(id, p) => ("move", *id, Some(p)),
                 Edit::Remove(id) => ("remove", *id, None),
+                Edit::Path(p) => {
+                    let line = match p.line {
+                        Line::Race => "race",
+                        Line::Ai => "ai",
+                    };
+                    let points: Vec<String> = p.points.iter().map(|&q| v(q)).collect();
+                    out += &format!("\n[[path]]\nblock = [{}, {}]\nline = \"{line}\"\nindex = {}\npoints = [{}]\n", p.block.0, p.block.1, p.index, points.join(", "));
+                    continue;
+                }
+                Edit::Marker(m) => {
+                    let kind = match m.kind {
+                        MarkerKind::Start => "start",
+                        MarkerKind::Checkpoint => "checkpoint",
+                    };
+                    out += &format!("\n[[marker]]\nblock = [{}, {}]\nkind = \"{kind}\"\nindex = {}\nposition = {}\n", m.block.0, m.block.1, m.index, v(m.position));
+                    if let Some(d) = m.direction {
+                        out += &format!("direction = {}\n", v(d));
+                    }
+                    continue;
+                }
             };
             out += &format!("\n[[{kind}]]\ninstance = [{l}, {n}]\n");
             if let Some(p) = p {
@@ -255,6 +470,51 @@ fn instance_id(t: &toml::Table) -> Result<ObjectId, String> {
         }
         _ => Err("expected instance = [location, index]".into()),
     }
+}
+
+fn block(t: &toml::Table) -> Result<(u8, u32), String> {
+    let a = t.get("block").and_then(|v| v.as_array()).ok_or("expected block = [location, resource id]")?;
+    match a.as_slice() {
+        [l, n] => Ok((
+            l.as_integer().and_then(|l| u8::try_from(l).ok()).ok_or("the location: 0 to 255")?,
+            n.as_integer().and_then(|n| u32::try_from(n).ok()).ok_or("the resource id: a whole number from 0")?,
+        )),
+        _ => Err("expected block = [location, resource id]".into()),
+    }
+}
+
+fn index(t: &toml::Table) -> Result<u32, String> {
+    t.get("index").and_then(|v| v.as_integer()).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| "expected index = a whole number from 0".into())
+}
+
+fn vec3(v: &toml::Value) -> Option<Vec3> {
+    let a: Vec<f32> = v.as_array()?.iter().map(number).collect::<Option<_>>()?;
+    let [x, y, z] = a[..] else { return None };
+    Some(Vec3::new(x, y, z))
+}
+
+fn path_edit(t: &toml::Table) -> Result<PathEdit, String> {
+    let line = match t.get("line").and_then(|v| v.as_str()) {
+        Some("race") => Line::Race,
+        Some("ai") => Line::Ai,
+        _ => return Err("expected line = \"race\" or \"ai\"".into()),
+    };
+    let points: Vec<Vec3> = t.get("points").and_then(|v| v.as_array()).ok_or("expected points = [[x, y, z], ...]")?.iter().map(vec3).collect::<Option<_>>().ok_or("points: each [x, y, z]")?;
+    Ok(PathEdit { block: block(t)?, line, index: index(t)?, points })
+}
+
+fn marker_edit(t: &toml::Table) -> Result<MarkerEdit, String> {
+    let kind = match t.get("kind").and_then(|v| v.as_str()) {
+        Some("start") => MarkerKind::Start,
+        Some("checkpoint") => MarkerKind::Checkpoint,
+        _ => return Err("expected kind = \"start\" or \"checkpoint\"".into()),
+    };
+    let position = t.get("position").and_then(vec3).ok_or("expected position = [x, y, z]")?;
+    let direction = match t.get("direction") {
+        Some(v) => Some(vec3(v).ok_or("direction = [x, y, z]")?),
+        None => None,
+    };
+    Ok(MarkerEdit { block: block(t)?, kind, index: index(t)?, position, direction })
 }
 
 fn number(v: &toml::Value) -> Option<f32> {
@@ -368,6 +628,68 @@ mod tests {
         assert_eq!((s.instance_entry[2], s.instance_flags[2], s.instance_events[2]), (3, 0x20, None));
         // The original untouched.
         assert!(close(w.instances[0].1.rows[3][..3].try_into().unwrap(), [1000.0, 2000.0, 300.0]));
+    }
+
+    fn path(points: &[[f32; 3]], to_finish: f32) -> aip::Path {
+        let ps: Vec<Vec3> = points.iter().map(|&p| Vec3::from(p)).collect();
+        let steps = ps.windows(2).map(|w| {
+            let d = w[1] - w[0];
+            let run = d.truncate().length();
+            [d.x / run, d.y / run, d.z / run, run]
+        });
+        let (lo, hi) = ps.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+        aip::Path { kind: 1, to_finish, words: [0, 0], items: Vec::new(), bounds: [(lo - 50.0).to_array(), (hi + 50.0).to_array()], points: points.to_vec(), steps: steps.collect(), events: vec![(0, 0, 500.0, 1000.0)] }
+    }
+
+    #[test]
+    fn a_race_piece_made_longer_moves_the_pieces_before_it() {
+        // Three pieces in a row, 1000 cm each, and a fourth elsewhere.
+        let mut paths = aip::Paths::default();
+        paths.track.push(path(&[[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]], 3000.0));
+        paths.track.push(path(&[[1000.0, 0.0, 0.0], [2000.0, 0.0, 0.0]], 2000.0));
+        paths.track.push(path(&[[2000.0, 0.0, 0.0], [3000.0, 0.0, 0.0]], 1000.0));
+        paths.track.push(path(&[[0.0, 90000.0, 0.0], [1000.0, 90000.0, 0.0]], 2000.0));
+        // The middle one bent out: 2 × 1000 cm across the ground.
+        set_points(&mut paths, Line::Race, 1, &[Vec3::new(1000.0, 0.0, 0.0), Vec3::new(1000.0, 1000.0, -300.0), Vec3::new(2000.0, 1000.0, -300.0)]).unwrap();
+        let f: Vec<f32> = paths.track.iter().map(|p| p.to_finish).collect();
+        assert_eq!(f, [4000.0, 3000.0, 1000.0, 2000.0]);
+        let p = &paths.track[1];
+        assert_eq!(p.steps, [[0.0, 1.0, -0.3, 1000.0], [1.0, 0.0, 0.0, 1000.0]]);
+        assert_eq!(p.bounds, [[950.0, -50.0, -350.0], [2050.0, 1050.0, 50.0]]);
+        // The event over the first segment's second half, the point count
+        // changed: at its share of the whole.
+        assert_eq!(p.events[0], (0, 0, 1000.0, 2000.0));
+        assert!(set_points(&mut paths, Line::Race, 1, &[Vec3::ZERO]).is_err());
+        assert!(set_points(&mut paths, Line::Ai, 0, &[Vec3::ZERO, Vec3::X * 100.0]).is_err());
+    }
+
+    #[test]
+    fn an_event_keeps_its_place_on_its_segment() {
+        let old = ground_length(&[Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0), Vec3::new(300.0, 0.0, 0.0)]);
+        let new = ground_length(&[Vec3::ZERO, Vec3::new(200.0, 0.0, 0.0), Vec3::new(300.0, 0.0, 0.0)]);
+        assert_eq!((remap(50.0, &old, &new), remap(200.0, &old, &new), remap(300.0, &old, &new)), (100.0, 250.0, 300.0));
+    }
+
+    #[test]
+    fn path_and_marker_edits_read_back_and_apply() {
+        let e = Edits { edits: vec![
+            Edit::Path(PathEdit { block: (8, 0), line: Line::Ai, index: 0, points: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(500.5, 0.0, -20.0)] }),
+            Edit::Marker(MarkerEdit { block: (8, 0), kind: MarkerKind::Start, index: 0, position: Vec3::new(1.0, 2.0, 3.0), direction: Some(Vec3::new(0.0, 2.0, 0.0)) }),
+            Edit::Marker(MarkerEdit { block: (9, 0), kind: MarkerKind::Checkpoint, index: 0, position: Vec3::ZERO, direction: None }),
+        ] };
+        // Read back by kind (the file's tables come by name), each kind in its order.
+        let back = Edits::parse(&e.to_toml()).unwrap();
+        assert_eq!(back.edits, [e.edits[1].clone(), e.edits[2].clone(), e.edits[0].clone()]);
+        let mut w = world();
+        let mut paths = aip::Paths::default();
+        paths.ai.push(path(&[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], 0.0));
+        paths.starts.push(aip::Marker { index: 0, position: [0.0; 3], direction: [1.0, 0.0, 0.0], order: 0, piece: 0 });
+        w.paths.push((8, 0, paths));
+        let r = e.apply(&mut w);
+        assert_eq!((r.paths, r.markers, r.refused.len()), (1, 1, 1));
+        let paths = &w.paths[0].2;
+        assert_eq!(paths.ai[0].steps.len(), 1);
+        assert_eq!((paths.starts[0].position, paths.starts[0].direction), ([1.0, 2.0, 3.0], [0.0, 1.0, 0.0]));
     }
 
     #[test]

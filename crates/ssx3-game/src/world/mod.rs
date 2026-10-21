@@ -108,7 +108,7 @@ fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, play
         let read = |ext: &str| ssx3_formats::data::read(ssb.with_extension(ext)).ok();
         let names = read("psm").zip(read("phm")).and_then(|(psm, phm)| ssx3_formats::world::names::Names::parse(&psm, &phm).ok());
         let list = |k: usize| names.as_ref().map(|n| n.by_id(k).into_iter().map(|(id, s)| (id, s.to_string())).collect()).unwrap_or_default();
-        crate::editor::Loaded { disc: w.instances.clone(), copies: Vec::new(), names: list(ssx3_formats::world::names::list::INSTANCES), model_names: list(ssx3_formats::world::names::list::MODELS) }
+        crate::editor::Loaded { disc: w.instances.clone(), copies: Vec::new(), names: list(ssx3_formats::world::names::list::INSTANCES), model_names: list(ssx3_formats::world::names::list::MODELS), paths: w.paths.clone() }
     });
     // The map-edit mod's seam (`crate::mods::map_edit`): the edits before
     // anything is built from the world.
