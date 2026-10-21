@@ -1165,8 +1165,14 @@ impl Race {
     /// leaves), any other rider where it stands. In the set-up's kinds 1, 5
     /// and 6 an AI rider's choices draw `rand` ([`ai::Brain::random`]);
     /// `rider_restart` sets the paths again at the intro's end. Then
-    /// phase 11's button code ([`ssx3_rider::button_code::step`]).
+    /// phase 11's button code ([`ssx3_rider::button_code::step`]). Before
+    /// them phase 1's `rider_speed_cap` (`rider_tick_begin`, for every
+    /// rider), which a restart keeps: the cap eased at the gate before the
+    /// countdown.
     pub fn held_tick(&mut self, at: &[Option<(Vec3, Vec3)>], tick: i64) {
+        for r in &mut self.racers {
+            r.board.speed_cap_tick(&self.tuning);
+        }
         let mut on_path = paths_now(&self.racers);
         for (k, r) in self.racers.iter_mut().enumerate() {
             let place = at.get(k).copied().flatten().unwrap_or((r.board.pos, r.board.vel));

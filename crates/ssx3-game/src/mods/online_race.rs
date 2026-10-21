@@ -942,7 +942,7 @@ impl OnlineRace {
     /// riders (nothing then to predict wrong), else the keys and pad as
     /// `crate::ride`'s step takes them, or the autopilot's.
     fn pad(&mut self, world: &mut World) -> NetPad {
-        let runs = world.get_resource::<GameHud>().is_some_and(GameHud::race_runs);
+        let runs = world.get_resource::<GameHud>().zip(world.get_resource::<Ride>()).is_some_and(|(h, r)| crate::ride::racers_run(h, r));
         let (pad, tricks) = world.get_resource::<crate::ride::PadInput>().map_or_else(Default::default, |p| (p.0, p.1));
         let me = self.seats.me;
         let Some(mut ride) = world.get_resource_mut::<Ride>() else { return NetPad::default() };

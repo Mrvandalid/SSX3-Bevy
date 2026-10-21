@@ -714,7 +714,8 @@ pub fn actors_tick(
     let mut posed = vec![None; ride.race.racers.len()];
     poses.clear_acted(ride.race.racers.len());
     let tick = ride.race.tick;
-    if hud.as_ref().is_some_and(|h| !h.race_runs()) {
+    let held = hud.as_ref().is_some_and(|h| !crate::ride::racers_run(h, ride));
+    if held {
         ride.race.tick += 1;
     }
     // In a race of the `online` mod the drawn models (each machine's own
@@ -758,14 +759,14 @@ pub fn actors_tick(
     // Phase 8's AI path update, every rider's while the flow holds the
     // racers (`rider_ai_path_update` from `rider_step_touch_and_tick`): an
     // actor at its root and the velocity its step left.
-    if hud.as_ref().is_some_and(|h| !h.race_runs()) {
+    if held {
         let at: Vec<Option<(Vec3, Vec3)>> = ride.cine.acting.iter().map(|a| a.as_ref().and_then(|a| a.interface.as_ref().map(|i| (a.pos, i.velocity)))).collect();
         ride.race.held_tick(&at, tick);
     }
     // Phase 9's view step for your rider (`fx_view_step`), which the race's
     // step makes once it runs: the WorldPainter's location (gp+0x788) from
     // the patch under it, or while the intro plays the event's.
-    if hud.is_some_and(|h| !h.race_runs()) {
+    if held {
         let ground = driven(ride, 0).map_or(ride.race.racers.first().and_then(|r| r.board.ground.patch), |i| i.patch);
         ride.race.painter.step(ride.race.nis_location, ground.map(|(id, _, _)| id as u8));
     }

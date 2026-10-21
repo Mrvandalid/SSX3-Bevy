@@ -70,7 +70,7 @@ fn sync_clips(
     // Frozen (`crate::ui::inspect`), the drawn frame is the tick last run's: the
     // clips as it left them, not run on; likewise while the race's flow
     // holds the riders (no step runs, so none is between two).
-    let held = hud.as_ref().is_some_and(|h| !h.race_runs() || h.riders_held());
+    let held = hud.as_ref().is_some_and(|h| !racers_run(h, &ride) || h.riders_held());
     let extra = if inspect.is_some_and(|i| i.frozen) || held { 0.0 } else { blend.since_tick() };
     for (index, mut c, lean, flap) in &mut riders {
         let Some(r) = ride.race.racers.get(index.0) else { continue };
@@ -655,6 +655,16 @@ impl Plugin for RidePlugin {
 /// kind 0 and they run, though the race's flow holds the racers' own step.
 pub(crate) fn riders_tick(hud: Option<Res<crate::ui::hud::GameHud>>) -> bool {
     !hud.is_some_and(|h| h.riders_held())
+}
+
+/// The racers' own step runs: from the countdown on ([`GameHud::race_runs`]),
+/// and in free ride (kind 4, which restarts no rider before it rides) in the
+/// start and the set-up (states 10 and 1) while the game-state word lets
+/// the riders tick and no cinematic drives a racer: `gamemodule_tick` step
+/// 5 runs `riders_tick` there under kind 0, and the rider placed riding off
+/// its start rides on (`docs/code/gameflow.md`, state 1).
+pub(crate) fn racers_run(hud: &crate::ui::hud::GameHud, ride: &Ride) -> bool {
+    hud.race_runs() || (hud.flow.overlays.info.kind == 4 && matches!(hud.state(), 10 | 1) && hud.world_ticks() && ride.cine.acting.iter().all(Option::is_none))
 }
 
 /// The race's tick: the step, its sounds and the HUD's.
@@ -1886,7 +1896,7 @@ pub(crate) fn step(
     // Before the countdown the race's flow holds the riders (set-up, the
     // screen before the race), and the pause menu up the game-state word
     // does (`crate::ui::hud`).
-    if hud.as_ref().is_some_and(|h| !h.race_runs() || h.riders_held()) {
+    if hud.as_ref().is_some_and(|h| !racers_run(h, ride) || h.riders_held()) {
         ride.last = RaceEvents::default();
         hold_cameras(ride);
         // The world's step goes on while the flow holds the riders, unless

@@ -29,6 +29,12 @@ impl Board {
         }
     }
 
+    /// [`Board::speed_cap_step`] alone, as `rider_tick_begin` runs it for a
+    /// rider whose step the race's flow holds (the set-up and the intro).
+    pub fn speed_cap_tick(&mut self, t: &Tuning) {
+        self.speed_cap_step(t);
+    }
+
     /// [`Board::speed_cap_step`] off the air: the cap toward its target.
     pub(super) fn speed_cap_toward(&mut self, mode: crate::board::Mode) {
         use crate::board::Mode;
