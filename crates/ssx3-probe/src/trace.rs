@@ -210,7 +210,21 @@ const MORE: [(&str, Base, u32, u32, bool); 81] = [
 /// fall's first air step, hold-to-end, hold, Uber, tweak; `+0xE2C`… the
 /// grab's lead, the time left when chosen, the slack; `+0xE38`, `+0xE3C`
 /// the planned spin and flip.
-const OTHER: [(&str, Base, u32, u32, bool); 76] = [
+const OTHER: [(&str, Base, u32, u32, bool); 86] = [
+    // The rail step's object (`machine+0xB0`: the direction, the tilt, the
+    // time on the rail, the offset share, the yaw, the rail's id), the
+    // grind stance and the smoothed balance, reach and grind blend, as the
+    // player's: the riders' first rail steps on det-h (1673, 1688, 1931).
+    ("rail_dir", Base::Machine, 0xb0, 3, false),
+    ("rail_tilt", Base::Machine, 0xc0, 1, false),
+    ("rail_time", Base::Machine, 0xc4, 1, false),
+    ("rail_share", Base::Machine, 0xc8, 1, false),
+    ("rail_yaw", Base::Machine, 0xcc, 1, false),
+    ("rail_id", Base::Machine, 0xd4, 1, true),
+    ("grind", Base::Rider, 0x328, 1, true),
+    ("balance", Base::Rider, 0x22c, 3, false),
+    ("reach", Base::Rider, 0x25c, 3, false),
+    ("grind_blend", Base::Rider, 0x238, 3, false),
     ("pos", Base::Rider, 0x110, 3, false),
     // The root's rotation, which the frame's axes give only to a float
     // (October 2026 on).

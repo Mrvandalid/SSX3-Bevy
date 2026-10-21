@@ -266,6 +266,10 @@ pub struct Other {
     /// `riders_revenge` set, −1 for none), when the trace has it
     /// (2026-10-15 on).
     pub revenge: Option<i32>,
+    /// Its rail step (`machine+0xB0`) and smoothed balance, reach and grind
+    /// blend (`r{slot}_rail_dir`…, as the player's [`Row::rail`]), when the
+    /// trace has them.
+    pub rail: Option<RailRow>,
 }
 
 /// A rider's anim layers 0–2 (the controller's tracks, `[[rider+0x784]+0x50]`),
@@ -615,6 +619,24 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
         };
         // A rider's layers 0–2, newest first (`{p}layer<L>_<i>_…`).
         let layers = |p: &str| [0, 1, 2].map(|l| [0, 1, 2].map(|i| instance(&format!("{p}layer{l}_{i}"))));
+        // The rail step and the rail's smoothed values (`{p}rail_dir`…).
+        let rail = |p: &str| -> Option<RailRow> {
+            let three = |n: &str| -> Result<[f32; 3], Box<dyn Error>> { Ok([num(&format!("{p}{n}0"))?, num(&format!("{p}{n}1"))?, num(&format!("{p}{n}2"))?]) };
+            (|| -> Result<RailRow, Box<dyn Error>> {
+                Ok(RailRow {
+                    dir: v3(&format!("{p}rail_dir"))?,
+                    tilt: num(&format!("{p}rail_tilt0"))?,
+                    time: num(&format!("{p}rail_time0"))?,
+                    share: num(&format!("{p}rail_share0"))?,
+                    yaw: num(&format!("{p}rail_yaw0"))?,
+                    stance: int(&format!("{p}grind0"))?,
+                    balance: three("balance")?,
+                    reach: three("reach")?,
+                    blend: three("grind_blend")?,
+                })
+            })()
+            .ok()
+        };
         rows.push(Row {
             tick: int("tick")?,
             torn: int("torn")? != 0,
@@ -665,21 +687,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
             rand,
             style: int("style0").ok(),
             size: num("size0").ok(),
-            rail: (|| -> Result<RailRow, Box<dyn Error>> {
-                let three = |n: &str| -> Result<[f32; 3], Box<dyn Error>> { Ok([num(&format!("{n}0"))?, num(&format!("{n}1"))?, num(&format!("{n}2"))?]) };
-                Ok(RailRow {
-                    dir: v3("rail_dir")?,
-                    tilt: num("rail_tilt0")?,
-                    time: num("rail_time0")?,
-                    share: num("rail_share0")?,
-                    yaw: num("rail_yaw0")?,
-                    stance: int("grind0")?,
-                    balance: three("balance")?,
-                    reach: three("reach")?,
-                    blend: three("grind_blend")?,
-                })
-            })()
-            .ok(),
+            rail: rail(""),
             pitch: num("pitch0").ok(),
             align: num("align0").ok(),
             drawn: v3("drawn").ok(),
@@ -753,6 +761,7 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Box<dyn Error>> {
                         layers: layers(&n("")),
                         model: v3(&n("model_side")).and_then(|s| Ok((s, v3(&n("model_fwd"))?))).ok(),
                         revenge: num(&n("revenge0")).ok().map(|r| r as i32),
+                        rail: rail(&n("")),
                     })
                 })
                 .collect::<Result<_, _>>()?,
@@ -1296,14 +1305,7 @@ impl Replay {
             }
             // On a rail, the rail step's own values too (`RAIL`: direction,
             // time, tilt, share, yaw, the balance and the grind blend).
-            if let (Some(g), Some(rr)) = (b.rail, row.rail.as_ref()) {
-                let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
-                let d = |a: f32, g: f32| key(a) - key(g);
-                let gaps = [d(g.dir.x, rr.dir.x), d(g.dir.y, rr.dir.y), d(g.dir.z, rr.dir.z), d(g.time, rr.time), d(g.tilt, rr.tilt), d(g.share, rr.share), d(g.yaw, rr.yaw), d(b.smooth.balance.value, rr.balance[0]), d(b.smooth.grind_lean.value, rr.blend[0])];
-                if gaps != [0; 9] || u32::from(g.stance) != rr.stance {
-                    println!("RAIL {} stance {} game {} dir/time/tilt/share/yaw/balance/blend {gaps:?}", row.tick, g.stance, rr.stance);
-                }
-            }
+            print_rail(row.tick, b, row.rail.as_ref());
         }
         // `--every`: on the snow, riding or pushing off, the game's state
         // taken at every row, so each row's gap is one step's.
@@ -1398,6 +1400,7 @@ impl Replay {
             let r = &mut race.racers[k + 1];
             if self.ulps == Some(k + 1) {
                 print_ulps(row.tick, &r.board, &o.seen);
+                print_rail(row.tick, &r.board, o.rail.as_ref());
             }
             let every = self.every && o.seen.mode == 0 && r.board.grounded && matches!(o.seen.state, 0 | 3 | 6);
             let held = self.resync && self.free.is_none_or(|(f, t)| f != k + 1 || row.tick < t);
@@ -1411,7 +1414,17 @@ impl Replay {
                 take_landing(&mut r.board, &o.seen, inst);
                 take_meter(r, &o.seen.hidden);
             }
-            let down = !resynced && apart && held && take_down(r, &o.seen, inst, None, world, prev.others.get(k).is_none_or(|p| p.seen.state != 8));
+            // On a rail, with the trace's rail step (the probe's
+            // `r{slot}_rail_*`): the rider takes it, as the player does.
+            let b = &r.board;
+            let on_rail = o.seen.mode == 4 && matches!(o.seen.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && r.tricks.uber_grind.is_none();
+            let railed = !resynced && apart && held && on_rail && o.rail.is_some_and(|rr| {
+                take_state(&mut r.board, &o.seen);
+                take_rail(&mut r.board, world, &rr);
+                true
+            });
+            let resynced = resynced || railed;
+            let down = !resynced && apart && held && take_down(r, &o.seen, inst, o.rail.as_ref(), world, prev.others.get(k).is_none_or(|p| p.seen.state != 8));
             if down && matches!(o.seen.state, 3 | 12) {
                 take_landing(&mut r.board, &o.seen, inst);
             }
@@ -1939,6 +1952,20 @@ fn take_landing(b: &mut Board, s: &Seen, inst: Option<Instance>) {
 /// game's), before any resync: the velocity, place and normal (`ULPS`),
 /// then the frame's forward and up and the ground's forward and side
 /// (`FRAME`).
+/// On a rail, the rail step's own values against the trace's (`RAIL`:
+/// direction, time, tilt, share, yaw, the balance and the grind blend, in
+/// floats), when they part.
+fn print_rail(tick: u32, b: &Board, rail: Option<&RailRow>) {
+    if let (Some(g), Some(rr)) = (b.rail, rail) {
+        let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
+        let d = |a: f32, g: f32| key(a) - key(g);
+        let gaps = [d(g.dir.x, rr.dir.x), d(g.dir.y, rr.dir.y), d(g.dir.z, rr.dir.z), d(g.time, rr.time), d(g.tilt, rr.tilt), d(g.share, rr.share), d(g.yaw, rr.yaw), d(b.smooth.balance.value, rr.balance[0]), d(b.smooth.grind_lean.value, rr.blend[0])];
+        if gaps != [0; 9] || u32::from(g.stance) != rr.stance {
+            println!("RAIL {tick} stance {} game {} dir/time/tilt/share/yaw/balance/blend {gaps:?}", g.stance, rr.stance);
+        }
+    }
+}
+
 fn print_ulps(tick: u32, b: &Board, s: &Seen) {
     let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
     let d = |a: Vec3, g: Vec3| [key(a.x) - key(g.x), key(a.y) - key(g.y), key(a.z) - key(g.z)];
