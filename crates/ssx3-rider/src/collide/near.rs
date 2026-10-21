@@ -264,17 +264,27 @@ impl CollisionWorld {
 
     /// The order the octree's walks meet instances `a` and `b` (the near
     /// set's `+0x0C` list): as [`Self::patch_walk_cmp`], each filed by its
-    /// box as placed (`+0x60`–`+0x74`), newest first in a cell. A copy of a
+    /// box as placed (`+0x60`–`+0x74`), newest first in a cell; one a
+    /// modifier moved to another cell by its moving bounds, at that cell's
+    /// head as of its last move ([`Self::set_gate`]). A copy of a
     /// MultiSplineModifier's (filed by the scripts at run time, after every
     /// block) by the box it is gathered by, the later copy first.
-    fn instance_walk_cmp(&self, a: (ObjectId, u8), b: (ObjectId, u8)) -> std::cmp::Ordering {
+    pub(super) fn instance_walk_cmp(&self, a: (ObjectId, u8), b: (ObjectId, u8)) -> std::cmp::Ordering {
         let filed = |(id, copy): (ObjectId, u8)| {
             let moving = match self.gates.get(&id) {
                 Some(super::Gate::Moving(boxes)) => boxes.get(usize::from(copy)).copied(),
                 _ => None,
             };
             let (lo, hi) = moving.or_else(|| self.static_boxes.get(&id).copied()).unwrap_or((Vec3::ZERO, Vec3::ZERO));
-            let newest = if moving.is_some() { (u64::MAX, u32::from(copy)) } else { (self.arrival(id.0), self.instance_rank.get(&id).copied().unwrap_or(id.1)) };
+            // Moved to another cell (`octree_move`): at its head as of the
+            // move, before what the locations arrived by then filed there;
+            // still in the cell it was placed in, where its block filed it.
+            let placed = (self.arrival(id.0), u64::from(self.instance_rank.get(&id).copied().unwrap_or(id.1)));
+            let newest = match (moving, self.refiled.get(&id)) {
+                (Some(_), _) if copy > 0 => (u64::MAX, u64::from(copy)),
+                (Some(_), Some(&(latest, n))) => (latest, (1 << 32) + n),
+                _ => placed,
+            };
             (ssx3_fx::octree::key(lo, hi), newest)
         };
         let ((ka, na), (kb, nb)) = (filed(a), filed(b));

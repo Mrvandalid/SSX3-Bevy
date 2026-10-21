@@ -822,10 +822,15 @@ impl Scripts {
         }
         // Posed by an AnimObject or AnimTeeter alone, an instance keeps its
         // flag 0x20: queries meet its parts through its box as placed;
-        // moved by a modifier (0x40), through its object's moving bounds.
-        for id in &posed {
+        // moved by a modifier (0x40), through its object's moving bounds,
+        // its entry in the octree following them in group 1's second pass,
+        // the objects in their tick's order (the newest serial first,
+        // `wrapper_moving_bounds` → `octree_move`).
+        let mut order: Vec<(std::cmp::Reverse<Option<u64>>, (u8, u32))> = posed.iter().map(|id| (std::cmp::Reverse(self.runtimes[&id.0].serial_of(id.1)), *id)).collect();
+        order.sort_unstable();
+        for (_, id) in order {
             let rt = &self.runtimes[&id.0];
-            world.set_gate(*id, Some(rt.moving_bounds(id.1).map_or(Gate::Placed, Gate::Moving)));
+            world.set_gate(id, Some(rt.moving_bounds(id.1).map_or(Gate::Placed, Gate::Moving)));
         }
         self.posed = posed;
         // RailModifiers: each spline a rail that follows its model object

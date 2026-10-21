@@ -358,6 +358,8 @@ impl Builder {
             rolling: Default::default(),
             static_boxes: Default::default(),
             gates: HashMap::new(),
+            refiled: Default::default(),
+            refilings: 0,
             motions: HashMap::new(),
             rails: Rails::default(),
             stalls: Rails::default(),
@@ -483,6 +485,14 @@ pub struct CollisionWorld {
     /// ([`CollisionWorld::set_gate`]).
     static_boxes: Arc<HashMap<ObjectId, (Vec3, Vec3)>>,
     gates: HashMap<ObjectId, Gate>,
+    /// The instances a modifier has moved to another cell of the octree
+    /// (`octree_move` `0x328CA8`, from `wrapper_moving_bounds` `0x356378`):
+    /// when, as the latest arrival then and the count of such moves, which
+    /// put the entry at the head of its new cell's list
+    /// ([`CollisionWorld::set_gate`]).
+    refiled: std::collections::BTreeMap<ObjectId, (u64, u64)>,
+    /// The moves so far ([`Self::refiled`]).
+    refilings: u64,
     /// What each moving instance's object answers the motion query with
     /// (`+0x154`), kept by the scripts each tick
     /// ([`CollisionWorld::set_motion`]).
@@ -597,6 +607,10 @@ pub struct Dynamics {
     /// When each location last arrived ([`CollisionWorld::set_arrival`]).
     #[serde(default)]
     arrivals: Vec<u64>,
+    /// The instances moved to other cells, and the moves so far
+    /// ([`CollisionWorld::set_gate`]).
+    #[serde(default)]
+    refiled: (std::collections::BTreeMap<ObjectId, (u64, u64)>, u64),
 }
 
 /// The instances that collide, binned by their boxes as placed.
@@ -756,6 +770,7 @@ impl CollisionWorld {
         self.stalls.saved_into(&mut d.stalls);
         d.locations = (self.absent, self.inactive);
         d.arrivals.clone_from(&self.arrivals);
+        d.refiled = (self.refiled.clone(), self.refilings);
     }
 
     /// Back as [`Self::dynamics`] took it: from this world, or from another
@@ -798,6 +813,7 @@ impl CollisionWorld {
         if d.arrivals.len() == self.arrivals.len() {
             self.arrivals.clone_from(&d.arrivals);
         }
+        (self.refiled, self.refilings) = d.refiled.clone();
     }
 
     /// Another world's snapshot in this one's journal order: its ranges and
@@ -901,13 +917,38 @@ impl CollisionWorld {
     /// (each strictly inside the other's far side on every axis) before
     /// the parts, so a part posed out of it is met only by a query that
     /// crosses it. `None`: met wherever its parts are.
+    ///
+    /// Moved by a modifier ([`Gate::Moving`]), its entry in the octree
+    /// follows the bounds (`wrapper_moving_bounds` `0x356378` → `octree_move`
+    /// `0x328CA8`, each tick in group 1's second pass, the objects in their
+    /// tick's order): from the cell of the bounds before (at first the
+    /// instance's box as placed, `wrapper_place_bounds` `0x356248`) to the
+    /// cell of the new, nothing while the cell is the same, else at the
+    /// head of the new cell's list, before everything filed there so far.
     pub fn set_gate(&mut self, instance: ObjectId, gate: Option<Gate>) {
         match gate {
             Some(g) => {
+                if let Gate::Moving(boxes) = &g
+                    && let Some(&(lo, hi)) = boxes.first()
+                {
+                    let before = match self.gates.get(&instance) {
+                        Some(Gate::Moving(b)) => b.first().copied(),
+                        _ => self.static_boxes.get(&instance).copied(),
+                    };
+                    let key = ssx3_fx::octree::key(lo, hi);
+                    if before.is_none_or(|(a, b)| ssx3_fx::octree::key(a, b) != key) {
+                        self.refilings += 1;
+                        let latest = self.arrivals.iter().copied().max().unwrap_or(0);
+                        self.refiled.insert(instance, (latest, self.refilings));
+                    }
+                } else {
+                    self.refiled.remove(&instance);
+                }
                 self.gates.insert(instance, g);
             }
             None => {
                 self.gates.remove(&instance);
+                self.refiled.remove(&instance);
             }
         }
     }
@@ -2596,6 +2637,35 @@ mod tests {
         w.set_gate(gate, None);
         w.overlap_sphere(Vec3::new(500.0, 30.0, 100.0), 40.0, &mut out);
         assert_eq!(out.len(), 1);
+    }
+
+    /// An instance a modifier moves keeps its place in its cell's list
+    /// while its bounds stay in the cell; moved to another cell and back
+    /// (`octree_move`), it is at the head, before what its block filed
+    /// after it.
+    #[test]
+    fn moved_instances_go_to_the_head_of_their_new_cell() {
+        let mut w = plane(0.0, 4000.0).build(300.0);
+        let (a, b) = ((8, 1), (8, 2));
+        let placed = (Vec3::new(100.0, 100.0, 0.0), Vec3::new(300.0, 300.0, 200.0));
+        w.set_static_box(a, placed.0, placed.1);
+        w.set_static_box(b, placed.0, placed.1);
+        let first = |w: &CollisionWorld| w.instance_walk_cmp((a, 0), (b, 0));
+        // The later in the block first.
+        assert_eq!(first(&w), std::cmp::Ordering::Greater);
+        // Moved within its cell: still where its block filed it.
+        let near = (placed.0 + Vec3::splat(10.0), placed.1 + Vec3::splat(10.0));
+        w.set_gate(a, Some(Gate::Moving(vec![near])));
+        assert_eq!(first(&w), std::cmp::Ordering::Greater);
+        // To another cell and back: at the head.
+        let far = (placed.0 + Vec3::X * 5000.0, placed.1 + Vec3::X * 5000.0);
+        w.set_gate(a, Some(Gate::Moving(vec![far])));
+        w.set_gate(a, Some(Gate::Moving(vec![near])));
+        assert_eq!(first(&w), std::cmp::Ordering::Less);
+        // A location arriving since files its own before it.
+        w.set_arrival(9, 1000);
+        w.set_static_box((9, 0), placed.0, placed.1);
+        assert_eq!(w.instance_walk_cmp((a, 0), ((9, 0), 0)), std::cmp::Ordering::Greater);
     }
 
     #[test]
