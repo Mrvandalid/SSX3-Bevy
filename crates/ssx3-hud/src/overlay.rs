@@ -3260,9 +3260,11 @@ impl Overlays {
     }
 
     /// The overlays' draw (`uistack_draw`, `0x39E730`): the stack's drawn
-    /// states (bottom first, so the top draws last), then the residents.
+    /// states from the newest (the list's first, where a push goes:
+    /// [`crate::frontend::Frontend::draw`]), then the residents; within a
+    /// layer the renderer keeps that order.
     pub fn draw(&mut self, ctx: &Ctx, out: &mut ui::Output) {
-        for s in self.stack.iter_mut().rev().chain(&mut self.residents) {
+        for s in self.stack.iter_mut().chain(&mut self.residents) {
             if s.drawn || matches!(s.kind, Kind::Pda) {
                 for screen in &mut s.screens {
                     screen.draw(ctx, out);
