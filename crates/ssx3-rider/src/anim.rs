@@ -1385,6 +1385,8 @@ pub struct Anim {
     /// with it; and the target it eases to at 100 cm/s (`+0x2D0`).
     pub body: f32,
     body_target: f32,
+    /// [`Anim::body`] before its last easing.
+    body_was: f32,
     /// The sound markers its instances passed in the last step, by id
     /// (`anim_marker_sounds`, [`Anim::advance`]).
     pub sounds: Vec<u16>,
@@ -1909,13 +1911,22 @@ pub fn note_landing(anim: &Anim, b: &mut Board) {
 }
 
 impl Anim {
+    /// Mode 0 left in this tick's state step ([`crate::board::Anims::left_in_state`]):
+    /// `ground_leave` aimed the absorption at 0 before the tick's smoothing
+    /// (`rider_smooth_values`), where the port eased it after the last step
+    /// toward the ground's target: eased again from where it stood.
+    pub fn absorb_left(&mut self, b: &Board) {
+        self.body_target = 0.0;
+        self.body = crate::lean::approach(self.body_was, 0.0, 100.0 * crate::board::DT * b.time_scale);
+    }
+
     /// The game's bump absorption at a row (a resync): its value, rate and
     /// target after the row's step. The port's has moved on to the next
     /// tick's value by then (it smooths after the step, the game before
     /// the next), so it takes that.
     pub fn take_body(&mut self, value: f32, rate: f32, target: f32) {
         self.body = crate::lean::approach(value, target, rate);
-        self.body_target = target;
+        (self.body_target, self.body_was) = (target, value);
     }
 }
 
@@ -1976,7 +1987,7 @@ pub fn choose_in_state_step(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clo
 }
 
 fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: bool) {
-    let Anim { clips: c, inputs, body, body_target, .. } = anim;
+    let Anim { clips: c, inputs, body, body_target, body_was, .. } = anim;
     // What a motion started now plays mirrored by (the controller's flag),
     // and at the controller's rate.
     c.mirror = b.stance();
@@ -2258,6 +2269,7 @@ fn pick(anim: &mut Anim, b: &Board, tricks: &mut Tricks, clock: f32, absorb: boo
             *body_target = 0.0;
         }
         if absorb {
+            *body_was = *body;
             *body = crate::lean::approach(*body, *body_target, 100.0 * dt);
         }
         {

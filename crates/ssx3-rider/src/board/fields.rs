@@ -379,6 +379,12 @@ pub struct CrashStart {
 /// plays.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Anims {
+    /// Mode 0 left in this tick's state step (an ollie, a rail caught from
+    /// the ground): `ground_leave` (`0x13F410`) aims the bump absorption at
+    /// 0 before the tick's smoothing, so the pose reads it moved that way
+    /// ([`crate::anim::Anim::absorb_left`]). Taken by the race before the
+    /// pose.
+    pub left_in_state: bool,
     /// Skating (the game's anim 0x16, clip 64 played once): the time into
     /// it. The riding state starts it below 833.3 cm/s with the tuck or the
     /// stick past 0.2 and no brake; while it plays the crouch and brake aim

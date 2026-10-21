@@ -1581,6 +1581,7 @@ impl Board {
             self.aim_crouch(0.0, 0.0, false);
         }
         (self.charge, self.grounded) = (0.0, false);
+        self.anim.left_in_state = true;
         // The air's mode, set in the state step: `ground_leave` aims the
         // pitch and the board's alignment at 0, at 0.050000004 a tick
         // (gp−0x6FA8), before this tick's smoothing.

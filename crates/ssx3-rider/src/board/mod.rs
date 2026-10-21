@@ -832,6 +832,7 @@ impl Board {
                 last_frame: None,
             },
             anim: Anims {
+                left_in_state: false,
                 skate: None,
                 flourish: None,
                 landing_clip: None,

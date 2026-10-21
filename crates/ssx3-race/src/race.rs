@@ -2344,6 +2344,9 @@ impl Race {
                 }
             }
             r.tricks.pose_step(&mut r.board);
+            if std::mem::take(&mut r.board.anim.left_in_state) {
+                r.anim.absorb_left(&r.board);
+            }
             pose_racer(r, self.anims.as_deref(), dt, false);
         }
     }

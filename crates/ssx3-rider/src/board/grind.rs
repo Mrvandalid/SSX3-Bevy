@@ -360,6 +360,8 @@ impl Board {
         let yaw = crate::fpu::atan2(dot3(self.heading, e), dot3(self.heading, d));
         let yaw = if -0.785_398_24 <= yaw { if yaw < 0.785_398_24 { yaw } else { 0.785_398_24 } } else { -0.785_398_24 };
         let caught_in_air = !self.grounded;
+        // Caught from the ground: mode 0 left in the state step.
+        self.anim.left_in_state |= !caught_in_air;
         // From the air its catch anim, at the controller's rate (the grind
         // state's entry: an Uber grind plays its own, `crate::trick`).
         self.anim.catch_anim = (caught_in_air && !self.anim.uber_grind).then_some((0.0, self.anim.rate));
