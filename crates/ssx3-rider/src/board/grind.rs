@@ -340,6 +340,15 @@ impl Board {
             self.ground_spin = 0.0;
             self.smooth.reach.aim(0.0, 0.050_000_004);
         }
+        // The state left for 0xD (`0x11FEC8(rider, 0xD)` at `0x106D8C`,
+        // after the mode's entry and before `rail_face`): from the air
+        // state, its exit (`state_air_exit`) turns the root by the drawn
+        // spin and flip (`air_apply_rotation` about the hips), as the
+        // touchdown's does. A 720 caught on a rail turns it by 4π in the
+        // EE's floats, a few floats off the frame (det-i's rider 4 at 1931).
+        if !self.grounded && !self.fall.falling && !self.states.crouch_air && self.anim.wobble.is_none() && !self.anim.uber_grind && self.stall.is_none() {
+            self.air_exit();
+        }
         // The grind state's entry (`0x131D08`; a press caught on to the rail
         // goes to the press state instead): the riding anim's lean aimed at
         // 0 at 1/15 a tick (`+0x204`, `+0x200`).
