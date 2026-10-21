@@ -1289,6 +1289,11 @@ impl Replay {
         let on_rail = row.mode == 4 && matches!(row.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && race.racers[0].tricks.uber_grind.is_none();
         if self.ulps == Some(0) {
             print_ulps(row.tick, b, &row.seen());
+            if std::env::var_os("WALLS").is_some()
+                && let Some(g) = row.last_wall
+            {
+                println!("WALL {} {} {:?} {:?}", row.tick, row.state, b.contacts.last_wall.to_array(), g.to_array());
+            }
             // On a rail, the rail step's own values too (`RAIL`: direction,
             // time, tilt, share, yaw, the balance and the grind blend).
             if let (Some(g), Some(rr)) = (b.rail, row.rail.as_ref()) {

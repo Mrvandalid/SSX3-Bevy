@@ -1388,20 +1388,9 @@ impl CollisionWorld {
     /// normal ([`Self::patch_normal`]); `None` for a miss or another
     /// triangle.
     pub fn segquery_patch(&self, tri: u32, start: Vec3, seg: Vec3) -> Option<(f32, Vec3, Vec3)> {
-        use crate::fpu::{add3, dot3, fdiv, scale3, sub3};
         let [p0, p1, p2] = self.patch_corners(tri)?;
         let n = self.patch_normal(tri)?;
-        let dn = dot3(seg, n);
-        if dn.abs() < 1e-10 {
-            return None;
-        }
-        let t = fdiv(dot3(sub3(p0, start), n), dn);
-        #[allow(clippy::manual_range_contains)]
-        if t < 0.0 || 1.0 < t {
-            return None;
-        }
-        let point = add3(start, scale3(seg, t));
-        inside_triangle(p0, p1, p2, point).then_some((t, point, n))
+        exact::segquery(p0, p1, p2, n, start, seg).map(|(t, point)| (t, point, n))
     }
 
     /// The first hit of a ray, on the curved patch ([`Self::on_surface`]).
@@ -1723,7 +1712,7 @@ impl CollisionWorld {
 /// `mulq`), each dot summed (x + y) + z; inside when neither s nor t is
 /// negative (the sign flag, which a −0 sets), and s − 1 and (s − 1) + t
 /// are. All rounded toward zero.
-fn inside_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> bool {
+pub(crate) fn inside_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> bool {
     use crate::fpu::{add, cross3, dot3, mul, sub, sub3, vrecip};
     let (e1, e2, e7) = (sub3(b, a), sub3(c, a), sub3(p, a));
     let n = cross3(e1, e2);

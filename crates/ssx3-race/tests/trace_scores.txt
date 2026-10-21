@@ -184,19 +184,19 @@ metrocity-allegra-2-race.csv	others: within 10 cm	226	141
 metrocity-allegra-2-race.csv	player: game mode 1, port 2, in state 12	2	1
 metrocity-allegra-2-race.csv	player: game mode 4, port 1, in state 12	2	2
 metrocity-allegra-2-race.csv	player: over 10 cm, in state 8	5	3
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	8	7
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 0	7	6
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 12	3	3
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 2	3	3
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 3	3	2
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 4	1	1
-metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	5	5
+metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	4	4
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	2	2
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 8	28	6
 metrocity-allegra-2-race.csv	random state	85	44
 metrocity-allegra-2-race.csv	value: air normal	19	8
 metrocity-allegra-2-race.csv	value: align	27	2
 metrocity-allegra-2-race.csv	value: board root	133	21
-metrocity-allegra-2-race.csv	value: body	189	28
+metrocity-allegra-2-race.csv	value: body	186	27
 metrocity-allegra-2-race.csv	value: crouch	1	1
 metrocity-allegra-2-race.csv	value: height	9	2
 metrocity-allegra-2-race.csv	value: lean	15	2
@@ -256,20 +256,18 @@ det-h.csv	others: value: board root	349	92
 det-h.csv	others: value: body	349	32
 det-h.csv	others: value: crash saved	21	1
 det-h.csv	others: value: near rails	3	1
-det-h.csv	others: within 10 cm	139	29
+det-h.csv	others: within 10 cm	137	27
 det-h.csv	player: over 10 cm, in state 0	1	1
-det-h.csv	player: within 10 cm, in state 0	14	12
+det-h.csv	player: within 10 cm, in state 0	10	8
 det-h.csv	player: within 10 cm, in state 3	5	4
 det-h.csv	player: within 10 cm, in state 4	1	1
-det-h.csv	player: within 10 cm, in state 8	2	2
 det-h.csv	random state	46	1
 det-h.csv	value: air normal	1	1
 det-h.csv	value: align	17	1
-det-h.csv	value: board root	26	9
+det-h.csv	value: board root	24	9
 det-h.csv	value: body	19	8
-det-h.csv	value: crash saved	10	1
+det-h.csv	value: crash saved	9	1
 det-h.csv	value: crouch	6	2
-det-h.csv	value: height	15	3
 det-h.csv	value: lean	10	2
 det-h.csv	value: speed cap	1	1
 fr2ev-a-free.csv	player: game mode 3, port 0, in state 13	180	3

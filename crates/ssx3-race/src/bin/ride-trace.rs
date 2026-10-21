@@ -21,7 +21,9 @@
 //! board flags and air anim (id, time). `--ulps K` prints rider K's (0 the
 //! player) gaps to each row in floats (bit patterns apart, per lane:
 //! velocity, place, normal; the frame and the ground's axes), and `--every`
-//! resyncs every row on the snow, so each gap is one step's
+//! resyncs every row on the snow, so each gap is one step's (with
+//! `WALLS` set, `--ulps 0` also prints each row's last wall normal, port
+//! beside game: `WALL tick state [port] [game]`)
 //! (`docs/traces.md`, *Bit by bit*). With `TREEX` set the player's sphere
 //! tree is compared with the game's in floats (`TREEX` lines, the rows
 //! apart, with whether the blender's instances are the game's; `INSTS`

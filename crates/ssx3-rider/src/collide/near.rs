@@ -520,14 +520,33 @@ impl CollisionWorld {
                 out.push(self.on_surface(&h, origin, seg));
             }
         }
+        // An instance's part in its own frame as `instance_query` meets it
+        // (the segment into the frame, `segquery_triangle` with the stored
+        // normal, the hit back out): the fraction, the point and the
+        // normal the game's arithmetic gives, or none.
+        let mut local: Option<(usize, Vec3, Vec3)> = None;
         for h in &met {
             let taken = match (self.source(h.tri), near) {
                 (Some(s), Some(near)) => self.near_reaches(near, s.instance, h.copy, lo, hi),
                 (Some(s), None) => self.box_reaches(s.instance, h.copy, lo, hi),
                 (None, _) => self.patch_index(h.tri).is_none(),
             };
-            if taken {
-                out.push(*h);
+            if !taken {
+                continue;
+            }
+            match self.local(h.tri).filter(|_| h.copy == 0 && self.tris[h.tri as usize].flags & super::MOVED == 0) {
+                Some((k, mesh, t)) => {
+                    if local.is_none_or(|l| l.0 != k) {
+                        let (s, d) = mesh.frame.segment_into(origin, seg);
+                        local = Some((k, s, d));
+                    }
+                    let (_, s, d) = local.unwrap();
+                    if let Some((f, point, outward)) = mesh.segment(t, s, d) {
+                        let normal = if crate::fpu::dot3(outward, seg) > 0.0 { -outward } else { outward };
+                        out.push(Hit { t: f * len, point, normal, face_normal: normal, outward, ..*h });
+                    }
+                }
+                None => out.push(*h),
             }
         }
         let patches = out.iter().take_while(|h| self.source(h.tri).is_none()).count();

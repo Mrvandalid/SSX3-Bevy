@@ -59,6 +59,15 @@ impl Frame {
         (Vec3::new(mul(p.x, self.inv_scale), mul(p.y, self.inv_scale), mul(p.z, self.inv_scale)), mul(r, self.inv_scale))
     }
 
+    /// A segment query's start and segment (end − start) into the frame
+    /// (`0x32DE60`, the segment class's `+0x0C`): each through the inverse
+    /// (the start with w 1, the segment with w 0: its `vsub`'s), each lane
+    /// × 1 / the scale (`mul.s`, w × 1). `0x32DF80` puts the world's back.
+    pub fn segment_into(&self, start: Vec3, seg: Vec3) -> (Vec3, Vec3) {
+        let s = |v: Vec4| Vec3::new(mul(v.x, self.inv_scale), mul(v.y, self.inv_scale), mul(v.z, self.inv_scale));
+        (s(mat_vec(&self.inv, start.extend(1.0))), s(mat_vec(&self.inv, seg.extend(0.0))))
+    }
+
     /// A hit's point back into the world: × the scale (`mul.s`), then W.
     pub fn point_out(&self, p: Vec3) -> Vec3 {
         mat_vec(&self.w, Vec4::new(mul(p.x, self.scale), mul(p.y, self.scale), mul(p.z, self.scale), 1.0)).truncate()
@@ -122,6 +131,42 @@ impl LocalMesh {
         let (depth, normal) = unit(push);
         Some((self.frame.point_out(foot), self.frame.normal_out(normal), depth))
     }
+}
+
+impl LocalMesh {
+    /// A segment query (`start` and `seg` already in the frame,
+    /// [`Frame::segment_into`]) against the mesh's triangle `t`
+    /// (`mesh_query` `0x32BBC0` with the segment class's `+0x24`,
+    /// `segquery_triangle` `0x32DF98`; `+0x2C` for a two-sided mesh, the
+    /// same test): the fraction, and the point and the stored normal taken
+    /// back into the world (`instance_query`: the normal through W, not
+    /// made unit again). The mesh's boxes of ten aren't asked (the segment
+    /// class's `+0x4C` box overlap passes what the grid found).
+    pub fn segment(&self, t: usize, start: Vec3, seg: Vec3) -> Option<(f32, Vec3, Vec3)> {
+        let n = self.normals[t];
+        let [a, b, c] = self.tris[t].map(|k| self.verts[usize::from(k)]);
+        let (f, point) = segquery(a, b, c, n, start, seg)?;
+        Some((f, self.frame.point_out(point), self.frame.normal_out(n)))
+    }
+}
+
+/// `segquery_triangle` (`0x32DF98`) in the VU0's and FPU's arithmetic: d · n
+/// (`vmul`, the lanes summed) at least 10⁻¹⁰ either way (gp−0x2D84), the
+/// fraction ((a − start) · n) / (d · n) by `div.s` within [0, 1], the point
+/// start + d × it (`vmulbc`, `vadd`), inside the triangle by VU0's test
+/// (`vu0_point_in_triangle`, [`super::inside_triangle`]).
+pub fn segquery(a: Vec3, b: Vec3, c: Vec3, n: Vec3, start: Vec3, seg: Vec3) -> Option<(f32, Vec3)> {
+    let dn = dot3(seg, n);
+    if dn.abs() < 1e-10 {
+        return None;
+    }
+    let f = fdiv(dot3(sub3(a, start), n), dn);
+    #[allow(clippy::manual_range_contains)]
+    if f < 0.0 || 1.0 < f {
+        return None;
+    }
+    let point = crate::fpu::add3(start, scale3(seg, f));
+    super::inside_triangle(a, b, c, point).then_some((f, point))
 }
 
 /// `0x32F3B8`/`0x32F458`: a push's length (`vsqrt`) and the push over it
