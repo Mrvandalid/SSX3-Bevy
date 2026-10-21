@@ -193,7 +193,7 @@ metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	4	4
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	2	2
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 8	28	6
 metrocity-allegra-2-race.csv	random state	85	44
-metrocity-allegra-2-race.csv	value: air normal	19	8
+metrocity-allegra-2-race.csv	value: air normal	9	7
 metrocity-allegra-2-race.csv	value: align	27	2
 metrocity-allegra-2-race.csv	value: board root	133	21
 metrocity-allegra-2-race.csv	value: body	186	27
