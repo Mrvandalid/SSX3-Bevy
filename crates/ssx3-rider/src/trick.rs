@@ -3007,10 +3007,17 @@ impl Tricks {
         self.combo_reset();
         let share = if kind != 0 { -0.1 } else { -0.7 };
         self.meter_add(self.meter * share, gain::TRICK);
-        // The placement (`rider_place`) clears the air tilt's shares and
-        // the prewind, their aims and rates.
+    }
+
+    /// What `rider_place` (`0x11D660`) clears of the rider's words the
+    /// port keeps here: the air tilt's shares and the prewind, their aims
+    /// and rates (`+0x28C`–`+0x2B8`), and a reaction asked for and not yet
+    /// started (`+0x358` 0, `+0x354` −1). For a reset's and a teleport's
+    /// placing (a restart makes the tricks anew).
+    pub fn placed(&mut self) {
         self.rotation.clear_shares();
         self.prewind = Prewind::default();
+        self.reaction = None;
     }
 
     /// A teleport (`rider_teleport`: `trick_reset_to_path(1)`, its meter

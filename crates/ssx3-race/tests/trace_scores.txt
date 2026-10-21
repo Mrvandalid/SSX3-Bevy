@@ -74,11 +74,11 @@ snowjam-zoe-8.csv	player: within 10 cm, in state 3	1	1
 snowjam-zoe-8.csv	player: within 10 cm, in state 5	3	3
 snowjam-zoe-8.csv	player: within 10 cm, in state 7	6	2
 snowjam-zoe-8.csv	player: within 10 cm, in state 8	13	6
-snowjam-zoe-8.csv	random state	183	29
+snowjam-zoe-8.csv	random state	119	27
 snowjam-zoe-8.csv	value: air normal	38	5
 snowjam-zoe-8.csv	value: align	19	3
 snowjam-zoe-8.csv	value: board root	296	19
-snowjam-zoe-8.csv	value: body	654	32
+snowjam-zoe-8.csv	value: body	597	31
 snowjam-zoe-8.csv	value: crouch	2	1
 snowjam-zoe-8.csv	value: height	2	2
 snowjam-zoe-8.csv	value: meter	3	3
@@ -154,7 +154,7 @@ snowjam-zoe-13.csv	player: within 10 cm, in state 0	5	5
 snowjam-zoe-13.csv	player: within 10 cm, in state 3	2	1
 snowjam-zoe-13.csv	player: within 10 cm, in state 5	2	2
 snowjam-zoe-13.csv	player: within 10 cm, in state 8	2	2
-snowjam-zoe-13.csv	random state	90	10
+snowjam-zoe-13.csv	random state	89	9
 snowjam-zoe-13.csv	value: air normal	2	2
 snowjam-zoe-13.csv	value: align	19	1
 snowjam-zoe-13.csv	value: board root	116	10
@@ -192,7 +192,7 @@ metrocity-allegra-2-race.csv	player: within 10 cm, in state 4	1	1
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 5	5	5
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 7	2	2
 metrocity-allegra-2-race.csv	player: within 10 cm, in state 8	28	6
-metrocity-allegra-2-race.csv	random state	88	47
+metrocity-allegra-2-race.csv	random state	85	44
 metrocity-allegra-2-race.csv	value: air normal	19	8
 metrocity-allegra-2-race.csv	value: align	27	2
 metrocity-allegra-2-race.csv	value: board root	133	21
@@ -237,7 +237,7 @@ intimidator-zoe-race.csv	player: within 10 cm, in state 4	2	2
 intimidator-zoe-race.csv	player: within 10 cm, in state 5	3	3
 intimidator-zoe-race.csv	player: within 10 cm, in state 7	1	1
 intimidator-zoe-race.csv	player: within 10 cm, in state 8	12	2
-intimidator-zoe-race.csv	random state	821	76
+intimidator-zoe-race.csv	random state	820	75
 intimidator-zoe-race.csv	value: air normal	8	6
 intimidator-zoe-race.csv	value: align	121	5
 intimidator-zoe-race.csv	value: board root	255	21

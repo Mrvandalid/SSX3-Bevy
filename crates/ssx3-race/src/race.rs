@@ -588,12 +588,13 @@ fn shifted(pos: Vec3, dir: Vec3, size: f32) -> (Vec3, Vec3) {
 /// `rider_place` (`height` over the ground at `point`, facing `dir`) for a
 /// racer: a placed board keeping what `rider_place` leaves, the
 /// character, stance, outfit, stats and who rides it, its index, the
-/// ground's object and section.
+/// ground's object and section, the button code and `+0x308`, the launch
+/// direction and the tumble's "in the air".
 fn replace_board(world: &CollisionWorld, r: &mut Racer, point: Vec3, dir: Vec3, height: f32) {
     let old = &r.board;
     let mut b = Board::placed(world, point, dir, height);
     (b.character, b.goofy, b.outfit_size, b.human, b.stats, b.index, b.ground.location, b.ground.section) = (old.character, old.goofy, old.outfit_size, old.human, old.stats, old.index, old.ground.location, old.ground.section);
-    (b.boosts.code, b.boosts.lets_go) = (old.boosts.code, old.boosts.lets_go);
+    (b.boosts.code, b.boosts.lets_go, b.launch, b.tumble_mode.air) = (old.boosts.code, old.boosts.lets_go, old.launch, old.tumble_mode.air);
     r.board = b;
 }
 
@@ -639,6 +640,13 @@ impl Racer {
         // (it clears the boost pads' times, `+0x2E8`, `+0x2EC`, which a
         // placed board has at 0).
         (board.ground_mode.left_ground, board.ground_mode.touched, board.boosts.cap) = (like.ground_mode.left_ground, like.ground_mode.touched, like.boosts.cap);
+        // So do the button code (`machine+0xD20`: `machine_reset`'s reset
+        // of it, `0x2F6210`, is empty) and `+0x308`, the launch direction
+        // (`+0x3C0`, written only by an ollie) and the tumble object's
+        // "in the air" (its `+0x00`, which a board's launch reads before
+        // the next tumble's entry): neither `rider_restart`, `rider_place`
+        // nor `machine_reset` writes them.
+        (board.boosts.code, board.boosts.lets_go, board.launch, board.tumble_mode.air) = (like.boosts.code, like.boosts.lets_go, like.launch, like.tumble_mode.air);
         // Its index in the race's list (`Rider+0x86C`): the players first.
         board.index = k as u32;
         // The AI path is the start record's (`rider_paths_start`), for the
@@ -1305,6 +1313,7 @@ impl Race {
             if let Some((point, dir)) = r.teleport_to.take() {
                 r.board.teleport(world, point, dir);
                 r.tricks.teleported();
+                r.tricks.placed();
                 r.anim.placed(ssx3_rider::anim::clips::RIDE.0, r.board.stance());
                 pose_racer(r, self.anims.as_deref(), DT, true);
                 ev.placed.push(k);
@@ -1791,6 +1800,7 @@ impl Race {
                 r.anim.clips.current.rate = 0.0;
                 r.progress = self.course.line.project(point, r.progress, 20_000.0);
                 r.tricks.reset_to_path(kind);
+                r.tricks.placed();
                 if let Control::Ai(brain) = &mut r.control {
                     brain.respawned(&self.course.ai, &r.board, on);
                 }
@@ -2532,6 +2542,23 @@ mod tests {
         assert_eq!(m(4, true, 14, true).start(0), Start::Above);
         assert_eq!(m(4, false, 14, true).start(0), Start::Path { id: 0, kind: 1 });
         assert_eq!(m(5, true, 14, true).start(0), Start::Path { id: 0, kind: 1 });
+    }
+
+    #[test]
+    fn a_restart_keeps_what_rider_place_and_rider_restart_leave() {
+        let world = Builder::default().build(4000.0);
+        let course = Course::from_line(Line::new(vec![Vec3::ZERO, Vec3::X * 10000.0]), 9000.0);
+        let mut race = Race::new(&world, course, Tuning::default(), 2, true, 0.0);
+        let b = &mut race.racers[0].board;
+        (b.launch, b.tumble_mode.air, b.boosts.lets_go, b.time_scale, b.kick) = (Vec3::Y, true, false, 1.1, 50.0);
+        b.boosts.code.state = 1;
+        race.restart_riders(&world);
+        let b = &race.racers[0].board;
+        // Kept: the launch direction, the tumble's "in the air", the button
+        // code and `+0x308`; set: the time scale (`rider_place`), the kick
+        // (`rider_restart`'s `+0x5A4`).
+        assert_eq!((b.launch, b.tumble_mode.air, b.boosts.lets_go, b.boosts.code.state), (Vec3::Y, true, false, 1));
+        assert_eq!((b.time_scale, b.kick), (1.0, 0.0));
     }
 
     #[test]
