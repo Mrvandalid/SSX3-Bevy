@@ -657,6 +657,7 @@ pub(crate) fn bump(board: &mut Board, n: Vec3, into: f32, rand: &mut Rand) {
         }
     };
     board.anim.wobble = Some((anim, 0.0));
+    board.anim.wobble_end = false;
     // State 3 replaces the crouch (state 2) the jump may have started: the
     // port's crouch is its charge, which no release ends now (no ollie
     // while wobbling), so it goes with the state.

@@ -740,7 +740,10 @@ impl Board {
         // its end in the anim update ([`Board::wobble_advance`]): its aims
         // that step, then `anim_layer_at_end` and riding again
         // (`state_wobble`).
-        let over = self.anim.wobble.is_some_and(|(anim, t)| t >= f32::from(crate::rivals::wobble_clip(anim).1 - 1) / 30.0);
+        // The end is the anim update's flag, not the time: a wobble revived
+        // at its end (an instance still fading out, its time taken up)
+        // ends only after its first advance (det-h 7076–7078).
+        let over = self.anim.wobble.is_some() && self.anim.wobble_end;
         let ev = self.ride_step_aims(input, world, t, dt, returned);
         if over {
             self.anim.wobble = None;
@@ -768,8 +771,9 @@ impl Board {
     }
 
     pub fn wobble_advance(&mut self, dt: f32) {
-        if let Some((_, t)) = &mut self.anim.wobble {
+        if let Some((anim, t)) = &mut self.anim.wobble {
             *t = crate::fpu::add(*t, crate::fpu::mul(self.anim.rate, dt));
+            self.anim.wobble_end = *t >= f32::from(crate::rivals::wobble_clip(*anim).1 - 1) / 30.0;
         }
     }
 

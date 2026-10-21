@@ -845,6 +845,7 @@ impl Board {
                 rail_spin: false,
                 catch_anim: None,
                 wobble: None,
+                wobble_end: false,
                 rate: 1.0,
                 roots: Vec::new(),
                 held: glam::Quat::IDENTITY,

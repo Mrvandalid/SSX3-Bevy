@@ -1576,6 +1576,13 @@ fn take_wobble(r: &mut crate::race::Racer, s: &Seen, inst: Option<Instance>, rai
     // starts layer 2 alone); leaving the riding state lets its hold go
     // (`state_ride_leave`).
     b.leave_riding(false);
+    // The anim's end flag (`+0xC0`, which the trace doesn't hold): the
+    // port's own where it plays the same at the same time (a wobble revived
+    // at its end has none till its first advance), else whether the time
+    // has reached the end.
+    let end = f32::from(ssx3_rider::rivals::wobble_clip(anim).1 - 1) / 30.0;
+    let same = b.anim.wobble.is_some_and(|w| w.0 == anim && w.1.to_bits() == time.to_bits());
+    b.anim.wobble_end = if same { b.anim.wobble_end } else { time >= end };
     b.anim.wobble = Some((anim, time));
     b.charge = 0.0;
     if s.mode != 4 {

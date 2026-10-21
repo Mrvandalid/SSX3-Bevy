@@ -420,6 +420,11 @@ pub struct Anims {
     pub catch_anim: Option<(f32, f32)>,
     /// A wobble after a knock (state 3): its anim and seconds into it.
     pub wobble: Option<(u16, f32)>,
+    /// The wobble's anim at its end (the instance's `+0xC0`, which the anim
+    /// update sets as an advance reaches the clip's length,
+    /// `anim_track_at_end`; a new instance starts without it, even one
+    /// revived at its end): what `state_wobble` reads (`anim_layer_at_end`).
+    pub wobble_end: bool,
     /// The landing's anim (its clip in `basic.afl`), played out on the
     /// ground after a clean landing (`0x13A968`; category 10).
     pub landing_clip: Option<usize>,
