@@ -810,6 +810,10 @@ pub struct Options {
     /// The locations the race's load leaves loaded, by location
     /// ([`race_locations`]): the collision's. `None`: every location.
     pub locations: Option<Vec<bool>>,
+    /// When each of [`Self::locations`] arrived in the race's load
+    /// ([`race_arrivals`]), the order their patches and instances are filed
+    /// in the octree's lists. `None`: by location.
+    pub arrivals: Option<Vec<u64>>,
     /// Locations another event's change streamed in as the trace rode on
     /// (native 68's zones: the game loads them and starts their scripts
     /// part-way, [`race_locations`] of that event's location), whose
@@ -828,6 +832,14 @@ pub struct Options {
 pub fn race_locations(ssb: &std::path::Path, location: u8) -> Option<Vec<bool>> {
     let index = ssx3_formats::world::sdb::parse(&ssx3_formats::data::read(ssb.with_extension("sdb")).ok()?).ok()?;
     ssx3_fx::stream::Streaming::race_locations(index, location)
+}
+
+/// When each location's blocks arrived in the race's load on `location`
+/// (`ssx3_fx::stream::Streaming::race_arrivals`); `None` as for
+/// [`race_locations`].
+pub fn race_arrivals(ssb: &std::path::Path, location: u8) -> Option<Vec<u64>> {
+    let index = ssx3_formats::world::sdb::parse(&ssx3_formats::data::read(ssb.with_extension("sdb")).ok()?).ok()?;
+    ssx3_fx::stream::Streaming::race_arrivals(index, location)
 }
 
 /// The locations of `also`'s events' loads together ([`race_locations`]
@@ -855,7 +867,7 @@ pub struct WorldCircuit {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { from: None, alone: false, resync: false, every: false, ulps: None, free: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None, locations: None, streamed: None }
+        Options { from: None, alone: false, resync: false, every: false, ulps: None, free: None, rider: "zoe".into(), left: None, sizes: Vec::new(), save: None, stats: None, difficulty: None, world_circuit: None, locations: None, arrivals: None, streamed: None }
     }
 }
 
@@ -973,6 +985,17 @@ impl Replay {
         let held = |l: u8| loaded.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false));
         let streamed = |l: u8| opts.streamed.as_ref().is_some_and(|k| k.get(usize::from(l)).copied().unwrap_or(false));
         let mut world = collide::from_world_in(w, names, |l| held(l) || streamed(l));
+        // The race's load filed its locations in the order they arrived;
+        // those another event streamed in came after.
+        if let Some(a) = &opts.arrivals {
+            for l in 0..=u8::MAX {
+                if held(l) {
+                    world.set_arrival(l, a.get(usize::from(l)).copied().unwrap_or(0));
+                } else if streamed(l) {
+                    world.set_arrival(l, (1 << 32) + u64::from(l));
+                }
+            }
+        }
         // The set-up and the save the race reads (the trace's state): the
         // scripts' mode bytes, the rules' global flags (native 99) and the
         // collectables found (native 38).

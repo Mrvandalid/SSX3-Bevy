@@ -1179,6 +1179,21 @@ impl Streaming {
         Some((0..s.cache.index().locations.len()).map(|l| s.cache.location_is_loaded(l)).collect())
     }
 
+    /// When each location's blocks arrived in a race's load
+    /// ([`Streaming::race_locations`]): the cache's count of pages read
+    /// when its base page came in ([`Cache::arrived`]), 0 for one not
+    /// loaded. The order its patches and instances are filed in the octree
+    /// (`chunkresolve_block_loaded` `0x3AA9B8`).
+    pub fn race_arrivals(index: Index, race: u8) -> Option<Vec<u64>> {
+        let name = index.locations.get(usize::from(race))?.name.clone();
+        let event = crate::sky::section(&name).and_then(crate::sky::event_of)?;
+        let chunks = vec![1; index.pages.len()];
+        let mut s = Streaming::new(Cache::new(index, chunks), 1);
+        s.load_sections(event);
+        let c = &s.cache;
+        Some((0..c.index().locations.len()).map(|l| if c.location_is_loaded(l) { c.arrived(i16::try_from(c.index().locations[l].base_page).unwrap_or(-1)) } else { 0 }).collect())
+    }
+
     /// The race's load, then the views streamed in around the start (the
     /// GameModule's wait, before the race's first tick).
     pub fn load_event(&mut self, event: usize, eyes: &[Eye]) {

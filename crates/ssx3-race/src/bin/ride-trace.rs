@@ -134,6 +134,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The race's collision holds only its event's locations (and with
     // `--also`, another event's too, streamed in as the trace rode on).
     opts.locations = replay::race_locations(std::path::Path::new(&ssb), location);
+    opts.arrivals = replay::race_arrivals(std::path::Path::new(&ssb), location);
     opts.streamed = replay::streamed_locations(std::path::Path::new(&ssb), &also);
     let mut names = Names::parse(&ssx3_formats::data::read(ssb.with_extension("psm"))?, &ssx3_formats::data::read(ssb.with_extension("phm"))?)?;
     names.locations = ssx3_formats::world::sdb::location_names(&ssx3_formats::data::read(ssb.with_extension("sdb"))?)?;

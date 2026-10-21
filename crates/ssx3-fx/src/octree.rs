@@ -279,6 +279,33 @@ impl<T> Octree<T> {
     }
 }
 
+/// The order the near walks (`world_collect_near` `0x332880` down
+/// `octree_walk_near` `0x33B210`, and the world queries' walkers) reach the
+/// nodes of cells `a` and `b`: the roots in turn (0 to 7, by the cell's
+/// octant), then down each root a node before its children, the children in
+/// [`WALK`] order. Equal for one cell; a node's own list is then newest
+/// first. (The walks' "wholly inside" branch, which takes the children in
+/// slot order, needs a box holding a whole grown cell of 2,048 cm or more:
+/// no query's.)
+pub fn walk_cmp(a: Key, b: Key) -> std::cmp::Ordering {
+    let (oa, ob) = (octant(a), octant(b));
+    if oa != ob {
+        return oa.cmp(&ob);
+    }
+    let up = |k: Key, level: i32| k.cell.map(|c| c >> (level - k.level).min(31));
+    let top = a.level.max(b.level);
+    if up(a, top) == up(b, top) {
+        // One holds the other: the higher first.
+        return b.level.cmp(&a.level);
+    }
+    let mut m = top + 1;
+    while up(a, m) != up(b, m) && m < 62 {
+        m += 1;
+    }
+    let rank = |k: Key| WALK.iter().position(|&w| w == slot(up(k, m - 1))).unwrap_or(8);
+    rank(a).cmp(&rank(b))
+}
+
 /// The order the view's walk visits a node's children (`world_octree_cull`
 /// `0x22A820`, unrolled): x changing first, then y, then z, each step one
 /// bit (slots by [`slot`]'s bits: x 4, y 2, z 1).
@@ -565,6 +592,30 @@ mod tests {
         // Past b's grown cell, only the big one.
         let (lo, hi) = cube(Vec3::new(6000.0, 1000.0, 1000.0), 1000.0);
         assert_eq!(o.near(lo, hi), vec![&'c']);
+    }
+
+    #[test]
+    fn walk_cmp_orders_cells_as_the_walk_reaches_them() {
+        // Boxes spread over a few cells of two octants and three levels;
+        // what a box reaches the walk lists in `walk_cmp`'s order (newest
+        // first within a cell).
+        let mut o = Octree::default();
+        let mut boxes = Vec::new();
+        let mut n = 0;
+        for &(x, y, z, r) in &[(1000.0, 1000.0, 1000.0, 50.0), (3000.0, 1000.0, 1000.0, 50.0), (1000.0, 3000.0, 5000.0, 50.0), (5000.0, 5000.0, 1000.0, 50.0), (1000.0, 1000.0, 1000.0, 3000.0), (-1000.0, 1000.0, 1000.0, 50.0), (3000.0, 3000.0, 3000.0, 1500.0), (1000.0, 1000.0, 1000.0, 40.0), (7000.0, 1000.0, 3000.0, 50.0)] {
+            let (lo, hi) = cube(Vec3::new(x, y, z), r);
+            o.insert(lo, hi, n);
+            boxes.push(key(lo, hi));
+            n += 1;
+        }
+        // Thin in z, so that no grown cell lies wholly inside it (the
+        // walkers' take-all branch).
+        let (lo, hi) = (Vec3::new(-2000.0, 0.0, 950.0), Vec3::new(8000.0, 6000.0, 1050.0));
+        let walked: Vec<usize> = o.near(lo, hi).into_iter().copied().collect();
+        assert!(walked.len() >= 6);
+        let mut sorted = walked.clone();
+        sorted.sort_by(|&a, &b| walk_cmp(boxes[a], boxes[b]).then(b.cmp(&a)));
+        assert_eq!(walked, sorted);
     }
 
     #[test]

@@ -366,6 +366,8 @@ impl Builder {
             inactive: 0,
             streamed: None,
             filed: 0,
+            arrivals: (0..64).collect(),
+            instance_rank: Default::default(),
             built: None,
             journal: Journal::default(),
         }
@@ -498,6 +500,15 @@ pub struct CollisionWorld {
     /// The locations whose spline segments are in [`Self::spline_tree`]
     /// and whose boxes have grown its roots.
     filed: u64,
+    /// When each location's blocks last arrived (`chunkresolve_block_loaded`
+    /// `0x3AA9B8` files each block's patches and instances in entry order,
+    /// each at the head of its node's lists, so the latest arrival's come
+    /// first in a node: [`Self::set_arrival`]); by location index until
+    /// told.
+    arrivals: Vec<u64>,
+    /// Each instance's place in its location's block (the world's list), the
+    /// order its block files them in.
+    instance_rank: Arc<HashMap<ObjectId, u32>>,
     /// The instances' bins and boxes as the race began
     /// ([`CollisionWorld::mark_built`]): what the wire form of a snapshot
     /// writes the race's changes to them against ([`wire_base`]).
@@ -583,6 +594,9 @@ pub struct Dynamics {
     stalls: crate::rail::RailsSaved,
     /// The locations absent and not activated (a streamed world's).
     locations: (u64, u64),
+    /// When each location last arrived ([`CollisionWorld::set_arrival`]).
+    #[serde(default)]
+    arrivals: Vec<u64>,
 }
 
 /// The instances that collide, binned by their boxes as placed.
@@ -741,6 +755,7 @@ impl CollisionWorld {
         self.rails.saved_into(&mut d.rails);
         self.stalls.saved_into(&mut d.stalls);
         d.locations = (self.absent, self.inactive);
+        d.arrivals.clone_from(&self.arrivals);
     }
 
     /// Back as [`Self::dynamics`] took it: from this world, or from another
@@ -780,6 +795,9 @@ impl CollisionWorld {
         self.rails.load(&d.rails);
         self.stalls.load(&d.stalls);
         (self.absent, self.inactive) = d.locations;
+        if d.arrivals.len() == self.arrivals.len() {
+            self.arrivals.clone_from(&d.arrivals);
+        }
     }
 
     /// Another world's snapshot in this one's journal order: its ranges and
@@ -2290,6 +2308,7 @@ pub fn from_world_in(w: &World, names: &names::Names, keep: impl Fn(u8) -> bool)
     for (_, inst) in w.instances.iter().filter(|(l, _)| keep(*l)) {
         world.set_static_box(inst.id, Vec3::from(inst.bounds.0), Vec3::from(inst.bounds.1));
     }
+    world.instance_rank = Arc::new(w.instances.iter().enumerate().map(|(k, (_, inst))| (inst.id, k as u32)).collect());
     // Filed in the world's one octree, under the roots everything grows.
     world.spline_tree = ssx3_fx::octree::Octree::with_roots(&ssx3_fx::octree::world_roots_in(w, &keep));
     for (location, id, s) in w.splines.iter().filter(|(l, _, _)| keep(*l)) {

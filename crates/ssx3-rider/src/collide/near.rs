@@ -143,7 +143,7 @@ impl NearSet {
     }
 
     fn has_instance(&self, instance: ObjectId, copy: u8) -> bool {
-        self.instances.binary_search(&(instance, copy)).is_ok()
+        self.instances.contains(&(instance, copy))
     }
 }
 
@@ -231,6 +231,74 @@ impl CollisionWorld {
         self.removals = self.removals.wrapping_add(1);
     }
 
+    /// A location's blocks have arrived as the `arrived`th (the stream's
+    /// count of pages read, `ssx3_fx::stream::Cache::arrived` of its base
+    /// page, which holds its blocks): its patches and instances are filed
+    /// at the heads of their nodes' lists, before those of every location
+    /// that arrived earlier.
+    pub fn set_arrival(&mut self, location: u8, arrived: u64) {
+        if let Some(a) = self.arrivals.get_mut(usize::from(location)) {
+            *a = arrived;
+        }
+    }
+
+    /// When a location's blocks last arrived ([`Self::set_arrival`]).
+    fn arrival(&self, location: u8) -> u64 {
+        self.arrivals.get(usize::from(location)).copied().unwrap_or(0)
+    }
+
+    /// The order the octree's walks meet patches `a` and `b` (the near set's
+    /// `+0x110` list, `octree_walk_near` `0x33B210`, and the world queries'
+    /// `world_query_hits` `0x335840`): by their cells
+    /// (`ssx3_fx::octree::walk_cmp`, each patch filed by its box
+    /// `+0x158`–`+0x16C`), then within one cell's list the newest first: the
+    /// location that arrived last, then the later in its block.
+    fn patch_walk_cmp(&self, a: u32, b: u32) -> std::cmp::Ordering {
+        let filed = |k: u32| {
+            let p = &self.patches[k as usize].1;
+            ssx3_fx::octree::key(Vec3::from(p.bounds_min), Vec3::from(p.bounds_max))
+        };
+        let newest = |k: u32| (self.arrival(self.patch_grids[k as usize].location), k);
+        ssx3_fx::octree::walk_cmp(filed(a), filed(b)).then_with(|| newest(b).cmp(&newest(a)))
+    }
+
+    /// The order the octree's walks meet instances `a` and `b` (the near
+    /// set's `+0x0C` list): as [`Self::patch_walk_cmp`], each filed by its
+    /// box as placed (`+0x60`–`+0x74`), newest first in a cell. A copy of a
+    /// MultiSplineModifier's (filed by the scripts at run time, after every
+    /// block) by the box it is gathered by, the later copy first.
+    fn instance_walk_cmp(&self, a: (ObjectId, u8), b: (ObjectId, u8)) -> std::cmp::Ordering {
+        let filed = |(id, copy): (ObjectId, u8)| {
+            let moving = match self.gates.get(&id) {
+                Some(super::Gate::Moving(boxes)) => boxes.get(usize::from(copy)).copied(),
+                _ => None,
+            };
+            let (lo, hi) = moving.or_else(|| self.static_boxes.get(&id).copied()).unwrap_or((Vec3::ZERO, Vec3::ZERO));
+            let newest = if moving.is_some() { (u64::MAX, u32::from(copy)) } else { (self.arrival(id.0), self.instance_rank.get(&id).copied().unwrap_or(id.1)) };
+            (ssx3_fx::octree::key(lo, hi), newest)
+        };
+        let ((ka, na), (kb, nb)) = (filed(a), filed(b));
+        ssx3_fx::octree::walk_cmp(ka, kb).then_with(|| nb.cmp(&na)).then_with(|| b.cmp(&a))
+    }
+
+    /// Hits put in the order the walk meets their instances
+    /// ([`Self::instance_walk_cmp`]), each instance's own in the order
+    /// they came; anything else (patches, a test world's meshes) first, as
+    /// it came.
+    fn in_walk_order<T>(&self, hits: &mut [T], tri: impl Fn(&T) -> (u32, u8)) {
+        hits.sort_by(|a, b| {
+            let (ta, ca) = tri(a);
+            let (tb, cb) = tri(b);
+            match (self.source(ta), self.source(tb)) {
+                (Some(sa), Some(sb)) if sa.instance == sb.instance && ca == cb => std::cmp::Ordering::Equal,
+                (Some(sa), Some(sb)) => self.instance_walk_cmp((sa.instance, ca), (sb.instance, cb)),
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        });
+    }
+
     /// `world_collect_near` (`0x332880`) into `near` for the box `lo`–`hi`
     /// (the rider's, [`rider_bounds`]): the octree's removal count, the
     /// patches whose boxes (`+0x158`–`+0x16C`) meet it, faces included
@@ -240,9 +308,10 @@ impl CollisionWorld {
     /// as placed (`+0x60`), with 0x40 their object's moving bounds, each
     /// copy of a MultiSplineModifier by its own; none whose collision the
     /// scripts turned off (their flags 0x60 cleared). No room is checked
-    /// (64 patches, 64 instances). The game's order is the octree's walk;
-    /// here the patches go by their index and the instances by id. The
-    /// third list's spline segments: every one filed in a node the walk
+    /// (64 patches, 64 instances). Both lists in the walk's order
+    /// ([`Self::patch_walk_cmp`], [`Self::instance_walk_cmp`]), which
+    /// decides which patch a query's cache names last and which instances'
+    /// hits come first. The third list's spline segments: every one filed in a node the walk
     /// takes, its cell grown by 0.2 a side meeting the box, the segment's
     /// own box untested (`ssx3_fx::octree`).
     pub fn gather_near(&self, lo: Vec3, hi: Vec3, near: &mut NearSet) {
@@ -290,8 +359,10 @@ impl CollisionWorld {
         }
         near.patches.sort_unstable();
         near.patches.dedup();
+        near.patches.sort_by(|&a, &b| self.patch_walk_cmp(a, b));
         near.instances.sort_unstable();
         near.instances.dedup();
+        near.instances.sort_by(|&a, &b| self.instance_walk_cmp(a, b));
     }
 
     /// Whether a query with the box `lo`–`hi` takes patch `k` from a near
@@ -432,6 +503,7 @@ impl CollisionWorld {
                 let mut v: Vec<u32> = met.iter().filter_map(|h| self.patch_index(h.tri)).collect();
                 v.sort_unstable();
                 v.dedup();
+                v.sort_by(|&a, &b| self.patch_walk_cmp(a, b));
                 v
             }
         };
@@ -458,6 +530,8 @@ impl CollisionWorld {
                 out.push(*h);
             }
         }
+        let patches = out.iter().take_while(|h| self.source(h.tri).is_none()).count();
+        self.in_walk_order(&mut out[patches..], |h| (h.tri, h.copy));
     }
 
     /// The body's sphere tree against a rider's near set (`ridertree_query_new`
@@ -511,6 +585,7 @@ impl CollisionWorld {
                 let mut v: Vec<u32> = cells(lo, hi).filter_map(|cell| self.patch_bins.get(&cell)).flatten().copied().collect();
                 v.sort_unstable();
                 v.dedup();
+                v.sort_by(|&a, &b| self.patch_walk_cmp(a, b));
                 v
             }
         };
@@ -540,6 +615,8 @@ impl CollisionWorld {
                 hits.push(*c);
             }
         }
+        let patches = hits.iter().take_while(|c| self.source(c.tri).is_none()).count();
+        self.in_walk_order(&mut hits[patches..], |c| (c.tri, c.copy));
         let target = if human { 2.0 * bound.1 } else { -1.0 };
         self.pick_nearest(hits, |c| c.depth, |c| c.tri, target)
     }
@@ -594,6 +671,7 @@ impl CollisionWorld {
         let (lo, hi) = query_box(spheres, bound);
         self.instance_hits_all(spheres, bound, out);
         out.retain(|c| self.source(c.tri).is_some_and(|s| self.near_reaches(near, s.instance, c.copy, lo, hi)));
+        self.in_walk_order(out, |c| (c.tri, c.copy));
         out.truncate(64);
     }
 }

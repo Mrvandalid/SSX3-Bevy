@@ -64,6 +64,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let held = |l: u8| loaded.as_ref().is_none_or(|k| k.get(usize::from(l)).copied().unwrap_or(false));
     let mut world = collide::from_world_in(&w, &names, held);
+    // Filed in the octree in the order the race's load brought them in.
+    for (l, &a) in ssx3_race::replay::race_arrivals(&ssb, location).unwrap_or_default().iter().enumerate() {
+        world.set_arrival(l as u8, a);
+    }
     // The loaded locations' scripts (the course's alone without them):
     // what they hide stops colliding.
     let scripted = |l: u8| if loaded.is_some() { held(l) } else { l == location };

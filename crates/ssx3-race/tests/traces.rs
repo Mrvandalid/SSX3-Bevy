@@ -140,6 +140,7 @@ fn reference_traces_keep_their_score() {
             sizes: sizes.to_vec(),
             save: save_state(&path),
             locations: replay::race_locations(&ssb, location),
+            arrivals: replay::race_arrivals(&ssb, location),
             streamed: replay::streamed_locations(&ssb, also),
             ..Options::default()
         };

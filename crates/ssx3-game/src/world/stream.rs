@@ -206,6 +206,9 @@ fn location_scripts(stream: &mut WorldStream, mut scripts: Option<&mut ssx3_race
     for l in 0..stream.loaded.len() {
         let cache = &stream.streaming.cache;
         let (now, active) = (cache.location_is_loaded(l), cache.zone(l) == Some(ssx3_fx::stream::Zone::Active));
+        // When its base page (which holds its blocks) came in: the order
+        // its patches and instances are filed in the octree's lists.
+        let arrived = cache.index().locations.get(l).map_or(0, |loc| cache.arrived(i16::try_from(loc.base_page).unwrap_or(-1)));
         if (now, active) == (stream.loaded[l], stream.active[l]) {
             continue;
         }
@@ -214,6 +217,9 @@ fn location_scripts(stream: &mut WorldStream, mut scripts: Option<&mut ssx3_race
         let Ok(location) = u8::try_from(l) else { continue };
         let started = std::time::Instant::now();
         world.set_location(location, now, active);
+        if now && !was {
+            world.set_arrival(location, arrived);
+        }
         if now && !was {
             let roots = stream.roots.grown(stream.boxes.get(l).into_iter().flatten().copied());
             if roots != stream.roots {

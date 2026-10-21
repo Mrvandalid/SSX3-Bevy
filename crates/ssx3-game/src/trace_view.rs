@@ -122,7 +122,7 @@ pub fn start(commands: &mut Commands, w: &World, names: Names, args: &Args, loca
     let map_path = ssb.ancestors().nth(5).ok_or("no DATA folder above the world")?.join("CONFIG/INPUT.MAP");
     let map = pad::InputMap::parse(&ssx3_formats::data::read_to_string(&map_path).map_err(|e| format!("{}: {e}", map_path.display()))?);
     let anims = ssb.ancestors().nth(6).and_then(|x| ssx3_rider::anim::Library::load(&x.join("DATA/CHAR"))).map(Arc::new);
-    let opts = Options { resync: !args.trace_free, sizes: args.sizes.clone(), rider: args.rider.clone().unwrap_or_else(|| "zoe".into()), save, locations: ssx3_race::replay::race_locations(std::path::Path::new(&args.world), location), ..Options::default() };
+    let opts = Options { resync: !args.trace_free, sizes: args.sizes.clone(), rider: args.rider.clone().unwrap_or_else(|| "zoe".into()), save, locations: ssx3_race::replay::race_locations(std::path::Path::new(&args.world), location), arrivals: ssx3_race::replay::race_arrivals(std::path::Path::new(&args.world), location), ..Options::default() };
     let begin = || Replay::new(w, &names, location, Arc::clone(&rows), map.clone(), anims.clone(), &opts).map_err(|e| e.to_string());
     let started = std::time::Instant::now();
     let (mut replay, mut race, mut world) = begin()?;
