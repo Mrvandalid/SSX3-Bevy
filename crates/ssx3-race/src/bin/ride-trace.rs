@@ -34,7 +34,11 @@
 //! another event, `Options::streamed`). With `PADX` each step whose pad words, packed from the
 //! samples, aren't the game's own (a trace with `pad_run…`) is printed;
 //! with `OBONES=CM` each row where another rider's posed bone is off the
-//! game's by more than CM. The replay itself is `ssx3_race::replay`.
+//! game's by more than CM; with `OBONEX` and `--ulps K` (K another rider)
+//! each row where rider K's posed bones aren't the game's to the bit, each
+//! bone's largest lane apart in floats; with `OINSTS=K,FROM,TO` rider K's
+//! blender instances beside the game's (as `INSTS`) on those ticks. The
+//! replay itself is `ssx3_race::replay`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -352,6 +356,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             for sc in inst.clips.iter().filter(|c| c.4) {
                                 println!("    game layer {} clip {} time {:e} weight {:e} (inst {:e} sub {:e})", 3 - l, sc.0, sc.1, game_weight(inst, sc, l), inst.fade[0], sc.3);
                             }
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(spec) = std::env::var("OINSTS") {
+            let v: Vec<u32> = spec.split(',').filter_map(|s| s.parse().ok()).collect();
+            if let (&[k, a, b], Some(lib)) = (&v[..], race.anims.as_ref()) && (a..=b).contains(&row.tick) && let Some(o) = row.others.get(k as usize - 1) {
+                let bank = lib.bank();
+                println!("OINSTS {}", row.tick);
+                for x in race.racers[k as usize].anim.insts(lib, &bank) {
+                    println!("    port layer {} clip {} time {:e} weight {:e} mirror {} rot {:?}", x.layer, x.clip, x.time, x.weight, x.mirror, x.rot);
+                }
+                for (l, layer) in o.layers.iter().enumerate() {
+                    for inst in layer.iter().flatten() {
+                        for sc in inst.clips.iter().filter(|c| c.4) {
+                            println!("    game layer {} clip {} time {:e} weight {:e} (inst {:e} sub {:e})", 3 - l, sc.0, sc.1, game_weight(inst, sc, l), inst.fade[0], sc.3);
                         }
                     }
                 }

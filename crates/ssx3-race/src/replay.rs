@@ -1327,8 +1327,8 @@ impl Replay {
             take_state(&mut race.racers[0].board, &row.seen());
             take_landing(&mut race.racers[0].board, &row.seen(), inst);
             take_rail(&mut race.racers[0].board, world, &r);
-            take_catch_anim(&mut race.racers[0].board, row);
-            take_rail_left(&mut race.racers[0], row, off);
+            take_catch_anim(&mut race.racers[0].board, row.layer2, inst);
+            take_rail_left(&mut race.racers[0], row.layer2, inst, off);
             take_meter(&mut race.racers[0], &row.hidden);
         } else if apart && self.resync && riding(&race.racers[0], &row.seen()) {
             out.player.resynced = true;
@@ -1401,6 +1401,20 @@ impl Replay {
             if self.ulps == Some(k + 1) {
                 print_ulps(row.tick, &r.board, &o.seen);
                 print_rail(row.tick, &r.board, o.rail.as_ref());
+                // With `OBONEX` set, its posed bones' gaps to the game's
+                // (`r{slot}_bone…`), the largest lane of each in floats.
+                if std::env::var_os("OBONEX").is_some()
+                    && let (Some(pb), Some(gb)) = (r.board.posed.bones.as_ref(), row.other_bones.get(k))
+                {
+                    let key = |x: f32| if x.to_bits() >> 31 == 1 { -i64::from(x.to_bits() & 0x7FFF_FFFF) } else { i64::from(x.to_bits()) };
+                    let gaps: Vec<i64> = pb.bones.iter().zip(gb).map(|(p, g)| {
+                        let a = r.board.pos + p.0;
+                        [key(a.x) - key(g.x), key(a.y) - key(g.y), key(a.z) - key(g.z)].iter().map(|v| v.abs()).max().unwrap_or(0)
+                    }).collect();
+                    if gaps.iter().any(|&g| g != 0) {
+                        println!("OBONEX {} state {} {gaps:?}", row.tick, o.seen.state);
+                    }
+                }
             }
             let every = self.every && o.seen.mode == 0 && r.board.grounded && matches!(o.seen.state, 0 | 3 | 6);
             let held = self.resync && self.free.is_none_or(|(f, t)| f != k + 1 || row.tick < t);
@@ -1415,12 +1429,18 @@ impl Replay {
                 take_meter(r, &o.seen.hidden);
             }
             // On a rail, with the trace's rail step (the probe's
-            // `r{slot}_rail_*`): the rider takes it, as the player does.
+            // `r{slot}_rail_*`, det-i on): the rider takes it as the player
+            // does, with its landing, catch anim, rail left and meter.
             let b = &r.board;
             let on_rail = o.seen.mode == 4 && matches!(o.seen.state, 2 | 7) && b.crash.is_none() && b.stall.is_none() && b.reset.is_none() && b.gate.is_none() && r.tricks.uber_grind.is_none();
             let railed = !resynced && apart && held && on_rail && o.rail.is_some_and(|rr| {
+                let off = r.board.rails.off;
                 take_state(&mut r.board, &o.seen);
+                take_landing(&mut r.board, &o.seen, inst);
                 take_rail(&mut r.board, world, &rr);
+                take_catch_anim(&mut r.board, o.seen.anim, inst);
+                take_rail_left(r, o.seen.anim, inst, off);
+                take_meter(r, &o.seen.hidden);
                 true
             });
             let resynced = resynced || railed;
@@ -2123,9 +2143,9 @@ fn take_state(b: &mut Board, r: &Seen) {
 /// instances: the game's newest instance's time and rate while it plays
 /// one, else none. A catch the port made a tick after the game's, or
 /// missed, otherwise comes in as the grind with no catch anim.
-fn take_catch_anim(b: &mut Board, row: &Row) {
-    let Some(inst) = row.inst2[0] else { return };
-    let catching = row.layer2.is_some_and(|a| (0x44..=0x46).contains(&a)) && (157..=159).contains(&(inst.clips[0].0 as usize));
+fn take_catch_anim(b: &mut Board, layer2: Option<u16>, inst: Option<Instance>) {
+    let Some(inst) = inst else { return };
+    let catching = layer2.is_some_and(|a| (0x44..=0x46).contains(&a)) && (157..=159).contains(&(inst.clips[0].0 as usize));
     b.anim.catch_anim = catching.then_some((inst.clips[0].1, inst.rate));
 }
 
@@ -2134,9 +2154,9 @@ fn take_catch_anim(b: &mut Board, row: &Row) {
 /// and the rail spin's anim (0x31–0x36, clips 219–224) the game plays,
 /// with its instance's time when the trace has layer 2's instances, else
 /// the port's own it left during when it is the game's anim.
-fn take_rail_left(r: &mut crate::race::Racer, row: &Row, off: Option<(u8, Option<(u16, f32)>)>) {
-    let spin = row.layer2.filter(|a| (0x31..=0x36).contains(a)).and_then(|anim| {
-        let timed = row.inst2[0].filter(|i| i.clips[0].0 == u32::from(anim - 0x31) + 219).map(|i| (anim, i.clips[0].1));
+fn take_rail_left(r: &mut crate::race::Racer, layer2: Option<u16>, inst: Option<Instance>, off: Option<(u8, Option<(u16, f32)>)>) {
+    let spin = layer2.filter(|a| (0x31..=0x36).contains(a)).and_then(|anim| {
+        let timed = inst.filter(|i| i.clips[0].0 == u32::from(anim - 0x31) + 219).map(|i| (anim, i.clips[0].1));
         timed.or(off.and_then(|o| o.1).filter(|s| s.0 == anim))
     });
     r.tricks.take_rail_left(&r.board, off.is_some(), spin);
