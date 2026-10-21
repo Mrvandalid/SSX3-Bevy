@@ -1527,6 +1527,8 @@ fn leaving_a_rail_starts_the_search_before_the_cap() {
     (board.rails.post, board.boosts.cap, board.vel) = (Some(Vec3::X), 1000.0, Vec3::new(1200.0, 0.0, 0.0));
     board.post_step();
     assert_eq!(board.landing.predictor.vel, Vec3::new(1200.0, 0.0, 0.0));
-    assert_eq!(board.vel, Vec3::new(1000.0, 0.0, 0.0));
+    // Held to the cap in the game's arithmetic (the VU0's length, `div.s`).
+    let v = Vec3::new(1200.0, 0.0, 0.0);
+    assert_eq!(board.vel, crate::fpu::scale3(v, crate::fpu::fdiv(1000.0, crate::fpu::vlen(v))));
     assert_eq!(board.post_mode(), crate::board::Mode::Rail);
 }
