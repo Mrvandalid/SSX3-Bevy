@@ -317,8 +317,10 @@ impl Equip {
     /// Buying: an item not owned and of the shop's peak (any with no peak),
     /// a folder when it holds one (`fe_charequip_folder_buyable`
     /// `0x19B0D0`: through its folders, an item with flag 4, not a folder,
-    /// not owned, of the peak). Sorted by their place (`0x198DD8`, the i16
-    /// at +0x0A; the game's `qsort`, here a stable sort).
+    /// not owned, of the peak). Sorted by the library's `qsort`
+    /// (`0x418AE8`, `ssx3_formats::qsort`) with `0x198DD8` (the first
+    /// item's place, the i16 at +0x0A, less the second's), so items of one
+    /// place come out in `qsort`'s order, not the listing's.
     fn fill(&mut self, w: &Wardrobe, folder: i16) {
         self.items.clear();
         let Some(b) = w.bolt.as_ref() else { return };
@@ -341,7 +343,7 @@ impl Equip {
                 items.push((item.order, item.id));
             }
         }
-        items.sort_by_key(|i| i.0);
+        ssx3_formats::qsort::qsort(&mut items, &|a: &(i16, i16), b: &(i16, i16)| a.0.cmp(&b.0));
         self.items = items.into_iter().map(|i| i.1).collect();
     }
 
@@ -989,5 +991,34 @@ mod tests {
     fn preview_files() {
         assert_eq!(preview_file(ICONS[0], "i044"), "data/char/mobytxp.big|moby_icon_044.ssh");
         assert_eq!(preview_file(ICONS[2], "i365"), "data/char/allegtxp.big|arielle_icon_365.ssh");
+    }
+
+    /// The equip lists' ties: nine folders hold items of one place
+    /// (`BOLTPS2.DAT`); in the full lists (everything owned, Equip Gear) and
+    /// the shop's (nothing owned, Buy Gear at each peak) the library's
+    /// `qsort` leaves them in the listing's order, as a stable sort would.
+    #[test]
+    fn retail_equip_ties() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let bolt = Arc::new(ssx3_formats::rider::bolt::parse(&std::fs::read(root.join("DATA/CHAR/BOLTPS2.DAT")).unwrap()).unwrap());
+        let mut tied = Vec::new();
+        for (buy, state, place) in [(false, 2, 0x11), (true, 0, 0x11), (true, 0, 0x13), (true, 0, 0x15)] {
+            let states = (0..10u8).map(|c| bolt.items_of(c).map(|i| (i.id, state)).collect()).collect();
+            let mut w = Wardrobe { bolt: Some(bolt.clone()), states, ..Default::default() };
+            for c in 0..10u8 {
+                let mut e = Equip::new(0, c, buy, false, place, &mut w);
+                for f in bolt.items_of(c).filter(|i| i.flags & 0x20 != 0).map(|i| i.id) {
+                    e.fill(&w, f);
+                    let place = |id: &i16| bolt.item(c, *id).unwrap().order;
+                    let mut stable = e.items.clone();
+                    stable.sort_by_key(place);
+                    assert_eq!(e.items, stable, "character {c} folder {f}");
+                    if !buy && e.items.windows(2).any(|p| place(&p[0]) == place(&p[1])) {
+                        tied.push((c, f));
+                    }
+                }
+            }
+        }
+        assert_eq!(tied, [(1, 24), (1, 3), (1, 10), (3, 23), (4, 23), (4, 9), (5, 19), (8, 9), (9, 6)]);
     }
 }
