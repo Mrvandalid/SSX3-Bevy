@@ -96,9 +96,18 @@ struct Parsed {
 }
 
 /// Reads and parses the world (`bam.ssb`) and its stream index.
-fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool) -> Result<Parsed, String> {
+fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool, edits: Option<ssx3_mods::map_edit::Edits>) -> Result<Parsed, String> {
     let bytes = ssx3_formats::data::read(&world_path).map_err(|e| format!("{world_path}: {e} (run ssx3-extract first, or pass --world)"))?;
-    let w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).map_err(|e| format!("bam.ssb parses: {e:?}"))?;
+    let mut w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).map_err(|e| format!("bam.ssb parses: {e:?}"))?;
+    // The map-edit mod's seam (`crate::mods::map_edit`): the edits before
+    // anything is built from the world.
+    if let Some(e) = edits {
+        let r = e.apply(&mut w);
+        info!("map-edit: {} moved, {} copied, {} removed", r.moved, r.copied, r.removed);
+        if !r.missing.is_empty() {
+            warn!("map-edit: no instance {:?}", r.missing);
+        }
+    }
     info!("{} patches, {} splines, {} textures", w.patches.len(), w.splines.len(), w.textures.len());
     // What the draw test streams by (`crate::world::stream`): a race's event's
     // locations, looking round every location.
@@ -206,15 +215,16 @@ fn load(mut l: Loader) {
     let (world_path, tracks, location, players) = (l.args.world.clone(), l.args.tracks.clone(), l.setup.location, crate::views::players(&l.args, &l.setup));
     // A trace's replay builds its own collision (`crate::trace_view`).
     let collide = l.args.trace.is_none();
+    let edits = crate::mods::map_edit::edits(&l.args);
     if let Some(mode_load) = l.mode_load.as_mut() {
         // `gamemodule_load`: the progress's rate, then its first target.
         mode_load.calls.push(Ease::Init(loading::GAME_RATE));
         mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[0]));
-        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide) });
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide, edits) });
         l.commands.insert_race_resource(WorldLoad { parse: Some(task), staged: None, started });
         return;
     }
-    let parsed = parse(world_path, tracks, location, players, collide).unwrap_or_else(|e| panic!("{e}"));
+    let parsed = parse(world_path, tracks, location, players, collide, edits).unwrap_or_else(|e| panic!("{e}"));
     let mut staged = begin(&mut l, parsed, None);
     while staged.stage != Stage::Done {
         stage(&mut l, &mut staged);

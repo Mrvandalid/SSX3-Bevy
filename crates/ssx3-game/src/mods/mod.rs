@@ -12,6 +12,7 @@ pub mod fast_loads;
 pub mod camera;
 pub mod hd;
 pub mod looks;
+pub mod map_edit;
 pub mod post;
 pub mod online;
 pub mod online_fx;

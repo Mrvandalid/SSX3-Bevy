@@ -63,6 +63,7 @@ A presentation mod that turns out to change a tick (a draw that feeds the ticks,
 | `reflections` | presentation | What the game draws with an environment map (the models with material flags 0x20 or 0x60: the stands', gates' and pods' glass, the icicles, the groomers, the jumbotrons, the metal gates; the terrain patches with flags 0x20 or 0x40: ice) reflects the scene ([below](#reflections)): the reflected ray marched through the view's last picture (screen-space reflections) in place of the map's texel, the rest of the game's second pass kept (the vertex colour's MODULATE, the alpha mask, the addition), as strong as the map is on average. Where the ray finds nothing on the screen, the game's map. Options: quality, resolution, update rate, strength, the game's map kept. | `ssx3_mods::reflections`; `ssx3-game` `mods/reflections.rs`, `mods/reflections.wgsl`, `mods/reflect_capture.wgsl` |
 | `snow-spray` | presentation | The boards' snow spray (carving, braking, landings, powder, the tumble's chunks) drawn as more, smaller flakes ([below](#snow-spray)): each particle the game's spray rings make, where and when the game makes it, drawn as `density` flakes of `size` × its size scattered within it, shaded as small spheres by the course's light set at the rider, faded against the snow behind them and stretched along their motion. Options: density, flake size, sun lighting, soft particles, stretch. | `ssx3_mods::snow_spray`; `ssx3-game` `mods/snow_spray.rs`, `mods/snow_spray.wgsl`; `ssx3_fx::spray::Spray::particles_moving` |
 | `positional-audio` | presentation | The sounds the game places in the world (the riders' boards, impacts, grunts and spoken lines, the world's emitters, the crowds) rendered from the game's azimuth (its listener: the camera) binaurally through a spherical head model for headphones, or panned across 5.1 or 7.1 speakers, instead of its two-speaker pan; the level, pitch, doppler and mix the game's; optionally an inverse-distance falloff ([below](#positional-audio)). Options: output, HRTF strength, distance. | `ssx3_mods::positional_audio`; `ssx3-game` `audio/library.rs` (`Service::frame_into`, `Library::set_place`, `set_channels`), `audio/mod.rs` (`VoiceDecoder::frame_placed`, `Spatial::update`, `library_frame`, `start_library`), `audio/speech.rs` (`Deck::mix_placed`) |
+| `map-edit` | gameplay | The world's placed models (its instances) moved, turned, scaled, copied or taken out as the world loads, from a file of edits ([below](#map-edit)): the collision, the drawing and the octree built from the edited world, so a rider meets what is drawn. Option: the file. | `ssx3_mods::map_edit`; `ssx3-game` `mods/map_edit.rs`, `world/mod.rs`'s `parse` |
 
 ## Packs
 
@@ -74,7 +75,7 @@ A **pack** is a named list of mods and other packs (`Member::Mod`, `Member::Pack
 | `res` | `fill-window`, `ultrawide-hud` | Resolution: the picture made for any window and display (its shape, its rate). Presentation mods only. `ultrawide-hud` acts only with `fill-window`: with the pack on, the HUD keeps to a 16:9 area on a wider window. |
 | `visual` | `fine-terrain`, `hd-textures`, `sharp-textures`, `smooth-lightmaps`, `far-detail`, `clean-edges`, `sharp-shadows`, `crisp-ui` | Visual: the game's pictures drawn more finely, nothing new in them (no new effects, shapes or colours). Presentation mods only. |
 | `sound` | `hi-fi-audio`, `positional-audio` | Sound: the game's sounds heard with today's resampling, mixing and placing, nothing new in them (no new sounds, effects or levels). Presentation mods only. |
-| `gameplay` | `low-gravity`, `carve`, `rail-magnet`, `coyote-time`, `logic-rate`, `unlocks`, `cheats`, `online`, `checkpoint` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
+| `gameplay` | `low-gravity`, `carve`, `rail-magnet`, `coyote-time`, `logic-rate`, `unlocks`, `cheats`, `online`, `checkpoint`, `map-edit` | Gameplay: changes to the riding and the rules, each its own experiment. Gameplay mods only (a run with it on is refused by `--trace`, as each of them is). The overlay shows them together; turning on the whole pack is rarely wanted (they change the riding in different ways). |
 | `camera` | `field-of-view`, `photo-mode`, `replay-camera` | Camera: other ways of looking at the game's state (a field of view, a photo camera, replay cameras), never changing it. Presentation mods only. |
 | `post` | `bloom`, `ambient-occlusion`, `reflections`, `snow-spray` | Post-processing: today's effects over the game's picture, new looks the game never had (unlike `visual`, which draws the game's own pictures more finely). Presentation mods only. |
 | `remaster` | `smooth-riders` | Remaster: the game's own models reshaped (smoother riders), new shapes made from its data (unlike `visual`, whose pictures are the game's drawn more finely, and `post`, which works on the finished picture). Presentation mods only. |
@@ -903,6 +904,21 @@ The lobby, the ghosts, the shared start and results, how to run the signalling s
 **Pictures** (2026-10-16, 2400 × 1350, `--ride 8 --auto --motion tick`, defaults; in the temp folder of the round that made them): a carve and the tumble's chunks after a landing, on and off (not the same tick: the race ticks by the clock).
 
 **Cost** (2026-10-16, RTX 5080, release, 2400 × 1350, Snow Jam `--ride 8 --auto --vsync off --frames 4000`, six riders, `SSX3_FPS`, the median of the seconds' mean frame over the race's first two minutes, the median of the seconds' worst in brackets; other agents building on the machine), alternating: off 11.5, 6.9 ms (26.6, 11.1); on 9.4, 6.2 ms (22.2, 9.2). Within the runs' noise: the frame is the CPU's. Each flake is one instance (13 floats; its corners made in the vertex shader), so a few thousand flakes are some hundred kB a frame; the CPU side is a hash a flake and the rings' particles walked once more (`particles_moving`).
+## map-edit
+
+What makes up a course and which parts a mod can reach: [map-mods.md](map-mods.md). The mod edits the world's instances as it is parsed, before anything is built from it. Its file (the `file` option, `map-edits.toml` by default: from the working directory, else beside `extracted/`) lists `[[move]]`, `[[copy]]` and `[[remove]]` tables, each naming an instance by `instance = [location, index]` (as `ssx3-extract world-near` lists them), with `offset = [x, y, z]` (cm, the game's axes, Z up), `yaw` (degrees about the instance's own place, counter-clockwise from above) and `scale` (× its own). The moves come first, then the copies (of the instances as moved), then the removals. A copy takes the next id of its location, the original's script entry (how it collides) and flags, no event scripts, and streams with the original (drawn while the original's page is in). An id the world doesn't have is named in the log and skipped; a missing or unreadable file leaves the world as the game's.
+
+```toml
+[[move]]
+instance = [8, 716]
+offset = [0, 0, 500]
+yaw = 90
+
+[[copy]]
+instance = [8, 716]
+offset = [1000, 0, 0]
+```
+
 ## Adding a mod
 
 1. Add it to `Mod` in `crates/ssx3-mods/src/lib.rs`: the variant, `ALL`, its `name`, `summary` and `kind`.
