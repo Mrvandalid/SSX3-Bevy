@@ -102,6 +102,7 @@
 mod audio;
 mod challenge;
 mod display;
+mod editor;
 mod fx;
 mod game_replay;
 mod mode;
@@ -225,6 +226,9 @@ pub struct Args {
     pub overlay_keys: bool,
     /// No game data yet: the first-run screen comes first (`setup.rs`).
     pub setup: Option<setup::Setup>,
+    /// `--edit <file>`: the map editor (`editor/`) on this file of the
+    /// `map-edit` mod's edits, the mod on with it.
+    pub edit: Option<String>,
 }
 
 /// A rider named as its file names it: one of the ten characters by its
@@ -238,7 +242,7 @@ pub fn rider_file_name(name: &str) -> String {
 }
 
 fn parse_args() -> Result<(Args, settings::Settings), String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, background: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true, setup: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, background: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true, setup: None, edit: None };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -341,6 +345,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             "--ride" => args.ride = Some(value.parse().map_err(|e| format!("--ride: {e}"))?),
             "--ride-log" => args.ride_log = Some(value),
             "--anim" => args.anim = Some(value),
+            "--edit" => args.edit = Some(value),
             "--off" => args.off = render::passes::Passes::parse(&value)?,
             "--far" => args.far = Some(value.parse().map_err(|e| format!("--far: {e}"))?),
             "--frames" => {
@@ -434,6 +439,11 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
     settings.debug_flags = debug_flags;
     args.mods.extend(settings.mod_set());
     args.mod_options = settings.mod_options.clone();
+    // The map editor plays its file through the map-edit mod.
+    if let Some(file) = &args.edit {
+        args.mods.insert(mods::Mod::MapEdit);
+        args.mod_options.set_text(mods::Mod::MapEdit, "file", file)?;
+    }
     // On for the run as `--mod online` would be, and the options in the
     // settings too, so the overlay's Online tab shows them and a change
     // made there keeps them (a file is written only when a setting changes).
@@ -546,6 +556,7 @@ fn main() -> AppExit {
         .add_plugins((render::sky::SkyPlugin, render::fog::FogPlugin, render::glow::GlowPlugin, render::tint::TintPlugin, fx::lightning::LightningPlugin, fx::trail::TrailPlugin, fx::sparkle::SparklePlugin, fx::snow::SnowPlugin, fx::spray::SprayPlugin, fx::sparks::SparksPlugin, fx::punch::PunchPlugin, fx::ribbon::RibbonPlugin, render::rider_light::RiderLightPlugin, render::shadow::ShadowPlugin, render::lens::LensPlugin))
         .add_plugins(fx::points::PointsPlugin)
         .add_plugins(fx::beam::BeamPlugin)
+        .add_plugins(editor::EditorPlugin)
         .add_plugins(setup::screen::SetupScreenPlugin)
         .add_plugins((fx::anger::AngerPlugin, fx::splash::SplashPlugin, render::passes::PassesPlugin, render::projection::FarCullPlugin, render::in_view::InViewPlugin, render::cull::CullPlugin, render::tess::TessPlugin, ui::inspect::InspectPlugin, mods::ModsPlugin, mods::post::PostPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))
         .add_plugins((ui::overlay::OverlayPlugin, ui::select_layer::SelectLayerPlugin, ui::debug::DebugPlugin, render::encoding::EncodingPlugin, mods::hd::HdPlugin, mods::soft_seams::SoftSeamsPlugin, smooth::SmoothPlugin, window_icon::WindowIconPlugin))

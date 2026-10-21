@@ -93,16 +93,30 @@ struct Parsed {
     /// A race's collision (`collide::from_world`), built on the parse's
     /// thread rather than in the ride's stage.
     collision: Option<ssx3_rider::collide::CollisionWorld>,
+    /// The map editor's: the disc's instances and the copies' ids
+    /// (`crate::editor`).
+    editing: Option<crate::editor::Loaded>,
 }
 
 /// Reads and parses the world (`bam.ssb`) and its stream index.
-fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool, edits: Option<ssx3_mods::map_edit::Edits>) -> Result<Parsed, String> {
+fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, players: usize, collide: bool, edits: Option<ssx3_mods::map_edit::Edits>, editing: bool) -> Result<Parsed, String> {
     let bytes = ssx3_formats::data::read(&world_path).map_err(|e| format!("{world_path}: {e} (run ssx3-extract first, or pass --world)"))?;
     let mut w = world::World::load(&bytes, |t| tracks.as_ref().is_none_or(|ts| ts.contains(&t))).map_err(|e| format!("bam.ssb parses: {e:?}"))?;
+    // The map editor keeps the disc's instances, before the edits.
+    let mut editing = editing.then(|| {
+        let ssb = std::path::Path::new(&world_path);
+        let read = |ext: &str| ssx3_formats::data::read(ssb.with_extension(ext)).ok();
+        let names = read("psm").zip(read("phm")).and_then(|(psm, phm)| ssx3_formats::world::names::Names::parse(&psm, &phm).ok());
+        let list = |k: usize| names.as_ref().map(|n| n.by_id(k).into_iter().map(|(id, s)| (id, s.to_string())).collect()).unwrap_or_default();
+        crate::editor::Loaded { disc: w.instances.clone(), copies: Vec::new(), names: list(ssx3_formats::world::names::list::INSTANCES), model_names: list(ssx3_formats::world::names::list::MODELS) }
+    });
     // The map-edit mod's seam (`crate::mods::map_edit`): the edits before
     // anything is built from the world.
     if let Some(e) = edits {
         let r = e.apply(&mut w);
+        if let Some(ed) = editing.as_mut() {
+            ed.copies = r.copies.clone();
+        }
         info!("map-edit: {} moved, {} copied, {} removed", r.moved, r.copied, r.removed);
         if !r.missing.is_empty() {
             warn!("map-edit: no instance {:?}", r.missing);
@@ -134,7 +148,7 @@ fn parse(world_path: String, tracks: Option<Vec<u8>>, location: Option<u8>, play
             None => ssx3_rider::collide::from_world(&w, &names),
         })
     });
-    Ok(Parsed { w, stream, collision })
+    Ok(Parsed { w, stream, collision, editing })
 }
 
 /// The race's load running over frames while its loading screen is up
@@ -216,15 +230,16 @@ fn load(mut l: Loader) {
     // A trace's replay builds its own collision (`crate::trace_view`).
     let collide = l.args.trace.is_none();
     let edits = crate::mods::map_edit::edits(&l.args);
+    let editing = l.args.edit.is_some();
     if let Some(mode_load) = l.mode_load.as_mut() {
         // `gamemodule_load`: the progress's rate, then its first target.
         mode_load.calls.push(Ease::Init(loading::GAME_RATE));
         mode_load.calls.push(Ease::Target(loading::GAME_TARGETS[0]));
-        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide, edits) });
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { parse(world_path, tracks, location, players, collide, edits, editing) });
         l.commands.insert_race_resource(WorldLoad { parse: Some(task), staged: None, started });
         return;
     }
-    let parsed = parse(world_path, tracks, location, players, collide, edits).unwrap_or_else(|e| panic!("{e}"));
+    let parsed = parse(world_path, tracks, location, players, collide, edits, editing).unwrap_or_else(|e| panic!("{e}"));
     let mut staged = begin(&mut l, parsed, None);
     while staged.stage != Stage::Done {
         stage(&mut l, &mut staged);
@@ -269,7 +284,10 @@ const MODEL_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// What the stages start from.
 fn begin(l: &mut Loader, parsed: Parsed, budget: Option<std::time::Duration>) -> Staged {
-    let Parsed { w, stream, collision } = parsed;
+    let Parsed { w, stream, collision, editing } = parsed;
+    if let Some(e) = editing {
+        l.commands.insert_race_resource(e);
+    }
     let loaded: Option<Vec<bool>> = stream.as_ref().map(|s| s.locations().0);
     // The world's one octree: every object's tree is filed under the roots
     // everything the loader files has grown: the locations the load left
@@ -810,13 +828,13 @@ impl TerrainLooks {
 }
 
 /// Game axes and units to Bevy's, as a matrix: `(x, y, z)` cm to `(x, z, -y)` m.
-pub(crate) fn axes() -> Mat4 {
+pub fn axes() -> Mat4 {
     Mat4::from_cols(Vec4::new(0.01, 0.0, 0.0, 0.0), Vec4::new(0.0, 0.0, -0.01, 0.0), Vec4::new(0.0, 0.01, 0.0, 0.0), Vec4::W)
 }
 
 /// A game matrix (row-major, translation in the last row, `p' = p * M`) as a
 /// column-major `Mat4` acting on column vectors.
-fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
+pub(crate) fn game_matrix(m: &[[f32; 4]; 4]) -> Mat4 {
     Mat4::from_cols(Vec4::from_array(m[0]), Vec4::from_array(m[1]), Vec4::from_array(m[2]), Vec4::from_array(m[3]))
 }
 

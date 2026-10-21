@@ -211,7 +211,7 @@ def main():
     with open(stage / "THIRD-PARTY-NOTICES.txt", "a", encoding="utf-8", newline="") as notices:
         for licence in sorted((ROOT / "crates/ssx3-mods/assets/fonts").glob("OFL-*.txt")):
             face = licence.stem[len("OFL-"):]
-            notices.write(f"\r\n\r\n==== Font: {face} (embedded; crisp-ui's font option), SIL Open Font License 1.1 ====\r\n\r\n")
+            notices.write(f"\r\n\r\n==== Font: {face} (embedded; crisp-ui's font option and the map editor), SIL Open Font License 1.1 ====\r\n\r\n")
             notices.write(licence.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n"))
 
     bad = check_folder(stage, exe_name)

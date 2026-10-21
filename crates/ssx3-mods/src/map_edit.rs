@@ -8,10 +8,12 @@
 //!
 //! An instance keeps its place four times over: its stored rows (a rotation
 //! and the place), its matrix (the rows with its scale), its box and its
-//! sphere. An edit changes all four together. A copy takes a new id at the
-//! end of its location's, with the original's script entry (how it
-//! collides) and flags but no event scripts, and streams with the original
-//! (its page bytes), so it is drawn when the original's page is in.
+//! sphere. An edit changes all four together. A copy is placed from its
+//! original as on the disc (the copies are made before the moves), takes a
+//! new id at the end of its location's (in the file's order), with the
+//! original's script entry (how it collides) and flags but no event scripts,
+//! and streams with the original (its page bytes), so it is drawn when the
+//! original's page is in. The moves and removals name the disc's instances.
 //!
 //! The file (TOML; ids as `ssx3-extract world-near` lists them,
 //! `[location, index]`; offsets in centimetres on the
@@ -74,8 +76,8 @@ pub enum Edit {
     Copy(ObjectId, Place),
 }
 
-/// A file's edits, in its order within each kind: the moves, then the
-/// copies (each of the instance as moved), then the removals.
+/// A file's edits, in its order within each kind: the copies (each of the
+/// instance as on the disc), then the moves, then the removals.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Edits {
     pub edits: Vec<Edit>,
@@ -89,6 +91,8 @@ pub struct Report {
     pub removed: usize,
     /// The edits naming an instance the world doesn't have.
     pub missing: Vec<ObjectId>,
+    /// Each copy's id, in the file's order (`None`: its original missing).
+    pub copies: Vec<Option<ObjectId>>,
 }
 
 impl Edits {
@@ -112,25 +116,15 @@ impl Edits {
         Ok(Edits { edits })
     }
 
-    /// Applies the edits to `w`: the moves, the copies, then the removals.
+    /// Applies the edits to `w`: the copies, the moves, then the removals.
     pub fn apply(&self, w: &mut World) -> Report {
         let mut report = Report::default();
         let find = |w: &World, id: ObjectId| w.instances.iter().position(|(_, i)| i.id == id);
         for e in &self.edits {
-            if let Edit::Move(id, p) = e {
-                match find(w, *id) {
-                    Some(k) => {
-                        place_instance(&mut w.instances[k].1, p);
-                        report.moved += 1;
-                    }
-                    None => report.missing.push(*id),
-                }
-            }
-        }
-        for e in &self.edits {
             if let Edit::Copy(id, p) = e {
                 let Some(k) = find(w, *id) else {
                     report.missing.push(*id);
+                    report.copies.push(None);
                     continue;
                 };
                 let (location, mut copy) = w.instances[k].clone();
@@ -152,7 +146,19 @@ impl Edits {
                     s.instance_events.resize(n + 1, None);
                 }
                 w.instances.push((location, copy));
+                report.copies.push(Some((location, next)));
                 report.copied += 1;
+            }
+        }
+        for e in &self.edits {
+            if let Edit::Move(id, p) = e {
+                match find(w, *id) {
+                    Some(k) => {
+                        place_instance(&mut w.instances[k].1, p);
+                        report.moved += 1;
+                    }
+                    None => report.missing.push(*id),
+                }
             }
         }
         for e in &self.edits {
@@ -167,6 +173,33 @@ impl Edits {
             }
         }
         report
+    }
+}
+
+impl Edits {
+    /// The file's text for these edits ([`Edits::parse`] reads it back).
+    pub fn to_toml(&self) -> String {
+        let mut out = String::from("# map-edit's file (docs/mods.md, map-edit): ids [location, index], offsets in cm on the game's axes (Z up), yaw in degrees.\n");
+        for e in &self.edits {
+            let (kind, (l, n), p) = match e {
+                Edit::Copy(id, p) => ("copy", *id, Some(p)),
+                Edit::Move(id, p) => ("move", *id, Some(p)),
+                Edit::Remove(id) => ("remove", *id, None),
+            };
+            out += &format!("\n[[{kind}]]\ninstance = [{l}, {n}]\n");
+            if let Some(p) = p {
+                if p.offset != Vec3::ZERO {
+                    out += &format!("offset = [{:?}, {:?}, {:?}]\n", p.offset.x, p.offset.y, p.offset.z);
+                }
+                if p.yaw != 0.0 {
+                    out += &format!("yaw = {:?}\n", p.yaw);
+                }
+                if p.scale != 1.0 {
+                    out += &format!("scale = {:?}\n", p.scale);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -286,6 +319,22 @@ mod tests {
         assert!(Edits::parse("[[paint]]\ninstance = [1, 2]\n").is_err());
         assert!(Edits::parse("[[move]]\ninstance = [300, 2]\n").is_err());
         assert!(Edits::parse("[[move]]\ninstance = [3, 2]\nscale = 0\n").is_err());
+    }
+
+    #[test]
+    fn a_file_written_reads_back() {
+        let e = Edits { edits: vec![Edit::Copy((8, 1), Place { offset: Vec3::new(1.5, -2.0, 300.0), yaw: 22.5, scale: 1.25 }), Edit::Move((8, 0), Place::default()), Edit::Remove((9, 4))] };
+        assert_eq!(Edits::parse(&e.to_toml()).unwrap(), e);
+    }
+
+    #[test]
+    fn a_copy_is_of_the_disc_place_and_moves_leave_it() {
+        let mut w = world();
+        let up = Place { offset: Vec3::new(0.0, 0.0, 100.0), ..Place::default() };
+        let r = Edits { edits: vec![Edit::Move((8, 0), up), Edit::Copy((8, 0), Place::default()), Edit::Copy((7, 0), Place::default())] }.apply(&mut w);
+        assert_eq!(r.copies, [Some((8, 2)), None]);
+        assert!(close(w.instances[0].1.rows[3][..3].try_into().unwrap(), [1000.0, 2000.0, 400.0]));
+        assert!(close(w.instances[2].1.rows[3][..3].try_into().unwrap(), [1000.0, 2000.0, 300.0]));
     }
 
     #[test]
