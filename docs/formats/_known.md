@@ -31,12 +31,13 @@ Survey done 2026-10-04 against the retail disc. The full file list is [retail-li
 | NIS scripts `scmaster.dat`, `scfilter*.dat`, `.isb` | `SCRIPTS/SCDAT.BIG` | **Ours**, partly ([nis.md](nis.md)): the script list and counters, the choice tables per situation, the script header | none known |
 | UI `.lui` | `UI/` | **Read from the code** ([lui.md](lui.md)); **ours** for the header, textures and fonts; community-documented too | SSX-Library `SSX3/LUIHandler.cs`; also [SSXModding/threeui](https://github.com/SSXModding/threeui). The HUD takes only its textures; its layout is in the executable (`ssx3_formats::hud_layout`, `docs/code/ui.md`) |
 | Configs `MUSIC.INF`, `PLAYLIST.INF`, `MIX.INF`, … | `CONFIG/` | **Ours** ([inf.md](inf.md)); plain text (also SSX-Library `MusicINFHandler.cs`) | `ssx3_formats::inf` |
-| `SCDAT.BIG` scripts | `SCRIPTS/` | Unknown | 187 nested `BIGF`s plus `scmaster.dat`. Phase 5 |
+| `SCDAT.BIG` scripts | `SCRIPTS/` | **Ours** ([nis.md](nis.md)) | 187 nested `BIGF`s plus `scmaster.dat`: the NIS scripts (`scrNNNNNNNN.isb`), their anims and banks; see the NIS row above |
 | `IRR.DAT` | `WORLDS/` | **Read from the code** ([render.md](../code/render.md), *Light sets*): 45 named light sets, each the ten RGBA coefficients of the quadratic in the normal that lights models and riders | 7.5 KB; `ssx3_formats::irradiance` |
 | WorldPainter (`.ssb` kind 15) | `WORLDS/BAM.BIG` | **Read from the code** ([worldpainter.md](../code/worldpainter.md)): per location a quadtree per setting type naming records; `ssx3_formats::world::painter` reads the layers and the Lighting records | |
 | `.adb` / `.adl` | `CONFIG/WATRIG.*` | **Read from the code** ([worldpainter.md](../code/worldpainter.md)): the world triggers' infos (the falloff curves and sounds the kind-13 blocks refer to) | 3.4 KB, big-endian binary, floats |
 | Speech `Events.evt`, `.hdr` | `AUDIO/SPEECH.BIG`, `AUDIO/<language>.BIG` | **Read from the code** ([speech.md](speech.md)): the speech library's events, rules and parts; each `.dat`'s lines and their attributes; `ssx3_formats::speech` | |
-| `.isb`, `.dbl` | audio and `BE/` | Unknown | Small; probably sound and event metadata |
+| `.isb` | `SCRIPTS/SCDAT.BIG` | **Ours** ([nis.md](nis.md), *The scripts*) | The NIS scripts, one per `%08d.big` |
+| `.dbl` | `BE/` | `CHARDB.DBL` **read from the code** ([backend.md](../code/backend.md), `chardb_load`): ten 0x88-byte rider records (names, weight, stance, …), read by the port; the other four (`BEHILOC`, `GLOBAL`, `MODECHAL`, `STATDB`, 340–720 bytes) are never loaded | The executable names only `data/be/charDB.dbl` (2026-10-21): the others are leftovers |
 | `.eam` | `AUDIO.BIG` | **Ours** ([eam.md](eam.md)): EA's MIDI sequences, from the sound library's sequencer; all 9 parse | The crowd's cheers, falls and anticipation (`CONFIG/CROWD.INF`), on `Crowd.bnk` |
 | VU microcode | `SLES_516.97` (VIF `MPG` packets) | **Ours** ([vu.md](vu.md)): a disassembler; 7 VU1 programs | ps2tek's VU and VIF pages |
 | EA audio: `SCHl`, `BNKl`, `xDFP` music | `AUDIO/` | **Ours** (containers and codecs, [ea-audio.md](ea-audio.md): `ssx3_formats::ea_codec`) | See §3 |
