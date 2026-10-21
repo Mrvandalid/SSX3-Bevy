@@ -99,7 +99,7 @@ So the port's crash is the game's from the same state, and the autopilot's stall
 | `0x12D160` | `crash_phase_ground` | read | Phase 2. |
 | `0x12D848` | `crash_phase_get_up` | read | Phase 3. |
 | `0x12D9D8` | `crash_phase_respawn` | read | Phase 4. |
-| `0x12E690` | `state_crash_leave` | read | Leaving state 8 (`rider_state_leave`): on even game ticks, for the human player, reaction 4 (`rider_reaction`, [rails.md](rails.md)) and a voice line (`0x2A0000`). |
+| `0x12E690` | `state_crash_leave` | read | Leaving state 8 (`rider_state_leave`): on even game ticks (`game_tick`, the riders' tick in that step: a trace row's tick less 1, so the shrug follows leaves on odd rows, 44 of the traces' 48 riding leaves; the port's `Race::tick`), for the human player, reaction 4 (`rider_reaction`, [rails.md](rails.md)) and a voice line (`0x2A0000`). |
 | `0x12DA88` | `crash_pick_tumble` | read | The tumble for the crash anim. |
 | `0x12DCB0` | `crash_tumble_to_air` | read | Ground tumble → its air twin. |
 | `0x12DD98` | `crash_tumble_to_ground` | read | Air tumble or touchdown → the ground loop. |

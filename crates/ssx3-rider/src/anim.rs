@@ -1835,7 +1835,9 @@ impl Library {
 /// Kinds 5 and 6 only while riding with the anim lean under 0.75. The kind
 /// started comes back: kinds 1 and 2 also speak (`speech_reaction_line`).
 pub fn react(anim: &mut Anim, b: &Board, tricks: &mut Tricks, rand: &mut crate::rand::Rand) -> Option<u8> {
-    if b.finish_pending() {
+    // The riding, press and grind states return as `rider_rail_jump`
+    // hands over to the crouch, before the reaction (`state_ride_input`).
+    if b.finish_pending() || b.jump_handed() {
         return None;
     }
     let c = &mut anim.clips;

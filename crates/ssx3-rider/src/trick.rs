@@ -1092,7 +1092,8 @@ impl Tricks {
                 Some(crate::stall::Event::Ended) => {
                     if let Some(piece) = self.stall.take() {
                         self.bonus += piece.bonus;
-                        let (l, _) = self.score_jump(board, Some((piece.kind, piece.time)), 0);
+                        let (l, gain) = self.score_jump(board, Some((piece.kind, piece.time)), 0);
+                        self.meter_add(gain, gain::TRICK);
                         let keep = (self.prewind, self.score, self.meter, std::mem::take(&mut self.history), self.level, self.level_timer, (self.combo, self.combo_timer), (self.reaction, self.player));
                         let posts = std::mem::take(&mut self.posts);
                         *self = Tricks {
@@ -2022,6 +2023,9 @@ impl Tricks {
                 self.ask(reaction::CHEER);
             }
         }
+        // `rider_meter_add` after the ask: a gain that fills the meter asks
+        // its own reaction (kind 5) in the cheer's place.
+        self.meter_add(gain, gain::TRICK);
         landing
     }
 
@@ -2219,8 +2223,9 @@ impl Tricks {
                 self.level_timer = 60.0;
             }
         }
+        // The meter's gain, added by the caller (`rider_land_tricks` adds
+        // it after the landing's reaction is asked).
         let gain = self.acc / (repeats + 1) as f32;
-        self.meter_add(gain, gain::TRICK);
         (Landing::Clean(points, descriptor.map_or("Air".into(), |d| d.name())), gain)
     }
 

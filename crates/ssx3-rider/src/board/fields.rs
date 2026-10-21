@@ -628,6 +628,10 @@ pub struct StateFlags {
     /// press's `rider_rail_jump`, which returns before the state's aims):
     /// the crouch isn't aimed, only moved on toward its last aim.
     pub(super) rail_handing_over: bool,
+    /// This step's `rider_rail_jump` (the riding, press or grind state's,
+    /// [`Board::rider_rail_jump`]) hands over to the crouch: the state
+    /// step returns there, before its reaction and glances.
+    pub(crate) jump_handed: bool,
     /// This step the crash state got up on the ground (`crash_phase_get_up`:
     /// state 0 and physics mode 0 set from the crash's own step): the
     /// ground's physics runs, the riding state's step (its aims, the

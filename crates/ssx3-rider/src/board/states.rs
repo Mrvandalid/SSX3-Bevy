@@ -1829,6 +1829,7 @@ impl Board {
     /// full tuck, no brake). The
     /// Uber grind (`uber`, state 12) doesn't call it.
     pub fn rider_rail_jump(&mut self, input: Input, uber: bool) -> Input {
+        self.states.jump_handed = false;
         let Some(pressed) = input.jump_pressed else { return input };
         let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none() && self.anim.wobble.is_none() && !uber;
         // The state stepping: the press (on the snow or a rail) or the
@@ -1846,11 +1847,15 @@ impl Board {
             let first = self.states.jump_latch != state;
             let hands_over = input.jump && (pressed || first);
             self.states.jump_latch = if hands_over { 0 } else { state };
+            self.states.jump_handed = hands_over;
             return if input.jump && !hands_over { Input { jump: false, ..input } } else { input };
         }
         self.states.jump_latch = 0;
         let first = !self.states.snow_last && !self.states.crouch_air;
         let riding = self.riding(&Input { jump: false, ..input }) && !self.states.crouch_air;
+        let free = self.crash.is_none() && self.gate.is_none() && self.reset.is_none() && self.stall.is_none() && self.finish.is_none();
+        let rides = free && self.rail.is_none() && self.grounded && self.press == 0 && self.anim.wobble.is_none() && !self.states.crouch_air && !self.states.got_up;
+        self.states.jump_handed = rides && input.jump && (pressed || first);
         // Held on into the riding state, the jump still aims its crouch at 1
         // with no brake: `state_ride_input` (`0x131620`), once
         // `rider_rail_jump` hasn't handed over, takes `JumpHeld` (bit 15) as
@@ -1859,6 +1864,11 @@ impl Board {
         // the button held since before the trace). A full tuck and no
         // brake carry it.
         if riding && input.jump && !pressed && !first { Input { jump: false, tuck: 1.0, brake: 0.0, ..input } } else { input }
+    }
+
+    /// This step's `rider_rail_jump` handed over to the crouch.
+    pub fn jump_handed(&self) -> bool {
+        self.states.jump_handed
     }
 
     pub fn riding(&self, input: &Input) -> bool {

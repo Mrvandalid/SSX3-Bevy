@@ -1379,11 +1379,10 @@ impl Race {
         let aggression: Vec<[i8; 6]> = (0..who.len()).map(|k| std::array::from_fn(|j| if j < who.len() { self.relations.aggression(who[k], who[j], rival) } else { 0 })).collect();
         let player_left = self.racers[0].tracking.left;
         // For the reactions: the finish times so far (places), and the
-        // game tick's parity: the game tick in this step is 180 less the
-        // ticks to the start, from the clock before it (the clock here is
-        // already a tick on).
+        // game tick's parity (`game_tick`, the riders' tick this step, as
+        // `state_crash_leave` reads it).
         let finish_times: Vec<Option<f32>> = self.racers.iter().map(|r| r.finished).collect();
-        let even_tick = to_start % 2 == 0;
+        let even_tick = tick % 2 == 0;
         // The game runs each phase of a rider's tick for every rider before
         // the next (`riders_tick`, `docs/code/main.md`). First the
         // controllers, every one reading the riders as they stood.

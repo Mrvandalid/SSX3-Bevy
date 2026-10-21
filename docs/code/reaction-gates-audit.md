@@ -10,3 +10,6 @@ catches do not. Catch IDs `0x44`–`0x46` have category 10 at
 Regressions check pending requests, expiry, randomness, catch replacement
 and airborne finish. 223 tests and all-target clippy pass. Root handles
 integrated literals/traces.
+2026-10-21: the ask's order (`rider_land_tricks` asks, then `rider_meter_add`
+may replace it with kind 5), the crash leave's parity by `game_tick`, and the
+ride input's returns before the call (the jump's hand-over) ported.

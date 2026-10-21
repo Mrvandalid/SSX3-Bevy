@@ -903,6 +903,7 @@ impl Board {
                 jump_latch: 0,
                 rail_crouch: false,
                 rail_handing_over: false,
+                jump_handed: false,
                 got_up: false,
             },
             outbox: Outbox {
