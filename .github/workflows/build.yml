@@ -7,9 +7,9 @@
 # UPDATE_SIGNING_KEY, UPDATE_SIGNING_PASSWORD) and waits for the
 # maintainer's approval. A run by hand publishes nothing.
 #
-# UNTESTED: prepared 2026-10-18 and never run. Only the Windows package has
-# been built (locally, by the same script). Expect to fix the Linux packages
-# and the macOS builds on a first run.
+# First run (v0.1.0, 2026-12-13): the Windows package built; the Linux one
+# failed (not yet looked at), macos-13's and macos-14's images are retired.
+# Those are best effort (package-other) and never hold up the release.
 name: build
 
 on:
@@ -21,16 +21,56 @@ permissions:
   contents: read
 
 jobs:
+  # The Windows package: the release waits for this one alone.
   package:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-2022, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust (the workspace's rust-version)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96"
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}-dist
+
+      - name: Package
+        shell: bash
+        run: python tools/package.py --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssx3-port-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+
+  # The other platforms: untested, best effort. They never hold up or
+  # fail the release (a retired runner image just sits in the queue), and
+  # their zips stay the run's artifacts.
+  package-other:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2022, target: x86_64-pc-windows-msvc }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { os: macos-13, target: x86_64-apple-darwin }
-          - { os: macos-14, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: macos-15, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
+    continue-on-error: true
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -71,13 +111,13 @@ jobs:
             dist/*.zip.sha256
           if-no-files-found: error
 
-  # The release (docs/updates.md): only on a v* tag, after the packages
-  # (the Windows one at least: the others are untested and may fail), in
+  # The release (docs/updates.md): only on a v* tag, after the Windows
+  # package (the only one the updater serves), in
   # the `release` environment (required reviewer: the maintainer; tags
   # v* protected), which alone holds the update key.
   release:
     needs: package
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-22.04
     environment: release
     permissions:
@@ -103,9 +143,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: ssx3-port-*
+          name: ssx3-port-x86_64-pc-windows-msvc
           path: dist
-          merge-multiple: true
 
       # The feed for the Windows zip (the updater's only platform for now);
       # its notes are the tag's message (`git tag -a v0.2.0 -m "..."`).

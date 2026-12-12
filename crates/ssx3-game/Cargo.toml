@@ -1,6 +1,6 @@
 [package]
 name = "ssx3-game"
-version = "0.1.0"
+version = "0.1.1"
 description = "SSX 3 reimplemented in Bevy."
 edition.workspace = true
 license.workspace = true
