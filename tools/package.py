@@ -43,7 +43,6 @@ DATA_EXTENSIONS = {
 }
 DATA_NAMES = re.compile(r"^(SLES_|SLUS_|SCES_|SCUS_|SYSTEM\.CNF|IOPRP|.*\.ROM\d*$)", re.I)
 MAGICS = [
-    (0, b"\x7fELF", "an ELF executable (the PS2's)"),
     (0, b"BIGF", "an EA BIG archive"),
     (0, b"BIG4", "an EA BIG archive"),
     (0, b"\x10\xfb", "RefPack-compressed data"),
@@ -91,6 +90,10 @@ def looks_like_game_data(name, size, head, exe_name):
     ext = os.path.splitext(base)[1].lower()
     if ext in DATA_EXTENSIONS:
         return f"a {ext} file"
+    # The PS2's executables are MIPS ELFs (e_machine 8); the Linux build of
+    # the game is an ELF too, for x86-64 or AArch64.
+    if head[:4] == b"\x7fELF" and head[18:20] == b"\x08\x00":
+        return "starts as a MIPS ELF executable (the PS2's)"
     for at, magic, what in MAGICS:
         if head[at:at + len(magic)] == magic:
             return f"starts as {what}"
