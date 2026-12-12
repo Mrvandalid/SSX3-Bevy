@@ -14,6 +14,7 @@
 //!           [--render-scale 1.0|authentic] [--authentic-rate on|off] [--motion smooth|tick]
 //!           [--overlay display|mods|online|game|debug|overlay] [--debug race-line,splines,…|all]
 //!           [--data <install folder>] [--data-dir <folder the first-run screen installs in>]
+//!           [--update-url <latest.json's url>]
 //!           [--online <room> | --online-host <room>] [--online-server ws://…] [--online-name <name>] [--online-id <hex>]
 //!           [--online-stun stun:…[,…]|none] [--online-turn turn:…[,…]] [--online-turn-user <user>] [--online-turn-password <pw>]
 //!           [--online-serve <port>|<address:port>] [--online-bumping on|off]
@@ -98,6 +99,11 @@
 //! `ui/overlay/`) edits and saves the file in the game; a `--trace`,
 //! `--screenshot` or `--frames` run never opens it unless `--overlay <tab>`
 //! (open from the start on that tab) or `SSX3_OVERLAY_KEYS` asks.
+//!
+//! Updates (`update.rs`, `docs/updates.md`): a run with a settings file,
+//! not a reproducible one nor a `--background` one (unless `--update-url`
+//! names a feed), asks once whether it may look for a newer version at
+//! its start, then does if allowed.
 
 mod audio;
 mod challenge;
@@ -119,6 +125,7 @@ mod setup;
 mod smooth;
 mod trace_view;
 mod ui;
+mod update;
 mod views;
 mod window_icon;
 mod world;
@@ -229,6 +236,12 @@ pub struct Args {
     /// `--edit <file>`: the map editor (`editor/`) on this file of the
     /// `map-edit` mod's edits, the mod on with it.
     pub edit: Option<String>,
+    /// `--update-url`: the feed the updater reads (over the settings').
+    pub update_url: Option<String>,
+    /// The updater may run (`update.rs`): a player's run, with a settings
+    /// file; never a reproducible or a `--background` one (unless
+    /// `--update-url` names a feed).
+    pub updates: bool,
 }
 
 /// A rider named as its file names it: one of the ten characters by its
@@ -242,7 +255,7 @@ pub fn rider_file_name(name: &str) -> String {
 }
 
 fn parse_args() -> Result<(Args, settings::Settings), String> {
-    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, background: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true, setup: None, edit: None };
+    let mut args = Args { world: DEFAULT_WORLD.into(), tracks: None, at: None, look: None, screenshot: None, plain: false, off: 0, far: None, follow: None, no_models: false, rider: None, clip: None, bones: false, mirror: false, ride: None, auto: false, ride_log: None, no_pad: false, background_input: false, background: false, anim: None, frames: 60, trace: None, trace_at: None, trace_free: false, sizes: Vec::new(), mods: mods::ModSet::default(), mod_options: ssx3_mods::Options::default(), list_mods: false, save: None, watch: None, rules: ssx3_rider::rules::Rules::default(), frontend: false, event: None, event_type: None, circuit: false, players: 1, rider2: None, overlay: None, overlay_keys: true, setup: None, edit: None, update_url: None, updates: false };
     let vec3 = |s: &str| -> Result<Vec3, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|e| format!("{s}: {e}"))?;
         match v[..] {
@@ -346,6 +359,7 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             "--ride-log" => args.ride_log = Some(value),
             "--anim" => args.anim = Some(value),
             "--edit" => args.edit = Some(value),
+            "--update-url" => args.update_url = Some(value),
             "--off" => args.off = render::passes::Passes::parse(&value)?,
             "--far" => args.far = Some(value.parse().map_err(|e| format!("--far: {e}"))?),
             "--frames" => {
@@ -474,6 +488,11 @@ fn parse_args() -> Result<(Args, settings::Settings), String> {
             Err(e) => eprintln!("warning: online: the player id couldn't be kept in the settings file: {e}"),
         }
     }
+    // The updater: never in a run agents compare, nor without a settings
+    // file to keep the player's answer in; a background run only when its
+    // feed is named (a rehearsal of an update).
+    let background = args.background || std::env::var_os("SSX3_BACKGROUND").is_some_and(|v| v != "0");
+    args.updates = !reproducible && settings.path.is_some() && (!background || args.update_url.is_some());
     // The settings overlay stays shut in a reproducible run unless asked.
     args.overlay_keys = !reproducible || args.overlay.is_some() || std::env::var_os("SSX3_OVERLAY_KEYS").is_some();
     // A trace's replay is the game's ride: a mod that changes what a tick
@@ -556,6 +575,7 @@ fn main() -> AppExit {
         .add_plugins((render::sky::SkyPlugin, render::fog::FogPlugin, render::glow::GlowPlugin, render::tint::TintPlugin, fx::lightning::LightningPlugin, fx::trail::TrailPlugin, fx::sparkle::SparklePlugin, fx::snow::SnowPlugin, fx::spray::SprayPlugin, fx::sparks::SparksPlugin, fx::punch::PunchPlugin, fx::ribbon::RibbonPlugin, render::rider_light::RiderLightPlugin, render::shadow::ShadowPlugin, render::lens::LensPlugin))
         .add_plugins(fx::points::PointsPlugin)
         .add_plugins(fx::beam::BeamPlugin)
+        .add_plugins(update::UpdatePlugin)
         .add_plugins(editor::EditorPlugin)
         .add_plugins(setup::screen::SetupScreenPlugin)
         .add_plugins((fx::anger::AngerPlugin, fx::splash::SplashPlugin, render::passes::PassesPlugin, render::projection::FarCullPlugin, render::in_view::InViewPlugin, render::cull::CullPlugin, render::tess::TessPlugin, ui::inspect::InspectPlugin, mods::ModsPlugin, mods::post::PostPlugin, views::ViewsPlugin, game_replay::GameReplayPlugin))

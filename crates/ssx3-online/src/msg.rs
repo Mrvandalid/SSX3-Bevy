@@ -10,7 +10,12 @@ use crate::wire::{Reader, WireError, Writer};
 /// The protocol's version: raised with any change to a message's layout or
 /// meaning. Peers on different versions refuse each other
 /// ([`crate::lobby`]).
-pub const PROTOCOL: u16 = 16;
+pub const PROTOCOL: u16 = 17;
+
+/// The first protocol whose [`Hello`] begins with the game's version and
+/// the player's name ([`Message::peek_hello`]), as every later one's will:
+/// a player on another protocol is then told which version it has.
+pub const HELLO_PREFIX_SINCE: u16 = 17;
 
 /// The most start groups a [`Message::StartSum`] carries.
 pub const MAX_SUMS: usize = 16;
@@ -134,6 +139,11 @@ pub enum Activity {
 /// Who a player is: sent once to each peer as it is met.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Hello {
+    /// The game's version (`ssx3-game`'s crate version, as releases number
+    /// it): players on different versions refuse each other, saying which
+    /// each has. Encoded first, with the name, in every protocol from
+    /// [`HELLO_PREFIX_SINCE`] on.
+    pub game: String,
     /// The hash of the game's data ([`crate::data_hash`]): peers with other
     /// data refuse each other.
     pub data_hash: u64,
@@ -517,9 +527,12 @@ impl Message {
         match self {
             Message::Hello(h) => {
                 w.u8(1);
+                // The version and the name first: kept here by every
+                // later protocol ([`Message::peek_hello`]).
+                w.str(&h.game);
+                w.str(&h.name);
                 w.u64(h.data_hash);
                 w.bool(h.host);
-                w.str(&h.name);
                 w.str(&h.rider);
                 match &h.worn {
                     None => w.u8(0xFF),
@@ -760,6 +773,20 @@ impl Message {
         w.0
     }
 
+    /// A hello's game version and player name, from any protocol since
+    /// [`HELLO_PREFIX_SINCE`] (another's too, which [`Message::decode`]
+    /// refuses): `None` for anything else.
+    pub fn peek_hello(bytes: &[u8]) -> Option<(String, String)> {
+        if bytes.get(..2) != Some(&MAGIC[..]) {
+            return None;
+        }
+        let mut r = Reader::new(&bytes[2..]);
+        if r.u16().ok()? < HELLO_PREFIX_SINCE || r.u8().ok()? != 1 {
+            return None;
+        }
+        Some((r.str().ok()?, r.str().ok()?))
+    }
+
     /// A packet read; another version's is told apart by its header alone.
     pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
         if bytes.get(..2) != Some(&MAGIC[..]) {
@@ -772,10 +799,10 @@ impl Message {
         }
         let m = match r.u8()? {
             1 => {
-                let (data_hash, host, name, rider) = (r.u64()?, r.bool()?, r.str()?, r.str()?);
+                let (game, name, data_hash, host, rider) = (r.str()?, r.str()?, r.u64()?, r.bool()?, r.str()?);
                 let n = r.u8()?;
                 let worn = if n == 0xFF { None } else { Some((0..n).map(|_| r.i16()).collect::<Result<_, _>>()?) };
-                Message::Hello(Hello { data_hash, host, name, rider, worn, sim: r.u64()?, player: r.u64()?, since: r.u64()? })
+                Message::Hello(Hello { game, data_hash, host, name, rider, worn, sim: r.u64()?, player: r.u64()?, since: r.u64()? })
             }
             2 => Message::Status { ready: r.bool()?, location: r.u8()?, activity: read_activity(&mut r)?, open: r.u32()?, host: r.u32()?, bumping: r.bool()?, progress: r.u8()?, heat: r.u8()?, paused: r.bool()? },
             3 => Message::Pick { event: Some(r.u8()?).filter(|&e| e != 0xFF), circuit: r.bool()? },
@@ -952,7 +979,7 @@ mod tests {
     #[test]
     fn every_message_round_trips() {
         let msgs = [
-            Message::Hello(Hello { data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55, player: 0xABCD_0123_4567, since: 1_760_000_000_000 }),
+            Message::Hello(Hello { game: "0.1.0".into(), data_hash: 0xDEAD_BEEF_0123, host: true, name: "Marcus".into(), rider: "zoe".into(), worn: Some(vec![3, -1, 40]), sim: 0x55, player: 0xABCD_0123_4567, since: 1_760_000_000_000 }),
             Message::Hello(Hello { name: "B".into(), rider: "mac".into(), ..Default::default() }),
             Message::Status { ready: true, location: 14, activity: Activity::Running { event: 8, round: 2 }, open: 0x3FFF, host: 3, bumping: false, progress: 128, heat: 2, paused: false },
             Message::Status { ready: false, location: 0, activity: Activity::FreeRide, open: 0, host: 0, bumping: true, progress: 255, heat: 0, paused: true },
@@ -1010,6 +1037,13 @@ mod tests {
         let mut bytes = Message::Bye.encode();
         bytes[2..4].copy_from_slice(&(PROTOCOL + 1).to_le_bytes());
         assert_eq!(Message::decode(&bytes), Err(DecodeError::OtherProtocol(PROTOCOL + 1)));
+        // A later protocol's hello still says its version and name.
+        let mut hello = Message::Hello(Hello { game: "0.2.0".into(), name: "Bo".into(), ..Default::default() }).encode();
+        hello[2..4].copy_from_slice(&(PROTOCOL + 1).to_le_bytes());
+        assert_eq!(Message::peek_hello(&hello), Some(("0.2.0".to_string(), "Bo".to_string())));
+        assert_eq!(Message::peek_hello(&bytes), None);
+        hello[2..4].copy_from_slice(&(HELLO_PREFIX_SINCE - 1).to_le_bytes());
+        assert_eq!(Message::peek_hello(&hello), None);
         assert_eq!(Message::decode(b"hello"), Err(DecodeError::NotOurs));
         let mut long = Message::Bye.encode();
         long.push(0);

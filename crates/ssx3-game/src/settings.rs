@@ -74,6 +74,18 @@ pub struct Settings {
     /// Where the game's data is (`[game]`): the first-run screen's choice
     /// (`crate::setup`).
     pub game: GameSettings,
+    /// Whether the port checks for updates (`[updates]`, `docs/updates.md`).
+    pub updates: UpdateSettings,
+}
+
+/// `[updates]`: whether the port may look for a newer version at its
+/// start (it contacts the internet: asked once, at the first start), and
+/// the feed it reads (`ssx3_update::DEFAULT_FEED` unless given).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateSettings {
+    /// `None`: not asked yet.
+    pub check: Option<bool>,
+    pub url: Option<String>,
 }
 
 /// `[game]`: the folder the game was installed in (`data`), or the disc
@@ -275,6 +287,10 @@ impl Settings {
                     Some(t) => parse_game(t, &mut s.game, &mut warn),
                     None => warn.push("game: expected a table ([game])".into()),
                 },
+                "updates" => match value.as_table() {
+                    Some(t) => parse_updates(t, &mut s.updates, &mut warn),
+                    None => warn.push("updates: expected a table ([updates])".into()),
+                },
                 _ => warn.push(format!("unknown key {key:?}, ignored")),
             }
         }
@@ -333,9 +349,18 @@ impl Settings {
             (None, None) => String::new(),
             (data, iso) => format!("# Where the game's data is: the folder it was installed in, or the PS2 disc image it plays from.\n[game]\n{}{}\n", line("data", data), line("iso", iso)),
         };
+        // Updates: asked at the first start; the feed only when not the usual.
+        let updates = format!(
+            "# Look for a newer version of the port at each start (it contacts the internet; docs/updates.md).\n[updates]\n{}{}\n",
+            match self.updates.check {
+                Some(c) => format!("check = {c}\n"),
+                None => "# check = true or false: asked at the next start\n".into(),
+            },
+            self.updates.url.as_ref().map_or(String::new(), |u| format!("url = {}\n", quote(u))),
+        );
         format!(
             "# The SSX 3 port's settings (docs/settings.md).\n\
-             {}\
+             {}{}\
              [mods]\n\
              # Mods and packs to switch on (docs/mods.md; `ssx3-game --mod list`).\n\
              on = [{}]\n\
@@ -373,6 +398,7 @@ impl Settings {
              [debug]\n\
              {}",
             game,
+            updates,
             mods.join(", "),
             options,
             quote(d.window.name()),
@@ -635,6 +661,18 @@ fn parse_game(t: &toml::Table, g: &mut GameSettings, warn: &mut Vec<String>) {
     }
 }
 
+fn parse_updates(t: &toml::Table, u: &mut UpdateSettings, warn: &mut Vec<String>) {
+    for (key, v) in t {
+        match (key.as_str(), v) {
+            ("check", toml::Value::Boolean(b)) => u.check = Some(*b),
+            ("url", toml::Value::String(s)) if s.starts_with("https://") || s.starts_with("http://") => u.url = Some(s.clone()),
+            ("check", _) => warn.push("updates.check: expected true or false; asked again".into()),
+            ("url", _) => warn.push("updates.url: expected a web address; the usual one used".into()),
+            _ => warn.push(format!("updates.{key}: unknown key, ignored")),
+        }
+    }
+}
+
 fn parse_debug(t: &toml::Table, d: &mut DebugView, warn: &mut Vec<String>) {
     for (key, v) in t {
         match (Item::ALL.into_iter().find(|i| i.key() == key), v.as_bool()) {
@@ -825,6 +863,7 @@ shiny = 1
             overlay: OverlayColour { hue: 30, saturation: 60, lightness: 12, opacity: 55 },
             input: InputSettings { select_layer: SelectMode::Latch, select_timeout: 15 },
             game: GameSettings { data: Some(PathBuf::from(r"C:\Users\x\AppData\Local\ssx3-port\data")), iso: Some(PathBuf::from("D:/isos/SSX 3.iso")) },
+            updates: UpdateSettings { check: Some(false), url: Some("http://127.0.0.1:8080/latest.json".into()) },
         };
         let (back, w) = Settings::parse(&s.to_toml());
         assert!(w.is_empty(), "{w:?}");
@@ -832,6 +871,17 @@ shiny = 1
         let (def, w) = Settings::parse(&Settings::default().to_toml());
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(def, Settings::default());
+    }
+
+    #[test]
+    fn updates() {
+        let (s, w) = Settings::parse("[updates]\ncheck = true\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.updates, UpdateSettings { check: Some(true), url: None });
+        let (s, w) = Settings::parse("[updates]\ncheck = \"yes\"\nurl = \"ftp://x\"\nother = 1\n");
+        assert_eq!((w.len(), s.updates), (3, UpdateSettings::default()));
+        // Not asked yet stays so through a save.
+        assert_eq!(Settings::parse(&Settings::default().to_toml()).0.updates.check, None);
     }
 
     #[test]

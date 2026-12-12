@@ -24,10 +24,15 @@ pub enum GameRow {
     /// The memory card's file (`crate::save::run_card`); Cross opens its
     /// folder.
     Card,
+    /// `[updates] check`: whether the port looks for a newer version at
+    /// its start (`crate::update`).
+    Updates,
+    /// A look for a newer version now.
+    CheckNow,
 }
 
 pub fn rows() -> Vec<Row> {
-    [GameRow::Source, GameRow::Verify, GameRow::ChooseAgain, GameRow::Card].into_iter().map(Row::Game).collect()
+    [GameRow::Source, GameRow::Verify, GameRow::ChooseAgain, GameRow::Card, GameRow::Updates, GameRow::CheckNow].into_iter().map(Row::Game).collect()
 }
 
 /// A verification's state, shared with its thread.
@@ -54,7 +59,7 @@ fn folder() -> Option<(PathBuf, FolderState)> {
     Some((root, state))
 }
 
-pub fn view(row: GameRow, _s: &Settings) -> View {
+pub fn view(row: GameRow, s: &Settings) -> View {
     let plain = |label: &str, value: String, about: String, when: When, action: bool| View { label: label.into(), value, on: None, partly: false, about, when, not_yet: None, action };
     match row {
         GameRow::Source => {
@@ -85,15 +90,33 @@ pub fn view(row: GameRow, _s: &Settings) -> View {
             Some(path) => plain("Memory card (open folder)", path.display().to_string(), format!("Your saves: {} (the previous one kept beside it as .bak). Copy it to back them up. Cross opens the folder.", path.display()), When::Live, true),
             None => plain("Memory card", "none".into(), "This run has no memory card (--no-save, or a reproducible run without --save): nothing is saved.".into(), When::Fixed("no memory card this run"), false),
         },
+        GameRow::Updates => {
+            let on = s.updates.check == Some(true);
+            let when = if crate::update::active() { When::Live } else { When::Fixed("not in this run") };
+            View { on: Some(on), ..plain("Check for updates at start", if on { "On".into() } else { "Off".into() }, "Looks for a newer version of the port at each start (it contacts github.com) and offers it; a release is installed only if its signature is the port's.".into(), when, false) }
+        }
+        GameRow::CheckNow => {
+            let when = if crate::update::active() { When::Live } else { When::Fixed("not in this run") };
+            plain("Check for updates now", crate::update::status(), format!("This is version {}.", crate::update::VERSION), when, true)
+        }
     }
 }
 
 /// Cross on a row. Returns whether the settings changed.
 pub fn press(row: GameRow, step: i32, s: &mut Settings) -> bool {
+    if row == GameRow::Updates && crate::update::active() {
+        s.updates.check = Some(s.updates.check != Some(true));
+        return true;
+    }
     if step != 0 {
         return false;
     }
     match row {
+        GameRow::Updates => false,
+        GameRow::CheckNow => {
+            crate::update::check_now();
+            false
+        }
         GameRow::Source => false,
         GameRow::Verify => {
             let Some((dir, _)) = folder() else { return false };

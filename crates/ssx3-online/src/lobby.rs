@@ -131,6 +131,13 @@ pub struct Me {
     pub display: String,
 }
 
+/// A player on another version of the game refused, saying which each has
+/// (`docs/updates.md`: the older one updates).
+pub fn other_version(name: &str, theirs: &str, ours: &str) -> String {
+    let theirs = if theirs.is_empty() { "an older version" } else { theirs };
+    format!("{name} has {theirs}, you have {ours}: update to play together (refused)")
+}
+
 /// The names the room shows ([module docs](self)) for players given as
 /// (player id, name, when it first joined), in that order: a name taken
 /// by more than one player gets a number after it from the second on, by
@@ -650,9 +657,14 @@ impl Lobby {
         let msg = match Message::decode(bytes) {
             Ok(m) => m,
             Err(DecodeError::OtherProtocol(v)) => {
+                // A hello from a later protocol says the version and name.
+                let other = Message::peek_hello(bytes).filter(|(game, _)| *game != self.me.hello.game);
                 let p = self.peers.entry(key).or_default();
-                if p.refused.is_none() {
-                    let why = format!("a player runs another version of the online protocol ({v}; this build speaks {PROTOCOL}): refused");
+                if p.refused.is_none() || other.is_some() && p.refused.as_ref().is_some_and(|r| r.contains("another version of the online protocol")) {
+                    let why = match other {
+                        Some((game, name)) => other_version(&name, &game, &self.me.hello.game),
+                        None => format!("a player runs another version of the online protocol ({v}; this build speaks {PROTOCOL}): refused"),
+                    };
                     p.refused = Some(why.clone());
                     self.notice(now, why);
                 }
@@ -833,8 +845,13 @@ impl Lobby {
                 self.left(k, now);
             }
         }
+        let our_game = self.me.hello.game.clone();
         let p = self.peers.entry(key).or_default();
-        p.refused = (h.data_hash != ours).then(|| format!("{} has other game data (hash {:016x}, ours {ours:016x}): refused", h.name, h.data_hash));
+        p.refused = if h.game != our_game {
+            Some(other_version(&h.name, &h.game, &our_game))
+        } else {
+            (h.data_hash != ours).then(|| format!("{} has other game data (hash {:016x}, ours {ours:016x}): refused", h.name, h.data_hash))
+        };
         let player = h.player;
         let refused = p.refused.clone();
         p.hello = Some(h);
@@ -1538,7 +1555,7 @@ mod tests {
     /// tests but where they say otherwise).
     fn hello(name: &str, host: bool) -> Hello {
         let player = name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3));
-        Hello { data_hash: 7, host, name: name.into(), rider: "zoe".into(), worn: None, sim: 0, player, since: 0 }
+        Hello { game: "0.1.0".into(), data_hash: 7, host, name: name.into(), rider: "zoe".into(), worn: None, sim: 0, player, since: 0 }
     }
 
     /// Two lobbies wired to each other: what one sends, the other receives
@@ -1650,6 +1667,15 @@ mod tests {
         old[2..4].copy_from_slice(&(PROTOCOL + 1).to_le_bytes());
         a.receive(4, &old, 0.0);
         assert!(a.peers[&4].refused.as_ref().unwrap().contains("another version"));
+        // Another game version, on this protocol or a later one: said by name.
+        a.receive(5, &Message::Hello(Hello { game: "0.2.0".into(), ..hello("Ed", false) }).encode(), 0.0);
+        assert!(!a.peers[&5].accepted());
+        assert_eq!(a.notices.back().unwrap().1, "Ed has 0.2.0, you have 0.1.0: update to play together (refused)");
+        let mut later = Message::Hello(Hello { game: "0.3.0".into(), ..hello("Flo", false) }).encode();
+        later[2..4].copy_from_slice(&(PROTOCOL + 1).to_le_bytes());
+        a.receive(6, &old, 0.0);
+        a.receive(6, &later, 0.0);
+        assert_eq!(a.peers[&6].refused.as_deref(), Some("Flo has 0.3.0, you have 0.1.0: update to play together (refused)"));
     }
 
     #[test]

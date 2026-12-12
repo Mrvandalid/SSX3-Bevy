@@ -17,6 +17,8 @@ accepted = [
     "Unicode-3.0",
     "MPL-2.0",
     "OpenSSL",
+    # webpki-roots: Mozilla's root certificates, for the updater's HTTPS (docs/updates.md).
+    "CDLA-Permissive-2.0",
 ]
 targets = [
     "x86_64-pc-windows-msvc",

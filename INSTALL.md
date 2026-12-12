@@ -18,6 +18,8 @@ An unofficial PC port of SSX 3 (2003). It plays the game from **your own PS2 dis
    - **Play from the image**: nothing copied, but the image must stay where it is (if it moves, the first screen comes back).
 5. The game starts with its boot movies and the front end. Next time it starts straight there.
 
+**Updates:** at the first start the port asks whether it may look for a newer version at each start (it contacts github.com). If you say yes and one is out, it offers it; *update now* downloads it, checks it was signed by the port's key, replaces `ssx3-game.exe` and starts again. Keep the unzipped folder somewhere you can write to (not `Program Files`). F1 → Game switches the check on or off, or looks now.
+
 Settings: press **F1** (on a pad hold L3 and press Select; a Switch Pro controller: L3 and Minus) for the port's settings: display (resolution, frame-rate cap, window mode, widescreen), controls, mods, online play, and the Game tab (*Verify the install*, *Choose another disc image*).
 
 Keyboard, while riding: A and D steer, W tucks, S brakes, Space jumps, Shift boosts, Q, E, 1 and 3 are the grab buttons (L1, R1, L2, R2), the arrows the D-pad.

@@ -353,8 +353,8 @@ pub fn gate(
 
     // The `photo-mode` mod's seam: while its camera flies (it read its
     // keys from the true state before this), the game sees nothing, as
-    // under the overlay.
-    let held = overlay.open || photo.is_some_and(|p| p.on);
+    // under the overlay; nor while the updater's notice asks (`crate::update`).
+    let held = overlay.open || photo.is_some_and(|p| p.on) || crate::update::modal();
     // Closed this frame (or by the mouse last frame): what's held stays
     // hidden until let go.
     if gate.was_held && !held {

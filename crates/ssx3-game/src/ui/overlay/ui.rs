@@ -86,7 +86,7 @@ pub fn build(
 ) {
     let Ok((cam, mut camera)) = cams.single_mut() else { return };
     // The debug readout and graph (`crate::ui::debug`) are drawn on it too.
-    let active = overlay.open || settings.debug_view().wants_camera();
+    let active = overlay.open || settings.debug_view().wants_camera() || crate::update::shown();
     if camera.is_active != active {
         camera.is_active = active;
     }

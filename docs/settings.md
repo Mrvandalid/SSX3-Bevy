@@ -113,6 +113,16 @@ Written by the first-run screen (`crates/ssx3-game/src/setup/`, [install-plan.md
 
 The install folder offered is `%LOCALAPPDATA%\ssx3-port\data` (`~/Library/Application Support/ssx3-port/data`, `$XDG_DATA_HOME/ssx3-port/data`); `--data-dir <folder>` or `SSX3_DATA_DIR` names another (tests: never install into the real one).
 
+## Updates: `[updates]`
+
+```toml
+[updates]
+check = true                                          # look for a newer version at each start
+# url = "https://github.com/Mrvandalid/SSX3-Bevy/releases/latest/download/latest.json"
+```
+
+`check` is asked once, at the first start of a player's run (a notice: Enter / Cross yes, Esc / Circle no), and kept here; left out, the next start asks again. `url` is the release feed, the one above unless given (`--update-url` overrides both for a run). Never read in a `--screenshot`/`--frames`/`--trace` run, a `--no-settings` one or a `--background` one (unless `--update-url` is given): [updates.md](updates.md).
+
 ## The settings overlay
 
 The port's own menu for this file, over everything (the game's menus, HUD and movies too) and apart from the game's menus. Code: `crates/ssx3-game/src/ui/overlay/` (`mod.rs` the state and the camera, `gate.rs` the input, `model.rs` the rows and what a press does, tested; `ui.rs` the drawing, in [`bevy_immediate`](https://github.com/PPakalns/bevy_immediate) 0.8).
@@ -149,7 +159,7 @@ The mouse works too: a click on a tab, a row (as Cross; on the Mods tab it picks
 
 **Online tab** (`online_tab.rs`; [online.md](online.md), *The Online tab* and *New player walkthrough*): the `online` mod in the game, without a restart; with the mod on, the front end's main menu's Online item opens it too. *Play online with friends:* the room's state, **Host a game** (the signalling server run in the game and the room hosted through it, a short code made when there is no room), **Code for your friends** (what the others type, `XK4P@192.168.1.20`; Cross copies it to the clipboard), **Join a game** (Cross types the code on its row; Enter, or Start on the on-screen keys, joins), Leave, Name (empty: the save's profile's, shown). *Free ride together:* Invitation (one to us: Cross yes, Left no), Drop near (Left and Right pick a player, Cross drops near it), Bumping (a switch: [online.md](online.md), *Bumping*). *Lobby (debug):* the players and their round trips, Ready, Round (the host's pick, Left and Right step it), Played as (Quick Play or World Circuit), Start, the online panel; rows that aren't yours to press (the host's, or out of a room) are greyed with why. *Advanced:* the mod's options, typed or stepped as on the Mods tab, Host through the server above (a signalling server run apart), this PC's server's addresses. The keys as on the Display tab (Up, Down, Left, Right, Cross), so a pad does all of it; the overlay holds the pad while open, so nothing reaches the rider.
 
-**Game tab** (`game_tab.rs`): *Game data* (installed, the disc image, or a dump, and where), *Verify the install* (every installed file read back and hashed against the install's manifest, on a thread, the row counting; a damaged file loses the install's `done`, so the next start's screen repairs it, rewriting only the damaged files), *Choose another disc image (install again)* (clears `[game]`: the first-run screen at the next start; an install already in the offered folder is kept and only checked), *Memory card* (the run's card file, [above](#where-it-is), or none; Cross opens its folder in the system's file browser).
+**Game tab** (`game_tab.rs`): *Game data* (installed, the disc image, or a dump, and where), *Verify the install* (every installed file read back and hashed against the install's manifest, on a thread, the row counting; a damaged file loses the install's `done`, so the next start's screen repairs it, rewriting only the damaged files), *Choose another disc image (install again)* (clears `[game]`: the first-run screen at the next start; an install already in the offered folder is kept and only checked), *Memory card* (the run's card file, [above](#where-it-is), or none; Cross opens its folder in the system's file browser). *Check for updates at start* (`[updates] check`) and *Check for updates now* (looks at once, the row saying what it found; a newer release is offered once the overlay is closed), [updates.md](updates.md).
 
 **The first run's hint** (`ui/overlay/hint.rs`): on a run that reads a settings file which doesn't exist yet (a first run: nothing saved), the front end shows one line in the overlay's look at the window's bottom left, "Play online with friends: Press F1 (pad: hold L3, press Select) and open the Online tab...", while its screens are drawn and the overlay is shut; it goes for the run once the overlay opens, and for good once a setting is saved (the file then exists). Never where the overlay doesn't open (`--screenshot`, `--frames`, `--trace` runs, `--no-settings`).
 

@@ -1,7 +1,11 @@
 # The players' downloads (docs/install-plan.md, step 5): the dist build of
 # ssx3-game packaged by tools/package.py on each platform, kept as the run's
-# artifacts. Runs on a version tag (v0.1.0) or by hand; it publishes nothing
-# (no release is created: that stays the maintainer's call).
+# artifacts. Runs on a version tag (v0.1.0) or by hand. On a tag, the
+# `release` job then makes the update feed (latest.json), signs it with the
+# update key and creates the GitHub Release (docs/updates.md); that job runs
+# in the `release` environment, which holds the key (secrets
+# UPDATE_SIGNING_KEY, UPDATE_SIGNING_PASSWORD) and waits for the
+# maintainer's approval. A run by hand publishes nothing.
 #
 # UNTESTED: prepared 2026-10-18 and never run. Only the Windows package has
 # been built (locally, by the same script). Expect to fix the Linux packages
@@ -66,3 +70,69 @@ jobs:
             dist/*.zip
             dist/*.zip.sha256
           if-no-files-found: error
+
+  # The release (docs/updates.md): only on a v* tag, after the packages
+  # (the Windows one at least: the others are untested and may fail), in
+  # the `release` environment (required reviewer: the maintainer; tags
+  # v* protected), which alone holds the update key.
+  release:
+    needs: package
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-22.04
+    environment: release
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag is the game's version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/ssx3-game/Cargo.toml | head -n 1)
+          if [ "$tag" != "$crate" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME but crates/ssx3-game/Cargo.toml says $crate"
+            exit 1
+          fi
+
+      - name: Rust (the workspace's rust-version)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ssx3-port-*
+          path: dist
+          merge-multiple: true
+
+      # The feed for the Windows zip (the updater's only platform for now);
+      # its notes are the tag's message (`git tag -a v0.2.0 -m "..."`).
+      - name: latest.json
+        shell: bash
+        run: |
+          zip=$(ls dist/ssx3-port-*-windows-x64.zip)
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/$(basename "$zip")"
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          notes=$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")
+          cargo run --release --locked -p ssx3-update --bin ssx3-release -- make-feed \
+            --zip "$zip" --version "$GITHUB_REF_NAME" --url "$url" --notes "$notes" --out dist/latest.json
+
+      - name: Sign it
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_PASSWORD: ${{ secrets.UPDATE_SIGNING_PASSWORD }}
+        run: |
+          cargo run --release --locked -p ssx3-update --bin ssx3-release -- sign dist/latest.json
+          # Checked with the key the game has built in.
+          cargo run --release --locked -p ssx3-update --bin ssx3-release -- verify dist/latest.json
+
+      - name: The GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "SSX 3 port ${GITHUB_REF_NAME}" --generate-notes \
+            dist/*.zip dist/*.zip.sha256 dist/latest.json dist/latest.json.minisig

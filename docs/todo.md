@@ -8,12 +8,9 @@ Work agreed in principle but not started, and loose ends. Each item says what's 
 - **Done (2026-10-18):** PAL 1.00, PAL 2.00 and NTSC-U are read ([releases.md](releases.md)): told apart by the executable's CRC, the executables matched function by function (`ssx3-extract release-map`), an address map for each checked into `ssx3_formats::release`, the first-run check takes all three, the changed code handled by release where the port has it (NTSC-U's 60 Hz passes, 448-line frame, mph default, options screen, screen position range; PAL 2.00's bragging rights id and peak jam text). The simulation's code is identical in all three.
 - **Left:** NTSC-U's display set-up (`gfx_frame_swap`'s NTSC branch: the screen position's shift), its progressive-scan prompt, the fog's one-pass copy, PAL 2.00's rebuilt options screens' constructors: read them, then the PCSX2 items ([pcsx2-checklist.md](pcsx2-checklist.md) §5), ideally a trace of each release. The code map and `code-*` tools are PAL 1.00's (map an address with `Release::at`).
 
-## Automatic updates and the release pipeline
+## ~~Automatic updates and the release pipeline~~
 
-- **Decided direction:** orchestrated in GitHub Actions. A version tag (or "Run workflow") builds Windows, Linux and macOS (`.github/workflows/build.yml`, prepared, never run), signs, and publishes a GitHub Release with the zips and a signed `latest.json`.
-- **The update key:** a minisign/Ed25519 key the user generates; the private key as a GitHub secret in an *environment* that needs the user's approval per release, tags protected. The public key is built into the game.
-- **In the game:** asks once whether to check for updates (it contacts the internet), checks `latest.json` at start-up, verifies the signature, downloads, swaps its own executable; re-extracts or asks for the image again if an update changes the installed data's layout.
-- **Can be built and tested locally** against a fake release server before anything is published.
+Done 2026-12-12: [updates.md](updates.md) (the signed feed, the game's check and swap, `ssx3-release`, the release job in `.github/workflows/build.yml`). Left: Linux and macOS packages in the feed (the Windows zip only for now), and an update that changes the installed data's layout (`minimum_version` sends those players to download it by hand).
 
 ## Code signing
 

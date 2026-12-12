@@ -1,0 +1,23 @@
+[package]
+name = "ssx3-update"
+version = "0.1.0"
+description = "The port's updates (docs/updates.md): the signed feed, its check, the download and the swap; and ssx3-release, which makes a release's feed and signs it."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+semver = "1.0.28"
+sha2 = "0.10.9"
+# The feed's signature (Ed25519, minisign's format) checked against the key built in.
+minisign-verify = "0.2"
+# The feed and the zip fetched over HTTPS (rustls with ring, Mozilla's roots; 3.3: later ones default to aws-lc-rs, which needs CMake and NASM).
+ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
+# The release's zip: deflate through flate2's Rust backend only.
+zip = { version = "9.5.0", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1.1.10"
+# `ssx3-release sign` (the release's tool, not the game): minisign's signing.
+minisign = "0.11.0"

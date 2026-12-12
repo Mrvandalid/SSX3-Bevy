@@ -633,8 +633,8 @@ fn start(commands: &mut Commands, args: &Args, career: &crate::save::Career, con
     // Our id (the settings', `main.rs`), and when we first joined the room:
     // players named alike are told apart by it (`ssx3_online::lobby`).
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    let hello = Hello { data_hash, host: config.host, name: our_name(&config, career), rider, worn, sim: sim_hash(args), player: config.id, since };
-    info!("online: joining {url} as {:?}{} (data {data_hash:016x})", hello.name, if hello.host { ", hosting" } else { "" });
+    let hello = Hello { game: crate::update::VERSION.into(), data_hash, host: config.host, name: our_name(&config, career), rider, worn, sim: sim_hash(args), player: config.id, since };
+    info!("online: joining {url} as {:?}{} (version {}, data {data_hash:016x})", hello.name, if hello.host { ", hosting" } else { "" }, hello.game);
     let script = if first { std::env::var("SSX3_ONLINE_KEYS").map(|s| parse_script(&s)).unwrap_or_default() } else { Vec::new() };
     let shots = std::env::var("SSX3_ONLINE_SHOTS").ok().filter(|s| first && !s.is_empty());
     commands.insert_resource(StartGate::default());
