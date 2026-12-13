@@ -2030,7 +2030,7 @@ pub(crate) fn step(
     let input = ssx3_rider::pad_word::unpack(yours.0, yours.1, on_rail).0;
     // Your rider's reset starts the screen's transition (state 9's entry,
     // for a human player); its clock runs a tick at a time.
-    let resetting = ride.race.racers[you].board.reset.is_some();
+    let resetting = ride.race.racers[you].board.reset.map(|r| r.progress);
     // The view has one transition (`transition_start` replaces what it
     // held): a cinematic's started since the reset's ends that, and the
     // reset's ends a cinematic's.
@@ -2039,30 +2039,18 @@ pub(crate) fn step(
     {
         ride.transition = None;
     }
-    if resetting && !ride.was_resetting {
-        ride.transition = Some(0.0);
+    if resetting.is_some() && !ride.was_resetting {
         ride.cine.nis.fade = None;
-    } else if let Some(t) = ride.transition.as_mut() {
-        *t += 1.0 / 60.0;
-        if *t >= TRANSITION.0 + TRANSITION.1 + TRANSITION.2 {
-            ride.transition = None;
-        }
     }
-    ride.was_resetting = resetting;
+    transition_step(&mut ride.transition, ride.was_resetting, resetting);
+    ride.was_resetting = resetting.is_some();
     ride.cine.nis.view_other = ride.transition.is_some();
     // Player 2's reset starts view 1's transition (`state_reset_enter`
     // `0x12F230` takes the transition of the rider's view, `Rider+0x870`).
-    let resetting2 = ride.race.racers.get(1).is_some_and(|r| r.board.reset.is_some());
+    let resetting2 = ride.race.racers.get(1).and_then(|r| r.board.reset.map(|r| r.progress));
     if let Some(s) = ride.second.as_deref_mut() {
-        if resetting2 && !s.was_resetting {
-            s.transition = Some(0.0);
-        } else if let Some(t) = s.transition.as_mut() {
-            *t += 1.0 / 60.0;
-            if *t >= TRANSITION.0 + TRANSITION.1 + TRANSITION.2 {
-                s.transition = None;
-            }
-        }
-        s.was_resetting = resetting2;
+        transition_step(&mut s.transition, s.was_resetting, resetting2);
+        s.was_resetting = resetting2.is_some();
     }
     // The `checkpoint` mod's return, at the reset's placing and its end
     // (nothing with it off).
@@ -2635,6 +2623,31 @@ fn clock(t: f32) -> String {
 /// `transition_start`): in over 0.5 s, held 0, out over 0.5 s (s).
 pub(crate) const TRANSITION: (f32, f32, f32) = (0.5, 0.0, 0.5);
 
+/// A view's transition clock for a tick, with its rider's reset progress
+/// (`None` not resetting) and whether it was resetting last tick. The
+/// reset's entry starts it with the reset object's progress (`+0x04`) as
+/// its progress pointer, so `transition_tick` takes the clock as progress
+/// × (in + hold + out): full white as the rider is placed half way, clear
+/// as the reset ends (and `state_reset` releases it there); a re-entry
+/// starts it again. One a cinematic replaced (`None`) stays gone; one
+/// without a reset (the mods') runs a tick at a time.
+fn transition_step(transition: &mut Option<f32>, was_resetting: bool, progress: Option<f32>) {
+    let total = TRANSITION.0 + TRANSITION.1 + TRANSITION.2;
+    match progress {
+        Some(p) if !was_resetting || transition.is_some() => *transition = Some(p * total),
+        Some(_) => {}
+        None if was_resetting => *transition = None,
+        None => {
+            if let Some(t) = transition.as_mut() {
+                *t += 1.0 / 60.0;
+                if *t >= total {
+                    *transition = None;
+                }
+            }
+        }
+    }
+}
+
 /// Both views' transitions dropped (a new heat, a restart).
 fn clear_transitions(ride: &mut Ride) {
     ride.transition = None;
@@ -2789,6 +2802,28 @@ fn hud(ride: Option<Res<Ride>>, settings: Res<crate::settings::Settings>, mut te
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reset's fade follows its progress (`state_reset_enter`'s
+    /// progress pointer): white at the placement half way (the 21st tick
+    /// past 0.5), clear at its end, gone with it; again from clear on a
+    /// re-entry; a cinematic's replacement stays.
+    #[test]
+    fn reset_transition_follows_the_progress() {
+        let mut t = None;
+        transition_step(&mut t, false, Some(0.0));
+        assert_eq!(transition_alpha(t), 0.0);
+        transition_step(&mut t, true, Some(0.5));
+        assert_eq!(transition_alpha(t), 1.0);
+        transition_step(&mut t, true, Some(0.0));
+        assert_eq!(transition_alpha(t), 0.0);
+        transition_step(&mut t, true, Some(1.0));
+        assert_eq!(transition_alpha(t), 0.0);
+        transition_step(&mut t, true, None);
+        assert_eq!(t, None);
+        t = None;
+        transition_step(&mut t, true, Some(0.6));
+        assert_eq!(t, None);
+    }
 
     /// The keyboard and one gamepad are one controller (port 0) unless
     /// `--players 2` splits them; a second gamepad is port 1, a third none.
