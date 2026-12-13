@@ -111,6 +111,16 @@ pub fn view(row: OnlineRow, st: &OnlineStatus, s: &Settings) -> View {
             let label = if st.room.is_empty() { "Online".to_string() } else { format!("Room {}", st.room) };
             v(label, value, about, When::Live)
         }
+        HostHere if !ssx3_mods::online::host_here(&s.mod_options) => v(
+            "Host a game".into(),
+            "Cross".into(),
+            if no_room {
+                format!("Starts a room with a new code for your friends, through the signalling server {} (nobody forwards a port).", server_text(s))
+            } else {
+                format!("Starts room {room} through the signalling server {} (nobody forwards a port).", server_text(s))
+            },
+            When::Live,
+        ),
         HostHere => v(
             "Host a game".into(),
             "Cross".into(),
@@ -122,6 +132,12 @@ pub fn view(row: OnlineRow, st: &OnlineStatus, s: &Settings) -> View {
             When::Live,
         ),
         Share => match &st.share {
+            Some(code) if code.contains("://") || code.contains('@') && !ssx3_mods::online::host_here(&s.mod_options) => v(
+                format!("Code for your friends:  {code}"),
+                "Cross: copy".into(),
+                "They choose Join a game and type it; it names the signalling server, so nothing else needs setting.".into(),
+                When::Live,
+            ),
             Some(code) if code.contains('@') => v(
                 format!("Code for your friends:  {code}"),
                 "Cross: copy".into(),
@@ -131,7 +147,7 @@ pub fn view(row: OnlineRow, st: &OnlineStatus, s: &Settings) -> View {
             Some(code) => v(format!("Code for your friends:  {code}"), "Cross: copy".into(), "No network address found: players on this PC type it.".into(), When::Live),
             None => v("Code for your friends".into(), "-".into(), "Host a game to get one.".into(), When::Fixed("host a game first")),
         },
-        Join => v("Join a game".into(), "Cross: type the code".into(), "Type the code your host gives you (XK4P, or XK4P@192.168.1.20 from another PC), then Enter (a pad: Start).".into(), When::Live),
+        Join => v("Join a game".into(), "Cross: type the code".into(), "Type the code your host gives you (XK4P, XK4P@192.168.1.20 or XK4P@wss://…), then Enter (a pad: Start).".into(), When::Live),
         Leave => v("Leave".into(), "Cross".into(), "Leaves the room (a round under way: back to the free ride) and stops this PC's server.".into(), if online { When::Live } else { When::Fixed("not online") }),
         Host => v("Host through the server above".into(), "Cross".into(), format!("Hosts room {room} through the signalling server {} (one run apart, ssx3-signal).", server_text(s)), need_room(When::Live)),
         Server => {
@@ -215,7 +231,10 @@ pub fn press(row: OnlineRow, step: i32, st: &OnlineStatus, s: &mut Settings, ent
             if room.is_empty() || room.contains('@') {
                 let _ = s.mod_options.set_text(Mod::Online, "room", &ssx3_mods::online::new_room_code(entropy));
             }
-            connect(s, true, true)
+            // Through the server option's when it names one on another
+            // machine (a rented one), else the one in the game.
+            let here = ssx3_mods::online::host_here(&s.mod_options);
+            connect(s, true, here)
         }
         Host => connect(s, true, false),
         Join => (false, Some(Ask::TypeJoin)),
@@ -323,6 +342,18 @@ mod tests {
         let c = ssx3_mods::online::Config::of(&s.mod_options);
         assert!(c.host && c.serve);
         assert_eq!(c.room_url().unwrap(), "ws://127.0.0.1:3536/ssx3-duo");
+        // Host a game with the server option on another machine: through
+        // it, not served here, its address in the code.
+        s.mod_options.set_text(Mod::Online, "server", "wss://ssx3.example.net").unwrap();
+        press(OnlineRow::HostHere, 0, &off, &mut s, 0);
+        let c = ssx3_mods::online::Config::of(&s.mod_options);
+        assert!(c.host && !c.serve);
+        assert_eq!(c.room_url().unwrap(), "wss://ssx3.example.net/ssx3-duo");
+        assert!(view(OnlineRow::HostHere, &off, &s).about.contains("nobody forwards a port"));
+        let shared = OnlineStatus { share: Some(c.share_code(None)), ..status(Link::Connected, true) };
+        assert!(view(OnlineRow::Share, &shared, &s).label.ends_with("duo@wss://ssx3.example.net"));
+        assert!(view(OnlineRow::Share, &shared, &s).about.contains("nothing else needs setting"));
+        s.mod_options.set_text(Mod::Online, "server", "").unwrap();
         // Host through the server: not served here.
         let (_, ask) = press(OnlineRow::Host, 0, &off, &mut s, 0);
         assert_eq!(ask, Some(Ask::Connect));

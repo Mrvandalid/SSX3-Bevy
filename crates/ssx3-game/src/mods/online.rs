@@ -912,9 +912,11 @@ fn control(
             s.drop_targets = targets.into_iter().map(|(_, n)| n).collect();
             s.invite = l.invite.as_ref().filter(|i| i.open(now)).map(|i| format!("{} is starting {}", i.name, event_name(i.event)));
             // What the others type to join: hosting on this PC, this PC's
-            // first LAN address (none found: the room, for this PC alone).
+            // first LAN address (none found: the room, for this PC alone);
+            // through a server on another machine, that server's.
             let lan = ctl.server.as_ref().and_then(|(_, urls)| urls.iter().find_map(|u| url_ip(u)));
-            s.share = (l.key.is_some() && o.config.serve).then(|| o.config.share_code(lan));
+            let shared = o.config.serve || !ssx3_mods::online::is_local_server(&o.config.server_url());
+            s.share = (l.key.is_some() && shared).then(|| o.config.share_code(lan));
         }
         None => {
             // Just started (the resource comes with the frame's commands): connecting.

@@ -1,0 +1,8 @@
+# Container builds (tools/signal/Dockerfile) see only what they need: the
+# workspace's manifests and its crates. Everything else (the ISOs, the BIOS,
+# extracted/, reference/, the target directories) stays out of the context.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+crates/**/target/

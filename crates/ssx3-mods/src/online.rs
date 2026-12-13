@@ -30,7 +30,7 @@ pub const SECRETS: [&str; 1] = ["turn_password"];
 /// `bumping` is read as the game runs (`docs/online.md`, *Bumping*).
 pub const OPTIONS: [ModOption; 14] = [
     ModOption { key: "room", label: "Room", about: "The lobby's name: players giving the same room (and server) meet. Empty: not online.", unit: "", kind: OptionKind::Text { default: "" }, default: 0.0 },
-    ModOption { key: "server", label: "Signalling server", about: "The Matchbox signalling server's URL (ws://host:port), which introduces the players; the game itself goes between them.", unit: "", kind: OptionKind::Text { default: DEFAULT_SERVER }, default: 0.0 },
+    ModOption { key: "server", label: "Signalling server", about: "The Matchbox signalling server's URL (ws://host:port, or wss://host for one behind HTTPS), which introduces the players; the game itself goes between them. One on another machine: Host a game hosts through it, and nobody forwards a port.", unit: "", kind: OptionKind::Text { default: DEFAULT_SERVER }, default: 0.0 },
     ModOption { key: "host", label: "Host", about: "Host the room: pick the events and start them. One player hosts.", unit: "", kind: OptionKind::Switch, default: 0.0 },
     ModOption { key: "name", label: "Name", about: "Your name in the lobby; empty: the save's profile name.", unit: "", kind: OptionKind::Text { default: "" }, default: 0.0 },
     ModOption {
@@ -156,9 +156,20 @@ impl Config {
     /// (`ROOM@192.168.1.20`, the port only when it isn't the default):
     /// what Join takes ([`join_code`]). `lan` is this PC's first LAN
     /// address; none (this PC only): the room alone.
+    ///
+    /// Hosting through a server on another machine (a rented one,
+    /// `docs/signal-server.md`): `ROOM@` and that server
+    /// (`XK4P@wss://ssx3.example.net`; a `ws://` one on the default port
+    /// by its host alone), which needs no port forwarded by anyone.
     pub fn share_code(&self, lan: Option<std::net::IpAddr>) -> String {
+        if !self.serve {
+            return match short_server(&self.server_url()) {
+                Some(at) => format!("{}@{at}", self.room),
+                None => self.room.clone(),
+            };
+        }
         let port = self.serve_bind().map_or(DEFAULT_PORT, |a| a.port());
-        match lan.filter(|_| self.serve) {
+        match lan {
             Some(ip) if port == DEFAULT_PORT => format!("{}@{ip}", self.room),
             Some(ip) => format!("{}@{ip}:{port}", self.room),
             None => self.room.clone(),
@@ -308,9 +319,47 @@ impl Config {
     }
 }
 
+/// Whether a signalling server's URL is on this PC (`127.0.0.1`,
+/// `localhost`, `[::1]`, `0.0.0.0`; empty, the default's): Host a game
+/// then runs the server in the game, else it hosts through that one.
+pub fn is_local_server(url: &str) -> bool {
+    let url = url.trim();
+    let url = if url.is_empty() { DEFAULT_SERVER } else { url };
+    let bare = url.strip_prefix("ws://").or_else(|| url.strip_prefix("wss://")).unwrap_or(url);
+    let host = bare.split('/').next().unwrap_or("");
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+    };
+    host.is_empty() || host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+/// Whether Host a game runs the signalling server in the game: the
+/// `server` option names none on another machine.
+pub fn host_here(options: &Options) -> bool {
+    is_local_server(options.text(Mod::Online, "server"))
+}
+
+/// A server as a join code names it after the `@` ([`join_code`] reads it
+/// back): `ws://` on the default port by its host alone, else the URL;
+/// none for one on this PC.
+fn short_server(url: &str) -> Option<String> {
+    if is_local_server(url) {
+        return None;
+    }
+    let url = url.trim().trim_end_matches('/');
+    let default = format!(":{DEFAULT_PORT}");
+    Some(match url.strip_prefix("ws://") {
+        Some(bare) => bare.strip_suffix(default.as_str()).unwrap_or(bare).to_string(),
+        None => url.to_string(),
+    })
+}
+
 /// A join code as a player types it: `ROOM`, or `ROOM@host`, `ROOM@host:port`
 /// or `ROOM@ws://host:port` (the host's signalling server, port 3536 when
-/// not given). The room (trimmed), and the server's URL if one is named.
+/// not given), or `ROOM@wss://host[:port]` (a server behind HTTPS, as a
+/// rented one is: its port 443 when not given). The room (trimmed), and the
+/// server's URL if one is named.
 pub fn join_code(text: &str) -> (String, Option<String>) {
     let text = text.trim();
     let Some((room, at)) = text.split_once('@') else { return (text.to_string(), None) };
@@ -323,7 +372,7 @@ pub fn join_code(text: &str) -> (String, Option<String>) {
     // A port given: the host's last `:` followed by digits (an IPv6
     // address is bracketed: `[::1]:3536`).
     let has_port = bare.rsplit_once(':').is_some_and(|(h, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && (!h.contains(':') || h.ends_with(']')));
-    let server = if has_port { format!("{scheme}://{bare}") } else { format!("{scheme}://{bare}:{DEFAULT_PORT}") };
+    let server = if has_port || scheme == "wss" { format!("{scheme}://{bare}") } else { format!("{scheme}://{bare}:{DEFAULT_PORT}") };
     (room.trim().to_string(), Some(server))
 }
 
@@ -379,6 +428,9 @@ mod tests {
         assert_eq!(join_code("xk4p@example.test:4000"), ("xk4p".to_string(), Some("ws://example.test:4000".to_string())));
         assert_eq!(join_code("XK4P@ws://10.0.0.2:3600/"), ("XK4P".to_string(), Some("ws://10.0.0.2:3600".to_string())));
         assert_eq!(join_code("XK4P@[::1]:3536").1.unwrap(), "ws://[::1]:3536");
+        // Behind HTTPS (a rented server): its own port, 443 unless given.
+        assert_eq!(join_code("XK4P@wss://ssx3.example.net/"), ("XK4P".to_string(), Some("wss://ssx3.example.net".to_string())));
+        assert_eq!(join_code("XK4P@wss://ssx3.example.net:8443").1.unwrap(), "wss://ssx3.example.net:8443");
         assert_eq!(join_code("XK4P@").1, None);
         // The room option as a code: the server from it, the room case-blind.
         let mut o = Options::default();
@@ -394,6 +446,23 @@ mod tests {
         assert_eq!(Config::of(&o).share_code(None), "XK4P");
         o.set_text(Mod::Online, "serve_port", "4000").unwrap();
         assert_eq!(Config::of(&o).share_code(lan), "XK4P@192.168.1.20:4000");
+        // Hosting through a server on another machine: its address in the
+        // code, read back by Join; through this PC's own: the room alone.
+        o.set(Mod::Online, "serve", 0.0).unwrap();
+        assert_eq!(Config::of(&o).share_code(lan), "XK4P");
+        assert!(host_here(&o));
+        o.set_text(Mod::Online, "server", "wss://ssx3.example.net/").unwrap();
+        assert!(!host_here(&o));
+        let code = Config::of(&o).share_code(lan);
+        assert_eq!(code, "XK4P@wss://ssx3.example.net");
+        assert_eq!(join_code(&code).1.unwrap(), "wss://ssx3.example.net");
+        o.set_text(Mod::Online, "server", "ws://203.0.113.5:3536").unwrap();
+        assert_eq!(Config::of(&o).share_code(lan), "XK4P@203.0.113.5");
+        assert_eq!(join_code("XK4P@203.0.113.5").1.unwrap(), "ws://203.0.113.5:3536");
+        for local in ["", "ws://127.0.0.1:3536", "ws://localhost:4000", "ws://[::1]:3536", "ws://0.0.0.0:3536"] {
+            assert!(is_local_server(local), "{local}");
+        }
+        o.set_text(Mod::Online, "server", "").unwrap();
         // A new code: four characters of the alphabet, by the entropy.
         let (a, b) = (new_room_code(1), new_room_code(2));
         assert_eq!(a.len(), 4);
