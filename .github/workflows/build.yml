@@ -156,7 +156,7 @@ jobs:
           git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
           notes=$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")
           cargo run --release --locked -p ssx3-update --bin ssx3-release -- make-feed \
-            --zip "$zip" --version "$GITHUB_REF_NAME" --url "$url" --notes "$notes" --out dist/latest.json
+            --zip "$zip" --exe ssx3-game.exe --version "$GITHUB_REF_NAME" --url "$url" --notes "$notes" --out dist/latest.json
 
       - name: Sign it
         shell: bash
