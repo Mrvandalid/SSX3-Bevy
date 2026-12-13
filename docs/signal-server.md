@@ -8,7 +8,7 @@ This page runs `ssx3-signal` (`crates/ssx3-online/src/bin/signal.rs`) on **Azure
 
 `tools/signal/Dockerfile` builds the server from the repository: `Cargo.toml`, `Cargo.lock` and `crates/` only (`.dockerignore` keeps everything else, the ISOs, `extracted/` and the build output, out of the build).
 
-**On GitHub** (no Docker needed): the workflow **signal-image** (Actions tab, *Run workflow*) builds it and pushes `ghcr.io/<owner>/ssx3-signal:latest` (and `:<commit>`). A new package on the GitHub Container Registry is private: make it public (the package's *Package settings*, *Change visibility*) so Azure can pull it without a password. It holds the server alone, nothing of the game.
+**On GitHub** (no Docker needed): the workflow **signal-image** (Actions tab, *Run workflow*) builds it and pushes `ghcr.io/mrvandalid/ssx3-signal:latest` (and `:<commit>`). A new package on the GitHub Container Registry is private: make it public (the package's *Package settings*, *Change visibility*) so Azure can pull it without a password. It holds the server alone, nothing of the game.
 
 **Locally** (Docker Desktop), to try it first:
 
@@ -21,7 +21,7 @@ and point a game at `ws://127.0.0.1:3536` (below).
 
 ## 2. Azure Container Apps
 
-With the Azure CLI (`az`), once:
+With the Azure CLI (`az`), in PowerShell or any shell (each command one line; the image is this repository's, `ghcr.io/mrvandalid/ssx3-signal`: a fork's is its owner's, in lower case), once:
 
 ```
 az login
@@ -34,10 +34,7 @@ az containerapp env create --name ssx3-env --resource-group ssx3 --location nort
 Then the app:
 
 ```
-az containerapp create --name ssx3-signal --resource-group ssx3 --environment ssx3-env \
-  --image ghcr.io/<owner>/ssx3-signal:latest \
-  --ingress external --target-port 3536 \
-  --min-replicas 0 --max-replicas 1 --cpu 0.25 --memory 0.5Gi
+az containerapp create --name ssx3-signal --resource-group ssx3 --environment ssx3-env --image ghcr.io/mrvandalid/ssx3-signal:latest --ingress external --target-port 3536 --min-replicas 0 --max-replicas 1 --cpu 0.25 --memory 0.5Gi
 az containerapp show --name ssx3-signal --resource-group ssx3 --query properties.configuration.ingress.fqdn -o tsv
 ```
 
@@ -48,7 +45,7 @@ The last line prints its address (`ssx3-signal.<something>.northeurope.azurecont
 - `--logs-destination none`: no Log Analytics workspace (which bills by the log data). `az containerapp logs show --name ssx3-signal --resource-group ssx3 --follow` still shows the server's output (`peer joined`, `peer left`) live.
 - The connection stays open through Azure's front door: the game's signalling sends a keep-alive every 10 s (Matchbox's default).
 
-A new image later: run the workflow again, then `az containerapp update --name ssx3-signal --resource-group ssx3 --image ghcr.io/<owner>/ssx3-signal:<commit>` (the commit's tag, so Azure sees a new image).
+A new image later: run the workflow again, then `az containerapp update --name ssx3-signal --resource-group ssx3 --image ghcr.io/mrvandalid/ssx3-signal:COMMIT` (COMMIT the full commit hash the workflow built, so Azure sees a new image).
 
 Everything at once goes with `az group delete --name ssx3`.
 
