@@ -30,7 +30,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Rust (the workspace's rust-version)
         uses: dtolnay/rust-toolchain@master
@@ -38,7 +38,7 @@ jobs:
           toolchain: "1.96"
           targets: ${{ matrix.target }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: python tools/package.py --target ${{ matrix.target }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ssx3-port-${{ matrix.target }}
           path: |
@@ -73,7 +73,7 @@ jobs:
     continue-on-error: true
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Rust (the workspace's rust-version)
         uses: dtolnay/rust-toolchain@master
@@ -81,7 +81,7 @@ jobs:
           toolchain: "1.96"
           targets: ${{ matrix.target }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -103,7 +103,7 @@ jobs:
         shell: bash
         run: python tools/package.py --target ${{ matrix.target }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ssx3-port-${{ matrix.target }}
           path: |
@@ -124,7 +124,7 @@ jobs:
       contents: write
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: The tag is the game's version
         shell: bash
@@ -141,7 +141,7 @@ jobs:
         with:
           toolchain: "1.96"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ssx3-port-x86_64-pc-windows-msvc
           path: dist
