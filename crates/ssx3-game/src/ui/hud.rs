@@ -1590,6 +1590,27 @@ pub fn engine(
             let characters = r.race.characters();
             let before: Vec<_> = r.cine.acting.iter().map(|a| a.as_ref().map(|x| (x.script, x.object))).collect();
             crate::nis::actors_step(&mut r.cine, &characters, &places);
+            // A racer whose object ended goes back where `rider_restart`
+            // puts it (`rider_object_restart` `0x123B48`): its grid slot in
+            // a race, the event's path start riding off in free ride (the
+            // lodge's arrival, `lodge_arr3`, casts the player in role 3:
+            // after it, the point before the lodge); a human's camera with
+            // it (`rider_place`).
+            for k in 0..r.cine.acting.len().min(r.race.racers.len()) {
+                if before.get(k).copied().flatten().is_some() && r.cine.acting[k].is_none() {
+                    r.race.restart_rider(&r.world, k);
+                    if let Some(p) = r.prev.get_mut(k) {
+                        p.clone_from(&r.race.racers[k].board);
+                    }
+                    if k == r.you {
+                        let target = crate::ride::camera_target(r, k);
+                        if let Some(c) = r.camera.as_mut() {
+                            c.restart(&target);
+                            r.cam_prev = (c.view, c.look);
+                        }
+                    }
+                }
+            }
             // A rider's machine resets as it begins acting
             // (`rider_reset_for_run`) and as it stops (`rider_restart`).
             for k in 0..r.cine.acting.len() {

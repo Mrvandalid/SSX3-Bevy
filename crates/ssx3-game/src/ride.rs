@@ -663,9 +663,10 @@ pub(crate) fn riders_tick(hud: Option<Res<crate::ui::hud::GameHud>>) -> bool {
 /// game-state word lets the riders tick and no cinematic drives a racer:
 /// `gamemodule_tick` step 5 runs `riders_tick` there under kind 0, and the
 /// rider placed riding off its start rides on (`docs/code/gameflow.md`,
-/// state 1); in the lodge's state 14 the rider rides on through the volume
-/// while its cinematics (no rider cast) play, until the question pushes
-/// kind 2.
+/// state 1); in the lodge's state 14 the player acts in its arrival
+/// (`lodge_arr3` casts role 3) and is restarted at its end
+/// ([`crate::ui::hud`]), riding on from there once the question has gone
+/// (kind 2 holds the riders while it is up).
 pub(crate) fn racers_run(hud: &crate::ui::hud::GameHud, ride: &Ride) -> bool {
     hud.race_runs() || (hud.flow.overlays.info.kind == 4 && matches!(hud.state(), 10 | 1 | 14) && hud.world_ticks() && ride.cine.acting.iter().all(Option::is_none))
 }
