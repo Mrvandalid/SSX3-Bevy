@@ -2350,9 +2350,11 @@ mod tests {
         f.tick(&ctx, &Input { previous: true, ..Input::default() }, false, &stopped);
         run(&mut f, &ctx, 120, &stopped);
         assert!(!f.overlays.showing(0x21) && f.overlays.showing(0xB));
-        // Again (set up again, the standings' first screen takes the input,
-        // its menu still on Next Event: `uistack_step`), and Peak 1, Race,
-        // down to Metro-City: the race left for it.
+        // Again (set up again: its screens were destroyed as it closed,
+        // `uistate_exit` `0x39DFF0`, so the menu is back on Restart; up to
+        // Next Event), and Peak 1, Race, down to Metro-City: the race left
+        // for it.
+        f.tick(&ctx, &up, false, &stopped);
         f.tick(&ctx, &NEXT, false, &stopped);
         run(&mut f, &ctx, 120, &stopped);
         assert!(f.overlays.showing(0x21));

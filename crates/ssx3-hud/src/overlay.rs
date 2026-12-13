@@ -1052,6 +1052,12 @@ impl Overlays {
                         se.exit();
                         self.textures = std::mem::take(&mut se.textures);
                     }
+                    // Every overlay's exit ends in `ov_exit`'s
+                    // `uistate_exit` (`0x39DFF0`): its screens destroyed,
+                    // so a state set up again (the pause menu back from
+                    // Audio) builds them anew, not over the old ones.
+                    s.screens.clear();
+                    s.main = 0;
                     s.phase = 8;
                     s.active = false;
                     s.drawn = false;
