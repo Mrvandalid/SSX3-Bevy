@@ -231,6 +231,25 @@ pub struct Equip {
     preview: Option<u16>,
     /// The pictures to upload, since last taken.
     pub pictures: Vec<Picture>,
+    /// `shop-preview`: the item bought that the equip question offers, and
+    /// whether it was answered Yes.
+    pub offer: Option<i16>,
+    pub offer_yes: bool,
+    /// `shop-preview`: the rider shows the item, so its picture isn't
+    /// drawn over it.
+    pub no_picture: bool,
+}
+
+/// The `shop-preview` mod's seams (`docs/mods.md`); both off, the
+/// game's shop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShopMod {
+    /// Buying, the rider shown wearing the focused item as well as the
+    /// item's picture (the game hides the rider in Buy Gear).
+    pub preview: bool,
+    /// An item bought that fits the equip points, the question whether to
+    /// put it on now.
+    pub equip_question: bool,
 }
 
 /// What a button did to the shop.
@@ -278,6 +297,9 @@ impl Equip {
             items: Vec::new(),
             folders: vec![ROOT],
             changes: [NO_CHANGE; ROWS],
+            offer: None,
+            offer_yes: false,
+            no_picture: false,
             icons_in: false,
             preview_delay: -1,
             preview_file: String::new(),
@@ -636,6 +658,7 @@ impl Equip {
         if let Some(k) = screen.find_name("largeshape") {
             screen.set_drawn(k, false);
             if item.is_some()
+                && !self.no_picture
                 && let Some(t) = self.preview
             {
                 if let ui::Data::Icon(i) = &mut screen.elements[k].data {
@@ -888,11 +911,11 @@ impl Equip {
     /// left kept), `1right` the money, the item out of the list
     /// (`fe_charequip_remove_item` `0x19B490`: the menu's first at most the
     /// count less 6, its selection at most the count less 1, its count
-    /// left as it was) and the rows filled again. True when bought.
-    pub fn bought(&mut self, ctx: &Ctx, w: &mut Wardrobe, screen: &mut Screen) -> (bool, Option<u8>) {
-        let Some(m) = screen.find_name(MENU) else { return (false, None) };
+    /// left as it was) and the rows filled again. The item, when bought.
+    pub fn bought(&mut self, ctx: &Ctx, w: &mut Wardrobe, screen: &mut Screen) -> (Option<i16>, Option<u8>) {
+        let Some(m) = screen.find_name(MENU) else { return (None, None) };
         let selected = usize::from(screen.menu(m).selected);
-        let Some(&id) = self.items.get(selected) else { return (false, None) };
+        let Some(&id) = self.items.get(selected) else { return (None, None) };
         self.money = w.unlock(self.character, id, true);
         if let Some(k) = screen.find_name("1right") {
             screen.set_text_raw(k, &money(self.money));
@@ -902,7 +925,47 @@ impl Equip {
         let menu = screen.menu_mut(m);
         menu.first = (i32::from(menu.first).min(n - 6)).max(0) as u8;
         menu.selected = (i32::from(menu.selected).min(n - 1)).max(0) as u8;
-        (true, self.rows(ctx, w, screen, false, true))
+        (Some(id), self.rows(ctx, w, screen, false, true))
+    }
+
+    /// `shop-preview`: the wardrobe with the focused item (an item, not a
+    /// folder) put on, as the view is to wear it; `None` on a folder or
+    /// past the items.
+    pub fn trial(&self, w: &Wardrobe, screen: &Screen) -> Option<Wardrobe> {
+        let (_, selected) = Self::window(screen);
+        let &id = self.items.get(selected)?;
+        let flags = self.flags(w, id);
+        if flags & 0x20 != 0 || flags & 4 == 0 {
+            return None;
+        }
+        let mut trial = w.clone();
+        trial.equip(self.character, id, true);
+        Some(trial)
+    }
+
+    /// `shop-preview`: whether item `id` may be put on as Equip Gear would
+    /// let it (its change to the points within the limit).
+    pub fn may_wear(&self, w: &Wardrobe, id: i16) -> bool {
+        if self.flags(w, id) & 4 == 0 || w.state(self.character, id) & 4 != 0 {
+            return false;
+        }
+        let mut trial = w.clone();
+        let before = trial.points(self.character);
+        trial.equip(self.character, id, true);
+        LIMIT >= w.points(self.character) + trial.points(self.character) - before
+    }
+
+    /// `shop-preview`: item `id` put on as Equip Gear's toggle does
+    /// (`outfit_equip`, then committed), the points counted again.
+    pub fn wear(&mut self, w: &mut Wardrobe, id: i16) {
+        w.equip(self.character, id, true);
+        w.commit(self.character);
+        self.points = w.points(self.character);
+    }
+
+    /// An item's name as the rows write it.
+    pub fn name_of(&self, w: &Wardrobe, id: i16) -> String {
+        self.item(w, id).map(|i| i.name.clone()).unwrap_or_default()
     }
 
     /// The record's states for the profile.

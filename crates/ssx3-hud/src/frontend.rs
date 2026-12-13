@@ -576,6 +576,10 @@ struct Core {
     setup: Setup,
     /// [`Frontend::set_usb_caps`].
     usb_caps: bool,
+    /// [`Frontend::set_shop_mod`]; and whether the shop's rider view wears
+    /// an item tried on (to be dressed back from the record).
+    shop: charequip::ShopMod,
+    shop_tried: bool,
     /// `FEFlowState` (gp+0x1E10): the item each state's `Menu` was on.
     memory: [u8; 86],
     /// gp−0x1930: the title's wait.
@@ -700,6 +704,8 @@ impl Frontend {
         let core = Core {
             setup: Setup::default(),
             usb_caps: false,
+            shop: charequip::ShopMod::default(),
+            shop_tried: false,
             memory: [0; 86],
             title_wait: TITLE_WAIT,
             names,
@@ -922,6 +928,12 @@ impl Frontend {
     /// keyboard 0's lights' bit 0, Num Lock; 0 with none connected).
     pub fn set_usb_caps(&mut self, on: bool) {
         self.core.usb_caps = on;
+    }
+
+    /// The `shop-preview` mod's seams (`docs/mods.md`), set each tick;
+    /// the default (both off) is the game's shop.
+    pub fn set_shop_mod(&mut self, m: charequip::ShopMod) {
+        self.core.shop = m;
     }
 
     /// Whether the on-screen keyboard is on top (`cKeyboardPopup`), which
@@ -1315,7 +1327,10 @@ impl Frontend {
                     // (`0x184BE0`) and, outside World Circuit, the select
                     // (`fe_charselect_exit` `0x1812A8`) hide them.
                     match &s.kind {
-                        Kind::CharEquip(e) => self.core.views.equip_end(e.player),
+                        Kind::CharEquip(e) => {
+                            self.core.views.equip_end(e.player);
+                            self.core.shop_untry(e.player);
+                        }
                         Kind::CharSetup { player } => self.core.views.setup_leave(*player),
                         Kind::UberTricks(u) => self.core.views.uber_exit(u.player),
                         Kind::CharSelect { player } if self.core.setup.mode != 0 => self.core.views.show(*player, false),
@@ -2098,15 +2113,10 @@ impl Frontend {
                 Kind::CharEquip(_) => {
                     let select = match &mut *owner.kind {
                         Kind::CharEquip(e) => {
-                            // `fe_charequip_start_equip` (`0x19A270`): the
-                            // view shown, at home; `_start_buy` (`0x19A340`)
-                            // shown.
-                            if e.buy {
-                                owner.core.views.show(e.player, true);
-                            } else {
-                                owner.core.views.equip_start(e.player);
-                            }
-                            e.start(ctx, &owner.core.wardrobe, &mut screen)
+                            owner.core.shop_view(e.player, e.buy);
+                            let select = e.start(ctx, &owner.core.wardrobe, &mut screen);
+                            owner.core.shop_try(e, &mut screen);
+                            select
                         }
                         _ => None,
                     };
@@ -2551,7 +2561,7 @@ impl Frontend {
         }
         let took = match &s.kind {
             Kind::CharSelect { player } => self.core.views.select_input(*player, &input.cam),
-            Kind::CharEquip(e) => self.core.views.equip_input(e.player, e.buy, &input.cam),
+            Kind::CharEquip(e) => self.core.views.equip_input(e.player, e.buy && !self.core.shop.preview, &input.cam),
             _ => false,
         };
         if took {
@@ -2833,6 +2843,44 @@ impl Core {
             Kind::BuyPopup { pads, .. } | Kind::Keyboard(_, _, pads) | Kind::Preview(_, pads) => *pads,
             _ => return None,
         })
+    }
+
+    /// The shop's rider view as its flavour starts:
+    /// `fe_charequip_start_equip` (`0x19A270`) shows it at home;
+    /// `_start_buy` (`0x19A340`) hides it (`0x19E570(view, 0)` at
+    /// `0x19A3CC`), the item's picture shown instead.
+    /// With `shop-preview`, buying shows the view as equipping does.
+    fn shop_view(&mut self, player: u8, buy: bool) {
+        if buy && !self.shop.preview {
+            self.views.show(player, false);
+        } else {
+            self.views.equip_start(player);
+        }
+        if !buy {
+            self.shop_untry(player);
+        }
+    }
+
+    /// `shop-preview`: buying, the view dressed in the record's outfit with
+    /// the focused item put on (on a folder, the outfit alone).
+    fn shop_try(&mut self, e: &mut charequip::Equip, screen: &mut Screen) {
+        e.no_picture = self.shop.preview;
+        if !(e.buy && self.shop.preview) {
+            return;
+        }
+        if let Some(k) = screen.find_name("largeshape") {
+            screen.set_drawn(k, false);
+        }
+        let trial = e.trial(&self.wardrobe, screen);
+        self.views.redress(e.player, &mut self.outfits, trial.as_ref().unwrap_or(&self.wardrobe));
+        self.shop_tried = true;
+    }
+
+    /// The view dressed back from the record after a try-on.
+    fn shop_untry(&mut self, player: u8) {
+        if std::mem::take(&mut self.shop_tried) {
+            self.views.redress(player, &mut self.outfits, &self.wardrobe);
+        }
     }
 
     /// `fe_custom_pads` (`0x1A1D08`): the pads player `player` chose with.
@@ -3490,6 +3538,10 @@ impl Owner for FeOwner<'_> {
             } else if after.1 < before.1 && charequip::Equip::is_boards(before.0) {
                 self.core.views.equip_boards(e.player, false);
             }
+            // `shop-preview`: the focused item tried on.
+            if event == 1 {
+                self.core.shop_try(e, screen);
+            }
             match done {
                 charequip::Done::Changed => {
                     let states = e.states(&self.core.wardrobe);
@@ -3721,7 +3773,14 @@ impl Owner for FeOwner<'_> {
             Kind::Brag(b) => return b.answer(screen, menu, n),
             // `0x199F58`.
             Kind::CharEquip(e) => {
+                let buy = e.buy;
                 let (r, select) = e.ask(ctx, &self.core.wardrobe, screen, n, index);
+                // The lodge's Square: the other flavour's start
+                // (`fe_charequip_switch` `0x19A408`).
+                if e.buy != buy {
+                    self.core.shop_view(e.player, e.buy);
+                    self.core.shop_try(e, screen);
+                }
                 if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
                     screen.menu_select(ctx, self, m, i);
                 }
@@ -4477,17 +4536,43 @@ impl FeOwner<'_> {
             // `fe_charequip_child_news` (`0x1998A8`): a child other than
             // the buy popup hides the shop while it is open; closing, the
             // shop shows again, and the buy popup's Yes buys the item.
+            //
+            // `shop-preview` (`docs/mods.md`) asks after a purchase whether
+            // to put the item on (a confirm popup over the shop, which stays
+            // drawn); Yes puts it on as Equip Gear would.
             Kind::CharEquip(e) => match code {
-                0x15 if !matches!(child, Some(Kind::BuyPopup { .. })) => *drawn = false,
+                0x15 if !matches!(child, Some(Kind::BuyPopup { .. })) && e.offer.is_none() => *drawn = false,
+                0x0F | 0x10 if e.offer.is_some() => {
+                    e.offer_yes = code == 0x0F;
+                    self.core.ops.push(Op::CloseTop);
+                }
+                0x16 if matches!(child, Some(Kind::Popup { .. })) && e.offer.is_some() => {
+                    if let Some(id) = e.offer.take()
+                        && std::mem::take(&mut e.offer_yes)
+                    {
+                        e.wear(&mut self.core.wardrobe, id);
+                        let states = e.states(&self.core.wardrobe);
+                        let money = self.core.wardrobe.money_of(e.character);
+                        self.core.requests.push(Request::Outfit { player: e.player, character: e.character, states, money });
+                    }
+                    self.core.shop_try(e, screen);
+                }
                 0x16 => {
                     *drawn = true;
                     if let Some(Kind::BuyPopup { yes: true, .. }) = child {
                         let (bought, select) = e.bought(ctx, &mut self.core.wardrobe, screen);
-                        if bought {
+                        if let Some(id) = bought {
                             let states = e.states(&self.core.wardrobe);
                             let money = self.core.wardrobe.money_of(e.character);
                             self.core.requests.push(Request::Outfit { player: e.player, character: e.character, states, money });
+                            if self.core.shop.equip_question && e.may_wear(&self.core.wardrobe, id) {
+                                let text = format!("Equip {} now?", e.name_of(&self.core.wardrobe, id));
+                                e.offer = Some(id);
+                                e.offer_yes = false;
+                                self.core.ops.push(Op::Child(Kind::Popup { desc: Box::new(BuyDesc::message(&text)), buttons: memcard::Buttons::YesNo, highlight: 0, drive: false, open: Box::default() }));
+                            }
                         }
+                        self.core.shop_try(e, screen);
                         if let (Some(i), Some(m)) = (select, screen.find_name("MnuGroups")) {
                             screen.menu_select(ctx, self, m, i);
                         }
@@ -4728,6 +4813,66 @@ mod tests {
         assert_eq!(f.top(), Some(id::CHAR_EQUIP));
         run(&mut f, 120, Input { previous: true, ..Input::default() });
         assert_eq!(f.top(), Some(id::CHAR_SETUP));
+    }
+
+    /// `shop-preview` (`docs/mods.md`): in the lodge's Buy Gear, the first
+    /// item of the first folder bought, the question whether to put it on
+    /// asked over the shop, Yes puts it on (owned, worn and equipped);
+    /// without the mod no question.
+    #[test]
+    fn retail_shop_preview_equip_question() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let bolt = ssx3_formats::rider::bolt::parse(&read("DATA/CHAR/BOLTPS2.DAT")).unwrap();
+        let defaults: Vec<i16> = bolt.default_outfit(4).iter().map(|i| i.id).collect();
+        let states: Vec<Vec<(i16, u16)>> = (0..10u8)
+            .map(|c| {
+                let worn: Vec<i16> = bolt.default_outfit(c).iter().map(|i| i.id).collect();
+                bolt.items_of(c).map(|i| (i.id, if worn.contains(&i.id) { 0x12 } else { 0 })).collect()
+            })
+            .collect();
+        let bolt = std::sync::Arc::new(bolt);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        for on in [true, false] {
+            let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+            let mut f = f0.reenter_at(&ctx, id::LODGE);
+            f.set_wardrobe(charequip::Wardrobe { bolt: Some(bolt.clone()), states: states.clone(), money: [100_000; 10], ..Default::default() });
+            f.set_places([0x11; 10], [false; 10]);
+            f.set_shop_mod(charequip::ShopMod { preview: on, equip_question: on });
+            run(&mut f, 120, Input::default());
+            run(&mut f, 20, press(false, Some(1)));
+            run(&mut f, 20, press(false, Some(1)));
+            run(&mut f, 120, press(true, None));
+            assert_eq!(f.top(), Some(id::CHAR_EQUIP));
+            run(&mut f, 30, press(true, None));
+            run(&mut f, 30, press(true, None));
+            run(&mut f, 60, press(true, None));
+            assert_eq!(f.top(), Some(id::BUY_POPUP));
+            f.take_requests();
+            run(&mut f, 120, press(true, None));
+            let asked = f.take_requests();
+            assert!(matches!(asked.first(), Some(Request::Outfit { character: 4, .. })), "{asked:?}");
+            if !on {
+                assert_eq!(f.top(), Some(id::CHAR_EQUIP));
+                continue;
+            }
+            assert_eq!(f.top(), Some(id::POPUP));
+            run(&mut f, 120, press(true, None));
+            assert_eq!(f.top(), Some(id::CHAR_EQUIP));
+            let asked = f.take_requests();
+            let Some(Request::Outfit { character: 4, states, .. }) = asked.first() else { panic!("{asked:?}") };
+            assert!(states.iter().any(|&(id, s)| !defaults.contains(&id) && s & 0x16 == 0x16), "{states:?}");
+        }
     }
 
     /// The lodge (the front end resumed at 39): Buy Gear buys the first

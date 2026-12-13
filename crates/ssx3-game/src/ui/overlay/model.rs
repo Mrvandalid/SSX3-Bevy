@@ -855,12 +855,12 @@ mod tests {
         let mut s = Settings::default();
         let run = Run::default();
         let other = Row::Group(Group::Other, 0);
-        assert_eq!(Group::Other.mods(), BTreeSet::from([Mod::NoHud, Mod::SoftSeams]));
+        assert_eq!(Group::Other.mods(), BTreeSet::from([Mod::NoHud, Mod::SoftSeams, Mod::ShopPreview]));
         change(Row::Mod(Mod::NoHud, None), &mut s, run, 0);
         let v = view(other, &s, run);
-        assert_eq!((v.on, v.partly, v.value.as_str()), (Some(false), true, "partly on (1 of 2)"));
+        assert_eq!((v.on, v.partly, v.value.as_str()), (Some(false), true, "partly on (1 of 3)"));
         change(other, &mut s, run, 0);
-        assert_eq!(s.mods, ["no-hud", "soft-seams"]);
+        assert_eq!(s.mods, ["no-hud", "soft-seams", "shop-preview"]);
         let v = view(other, &s, run);
         assert_eq!((v.on, v.partly), (Some(true), false));
         change(other, &mut s, run, 0);
@@ -1050,7 +1050,7 @@ mod tests {
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::FillWindow, None)]);
         nav.pick = [3, 0, 0];
         assert_eq!(columns_in(&mut nav, members)[MODS], [Row::Mod(Mod::SkipMovies, None), Row::Mod(Mod::FineTerrain, None)]);
-        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::ReplayCamera, Mod::Online, Mod::LogicRate, Mod::RailMagnet, Mod::CoyoteTime, Mod::Checkpoint, Mod::CrispUi, Mod::MapEdit]);
+        assert_eq!(unpacked(members), [Mod::NoHud, Mod::LowGravity, Mod::HdTextures, Mod::SoftSeams, Mod::SharpTextures, Mod::SmoothLightmaps, Mod::FarDetail, Mod::InputRemap, Mod::CleanEdges, Mod::SharpShadows, Mod::Autosave, Mod::FastLoads, Mod::Unlocks, Mod::Cheats, Mod::UltrawideHud, Mod::FieldOfView, Mod::ReplayCamera, Mod::Online, Mod::LogicRate, Mod::RailMagnet, Mod::CoyoteTime, Mod::Checkpoint, Mod::CrispUi, Mod::MapEdit, Mod::ShopPreview]);
     }
 
     #[test]

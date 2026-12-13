@@ -696,6 +696,9 @@ fn tick(
         let audible = args.screenshot.is_none();
         let movies = fe.root.join("DATA/MOVIES");
         fe.boot.skip_any = crate::mods::on(&args, crate::mods::Mod::SkipMovies);
+        // `shop-preview`'s seams in the shop (off: the game's).
+        let shop = crate::mods::on(&args, crate::mods::Mod::ShopPreview);
+        fe.fe.set_shop_mod(ssx3_hud::charequip::ShopMod { preview: shop, equip_question: ssx3_mods::shop_preview::equip_question(shop, &args.mod_options) });
         fe.boot.english = career.options >> 22 & 7 == 0;
         if fe.boot.tick(&movies, now_ms, audible, pressed.iter().any(|b| b[0] || b[2]), &mut commands, &mut images, &library) == crate::ui::movie::BootTick::Hold {
             continue;
