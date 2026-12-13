@@ -393,7 +393,7 @@ Every post a race makes comes before the slots' clock in the same tick (the ride
 
 ## The overlays (`cOVStateOverlay`)
 
-**`ov_open`** (`0x20AB98(id)`, 45 callers) builds the overlay of that id (tag `cOVStateOverlay`, a state on the GameModule's engine, its id at `+0x98`) with the id's vtable and pushes it (phase 1). `0x20BB00` is an older copy nobody calls. Shared methods: `+0x2C` `ov_exit` (the HUD's hide count −1), `+0x64` `ov_update`, `+0x7C` `ov_draw` (the base draw); `+0x9C` the element events (focus 1, focus lost 2, select 5, back 6), `+0xA4`.
+**`ov_open`** (`0x20AB98(id)`, 45 callers) builds the overlay of that id (tag `cOVStateOverlay`, a state on the GameModule's engine, its id at `+0x98`) with the id's vtable and pushes it (phase 1). `0x20BB00` is an older copy nobody calls. Shared methods: `+0x2C` `ov_exit` (`+0x50` set: `0x2EA588` on the GameModule's `+0x84`'s `+0x64`, `+0x50` cleared; the HUD's hide count −1; `+0x54` set: the PDA removed, `0x20D1D8`, as after the lodge's No and Back), `+0x64` `ov_update`, `+0x7C` `ov_draw` (the base draw); `+0x9C` the element events (focus 1, focus lost 2, select 5, back 6), `+0xA4`.
 
 | Id | Screen (setup) | |
 |---|---|---|

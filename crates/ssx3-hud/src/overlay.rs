@@ -427,7 +427,9 @@ enum Kind {
     /// Entering the lodge (31, `98enterlodge`, vtable `0x4733A0`): a yes/no
     /// (`ov_lodge_setup` `0x1F71E0`, `ov_lodge_start` `0x1F7258`,
     /// `ov_lodge_exit` `0x1F72E0`, `ov_lodge_yesno_event` `0x1F7328`).
-    Lodge,
+    /// `remove_pda` is the overlay's `+0x54`, set by No and Back: `ov_exit`
+    /// (`0x20A478`) then removes the PDA (`0x20D1D8`).
+    Lodge { remove_pda: bool },
     /// The session points (32, `38session`, vtable `0x472F60`;
     /// [`crate::session`]), made by its setup.
     Session(Option<Box<Session>>),
@@ -837,7 +839,7 @@ impl Overlays {
             0x26 => Kind::YesNo(YesNo { kind: 6 }),
             0x21 => Kind::Map(None),
             7 => Kind::Options(None),
-            0x1F => Kind::Lodge,
+            0x1F => Kind::Lodge { remove_pda: false },
             0x20 => Kind::Session(None),
             0x22 => Kind::Messages(None),
             AUDIO_STATE => Kind::Audio(None),
@@ -996,6 +998,11 @@ impl Overlays {
                     // `ov_mpfspre_end` (`0x1FD160`): `music_session_start`.
                     if let Kind::MpFsPre = s.kind {
                         self.requests.push(Request::MusicSession);
+                    }
+                    // `ov_exit`'s `+0x54` (the lodge's No and Back): the PDA
+                    // removed (`0x20D1D8`).
+                    if let Kind::Lodge { remove_pda: true } = s.kind {
+                        self.remove_pda();
                     }
                     // The map's exit (`0x2085D0`: `map_exit`, then
                     // `ov_exit`): its async slot given back, and in modes 1,
@@ -1234,7 +1241,7 @@ impl Overlays {
             Kind::Pda => {}
             // `ov_lodge_setup` (`0x1F71E0`): `98enterlodge` with its thread
             // 0, the PDA resident (`0x20D158`), the HUD hidden.
-            Kind::Lodge => {
+            Kind::Lodge { .. } => {
                 load(ctx, s, "98enterlodge", true);
                 self.add_pda(ctx);
                 self.hide += 1;
@@ -2347,7 +2354,7 @@ impl Overlays {
         }
         // `ov_lodge_start` (`0x1F7258`): `yes` the value 0, `no` 1, then the
         // base's start.
-        if let Kind::Lodge = s.kind
+        if let Kind::Lodge { .. } = s.kind
             && let Some(screen) = s.screens.get_mut(s.main)
         {
             for (name, v) in [("yes", 0), ("no", 1)] {
@@ -3640,7 +3647,7 @@ impl Owner for StateOwner<'_> {
             Kind::Options(_) => options_event(self.o, screen, element, event),
             Kind::Pause(p) => pause_event(self.o, p, screen, newest, element, event),
             Kind::YesNo(y) => yesno_event(self.o, y, screen, newest, element, event),
-            Kind::Lodge => lodge_event(self.o, screen, element, event),
+            Kind::Lodge { remove_pda } => lodge_event(self.o, remove_pda, screen, element, event),
             // The replay menu's events: its input (`0x20DF80`) chooses.
             Kind::Pda | Kind::Map(_) | Kind::Session(_) | Kind::Messages(_) | Kind::Audio(_) | Kind::RewardList(_) | Kind::ReplayMenu(_) | Kind::SaveCard(_) | Kind::Radio(_) => {}
             // `0x20D360`: chosen, the flow's next step after it.
@@ -3757,7 +3764,7 @@ impl Owner for StateOwner<'_> {
                 _ => 0x101,
             },
             // `0x20D5B0`; the lodge's `0x1F7300` the same.
-            Kind::YesNo(_) | Kind::Lodge => {
+            Kind::YesNo(_) | Kind::Lodge { .. } => {
                 if (8..10).contains(&n) {
                     0x100
                 } else {
@@ -4091,12 +4098,13 @@ fn yesno_event(o: &mut Overlays, y: &mut YesNo, screen: &mut Screen, newest: Opt
 
 /// `ov_lodge_yesno_event` (`0x1F7328`): chosen (5), state 14's `+0x08`
 /// set either way; `yes` (0) resumes the front end at the lodge and leaves
-/// the race (`race_leave(…, 0)`), `no` (1) closes the overlay; Back (6)
-/// closes it too.
-fn lodge_event(o: &mut Overlays, screen: &Screen, element: usize, event: u32) {
+/// the race (`race_leave(…, 0)`), `no` (1) sets `+0x54` (the PDA removed
+/// at the exit) and closes the overlay; Back (6) does the same.
+fn lodge_event(o: &mut Overlays, remove_pda: &mut bool, screen: &Screen, element: usize, event: u32) {
     match (event, screen.elements[element].value) {
         (5, 0) => o.requests.push(Request::Lodge),
         (5, 1) | (6, _) => {
+            *remove_pda = true;
             o.requests.push(Request::LodgeDone);
             o.ops.push(Op::CloseTop);
         }
@@ -4672,6 +4680,32 @@ mod tests {
         }
         o.tick(&ctx, &Input { next: true, ..Input::default() });
         assert_eq!((o.after, o.requests.as_slice()), (1, [Request::RewardsSeen].as_slice()));
+    }
+
+    /// The lodge's question (31): No closes it and, at its exit, removes
+    /// the PDA (`+0x54`, `ov_exit` `0x20A478`), the HUD shown again.
+    #[test]
+    fn retail_lodge_no_removes_the_pda() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let a = crate::Assets::load(&root).unwrap();
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/OVAMER.LOC")).unwrap()]);
+        let ctx = Ctx { lui: &a.textures, strings: &strings, fonts: [&a.fefont, &a.hudfont] };
+        let mut o = Overlays::default();
+        assert!(o.open(0x1F));
+        let idle = Input::default();
+        for _ in 0..120 {
+            o.tick(&ctx, &idle);
+        }
+        assert_eq!((o.stack[0].phase, o.hide, o.residents.len()), (5, 1, 1));
+        // Down to No, chosen.
+        o.tick(&ctx, &Input { dirs: [false, true, false, false], ..Input::default() });
+        o.tick(&ctx, &Input { next: true, ..Input::default() });
+        assert!(o.requests.contains(&Request::LodgeDone));
+        for _ in 0..30 {
+            o.tick(&ctx, &idle);
+        }
+        assert_eq!((o.hide, o.stack.len(), o.residents.len()), (0, 0, 0));
     }
 
     #[test]
