@@ -4261,10 +4261,11 @@ impl FeOwner<'_> {
             return;
         }
         // Save Game: the flow's `+0x0C` 39, the profile save in the
-        // lodge's place (`fe_profileload_new(…, 3, the pad's bit)`).
+        // lodge's place (`fe_profileload_new(…, 3, 1 << +0x14)`, the bit of
+        // the pad that chose it, `0x1F3C5C`).
         if value == 8 {
             self.core.flow_from = id::LODGE;
-            let p = self.core.profile_load(3, 1);
+            let p = self.core.profile_load(3, 1 << self.core.input_pad.unwrap_or(0));
             self.core.ops.push(Op::Replace(p));
             return;
         }
@@ -4636,10 +4637,11 @@ impl FeOwner<'_> {
                 // then the title (2).
                 // (The profile save made waiting, its `+0x1C` phase bits 1,
                 // and pushed over the lodge: `uistack_push(…, 0, 1)`; its
-                // pads the lodge's `+0x15`.)
+                // pads the lodge's `+0x15`, `0x1F3F1C`/`0x1F3F58`, which the
+                // keyboard for its name listens to in turn.)
                 0x16 if *yes && matches!(child, Some(Kind::Popup { .. })) => match *asking {
                     0x10 | 0x11 => {
-                        let mut p = self.core.profile_load(3, 0);
+                        let mut p = self.core.profile_load(3, self.core.player_pads[0]);
                         if let Kind::ProfileLoad(l) = &mut p {
                             l.then = if *asking == 0x10 { 1 } else { 2 };
                         }
@@ -5211,6 +5213,57 @@ mod tests {
             run(&mut f, 10, Input::default());
         }
         assert_eq!(f.top(), Some(id::SAVE_LOAD));
+    }
+
+    /// The lodge's Return to Game, Yes: the profile save over the lodge
+    /// listens to the lodge's pads (`+0x15`), so the slot and the name's
+    /// keyboard take Cross (with no pads none did, and the game sat in the
+    /// keyboard); the save, Save complete and free ride.
+    #[test]
+    fn retail_lodge_save_progress_takes_input() {
+        let Some(root) = std::env::var_os("SSX3_EXTRACTED").map(std::path::PathBuf::from) else { return };
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap();
+        let lui = ssx3_formats::lui::parse(&read("DATA/UI/FE.LUI")).unwrap();
+        let strings = Strings(vec![ssx3_formats::loc::parse(&read("DATA/LOCALE/CMNAMER.LOC")).unwrap(), ssx3_formats::loc::parse(&read("DATA/LOCALE/FEAMER.LOC")).unwrap()]);
+        let font = |n: &str| crate::Metrics::new(&ssx3_formats::sfn::parse(&read(&format!("DATA/FONTS/{n}.SFN"))).unwrap());
+        let (fe, hud) = (font("FEFONT"), font("HUDFONT"));
+        let ctx = Ctx { lui: &lui, strings: &strings, fonts: [&fe, &hud] };
+        let f0 = Frontend::new(&ctx, crate::overlay::first_names(&read("DATA/BE/CHARDB.DBL")), 1);
+        let mut f = f0.reenter_at(&ctx, id::LODGE);
+        f.set_slot_names(["MARCUS".into(), "PLAYER 2".into()]);
+        f.set_places([0x11; 10], [false; 10]);
+        let run = |f: &mut Frontend, n: usize, input: Input| {
+            f.tick(&ctx, &input, input != Input::default());
+            for _ in 1..n {
+                f.tick(&ctx, &Input::default(), false);
+            }
+        };
+        run(&mut f, 120, Input::default());
+        assert_eq!(f.top(), Some(id::LODGE));
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::POPUP));
+        run(&mut f, 240, press(true, None));
+        assert_eq!(f.top(), Some(id::PROFILE_LOAD));
+        run(&mut f, 60, press(true, None));
+        assert_eq!(f.top(), Some(id::KEYBOARD));
+        f.take_requests();
+        run(&mut f, 30, press(true, None));
+        let r = f.take_requests();
+        assert!(r.contains(&Request::Name { player: 0, name: "MARCUS".into() }), "{r:?}");
+        for _ in 0..12 {
+            run(&mut f, 10, Input::default());
+        }
+        let r = f.take_requests();
+        assert!(r.contains(&Request::Card(memcard::Job::Save { bind: memcard::Bind::Profile, slot: 0 })), "{r:?}");
+        for _ in 0..8 {
+            run(&mut f, 10, Input::default());
+        }
+        run(&mut f, 1, press(true, None));
+        for _ in 0..12 {
+            run(&mut f, 10, Input::default());
+        }
+        assert!(f.take_requests().contains(&Request::StartRace));
+        assert_eq!((f.setup_now().event, f.setup_now().kind), (0x11, 4));
     }
 
     /// Save Game's busy popup over the profile screen: the stack is drawn
