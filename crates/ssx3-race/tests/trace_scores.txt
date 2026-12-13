@@ -70,7 +70,7 @@ snowjam-zoe-8.csv	random state	116	24
 snowjam-zoe-8.csv	value: air normal	36	3
 snowjam-zoe-8.csv	value: align	19	3
 snowjam-zoe-8.csv	value: board root	230	15
-snowjam-zoe-8.csv	value: body	410	27
+snowjam-zoe-8.csv	value: body	409	27
 snowjam-zoe-8.csv	value: crouch	2	1
 snowjam-zoe-8.csv	value: height	2	2
 snowjam-zoe-8.csv	value: meter	241	3
@@ -100,7 +100,7 @@ snowjam-zoe-10.csv	player: within 10 cm, in state 8	7	2
 snowjam-zoe-10.csv	random state	21	18
 snowjam-zoe-10.csv	value: air normal	8	2
 snowjam-zoe-10.csv	value: board root	94	3
-snowjam-zoe-10.csv	value: body	140	8
+snowjam-zoe-10.csv	value: body	139	8
 snowjam-zoe-10.csv	value: height	6	2
 snowjam-zoe-10.csv	value: lean	1	1
 snowjam-zoe-10.csv	value: meter	4	1
@@ -142,7 +142,7 @@ snowjam-zoe-13.csv	random state	89	9
 snowjam-zoe-13.csv	value: air normal	1	1
 snowjam-zoe-13.csv	value: align	19	1
 snowjam-zoe-13.csv	value: board root	116	9
-snowjam-zoe-13.csv	value: body	220	17
+snowjam-zoe-13.csv	value: body	219	17
 snowjam-zoe-13.csv	value: meter	808	2
 snowjam-zoe-14.csv	others: in another physics mode	10	10
 snowjam-zoe-14.csv	others: over 10 cm	20	20
@@ -175,7 +175,7 @@ metrocity-allegra-2-race.csv	random state	81	40
 metrocity-allegra-2-race.csv	value: air normal	4	2
 metrocity-allegra-2-race.csv	value: align	27	2
 metrocity-allegra-2-race.csv	value: board root	131	19
-metrocity-allegra-2-race.csv	value: body	184	25
+metrocity-allegra-2-race.csv	value: body	182	25
 metrocity-allegra-2-race.csv	value: height	9	2
 metrocity-allegra-2-race.csv	value: lean	15	2
 metrocity-allegra-2-race.csv	value: meter	220	3
@@ -213,7 +213,7 @@ intimidator-zoe-race.csv	random state	819	74
 intimidator-zoe-race.csv	value: air normal	3	1
 intimidator-zoe-race.csv	value: align	121	5
 intimidator-zoe-race.csv	value: board root	253	20
-intimidator-zoe-race.csv	value: body	328	23
+intimidator-zoe-race.csv	value: body	326	23
 intimidator-zoe-race.csv	value: crouch	38	3
 intimidator-zoe-race.csv	value: height	61	8
 intimidator-zoe-race.csv	value: lean	11	2

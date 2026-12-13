@@ -1869,14 +1869,22 @@ impl Race {
             // The turn round after riding switch (anim 0x15) starts in the
             // riding state's step (`rider_switch_if_backwards`) likewise.
             let turned = !turning && r.board.anim.turning.is_some();
+            // A crash that ended in the reset to the path (`Outcome::Respawn`:
+            // `crash_phase_respawn` `0x12D9D8` and the lost board's calls
+            // `rider_reset_to_path` in its step, state 9, which picks no
+            // anim): the crash's anim plays on until the placement (the
+            // traces' bones hold still through state 9's first half; the
+            // port's reset is set after the contacts, so its pick here had
+            // seen neither and started the air's clip, the pose turning
+            // as the meter filled; on the ground, `got_up` with it, riding).
             // Got up on the ground, the crash state's step plays riding,
             // anim 5 (`crash_phase_get_up`, `0x12D848`), whatever the
             // ground; the riding state picks from the next tick.
-            let got_up_riding = down && r.board.crash.is_none() && events.got_up.is_some() && r.board.grounded && r.board.reset.is_none();
+            let got_up_riding = down && r.board.crash.is_none() && events.got_up.is_some() && r.board.grounded && r.board.reset.is_none() && !events.respawn;
             if got_up_riding {
                 let (ride, blend) = ssx3_rider::anim::clips::RIDE;
                 r.anim.clips.start(ride, blend);
-            } else if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() || caught || fall_idle || crash_moved || crouched || turned || took_off || r.board.anim.gate_out || stall_moved || finish_moved {
+            } else if !skating && r.board.anim.skate.is_some() || down && r.board.crash.is_none() && !events.respawn || caught || fall_idle || crash_moved || crouched || turned || took_off || r.board.anim.gate_out || stall_moved || finish_moved {
                 ssx3_rider::anim::choose_in_state_step(&mut r.anim, &r.board, &mut r.tricks, self.clock);
                 ssx3_rider::anim::adopt_revival(&mut r.anim, &mut r.board, &mut r.tricks);
             }
