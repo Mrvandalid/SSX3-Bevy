@@ -659,12 +659,15 @@ pub(crate) fn riders_tick(hud: Option<Res<crate::ui::hud::GameHud>>) -> bool {
 
 /// The racers' own step runs: from the countdown on ([`GameHud::race_runs`]),
 /// and in free ride (kind 4, which restarts no rider before it rides) in the
-/// start and the set-up (states 10 and 1) while the game-state word lets
-/// the riders tick and no cinematic drives a racer: `gamemodule_tick` step
-/// 5 runs `riders_tick` there under kind 0, and the rider placed riding off
-/// its start rides on (`docs/code/gameflow.md`, state 1).
+/// start, the set-up and state 14 (states 10, 1 and 14) while the
+/// game-state word lets the riders tick and no cinematic drives a racer:
+/// `gamemodule_tick` step 5 runs `riders_tick` there under kind 0, and the
+/// rider placed riding off its start rides on (`docs/code/gameflow.md`,
+/// state 1); in the lodge's state 14 the rider rides on through the volume
+/// while its cinematics (no rider cast) play, until the question pushes
+/// kind 2.
 pub(crate) fn racers_run(hud: &crate::ui::hud::GameHud, ride: &Ride) -> bool {
-    hud.race_runs() || (hud.flow.overlays.info.kind == 4 && matches!(hud.state(), 10 | 1) && hud.world_ticks() && ride.cine.acting.iter().all(Option::is_none))
+    hud.race_runs() || (hud.flow.overlays.info.kind == 4 && matches!(hud.state(), 10 | 1 | 14) && hud.world_ticks() && ride.cine.acting.iter().all(Option::is_none))
 }
 
 /// The race's tick: the step, its sounds and the HUD's.
