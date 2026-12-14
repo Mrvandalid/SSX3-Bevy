@@ -10,12 +10,28 @@
 # First run (v0.1.0, 2026-12-13): the Windows package built; the Linux one
 # failed (not yet looked at), macos-13's and macos-14's images are retired.
 # Those are best effort (package-other) and never hold up the release.
+#
+# The dependency cache (Swatinem/rust-cache): a tag's run reads only caches
+# saved on its own tag or on master, so master builds too, to keep one
+# there: on a push that changes Cargo.lock (or this file), and weekly, as
+# GitHub drops a cache unread for 7 days. Those runs publish nothing.
 name: build
 
 on:
   push:
     tags: ["v*"]
+    branches: [master]
+    # Not applied to tags: every v* tag runs.
+    paths: [Cargo.lock, .github/workflows/build.yml]
+  schedule:
+    - cron: "17 4 * * 1"
   workflow_dispatch:
+
+# A newer push to master cancels the master run still going; a tag's run is
+# never cancelled (each tag is its own group).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' }}
 
 permissions:
   contents: read
