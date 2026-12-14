@@ -715,6 +715,23 @@ impl Race {
         self.apply_rules();
     }
 
+    /// The riders' paused step (`0x120ED8`), which poses each rider the
+    /// riders' tick doesn't step (the game-state word's riders paused, or
+    /// the race's flow holding them before the countdown): its anims at no
+    /// time passed and its pose, so the gate's shot and the screen before
+    /// the race show each rider at its slot in the gate's pose (anim 0 at
+    /// the cleared rock, [`ssx3_rider::anim::Anim::gate_enter`]), its body
+    /// placed by that pose rather than the bare placed frame's. `skip`:
+    /// the racers a cinematic acts (posed by their clip).
+    pub fn pose_held(&mut self, skip: impl Fn(usize) -> bool) {
+        let anims = self.anims.clone();
+        for (k, r) in self.racers.iter_mut().enumerate() {
+            if !skip(k) {
+                pose_racer(r, anims.as_deref(), 0.0, false);
+            }
+        }
+    }
+
     /// `rider_restart` (`0x11D390`) of racer `k` alone (the transport's
     /// enter for the player): back on its grid slot ([`Racer::at_start`],
     /// keeping what the restart leaves), then started as the game mode

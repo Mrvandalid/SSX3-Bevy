@@ -1903,6 +1903,15 @@ pub(crate) fn step(
     if hud.as_ref().is_some_and(|h| !racers_run(h, ride) || h.riders_held()) {
         ride.last = RaceEvents::default();
         hold_cameras(ride);
+        // The held riders posed (`0x120ED8`) before the countdown: in the
+        // gate's pose from the intro's handover, not the bare placed frame
+        // (the body a metre and more in front of the gate). Those a
+        // cinematic acts are its.
+        if ride.race.counting {
+            let acting: Vec<bool> = ride.cine.acting.iter().map(Option::is_some).collect();
+            ride.race.pose_held(|k| acting.get(k).copied().unwrap_or(false));
+            ride.prev = ride.race.racers.iter().map(|r| r.board.clone()).collect();
+        }
         // The world's step goes on while the flow holds the riders, unless
         // the game-state word holds it (`gamemodule_tick` step 5: group 1
         // and the scripts run without its flags 1 and 2): under a
