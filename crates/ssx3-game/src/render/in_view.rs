@@ -464,7 +464,11 @@ fn decide(
     let InView(now, drawn, meshes) = &mut *in_view;
     drawn.resize(now.len(), view::Drawn::default());
     meshes.resize(now.len(), 0);
-    let depth = |c: &ssx3_race::camera::Camera, racer: &ssx3_race::race::Racer| (racer.board.pos - c.view).dot((c.look - c.view).normalize_or_zero());
+    // The rider's place is its root (`+0x110`, the `+0x6C0` vtable's
+    // `+0x2C`): a cinematic's actor's where its object put it
+    // (`crate::nis::Acting::pos`), not the race's board left behind.
+    let root = |racer: &ssx3_race::race::Racer| ride.cine.acting.get(racer.board.index as usize).and_then(Option::as_ref).map_or(racer.board.pos, |a| a.pos);
+    let depth = |c: &ssx3_race::camera::Camera, racer: &ssx3_race::race::Racer| (root(racer) - c.view).dot((c.look - c.view).normalize_or_zero());
     let lod_in = |c: &ssx3_race::camera::Camera, racer: &ssx3_race::race::Racer| view::rider_lod(depth(c, racer), c.fov.tan());
     // The `far-detail` mod's seam: the meshes at its distances.
     let far = crate::render::tess::far_detail(&args);
