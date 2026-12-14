@@ -582,6 +582,8 @@ impl Board {
             self.normal = self.rails.normal;
             self.rider_ollie(-1.0);
             self.leave_rail();
+            // The `rail-magnet` mod's aim at the rail ahead (its `aim`).
+            self.magnet_aim(world, g.rail);
             if self.finish.is_some() {
                 // Mode 4's post-step enters air physics without changing
                 // state 10 (`0x13BFA8`). No rail-off input transition.

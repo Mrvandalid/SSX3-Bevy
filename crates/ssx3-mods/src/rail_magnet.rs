@@ -15,7 +15,7 @@ use ssx3_rider::board::RailMagnet;
 use crate::{Mod, ModOption, OptionKind, Options};
 
 /// The mod's options.
-pub const OPTIONS: [ModOption; 8] = [
+pub const OPTIONS: [ModOption; 10] = [
     ModOption {
         key: "reach",
         label: "Reach",
@@ -73,6 +73,22 @@ pub const OPTIONS: [ModOption; 8] = [
         default: 40.0,
     },
     ModOption {
+        key: "aim",
+        label: "Aim at the next rail",
+        about: "Riding off a rail's end, the exit's height is changed (within the limit below) and its direction turned so the jump lands on a rail starting ahead, up to 15 m on: a row of rails taken at any speed.",
+        unit: "",
+        kind: OptionKind::Switch,
+        default: 1.0,
+    },
+    ModOption {
+        key: "aim_limit",
+        label: "Aim's limit",
+        about: "How much the aim may change the exit's vertical speed: a rail it would take more to reach gets no help.",
+        unit: "cm/s",
+        kind: OptionKind::Range { min: 200.0, max: 2000.0, step: 100.0 },
+        default: 1500.0,
+    },
+    ModOption {
         key: "ai",
         label: "AI riders too",
         about: "The AI riders catch by the mod too (their lines were made for the game's catch).",
@@ -93,6 +109,8 @@ pub fn magnet(options: &Options) -> RailMagnet {
         ends: on("ends"),
         lift: options.get(Mod::RailMagnet, "lift"),
         ai: on("ai"),
+        aim: on("aim").then(|| options.get(Mod::RailMagnet, "aim_limit")),
+        gravity: ssx3_rider::board::Tuning::GAME_GRAVITY,
     }
 }
 
@@ -106,7 +124,7 @@ mod tests {
         let o = Options::default();
         assert_eq!(ModSet::default().tuning(&o).rail_magnet, None);
         let m = magnet(&o);
-        assert_eq!((m.reach, m.any_rail, m.recover, m.starts, m.ends, m.lift, m.ai), (1.5, true, false, Some(100.0), false, 40.0, false));
+        assert_eq!((m.reach, m.any_rail, m.recover, m.starts, m.ends, m.lift, m.ai, m.aim), (1.5, true, false, Some(100.0), false, 40.0, false, Some(1500.0)));
         assert_eq!(RailMagnet::for_rider(Some(m), false), None);
         assert_eq!(RailMagnet::for_rider(Some(m), true), Some(m));
     }

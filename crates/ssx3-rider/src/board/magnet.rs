@@ -27,12 +27,121 @@ pub struct RailMagnet {
     pub lift: f32,
     /// The AI riders too (the race's to apply).
     pub ai: bool,
+    /// Off a rail's end, the exit's vertical speed changed by up to this
+    /// (cm/s) so the flight lands on a rail starting ahead
+    /// ([`Board::magnet_aim`]); `None`, no aim.
+    pub aim: Option<f32>,
+    /// The flight's gravity rising and falling (cm/s², the race's
+    /// [`Tuning::gravity_rise`], [`Tuning::gravity_fall`]), for the aim.
+    #[serde(default = "game_gravity")]
+    pub gravity: [f32; 2],
 }
+
+fn game_gravity() -> [f32; 2] {
+    Tuning::GAME_GRAVITY
+}
+
+/// How far ahead (cm, along the travel) the aim looks for a rail.
+const AIM_RANGE: f32 = 1500.0;
 
 impl RailMagnet {
     /// What the race gives a rider: the players always, the AI with `ai`.
     pub fn for_rider(m: Option<RailMagnet>, human: bool) -> Option<RailMagnet> {
         m.filter(|m| human || m.ai)
+    }
+
+    /// The rail's ahead the aim would land on, off rail `left` at `at` with
+    /// velocity `vel`: the nearest rail start (or end, with `ends`) ahead,
+    /// within [`AIM_RANGE`] along the travel and 0.2 of that (and 50 cm)
+    /// to the side, 8 m below to 3 m above, the rail running on the way the
+    /// board goes; and the velocity that lands the board on it: the
+    /// horizontal turned towards it at its speed, the vertical the one
+    /// (within `aim` of the exit's) that meets the rail's height as the
+    /// board gets there. `None` when no rail is ahead or it can't be met.
+    pub fn aim_at(&self, world: &CollisionWorld, left: usize, at: Vec3, vel: Vec3) -> Option<(usize, Vec3, Vec3)> {
+        let limit = self.aim?;
+        let h = Vec3::new(vel.x, vel.y, 0.0);
+        let speed = h.length();
+        if speed < 300.0 {
+            return None;
+        }
+        let fwd = h / speed;
+        let mut best: Option<(usize, f32, bool)> = None;
+        for r in world.rails.available() {
+            let rail = &world.rails.rails[r];
+            if r == left || rail.points.len() < 2 {
+                continue;
+            }
+            let len = rail.length();
+            let mut ends = vec![(rail.at(0.0), rail.tangent(0.0), false)];
+            if self.ends {
+                ends.push((rail.at(len), -rail.tangent(len), true));
+            }
+            for (p, inward, back) in ends {
+                let d = p - at;
+                let along = d.dot(fwd);
+                let side = (Vec3::new(d.x, d.y, 0.0) - fwd * along).length();
+                let runs = Vec3::new(inward.x, inward.y, 0.0).normalize_or_zero().dot(fwd);
+                if (-100.0..=AIM_RANGE).contains(&along) && side <= 50.0 + 0.2 * along.max(0.0) && (-800.0..=300.0).contains(&d.z) && runs > 0.7 && best.is_none_or(|b| along < b.1) {
+                    best = Some((r, along, back));
+                }
+            }
+        }
+        // A rail starting where the board is (within 1 m) goes on from the
+        // one left: the catch takes it, no aim.
+        let (rail, _, back) = best.filter(|b| 100.0 < b.1)?;
+        // The rail's start, else (out of the aim's reach: fast, the board
+        // leaves near it) up to 4 m along it, the first that can be met.
+        let r = &world.rails.rails[rail];
+        let reach = |target: Vec3| self.land_on(at, vel, target, speed, limit).map(|v| (rail, target, v));
+        [0.0, 100.0, 200.0, 300.0, 400.0].into_iter().filter(|&s| s == 0.0 || s <= 0.5 * r.length()).find_map(|s| reach(r.at(if back { r.length() - s } else { s })))
+    }
+
+    /// The velocity that lands a flight from `at` on `target`: the
+    /// horizontal `speed` towards it, the vertical within `limit` of
+    /// `vel`'s that meets its height there; `None` if none does.
+    fn land_on(&self, at: Vec3, vel: Vec3, target: Vec3, speed: f32, limit: f32) -> Option<Vec3> {
+        let d = target - at;
+        let dh = Vec3::new(d.x, d.y, 0.0);
+        let to = dh.length();
+        if to < 1.0 {
+            return None;
+        }
+        let dir = dh / to;
+        // The flight's steps (`air_substep`'s: the place by the old
+        // velocity, then the horizontal drag and the gravity rising or
+        // falling): the steps the horizontal takes to cover the distance
+        // don't depend on the vertical, the height reached then rises with
+        // the vertical speed, so halving finds it.
+        let (mut steps, mut covered, mut hs) = (0u32, 0.0f32, speed);
+        while covered < to {
+            covered += hs / 60.0;
+            hs -= hs / 300.0;
+            steps += 1;
+            if steps > 600 {
+                return None;
+            }
+        }
+        // The last step's share past the target.
+        let over = (covered - to) / ((hs + hs / 299.0) / 60.0);
+        let height = |vz: f32| {
+            let (mut z, mut v, mut last) = (0.0f32, vz, 0.0f32);
+            for _ in 0..steps {
+                last = v / 60.0;
+                z += last;
+                v -= if 0.0 < v { self.gravity[0] } else { self.gravity[1] } / 60.0;
+            }
+            z - last * over
+        };
+        let (mut lo, mut hi) = (vel.z - limit, vel.z + limit);
+        if height(lo) > d.z || height(hi) < d.z {
+            return None;
+        }
+        for _ in 0..30 {
+            let mid = 0.5 * (lo + hi);
+            if height(mid) < d.z { lo = mid } else { hi = mid }
+        }
+        Some(dir * speed + Vec3::Z * (0.5 * (lo + hi)))
     }
 }
 
@@ -96,6 +205,15 @@ impl Board {
         }
         let along = x.dot(hit.point - p).clamp(-half, half);
         (p + x * along).distance(hit.point) <= r
+    }
+
+    /// The mod's aim, off rail `left`'s end into the air: the exit's
+    /// velocity set to land on the rail ahead ([`RailMagnet::aim_at`]).
+    pub(super) fn magnet_aim(&mut self, world: &CollisionWorld, left: usize) {
+        let Some(m) = self.magnet else { return };
+        if let Some((_, _, vel)) = m.aim_at(world, left, self.board_place(), self.vel) {
+            self.vel = vel;
+        }
     }
 
     /// The rider moved by `d` with the pose it last took (the mod's catch

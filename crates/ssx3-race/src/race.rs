@@ -1549,8 +1549,8 @@ impl Race {
             // Uber grind catches with its own stance.
             r.board.anim.uber_grind = r.tricks.uber_grind.is_some();
             // The `rail-magnet` mod's catch, the players' (and with its
-            // `ai` the AI's); without the mod, none.
-            r.board.magnet = ssx3_rider::board::RailMagnet::for_rider(self.tuning.rail_magnet, r.board.human);
+            // `ai` the AI's); without the mod, none. The mod's aim takes the race's gravity.
+            r.board.magnet = ssx3_rider::board::RailMagnet::for_rider(self.tuning.rail_magnet, r.board.human).map(|m| ssx3_rider::board::RailMagnet { gravity: [self.tuning.gravity_rise, self.tuning.gravity_fall], ..m });
             // The `coyote-time` mod's late and early jumps, likewise.
             r.board.coyote = ssx3_rider::board::CoyoteTime::for_rider(self.tuning.coyote, r.board.human);
             let caught = r.board.state_catch(world, &quantized);
