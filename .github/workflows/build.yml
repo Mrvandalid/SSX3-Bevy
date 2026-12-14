@@ -21,12 +21,32 @@ permissions:
   contents: read
 
 jobs:
+  # A tag must name the game's version: checked first, in seconds, so a
+  # wrong tag fails before the hour of building rather than after it.
+  version:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag is the game's version
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/ssx3-game/Cargo.toml | head -n 1)
+          if [ "$tag" != "$crate" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME but crates/ssx3-game/Cargo.toml says $crate"
+            exit 1
+          fi
+
   # The Windows package: the release waits for this one alone.
   package:
     strategy:
       matrix:
         include:
           - { os: windows-2022, target: x86_64-pc-windows-msvc }
+    needs: version
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -69,6 +89,7 @@ jobs:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: macos-15, target: aarch64-apple-darwin }
+    needs: version
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 120
@@ -125,16 +146,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-
-      - name: The tag is the game's version
-        shell: bash
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/ssx3-game/Cargo.toml | head -n 1)
-          if [ "$tag" != "$crate" ]; then
-            echo "::error::the tag is $GITHUB_REF_NAME but crates/ssx3-game/Cargo.toml says $crate"
-            exit 1
-          fi
 
       - name: Rust (the workspace's rust-version)
         uses: dtolnay/rust-toolchain@master
